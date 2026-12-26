@@ -1324,7 +1324,10 @@ class Store:
 
     def _full_may_take(self, db, iid: int, u, a) -> bool:
         """In assign's own transaction: may the rule still put this rig on? A person's dispatch never waits for the
-        rule's lock, so what it picked from may be gone. a: its open assignment elsewhere."""
+        rule's lock, so what it picked from may be gone, or the call closed. a: its open assignment elsewhere."""
+        inc = db.execute("SELECT status FROM incidents WHERE id = ?", (iid,)).fetchone()
+        if inc is None or inc["status"] not in ("pending", "active"):
+            return False
         role = self.lists.role(u["status"])
         if role == "oos" or (a is None and role != "free"):
             return False

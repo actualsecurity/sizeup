@@ -785,14 +785,14 @@ class FullDept:
                    "assignments k JOIN assignments o ON o.unit_id = k.unit_id AND o.incident_id = ? AND o.cleared_at = ? "
                    f"WHERE k.incident_id = ? AND k.cleared_at IS NULL AND NOT {assumed('o')})", (now, old, now, iid))
         # one a person took off the kept call: never back by a merge
-        for r in db.execute("SELECT a.id AS aid, a.unit_id, u.name, u.status, f.prev FROM assignments a JOIN units u ON "
-                            "u.id = a.unit_id JOIN full_rigs f ON f.assignment_id = a.id JOIN manual_edits m ON "
+        for r in db.execute("SELECT a.id AS aid, a.unit_id, u.name, u.status, f.prev, f.prev_at FROM assignments a JOIN units u "
+                            "ON u.id = a.unit_id JOIN full_rigs f ON f.assignment_id = a.id JOIN manual_edits m ON "
                             "m.incident_id = a.incident_id AND m.field = 'unit:' || u.name WHERE a.incident_id = ? AND "
                             f"a.cleared_at IS NULL AND {assumed('a')}", (iid,)).fetchall():
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, r["aid"]))
             db.execute("UPDATE full_rigs SET taken_at = ? WHERE assignment_id = ?", (now, r["aid"]))
             if self.store.lists.role(r["status"]) != "oos":
-                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["prev"], now, r["unit_id"]))
+                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["prev"], r["prev_at"] or now, r["unit_id"]))
                 self.store._history(db, r["unit_id"], r["status"], r["prev"], iid, AUTO_OP, now, "taken off by a person before")
             self.store._event(db, iid, "auto", f"{r['name']} taken off (a person took it off before)", AUTO_OP, at=now)
         db.execute("UPDATE OR REPLACE auto_full_pages SET incident_id = ? WHERE incident_id = ?", (iid, old))

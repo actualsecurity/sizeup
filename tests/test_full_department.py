@@ -1336,3 +1336,30 @@ def test_reading_the_units_stays_flat_as_old_rows_pile_up(rig):
     plans = [r[3] for q in seen if "full_rigs" in q
              for r in rig.cad.store.db.execute("EXPLAIN QUERY PLAN " + q).fetchall()]
     assert plans and not [p for p in plans if re.search(r"LIST SUBQUERY|SCAN (f|full_rigs)\b", p)], plans
+
+
+def test_a_call_a_person_just_closed_gets_no_rigs(rig, monkeypatch):
+    done = _meanwhile(rig, monkeypatch, lambda: rig.cad.store.close(rig.iid(), "COMPLETE", "Lt. Test"), "E60")
+    full(rig)
+    rig.at(200)
+    rig.tick()
+    assert done and rig.cad.store.incident(rig.iid())["status"] == "closed"
+    assert rig.rigs() == [] and rig.full_lines() == [] and {rig.status(n) for n in PC} == {"AV"}
+
+
+def test_a_merge_taking_a_rig_off_keeps_the_time_its_status_began(rig):
+    rig.county(eid="B1", location="88 Invented Avenue", units=("U65",))
+    kept = rig.iid("B1")
+    rig.person("E60", "DP", incident_id=kept)
+    rig.person("E60", "AV")                                      # a person's: off that call for good
+    since = rig.cad.store.unit(rig.uid("E60"))["status_at"]
+    rig.at(20)
+    full(rig)
+    assert "E60" in rig.rigs()
+    rig.at(80)
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("U65",), aliases=["A1"],
+                 times={"dispatched": T0})
+    rig.poll()
+    u = rig.cad.store.unit(rig.uid("E60"))
+    assert any("a person took it off before" in t for t in rig.lines("B1"))
+    assert u["incident_id"] is None and u["status_at"] == since
