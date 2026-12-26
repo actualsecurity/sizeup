@@ -34,14 +34,14 @@ class Sq:
 
 
 class Station:
-    """The capture and the lane on one fake clock."""
+    """The capture and the lane on one fake clock. kind: every channel's, or label -> kind."""
 
     def __init__(self, kind="traffic"):
         self.clock = Clock(1_800_000_000.0)
         self.want = LiveWant(clock=self.clock)
         self.lane = LiveLane(lambda t: None, lambda: "st", self.want, enabled=lambda: True, log=lambda m: None,
                              clock=self.clock)
-        self.audio = LiveAudio(lambda _l: kind, lambda _l: True, clock=self.clock)
+        self.audio = LiveAudio(kind if callable(kind) else lambda _l: kind, lambda _l: True, clock=self.clock)
         self.audio.sink, self.audio.wanted = self.lane, self.want.wants
         self.sqs: dict[str, Sq] = {}
         self.consoles, self.phones = [], []
@@ -134,18 +134,23 @@ def test_p25_starts_for_a_console_after_a_phones_stream_was_refused_or_cut(run_d
 
 # -- a slow uplink ----------------------------------------------------------------------------------------------------
 
-def uplink(phones: int, rate: int = 60_000, secs: float = 60.0, late: float = 5.0) -> tuple[int, int, int]:
+def uplink(phones: int, rate: int = 60_000, secs: float = 60.0, late: float = 5.0, console: bool = True,
+           spike: float = 0.0, out: dict | None = None) -> tuple[int, int, int]:
     """One console stream for `secs` beside `phones` phones' channels (a new transmission every 5 s), over an uplink of
-    `rate` bytes a second: (its chunks that reached the hub after the first `late` s, of how many, POSTs that failed)."""
+    `rate` bytes a second: (its chunks that reached the hub after the first `late` s, of how many, POSTs that failed).
+    console False: it is one more phones' channel. spike: the first POST after 20 s takes this long more. out: the
+    phones' chunks that arrived ("phones"), the streams cut ("cut")."""
     clock = Clock(0.0)
     w = LiveWant(clock=clock)
     mine, theirs = "fm:FG1", [f"p25:county:{i}" for i in range(phones)]
     ln = LiveLane(lambda t: None, lambda: "st", w, enabled=lambda: True, log=lambda m: None, clock=clock)
     due, seq, made, got = [0.0], {}, [0, 0], [0, 0]
-    sids = {}
+    sids, out = {}, {} if out is None else out
+    out.update(phones=0, cut=0)
+    spikes = [spike] if spike else []
 
     def want():
-        w.set([mine] + theirs, 60, phone=theirs)
+        w.set([mine] + theirs, 60, phone=theirs if console else [mine] + theirs)
 
     def capture(until):
         while due[0] <= until:
@@ -159,21 +164,24 @@ def uplink(phones: int, rate: int = 60_000, secs: float = 60.0, late: float = 5.
                         ln.end(sids[key], {"outcome": "dropped", "clips": []})
                     sids[key] = sid
                     ok = ln.admit({"sid": sid, "kind": "fm" if not i else "p25", "key": key})
-                    assert ok or i or due[0] < late, "the console's stream was refused"
+                    assert ok or i or not console or due[0] < late, "the console's stream was refused"
                 seq[sid] = seq.get(sid, -1) + 1
                 taken = ln.chunk(sid, chunk(seq[sid], 4000))
                 if not i:
-                    assert taken, "the console's stream was cut"
+                    assert taken or not console, "the console's stream was cut"
                     made[0] += due[0] >= late
             due[0] += 0.25
         clock.t = until
 
     def request(method, path, body, timeout=None):
         took = 0.05 + len(json.dumps(body)) / rate
+        if spikes and clock.t >= 20:
+            took += spikes.pop()
         capture(clock.t + min(took, livelane.POST_TIMEOUT_S))
         if took > livelane.POST_TIMEOUT_S:
             got[1] += 1
             raise OSError("timed out")
+        out["phones"] += sum(len(s["chunks"]) for s in body["streams"] if s["sid"].startswith("p25:"))
         got[0] += sum(c["seq"] >= late * 4 for s in body["streams"] if s["sid"].startswith(mine) for c in s["chunks"])
         return {"ok": True}
 
@@ -182,6 +190,7 @@ def uplink(phones: int, rate: int = 60_000, secs: float = 60.0, late: float = 5.
         t = clock.t
         ln.send_once(client)
         capture(max(clock.t, t + livelane.POST_EVERY_S))
+    out["cut"] = ln.counts["cut"]
     return got[0], made[0], got[1]
 
 
@@ -190,6 +199,44 @@ def test_on_a_slow_uplink_a_console_gets_what_it_gets_alone():
     assert failed == 0 and alone >= of - 2
     beside, of, failed = uplink(7)
     assert beside >= of - 4 and failed <= 1, (beside, of, failed)
+
+
+def test_one_slow_post_with_no_console_cuts_no_phones_stream():
+    calm, spiked = {}, {}
+    uplink(7, rate=2_000_000, console=False, out=calm)
+    uplink(7, rate=2_000_000, console=False, spike=1.5, out=spiked)
+    assert spiked["cut"] == 0 and spiked["phones"] >= calm["phones"] * 0.98, (calm, spiked)
+
+
+def test_one_slow_post_beside_a_console_cuts_only_the_lowest():
+    calm, spiked = {}, {}
+    uplink(7, rate=2_000_000, out=calm)
+    got, of, failed = uplink(7, rate=2_000_000, spike=1.5, out=spiked)
+    assert got >= of - 2 and not failed
+    assert 1 <= spiked["cut"] <= 2 and spiked["phones"] >= calm["phones"] * 0.9, (calm, spiked)
+
+
+@pytest.mark.parametrize("second, took, cut", [(True, 1.5, 3), (False, 3.5, 3), (False, 1.5, 1), (False, None, 3)])
+def test_what_cuts_every_phones_stream(second, took, cut):
+    st = Station()
+    st.ask(consoles=["fm:FG9"], phones=FILL[:3])
+    st.fill(FILL[:3])
+    if second:
+        st.lane._posted(1.5, False)
+        st.clock.t += 2
+    st.lane._posted(took or 0.1, took is None)
+    assert st.lane.counts["cut"] == cut
+
+
+def test_a_console_coming_on_in_a_slow_spell_cuts_every_phones_stream_at_once():
+    st = Station()
+    st.ask(phones=FILL[:3])
+    st.fill(FILL[:3])
+    st.lane._posted(1.5, False)
+    assert st.lane.counts["cut"] == 0
+    st.clock.t += 2
+    st.ask(consoles=["fm:FG9"], phones=FILL[:3])
+    assert st.lane.admit({"sid": "c", "kind": "fm", "key": "fm:FG9"}) and st.lane.counts["cut"] == 3
 
 
 def test_a_quick_uplink_carries_every_phones_stream():
@@ -288,9 +335,12 @@ def test_at_random_a_consoles_transmission_is_never_lost_to_a_phone(seed):
     random. No console's stream is refused or cut while a phones' one holds a slot, and a console's transmission still
     on the air has its stream within a second (but while the uplink has new streams paused)."""
     r = random.Random(seed)
-    st = Station()
-    labels = [f"C{i}" for i in range(12)]
-    keys = [f"fm:{x}" for x in labels]
+    st = Station(lambda label: "paging" if label in ("C0", "C1") else "traffic")
+    labels = [f"C{i}" for i in range(10)]
+    tgs = list(range(9001, 9007))
+    p25 = [f"p25:county:{t}" for t in tgs]
+    keys = [f"fm:{x}" for x in labels] + p25
+    talking: dict[int, str] = {}                                    # talkgroup -> the lane's sid, while it has one
     st.ask(phones=keys)
     pending, missing, quiet_from = None, {}, 0.0
 
@@ -332,6 +382,17 @@ def test_at_random_a_consoles_transmission_is_never_lost_to_a_phone(seed):
             pending = None
         else:
             st.ask(st.consoles, st.phones)                          # (the lease renewed)
+        for tg, key in zip(tgs, p25):                              # (as livep25 offers them: admit, chunk, close)
+            if tg in talking:
+                if r.random() < 0.05:
+                    ln.close(talking[tg])
+                    ln.end(talking.pop(tg), {"outcome": "dropped", "clips": []})
+                else:
+                    ln.chunk(talking[tg], chunk(int(st.clock.t * 4) % 100000))
+            elif r.random() < 0.04 and st.want.wants(key):
+                sid = f"tg{tg}-{int(st.clock.t * 100)}"
+                if ln.admit({"sid": sid, "kind": "p25", "key": key, "emergency": r.random() < 0.05}):
+                    talking[tg] = sid
         if r.random() < 0.3:
             st.lane.send_once(client)
         st.step(r.randrange(1, 12))
@@ -343,7 +404,7 @@ def test_at_random_a_consoles_transmission_is_never_lost_to_a_phone(seed):
         phones = [s for s in held if st.want.level(s.meta["key"]) < NORMAL]
         if st.lane.paused() or st.lane._slow:
             quiet_from = st.clock.t + 1.0
-        for x, k in zip(labels, keys):
+        for x, k in zip(labels, keys[:len(labels)]):
             sq = st.sqs[x]
             if k in st.consoles and sq.open and st.clock.t >= quiet_from and not st.flowing(k):
                 since = missing.setdefault(k, st.clock.t)

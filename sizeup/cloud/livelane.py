@@ -36,10 +36,14 @@ stream ranks by (level, kind), as the hub's does (sizeup/cloud/liveaudio.py _ran
 A new stream of a higher rank takes the place of the newest of the lowest rank (its end goes as "lost": the listener
 falls back to the clip; it is never marked closed, #1063); at an equal rank the running ones stay and the new one is
 refused.
-A slow uplink is the phones' to give way on: after a POST that failed or took over SLOW_POST_S (or one in flight that
-long) every phones' stream is cut (`lost`: its recording comes as usual) and none is admitted for PHONE_HOLD_S after
-the last such POST; then one, and one more every PHONE_RAMP_S, so an uplink that carries few of them loses little
-finding out. A console's stream that finds new streams paused is admitted if that cut made room for it.
+A slow uplink is the phones' to give way on, while a console wants any channel (a key at Normal or above): after one
+POST over SLOW_POST_S no new phones' stream is admitted and the lowest one is cut, one more after each POST still over
+DRAINED_POST_S, until one is under it. After a failed POST, one over STRICT_POST_S or a second slow one within
+SLOW_AGAIN_S, and at once for a console that starts wanting something in such a spell, every phones' stream is cut
+(`lost`: its recording comes as usual) and none is admitted for PHONE_HOLD_S after the last; then one, and one more
+every PHONE_RAMP_S, so an uplink that carries few of them loses little finding out. With no console wanting anything
+the phones' streams only meet the pause, as any stream. A console's stream that finds new streams paused takes the
+lowest phones' one's place.
 
 The uplink at the cap (measured, tests/test_livelane_tiers.py): 8 streams of 16-bit PCM are ~180 KB/s (~1.45 Mbit/s)
 in the POSTs' JSON with base64, ~45 KB a POST; the worst POST (every queue full after a 2 s stall) ~350 KB, built in
@@ -84,7 +88,9 @@ STT_MIN_EVERY_S = 1.0           # the STT lane's floor under a live backlog
 TIERS = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # the kind, at the cap after the level (the hub's KIND_RANK)
 PRIORITY, NORMAL = 2, 1         # a wanted key's level (live_want.priority, or an emergency on it); 0: not wanted
 PHONE_EMERGENCY, PHONE_FIRST, PHONE = 0.9, 0.75, 0.5    # (#1291) a key only phones want (an emergency on it first)
-PHONE_HOLD_S, PHONE_RAMP_S = 10.0, 3.0      # phones' streams off after a slow POST; then one more every PHONE_RAMP_S
+PHONE_HOLD_S, PHONE_RAMP_S = 10.0, 3.0      # phones' streams all off this long; then one more every PHONE_RAMP_S
+STRICT_POST_S, SLOW_AGAIN_S = 3.0, 10.0     # a POST over the one, or a second slow one within the other: all of them
+DRAINED_POST_S = 2 * POST_EVERY_S           # after one slow POST: one under this, the backlog is gone
 WANT_LOG_WINDOW_S, WANT_LOG_BURST = 60.0, 6    # LiveWant's log lines: at most this many of a kind a minute
 WANT_LOG_KEYS = 12              # ... and the first this many channels of a change
 
@@ -185,6 +191,11 @@ class LiveWant:
     def has_phones(self) -> bool:
         return bool(self._set[3])
 
+    def has_console(self) -> bool:
+        """A console wants some channel now (a key at Normal or above)."""
+        keys, until, _prio, low = self._set
+        return len(keys) > len(low) and self.clock() < until
+
     def wants(self, key: str) -> bool:
         keys, until = self._set[:2]
         return key in keys and self.clock() < until
@@ -247,6 +258,9 @@ class LiveLane:
         self._slow = False
         self._phones_from: float | None = None    # phones' streams are held off until then (None: never were)
         self._gave_way: dict[str, None] = {}      # sids cut or stopped while phones' (GAVE_WAY at most)
+        self._slow_at: float | None = None        # the last POST that was slow or failed
+        self._mild = False                        # one slow POST beside a console: until its backlog is gone
+        self._console = False                     # a console wanted something when last looked
         self.off = False                # the hub answered 404: no route (until the caps change)
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
                        "refused_paused": 0, "refused_unwanted": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
@@ -278,7 +292,7 @@ class LiveLane:
 
     def blames_phones(self) -> bool:
         """A refusal now may be the phones' doing (the uplink was slow while they were wanted): worth asking again."""
-        return self._phones_from is not None and self.want.has_phones() and self.clock() < self._phones_from + PHONE_HOLD_S
+        return self.want.has_phones() and self._slow_spell()
 
     def _phones_slots(self) -> int:
         """How many phones' streams may flow now."""
@@ -310,26 +324,63 @@ class LiveLane:
         s.q.clear()
         self.counts["cut"] += 1
 
-    def _congested(self) -> int:
-        """(lock held) The uplink is slow: the phones' streams give way, and stay off for PHONE_HOLD_S. Returns how
-        many that had audio flowing were cut."""
-        self._phones_from = self.clock() + PHONE_HOLD_S
-        return self._cut_phones()
+    def _slow_spell(self) -> bool:
+        return self.paused() or (self._slow_at is not None and self.clock() - self._slow_at < SLOW_AGAIN_S)
 
-    def _cut_phones(self) -> int:
+    def _look_for_console(self) -> None:
+        """(lock held) None wanting anything: the phones' streams are held to nothing. One coming on in a slow spell:
+        all of them go at once."""
+        has = self.want.has_console()
+        came, self._console = has and not self._console, has
+        if not has:
+            self._phones_from, self._mild = None, False
+        elif came and self._slow_spell():
+            self._congested()
+
+    def _posted(self, took: float, failed: bool) -> None:
+        """(lock held) What a POST's time says about the phones' streams."""
+        self._look_for_console()
+        now, slow = self.clock(), failed or took > SLOW_POST_S
+        again = self._slow_at is not None and now - self._slow_at < SLOW_AGAIN_S
+        if slow:
+            self._slow_at = now
+        if not self._console:
+            return
+        if failed or took > STRICT_POST_S or (slow and again):
+            self._congested()
+        elif slow:
+            self._mild = True
+            self._cut_lowest_phones()
+        elif self._mild:
+            if took > DRAINED_POST_S:
+                self._cut_lowest_phones()
+            else:
+                self._mild = False
+
+    def _cut_lowest_phones(self) -> bool:
+        """(lock held) The lowest ranked phones' stream with audio flowing (its newest) is cut."""
+        up = [s for s in self._streams.values() if self._holds_slot(s) and self._is_phones(s.meta)]
+        if not up:
+            return False
+        self._cut(min(up, key=lambda s: (self._rank(s.meta, s.tier), -s.since)))
+        return True
+
+    def _congested(self) -> None:
+        """(lock held) Every phones' stream gives way, and they stay off for PHONE_HOLD_S."""
+        self._phones_from, self._mild = self.clock() + PHONE_HOLD_S, False
+        self._cut_phones()
+
+    def _cut_phones(self) -> None:
         """(lock held)"""
-        n = 0
         for s in self._streams.values():
             if s.silent or not self._is_phones(s.meta):
                 continue
             if self._holds_slot(s):
-                n += 1
                 self._cut(s)
             elif s.q or (s.end is None and s.closed_at is None):    # (ended or closed, its audio not all gone yet)
                 self._discard(s, len(s.q))
                 s.q.clear()
                 s.end, s.end_at = {"outcome": "lost", "clips": []}, self.clock()
-        return n
 
     def _rank(self, meta: dict, tier: int) -> tuple[float, int]:
         """(#1036) A stream's place at the cap, from the want now: (its key's level, its kind's tier). An emergency
@@ -365,15 +416,20 @@ class LiveLane:
                 self.counts["refused_unwanted"] += 1
                 self.last_refusal = "its key is not wanted now"
                 return False
-            if self._slow and self._inflight is None and not self._will_post():
-                self._slow = False      # (nothing left to post: no quick POST would ever come to lift the pause)
+            if (self._slow or self._mild) and self._inflight is None and not self._will_post():
+                self._slow = self._mild = False     # (nothing left to post: no quick POST would ever come to lift them)
+            self._look_for_console()
             if self.paused():
-                # (only a console's is let in, and only for phones' streams cut now: the uplink carries no more)
-                if not self._congested() or mine[0] < NORMAL:
+                # (only a console's is let in, and only in a phones' one's place: the uplink carries no more)
+                if mine[0] < NORMAL or not self._cut_lowest_phones():
                     self.counts["refused_paused"] += 1
                     self.last_refusal = "a slow uplink: new streams paused"
                     return False
             active = [s for s in self._streams.values() if self._holds_slot(s)]
+            if mine[0] < NORMAL and self._mild:
+                self.counts["refused_paused"] += 1
+                self.last_refusal = "a slow uplink: phones' streams held off"
+                return False
             if mine[0] < NORMAL and sum(self._is_phones(s.meta) for s in active) >= self._phones_slots():
                 if self._phones_slots() < MAX_STREAMS:
                     self.counts["refused_paused"] += 1
@@ -486,6 +542,7 @@ class LiveLane:
                     self._discard(s, 1)
                 if s.end is not None and now - s.end_at > END_KEEP_S:
                     del self._streams[sid]
+            self._look_for_console()
             if self._phones_from is not None and now < self._phones_from:
                 self._cut_phones()          # (one a console left to the phones since)
             if waited > EVENT_YIELD_S:
@@ -551,7 +608,7 @@ class LiveLane:
             self._slow = took > SLOW_POST_S
             if getattr(e, "status", None) != 404:
                 with self._lock:
-                    self._congested()
+                    self._posted(took, True)
             self.counts["failed"] += n
             self.counts["post_errors"] += 1
             if getattr(e, "status", None) == 404:
@@ -562,9 +619,8 @@ class LiveLane:
         self._inflight = None
         self._idle.set()
         self._slow = took > SLOW_POST_S
-        if self._slow:
-            with self._lock:
-                self._congested()
+        with self._lock:
+            self._posted(took, False)
         self.last_post_s = took
         self.counts["posts"] += 1
         self.counts["sent"] += n

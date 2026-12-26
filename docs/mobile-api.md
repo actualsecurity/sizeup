@@ -1149,9 +1149,12 @@ console hears are never changed by phones, and count no phone's Priority. A cons
 transmission was refused or cut as a phones' gets it from that moment. A phones' transmission that gets no slot, or
 loses it, comes as its recording.
 
-**A slow uplink is the phones' first.** After a post that failed or took over 1 s the station cuts every phones' stream,
-admits none for 10 s, then one, and one more every 3 s. A phone hears nothing live meanwhile (the recordings come as
-usual) and `waiting` does not say so: the hub does not see it.
+**A slow uplink is the phones' first, beside a console.** While a console wants any channel: after one post over 1 s the
+station admits no new phones' stream and cuts the lowest until the backlog is gone; after a failed post, one over 3 s or
+a second slow one within 10 s (and at once for a console that starts listening in such a spell) it cuts every phones'
+stream, admits none for 10 s, then one, and one more every 3 s. A stream cut is heard as its recording, and `waiting`
+does not say so: the hub does not see it. With no console listening, phones' streams only meet the lane's ordinary pause
+of new streams.
 
 **`waiting`.** The station refuses such a transmission before it sends anything, so the hub judges by the streams it
 has. A channel is named only once, for 8 s without a break, all the station's slots have had audio flowing, none of them
