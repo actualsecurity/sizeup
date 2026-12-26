@@ -104,6 +104,10 @@ class Reads:
         """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
         return getattr(self._cad, "responders", None)
 
+    def profiles(self):
+        """Settings' app_* methods (#1273, sizeup/cad/settings.py), or None with `profiles` off."""
+        return self._cad.settings if getattr(self._cad, "profiles", False) else None
+
     def rigs(self):
         """Rig location from a phone (#1285, sizeup/cad/rigs.py); its writes are its own, never a call or a unit."""
         return getattr(self._cad, "rigs", None)

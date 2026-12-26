@@ -34,7 +34,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
-  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273)), never their rank,
     qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
@@ -1955,7 +1955,7 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 **Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
-firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
 **Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
@@ -2015,7 +2015,7 @@ stays, for a client built before this.
 
 ---
 
-### 10.5 Profiles and titles (#1273, spec only)
+### 10.5 Profiles and titles (#1273)
 
 Everyone who signs in has a profile: the person in Settings > Users, with four more things.
 
@@ -2050,8 +2050,6 @@ Only admins set ranks, qualifications and app roles, and edit the two title list
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
 going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
-
-The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
 
 ---
 

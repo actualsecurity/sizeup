@@ -40,6 +40,8 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "the person's own answer for a call, kept in hub.sqlite (#567): no incident, unit or chronology changes",
     ("PUT", "/api/v1/me/duty"):
         "the person's own duty, kept in hub.sqlite (#567): nothing of the CAD changes",
+    ("PUT", "/api/v1/me/profile"):
+        "the person's own company, one column of their own row on the user list, audited (#1273): no call, unit or role",
     ("PUT", "/api/v1/me/rig/position"):
         "where the person's own rig is, held in memory (#1285): no call, unit status or chronology changes",
     ("PUT", "/api/v1/me/rig/phone"):
@@ -60,7 +62,9 @@ def make_v1(cad):
     cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True}
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
+             "profiles": True}
+    cad.profiles = True
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -130,7 +134,7 @@ FAIL_CLOSED = {"/api/v1/changes", "/api/v1/stream"}
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
+             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/me/profile": "", "/api/v1/duty": "", "/api/v1/channels": "",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
@@ -165,7 +169,7 @@ def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token):
             assert status == 503, (path, status)
             continue
         # (responder status is for the people on the list; an unknown email can't sign in, and is refused here too)
-        refused = token == "Bearer t-inactive" or (token == "Bearer t-unknown" and path.endswith(("/responders", "/duty")))
+        refused = token == "Bearer t-inactive" or (token == "Bearer t-unknown" and path.endswith(("/responders", "/duty", "/profile")))
         assert status in ((403,) if refused else (200, 404)), (path, status)
         if "999999" not in path:
             assert status == (403 if refused else 200), path

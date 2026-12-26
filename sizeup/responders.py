@@ -49,6 +49,7 @@ import time
 from contextlib import contextmanager
 from typing import Callable, NamedTuple, Protocol
 
+from sizeup.cad import profiles
 from sizeup.fence import FencedWrite, refuse
 
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
@@ -344,13 +345,25 @@ class CadPeople:
     """The active people, by id (operators.id as text): {id, name, callsign}. Never an email: a person nobody has
     named has an empty name. Operator rows are never deleted, so "removed" is "deactivated"."""
 
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, cad=None):
+        self.store, self.cad = store, cad          # cad: for profiles (#1273), where they are on
 
     def active(self) -> dict[str, dict]:
-        rows = self.store.q("SELECT id, name, callsign FROM operators WHERE active = 1")
+        """With profiles on, each also has their company, rank and quals, where there is something to say."""
+        titled = self._titled()
+        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals' if titled else ''} FROM operators "
+                            "WHERE active = 1")
+        have = self.cad.settings.profile_lists() if titled else None
         return {str(r["id"]): {"id": str(r["id"]), "name": "" if "@" in r["name"] else r["name"],
-                               "callsign": r["callsign"]} for r in rows}
+                               "callsign": r["callsign"], **(profiles.person_fields(r, have) if titled else {})}
+                for r in rows}
+
+    def quals(self) -> list[dict]:
+        """The admins' qualifications in their order; [] with profiles off."""
+        return self.cad.settings.profile_lists()["quals"] if self._titled() else []
+
+    def _titled(self) -> bool:
+        return self.cad is not None and self.cad.profiles
 
 
 class CadRigs:
@@ -747,8 +760,23 @@ class Responders:
         choice = self._rig_choice(me, iid) if call.open else None
         return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
                 "mine": next((x for x in items if x["person"]["id"] == me), None),
+                **self._qual_counts(people, items),
                 **({"rig_choice": choice} if choice is not None else {}),
                 "last_seq": self._last_seq(me, device)}
+
+    def _qual_counts(self, people: dict, items: list[dict]) -> dict:
+        """{qual_counts} (#1273): of those coming, how many have each qualification some active member has, and how many
+        of those are going to the station; {} with profiles off or nobody qualified."""
+        held = {q["id"] for p in people.values() for q in p.get("quals", ())}
+        quals = [q for q in (self.people.quals() if held else []) if q["id"] in held]
+        if not quals:
+            return {}
+        coming = [(x["to"], {q["id"] for q in x["person"].get("quals", ())}) for x in items
+                  if x["status"] in ("responding", "arrived")]
+        return {"qual_counts": [{"id": q["id"], "short": q["short"], "name": q["name"],
+                                 "coming": sum(q["id"] in has for _, has in coming),
+                                 "to_station": sum(q["id"] in has and to == "station" for to, has in coming)}
+                                for q in quals]}
 
     def _answers(self, iid: int, people: dict) -> tuple[Call, list[dict], dict]:
         """(the call, the answers as shown, their counts). Reads only."""

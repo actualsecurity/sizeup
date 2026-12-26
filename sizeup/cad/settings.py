@@ -4531,6 +4531,44 @@ class Editor:
         self._assign(rows[0], {"company": body.get("company")}, str(body.get("operator") or "")[:OPERATOR_MAX])
         return self.my_profile(email)
 
+    # -- the app's (/api/v1, sizeup/api/v1/profiles.py): the person is the signed-in device's, on the list and active
+
+    def app_profile(self, email: str) -> dict | None:
+        """schemas/MyProfile.yaml without `rev`: {person, companies: [{id, name, home: DutySite | None}]}. None: not on
+        the list, or deactivated."""
+        row = self._app_row(email)
+        if row is None:
+            return None
+        have, homes = self.profile_lists(), {s["id"]: s for s in profiles.sites()}
+        return {"person": {"id": str(row["id"]), "name": "" if "@" in row["name"] else row["name"],
+                           "callsign": row["callsign"] or "", **profiles.person_fields(row, have)},
+                "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"))}
+                              for c in have["companies"]]}
+
+    def app_set_company(self, email: str, company: str) -> bool | None:
+        """The person's own company ("": none), nothing else of theirs. False: no such company; None: not on the list,
+        or deactivated. Neither changes anything."""
+        with self.store.lock:                      # (the list and the row as they are when it is written)
+            row = self._app_row(email)
+            if row is None:
+                return None
+            try:
+                self._assign(row, {"company": company}, row["name"][:OPERATOR_MAX])
+            except CadError:
+                return False
+        return True
+
+    def app_role_of(self, email: str) -> str:
+        """The person's app role ("firefighter" until an admin says otherwise), for them alone."""
+        row = self.known_person(email)
+        rows = self._profile_rows(" WHERE id = ?", (row["id"],)) if row else []
+        return rbac.app_role_of(rows[0]["app_role"] if rows else "")
+
+    def _app_row(self, email: str) -> dict | None:
+        who = self.known_person(email)                               # (never adds anyone: not person())
+        return who and self.store.one("SELECT id, name, callsign, company, rank, quals, app_role FROM operators "
+                                      "WHERE id = ? AND active = 1", (who["id"],))
+
     def _assign(self, row: dict, want: dict, op: str) -> None:
         """One person's company / rank / quals / app_role, those want names, checked; audited as Users."""
         have = self.profile_lists()

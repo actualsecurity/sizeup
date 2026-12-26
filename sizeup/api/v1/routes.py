@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, push, reads, responding, rigs, stream
+from . import API_VERSION, changes, incoming, profiles, push, reads, responding, rigs, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -83,8 +83,9 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     hides what the role may not do (role and tier: /api/cad/whoami's `may` and `tier`)."""
     p = ctx.principal
     may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
+    settings = ctx.reads.profiles() if ctx.reads is not None and (ctx.features or {}).get("profiles") else None
     return 200, {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
-                 "device_id": p.device}
+                 "device_id": p.device, **({"app_role": settings.app_role_of(p.email)} if settings else {})}
 
 
 ROUTES: list[Route] = [
@@ -121,6 +122,9 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
     Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
+    # profiles (#1273): one's own, and the company is all that is written
+    Route("GET", "/api/v1/me/profile", profiles.get_profile, "device", "profiles", "read"),
+    Route("PUT", "/api/v1/me/profile", profiles.put_profile, "device", "profiles", "read"),
     # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),

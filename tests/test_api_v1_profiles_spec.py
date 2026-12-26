@@ -1,14 +1,16 @@
-"""The profile spec (#1273), agreed before its handler: its path is not in openapi.yaml yet, so it is added to a copy and
-held to the same rules as the responder paths. The handler's pull request moves it into openapi.yaml."""
+"""The profile spec (#1273): its path, held to the same rules as the responder paths. (What the hub answers:
+tests/test_api_v1_profiles.py.)"""
 from __future__ import annotations
 
+from tests import openapi_spec as oas
 from tests.test_api_v1_responders_spec import check, errors, load
 
-PENDING = {"/api/v1/me/profile": "me-profile"}
+SERVED = {"/api/v1/me/profile": "me-profile"}
 
 
-def test_the_pending_spec_is_valid_and_its_examples_fit():
-    check(PENDING)
+def test_the_spec_is_valid_and_its_examples_fit():
+    assert set(SERVED) <= set(oas.spec()["paths"])
+    check(SERVED)
 
 
 def test_the_app_writes_the_company_and_nothing_else():
