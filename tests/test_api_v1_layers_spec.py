@@ -1,6 +1,4 @@
-"""The map layers spec (#565), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that and
-the served routes the same set), so they are added to a copy here. The handler's pull request moves them into
-openapi.yaml."""
+"""The map layers spec (#565): its paths are served (tests/test_api_v1_layers.py), and hold to these rules."""
 from __future__ import annotations
 
 import yaml
@@ -9,7 +7,7 @@ from openapi_spec_validator import validate
 
 from tests import openapi_spec as oas
 
-PENDING = {"/api/v1/layers": "layers", "/api/v1/layers/{key}": "layer"}
+PATHS = {"/api/v1/layers": "layers", "/api/v1/layers/{key}": "layer"}
 
 
 def load(rel: str):
@@ -21,18 +19,16 @@ def errors(schema, value) -> list[str]:
     return [e.message for e in Draft202012Validator(schema).iter_errors(value)]
 
 
-def test_the_pending_paths_are_valid_and_only_read():
+def test_the_paths_are_in_the_spec_and_only_read():
     doc = oas.spec()
-    doc["paths"].update({path: load(f"paths/{name}.yaml") for path, name in PENDING.items()})
     validate(doc)
-    for path in PENDING:
+    for path in PATHS:
         assert set(doc["paths"][path]) == {"get"}, path
         assert "security" not in doc["paths"][path]["get"], path      # the document's: a device's token, never none
-    assert not any(p.startswith("/api/v1/layers") for p in oas.spec()["paths"])
 
 
 def test_a_read_says_nothing_about_where_the_phone_is():
-    for path, name in PENDING.items():
+    for path, name in PATHS.items():
         params = load(f"paths/{name}.yaml")["get"]["parameters"]
         assert {(p["name"], p["in"]) for p in params} <= {("key", "path"), ("If-None-Match", "header")}, path
 
