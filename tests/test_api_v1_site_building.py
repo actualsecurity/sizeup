@@ -125,3 +125,18 @@ def test_an_outline_that_cannot_be_read_leaves_the_rest_of_the_site_read(v1, cad
     status, got = get_site(v1, "jordan", INSIDE)
     assert status == 200 and got["failed"] == ["building"] and got["points"] == [], got
     assert (got["building"]["match"], got["building"]["outline"]) == ("none", None)
+
+
+def test_a_point_moved_from_the_app_keeps_a_building_with_no_address_in_the_neighbours_outline(v1, cad):
+    cad.gis = fake_gis(parcels=(102,))                       # 100 has no address, 102 has one
+    p = point(v1, cad, **INSIDE, site=INSIDE)
+    assert change(v1, "points", p["id"], version=1, lat=lat_of(102), lon=LON)[0] == 200
+    assert filed(row(cad, "preplan_points", p["id"])) == ("", "buildings/7100")
+
+
+def test_a_point_moved_from_the_app_keeps_its_address_over_another_building(v1, cad):
+    cad.gis = fake_gis()
+    p = point(v1, cad, **INSIDE, site=INSIDE)
+    assert change(v1, "points", p["id"], version=1, lat=lat_of(102), lon=LON)[0] == 200
+    moved = row(cad, "preplan_points", p["id"])
+    assert filed(moved) == (KEY, "buildings/7100") and moved["lat"] == round(lat_of(102), 7)

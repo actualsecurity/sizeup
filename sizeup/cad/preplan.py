@@ -690,24 +690,24 @@ class Preplan:
             f["active"] = 1
         elif act:
             raise CadError("action: delete or restore")
-        there = ("lat" in body or "lon" in body) and self._point(
-            {"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])}) == (p["lat"], p["lon"])
-        if ("lat" in body or "lon" in body or "link" in body) and not (body.get("_near") and there):
+        if "lat" in body or "lon" in body or "link" in body:
             lat, lon = self._point({"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])})
             moved = (lat, lon) != (p["lat"], p["lon"])
-            if moved and body.get("_near"):
-                # near where it was first put (the app can't walk a point away from its building); the website's move is free
-                at = (p["site_lat"], p["site_lon"]) if p["site_lat"] is not None else (p["lat"], p["lon"])
-                if addrkey.meters(at[0], at[1], lat, lon) > body["_near"]:
-                    raise CadError(f"Within {body['_near']:.0f} m of the building")
-                f.update(site_lat=at[0], site_lon=at[1])
-            elif moved:
-                f.update(site_lat=None, site_lon=None)
-            a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"), 0.0 if body.get("_near") else NEAR_M)
-            if body.get("_near") and a["link"] == "call":                  # still its building: the outline it had
-                a = {**a, "building_ref": a["building_ref"] or p["building_ref"]}
-            f.update(lat=lat, lon=lon, cell=cell_of(lat, lon), bldg_key=a["bldg_key"], addr_key=a["addr_key"],
-                     building_ref=a["building_ref"], link=a["link"], addr_label=a["addr_label"][:200])
+            f.update(lat=lat, lon=lon, cell=cell_of(lat, lon))
+            if body.get("_near"):
+                # the app's: filed where it was, whatever outline the new spot is in, and near where it was first put
+                # (the app can't walk a point away from its building); the website's move is free and files it again
+                if moved:
+                    at = (p["site_lat"], p["site_lon"]) if p["site_lat"] is not None else (p["lat"], p["lon"])
+                    if addrkey.meters(at[0], at[1], lat, lon) > body["_near"]:
+                        raise CadError(f"Within {body['_near']:.0f} m of the building")
+                    f.update(site_lat=at[0], site_lon=at[1])
+            else:
+                if moved:
+                    f.update(site_lat=None, site_lon=None)
+                a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
+                f.update(bldg_key=a["bldg_key"], addr_key=a["addr_key"], building_ref=a["building_ref"], link=a["link"],
+                         addr_label=a["addr_label"][:200])
         changes = {k: v for k, v in f.items() if p[k] != v}
         now = self.cad.clock()
         if not changes:                  # already so (a send repeated after a lost answer too): never a conflict

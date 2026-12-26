@@ -1253,7 +1253,8 @@ other value is 404, and the app can use `lat` and `lon`.
 - **Which building it was** (`building` of `GET /api/v1/site`): `match` (`address`, `inside`, `nearest`, `none`), its
   `outline` to draw before anything is saved, and `choices`: the building found, and "Not on the map". An add may name
   one in `site.choice`. With none named, the building found is taken; a point in no outline is filed by its spot alone,
-  never under the nearest building's address. A choice the hub no longer offers there is 409 `building_changed`. The
+  never under the nearest building's address. A point moved from the app stays filed where it was. A choice the hub no
+  longer offers there is 409 `building_changed`. The
   outlines are read in one place (`sizeup/cad/buildings.py`), where our own buildings (#1181) go.
 - **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
   lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
