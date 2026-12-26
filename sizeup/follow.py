@@ -555,8 +555,9 @@ class Follow:
         """unit -> (key, fix) of the phone that gives its place: the first in the rig, or the next while that one is
         quiet. Two fresh ones too far apart: neither, until one says no or says yes."""
         now, out, feeding = self.cad.clock(), {}, self._feeding()
-        for unit in [u for u in self._clash if u not in feeding]:
-            del self._clash[unit]                       # its phones have gone: a later difference is a new one
+        for unit in list(self._clash):                  # (a copy, and no error if gone: several requests come here at once)
+            if unit not in feeding:
+                self._clash.pop(unit, None)             # its phones have gone: a later difference is a new one
         for unit, got in feeding.items():
             got.sort(key=lambda x: (x[0], x[2]))
             fresh = [x for x in got if not mapview.stale_position(x[3], now)]
