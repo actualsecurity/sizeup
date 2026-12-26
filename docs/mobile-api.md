@@ -965,7 +965,7 @@ Known limits:
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
 | Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
-| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565-spec-only)). Others (large or live) are not designed yet |
+| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565)). Others (large or live) are not designed yet |
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
@@ -1183,11 +1183,10 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   adding it for the app is the owner's decision.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
-### 5.3 Map layers (#565, spec only)
+### 5.3 Map layers (#565)
 
-The slow-changing points the web map shows that the app does not ship with. **Nothing here is served yet** and the
-paths are not in `openapi.yaml` (`tests/test_api_v1_layers_spec.py` holds them). Behind `reads`: every signed-in active
-person.
+The slow-changing points the web map shows that the app does not ship with (`sizeup/api/v1/layers.py`). Behind
+`reads`: every signed-in active person.
 
 | Endpoint | What |
 |---|---|
@@ -1197,8 +1196,8 @@ person.
 | Key | Points | Kinds | The hub's copy | About |
 |---|---|---|---|---|
 | `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
-| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 14 KB, 3 KB gzipped |
-| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 71 KB, 9 KB gzipped |
+| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 15 KB, 3 KB gzipped |
+| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 68 KB, 9 KB gzipped |
 
 - **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
   whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
