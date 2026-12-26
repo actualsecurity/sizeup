@@ -11,6 +11,11 @@ properties:
   type: {type: string, description: "The event type code (STRU)."}
   subtype: {type: string}
   emergency: {type: boolean}
+  notice:
+    type: boolean
+    description: >
+      An event type nobody responds to (Settings > Lists): show it apart from the calls and leave it out of their
+      number. Left out when false. Never on an emergency. Not to be worked out from the type. Not served yet.
   received_via: {type: string}
   priority: {type: [integer, "null"]}
   address: {type: string}
