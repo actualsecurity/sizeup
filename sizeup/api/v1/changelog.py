@@ -624,12 +624,13 @@ class RespondersFollow(_Timed):
         if svc is None or not self.on("responders") or not svc.responders.answered():
             return {}
         out: dict = {}
+        people = svc.responders.people.active()      # (once for the look, not once a call)
         with svc.responders.calls.once():
             listed = {str(i["id"]) for i in self.reads._cad.store.incidents_lean()}
             for iid in listed:
-                is_open, items = svc.responders.shown(int(iid))
+                is_open, items, quals = svc.responders.shown(int(iid), people)
                 if items or iid in heads:
-                    out[iid] = rev_of({"open": is_open, "items": items})
+                    out[iid] = rev_of({"open": is_open, "items": items, **quals})
                 if is_open:
                     due += [max(x["updated_at"], x["eta_at"] or 0) + RESPONDING_S
                             for x in items if x["status"] == "responding"]

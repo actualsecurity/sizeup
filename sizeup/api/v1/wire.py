@@ -73,7 +73,7 @@ def make_responders(cfg, app, switches, log=print) -> ResponderService | None:
     mdb, cad = getattr(app, "mdb", None), getattr(app, "cad", None)
     if mdb is None or cad is None:
         return None
-    responders = Responders(mdb, CadPeople(cad.store), CadCalls(cad.store), places=lambda: cad.firehouses,
+    responders = Responders(mdb, CadPeople(cad.store, cad), CadCalls(cad.store), places=lambda: cad.firehouses,
                             rigs=CadRigs(cad) if switches.allows("rig_choice") else None)
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     cad.responders = service
