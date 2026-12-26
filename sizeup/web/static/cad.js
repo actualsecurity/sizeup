@@ -736,6 +736,8 @@ function fillQueueItem(li, inc) {
   if (nl) li.append(nl);
   const ask = globalThis.DispatchMode && isOpen(inc) && DispatchMode.closeRow(inc, autoDeps());   // County in service: close? (#311)
   if (ask) li.append(ask);
+  const rel = globalThis.DispatchMode && isOpen(inc) && DispatchMode.releaseRow(inc, autoDeps());   // Mutual aid returned: release?
+  if (rel) li.append(rel);
   for (const p of nestedPages(inc.id)) li.append(nestedRow(p));   // a page that may be this call's second copy: "Same call?"
   if (inc.status === "queued") {
     if (inc.type_note) li.append(el("div", "qs warn", inc.type_note));
@@ -903,7 +905,8 @@ async function separateIncident(iid) {
 function queueExtra(i) {              // what the queue card shows from the call's summary (#217), for its signature
   const o = isOpen(i) ? callSummary(i.id) : null;
   const ask = i.auto && i.auto.close_pending ? i.auto.close_pending.id : null;    // County in service: close? (#311)
-  return o ? [o.radio, o.note, callLive(o).map((e) => [e.key, e.rig, e.channel, e.alias]), ask] : ask;
+  const rel = i.auto && i.auto.release_pending ? i.auto.release_pending.units.join() : null;
+  return o ? [o.radio, o.note, callLive(o).map((e) => [e.key, e.rig, e.channel, e.alias]), ask, rel] : [ask, rel];
 }
 function renderQueue() {
   const all = incidents().filter((i) => !isNested(i));       // a nested page is in its call's card (nestedRow)

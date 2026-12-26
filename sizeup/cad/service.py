@@ -659,6 +659,7 @@ class Cad:
         self.outside.heard(tid)                           # a mutual-aid unit's radio on one of our calls
         try:
             self.auto.on_hints(self.hints.consider(tid))
+            self.auto.on_radio_text(tid)                  # 60 Control sends mutual aid back: offered (mareturn.py)
         finally:
             try:
                 self.sources.consider_radio(tid)
@@ -741,6 +742,13 @@ class Cad:
         if isinstance(sid, bool) or not isinstance(sid, int):
             raise CadError("step: a number")
         return self.auto.undo(iid, sid, _text(body, "operator", OPERATOR_MAX))
+
+    def ma_return(self, iid: int, body: dict) -> dict:
+        """POST /api/cad/incident/<id>/ma-return {step, release, operator}: "Mutual aid returned: release?" answered."""
+        sid = body.get("step")
+        if isinstance(sid, bool) or not isinstance(sid, int):
+            raise CadError("step: a number")
+        return self.auto.ma_return(iid, sid, _bool(body, "release"), _text(body, "operator", OPERATOR_MAX))
 
     def _recheck_from(self, iid: int, units: list[dict]) -> None:
         """Units moved here from other calls: a call of theirs waiting to close goes ahead once its last unit is off (#311)."""
@@ -1957,17 +1965,28 @@ class Cad:
         status = _text(body, "status", 40) if body.get("status") is not None else ""
         if body.get("status") is not None and status not in self.lists.status_ids:   # '' or unknown
             self._add_check(iid, [], status)                     # "status: RS (Responding) or OL (On location)"
+        with self.auto._lock:                            # never between automation's look and its write (#1385)
+            return self._attach(iid, body, status, [self.store.unit(u["id"]) for u in units])
+
+    def _attach(self, iid: int, body: dict, status: str, units: list[dict]) -> dict:
         here = [u["name"] for u in units if iid in u["incident_ids"]]
-        if status and here:
-            raise CadError(f"Already on this event: {', '.join(here)}")
+        raced = [u for u in units if status and iid in u["incident_ids"] and u["response"] != "agency"
+                 and not u["placeholder"] and self.auto.just_put(iid, u["id"])]   # automation had it a moment before
+        if status and len(raced) != len(here):
+            raise CadError(f"Already on this event: {', '.join(n for n in here if n not in {u['name'] for u in raced})}")
+        if raced:
+            self._add_check(iid, raced, status)                  # Responding / On location only
         units = [u for u in units if u["name"] not in here]    # a plain attach: one already on it stays as it is
         start = {u["id"]: self._agency_start(u, status) for u in units if u["response"] == "agency"}
         if status and any(u["id"] not in start for u in units):
             self._add_check(iid, [u for u in units if u["id"] not in start], status)   # ours: Responding / On location only
         op = _text(body, "operator", OPERATOR_MAX, required=bool(status))
-        self._by_hand(iid, [u["id"] for u in units], op)
+        self._by_hand(iid, [u["id"] for u in [*units, *raced]], op)
         ours = [u["id"] for u in units if u["id"] not in start]
         moved, out = [], {}
+        for u in raced:
+            self.auto.add_heard(iid, u["id"], status, op)
+            out[u["name"]] = status
         if ours:
             moved += self.store.assign(iid, ours, op, attach=not status, status=status, by=PERSON)
             out.update({u["name"]: status for u in units if u["id"] in ours and status})

@@ -425,10 +425,13 @@ def test_moving_the_last_unit_to_another_call_lets_the_pending_close_go(rig):
 
 
 def test_an_incident_already_accepted_at_the_feeds_first_report_stays_manual(rig):
-    """M1: a page a person accepted (or a call from before this code) when the feed's first report reaches automation:
-    a baseline only, never tracked, nothing dispatched or replayed."""
+    """M1: a call accepted before this code (no record of who took it in: auto_early) when the feed's first report
+    reaches automation: a baseline only, never tracked, nothing dispatched or replayed. One accepted since is
+    tracked (#1385, test_early_accept.py)."""
     page = rig.page()
     rig.cad.accept(page["id"], {"operator": "Lt. Test"})
+    with rig.cad.store.tx() as db:
+        db.execute("DELETE FROM auto_early")
     rig.at(40)
     rig.feed.put("A1", type="ALARM/COMM", location="12 Example Ave", units=("E60", "L31"),
                  times={"dispatched": T0 + 30, "responding": T0 + 35})

@@ -5,10 +5,12 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                dispatching). Dispatchers and admins switch it (POST /api/cad/dispatch-mode); each switch is a Settings
                audit row (section "dispatch", key "dispatch_mode", who: the Access identity) and a log line. Kept in
                settings_overrides (section "dispatch_mode", key "mode", with who set it last; not set: the default)
-    tracked    an incident the feed reported while queued in 60 Control mode (auto_incidents.tracked_at). One first
-               reported in PCFD mode, or already accepted when the feed's first report came (an incident from before
-               this code, a page a person took in first), stays manual for good: that report is only its baseline. A
-               switch affects only what comes after it: every feed report is remembered as processed (auto_incidents.
+    tracked    an incident the feed reported while queued in 60 Control mode (auto_incidents.tracked_at), or a 60
+               Control page a person accepted in 60 Control mode before the feed's first report (auto_early; #1385),
+               when that report shows the call open and recent, no mode switch came since the event was made and it is
+               not "possibly the same as" an open one. Any other first reported in PCFD mode or already accepted (an
+               incident from before this code, one a person typed in: theirs, with no page or feed behind it) stays
+               manual for good: that report is only its baseline. A switch affects only what comes after it: every feed report is remembered as processed (auto_incidents.
                seen, with whose report it was: seen_src) in either mode, and automation applies only the change from
                the last report processed, so nothing reported while in PCFD mode is replayed after switching back.
                When another feed's report starts to rule the incident, its times and statuses become the baseline (not
@@ -72,6 +74,7 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
       source   every automatic step is an auto_steps row with its source (county | radio) and its timeline entry; each
                (but accept) is undone with one click (POST /api/cad/incident/<id>/auto-undo {step}), which marks the
                unit (or the close) as a person's
+    ma return  "Mutual aid returned: release R40?", one click, on a call made mutual aid for us (mareturn.py)
     full dept  a full department call with no rig named: the department's rigs put on, assumed until something says
                they went (sizeup/cad/fulldept.py)
     manual     a person's change wins: a unit a person dispatched, attached, set a status on, returned or had a radio
@@ -96,6 +99,7 @@ from string import ascii_uppercase
 import re
 
 from sizeup.cad.fulldept import FullDept
+from sizeup.cad.mareturn import MaReturn
 from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, assumed
@@ -103,10 +107,12 @@ from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, assumed
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
 DEFAULT = "60control"
+PAGE_SOURCE = "60 Control page"  # an event a page made (service.py _create_from_page)
 HAND_DISPATCH = "pcfd"            # the one mode a person dispatches in from this CAD
 NOT_HERE = "60 Control dispatching: switch to PCFD to dispatch"
 SECTION, KEY = "dispatch_mode", "mode"
 ASSIGN_WINDOW_S = 20 * 60.0
+JUST_S = 60.0                    # automation put it on this long ago: a person's "Add unit" raced it (add_heard)
 SOURCES = ("county", "radio")
 RANK = {"dispatched": 1, "enroute": 2, "onscene": 3}
 HINT_INTENTS = ("enroute", "onscene", "staging", "free", "quarters")
@@ -153,6 +159,10 @@ CREATE TABLE IF NOT EXISTS auto_runs (         -- co-runs: one call run in two o
   seen TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (incident_id, ref)
 );
+CREATE TABLE IF NOT EXISTS auto_early (        -- page events a person accepted in 60 Control mode before any feed
+  incident_id INTEGER PRIMARY KEY,              -- report: tracked when it comes (_early)
+  at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS auto_possibly (     -- incidents sources.py noted "possibly the same" (both ways)
   incident_id INTEGER NOT NULL,
   other_id INTEGER NOT NULL,
@@ -187,6 +197,7 @@ class AutoDispatch:
             if "full_ok" not in have:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN full_ok INTEGER")
         self.full = FullDept(self)
+        self.ma = MaReturn(self)
 
     # -- the mode --------------------------------------------------------------------------------------------------
 
@@ -288,6 +299,12 @@ class AutoDispatch:
                 first = self._on_feed(iid)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        try:
+            with self._lock:
+                if self.mode() == "60control":
+                    self.ma.on_feed(iid)                 # "mutual aid returned: release?" (mareturn.py)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: mutual aid returned: {type(e).__name__}")
         self._note_reports(iid)                          # the creation's version of each report (fulldept.py)
         self.sweep()                                     # full department rigs (fulldept.py)
         if first:                                        # the radio log's backfill: after, outside the lock (M3)
@@ -308,10 +325,11 @@ class AutoDispatch:
             return False
         seen = json.dumps(data, separators=(",", ":"))
         if first:
-            if self.store.incident(iid)["status"] != "queued":
-                # already accepted when the feed's first report reached automation (an incident from before this
-                # code, or a page a person took in first): manual for good, what the feed says now is only the
-                # baseline, nothing applied (M1)
+            inc = self.store.incident(iid)
+            if inc["status"] != "queued" and not (auto and self._early(inc, data)):
+                # already accepted when the feed's first report reached automation, and not a page a person just took
+                # in under this code (_early): manual for good, what the feed says now is only the baseline, nothing
+                # applied (M1)
                 with self.store.tx() as db:
                     db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src) "
                                "VALUES (?, NULL, ?, ?)", (iid, seen, src))
@@ -338,6 +356,30 @@ class AutoDispatch:
         with self.store.tx() as db:
             db.execute("UPDATE auto_incidents SET seen = ?, seen_src = ? WHERE incident_id = ?", (seen, src, iid))
         return first
+
+    def _early(self, inc: dict, data: dict) -> bool:
+        """An accepted event at the feed's first report that is tracked all the same (#1385): a 60 Control page a person
+        accepted in 60 Control mode under this code (auto_early), no mode switch since it was made, still open, the
+        report open and about now, and not "possibly the same as" an open call. False on any doubt or fault."""
+        iid = inc["id"]
+        try:
+            since = self._row()
+            if (inc["source"] != PAGE_SOURCE or inc["status"] not in ("pending", "active")
+                    or not self.store.one("SELECT 1 AS x FROM auto_early WHERE incident_id = ?", (iid,))
+                    or (since and inc["created_at"] < since["updated_at"]) or self._possibly_open(iid) is not None
+                    or self._over(data)):
+                return False
+            times = data.get("times") or {}
+            disp = times.get("dispatched") or (min(times.values()) if times else None)
+            r = self.store.one("SELECT first_seen FROM source_reports WHERE incident_id = ? AND source != ? AND "
+                               "merged_into = '' ORDER BY rank, first_seen LIMIT 1", (iid, PAGING))
+            seen = min(self.clock(), float(r["first_seen"])) if r and r["first_seen"] is not None else self.clock()
+            if seen - inc["created_at"] > ASSIGN_WINDOW_S:
+                return False
+            return disp is None or (seen - disp <= ASSIGN_WINDOW_S and inc["created_at"] - disp <= ASSIGN_WINDOW_S)
+        except Exception as e:  # noqa: BLE001 - manual, as before
+            self.log(f"CAD: dispatch mode: {type(e).__name__}")
+            return False
 
     def _co_runs(self, iid: int, src: str) -> list[tuple[str, dict, str]]:
         """The live reports of one source on the incident: two or more only for one call run in two of our towns
@@ -614,11 +656,55 @@ class AutoDispatch:
         try:
             with self._lock:
                 self._started(iid)
+                self._note_early(iid)
                 if self.mode() == "60control" and self.tracked(iid):
                     self._dispatch_listed(iid)
         except Exception as e:  # noqa: BLE001 - the accept stands whatever this does
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
         self.sweep()
+
+    def _note_early(self, iid: int) -> None:
+        """A page's event accepted in 60 Control mode with no feed report yet: kept, for the report to come (_early)."""
+        if self.mode() != "60control" or self._tracking(iid) is not None \
+                or self.store.incident(iid)["source"] != PAGE_SOURCE:
+            return
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO auto_early (incident_id, at) VALUES (?, ?)", (iid, self.clock()))
+
+    def on_radio_text(self, tid: str) -> None:
+        """A transcript: 60 Control sending mutual aid back offers the release (mareturn.py). Never raises."""
+        try:
+            with self._lock:
+                if self.mode() == "60control":
+                    self.ma.on_radio(tid)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: mutual aid returned: {type(e).__name__}")
+
+    def ma_return(self, iid: int, sid: int, release: bool, operator: str = "") -> dict:
+        """POST /api/cad/incident/<id>/ma-return: the offered release taken or dismissed."""
+        with self._lock:
+            out = self.ma.answer(iid, sid, release, operator)
+        if release:
+            self.recheck_close([iid])                    # the last unit off a call that waits to close (#311 N1)
+            self.cad.radiolog.units_soon(iid)
+            self.sweep()
+        return out
+
+    def just_put(self, iid: int, uid: int) -> bool:
+        """On this call since a moment ago by automation (never a person's): a person's "Add unit" made meanwhile is the
+        same thing said twice, not an error."""
+        return self.store.one("SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND "
+                              "a.cleared_at IS NULL AND a.assigned_at >= ? AND NOT EXISTS (SELECT 1 FROM hand_rigs h "
+                              "WHERE h.assignment_id = a.id)", (iid, uid, self.clock() - JUST_S)) is not None
+
+    def add_heard(self, iid: int, uid: int, status: str, operator: str) -> None:
+        """That "Add unit" (responding, on location) for a unit automation had just put on: the person's status, forward
+        only; theirs from now on."""
+        u = self.store.unit(uid)
+        if self._rank(status) > self._rank(u["status"]):
+            self.store.set_unit_status_on(uid, status, iid, operator, by=PERSON)
+        else:
+            self.store.assign(iid, [uid], operator, by=PERSON)      # already on: only firm, and a person's
 
     def _note_reports(self, iid: int) -> None:
         try:
@@ -1104,7 +1190,7 @@ class AutoDispatch:
                 raise CadError("already undone")
             L = self.store.lists
             inc = self.store.incident(iid)
-            if s["kind"] in ("accept", "close?"):
+            if s["kind"] in ("accept", "close?", "release?"):
                 raise CadError("an accepted event stays accepted: close it" if s["kind"] == "accept" else "nothing to undo")
             if s["unit"]:
                 at = self._marked_at(iid, f"unit:{s['unit']}")
@@ -1253,8 +1339,8 @@ class AutoDispatch:
                 steps.setdefault(s["incident_id"], []).append(
                     {"id": s["id"], "at": s["at"], "kind": s["kind"], "source": s["source"], "unit": s["unit"],
                      "status": s["status"], "text": s["text"], "event_id": s["event_id"], "undone": s["undone_at"] is not None,
-                     "undo": s["kind"] not in ("accept", "close?") and s["undone_at"] is None,
-                     "ask_close": s["kind"] == "close?"})
+                     "undo": s["kind"] not in ("accept", "close?", "release?") and s["undone_at"] is None,
+                     "ask_close": s["kind"] == "close?", "ask_release": s["kind"] == "release?"})
         for inc in incs:
             r = rows.get(inc["id"])
             st = steps.get(inc["id"], [])
@@ -1263,7 +1349,7 @@ class AutoDispatch:
                        and inc["id"] not in closed_by_hand)
             inc["auto"] = None if r is None and inc["id"] not in steps else {
                 "tracked": bool(r and r["tracked_at"] is not None), "paged_at": r["paged_at"] if r else None,
-                "steps": st, "close_pending": ask if pending else None}
+                "steps": st, "close_pending": ask if pending else None, "release_pending": self.ma.pending(inc, st)}
         return incs
 
     @staticmethod

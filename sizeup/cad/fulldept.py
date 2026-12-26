@@ -10,7 +10,8 @@ gets, so automation puts them on, as dispatched.
     when    the call's page is a full department with that department's own tones (not a role's alone); with no page for
             it, SILENT_S after its run's dispatch, a report listing only its placeholder. Within MAX_AGE_S of that
             dispatch, on a call opened while 60 Control mode and the switch were on, with no rig put on by hand before.
-            Never on a non-emergency event, a drill, mutual aid (the county's words or a page's) or a call with no type;
+            Never on a non-emergency event, a drill, mutual aid (the county's type or words, even under a person's
+            type, or a page's) or a call with no type;
             never once the county has it over
     pages   within REPEAT_S of the call's first page (that page, read again by the other speech engine, or repeated)
             the latest reading of a department decides, both ways: rigs named take its set off, a full department puts
@@ -470,10 +471,12 @@ class FullDept:
             done = [d for d in done if d not in off]
         if off or gone != away:
             self._save(iid, "on" if done else "narrowed", done, gone)
-        if done:
+        county_ma = any(self.auto.ma.county_says(r["data"], r["data"].get("source") or "") == "MA"
+                        for r in s.reports.get(iid, []))     # whatever type a person picked (#1385)
+        if done and not county_ma:
             self._pairs(iid, done)
             self._spare(iid, done)
-        if away_from or (pages and pages["mutual"]):
+        if away_from or county_ma or (pages and pages["mutual"]):
             return                               # mutual aid said on a page: we go with what is asked for
         want: dict[str, str] = {}
         if pages:
@@ -778,7 +781,7 @@ class FullDept:
             db.execute("INSERT OR REPLACE INTO auto_full (incident_id, state, depts, away, at) VALUES (?, ?, ?, ?, ?)",
                        (iid, state, json.dumps(depts if state == "on" else []), json.dumps(away), now))
             db.execute("UPDATE auto_incidents SET full_ok = 1 WHERE incident_id = ?", (iid,))
-        db.execute("UPDATE auto_steps SET incident_id = ? WHERE incident_id = ? AND kind IN ('full', 'swap', 'assign')",
+        db.execute("UPDATE auto_steps SET incident_id = ? WHERE incident_id = ? AND kind IN ('full', 'swap', 'assign', 'release?')",
                    (iid, old))
         # a unit on both calls: really on the old one, it is really on the kept one
         db.execute("UPDATE full_rigs SET firm_at = ? WHERE firm_at IS NULL AND assignment_id IN (SELECT k.id FROM "
