@@ -1829,8 +1829,11 @@ time, type, channel and words of each 60 Control page on the call, oldest first,
 nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228)): what the console's call shows, no
 more. The list is under the call's `rev`: nesting, Separate and Merge change it without touching the call's own row,
 and the change stream (#561) announces the call.
-A page clip on the call is listed however it was linked: one whose words named the call's address before the page was
-processed counts. A dismissed or merged card lists the page clips still linked to it, as any call does (`opened` only
+A clip put on the call as a page, by a person, or named by a page report on it is listed. One linked only because its
+words name the address is listed when it can be told to be this call's page (#1371): our tones and no other town said;
+tones nobody named, only when its words put it in the call's own town; the untoned voice half of our tones-only page.
+A clip with our tones that says no town is also listed when those tones are on one of the call's own pages (a repeat on a
+call out of town). Untoned talk is no page, and another event's page is never listed. A dismissed or merged card lists the page clips still linked to it, as any call does (`opened` only
 while the card still holds the report of the page that made it). If the hub cannot read the pages, `pages` is left out,
 not empty.
 
