@@ -4510,39 +4510,6 @@ class Editor:
         return self.store.q(f"SELECT id, name, email, role, active, company, rank, quals, app_role FROM operators{where} "
                             "ORDER BY name COLLATE NOCASE", args)
 
-    def profiles_page(self) -> dict:
-        have = self.profile_lists()
-        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()]}
-
-    def my_profile(self, email: str) -> dict:
-        """GET /api/cad/profile: the signed-in person's own, and the companies (home: the firehouse's name, or '')."""
-        email = self.person(email)["email"]
-        have = self.profile_lists()
-        rows = self._profile_rows(" WHERE email = ?", (email,))
-        row = rows[0] if rows else {}                                  # (a fenced task, an email not added yet)
-        homes = {s["id"]: s["name"] for s in profiles.sites()}
-        got = profiles.person_fields(row, have)
-        return {"company": got.get("company", {}).get("id", ""), "rank": got.get("rank"), "quals": got.get("quals", []),
-                "app_role": profiles.stored(row, have)["app_role"],
-                "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"), "")}
-                              for c in have["companies"]]}
-
-    def set_my_company(self, email: str, body: dict) -> dict:
-        """POST /api/cad/profile {company: id | ""}: the signed-in person's own company, never anyone else's (the email
-        is the verified sign-in's) and nothing else of theirs. A deactivated person: refused."""
-        if set(body) - {"company", "operator"}:
-            raise CadError("company only")
-        if "company" not in body:                  # ("" clears it; nothing said does not)
-            raise CadError("company: required")
-        st = self.standing(email)
-        if not (st["active"] or st["bootstrap"]):
-            raise TierRefused(f"{rbac.TITLE['active']} (your company)", "active", st["role"])
-        rows = self._profile_rows(" WHERE email = ?", (st["email"],))
-        if not rows:
-            raise CadError("not on the user list yet: try again")
-        self._assign(rows[0], {"company": body.get("company")}, str(body.get("operator") or "")[:OPERATOR_MAX])
-        return self.my_profile(email)
-
     # -- the app's (/api/v1, sizeup/api/v1/profiles.py): the person is the signed-in device's, on the list and active
 
     def app_profile(self, email: str) -> dict | None:
@@ -4576,12 +4543,45 @@ class Editor:
         have = self.profile_lists()
         role = profiles.stored(rows[0] if rows else {}, have)["app_role"]
         name = next((r["name"] for r in have.get("app_roles", ()) if r["id"] == role), None)    # (the admins' list, #1337)
-        return {"app_role": role, "app_role_name": name or profiles.APP_ROLE_NAMES.get(role, role)}
+        return {"app_role": role, "app_role_name": name or role.capitalize()}     # (before #1337: the three)
 
     def _app_row(self, email: str) -> dict | None:
         who = self.known_person(email)                               # (never adds anyone: not person())
         return who and self.store.one("SELECT id, name, callsign, company, rank, quals, app_role FROM operators "
                                       "WHERE id = ? AND active = 1", (who["id"],))
+
+    def profiles_page(self) -> dict:
+        have = self.profile_lists()
+        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()]}
+
+    def my_profile(self, email: str) -> dict:
+        """GET /api/cad/profile: the signed-in person's own, and the companies (home: the firehouse's name, or '')."""
+        email = self.person(email)["email"]
+        have = self.profile_lists()
+        rows = self._profile_rows(" WHERE email = ?", (email,))
+        row = rows[0] if rows else {}                                  # (a fenced task, an email not added yet)
+        homes = {s["id"]: s["name"] for s in profiles.sites()}
+        got = profiles.person_fields(row, have)
+        return {"company": got.get("company", {}).get("id", ""), "rank": got.get("rank"), "quals": got.get("quals", []),
+                "app_role": profiles.stored(row, have)["app_role"],
+                "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"), "")}
+                              for c in have["companies"]]}
+
+    def set_my_company(self, email: str, body: dict) -> dict:
+        """POST /api/cad/profile {company: id | ""}: the signed-in person's own company, never anyone else's (the email
+        is the verified sign-in's) and nothing else of theirs. A deactivated person: refused."""
+        if set(body) - {"company", "operator"}:
+            raise CadError("company only")
+        if "company" not in body:                  # ("" clears it; nothing said does not)
+            raise CadError("company: required")
+        st = self.standing(email)
+        if not (st["active"] or st["bootstrap"]):
+            raise TierRefused(f"{rbac.TITLE['active']} (your company)", "active", st["role"])
+        rows = self._profile_rows(" WHERE email = ?", (st["email"],))
+        if not rows:
+            raise CadError("not on the user list yet: try again")
+        self._assign(rows[0], {"company": body.get("company")}, str(body.get("operator") or "")[:OPERATOR_MAX])
+        return self.my_profile(email)
 
     def _assign(self, row: dict, want: dict, op: str) -> None:
         """One person's company / rank / quals / app_role, those want names, checked; audited as Users."""
