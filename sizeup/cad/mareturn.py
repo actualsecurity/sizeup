@@ -33,12 +33,28 @@ _SAID = [re.compile(p, re.I) for p in (
 # anywhere in the sentence: not said yet, asked, refused, or only some of them
 _NOT = re.compile(r"\?|n't\b|\b(?:not|no|hold|holding|until|when|will|once|if|except|but|request\w*|need\w*|should|"
                   r"stand\s?by|negative|one|two|three|four|five|some|half|part|rest|other)\b", re.I)
+# "All mutual aid companies responding to <street>, go back in service": the ones sent elsewhere turned back, the
+# street between, the speech-to-text often ending a sentence there
+_DIVERTED = re.compile(
+    rf"\ball\s+(?:the\s+)?{_MA}\s+{_NOUN}[\s,]+(?:(?:that|who)\s+)?(?:(?:are|were)\s+)?"
+    r"(?:respond(?:ing)?|en[\s-]?route|staged|staging|standing\s+by)\b(?P<where>[^.;!?,\n]{0,60}?)\s*[.,;]?\s*"
+    r"(?:(?:you\s+)?(?:can|may)\s+|please\s+)?go(?:ing)?\s+back\s+in[\s-]+service\b", re.I)
+# someone else named between: the "go back in service" is theirs
+_THEIRS = re.compile(r"\b(?:engine|ladder|tower|rescue|truck|tanker|squad|medic|ambulance|car|chief|unit)\b", re.I)
+_END = re.compile(r"[.;!?\n]")
 _COUNT = re.compile(r"(?<![\d:])\d{1,2}\s*$")         # "2 MA companies returned": some (a time before it: not)
 
 
 def said_returned(text: str) -> str:
-    """The sentence saying all mutual aid companies go back, else ""."""
-    for sentence in re.split(r"(?<=[.;!?])\s+|\n+", str(text or "")):
+    """The sentence (or two) saying all mutual aid companies go back, else ""."""
+    text = str(text or "")
+    for m in _DIVERTED.finditer(text):               # refusals in either sentence count
+        start = max((e.end() for e in _END.finditer(text, 0, m.start())), default=0)
+        last = _END.search(text, m.end())
+        region = text[start:last.end() if last else len(text)]
+        if not _NOT.search(region) and not _THEIRS.search(m["where"]):
+            return " ".join(region.split())[:120]
+    for sentence in re.split(r"(?<=[.;!?])\s+|\n+", text):
         if _NOT.search(sentence):
             continue
         for p in _SAID:

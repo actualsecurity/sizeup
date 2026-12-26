@@ -1112,6 +1112,12 @@ function renderDetail() {
     : unconfirmed(inc) ? "Location unconfirmed: not on the map" : "No map point");
   $("#d-geo").className = "geo" + (inc.lat != null ? "" : " warn");
   renderGeoAlts(inc);
+  const rel = $("#d-release"), ma = open && window.DispatchMode && inc.auto && inc.auto.release_pending;   // Mutual aid returned: release?
+  const relSig = ma ? `${inc.id}|${ma.id}|${ma.units.join()}|${canDo("dispatch")}` : "";
+  if (rel._sig !== relSig) {                       // (drawn again only when it changes: a button stays under the finger)
+    rel._sig = relSig;
+    rel.replaceChildren(...(ma ? [DispatchMode.releaseRow(inc, autoDeps())] : []));
+  }
   setText($("#d-created"), fmtTime(inc.created_at, true));
   const elapsed = $("#d-elapsed");
   setText($("#d-elapsed-l"), open ? "Elapsed" : "Duration");

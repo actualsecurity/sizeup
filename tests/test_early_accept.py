@@ -126,7 +126,7 @@ def test_60_control_on_the_radio_offers_it_and_a_rig_returning_leaves_the_list(r
     county(rig)
     rig.radio("307-r-call_r-t0", T0 + 500, "Rescue 40 returning", rig="R40", unit="R40")
     assert on_call(rig, iid) == ["2393"]
-    rig.radio("307-m-call_m-t0", T0 + 600, "All mutual aid companies go back in service.", unit="60 CTRL",
+    rig.radio("307-m-call_m-t0", T0 + 600, SAID, unit="60 CTRL",
               radio_id="9999001")
     rig.cad.store.db.execute("UPDATE radio_traffic SET dispatcher = 1 WHERE id = '307-m-call_m-t0'")
     rig.cad.auto.on_radio_text("307-m-call_m-t0")
@@ -142,13 +142,32 @@ def test_our_own_call_with_other_departments_is_never_offered(rig):
     assert rig.inc()["auto"]["release_pending"] is None
 
 
+# as speech-to-text punctuates 60 Control turning them back (invented words)
+SAID = ("Okay, small fire on the exterior, about 50 feet from the structure. Knocked down by staff. You're going to "
+        "stretch and handle with Example units. All mutual aid companies respond to Sample Avenue. Go back in service. "
+        "All mutual aid companies respond to Sample Avenue. Go back in service.")
+
+
 @pytest.mark.parametrize("text,yes", [
     ("RETURN ALL MA COMPANIES", True), ("MA CO'S RETURNED", True), ("ALL MUTUAL AID COMPANIES GOING BACK IN SERVICE", True),
     ("All mutual aid units, you can go back in service.", True), ("1412 ALL M/A COMPANIES RETURNED", True),
     ("DO NOT RETURN MA COMPANIES", False), ("HOLD ALL MA COMPANIES", False), ("2 MA COMPANIES RETURNED", False),
     ("ONE OF THE MA COMPANIES RETURNED", False), ("REQUEST MA COMPANIES", False), ("MA COMPANIES RETURNED TO SCENE", False),
     ("Have the mutual aid companies returned?", False), ("MA COMPANIES WILL BE RETURNED", False),
-    ("MA COMPANIES RESPONDING", False), ("MA COMPANY IN SERVICE", False)])
+    ("MA COMPANIES RESPONDING", False), ("MA COMPANY IN SERVICE", False),
+    (SAID, True),
+    *[(f"All mutual aid companies {v} Sample Avenue{sep} Go back in service.", True)
+      for v in ("respond to", "responding to", "en route to", "staged on") for sep in (".", ",", "")],
+    ("All mutual aid companies responding to Example, stage on Sample Avenue.", False),
+    ("All mutual aid companies respond to Sample Avenue. Engine 999, go back in service.", False),
+    ("All mutual aid companies respond to Sample Avenue Engine 999 go back in service.", False),
+    ("All mutual aid companies responding to Sample Avenue. Do not go back in service.", False),
+    ("All mutual aid companies responding to Sample Avenue. Go back in service except Rescue 999.", False),
+    ("All mutual aid companies responding to Sample Avenue, hold. Go back in service.", False),
+    ("Hold all mutual aid companies responding to Sample Avenue. Go back in service.", False),
+    ("All mutual aid companies except one responding to Sample Avenue. Go back in service.", False),
+    ("Some mutual aid companies responding to Sample Avenue. Go back in service.", False),
+    ("All mutual aid companies responding to Sample Avenue. Go back in service, only some.", False)])
 def test_the_words(text, yes):
     assert bool(said_returned(text)) is yes
 
