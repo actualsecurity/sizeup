@@ -34,6 +34,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+    qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
@@ -1877,7 +1879,7 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 **Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
-firehouse (#1273) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
 **Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
@@ -1889,7 +1891,7 @@ and `ETag` also cover `mine` (never `server_time`), so as with an incident's det
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
-**Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
+**Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 
 ### 10.4 In the area (D5, decided 2026-12-24)
@@ -1934,6 +1936,46 @@ stays, for a client built before this.
 - **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
   refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
 - **Switch:** its own feature flag, `area`, apart from `responders`.
+
+---
+
+### 10.5 Profiles and titles (#1273, spec only)
+
+Everyone who signs in has a profile: the person in Settings > Users, with four more things.
+
+- **Company** (or rig), from a list the admins keep. The person picks their own; an admin can set or correct it. A
+  company has a home firehouse from duty's list (10.3, `DutySite`, same ids): that is the person's normal location.
+  Choosing a company puts nobody on duty. Automatic duty (10.3, #1275) uses the home firehouse only to choose between
+  two that are close together; the app reads it from `GET /api/v1/me/profile` (the `home` of the company whose id is
+  `person.company.id`). No company, no home, or `profiles` off: as with no home firehouse.
+- **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
+- **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
+- **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
+
+**Two roles, apart.** `role` is website access (platform admin, app admin, dispatcher, viewer), unchanged. `app_role`
+is what someone is in the app, so that a member who also dispatches can be an officer, and more members can be added
+without handing out website roles. Every active member does in the app what is already decided: read calls, set their
+own status and duty. Chauffeur may do the same as firefighter for now, and so may officer, until it is decided what an
+officer may mark on a call. The server checks an app role in one place (`sizeup/rbac.py`, `app_allows`), deny by
+default. "Can send incoming page" stays its own permission.
+
+Only admins set ranks, qualifications and app roles, and edit the two title lists (short form and full name).
+**A title gives no permission.** When an admin gives one, the website suggests the app role that goes with it
+(a chauffeur qualification: chauffeur; Lieutenant and up: officer), and the admin confirms.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
+| `PUT /api/v1/me/profile` | my company, or none |
+
+`GET /api/v1/me` also says `app_role`.
+
+**Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
+`quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
+`ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
+going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
+
+The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
 
 ---
 

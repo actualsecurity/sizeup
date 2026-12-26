@@ -1,0 +1,15 @@
+type: object
+description: >
+  The signed-in person's own profile. `person` carries their company, rank and qualifications as others see them; the
+  home firehouse is that company's `home` in `companies`.
+required: [person, companies, rev]
+properties:
+  person:
+    $ref: ./Person.yaml
+  companies:
+    type: array
+    description: The companies to choose from, in the order to show them. With none, the app leaves the choice out.
+    items:
+      $ref: ./Company.yaml
+  rev:
+    $ref: ./Rev.yaml
