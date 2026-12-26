@@ -751,6 +751,19 @@ def test_only_an_admin_reads_the_cpu_table_or_runs_a_profile(keys, access_hub): 
     assert (JORDAN, "Refused: perf/profile (needs platform; dispatcher)") in said
 
 
+def without_floats(x):
+    if isinstance(x, dict):
+        return {k: without_floats(v) for k, v in x.items() if not isinstance(v, float)}
+    if isinstance(x, list):
+        return [without_floats(v) for v in x if not isinstance(v, float)]
+    return x
+
+
+def counted(perf, key: str) -> int:
+    """Requests counted under `key` so far, ticked or not."""
+    return sum(table.get(key, [0])[0] for table in (perf._routes, perf.route_total))
+
+
 def test_the_hub_counts_its_threads_and_requests_and_says_nothing_of_anyone(keys, access_hub):  # noqa: F811
     """End to end on a hub: requests with a query string and a signed-in person, a thread named for a topic, then
     the table, a profile and its folded stacks: thread groups, functions, file:line and path families only."""
@@ -769,8 +782,12 @@ def test_the_hub_counts_its_threads_and_requests_and_says_nothing_of_anyone(keys
         assert code == 200
         code, again = req(h.url + "/api/cad/perf/profile", "POST", {"seconds": 1}, admin)
         assert code == 429 and again["retry_s"] > 0 and "profile again in" in again["error"]           # the rest after one
-        wait(lambda: "POST (refused)" in h.app.perf._routes)   # (a request is
-        h.app.perf.tick()                                                # counted just after its answer is sent)
+        # a request is counted just after its answer is sent, and an answered one's path family takes reading the
+        # server's routes the first time (seconds on a loaded machine): the refused ones overtake it. Wait for each
+        wait(lambda: all(counted(h.app.perf, key) >= n for key, n in
+                         {"GET /api/cad/state": 5, "GET (refused)": 5, "GET (not found)": 1,
+                          "POST /api/cad/perf/profile": 1, "POST (refused)": 1}.items()), 60)
+        h.app.perf.tick()
         code, table = req(h.url + "/api/cad/perf", headers=admin)
         code2, last = req(h.url + "/api/cad/perf/profile", headers=admin)
         code3, folded = req(h.url + "/api/cad/perf/profile?format=folded", headers=admin)
@@ -792,7 +809,8 @@ def test_the_hub_counts_its_threads_and_requests_and_says_nothing_of_anyone(keys
     assert {"http", "broadcast", "ntfy"} <= names or ThreadClock().kind == "none"
     if ThreadClock().kind != "none":
         assert prof["threads"][0]["thread"] == "ntfy" and prof["self"][0]["fn"].startswith("spin (tests/test_profiler.py:")
-    said = json.dumps([prof, table, last]) + folded.decode()
+    # the words and whole numbers said: a float's digits (a time, a duration) can spell anything, "9001" included
+    said = json.dumps(without_floats([prof, table, last])) + folded.decode()
     for secret in (TOPIC, "s3cr3t", "token=", "q=12", STREET, "Elm", CASEY, CASEY.lower(), JORDAN, "9001", "?", "Cf-Access",
                    str(Path.home())):
         assert secret not in said, secret
