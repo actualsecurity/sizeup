@@ -18,6 +18,8 @@ get:
             role: dispatcher
             tier: dispatch
             device_id: dv0123456789abcdef
+            app_role: officer
+            app_role_name: Officer
             site_info:
               add: true
               point_kinds:
