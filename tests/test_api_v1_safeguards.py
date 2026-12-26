@@ -161,7 +161,8 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
         else:
             assert r.need == "device" and r.flag in FEATURES, (r.method, r.path)   # the flag it needs
             assert r.role in ROLES, (r.method, r.path)                              # and the least role
-    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "listen"}
+    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice",
+                             "around", "documents", "listen", "lookup"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------
@@ -431,8 +432,6 @@ def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http(monk
     from tests.test_api_v1 import serve
     # one address asks every route at once, more than its burst: this is about who is asking, not how often
     monkeypatch.setattr(limits, "ANON_BURST", float(len(GUARDED) + 1))
-
-    monkeypatch.setattr(limits, "ANON_BURST", 1000.0)   # (more routes than one address's burst: not what is tested)
 
     class Access:
         def identify(self, headers):

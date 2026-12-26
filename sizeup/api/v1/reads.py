@@ -29,8 +29,9 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, listen, paging, rigs
+from . import audio, paging, rigs
 from .errors import error
+from .listen import Listens
 from .paging import BadRequest
 from .rev import rev_of
 from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
@@ -94,7 +95,7 @@ class Reads:
         # the CAD's own clock: the console's `time`, and what its tests move; log: v1's sink (handler.py), the
         # class of a failure only, never a note's text
         self._cad, self.clock, self.log = cad, clock or cad.clock, log or (lambda msg: None)
-        self.listens = listen.Listens()                      # the app's live listens (listen.py)
+        self.listens = Listens()                      # the app's live listens (listen.py)
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
