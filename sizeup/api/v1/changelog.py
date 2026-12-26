@@ -55,6 +55,8 @@ Retention: RETENTION_S (7 days) and at most MAX_ROWS rows, pruned an hour at a t
 older than what is kept (`floor`) is a 410 and the app resnapshots. A deletion is a row whose rev is ""."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import secrets
 import sqlite3
 import threading
@@ -641,6 +643,12 @@ class RespondersFollow(_Timed):
         return out
 
 
+# The duty entry's rev is kept in the log (hub.sqlite): keyed with this process's own key, so that it can't be worked
+# back to who is listed or since when. Another process (a restart, a standby taking over) finds another rev and logs one
+# change, at which the apps read the list again.
+_DUTY_KEY = secrets.token_bytes(32)
+
+
 class DutyFollow(_Timed):
     kind = "duty"
 
@@ -649,8 +657,8 @@ class DutyFollow(_Timed):
         if svc is None or not self.on("responders"):
             return {}
         items = svc.responders.on_duty()[0]
-        due += [x["until"] for x in items]
-        return {"roster": rev_of({"items": items})}
+        due += [x["until"] for x in items if x["until"] is not None]      # (None: an automatic duty, ended by a write)
+        return {"roster": hmac.new(_DUTY_KEY, rev_of({"items": items}).encode(), hashlib.sha256).hexdigest()[:16]}
 
 
 class IncomingPageFollow(_Timed):

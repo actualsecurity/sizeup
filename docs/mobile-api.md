@@ -2097,7 +2097,8 @@ stays, for a client built before this.
   150 m for a firehouse). With no area circle set, only the firehouses are watched.
 - **Confirming.** A phone with a newer finding sends it with a new `seq`, also when nothing changed.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
-  its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off.
+  its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off. A new
+  phone taking over the sharing ends an automatic duty until that phone reports a stay itself.
 - **Age and expiry.** A value expires 12 h after it was found. The phone confirms it whenever it can run; iOS
   does not promise when, so a working phone that stays put can still expire. A phone that is dead or has no signal keeps
   its last value, with its age, until then.

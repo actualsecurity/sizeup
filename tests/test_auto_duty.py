@@ -3,6 +3,8 @@ places and calls."""
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -421,3 +423,68 @@ def test_a_store_that_is_down_holds_up_nothing_else_of_the_hubs_look(hub):
     service = ResponderService(hub.r, hub.cad, lambda: True, logs.append)
     service.turn()
     assert settled == [1] and logs == ["responders: Unavailable"]
+
+
+def test_the_change_log_follows_the_list_with_an_automatic_and_a_hand_duty(hub):
+    from types import SimpleNamespace
+    from sizeup.api.v1 import changelog
+    said = []
+    reads = SimpleNamespace(responders=lambda: SimpleNamespace(responders=hub.r))
+    follow = changelog.DutyFollow(reads, lambda feature: True, said.append, hub.clock)
+    none = follow({})
+    arrived(hub)
+    automatic = follow({})
+    hub.duty(who="casey", phone="c1")
+    both = follow({})
+    assert not follow.failed and said == [] and len({none["roster"], automatic["roster"], both["roster"]}) == 3
+    assert follow.due is not None                                    # the hand one's end is still watched
+    hub.share("off")
+    hand = follow({})
+    hub.duty(False, who="casey", phone="c1")
+    assert not follow.failed and len({both["roster"], hand["roster"], follow({})["roster"]}) == 3
+
+
+def test_the_duty_rev_is_keyed_by_the_process(hub, monkeypatch):
+    from types import SimpleNamespace
+    from sizeup.api.v1 import changelog
+    reads = SimpleNamespace(responders=lambda: SimpleNamespace(responders=hub.r))
+    hub.duty()
+    before = changelog.DutyFollow(reads, lambda feature: True)({})
+    assert before == changelog.DutyFollow(reads, lambda feature: True)({})
+    monkeypatch.setattr(changelog, "_DUTY_KEY", b"another process's")
+    assert changelog.DutyFollow(reads, lambda feature: True)({}) != before       # one change: the apps read again
+
+
+def test_twenty_reports_at_once_are_all_taken(hub):
+    class Slow(type(hub.blob)):
+        def __init__(self):
+            super().__init__()
+            self.mu = threading.Lock()
+
+        def get(self):
+            time.sleep(0.005)
+            with self.mu:
+                return super().get()
+
+        def put(self, data, tag):
+            time.sleep(0.005)
+            with self.mu:
+                return super().put(data, tag)
+
+    slow = Slow()
+    slow.data, slow.tag, slow.puts = hub.blob.data, hub.blob.tag, hub.blob.puts
+    hub.r.blob = slow
+    refused, seqs = [], iter(range(100, 200))
+
+    def report(n):
+        try:
+            hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": next(seqs), "age_s": 0})
+        except R.ResponderError as e:
+            refused.append(e)
+
+    threads = [threading.Thread(target=report, args=(n,)) for n in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert [e for e in refused if isinstance(e, R.Unavailable)] == []

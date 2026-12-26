@@ -76,6 +76,7 @@ WAITING = ("AK",)                  # beside the "dispatched" ones: told of the c
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
 BLOB_TRIES = 5
+WRITE_WAIT_S = 8.0                  # a report waits this long for this hub's other writes of the area object
 
 SCHEMA = (
     # every distinct change to an answer or to duty, applied or not (audit, and what a retry is recognised by).
@@ -476,6 +477,9 @@ class Responders:
         self._circles: tuple[list | None, list[dict]] = (None, [])     # (made from, the area circles)
         self._moves = 0                 # moves when automatic duty does (it has no row for version() to see)
         self._cache_lock = threading.Lock()                            # the copy only: never held over a store call
+        # writers of the object take turns, or reports arriving together lose the compare-and-swap. Only writers take
+        # it: no read, sign-out or settle() waits here.
+        self._write_lock = threading.Lock()
         self._cache: tuple[dict, str | None, float] | None = None       # (the area object, tag, read at)
 
     # -- the database ---------------------------------------------------------------------------------------------
@@ -984,6 +988,19 @@ class Responders:
     def _save(self, edit: Callable[[dict], None]) -> None:
         """edit(state) applied and written by compare-and-swap; expired values and ended duties go with every write."""
         self._leader()
+        if not self._write_lock.acquire(timeout=WRITE_WAIT_S):
+            raise Unavailable("the area is busy: try again")
+        try:
+            moved = self._swap(edit)
+        finally:
+            self._write_lock.release()
+        if moved:
+            self._moves += 1
+            self._changed()
+
+    def _swap(self, edit: Callable[[dict], None]) -> bool:
+        """(write lock held) -> did an automatic duty change. The tries are for a writer elsewhere (the other task of a
+        deploy)."""
         for _ in range(BLOB_TRIES):
             old, tag = self._read()                 # never the copy: it can lack what must now go
             now = self.clock()
@@ -991,7 +1008,8 @@ class Responders:
                    "auto": {p: r for p, r in old["auto"].items() if r["until"] > now}}
             edit(new)
             if new == old:
-                return self._keep(old, tag)
+                self._keep(old, tag)
+                return False
             new["n"] += 1
             try:
                 tag = self.blob.put(json.dumps({"v": 1, **new}, sort_keys=True).encode(), tag)
@@ -1000,10 +1018,7 @@ class Responders:
             except Exception as e:  # noqa: BLE001
                 raise Unavailable(f"the area could not be written ({type(e).__name__})") from None
             self._keep(new, tag)
-            if new["auto"] != old["auto"]:
-                self._moves += 1
-                self._changed()
-            return
+            return new["auto"] != old["auto"]
         raise Unavailable("the area is being written elsewhere: try again")
 
     def _sharing(self, person: str) -> dict | None:
