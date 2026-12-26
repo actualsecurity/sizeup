@@ -37,6 +37,7 @@ ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no princi
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
 DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
+DOCUMENTS_PER_DEVICE, DOCUMENTS = 4, 16       # site documents being sent: a share of their own, never the recordings'
 STORE_READS = 3                               # clips being fetched from the store at once, each holding a request slot;
                                               # the next is told 503 at once: a slow store can't take all 8
 META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
@@ -45,6 +46,11 @@ SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (I
 SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, once its token is known
 READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
 SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
+# looking places up (#1257): a search carries no history, so it has only a rate; a place's size-up does, so each person
+# (every device of theirs together) has so many different places in 10 minutes and in a day
+SEARCH_RATE, SEARCH_BURST = 4.0, 20.0
+PLACES_SHORT, SHORT_S = 30, 600.0
+PLACES_DAY, DAY_S = 150, 86400.0
 DEVICE_BODIES, DEVICE_BODIES_TOTAL = 2, 200               # signed-in PUT bodies being read at once: per device, in all
 # An alert goes out and every phone opens the app in the same second or two, each asking four or five things at once
 # (tools/mobile_burst.py): the waiting line holds all of that. Each waiter is a thread its connection already has.
@@ -91,6 +97,7 @@ class Limits:
         self._waiting = 0
         self._streams: dict[str, int] = {}
         self._downloads: dict[str, int] = {}
+        self._documents: dict[str, int] = {}
         self._store_reads = threading.BoundedSemaphore(STORE_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
@@ -261,6 +268,28 @@ class Limits:
         with self._lock:
             return sum(self._downloads.values())
 
+    def open_document(self, device: str) -> bool:
+        """A site document's file or page starts being sent: counted apart from the recordings, so slow ones never
+        block those. close_document when its last byte is sent or the phone is gone."""
+        with self._lock:
+            if (self._documents.get(device, 0) >= DOCUMENTS_PER_DEVICE
+                    or sum(self._documents.values()) >= DOCUMENTS):
+                return False
+            self._documents[device] = self._documents.get(device, 0) + 1
+            return True
+
+    def close_document(self, device: str) -> None:
+        with self._lock:
+            n = self._documents.get(device, 0) - 1
+            if n > 0:
+                self._documents[device] = n
+            else:
+                self._documents.pop(device, None)
+
+    def documents(self) -> int:
+        with self._lock:
+            return sum(self._documents.values())
+
     def open_store_read(self) -> bool:
         """A clip is about to be fetched from the store: False, without waiting, when STORE_READS are already.
         close_store_read after."""
@@ -268,3 +297,54 @@ class Limits:
 
     def close_store_read(self) -> None:
         self._store_reads.release()
+
+
+class Lookups:
+    """The limits on looking places up, per person, in memory: opening a place again within a day is free."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._searches: dict[str, Bucket] = {}
+        self._opened: dict[str, dict[str, list[float]]] = {}      # person -> place -> [counted at, recorded at]
+        self._refused: dict[str, float] = {}                      # person -> when a refusal was last recorded
+
+    def search(self, person: str) -> int:
+        """0: search. Else the Retry-After seconds."""
+        now = self.clock()
+        with self._lock:
+            b = self._searches.get(person)
+            if b is None:
+                b = self._searches[person] = Bucket(SEARCH_BURST, now)
+            b.tokens, b.at = min(SEARCH_BURST, b.tokens + (now - b.at) * SEARCH_RATE), now
+            if b.tokens >= 1.0:
+                b.tokens -= 1.0
+                return 0
+            return max(1, math.ceil((1.0 - b.tokens) / SEARCH_RATE))
+
+    def open(self, person: str, place: str) -> tuple[int, bool]:
+        """(0 to answer, else the Retry-After seconds; True when this is one for the person's activity)."""
+        now = self.clock()
+        with self._lock:
+            mine = self._opened.setdefault(person, {})
+            for k in [k for k, (at, _) in mine.items() if now - at >= DAY_S]:
+                del mine[k]
+            got = mine.get(place)
+            if got is not None:
+                record = now - got[1] >= SHORT_S
+                if record:
+                    got[1] = now
+                return 0, record
+            recent = [at for at, _ in mine.values() if now - at < SHORT_S]
+            wait = 0.0
+            if len(recent) >= PLACES_SHORT:
+                wait = SHORT_S - (now - min(recent))
+            if len(mine) >= PLACES_DAY:
+                wait = max(wait, DAY_S - (now - min(at for at, _ in mine.values())))
+            if wait:
+                record = now - self._refused.get(person, -SHORT_S) >= SHORT_S
+                if record:
+                    self._refused[person] = now
+                return max(1, math.ceil(wait)), record
+            mine[place] = [now, now]
+            return 0, True

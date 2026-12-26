@@ -1,5 +1,6 @@
-/* Who is coming to a call and who is on duty, from the phone app (GET /api/cad/responders, sizeup/cad/api.py): the
-   incident's Responding card, a line on its queue card, and On duty above the units. Only on a hub with responder
+/* Who is coming to a call and who is on duty, from the phone app (GET /api/cad/responders, sizeup/cad/api.py):
+   Responding (at the top of the right column; the incident's own card where the columns stack: cad.css), a line on its
+   queue card, and On duty above the units. Only on a hub with responder
    status on (whoami "responders"); the wall board has none of it. An answer or duty change moves no CAD rev and is in
    no state push, so it is asked for every few seconds while the page is visible (ETag: nothing new is a 304). */
 "use strict";
@@ -61,10 +62,34 @@ const Responding = (() => {
     box._sig = s;
     setText($("#d-resp-counts"), c ? countText(c.counts).join(" · ") : "");
     show($("#d-resp-stale"), stale);
-    const list = $("#d-resp-list");
-    if (!c) return void list.replaceChildren(el("li", "empty", "None"));
+    fill($("#d-resp-list"), c);
+  }
+  function fill(list, c) {                   // those coming first
     const order = (x) => (x.status === "not_coming" ? 1 : 0);
-    list.replaceChildren(...[...c.items].sort((a, b) => order(a) - order(b)).map(row));
+    list.replaceChildren(...(c ? [...c.items].sort((a, b) => order(a) - order(b)).map(row) : [el("li", "empty", "None")]));
+    return list;
+  }
+
+  // ---- the right column: the incident's, or on any other view each open call's that has answers ----
+  function coming() {
+    const box = $("#coming");
+    const inc = cad.mode === "view" ? selected() : null;
+    const calls = !on() || !data || !cad.state ? []
+      : inc ? [inc].filter((x) => callOf(x.id) || (!stale && isOpen(x) && x.emergency))
+        : cad.state.incidents.filter((x) => isOpen(x) && callOf(x.id));
+    show(box, calls.length > 0);
+    const s = JSON.stringify([!!inc, stale, calls.map((x) => {
+      const c = callOf(x.id);
+      return [x.id, inc ? "" : [incTitle(x), locText(x)], c, c && c.items.map((i) => [fmtTime(i.at), fmtTime(i.eta_at)])];
+    })]);
+    if (box._sig === s) return;
+    box._sig = s;
+    const n = calls.flatMap((x) => (callOf(x.id) || { items: [] }).items).filter((x) => x.status !== "not_coming").length;
+    setText($("#coming-n"), `· ${n}`);
+    show($("#coming-stale"), stale);
+    $("#coming-list").replaceChildren(...calls.flatMap((x) => [
+      ...(inc ? [] : [el("div", "coming-call", [incTitle(x), locText(x)].filter(Boolean).join(" · "))]),
+      fill(el("ol", "list"), callOf(x.id))]));
   }
 
   // ---- on duty ----
@@ -105,6 +130,7 @@ const Responding = (() => {
   function draw() {
     if (cad.state) renderQueue();
     card();
+    coming();
     duty();
     roLockAll();
   }
@@ -142,7 +168,7 @@ const Responding = (() => {
       okAt = Date.now();
       const was = stale;
       stale = false;
-      if (fresh || was) draw(); else { card(); duty(); }   // (unchanged: a duty that ran out still leaves)
+      if (fresh || was) draw(); else { card(); coming(); duty(); }   // (unchanged: a duty that ran out still leaves)
     } catch (e) {
       fails += 1;
       again = Math.min(EVERY_MS * 2 ** fails, BACKOFF_MAX_MS);
@@ -157,6 +183,7 @@ const Responding = (() => {
   function rendered() {                       // every state push and every selection
     if (on() && !document.hidden && !busy && (!timer || (!fails && wanted() !== asked))) poll();
     card();
+    coming();
     duty();
   }
 
