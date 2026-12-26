@@ -56,6 +56,7 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     svc = AuthService(DeviceDb(mdb, time.time), keys, people, access, config, switches, activity, log,
                       allow_schemes=allow_schemes)
     cad.devices = svc  # Settings > Users: devices (CadApi /api/cad/devices)
+    cad.lookup.keys = keys  # a looked-up place's id is signed with them (sizeup/cad/lookup.py)
     app.mobile_prune = svc.tidy  # run by the hub's janitor; it paces itself to once an hour
     cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
     # signed out or revoked: if it was the device chosen for a rig, none is now (#1285); another of theirs: nothing

@@ -258,7 +258,7 @@ SETTLE_S = 15 * 60.0        # #340: "Recovered" only once an alert has stayed cl
 SETTLE_FLAPPING_S = 30 * 60.0   # ... this long for one flapping:
 FLAP_N = 3                  # back this many times ...
 FLAP_WINDOW_S = 3600.0      # ... within this long
-HUB_OWN = ("silent", "id_mismatch", "transcribe", "aws_budget80", "aws_budget")   # decided on the hub's own data, the station silent or not
+HUB_OWN = ("silent", "id_mismatch", "transcribe", "aws_budget80", "aws_budget", "mobile_config")   # decided on the hub's own data, the station silent or not
 REPLICA_STALE = 3.0         # the Replicas row says "stale" when the last check is this many leader intervals old
 
 
@@ -859,6 +859,7 @@ class StationHealth:
         self.paging = tuple(str(c.label) for c in getattr(cfg, "channels", None) or ()
                             if getattr(c, "kind", "") == "paging")
         self.public_url = (cfg.cloud_public_url or "").rstrip("/")
+        self.mobile_note = str(getattr(cfg, "mobile_note", "") or "")     # what of the app's settings is not in effect
         self.errors = None          # the hub's own error lines (sizeup/errwatch.py ErrorWatch, #285): HubApp sets it
         self._lock = threading.RLock()
         self.active: dict[str, dict] = {}
@@ -1336,6 +1337,9 @@ class StationHealth:
         while it's silent or hasn't reported, when only "silent" itself is decided)."""
         name = m["station"]["name"] or "the station"
         out: dict[str, dict] = {}
+        if self.mobile_note:                                     # the hub's own too; the panel only, never pushed
+            out["mobile_config"] = {"severity": "warning", "title": "App settings not all in effect",
+                                    "text": self.mobile_note, "since": now, "quiet": True}
         tr = m.get("transcribe")                                 # the hub's own: decided even while the station is silent
         if tr and tr.get("state") in ("down", "retrying"):
             out["transcribe"] = {"severity": "warning", "title": "Amazon Transcribe failing",
