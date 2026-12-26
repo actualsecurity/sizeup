@@ -12,12 +12,16 @@ passes it; a deployed hub takes https app links."""
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Mapping
+
+from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
 from .devices import DeviceDb
 from .people import People
+from .responding import ResponderService
 from .tokens import ENV, Keys
 
 
@@ -54,5 +58,23 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     cad.devices = svc  # Settings > Users: devices (CadApi /api/cad/devices)
     app.mobile_prune = svc.tidy  # run by the hub's janitor; it paces itself to once an hour
     cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
+    # signed out or revoked: if it was the device chosen for a rig, none is now (#1285); another of theirs: nothing
+    svc.add_revoke_hook(lambda d: cad.rigs.free_phone(d.get("email") or "", d.get("id") or ""))
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")
     return svc
+
+
+def make_responders(cfg, app, switches, log=print) -> ResponderService | None:
+    """Responder status and duty (#567): None unless this is the hub with `responders` on. Its thread stops with the
+    app; building it writes nothing."""
+    if getattr(cfg, "cloud_role", "") != "hub" or not switches.allows("responders"):
+        return None
+    mdb, cad = getattr(app, "mdb", None), getattr(app, "cad", None)
+    if mdb is None or cad is None:
+        return None
+    responders = Responders(mdb, CadPeople(cad.store), CadCalls(cad.store), places=lambda: cad.firehouses,
+                            rigs=CadRigs(cad) if switches.allows("rig_choice") else None)
+    service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
+    cad.responders = service
+    threading.Thread(target=service.run, args=(app._stopping,), name="responders", daemon=True).start()
+    return service

@@ -200,13 +200,16 @@ class Around:
         if unmatched:
             self._match(graph, unmatched, now)
             unmatched = [r for r in unmatched if self._edge_key(graph, r) not in self._edges]
-        items = [x[4] for x in sorted(found, key=lambda x: x[:4])[:ROADS_MAX]]
+        top = sorted(found, key=lambda x: x[:4])[:ROADS_MAX]
+        items = [x[4] for x in top]
         # "none" is a fact only for a place the feeds cover, with the one that covers local streets read
         if not items and (county is not True or LOCAL_SOURCE not in fresh):
             return None
         names = {"511ny": "511NY", "thruway": "Thruway"}
         sources = [k for k in names if k in fresh]
-        return {"checked_at": _step(min(fresh[k] for k in sources)) if sources else None,
+        # the age of what is said: the listed sources' oldest read, or (none of them read) the items' own feeds'
+        read_at = [fresh[k] for k in sources] or [fresh[x[3].split(":", 1)[0]] for x in top]
+        return {"checked_at": _step(min(read_at)) if read_at else None,
                 "sources": [names[k] for k in sources], "way_in_checked": bool(ways) and not unmatched,
                 "items": items}
 

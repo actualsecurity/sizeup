@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, incoming, reads
+from . import API_VERSION, changes, incoming, push, reads, responding, rigs, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -53,10 +53,14 @@ class Ctx(NamedTuple):
     features: dict | None = None
     # the read-only facade over the CAD (never the Cad or a CadApi); None where there is no CAD (#560)
     reads: "reads.Reads | None" = None
+    limits: object = None             # limits.Limits: a download's own slots (#564)
     method: str = "GET"
     peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
+    alive: Callable | None = None                 # alive(): the switches and the sign-in still good (a long answer)
+
+    changes: object = None       # the change log's Feed (#561), None where there is none
 
 
 class Raw(NamedTuple):
@@ -93,10 +97,32 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
+    # radio recordings (#564): the "media" flag, off until proven
+    Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
+    Route("GET", "/api/v1/channels/{key}/recordings", reads.recordings_of, "device", "media", "read"),
+    Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
+    Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
+    Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
+    # alerts to the app (#563): the token's own phone and person
+    Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),
+    Route("DELETE", "/api/v1/me/push", push.delete_push, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push-choices", push.put_choices, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push-tests/{key}", push.put_test, "device", "push", "app"),
     # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}", incoming.put_page, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}/details", incoming.put_details, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}/cancellation", incoming.put_cancellation, "device", "incoming_page",
           "read"),
+    # responder status and duty (#567): everyone signed in reads, and writes their own only
+    Route("GET", "/api/v1/incidents/{id}/responders", responding.get_responders, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
+    Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
+    # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks
+    Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
+    Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
+    Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
 ]

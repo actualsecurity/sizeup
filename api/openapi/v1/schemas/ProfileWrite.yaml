@@ -1,0 +1,10 @@
+type: object
+description: >
+  The signed-in person's company, the only part of a profile they set. Rank and qualifications are the admins': a body
+  that names them changes nothing of them.
+required: [company]
+properties:
+  company:
+    type: [string, "null"]
+    maxLength: 40
+    description: "A company's id from `companies`; null for none."

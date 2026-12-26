@@ -2,6 +2,8 @@
 invented. The call is on Example Ave (running north); the one firehouse is on Station Rd, which meets the avenue 500 m
 south of the call."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from sizeup import roadgraph, weather
@@ -208,3 +210,16 @@ def test_an_unchanged_answer_is_a_304(cad):
     _, _, headers = get(cad.v1, path)
     cad.w.status["alerts"]["at"] += 120                       # read again, nothing new
     assert get(cad.v1, path, **{"If-None-Match": headers["ETag"]})[0] == 304
+
+
+def test_items_kept_from_another_feed_still_say_how_old(cad):
+    for name in ("511ny", "thruway"):
+        cad.r.provider(name).status["events"]["at"] = None
+    lat, lon = at(cad.lat, cad.lon, 100, 0)
+    feed = SimpleNamespace(name="wzdx", on=True, status={"at": NOW - 3000})
+    item = {"id": "wzdx:1", "source": "WZDx", "kind": "roadwork", "closure": "full", "road": "Example Ave", "start": NOW - 60,
+            "end": None, "geometry": {"type": "Point", "coordinates": [lon, lat]}}
+    cad.around.roadwork = SimpleNamespace(items=lambda: [item], feeds=[feed])
+    roads = around(cad)["roads"]
+    assert roads["sources"] == [] and len(roads["items"]) == 1
+    assert roads["checked_at"] == (NOW - 3000) // 900 * 900

@@ -158,6 +158,14 @@
   .cm-rig.rv .lbl .st { margin-inline-start: var(--s-0); font-size: calc(var(--fs-2xs) - 2px); font-weight: 400; opacity: 0.85; }
   .cm-rig.rv.at-returning .lbl::before { content: "↩ "; font-size: calc(var(--fs-2xs) - 3px); }
   .cm-far .cm-rig.rv .lbl { font-size: calc(var(--fs-2xs) - 2px); line-height: 1.1; }
+  /* #1285: a real position and an estimate told apart at a glance. Live: "LIVE" in green, the vehicle solid. Estimated
+     along its route: faded, "EST". A stale fix: the vehicle hollow, its age "old". */
+  .cm-rig.rv.at-position:not(.stale) .lbl::after { content: "LIVE"; margin-inline-start: var(--s-0); color: var(--ok); }
+  .cm-rig.rv.est .cm-veh { opacity: 0.45; }
+  .cm-rig.rv.est .lbl::after { content: "EST"; margin-inline-start: var(--s-0); color: var(--dim); }
+  .cm-rig.rv.stale .cm-veh .b { fill: rgba(17, 19, 21, 0.85); stroke: var(--c); stroke-width: 2px; }
+  .cm-rig.rv.stale .cm-veh :is(.g, .lt, .rd, .d, .p, .h, .m, .bk, .mi, .mf, .k, .ln, .rg) { opacity: 0.25; }
+  .cm-rig.rv.stale .lbl .age::after { content: " old"; }
   .cm-rig.rv.rig-dot:hover > .lbl { display: block; }
   /* a firehouse's rigs (#384, cadmap.js openStation): one row each, its type in its status colour, active first */
   .cm-pop[tabindex="-1"]:focus { outline: none; }   /* the box focused only to take Escape (#384); its rows ring as ever */

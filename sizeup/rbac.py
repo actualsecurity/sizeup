@@ -89,6 +89,7 @@ SECTION_TIER = {
     "dongle_swap": "platform",         # receivers
     "squelch": "platform", "signal_metrics": "platform",    # receivers' squelch and signal thresholds
     "channels": "platform",            # record / transcribe / engine per channel: STT spend
+    "rig_location": "app",              # whose rig a person's device is, and the switch (#1285)
     "stt": "platform",                 # AWS spend and push; the vocabulary's own action is app (section_need)
 }
 READ_SECTION_ACTIONS = {("dispatch", "preview")}     # the wording on a sample event: changes nothing
@@ -155,4 +156,4 @@ READ_TIER = {
 # the Logs (platform), the Data sources (app admins and dispatchers read; editing and Refresh now are platform).
 OTHER_READ_TIER = {"/api/cad/logs": "platform", "/api/cad/logs/status": "platform",
                    "/api/cad/export/activity.csv": "platform", "/api/cad/activity": "platform (others'; one's own: read)",
-                   "/api/cad/datasources": "dispatch"}
+                   "/api/cad/datasources": "dispatch", "/api/cad/responders": "active"}

@@ -1,10 +1,17 @@
 incident_id: "1042"
 open: true
 items:
-  - person: {id: "7", name: Alex Sample, callsign: ""}
+  - person:
+      id: "7"
+      name: Alex Sample
+      callsign: ""
+      company: {id: example-engine-co, name: Example Engine Co.}
+      quals: [{id: ecc, short: ECC, name: Engine Company Chauffeur}]
     status: responding
     to: station
     eta_at: 1767226080.0
+    place: {id: example-engine-1, name: Example Engine Co. 1}
+    rig: {id: "3", name: E99}
     updated_at: 1767225660.0
   - person: {id: "12", name: Casey Example, callsign: ""}
     status: not_coming
@@ -12,12 +19,25 @@ items:
     eta_at: null
     updated_at: 1767225690.0
 counts: {to_station: 1, to_scene: 0, arrived: 0, not_coming: 1}
+qual_counts:
+  - {id: ecc, short: ECC, name: Engine Company Chauffeur, coming: 1, to_station: 1}
+  - {id: lcc, short: LCC, name: Ladder Company Chauffeur, coming: 0, to_station: 0}
 mine:
   person: {id: "7", name: Alex Sample, callsign: ""}
   status: responding
   to: station
   eta_at: 1767226080.0
+  place: {id: example-engine-1, name: Example Engine Co. 1}
+  rig: {id: "3", name: E99}
   updated_at: 1767225660.0
+rig_choice:
+  places:
+    - {id: example-engine-1, name: Example Engine Co. 1}
+    - {id: example-ladder-2, name: Example Ladder Co. 2}
+  rigs:
+    - {id: "3", name: E99, title: "", kind: engine, spare: false, due: true, place_id: example-engine-1}
+    - {id: "5", name: L99, title: Ladder 99, kind: ladder, spare: false, due: false, place_id: example-ladder-2}
+    - {id: "8", name: U99, title: "", kind: utility, spare: false, due: false, place_id: null}
 last_seq: 58
 server_time: 1767225700.0
 rev: 0a1b2c3d4e5f6071

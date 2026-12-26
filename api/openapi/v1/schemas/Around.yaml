@@ -70,7 +70,8 @@ properties:
       checked_at:
         type: [number, "null"]
         description: >
-          The oldest of the listed sources' last reads, rounded down to 15 minutes; null when only kept items are left.
+          The oldest of the listed sources' last reads, rounded down to 15 minutes; when none of them was read lately, the
+          oldest of the feeds the items came from. The app shows its age when it is old.
       sources:
         type: array
         description: The feeds read lately (511NY, Thruway), for "none reported by ...".
