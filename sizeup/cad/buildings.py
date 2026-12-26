@@ -17,8 +17,15 @@ def find(cad, lat: float, lon: float, row: dict | None = None) -> dict:
     a = cad.preplan.associate(lat, lon, None)
     ref = a["building_ref"]
     match = "none" if not ref else "inside" if a["dist_m"] == 0 else "nearest"
-    return {"match": match, "outline": a["geometry"], "ref": ref, "bldg_key": a["bldg_key"], "addr_key": a["addr_key"],
-            "label": a["addr_label"]}
+    got = {"match": match, "outline": a["geometry"], "ref": ref, "bldg_key": a["bldg_key"], "addr_key": a["addr_key"],
+           "label": a["addr_label"]}
+    # in no outline: one of ours that has none to show (retired: it stood here; provisional: not drawn yet) is still the
+    # building, so what is kept there is read and added to, never the neighbour's
+    if match != "inside" and (r := cad.own_buildings.unmapped(lat, lon)) is not None:
+        at = r["addresses"][0] if r["addresses"] else {"bldg_key": "", "addr_key": None, "label": r["name"]}
+        return {"match": "none", "outline": None, "ref": None, "bldg_key": at["bldg_key"], "addr_key": at["addr_key"],
+                "label": at["label"]}
+    return got
 
 
 def _one(geometries: list[dict]) -> dict | None:

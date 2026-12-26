@@ -288,7 +288,8 @@ class Preplan:
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = addrkey.building_rows(self.store.q, "preplan_points", bldg_key)     # (a range and each of its numbers)
+        rows = addrkey.building_rows(self.store.q, "preplan_points", bldg_key,     # (a range and each of its numbers)
+                                     also=self.cad.own_buildings.keys(bldg_key))
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             cs = cells(c, a, d, b)
@@ -314,7 +315,7 @@ class Preplan:
         out = []
         for p in self.order([p for p in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon")) if self.can_see(p, may)]):
             s = self.shown(p, now)
-            s["nearby"] = not (inc.get("bldg_key") and addrkey.same_building(p["bldg_key"], inc.get("bldg_key")))
+            s["nearby"] = not (inc.get("bldg_key") and self.cad.own_buildings.same(inc["bldg_key"], p["bldg_key"]))
             out.append(s)
         return out
 
@@ -372,7 +373,8 @@ class Preplan:
             k = self.cad.premise._key_text(one("where"))
             if not k.bldg_key:
                 raise CadError("Not an address the map knows")
-            rows = addrkey.building_rows(self.store.q, "preplan_points", k.bldg_key)     # (a range and its numbers)
+            rows = addrkey.building_rows(self.store.q, "preplan_points", k.bldg_key,     # (a range and its numbers)
+                                         also=self.cad.own_buildings.keys(k.bldg_key))
             return {"points": [self.shown(r, now) for r in self.order(rows) if self.can_see(r, may)], "gen": self.gen,
                     "key": {"bldg_key": k.bldg_key, "label": k.label}, "point": self._point_of(one("where"))}
         if may != "admin":
@@ -406,6 +408,9 @@ class Preplan:
         one most of the footprint is on (samples(): one answer per footprint, wherever it was tapped; a tie: the first
         address in order), never the one under the tap."""
         from sizeup.gis import contains, geometry_bbox
+        ours = self.cad.own_buildings.address_of(fp.get("ref"))     # one of ours: its own address (#1181)
+        if ours is not None:
+            return addrkey.Key(ours["addr_key"], ours["bldg_key"], "", "gazetteer", ours["label"])
         gis = getattr(self.cad, "gis", None)
         if gis is None or PARCELS not in getattr(gis, "layers", {}):
             return None
@@ -443,7 +448,7 @@ class Preplan:
         ck = ctx.get("bldg_key") or ""
         same = elsewhere = False          # in the call's own footprint | in another one the call's pin is known to be in
         if fp and ctx and (ck or ctx.get("lat") is not None):
-            if k is not None and ck and addrkey.same_building(k.bldg_key, ck):
+            if k is not None and ck and self.cad.own_buildings.same(ck, k.bldg_key):
                 same = True
             elif ctx.get("lat") is not None:
                 cf = footprint(gis, ctx["lat"], ctx["lon"])

@@ -289,7 +289,7 @@ class SiteInfo:
         points = documents = None
         try:
             rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"]) if preplan.can_see(p, who["may"])])
-            points = [self._point(who, p, not (at["bldg_key"] and pp.addrkey.same_building(p["bldg_key"], at["bldg_key"])))
+            points = [self._point(who, p, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], p["bldg_key"])))
                       for p in rows]
         except Exception as e:  # noqa: BLE001 - the other part still answers
             self.log(f"api v1: site points: {type(e).__name__}")
