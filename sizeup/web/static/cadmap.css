@@ -714,7 +714,7 @@
   .be-done { padding: var(--s-1) var(--s-2); border: var(--bw) solid var(--ok); border-radius: var(--radius); font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .be-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-0) var(--s-2); font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .be-facts dt { color: var(--dim); }
-  .be-facts dd { overflow-wrap: anywhere; }
+  .be-facts dd { overflow-wrap: anywhere; white-space: pre-wrap; }
   .be-moves { padding-block-start: var(--s-2); border-block-start: var(--bw) solid var(--line); font-weight: 600; }
   .be-former { display: flex; flex-direction: column; border: var(--bw) solid var(--line); border-radius: var(--radius); padding: var(--s-1) var(--s-2); margin: 0; min-inline-size: 0; }
   .be-hides, .be-refused { overflow-wrap: anywhere; font-weight: 400; color: var(--text); }

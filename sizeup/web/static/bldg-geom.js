@@ -103,7 +103,30 @@
     return out;
   }
 
-  const api = { polysOf, geomOf, nearestEdge, inside, insideRing, centre, splitByLine, moveWords, counts, many, round };
+  // a point really inside an outline (the average of its corners is not, for an L or a U): the widest stretch of a line
+  // across its first polygon, taken between two of its corners' latitudes
+  function within(g) {
+    const rings = polysOf(g)[0];
+    const lats = [...new Set(rings[0].map((p) => p[1]))].sort((a, b) => a - b);
+    let best = null;
+    for (let k = 0; k + 1 < lats.length; k++) {
+      const y = (lats[k] + lats[k + 1]) / 2, xs = [];
+      for (const ring of rings) {
+        ring.forEach((a, i) => {
+          const b = ring[(i + 1) % ring.length];
+          if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]));
+        });
+      }
+      xs.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < xs.length; i += 2) {
+        const size = Math.min(xs[i + 1] - xs[i], (lats[k + 1] - lats[k]) * 2);
+        if (!best || size > best.size) best = { size, p: [(xs[i] + xs[i + 1]) / 2, y] };
+      }
+    }
+    return best ? best.p : centre(rings[0]);
+  }
+
+  const api = { within, polysOf, geomOf, nearestEdge, inside, insideRing, centre, splitByLine, moveWords, counts, many, round };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else window.BldgGeom = api;
 })();

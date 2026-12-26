@@ -5,7 +5,11 @@
 //   Open      a map's Layers box, "Edit buildings" (app admins only; nobody else sees anything new).
 //   Never in  the queue, the header and the alarms stay as they are (nothing modal). A new call, a new alarm or
 //   the way   leaving the Overview pauses it: the console is as it always is, with a bar to Resume. What is unsaved is
-//             kept (also over a reload: sessionStorage) and asked about before it is dropped.
+//             kept (also over a reload: sessionStorage) and asked about before it is dropped. A new call, a page on an
+//             open one, a reopened one or an alarm also closes a question of the editor's ("Keep editing").
+//   Late      what the hub answers late, or never, changes nothing the person can't see: editing waits while a request
+//   answers   is out, an older map click's answer is left, what is saved is what was previewed, and work is not dropped
+//             because a re-read failed.
 //   Saving    every change shows the hub's preview first, then Save. Nothing is written by drawing.
 //   409       who changed it, the building read again, and what was done here kept: "Put mine back".
 //
@@ -18,11 +22,14 @@ window.BldgEdit = (() => {
   const KEY = "sizeup.bldgEdit";
   const MIN_ZOOM = 15;
   const OPEN = ["queued", "pending", "active"];
+  const TIMEOUT_MS = 20000;
+  const FORMS = ["#upgrade-form", "#close-form", "#edit-form", "#o-form"];
   const FIELDS = [["name", "Name"], ["height_ft", "Height ft"], ["floors", "Floors"], ["notes", "Notes"], ["addresses", "Addresses"]];
   const TABS = [["map", "Building"], ["provisional", "Not on map"], ["retired", "Retired"], ["decision", "County changed"], ["history", "History"]];
   const S = { active: false, paused: false, tab: "map", work: null, preview: null, done: null, conflict: null, err: "",
               busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], corner: null,
-              view: null, seen: null, gen: null, restored: false, pressed: false };
+              view: null, seen: null, gen: null, restored: false, pressed: false,
+              ask: null, drop: null, focus: "", picking: 0, loads: {} };
   const $ = (sel) => document.querySelector(sel);
 
   function h(tag, cls, text) {
@@ -52,15 +59,18 @@ window.BldgEdit = (() => {
 
   // ---- the hub ------------------------------------------------------------------------------------------------------
   async function call(path, body) {
+    const writes = body !== undefined && path !== "/preview";
     try {
-      const r = await fetch(`/api/cad/buildings${path}`, body === undefined ? { credentials: "same-origin", cache: "no-store" }
-        : { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...body, operator: who() }) });
+      const r = await fetch(`/api/cad/buildings${path}`, { credentials: "same-origin", signal: AbortSignal.timeout(TIMEOUT_MS),
+        ...(body === undefined ? { cache: "no-store" }
+          : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, operator: who() }) }) });
       let data = null;
       try { data = await r.json(); } catch (_) { /* not JSON */ }
-      return { ok: r.ok && !!data, status: r.status, data: data || {}, error: (data && data.error) || `${r.status} ${r.statusText}` };
+      // lost: a write that may or may not have happened
+      return { ok: r.ok && !!data, status: r.status, data: data || {}, error: (data && data.error) || `${r.status} ${r.statusText}`,
+               lost: writes && !(data && data.error) && (r.ok || r.status >= 500) };
     } catch (_) {
-      return { ok: false, status: 0, data: {}, error: body === undefined ? "No connection" : "No answer: check History before saving again" };
+      return { ok: false, status: 0, data: {}, lost: writes, error: writes ? "No answer: check History before saving again" : "No connection" };
     }
   }
   const at = (ll) => call(`/at?lat=${ll[1].toFixed(7)}&lon=${ll[0].toFixed(7)}`);
@@ -105,7 +115,9 @@ window.BldgEdit = (() => {
       else if (k === "height_ft" || k === "floors") out[k] = String(v).trim() === "" ? null : Number(v);
       else out[k] = v.trim();
     }
-    if (w.unlink.length) out.unlink = w.unlink;
+    const listed = new Set(lines(w.fields.addresses));
+    const unlink = w.unlink.filter((a) => !listed.has(a));                 // (not one that is back on the list)
+    if (unlink.length) out.unlink = unlink;
     return out;
   }
   function body(w) {
@@ -134,9 +146,28 @@ window.BldgEdit = (() => {
     return dirty(w);
   };
 
+  // ---- questions ----------------------------------------------------------------------------------------------------
+  // The editor's own yes / no. Its buttons work with no connection, and a call or an alarm closes it as "no".
+  async function ask(text, opts) {
+    closeAsk();
+    const answer = UI.confirm(text, opts);
+    const box = S.ask = document.body.lastElementChild;      // (the dialog it just added)
+    for (const b of box.querySelectorAll("button")) b.setAttribute("data-local", "");
+    const yes = await answer;
+    if (S.ask === box) S.ask = null;
+    return yes;
+  }
+  function closeAsk() {
+    if (S.ask) UI.dialog.close(S.ask);
+    S.ask = null;
+  }
+
   // ---- preview, save, undo ------------------------------------------------------------------------------------------
+  // One request at a time: while it is out nothing is edited (render()), so its answer is about what is on the screen.
   async function send(fn) {
     if (S.busy) return;
+    const a = document.activeElement;
+    S.focus = a && $("#be-root") && $("#be-root").contains(a) ? a.dataset.key || "" : "";
     S.busy = true;
     S.err = "";
     S.done = null;
@@ -145,35 +176,76 @@ window.BldgEdit = (() => {
   }
   const review = (b) => send(async () => {
     const w = S.work;
+    if (b.op === "add" && w.lost) {                  // a Save got no answer: did it happen?
+      const found = await added(w.lost);
+      if (S.work !== w) return;
+      if (found === null) { S.err = "No connection"; return; }
+      if (found) return adopt(w, found, {});
+    }
     const r = await call("/preview", b);
-    if (r.ok) { S.preview = { op: b.op, body: b, result: r.data }; S.conflict = null; return; }
+    if (S.work !== w) return;                        // left meanwhile (Exit)
+    if (r.ok) { S.preview = { op: b.op, body: b, result: r.data }; S.conflict = null; S.focus = "Save"; return; }
     if (r.status === 409) return conflict(r);
-    if (r.data.assign && b.op === "split") return ask(w, b, r.data.assign);
+    if (r.data.assign && b.op === "split") return askParts(w, b, r.data.assign);
     // "Keep ours" would hide what the county has beyond ours: the box says what to do instead
     if (r.data.disappear && b.op === "decide") { w.refused = true; w.info.decision.disappear = r.data.disappear; return; }
     S.err = r.error;
   });
   // A split that can't tell whose an address is: ask. A second preview with those left out says what each part gets
   // by itself, which the part has to keep listing once it is told any.
-  async function ask(w, b, labels) {
+  async function askParts(w, b, labels) {
     const probe = await call("/preview", { op: "split", source: b.source, unlink: labels,
                                            parts: b.parts.map(({ addresses, ...p }) => p) });
+    if (S.work !== w) return;
+    if (probe.status === 409) return conflict(probe);
     if (!probe.ok) { S.err = probe.error; return; }
     w.auto = probe.data.buildings.filter((x) => x.state === "live").map((x) => x.addresses);
     w.assign = [...new Set([...w.assign, ...labels])];
   }
+
+  // The building an add with no answer made, if it made one: false when none, null when that can't be told.
+  async function added(sent) {
+    const r = await call("?state=all");
+    if (!r.ok) return null;
+    const near = (a, b) => Math.abs(a - b) < 2e-6;
+    const box = (g) => { const p = G.polysOf(g).flat(2); return [0, 1].flatMap((i) => [Math.min(...p.map((x) => x[i])), Math.max(...p.map((x) => x[i]))]); };
+    return r.data.buildings.find((b) => (b.state === "live" || b.state === "provisional")
+      && b.name === sent.fields.name.trim()
+      && (sent.geom ? !!b.geometry && box(b.geometry).every((v, i) => near(v, box(sent.geom)[i]))
+                    : !b.geometry && near(b.lat, sent.at[1]) && near(b.lon, sent.at[0]))) || false;
+  }
+  // An add that had been saved already: the building as saved, with what was changed since that send as an edit of it.
+  function adopt(w, made, extra) {
+    const sent = w.lost || { fields: w.fields, geom: w.geom };
+    const next = ofBuilding(made);
+    for (const [k] of FIELDS) if (w.fields[k] !== sent.fields[k]) next.fields[k] = w.fields[k];
+    if (w.geom && !eq(w.geom, sent.geom)) next.geom = copy(w.geom);
+    S.work = next;
+    S.preview = null;
+    S.done = { ...extra, text: dirty(next) ? "Already saved · your changes are not in it yet" : "Already saved" };
+    reload();
+  }
   const save = () => send(async () => {
+    const w = S.work;
     const { op, body: b } = S.preview;
     const { op: _drop, ...rest } = b;
+    const sent = { fields: copy(w.fields), geom: copy(w.geom), at: w.at };
     const r = await call(`/${op}`, rest);
+    if (S.work !== w) return reload();               // left meanwhile (Exit): nothing of it is brought back
     if (r.status === 409) return conflict(r);
-    if (!r.ok) { S.err = r.error; return; }
+    if (!r.ok) {
+      if (r.lost && op === "add") w.lost = w.lost || sent;
+      S.err = r.error;
+      return;
+    }
     const made = (r.data.buildings || []).filter((x) => x.state === "live" || x.state === "provisional");
-    S.preview = null;
     S.conflict = null;
+    if (r.data.repeat && made.length === 1) return adopt(w, made[0], { change: r.data.change });
+    S.preview = null;
     S.work = made.length === 1 ? ofBuilding(made[0]) : null;
     const moved = G.counts(r.data.moved || {});
     S.done = { change: r.data.change, text: moved ? `Saved · ${moved} moved` : "Saved" };
+    S.focus = "Undo";
     reload();
   });
   const undo = (change) => send(async () => {
@@ -185,28 +257,44 @@ window.BldgEdit = (() => {
     reload();
   });
 
-  // the target as it stands now: {target, info} (a county building may have become one of ours)
-  async function fresh(target, info) {
+  // The same building read again: {target, info, type}, or null. It is found by the id the hub names, by its own id, or
+  // by a point really inside it, and it has to be the same outline (or a building of ours over that county one).
+  async function fresh(target, info, id) {
+    const ours = (b) => ({ target: { id: b.id, version: b.version }, info: b, type: "building" });
     if (target.id) {
       const r = await call(`/${target.id}`);
-      return r.ok ? { target: { id: r.data.building.id, version: r.data.building.version }, info: r.data.building, type: "building" } : null;
+      return r.ok ? ours(r.data.building) : null;
     }
-    const polys = G.polysOf(info.geometry);
-    const r = await at(G.centre(polys[0][0]));
-    if (r.ok && r.data.building) return { target: { id: r.data.building.id, version: r.data.building.version }, info: r.data.building, type: "building" };
-    return r.ok && r.data.county ? { target: { ref: r.data.county.ref }, info: r.data.county, type: "county" } : null;
+    const same = (b) => !!b && ((b.county || []).includes(target.ref) || eq(b.geometry, info.geometry));
+    if (id) {
+      const r = await call(`/${id}`);
+      if (r.ok && same(r.data.building)) return ours(r.data.building);
+    }
+    const r = await at(G.within(info.geometry));
+    if (r.ok && same(r.data.building)) return ours(r.data.building);
+    const c = r.ok ? r.data.county : null;
+    return c && eq(c.geometry, info.geometry) ? { target: { ref: c.ref }, info: c, type: "county" } : null;
   }
+  // Changed by someone else. The work stays as it is until the building has been read again.
   async function conflict(r) {
-    const mine = copy(S.work);
+    const w = S.work;
     S.preview = null;
-    if (!mine || mine.type === "add") { S.err = r.error; return; }
-    const olds = mine.sources.length ? mine.sources : [sourceOf(mine)];
-    const got = await Promise.all(olds.map((s) => fresh(s.target, s.info)));
+    if (!w || w.type === "add") { S.err = r.error; return; }
+    const olds = w.sources.length ? w.sources : [sourceOf(w)];
+    const got = await Promise.all(olds.map((s) => fresh(s.target, s.info, r.data.id)));
+    if (S.work !== w) return;
     const i = olds.findIndex((s, k) => got[k] && (!eq(got[k].target, s.target) || got[k].info.id === r.data.id));
     const moved = got[Math.max(0, i)];
     const by = moved && moved.info.updated_by;
     const note = by ? `Changed by ${by} · ${hhmm(moved.info.updated_at)}` : "Changed since it was read";
-    if (got.some((g) => !g)) { S.conflict = { note, mine: null }; S.work = null; S.err = r.error; return; }
+    // gone, or no longer something this can be done to (merged, retired ...)
+    const off = got.find((g, k) => g && g.info.state && !["live", "provisional"].includes(g.info.state)
+      && g.info.state !== olds[k].info.state);
+    if (got.some((g) => !g) || off) {
+      S.conflict = { note: `${note} · ${off ? `now ${off.info.state}` : "not read again"}`, mine: null, again: r.data.id || 0 };
+      return;
+    }
+    const mine = copy(w);
     mine.sources = mine.sources.map((s, k) => ({ key: got[k].info.ref, target: got[k].target, info: got[k].info }));
     const own = got[Math.max(0, olds.findIndex((s) => eq(s.target, mine.target)))];
     S.conflict = { note, mine, now: { target: own.target, info: own.info, type: own.type } };
@@ -216,12 +304,16 @@ window.BldgEdit = (() => {
   // what was done here, over the building as it is now: what I did not change takes the new value
   function putBack() {
     const { mine, now } = S.conflict;
+    const since = S.work;                                                       // what was typed after the answer stays
     const base = now.type === "building" ? ofBuilding(now.info) : ofCounty(now.info);
     const fields = { ...base.fields };
-    for (const [k] of FIELDS) if (mine.fields[k] !== mine.orig[k]) fields[k] = mine.fields[k];
-    S.work = { ...base, fields, unlink: mine.unlink, geom: eq(mine.geom, mine.geom0) ? base.geom : mine.geom, undo: mine.undo,
-               tool: mine.tool, sources: mine.sources, parts: mine.parts, mode: mine.mode, assign: mine.assign, choice: mine.choice,
-               auto: mine.auto, at: mine.at };
+    for (const [k] of FIELDS) {
+      if (mine.fields[k] !== mine.orig[k]) fields[k] = mine.fields[k];
+      if (since && since.fields[k] !== since.orig[k]) fields[k] = since.fields[k];
+    }
+    const geom = since && !eq(since.geom, since.geom0) ? since.geom : eq(mine.geom, mine.geom0) ? base.geom : mine.geom;
+    S.work = { ...base, fields, unlink: mine.unlink, geom, undo: mine.undo, tool: mine.tool, sources: mine.sources,
+               parts: mine.parts, mode: mine.mode, assign: mine.assign, choice: mine.choice, auto: mine.auto, at: mine.at };
     S.conflict = null;
     render();
   }
@@ -229,10 +321,10 @@ window.BldgEdit = (() => {
   // ---- choosing -----------------------------------------------------------------------------------------------------
   async function letGo(text = "Discard unsaved changes?") {
     if (!unsaved()) return true;
-    return UI.confirm(text, { ok: "Discard", cancel: "Keep editing" });
+    return ask(text, { ok: "Discard", cancel: "Keep editing" });
   }
-  async function choose(w) {
-    if (S.busy || !(await letGo())) return false;
+  async function choose(w, mine = ++S.picking) {
+    if (S.busy || !(await letGo()) || S.busy || mine !== S.picking) return false;
     S.work = w;
     S.preview = S.conflict = S.done = null;
     S.err = "";
@@ -242,7 +334,9 @@ window.BldgEdit = (() => {
     return true;
   }
   async function pick(ll) {
+    const mine = ++S.picking;                          // a later click's answer wins, however they arrive
     const r = await at(ll);
+    if (mine !== S.picking || S.busy || !S.active || S.paused) return;
     if (!r.ok) { S.err = r.error; render(); return; }
     const w = S.work;
     if (w && w.tool === "merge") {
@@ -255,7 +349,7 @@ window.BldgEdit = (() => {
       render();
       return;
     }
-    await choose(fromAnswer(r.data, ll));
+    await choose(fromAnswer(r.data, ll), mine);
   }
 
   // ---- the tools ----------------------------------------------------------------------------------------------------
@@ -266,7 +360,7 @@ window.BldgEdit = (() => {
   }
   function undoStep() {
     const w = S.work;
-    if (!w || !w.undo.length) return;
+    if (S.busy || !w || !w.undo.length) return;
     const was = w.parts.length;
     Object.assign(w, w.undo.pop());
     if (w.parts.length !== was) { w.assign = []; w.choice = {}; w.auto = null; }
@@ -276,6 +370,7 @@ window.BldgEdit = (() => {
   }
   function tool(name) {
     const w = S.work;
+    S.picking++;
     S.preview = null;
     S.err = "";
     S.corner = null;
@@ -295,10 +390,19 @@ window.BldgEdit = (() => {
     const box = $("#be-root .be-mapbox");
     if (box && window.matchMedia("(max-width: 1100px)").matches) box.scrollIntoView({ block: "start" });
   }
-  const endTool = () => tool("");
+  // what a tool holds that nothing else does: a line or an outline being drawn, parts, the others of a merge
+  const drawn = (w) => w.draw.length > 0 || w.cut.length > 0 || w.parts.length > 0 || w.sources.length > 1;
+  async function switchTool(name, after) {
+    const w = S.work;
+    if (S.busy || (drawn(w) && !(await ask("Drop what is drawn?", { ok: "Discard", cancel: "Keep editing" })))) return;
+    if (S.work !== w) return;
+    tool(name);
+    if (after) after();
+  }
+  const endTool = () => switchTool("");
   function deleteCorner() {
     const w = S.work, c = S.corner;
-    if (!w || !c || w.tool !== "outline") return;
+    if (S.busy || !w || !c || w.tool !== "outline") return;
     const polys = G.polysOf(w.geom);
     const ring = polys[c.poly][c.ring];
     if (ring.length <= 3) return;
@@ -426,7 +530,7 @@ window.BldgEdit = (() => {
     if (!map || !S.ready) return;
     const zoomed = map.getZoom() >= MIN_ZOOM;
     const zoom = $("#be-zoom");
-    if (zoom) zoom.hidden = zoomed;
+    if (zoom) { zoom.textContent = "Zoom in"; zoom.hidden = zoomed; }
     if (!zoomed) return;
     const b = map.getBounds();
     const [w, s, e, n] = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
@@ -442,7 +546,12 @@ window.BldgEdit = (() => {
         const src = map.getSource("be-bldg");
         if (src) src.setData(fc(d.features.map((f) => feat(f.geometry, { own: String(f.id).startsWith("own-") }))));
       })
-      .catch((e2) => console.error("buildings", e2));
+      .catch((e2) => {
+        console.error("buildings", e2);
+        if (seq !== S.seq || map !== S.map) return;
+        S.box = null;                                      // asked again at the next move
+        if (zoom) { zoom.textContent = "Map not current"; zoom.hidden = false; }
+      });
   }
   function draw() {
     const map = S.map;
@@ -483,6 +592,7 @@ window.BldgEdit = (() => {
       el.setAttribute("aria-label", label);                                   // (after addTo, which names it itself)
       marker.corner = { poly: p, ring: r, i };
       el.addEventListener("pointerdown", grab);
+      el.addEventListener("keydown", (ev) => nudge(ev, marker));
       el.addEventListener("click", (ev) => { ev.stopPropagation(); if (!ev.detail) select(marker); });   // the keyboard
       el.addEventListener("focus", () => { if (!S.pressed) select(marker); });
       S.markers.push(marker);
@@ -497,6 +607,20 @@ window.BldgEdit = (() => {
     }
     const del = $("#be-del");
     if (del) del.disabled = G.polysOf(S.work.geom)[marker.corner.poly][marker.corner.ring].length <= 3;
+  }
+  // the arrow keys move the focused corner a pixel (with Shift, ten)
+  function nudge(e, marker) {
+    const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!by || S.busy) return;
+    e.preventDefault();
+    e.stopPropagation();                                 // (not a pan of the map)
+    const w = S.work, { poly, ring, i } = marker.corner, far = e.shiftKey ? 10 : 1;
+    if (!e.repeat) step(w);
+    select(marker);
+    const polys = G.polysOf(w.geom), p = S.map.project(polys[poly][ring][i]);
+    polys[poly][ring][i] = G.round(S.map.unproject([p.x + by[0] * far, p.y + by[1] * far]).toArray());
+    w.geom = G.geomOf(polys);
+    render();
   }
   // Where corners stand closer than their targets the targets overlap, and whichever was drawn last is on top: the one
   // taken is the one nearest the pointer. Zooming in sets them apart.
@@ -530,7 +654,8 @@ window.BldgEdit = (() => {
       if (src) src.setData(fc([feat(w.geom)]));
     };
     const up = (ev) => {
-      if (ev.pointerId !== e.pointerId) return;
+      if (ev && ev.pointerId !== e.pointerId) return;
+      S.drop = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
@@ -541,6 +666,7 @@ window.BldgEdit = (() => {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+    S.drop = () => up();
   }
   function fly(ll, zoom = 18) {
     if (S.map) S.map.jumpTo({ center: ll, zoom: Math.max(S.map.getZoom(), zoom) });
@@ -589,8 +715,16 @@ window.BldgEdit = (() => {
     render();
     reload();
   }
-  function pause() {
-    if (!S.active || S.paused) return;
+  // news: a call or an alarm did it (on a small screen, the queue comes into view)
+  function pause(news) {
+    if (!S.active) return;
+    if (news) {
+      closeAsk();
+      if (window.matchMedia("(max-width: 1100px)").matches) window.scrollTo(0, 0);
+    }
+    if (S.paused) return;
+    if (S.drop) S.drop();
+    S.picking++;
     S.paused = true;
     $("#overview").classList.remove("be-on");
     $("#be-root").hidden = true;
@@ -605,8 +739,11 @@ window.BldgEdit = (() => {
     const tab = $("#be-tabs [aria-selected=true]");
     if (tab) tab.focus({ preventScroll: true });
   }
+  // a call being typed, or a form open on one: opening the editor would throw it away
+  const formOpen = () => cad.mode === "new" || FORMS.some((f) => { const n = $(f); return !!n && n.getClientRects().length > 0; });
   function start(from) {
     if (!admin()) return;
+    if (formOpen()) { UI.toast("Close the form first"); return; }
     if (!S.active && from) S.view = { center: from.getCenter().toArray(), zoom: from.getZoom() };
     if (window.CadMap) CadMap.closeBig();
     mount();
@@ -626,6 +763,8 @@ window.BldgEdit = (() => {
   }
   async function exit() {
     if (!(await letGo())) return;
+    closeAsk();
+    S.picking++;
     S.work = S.preview = S.conflict = S.done = null;
     S.err = "";
     S.tab = "map";
@@ -692,9 +831,14 @@ window.BldgEdit = (() => {
     kids.push(...(S.tab === "map" ? buildingPanel() : listPanel()));
     side.replaceChildren(...kids);
     tools.replaceChildren(...toolbar());
+    if (S.busy) for (const n of [...side.querySelectorAll("button, input, select, textarea"), ...tools.querySelectorAll("button")]) n.disabled = true;
     side.scrollTop = scroll;
-    if (key) {
-      const el = $("#be-root").querySelector(`[data-key="${CSS.escape(key)}"]`);
+    // where a finished request puts the focus (the button that comes next); else where it was
+    const free = !a || a === document.body || $("#be-root").contains(a);
+    const want = !S.busy && S.focus && free ? S.focus : key;
+    if (!S.busy) S.focus = "";
+    if (want) {
+      const el = $("#be-root").querySelector(`[data-key="${CSS.escape(want)}"]`);
       if (el && !el.disabled) {
         el.focus({ preventScroll: true });
         if (caret) { try { el.setSelectionRange(...caret); } catch (_) { /* a number field */ } }
@@ -706,6 +850,10 @@ window.BldgEdit = (() => {
     const box = h("div", "notice be-conflict");
     box.setAttribute("role", "alert");
     box.append(h("div", "", S.conflict.note));
+    if (!S.conflict.mine && S.conflict.again !== undefined) {
+      box.append(button("Read again", "sm", () => send(() => conflict({ data: { id: S.conflict.again }, error: "" })),
+                        { local: false, off: S.busy }));
+    }
     if (S.conflict.mine) {
       const row = h("div", "row");
       row.append(button("Put mine back", "sm", putBack, { title: "Your changes over the building as it is now" }),
@@ -717,7 +865,8 @@ window.BldgEdit = (() => {
   function doneBox() {
     const box = h("div", "be-done");
     box.append(h("span", "", S.done.text), h("span", "spacer"));
-    if (S.done.change) box.append(button("Undo", "sm", () => undo(S.done.change), { local: false, off: S.busy }));
+    const change = S.done.change;                   // (typing in a field clears S.done under the button)
+    if (change) box.append(button("Undo", "sm", () => undo(change), { local: false, off: S.busy }));
     return box;
   }
 
@@ -741,7 +890,8 @@ window.BldgEdit = (() => {
     if (w.tool === "merge") return [h("span", "be-hint", `Merge ${w.sources.length}`), button("Cancel", "sm", endTool)];
     const modes = h("div", "seg");
     for (const [k, label, tip] of [["line", "Line", "Draw a line across it"], ["parts", "Parts", "Draw each part's outline"]]) {
-      const b = button(label, "sm", () => { tool("split"); S.work.mode = k; render(); }, { key: `mode-${k}`, title: tip });
+      const b = button(label, "sm", () => { if (w.mode !== k) switchTool("split", () => { S.work.mode = k; render(); }); },
+                       { key: `mode-${k}`, title: tip });
       b.setAttribute("aria-pressed", String(w.mode === k));
       modes.append(b);
     }
@@ -760,13 +910,15 @@ window.BldgEdit = (() => {
     if (k === "floors") input.step = "1";
     input.value = w.fields[k];
     input.dataset.key = `f-${k}`;
-    input.readOnly = S.busy;
     if (k === "addresses") input.title = "One a line, the first is the building's: 12 Example Ave, Town";
     input.addEventListener("input", () => {
       w.fields[k] = input.value;
       S.done = null;
       if (S.preview) { S.preview = null; render(); return; }
       persist();
+      // the old addresses follow the list as it is typed (in place: a redraw would take the button being clicked)
+      const gone = k === "addresses" && $("#be-unlinks");
+      if (gone) gone.replaceChildren(...unlinks(w));
       const go = $("#be-review");
       if (go) go.disabled = !ready(w) || S.busy;
       if (!w.tool) for (const b of document.querySelectorAll("#be-side [data-alone]")) b.disabled = dirty(w);
@@ -821,7 +973,12 @@ window.BldgEdit = (() => {
       if (w.tool === "merge" && k === "addresses") continue;           // the hub's preview lists what they make together
       out.push(field(w, k, label));
     }
-    if (w.tool !== "merge") out.push(...unlinks(w));
+    if (w.tool !== "merge") {
+      const gone = h("div");
+      gone.id = "be-unlinks";
+      gone.append(...unlinks(w));
+      out.push(gone);
+    }
     if (!w.tool || w.tool === "outline") {
       const row = h("div", "be-actions");
       if (!w.tool) row.append(button(w.geom ? "Outline" : "Draw outline", "sm", () => tool("outline")));
@@ -933,15 +1090,22 @@ window.BldgEdit = (() => {
     out.push(h("h3", "", verb));
     const made = p.result.buildings.filter((x) => x.state === "live" || x.state === "provisional");
     for (const [i, b] of made.entries()) {
+      const cleared = (k) => (k in p.body && (p.body[k] === null || p.body[k] === ""));
       const rows = [["Addresses", b.addresses.join(" · ") || "none"]];
-      if (b.name) rows.unshift(["Name", b.name]);
-      if (b.height_ft != null) rows.push(["Height", `${b.height_ft} ft`]);
-      if (b.floors != null) rows.push(["Floors", String(b.floors)]);
+      if (b.name || cleared("name")) rows.unshift(["Name", b.name || "cleared"]);
+      if (cleared("height_ft")) rows.push(["Height", b.height_ft == null ? "cleared" : `cleared · county ${b.height_ft} ft`]);
+      else if (b.height_ft != null) rows.push(["Height", `${b.height_ft} ft`]);
+      if (b.floors != null || cleared("floors")) rows.push(["Floors", b.floors == null ? "cleared" : String(b.floors)]);
+      if (b.notes || cleared("notes")) rows.push(["Notes", b.notes || "cleared"]);
       if (b.state === "provisional") rows.push(["Map", "no outline"]);
       if (made.length > 1) out.push(h("div", "dim small", `Part ${i + 1}`));
       out.push(facts(rows));
       if (p.op === "merge" && (b.addresses.length > 1 || (w.listed || []).length > 1)) out.push(...mergeAddresses(w, b));
     }
+    const also = [];
+    if (p.body.geometry) also.push(["Outline", p.op === "add" ? "drawn" : "redrawn"]);
+    if (p.body.unlink) also.push(["Unlink", p.body.unlink.join(" · ")]);
+    if (also.length) out.push(facts(also));
     const moves = facts(G.moveWords(p.result));
     moves.classList.add("be-moves");
     moves.title = "Move: points and documents re-pointed. At its addresses: notes and earlier calls read from them";
@@ -964,17 +1128,16 @@ window.BldgEdit = (() => {
       cb.type = "checkbox";
       cb.checked = b.addresses.includes(a);
       cb.dataset.key = `ma-${a}`;
-      cb.addEventListener("change", () => {
-        const keep = all.filter((x) => (x === a ? cb.checked : b.addresses.includes(x)));
-        b.addresses = keep;                          // shown as asked while the hub answers
-        review({ ...S.preview.body, addresses: keep });
-      });
+      // the preview stays as it is until the hub answers with a new one: Save sends what was last previewed
+      cb.addEventListener("change", () => review({ ...S.preview.body, addresses: all.filter((x) => (x === a ? cb.checked : b.addresses.includes(x))) }));
       lab.append(cb, h("span", "", a));
       box.append(lab);
     }
     return [box];
   }
   function addHere() {
+    if (S.busy) return;
+    S.picking++;
     const ll = S.work.at;
     S.work = work("add", {}, { at: ll, key: newKey(), tool: "draw" });
     S.done = null;
@@ -986,15 +1149,16 @@ window.BldgEdit = (() => {
   async function reload() {
     if (!S.active || S.paused) return;
     tiles(true);
-    const tab = S.tab;
+    const tab = S.tab, n = S.loads[tab] = (S.loads[tab] || 0) + 1;
     const [first, mine] = await Promise.all([call("?state=provisional"),
                                               tab === "history" ? call("/history") : tab === "map" || tab === "provisional" ? null : call(`?state=${tab}`)]);
-    if (!S.active) return;
+    const all = tab === "history" && mine.ok ? await call("?state=all") : null;
+    if (!S.active || n !== S.loads[tab]) return;                        // a later read of this list is out
     if (first.ok) { S.lists.provisional = first.data; S.decisions = first.data.decisions; }
-    if (tab === "history" && mine.ok) {
-      const all = await call("?state=all");
-      S.lists.history = { changes: mine.data.changes, names: Object.fromEntries(((all.data || {}).buildings || []).map((b) => [b.id, b])) };
-    } else if (mine && mine.ok) S.lists[tab] = mine.data;
+    else if (tab === "provisional") S.lists.provisional = null;
+    if (tab === "history") {
+      S.lists.history = mine.ok ? { changes: mine.data.changes, names: Object.fromEntries(((all.data || {}).buildings || []).map((b) => [b.id, b])) } : null;
+    } else if (mine) S.lists[tab] = mine.ok ? mine.data : null;         // (null: not read, rather than an old list)
     if (S.tab !== "map") render();
     else if (first.ok) renderCounts();
   }
@@ -1019,6 +1183,7 @@ window.BldgEdit = (() => {
   }
   function listPanel() {
     const d = S.lists[S.tab];
+    if (d === null) return [h("div", "empty", "Not loaded"), button("Try again", "sm", reload, { local: false })];
     if (!d) return [h("div", "loading", "Loading")];
     const list = h("ul", "be-list");
     const label = (b) => b.name || b.addresses[0] || `Building ${b.id}`;
@@ -1030,7 +1195,10 @@ window.BldgEdit = (() => {
         const text = h("div", "be-pick");
         text.append(h("span", "txt", `${c.op[0].toUpperCase()}${c.op.slice(1)} · ${names.join(", ")}`), h("span", "dim small", meta));
         li.append(text);
-        if (c.can_undo) li.append(button("Undo", "sm", () => undo(c.id), { key: `undo-${c.id}`, local: false, off: S.busy }));
+        const once = async () => {
+          if (await ask(`Undo ${c.op} · ${names.join(", ")}?`, { ok: "Undo", cancel: "Keep" })) undo(c.id);
+        };
+        if (c.can_undo) li.append(button("Undo", "sm", once, { key: `undo-${c.id}`, local: false, off: S.busy }));
         list.append(li);
       }
     } else {
@@ -1059,24 +1227,32 @@ window.BldgEdit = (() => {
       if (window.GisLayers) GisLayers.load(true);
       if (S.active && !S.paused && !S.busy) reload();
     }
-    const now = [...(st.incidents || []).filter((i) => OPEN.includes(i.status)).map((i) => `i${i.id}`),
+    // what takes the screen: a call (new or reopened), a page on an open one, an alarm (the button, a mayday)
+    const open = (st.incidents || []).filter((i) => OPEN.includes(i.status));
+    const now = [...open.map((i) => `i${i.id}`),
+                 ...open.flatMap((i) => (i.radio || []).filter((t) => t.why === "page").map((t) => `p${i.id}:${t.id}`)),
                  ...((st.alarms && st.alarms.open) || []).map((a) => `a${a.id}`)];
-    const fresh1 = !!S.seen && now.some((k) => !S.seen.has(k));
-    S.seen = new Set([...(S.seen || []), ...now]);
+    const news = !!S.seen && now.some((k) => !S.seen.has(k));
+    // (a call that closed is forgotten, so that reopening it is news)
+    const shut = new Set((st.incidents || []).filter((i) => !OPEN.includes(i.status)).map((i) => `i${i.id}`));
+    S.seen = new Set([...[...(S.seen || [])].filter((k) => !shut.has(k)), ...now]);
     if (!S.restored && cad.scene && admin()) { S.restored = true; restore(); }
     if (!S.active) return;
     if (!admin()) return stop();
-    if (!S.paused && (fresh1 || !$("#be-root").getClientRects().length)) pause();
+    if (news) pause(true);
+    else if (!S.paused && !$("#be-root").getClientRects().length) pause();
   }
 
   function keys(e) {
-    if (!S.active || S.paused || e.defaultPrevented) return;
+    if (!S.active || S.paused || e.defaultPrevented || S.busy) return;
     if ((window.UI && UI.dialog.isOpen()) || $(".alarm-overlay:not([hidden])")) return;
-    const a = document.activeElement;
-    const typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+    // where the key came from (ui.js has already left a field by now), and only the editor's or nobody's
+    const t = e.target;
+    const typing = !!(t && t.closest && t.closest("input, textarea, select"));
+    if (t !== document.body && !$("#be-root").contains(t)) return;
     const w = S.work;
     if (e.key === "Escape") {
-      if (typing) return a.blur();
+      if (typing) return;
       if (S.preview) { S.preview = null; render(); } else if (w && w.tool === "outline") { w.tool = ""; S.corner = null; render(); }
       else if (w && w.tool) endTool();
       else if (w) choose(null);
@@ -1096,7 +1272,8 @@ window.BldgEdit = (() => {
       attach: (control) => ({
         keys: () => [],
         panel: () => {
-          if (!admin()) return null;
+          // the Overview's map only: from the new call's, it would take the form's place
+          if (!admin() || !control.map.getContainer().closest("#ov-map")) return null;
           const box = h("div", "ml-group be-entry");
           box.append(button("Edit buildings", "sm", () => { control.close(); start(control.map); }, { title: "Our own outlines over the county's" }));
           return box;

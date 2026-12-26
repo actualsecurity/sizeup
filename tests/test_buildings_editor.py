@@ -5,9 +5,11 @@ SIZEUP_SHOTS=<dir> keeps the screenshots."""
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from sizeup.cad.api import CadApi
 from sizeup.web.server import WebServer
 
 from tests.test_address_history import fake_geocode
+from tests.test_alarms import tx
 from tests.test_cad import make_cad
 from tests.test_preplan import LON, fake_gis, lat_of, square
 
@@ -603,3 +606,435 @@ def test_merged_lots_redrawn_as_one_building_and_a_demolished_ones_ground(browse
     saved(pg)
     assert len(site.ours()) == 1 and pg.errors == []
     pg.context.close()
+
+
+# ---- the review's findings ------------------------------------------------------------------------------------------
+
+ASKED = ".dialog[role=alertdialog]"               # (the alarm's overlay is an alertdialog too)
+
+
+def call_comes_in(site):
+    return site.cad.store.create_incident(type="STRU", address="106 Example Ave", lat=lat_of(106), lon=LON)
+
+
+def paused(pg):
+    pg.wait_for_selector("#be-bar:visible")
+    assert not pg.is_visible("#be-root")
+
+
+def held(pg, pattern):
+    """Requests to `pattern` wait here until the test lets them go."""
+    got = []
+    pg.route(pattern, lambda r: got.append(r))
+    return got
+
+
+def wait_held(pg, got, n=1):
+    for _ in range(100):
+        if len(got) >= n:
+            return
+        pg.wait_for_timeout(50)
+    raise AssertionError(f"{len(got)} requests held, not {n}")
+
+
+def work(pg, expr):
+    return pg.evaluate(f"BldgEdit.state.work.{expr}")
+
+
+def start_typing(browser, site, **page_args):
+    pg = open_page(browser, site, **page_args)
+    enter(pg)
+    pg.evaluate("document.querySelector('#be-root .be-mapbox').scrollIntoView({ block: 'start' })")     # stacked page
+    pg.evaluate("(c) => BldgEdit.state.map.jumpTo({ center: c })", mid(100))              # (a short map shows few lots)
+    pg.wait_for_timeout(300)
+    pick(pg, mid(100), "100 Example Ave")
+    pg.fill("[data-key='f-name']", "Sample Hall")
+    return pg
+
+
+def test_a_call_closes_the_editors_question(browser, site):
+    pg = start_typing(browser, site)
+    press(pg, "Exit")
+    pg.wait_for_selector(ASKED)
+    call_comes_in(site)
+    pg.wait_for_selector(ASKED, state="detached")
+    paused(pg)
+    assert work(pg, "fields.name") == "Sample Hall" and pg.is_enabled("#new-incident")
+    pg.click("#be-bar >> text=Exit")                                    # asked from the bar too, and closed by an alarm
+    pg.wait_for_selector(ASKED)
+    site.cad.alarms.on_traffic(tx("FG1-1", text="mayday mayday mayday", rig="E64", radio_id="6401", at=time.time() - 1))
+    pg.wait_for_selector(ASKED, state="detached")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_editors_question_answers_with_no_connection(browser, site):
+    pg = start_typing(browser, site)
+    pg.evaluate("LiveConn.down(0, false)")
+    press(pg, "Exit")
+    keep = pg.get_by_role("alertdialog").get_by_role("button", name="Keep editing")
+    for b in (keep, pg.get_by_role("alertdialog").get_by_role("button", name="Discard")):
+        assert b.get_attribute("aria-disabled") is None
+    keep.click()
+    pg.wait_for_selector(ASKED, state="detached")
+    pg.context.close()
+
+
+def ell(u=False):
+    """An L (or U) shaped county building over number 100: the average of its corners is not on it."""
+    y, x = lat_of(100) - 0.00005, LON - 0.0001
+    steps = [(0, 0), (10, 0), (10, 10), (8, 10), (8, 2), (2, 2), (2, 10), (0, 10)] if u else \
+        [(0, 0), (10, 0), (10, 2), (2, 2), (2, 10), (0, 10)]
+    ring = [[round(x + a * 0.00002, 7), round(y + b * 0.00001, 7)] for a, b in steps]
+    return {"type": "Polygon", "coordinates": [[*ring, ring[0]]]}
+
+
+def county_has(site, shape, garage=False):
+    county_redraws(site, ell(shape == "U"), height=30)
+    if garage:                                                          # in the notch, where the corners' average is
+        g = site.cad.gis
+        at = [round(LON - 0.0001 + 4 * 0.00002, 7), round(lat_of(100) - 0.00005 + 4 * 0.00001, 7)]
+        geometry = square(at[1], at[0], 0.000008, 0.000016)
+        g.data["buildings"].append({"type": "Feature", "id": 7999, "properties": {"ACTUAL_HEIGHT": 12}, "geometry": geometry})
+        g._boxes["buildings"].append([at[0] - 0.000016, at[1] - 0.000008, at[0] + 0.000016, at[1] + 0.000008])
+        g._changed("buildings")
+        site.cad.own_buildings.settle()
+
+
+FOOT = [LON - 0.00008, lat_of(100) - 0.000043]                          # a point on the L and on the U
+
+
+@pytest.mark.parametrize("shape", ["L", "U"])
+def test_after_a_conflict_the_same_building_is_read_again(browser, site, shape):
+    county_has(site, shape, garage=shape == "L")
+    pg = open_page(browser, site)
+    enter(pg)
+    tap(pg, FOOT)
+    pg.wait_for_selector("#be-side [data-key='f-name']")
+    pg.fill("[data-key='f-name']", "Sample Hall")
+    site.act("edit", ref="buildings/7100", floors=2, operator="Capt. Sample")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-conflict")
+    (b,) = site.ours()
+    assert work(pg, "target.id") == b["id"]
+    press(pg, "Put mine back")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    press(pg, "Save")
+    saved(pg)
+    (b,) = site.ours()
+    assert (b["name"], b["floors"], b["county"]) == ("Sample Hall", 2, ["buildings/7100"])
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_conflict_that_cannot_be_read_again_keeps_the_work(browser, site):
+    pg = start_typing(browser, site)
+    site.act("edit", ref="buildings/7100", floors=2, operator="Capt. Sample")
+    reads = re.compile(r".*/api/cad/buildings/(at\?.*|\d+)$")
+    pg.route(reads, lambda r: r.abort())
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-conflict")
+    assert pg.input_value("[data-key='f-name']") == "Sample Hall"
+    pg.unroute(reads)
+    press(pg, "Read again")
+    pg.wait_for_selector("#be-side [data-key='Put mine back']")
+    press(pg, "Put mine back")
+    assert (pg.input_value("[data-key='f-name']"), pg.input_value("[data-key='f-floors']")) == ("Sample Hall", "2")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_what_is_saved_is_what_was_last_previewed(browser, site):
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "100 Example Ave")
+    press(pg, "Merge")
+    pick(pg, mid(102), "102 Example Ave")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    got = held(pg, "**/api/cad/buildings/preview")
+    pg.click("[data-key^='ma-102']")
+    wait_held(pg, got)
+    assert pg.is_disabled("#be-side [data-key='Save']") and pg.is_disabled("#be-side [data-key^='ma-100']")
+    got[0].abort()
+    pg.wait_for_selector("#be-side .error")
+    assert pg.is_checked("[data-key^='ma-102']") and "102 Example Ave" in pg.inner_text("#be-side .be-facts")
+    press(pg, "Save")
+    saved(pg)
+    assert len(site.ours()[0]["addresses"]) == 2
+    pg.context.close()
+
+
+def test_escape_drops_no_drawing_without_asking(browser, site):
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "100 Example Ave")
+    press(pg, "Split")
+    tap(pg, mid(100, 0.00002, 0.00006))
+    tap(pg, mid(100, 0.00002, -0.00006))
+    press(pg, "Cut")
+    pg.fill("[data-key='part-0']", "East")
+    pg.keyboard.press("Escape")                                          # out of the field only
+    assert work(pg, "parts.length") == 2 and pg.locator(ASKED).count() == 0
+    pg.focus("#operator")
+    pg.keyboard.press("Escape")                                          # a field that is not the editor's
+    pg.focus("#overview-open")
+    pg.keyboard.press("Escape")                                          # nor a button outside it
+    assert work(pg, "parts.length") == 2 and pg.locator(ASKED).count() == 0
+    pg.focus("#be-root canvas")
+    pg.keyboard.press("Escape")
+    pg.get_by_role("alertdialog").get_by_role("button", name="Keep editing").click()
+    assert work(pg, "parts.length") == 2
+    press(pg, "Cancel")                                                  # the button asks too
+    pg.get_by_role("alertdialog").get_by_role("button", name="Discard", exact=True).click()
+    pg.wait_for_function("BldgEdit.state.work.parts.length === 0")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_call_being_typed_is_not_thrown_away(browser, site):
+    pg = open_page(browser, site)
+    pg.click("#new-incident")
+    pg.fill("#f-address", "106 Example Ave")
+    pg.click("#nc-map-pane button[title='Map layers']")
+    pg.wait_for_selector("#nc-map-pane .ml-panel:visible")
+    assert pg.locator("#nc-map-pane >> text=Edit buildings").count() == 0
+    pg.evaluate("BldgEdit.start()")                                      # however it is asked for
+    assert pg.locator("#be-root").count() == 0 and pg.input_value("#f-address") == "106 Example Ave"
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_call_brings_the_queue_into_view_on_a_small_screen(browser, site):
+    pg = start_typing(browser, site, width=1024, height=768)
+    pg.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    assert pg.evaluate("window.scrollY") > 0
+    call_comes_in(site)
+    paused(pg)
+    pg.wait_for_selector("#q-pending li")
+    pg.wait_for_timeout(300)
+    box = pg.locator("#q-pending li").first.bounding_box()
+    assert 0 <= box["y"] < 768 - 40
+    shot(pg, "19-small-screen-paused")
+    pg.context.close()
+
+
+def test_paused_on_a_tablet(browser, site):
+    pg = start_typing(browser, site, width=820, height=1180, has_touch=True)
+    call_comes_in(site)
+    paused(pg)
+    pg.wait_for_selector("#q-pending li")
+    shot(pg, "20-tablet-paused")
+    pg.context.close()
+
+
+def lose_the_answer(pg):
+    """The hub takes the add; its answer never arrives."""
+    def lose(r):
+        r.fetch()
+        r.abort()
+    pg.route("**/api/cad/buildings/add", lose)
+
+
+@pytest.mark.parametrize("outlined", [False, True])
+def test_an_add_whose_answer_was_lost(browser, site, outlined):
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(101), "No building here")
+    press(pg, "Add building")
+    if outlined:
+        for dlon, dlat in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            tap(pg, mid(101, dlon * 0.00007, dlat * 0.00004))
+        press(pg, "Close outline")
+    pg.fill("[data-key='f-name']", "Sample Shed")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    lose_the_answer(pg)
+    press(pg, "Save")
+    pg.wait_for_selector("#be-side .error")
+    pg.unroute("**/api/cad/buildings/add")
+    press(pg, "Back")
+    pg.fill("[data-key='f-name']", "Example Shed")
+    press(pg, "Review")
+    pg.wait_for_function("document.querySelector('#be-side .be-done')?.innerText.includes('Already saved')")
+    assert pg.input_value("[data-key='f-name']") == "Example Shed"       # offered as an edit
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    press(pg, "Save")
+    saved(pg)
+    assert [b["name"] for b in site.ours("all")] == ["Example Shed"]
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_an_add_saved_again_after_a_lost_answer(browser, site):
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(101), "No building here")
+    press(pg, "Add building")
+    pg.fill("[data-key='f-name']", "Sample Shed")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    lose_the_answer(pg)
+    press(pg, "Save")
+    pg.wait_for_selector("#be-side .error")
+    pg.unroute("**/api/cad/buildings/add")
+    press(pg, "Save")
+    assert "Already saved" in saved(pg) and len(site.ours("all")) == 1
+    pg.context.close()
+
+
+def test_the_preview_lists_everything_save_writes(browser, site):
+    site.act("edit", ref="buildings/7100", floors=2, notes="Old note", addresses=["100 Example Ave", "108 Example Ave"])
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "100 Example Ave")
+    pg.fill("[data-key='f-notes']", "Sample note")
+    pg.fill("[data-key='f-floors']", "")
+    pg.fill("[data-key='f-addresses']", "100 Example Ave, Port Chester")
+    pg.check("[data-key^='un-108']")
+    press(pg, "Outline")
+    tap(pg, mid(100, dlat=0.000038))
+    press(pg, "Done")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    text = side(pg)
+    for want in ("Sample note", "Floors", "cleared", "Unlink", "108 Example Ave", "Outline", "redrawn"):
+        assert want in text, (want, text)
+    shot(pg, "04-preview-all")
+    pg.context.close()
+
+
+def test_undo_after_typing_and_the_focus(browser, site):
+    pg = start_typing(browser, site)
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    pg.wait_for_function("document.activeElement?.dataset.key === 'Save'")
+    pg.keyboard.press("Enter")
+    saved(pg)
+    pg.wait_for_function("document.activeElement?.dataset.key === 'Undo'")
+    pg.fill("[data-key='f-floors']", "2")
+    press(pg, "Undo")
+    pg.wait_for_function("document.querySelector('#be-side .be-done')?.innerText.includes('Undone')")
+    assert site.ours() == [] and pg.errors == []
+    pg.context.close()
+
+
+def test_history_asks_before_it_undoes(browser, site):
+    site.act("edit", ref="buildings/7100", name="Sample Hall")
+    pg = open_page(browser, site)
+    enter(pg)
+    press(pg, "History")
+    pg.click("#be-side [data-key^='undo-']")
+    assert "Sample Hall" in pg.get_by_role("alertdialog").inner_text()
+    pg.get_by_role("alertdialog").get_by_role("button", name="Keep").click()
+    assert len(site.ours()) == 1
+    pg.click("#be-side [data-key^='undo-']")
+    pg.get_by_role("alertdialog").get_by_role("button", name="Undo", exact=True).click()
+    pg.wait_for_function("document.querySelector('#be-side .be-done')?.innerText.includes('Undone')")
+    assert site.ours() == []
+    pg.context.close()
+
+
+def test_nothing_is_dropped_or_changed_while_review_is_on_its_way(browser, site):
+    pg = start_typing(browser, site)
+    got = held(pg, "**/api/cad/buildings/preview")
+    press(pg, "Review")
+    wait_held(pg, got)
+    assert pg.is_disabled("#be-side [data-key='Discard']") and pg.is_disabled("#be-side [data-key='Outline']")
+    assert pg.is_disabled("[data-key='f-name']")
+    pg.focus("#be-root canvas")
+    pg.keyboard.press("Escape")
+    assert pg.locator(ASKED).count() == 0
+    got[0].continue_()
+    pg.wait_for_selector("#be-side .be-moves")
+    assert "Sample Hall" in side(pg)
+    pg.context.close()
+
+
+def test_a_late_answer_to_an_earlier_click_is_left(browser, site):
+    pg = open_page(browser, site)
+    enter(pg)
+    got = []
+    pg.route("**/api/cad/buildings/at?*", lambda r: got.append(r) if not got else r.continue_())
+    tap(pg, mid(100))
+    wait_held(pg, got)
+    pick(pg, mid(102), "102 Example Ave")
+    got[0].continue_()
+    pg.wait_for_timeout(700)
+    assert "102 Example Ave" in side(pg) and "100 Example Ave" not in side(pg)
+    pg.context.close()
+
+
+def test_a_corner_drag_ends_when_the_editor_pauses(browser, site):
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "100 Example Ave")
+    press(pg, "Outline")
+    pg.wait_for_selector(".be-corner")
+    x, y = px(pg, work(pg, "geom.coordinates[0][0]"))
+    pg.mouse.move(x, y)
+    pg.mouse.down()
+    pg.mouse.move(x - 20, y, steps=4)
+    call_comes_in(site)
+    paused(pg)
+    before = work(pg, "geom.coordinates[0]")
+    pg.mouse.move(x - 80, y - 60, steps=4)
+    pg.mouse.up()
+    assert work(pg, "geom.coordinates[0]") == before
+    assert pg.evaluate("!BldgEdit.state.pressed && BldgEdit.state.map.dragPan.isEnabled()")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_arrow_keys_move_a_corner(browser, site):
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "100 Example Ave")
+    press(pg, "Outline")
+    pg.wait_for_selector(".be-corner")
+    centre = pg.evaluate("BldgEdit.state.map.getCenter().toArray()")
+    before = work(pg, "geom.coordinates[0]")
+    pg.focus(".be-corner[aria-label='Corner 2']")
+    pg.keyboard.press("ArrowRight")
+    pg.keyboard.press("Shift+ArrowUp")
+    after = work(pg, "geom.coordinates[0]")
+    assert after[1][0] > before[1][0] and after[1][1] > before[1][1] and after[0] == before[0]
+    assert pg.evaluate("document.activeElement.getAttribute('aria-label')") == "Corner 2"
+    assert pg.evaluate("BldgEdit.state.map.getCenter().toArray()") == centre
+    pg.context.close()
+
+
+@pytest.mark.parametrize("what", ["mayday", "button", "repage", "reopen"])
+def test_an_alarm_a_repage_and_a_reopen_pause_it(browser, site, what):
+    call = call_comes_in(site)
+    iid = call if isinstance(call, int) else call["id"]
+    if what == "reopen":
+        site.cad.close(iid, {"disposition": "COMPLETE", "operator": "JD"})
+    pg = start_typing(browser, site)
+    pg.wait_for_timeout(1500)                                            # what was there before is no news
+    assert pg.is_visible("#be-root")
+    if what == "mayday":
+        a = site.cad.alarms.on_traffic(tx("FG1-1", text="mayday mayday mayday", rig="E64", radio_id="6401", at=time.time() - 1))
+        assert a["level"] == "alarm"
+    elif what == "button":
+        a = site.cad.alarms.on_traffic(tx("p-1", source="WCPD Ch 1", talkgroup=383, rig="E64", unit="E64 P1",
+                                          radio_id="6401", emergency=True, at=time.time() - 1))
+        assert a["level"] == "alarm"
+    elif what == "repage":
+        site.cad.comms.record(tx("pg-9", text="Engine company respond, 106 Example Avenue", source="60 Control",
+                                 at=time.time() - 1))
+        assert site.cad.comms.link_pages(iid, ["pg-9"]) == 1
+    else:
+        site.cad.reopen(iid, {"operator": "JD"})
+    paused(pg)
+    assert work(pg, "fields.name") == "Sample Hall" and pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_point_inside_any_outline():
+    shapes = [ell(), ell(True), BOX]
+    out = geom(f"""console.log(JSON.stringify({json.dumps(shapes)}.map((g) => G.inside(G.polysOf(g), G.within(g)))))""")
+    assert out == [True, True, True]
