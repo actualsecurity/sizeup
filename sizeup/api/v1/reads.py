@@ -363,21 +363,23 @@ class Reads:
             self._looking.release()
 
     def _size_up_place(self, pid: str, p: dict, principal, headers, with_around: bool, with_documents: bool) -> tuple:
-        person = principal.email.lower()
-        wait, record = self.lookups.open(person, f"{p['lat']:.5f},{p['lon']:.5f},{p['label'].lower()}")
-        if wait:
-            if record:
-                self._activity(principal, "refused", "App place look-ups: limit reached", ok=False)
-            return error(429, "rate_limited", "too many places looked up: try again later", wait)
-        if record:
-            where = ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
-            self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
         may, failed = self.may(principal), []
         try:
             inc = self._cad.lookup.subject(p)
         except Exception as e:  # noqa: BLE001 - which building is not known: its notes and calls are not "none"
             self.log(f"api v1: place key: {type(e).__name__}")
             inc = None
+        # counted and recorded by what is read: the building; with none, the map point and its street
+        person, building = principal.email.lower(), (inc or {}).get("bldg_key") or ""
+        read = building or f"{p['lat']:.5f},{p['lon']:.5f}|{(inc or {}).get('addr_street') or ''}"
+        wait, record = self.lookups.open(person, read)
+        if wait:
+            if record:
+                self._activity(principal, "refused", "App place look-ups: limit reached", ok=False)
+            return error(429, "rate_limited", "too many places looked up: try again later", wait)
+        if record:
+            where = (building and inc.get("addr_label")) or ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
+            self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
         premise = preplan = None
         if inc is None:
             failed += ["premise", "preplan", "history"]

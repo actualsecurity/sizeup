@@ -25,6 +25,8 @@ WIDE = 30                    # hits ranked before our district is put first, so 
 OUR_TOWNS = 2                # the first of the lists' town order: the district
 AREA = (40.0, 42.0, -75.0, -72.0)                                     # lat, lat, lon, lon: as the console's "near"
 TEXT_MAX, TOWN_MAX, ID_MAX = 100, 60, 600
+PURPOSE = "place"                # what a place id's signature is for
+ID_RE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{1,16}\.[A-Za-z0-9_-]+")          # the place . key id . signature
 
 
 class NoSearch(Exception):
@@ -90,16 +92,22 @@ def _place(h: dict, lists) -> dict:
 _FIELDS = ("kind", "label", "detail", "town", "lat", "lon", "approximate")
 
 
-def place_id(place: dict) -> str:
-    """The place itself, so the hub keeps nothing and an id still reads after a restart."""
+def place_id(place: dict, keys) -> str:
+    """The place itself, signed: the hub keeps nothing, and an id still reads after a restart or a hand-over (keys: the
+    app sign-in's, sizeup/api/v1/tokens.py Keys)."""
     raw = json.dumps([1, *(place[k] for k in _FIELDS)], separators=(",", ":"), ensure_ascii=False).encode()
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    body = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return f"{body}.{keys.tag(body, purpose=PURPOSE)}"
 
 
-def place_of(token: str) -> dict | None:
-    """The place of an id, None when it is not one of ours."""
-    if not token or len(token) > ID_MAX or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+def place_of(token: str, keys) -> dict | None:
+    """The place of an id, None unless this hub gave that very id out. The one check of an id, for whatever takes one."""
+    if keys is None or not token or len(token) > ID_MAX or not ID_RE.fullmatch(token):
         return None
+    body, _, tag = token.partition(".")
+    if not keys.tagged(body, tag, purpose=PURPOSE):
+        return None
+    token = body
     try:
         v = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
     except (binascii.Error, ValueError, UnicodeDecodeError, RecursionError):
@@ -137,6 +145,7 @@ class Lookup:
         self.surroundings = Surroundings(cad)
         self._around = None
         self._lock = threading.Lock()
+        self.keys = None                  # signs the ids (the sign-in sets them, sizeup/api/v1/wire.py); none: no search
 
     def around(self, inc: dict) -> dict:
         """What is around a looked-up place (#1262): a second reader of the calls' own kind (cad.around), over the same
@@ -158,7 +167,9 @@ class Lookup:
         threading.Thread(target=after_the_calls, name="lookup-way-in", daemon=True).start()
 
     def search(self, text: str, near=None, limit: int = LIMIT) -> tuple[list[dict], bool] | None:
-        """search() below; None with no gazetteer."""
+        """search() below; None with no gazetteer, or no key to sign its results' ids with."""
+        if self.keys is None:
+            return None
         try:
             return search(self._cad, text, near, limit)
         except NoSearch:
@@ -167,4 +178,10 @@ class Lookup:
     def subject(self, place: dict) -> dict:
         return subject(self._cad, place)
 
-    place_id, place_of, in_area = staticmethod(place_id), staticmethod(place_of), staticmethod(in_area)
+    def place_id(self, place: dict) -> str:
+        return place_id(place, self.keys)
+
+    def place_of(self, token: str) -> dict | None:
+        return place_of(token, self.keys)
+
+    in_area = staticmethod(in_area)

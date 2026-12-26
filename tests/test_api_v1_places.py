@@ -2,6 +2,7 @@
 call. A small invented gazetteer whose "Example Ave" is the one the calls of test_api_v1_reads.seed are on."""
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 import threading
@@ -13,6 +14,7 @@ from sizeup.api.v1 import limits, reads as v1_reads
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Lookups
 from sizeup.api.v1.switches import Switches
+from sizeup.api.v1.tokens import Keys
 from sizeup.cad import lookup
 from sizeup.geo import spelling
 from sizeup.geo.gazetteer import SCHEMA, Gazetteer
@@ -23,6 +25,7 @@ from tests.test_settings import post
 
 SEARCH, SIZE_UP = "/api/v1/places", "/api/v1/places/size-up"
 ON = {"lookup": True}
+SECRET = "an-invented-test-secret-0123456789-abcdefgh"
 
 
 def gazetteer(path) -> Gazetteer:
@@ -48,6 +51,7 @@ def gazetteer(path) -> Gazetteer:
 def with_places(c, path):
     ix = PlaceIndex(gazetteer(path))
     c.place_source = lambda: ix
+    c.lookup.keys = Keys({"t": SECRET})
     return c
 
 
@@ -199,14 +203,70 @@ def test_a_size_up_is_a_304_until_it_changes(cad):
     assert get(cad.v1, SIZE_UP, query, **{"If-None-Match": f'"{rev}"'})[0] == 200
 
 
-@pytest.mark.parametrize("pid", ["", "abc", "!!", "W10", "A" * 700,
-                                 lookup.place_id({"kind": "street", "label": "x", "detail": "", "town": "", "lat": 41.0,
-                                                  "lon": -73.6, "approximate": False}),
-                                 lookup.place_id({"kind": "address", "label": "x", "detail": "", "town": "", "lat": 0.0,
-                                                  "lon": 0.0, "approximate": False})])
-def test_an_id_that_is_not_one_of_ours_is_a_404(cad, pid):
-    assert get(cad.v1, SIZE_UP, urlencode({"id": pid}))[0] == 404
-    assert looked(cad) == []
+KEYS = Keys({"t": SECRET})
+MADE = {"kind": "address", "label": "100 Example Ave", "detail": "", "town": "Port Chester", "lat": LAT, "lon": LON,
+        "approximate": False}
+
+
+def unsigned(**more) -> str:
+    """The body of an id, with no signature."""
+    values = [1, *({**MADE, **more}[k] for k in MADE)]
+    return base64.urlsafe_b64encode(json.dumps(values).encode()).decode().rstrip("=")
+
+
+def altered(part: int) -> str:
+    bits = lookup.place_id(MADE, KEYS).split(".")
+    bits[part] = unsigned(label="102 Example Ave") if part == 0 else bits[part][:-2] + ("AA" if bits[part][-2:] != "AA" else "BB")
+    return ".".join(bits)
+
+
+@pytest.mark.parametrize("pid", [
+    "", "abc", "!!", "W10", "A" * 700, "a.b.c", "a..", unsigned(), unsigned() + ".t.abc", altered(0), altered(1), altered(2),
+    lookup.place_id(MADE, Keys({"t": "another-invented-secret-9876543210-zyxwvuts"})),
+    lookup.place_id(MADE, Keys({"other": SECRET})),
+    unsigned(label="\ud800"), unsigned(label="100 Example Ave\r\nsecond\x1b line"),
+    lookup.place_id({**MADE, "kind": "street"}, KEYS),
+    lookup.place_id({**MADE, "lat": 0.0, "lon": 0.0}, KEYS),
+])
+def test_only_an_id_the_hub_gave_out_is_read_and_any_other_is_a_404_that_counts_for_nothing(cad, pid):
+    code, body, _ = get(cad.v1, SIZE_UP, urlencode({"id": pid}))
+    assert (code, body["error"]["code"]) == (404, "not_found")
+    assert looked(cad) == [] and cad.v1.reads.lookups._opened == {}
+    assert not any("api v1" in line for line in cad.logged)
+
+
+def test_an_id_still_reads_after_a_restart_and_a_change_of_key(cad):
+    place = first(cad, "100 example ave")
+    cad.lookup.keys = Keys({"t": SECRET})                                   # a restart, or the other hub of a hand-over
+    size_up(cad, place)
+    cad.lookup.keys = Keys({"new": "a-newer-invented-secret-0123456789-qrstuv", "t": SECRET})      # rotating
+    size_up(cad, place)
+    assert first(cad, "100 example ave")["id"].split(".")[1] == "new"
+    cad.lookup.keys = None                                                  # no key: nothing is searched or read
+    assert get(cad.v1, SEARCH, urlencode({"q": "100 exam"}))[0] == 503
+    assert get(cad.v1, SIZE_UP, urlencode({"id": place["id"]}))[0] == 404
+
+
+def test_the_sign_in_hands_its_keys_to_the_look_up(cad, tmp_path):
+    from tools import mobile_hub
+    cad.lookup.keys = None
+    assert mobile_hub.sign_in(cad, tmp_path / "signin", mobile_hub.mobile()) is not None
+    assert first(cad, "100 example ave")["id"]
+
+
+def test_the_limit_and_the_activity_line_go_by_the_building_that_is_read(cad, monkeypatch):
+    school = first(cad, "example school")
+    size_up(cad, school)
+    size_up(cad, first(cad, "104 example ave"))                             # the same building: one place, one line
+    assert [r["summary"] for r in looked(cad)] == ["App look-up: 104 Example Ave, Port Chester"]
+    # two results alike in name and map point, at different buildings, are two places
+    alike = [{"id": lookup.place_id({**MADE, "kind": "place", "label": "Example Annex", "detail": f"{n} Example Ave",
+                                     "lat": LAT + 101 * 0.00009}, KEYS)}
+             for n in (100, 102)]
+    monkeypatch.setattr(limits, "PLACES_SHORT", 2)
+    size_up(cad, alike[0])
+    assert get(cad.v1, SIZE_UP, urlencode({"id": alike[1]["id"]}))[0] == 429
+    assert [r["summary"] for r in looked(cad)][1] == "App look-up: 100 Example Ave, Port Chester"
 
 
 # -- what is recorded, and the limits ---------------------------------------------------------------------------------------
