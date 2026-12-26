@@ -92,6 +92,8 @@ paths:
     $ref: ./paths/me-rig-position.yaml
   /api/v1/me/rig/phone:
     $ref: ./paths/me-rig-phone.yaml
+  /api/v1/me/rig/sharing:
+    $ref: ./paths/me-rig-sharing.yaml
   /api/v1/rigs:
     $ref: ./paths/rig-places.yaml
   /api/v1/site:

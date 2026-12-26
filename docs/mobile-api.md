@@ -1427,7 +1427,7 @@ straight-line estimate.
 ### 6.2 Location from the rig choice (#1380)
 
 Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
-rig, stands for the rig as a tied phone does (6.1). **Spec only.**
+rig, stands for the rig as a tied phone does (6.1). The console's marker for people on the way is not built yet.
 
 **Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
 the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
@@ -1491,7 +1491,8 @@ asked. A phone that has been seen there is `in_rig` only once it is away from it
   only: on scene with none recorded never does this by itself). Not for one that got there after the rig had gone, or
   stayed (also when an en route time entered later shows it); and not for a departure the hub didn't see (more than 2
   minutes without a fix, or a handover in between);
-- or by the person's own `in_rig: true`, made after being seen there and once the rig is out.
+- or by the person's own `in_rig: true`, made after being seen there, and either once the rig is out or once the phone
+  is away (`left`: it answers the question, and feeds nothing until the unit shares).
 
 **The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
 `reason` not `standby`, no tap of theirs), the app raises a notification of its own, "You're shown as <rig>", with a

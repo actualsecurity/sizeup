@@ -241,10 +241,18 @@ class Reads:
         out.sort(key=lambda p: (p["name"], p["unit_id"]))
         return out
 
+    def follow(self, email: str) -> tuple | None:
+        """(follow.Follow, the signed-in person's id); None without the `response_location` feature."""
+        follow = getattr(self._cad, "follow", None)
+        row = self._cad.settings.known_person(email) if follow is not None else None
+        return None if row is None else (follow, str(row["id"]))
+
     def rig_places(self, headers) -> tuple:
         items = self._places.get(self._cad.store.state_rev)
-        rev = rev_of(items)
-        return paging.answer(headers, {"items": items, "server_time": self.clock(), "rev": rev}, rev)
+        follow = getattr(self._cad, "follow", None)
+        more = {} if follow is None else {"people": follow.people()}      # (never among the units)
+        rev = rev_of([*items, *more.get("people", ())])
+        return paging.answer(headers, {"items": items, **more, "server_time": self.clock(), "rev": rev}, rev)
 
     def lists_changed(self) -> None:
         """The change log is about to announce a call or a unit: as alarms_changed, for their two lists."""
@@ -561,6 +569,9 @@ def snapshot(ctx):
         if (ctx.features or {}).get("rigs") and r.rigs() is not None:
             try:
                 mine = {"my_rig": rigs.my_rig(r, ctx.principal)}
+                if chosen := r.follow(ctx.principal.email):
+                    if said := chosen[0].sharing_of(chosen[1], ctx.principal.device):
+                        mine["rig_sharing"] = said
             except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
                 r.log(f"api v1: my rig: {type(e).__name__}")
         return r.snapshot(ctx.headers, mine)

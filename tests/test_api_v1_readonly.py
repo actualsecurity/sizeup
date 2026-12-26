@@ -53,6 +53,8 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "the person's own company, one column of their own row on the user list, audited (#1273): no call, unit or role",
     ("PUT", "/api/v1/me/rig/position"):
         "where the person's own rig is, held in memory (#1285): no call, unit status or chronology changes",
+    ("PUT", "/api/v1/me/rig/sharing"):
+        "the person's yes or no to sharing their location while responding (#1380): their own row in hub.sqlite",
     ("PUT", "/api/v1/me/rig/phone"):
         "which of the person's phones stands in for their rig, or none of it (#1285): nothing of a call or unit",
     # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points and site documents, by a

@@ -164,6 +164,8 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
     Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
+    # ... and from the rig choice (#1380): the person's yes or no; the rest goes through the two writes above
+    Route("PUT", "/api/v1/me/rig/sharing", rigs.put_sharing, "device", "response_location", "read"),
     # site documents (#1256): the "documents" flag, off until proven; the list is in the size-up, with the same flag
     Route("GET", "/api/v1/documents/{id}/file", reads.document_file, "device", "documents", "read"),
     Route("GET", "/api/v1/documents/{id}/pages/{page}", reads.document_page, "device", "documents", "read"),
