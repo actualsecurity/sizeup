@@ -1077,7 +1077,7 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
 Designed, not built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
 was left out for room (the station streams 8 at once, all systems together, the consoles' included); its P25 system's
 live switch is off; a stream was cut or lost, or never made. With live on for a system, its recordings are the fallback,
-not the usual way. `[mobile] features` `"listen_clips"` (only with `"listen"`; off by default) adds two things. The
+not the usual way. `[mobile] features` `"listen_clips"` (only with `"listen"`) adds two things. It goes on with the update that brings it; off is only the hub's fallback. The
 station does not change, and the console neither.
 
 **`hear` in `GET /api/v1/channels`** (and `hear_why`), under the list's `rev`. All of it is in what the station already
