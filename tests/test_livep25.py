@@ -123,11 +123,11 @@ def feed(rx, dgs):
 
 # -- the supervisor: SIZEUP_TR_LIVE per system ---------------------------------------------------------------------
 
-def test_live_is_per_system_off_unless_it_says_and_ships_on_for_mrrs_only(tmp_path):
+def test_live_is_per_system_off_unless_it_says_and_ships_on_for_both(tmp_path):
     from sizeup.radio import systems
     tr = ROOT / "deploy" / "trunk-recorder"
     confs = [tr / "config.json", *(tr / "systems").glob("*/config.json")]
-    shipped = {tr / "config.json": "off", tr / "systems" / "mrrs" / "config.json": "on"}   # a change here is a rollout step
+    shipped = {tr / "config.json": "on", tr / "systems" / "mrrs" / "config.json": "on"}   # a change here is a rollout step
     assert sorted(shipped) == sorted(confs)
     for conf, mode in shipped.items():
         assert json.loads(conf.read_text())["sizeup"].get("live", "off") == mode, conf
@@ -160,7 +160,7 @@ def test_each_system_gets_its_own_live_env_and_a_change_restarts_only_its_trunk_
     ask_system(tmp_path, {0: "pd-a"})
     mrrs.step(101.0)
     fire, pd = pop.started
-    assert trunkrecd.LIVE_ENV not in fire.kw["env"] and pd.kw["env"][trunkrecd.LIVE_ENV] == "/run/test-live"
+    assert fire.kw["env"][trunkrecd.LIVE_ENV] == pd.kw["env"][trunkrecd.LIVE_ENV] == "/run/test-live"     # (both ship on)
     assert "sizeup" not in json.loads((d / "config.runtime.json").read_text())       # trunk-recorder never sees it
     c["sizeup"]["live"] = "off"                                    # the rollback, as an update installs it
     (d / "config.json").write_text(json.dumps(c))
