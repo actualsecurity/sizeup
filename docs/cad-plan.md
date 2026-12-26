@@ -42,7 +42,7 @@ The original plan follows, unchanged except where a line says "now" or gives a s
      dispatch wording) comes from the department's Google Sheet "[TEMPLATE] PCFD ECC OPS", which the
      console replaces: `data/cad_lists.json`, codes as in the sheet, readable names on screen.
    - Emergency events go Pending (accepted) -> Active (units dispatched) -> closed with a
-     disposition. Non-emergency ones (notifications, road closures, hydrants) are logged and tracked
+     disposition. Notices (notifications, road closures, hydrants) are logged and tracked
      until closed, with no dispatch; one with an Until closes by itself (Expired) when it passes.
    - Created automatically from a 60 Control page or Fire/EMS 15 dispatch that names Port Chester
      (sizeup already detects these). Waits in "From 60 Control" until a person accepts it.
@@ -116,7 +116,7 @@ built; M2 is not (see the status table at the top).
   - CAD store; the sheet's lists and unit boards from `data/cad_lists.json`; default run cards
     keyed TYPE or TYPE/SUBTYPE (editable stand-ins, not policy).
   - `/cad` console laid out like the sheet's LIVE CAD tab: Event info (with received via),
-    From 60 Control, Pending / Active / Non-emergency events, Working event (map, run-card
+    From 60 Control, Pending / Active events, Notices, Working event (map, run-card
     recommendation, preview, dispatch, add-on and upgrade wording, full department response,
     disposition, close, chronology), Unit status and Other / mutual aid boards.
   - Incident database tab; CSV exports with the sheet's columns (Incident Database, Call History,

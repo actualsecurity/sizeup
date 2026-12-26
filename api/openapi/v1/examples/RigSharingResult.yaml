@@ -1,0 +1,12 @@
+rig_sharing: "on"
+my_rig:
+  unit_id: "3"
+  name: E99
+  share: true
+  this_phone: true
+  reason: on_call
+  by: choice
+  phase: on_way
+  place: {id: example-engine-1, name: Example Engine Co. 1}
+  incident_id: "1042"
+server_time: 1767225670.0

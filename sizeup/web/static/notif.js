@@ -8,7 +8,7 @@
 //                where and how far, Show on map), + Add (not in the hydrant list: place it on the call's map). Apply
 //                does every one that needs no choice. Linked ones: Back in service. Admins only (hydrant edits);
 //                everyone sees it.
-//   Held open    "2 hydrants OOS" on the queue card (and the Non-emergency list); the county's in service and an Until
+//   Held open    "2 hydrants OOS" on the queue card (and the wall board's Notices line); the county's in service and an Until
 //                never close it; Close asks first. All back: "All back in service" with Close.
 // Uses cad.js's helpers (el, $, show, setText, api, operator, canDo, UI, cad, BOARD): loaded after it and hydrants.js.
 "use strict";
@@ -34,18 +34,23 @@ window.Notif = (() => {
     const k = inc && inc.notif && inc.notif.kind_name;
     return k ? (base ? `${base} · ${k}` : k) : base;
   }
+  // the hydrants waiting to be marked (the queue card's line, and the Notices head's when its card is folded, cad.js)
+  const toApply = (inc) => ((inc && inc.notif && inc.notif.rows) || []).filter((r) => r.state === "proposed" && r.action === "oos").length;
+  const toApplyText = (count) => `${plural(count, "hydrant")} OOS proposed`;
+  const held = (inc) => (inc && inc.notif && inc.notif.oos) || 0;
+  const heldText = (count) => `${plural(count, "hydrant")} OOS`;
   // the queue card's line: "2 hydrants OOS" while held, "All back in service" once every one is
   function line(inc) {
     const n = inc && inc.notif;
     if (!n || !["queued", "pending", "active"].includes(inc.status)) return null;
-    if (n.oos) {
-      const d = el("div", "qs warn nf-line", plural(n.oos, "hydrant") + " OOS");
+    if (held(inc)) {
+      const d = el("div", "qs warn nf-line", heldText(held(inc)));
       d.title = "Held open until back in service";
       return d;
     }
-    const todo = (n.rows || []).filter((r) => r.state === "proposed" && r.action === "oos").length;
+    const todo = toApply(inc);
     if (n.all_back) return Object.assign(el("div", "qs dim nf-line", "All hydrants back in service"), { title: "Close it" });
-    if (todo) return Object.assign(el("div", "qs dim nf-line", `${plural(todo, "hydrant")} OOS proposed`), { title: "Open it to apply" });
+    if (todo) return Object.assign(el("div", "qs dim nf-line", toApplyText(todo)), { title: "Open it to apply" });
     return null;
   }
   const sig = (inc) => JSON.stringify(inc.notif ? [inc.notif.kind_name, inc.notif.oos, inc.notif.all_back,
@@ -210,5 +215,5 @@ window.Notif = (() => {
       ? { confirm: true } : null;
   }
 
-  return { label, line, sig, card, confirmClose };
+  return { label, line, sig, card, confirmClose, toApply, toApplyText, held, heldText };
 })();

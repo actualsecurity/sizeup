@@ -4,7 +4,8 @@ get:
   description: >
     The units as the console's map draws them, for everyone who sees that map. Ask only while a map of an open call is on
     screen: about every 5 s with `If-None-Match` (304 while nothing moved). No stream event is sent for a fix, and places
-    are in no other answer, so a moving rig never changes the snapshot.
+    are in no other answer, so a moving rig never changes the snapshot. With `response_location`, `people` lists those
+    on the way to a firehouse or at it (#1380).
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml
   responses:

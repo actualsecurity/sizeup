@@ -1,13 +1,20 @@
 type: object
 description: >
   Every unit the console's map draws, where it draws it. A unit it doesn't draw (no known place) is not listed. `rev`
-  hashes `items`.
+  hashes `items`, and `people` where there is one.
 required: [items, server_time, rev]
 properties:
   items:
     type: array
     items:
       $ref: ./RigPlace.yaml
+  people:
+    type: array
+    description: >
+      Who is on the way to a firehouse for a rig, or at it (#1380). People, never units. Only with the
+      `response_location` feature, and not required.
+    items:
+      $ref: ./RigPerson.yaml
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

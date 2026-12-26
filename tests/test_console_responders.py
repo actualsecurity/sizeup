@@ -1,6 +1,7 @@
 """Who is coming and who is on duty on the web console (GET /api/cad/responders, static/responders.js): a real hub with
 Cloudflare Access (made-up keys), the phone app's answers written through sizeup/responders.py. The page half runs in
-headless Chromium and Firefox (skipped where Playwright isn't installed). Everything here is invented."""
+headless Chromium and Firefox (skipped where Playwright isn't installed). Each person's rank and
+qualifications too (#1342). Everything here is invented."""
 from __future__ import annotations
 
 import json
@@ -95,6 +96,60 @@ def test_answers_and_duty_with_names_only(site):
     text = site.get()[1].decode()
     for secret in ("@", "phone-", "person", "device", "seq", "inside", "sharing", "lat", "lon"):
         assert secret not in text, secret
+
+
+LONG = "Bartholomew Featherstonehaugh-Vanterpool"
+ECC, RCC = ({"id": i, "short": s, "name": f"{n} Company Chauffeur"} for i, s, n in
+            (("ecc", "ECC", "Engine"), ("rcc", "RCC", "Rescue")))
+LT = {"id": "lieutenant", "short": "LT", "name": "Lieutenant"}
+
+
+def titled(site):
+    """Profiles on: Val a lieutenant with two qualifications and a company, Jordan with none."""
+    site.cad.profiles = True
+    post(site.cad, "profiles", action="add", list="companies", name="Example Engine Co.")
+    (company,) = site.cad.settings.profile_lists()["companies"]
+    post(site.cad, "profiles", action="assign", id=int(site.ids["Val"]), company=company["id"], rank="lieutenant",
+         quals=["rcc", "ecc"])
+    return company["id"]
+
+
+def test_titles_as_the_apps_person_has_them_only_with_profiles_on(site):
+    a = site.call()
+    company = titled(site)
+    site.cad.profiles = False
+    for who in ("Val", "Jordan"):
+        site.answer(a, who)
+        site.duty(who)
+    plain = site.read()
+    assert all(set(d) == {"name", "callsign", "place", "since", "until"} for d in plain["duty"])
+    assert not any({"company", "rank", "quals"} & set(x) for x in plain["calls"][str(a)]["items"])
+    site.cad.profiles = True
+    site.duty("Val")                                             # (the kept answer is made again)
+    out = site.read()
+    for rows in (out["duty"], out["calls"][str(a)]["items"]):
+        val, jordan = (next(x for x in rows if x["name"] == n) for n in ("Val", "Jordan"))
+        assert val["company"] == {"id": company, "name": "Example Engine Co."}
+        assert val["rank"] == LT and val["quals"] == [ECC, RCC]  # the list's order, not the order given
+        assert not {"company", "rank", "quals"} & set(jordan)
+    assert val == {**val, **{k: v for k, v in site.r.people.active()[site.ids["Val"]].items()
+                             if k in ("company", "rank", "quals")}}
+
+
+def test_a_change_in_settings_and_a_removed_entry(site, monkeypatch):
+    titled(site)
+    site.duty()
+    now = [site.r.clock()]
+    monkeypatch.setattr(site.r, "clock", lambda: now[0])
+    etag = site.get()[2]["ETag"]
+    post(site.cad, "profiles", action="edit", list="quals", id="rcc", short="RES")
+    post(site.cad, "profiles", action="remove", list="quals", id="ecc")
+    post(site.cad, "profiles", action="remove", list="ranks", id="lieutenant")
+    now[0] += 6                                                  # at the latest, the kept answer's age
+    code, raw, _ = site.get(etag=etag)
+    assert code == 200
+    (d,) = json.loads(raw)["duty"]
+    assert "rank" not in d and [q["short"] for q in d["quals"]] == ["RES"]
 
 
 def test_who_may_read_it(site):
@@ -207,6 +262,34 @@ def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
     pg.reload()
     pg.wait_for_selector("#duty:visible")
     assert not pg.is_visible("#duty-list")
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("width", [1600, 1101, 390])
+def test_titles_after_the_name_which_stays_whole(browser, site, width):
+    a = site.call()
+    titled(site)
+    post(site.cad, "users", action="edit", id=int(site.ids["Val"]), name=LONG)
+    for who in ("Val", "Jordan"):
+        site.answer(a, who)
+        site.duty(who, place="st1")
+    pg = open_page(browser, site, width=width, height=900)
+    pg.click(f"#q-pending li[data-key='{a}']")
+    box = "#coming-list" if width > 1100 else "#d-resp-list"
+    pg.wait_for_selector(f"{box} .who-titles")
+    pg.wait_for_selector("#duty-list .who-titles")
+    full = "Lieutenant · Engine Company Chauffeur · Rescue Company Chauffeur\nExample Engine Co."
+    for where in (box, "#duty-list"):
+        assert pg.inner_text(f"{where} .who-titles") == "LT · ECC · RCC"       # Jordan has none
+        assert pg.get_attribute(f"{where} .who-titles", "title") == full
+    who = pg.locator("#duty-list .titled .duty-who")
+    assert who.inner_text() == LONG and full in who.get_attribute("title")
+    assert who.evaluate("(n) => n.scrollWidth <= n.clientWidth")
+    assert pg.evaluate("[...document.querySelectorAll('#duty-list, #duty-list li')].every((n) => n.scrollWidth <= n.clientWidth)")
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    post(site.cad, "profiles", action="edit", list="ranks", id="lieutenant", short="LIEUT")   # no reload
+    pg.wait_for_function("[...document.querySelectorAll('.who-title')].some((n) => n.textContent === 'LIEUT')")
     assert pg.errors == []
     pg.context.close()
 

@@ -53,7 +53,7 @@ def test_a_subtype_word_matches_by_code_name_plural_or_short_form_under_its_type
     assert L.match_subtype("SERVICE", "APPLIANCE")[0] == "APPLIANC"                  # the code a short form of it
     assert L.match_subtype("SERVICE", "MISC.")[0] == "MISC"                          # punctuation aside
     assert L.match_subtype("ALARM", "CO RESD")[0] == "CO-RESD"                       # spaces and dashes aside
-    assert L.match_subtype("SERVICE", "WATER") == ("", ())                           # another type's: never
+    assert L.match_subtype("SERVICE", "ELEVATOR") == ("", ())                        # another type's: never
     assert L.match_subtype("SERVICE", "") == ("", ()) and L.match_subtype("BLS", "SPRINK") == ("", ())
     assert L.match_subtype("NOSUCH", "SPRINK") == ("", ())
 
@@ -241,8 +241,8 @@ def test_a_page_names_the_subtype_of_the_feeds_type(rig):
 def test_a_page_never_names_another_types_subtype_nor_its_place(rig):
     a = county(rig, code="SERVICE,SAMPLE", location="9 EXAMPLE TER")
     rig.at(28)
-    page = ("Port Chester Fire Department, Engine 60, respond for a water problem, Example Terrace, between Sample "
-            "Avenue and Specimen Street. Time out 1432.")                     # Water: RESCUE's and NOTIF's, not SERVICE's
+    page = ("Port Chester Fire Department, Engine 60, respond for an elevator problem, Example Terrace, between Sample "
+            "Avenue and Specimen Street. Time out 1432.")                     # Elevator: RESCUE's, not SERVICE's
     rig.page("p1", page)
     assert rig.cad.store.incident(a)["subtype"] == ""
 

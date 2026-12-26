@@ -474,7 +474,7 @@ def test_our_mayday_seconds_before_our_call_exists_is_pushed_when_it_does(tmp_pa
     cad.alarms.recheck()
     cad.alarms.recheck()
     assert len(maydays(cad, ntfy)) == 1 and cad.alarms.get(a["id"])["pushed"] == 1
-    assert "s after: we have an open emergency call" in ntfy.got[-1]["message"]
+    assert "s after: we have an open call" in ntfy.got[-1]["message"]
 
 
 @pytest.mark.parametrize("late", ["unit", "radio", "words"])

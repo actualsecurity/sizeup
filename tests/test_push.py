@@ -857,9 +857,9 @@ def test_a_non_emergency_event_sounds_but_never_critically_until_it_is_one(hub):
     assert sounds(hub) == [True, True]
 
 
-def test_a_call_typed_in_that_is_no_emergency_and_a_test_prealert_are_not_sent(hub):
+def test_a_notice_typed_in_and_a_test_prealert_are_not_sent(hub):
     hub.phone()
-    hub.call(emergency=False, source="manual")
+    hub.call(emergency=False, source="manual", type="NOTIF")
     ring(hub)
     raw(hub, "UPDATE prealerts SET test = 1")
     hub.tick()
@@ -980,7 +980,7 @@ def level(hub, n=-1):
 
 def test_a_typed_event_upgraded_long_after_it_was_made_sounds(hub):
     hub.phone()
-    iid = hub.call(emergency=False)
+    iid = hub.call(emergency=False, type="NOTIF")
     hub.tick()
     hub.clock.t += 3600
     upgrade(hub, iid)

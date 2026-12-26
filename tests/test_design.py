@@ -42,7 +42,7 @@ HOOKS = {
     "dispatcher", "upgrade", "dispatch", "note", "status", "system", "attach", "comment", "busy", "times", "pc", "feed",
     "feed-row", "uf", "ask", "pick", "inline", "row", "spacer", "dim", "small", "mono",
     "s-sample", "s-used", "s-meta", "sm-save", "sm-test", "sm-lab", "ap-unit", "unit-code", "span2", "qi", "urow",
-    "ov-card", "ov-ne", "ov-page", "cm-btn", "cm-rig", "cm-pin", "sg-l", "db", "rp-edit", "joint", "spare", "dept",
+    "ov-card", "ov-page", "cm-btn", "cm-rig", "cm-pin", "sg-l", "db", "rp-edit", "joint", "spare", "dept",
     "addon", "unknown", "live", "src-confirmed", "src-guessed", "src-heard", "s-state", "s-flag", "s-confirm", "s-kind",
     "signin", "action", "refused", "no", "one", "ret", "unk", "eta", "geo", "d-addr", "big", "notx", "txd", "ek",
     "fold", "ugroup", "ulist", "uh", "un", "utitle", "ut", "usub", "inc-link", "ubtns", "ouh", "qh", "qn", "qt", "qe",
