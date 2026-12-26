@@ -78,7 +78,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys as sources
 from sizeup.cad import airport
 from sizeup.cad.radios import Registry, audit as audit_row, is_dispatcher
-from sizeup.cad.store import TZ
+from sizeup.cad.store import TZ, assumed
 
 TURN = re.compile(r"^(?P<call>.+)-t(?P<k>\d+)(?:c\d+)?$")    # (#986: "-t<k>c<j>", a transmission's cut piece: turn k)
 NOTES = "Notes"          # the /comms "channel" of event notes tagged with a unit
@@ -710,7 +710,7 @@ class Comms:
     # A unit's assignment covering time T: from when it was put on the event until it cleared.
     ON_EVENT_BY_UNIT = ("SELECT DISTINCT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id "
                         "WHERE u.name = ? AND a.assigned_at IS NOT NULL AND a.assigned_at <= ? "
-                        "AND (a.cleared_at IS NULL OR a.cleared_at >= ?)")
+                        f"AND (a.cleared_at IS NULL OR a.cleared_at >= ?) AND NOT {assumed('a')}")   # (never a rig only assumed there)
     # Airport events (#87) open at time T: created by then and not yet closed or dismissed (a late transcript
     # from while it was open still links).
     OPEN_AIRPORT = "SELECT id FROM incidents WHERE type = ? AND created_at <= ? AND (closed_at IS NULL OR closed_at >= ?)"

@@ -61,7 +61,7 @@ def make_v1(cad):
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
-             "lookup": True}
+             "around": True, "documents": True, "listen": True, "lookup": True}
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -134,8 +134,9 @@ def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
              "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
+             "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
-             "/api/v1/places": "q=example+school"}
+             "/api/v1/layers": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
@@ -151,6 +152,8 @@ def all_gets(cad):
             out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
         elif r.path == "/api/v1/channels/{key}/recordings":
             out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
+        elif r.path == "/api/v1/layers/{key}":            # (no data here: the read of one that is not there)
+            out += [(r.path.replace("{key}", "999999"), "")]
         elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:

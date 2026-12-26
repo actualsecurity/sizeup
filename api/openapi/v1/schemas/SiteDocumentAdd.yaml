@@ -1,0 +1,15 @@
+type: object
+required: [kind, title, site]
+additionalProperties: false
+dependentRequired: {lat: [lon], lon: [lat], heading: [lat, lon]}
+properties:
+  kind: {type: string, description: "From `kinds.documents`."}
+  title: {type: string, minLength: 1, maxLength: 80}
+  site:
+    $ref: ./SiteRef.yaml
+  floor: {type: [string, "null"], maxLength: 20}
+  note: {type: string, maxLength: 300}
+  admin_only: {type: boolean, description: "Admins only."}
+  lat: {type: number, minimum: -90, maximum: 90, description: "Where on the map the person put it (a photo: where it was taken)."}
+  lon: {type: number, minimum: -180, maximum: 180}
+  heading: {type: number, minimum: 0, exclusiveMaximum: 360, description: "The way the camera faced, degrees clockwise from true north."}

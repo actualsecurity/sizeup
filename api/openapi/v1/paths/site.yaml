@@ -1,0 +1,87 @@
+get:
+  operationId: getSite
+  summary: What is recorded at a building, with no call
+  description: >
+    The pre-plan points, documents and photos of the building at a place, for every active member, and whether this
+    person may add or change them. The building is chosen by a result of the place search (`place`, `/api/v1/places`,
+    #1257) or by a point on the map (`lat` and `lon`): one of the two. What the person's role may not see is left out,
+    and nothing says it was. Admin-only documents go to admins alone. Feature `site_info`.
+  parameters:
+    - name: place
+      in: query
+      required: false
+      description: >
+        An id from `/api/v1/places`, used instead of `lat` and `lon`.
+      schema: {type: string, maxLength: 600}
+    - name: lat
+      in: query
+      required: false
+      description: >
+        A point on the map, with `lon`.
+      schema: {type: number, minimum: -90, maximum: 90}
+    - name: lon
+      in: query
+      required: false
+      description: >
+        A point on the map, with `lat`.
+      schema: {type: number, minimum: -180, maximum: 180}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: What is there.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Site.yaml
+          example:
+            $ref: ../examples/Site.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "400":
+      description: "Neither `place` nor both `lat` and `lon`, or one is wrong (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "A place the hub cannot read (search again), or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

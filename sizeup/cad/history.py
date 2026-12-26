@@ -48,7 +48,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.addrunit import shown as shown_address
 from sizeup.cad import addrkey
-from sizeup.cad.store import TZ, CadError
+from sizeup.cad.store import TZ, CadError, assumed
 from sizeup.geo import houserange
 
 ADDR_COLUMNS = ("addr_key", "bldg_key", "addr_street", "addr_how", "addr_label")
@@ -585,7 +585,8 @@ class AddressHistory:
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
             for a in read(f"SELECT a.incident_id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                          f"WHERE a.incident_id IN ({','.join('?' * len(part))}) ORDER BY a.id", part):
+                          f"WHERE a.incident_id IN ({','.join('?' * len(part))}) AND NOT (a.cleared_at IS NOT NULL AND "
+                          f"{assumed('a')}) ORDER BY a.id", part):
                 lst = names.setdefault(a["incident_id"], [])
                 if a["name"] not in lst:
                     lst.append(a["name"])
@@ -892,7 +893,8 @@ class AddressHistory:
             conds.append("disposition = ?")
             args.append(f["disposition"])
         if f.get("unit"):
-            conds.append("id IN (SELECT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ?)")
+            conds.append("id IN (SELECT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ? "
+                         f"AND NOT (a.cleared_at IS NOT NULL AND {assumed('a')}))")
             args.append(f["unit"])
         if f.get("text"):
             ids = self._text_ids(f["text"])

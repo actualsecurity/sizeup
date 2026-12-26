@@ -329,6 +329,9 @@ def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None
     p = params or eta.Params()
     c = resolve(store, typ, subtype)
     units = [u for u in store.units() if not u.get("placeholder")]    # a department placeholder: never on a card
+    # a rig only assumed on another call (fulldept.py) is free for this one
+    units = [dict(u, incident_id=None, status=L.free_for(u["name"], u["board"]))
+             if u.get("assumed") and u["incident_id"] != incident_id else u for u in units]
     on_here = [u for u in units if incident_id is not None and u["incident_id"] == incident_id]
     inc = store.incident(incident_id) if incident_id is not None else None
     from sizeup.cad.mapview import is_placeholder               # (here: mapview imports nothing of this module's)

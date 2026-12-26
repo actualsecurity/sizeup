@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, push, reads, responding, rigs, stream
+from . import API_VERSION, changes, incoming, layers, push, reads, responding, rigs, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -61,6 +61,7 @@ class Ctx(NamedTuple):
     alive: Callable | None = None                 # alive(): the switches and the sign-in still good (a long answer)
 
     changes: object = None       # the change log's Feed (#561), None where there is none
+    layers: object = None        # layers.Layers (#565), None where the hub has none
 
 
 class Raw(NamedTuple):
@@ -98,6 +99,8 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/places/size-up", reads.place_size_up_of, "device", "lookup", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
+    Route("GET", "/api/v1/layers", layers.get_layers, "device", "reads", "read"),       # map layers (#565)
+    Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
     # radio recordings (#564): the "media" flag, off until proven
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
