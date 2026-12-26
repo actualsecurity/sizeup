@@ -1358,6 +1358,18 @@ Signing the chosen phone out or revoking it frees the choice, and the hub forget
 phone sends. `my_rig.this_phone` tells a phone which it is. The chosen phone and "not in the rig" are kept across a hub
 restart; a tap that isn't allowed changes nothing.
 
+**At the firehouse first (#1384).** Recommendations use these places, and a phone anywhere else would put the rig
+there. So a phone stands for its rig only once the hub has seen it at the firehouse: two fixes in a row, taken during
+this share, within 150 m of the unit's station (any of ours for a unit with none), and then only once the unit is en
+route or on scene. Neither the tie, "use this phone" nor `in_rig: true` replaces it. Until then `share` stays true, so
+the app goes on sending; a fix is answered `kept: false` and its place is kept nowhere: the unit is drawn by its status,
+as with no phone. Once it counts it holds as long as the share goes on, to another call without a return and on the way
+back. A return by a phone that doesn't count gives no place. It is dropped when the share ends, on "Not in the rig",
+another phone, the tie changed, the switch turned off, or the phone signed out or revoked, and then the phone must be
+seen at the firehouse again. Where the hub can't tell, there is no place. The hub keeps, across a handover, only who,
+which phone, unit and call, since when, and whether it counts yet; never a place. Known limit: a phone at the firehouse
+that doesn't leave with the rig still counts; "Not in the rig" is how it stops.
+
 **Only what was taken while sharing.** A fix counts only if it was taken after the unit was put on the call (for a
 return, the call it is returning from), after the person's last tap, either way, and after the master switch was last
 turned on, with 5 s of margin. An earlier one,
@@ -1387,7 +1399,7 @@ fix, not the fix.
 
 **On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
 until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry). Which phone is
-chosen is kept, and that a trip home ended; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+chosen is kept, that it was seen at the firehouse, and that a trip home ended; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
 there is one, feeds the same place; which wins is decided then.
 
 **Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or
