@@ -78,7 +78,8 @@ def delete_document(ctx):
 
 def put_document(ctx):
     """The upload (handler.py gives it no request slot, and no body read yet): everything that can be refused is, then
-    the one upload slot, the body to a file as it arrives, and only then into memory to be checked and stored."""
+    a place among those arriving, the body to a file as it arrives, and only then, one at a time, into memory to be checked
+    and stored."""
     key = ctx.params["key"]
 
     def go(s) -> dict:
@@ -90,17 +91,14 @@ def put_document(ctx):
         except ValueError:
             n = 0
         s.check_length(n)
-        if not s.upload_slot.acquire(blocking=False):
-            raise s.busy()
-        try:
-            with tempfile.TemporaryFile() as f:
-                into = getattr(ctx.read, "into", None)
-                if into is None or not into(f, n, s.upload_read_s, s.upload_deadline_s):
-                    raise s.stalled()
-                # signed out, switched off or no longer allowed while it was arriving
+        with s.receiving(who["email"]), tempfile.TemporaryFile() as f:
+            into = getattr(ctx.read, "into", None)
+            if into is None or not into(f, n, s.upload_read_s, s.upload_grace_s + n / s.upload_pace, s.upload_pace,
+                                        s.upload_grace_s):
+                raise s.stalled()
+            with s.processing():
+                # signed out, switched off or no longer allowed while it was arriving or waiting
                 who = s.writer(ctx.principal, still=ctx.alive())
                 f.seek(0)
                 return s.upload(who, key, meta, f.read())
-        finally:
-            s.upload_slot.release()
     return _run(ctx, go)

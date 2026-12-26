@@ -58,6 +58,19 @@ def _stderr(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
+# an upload's body read away before an early answer (V1._read_away)
+READ_AWAY_MAX = 26 * 1024 * 1024
+READ_AWAY_AT_ONCE = 4
+READ_AWAY_READ_S, READ_AWAY_GRACE_S, READ_AWAY_PACE = 15.0, 30.0, 8 * 1024
+_READING_AWAY = threading.BoundedSemaphore(READ_AWAY_AT_ONCE)
+
+
+class _Sink:
+    @staticmethod
+    def write(b: bytes) -> int:
+        return len(b)
+
+
 class V1:
     def __init__(self, routes: list[Route] | None = None, switches: Switches | None = None,
                  resolver: Resolver | None = None, limits: Limits | None = None, log=None, cad=None, auth=None,
@@ -146,6 +159,8 @@ class V1:
                                  public=public, shared=route.bucket or "meta",
                                  expired=refusal.device if refusal else "")
         if wait:
+            if route.bucket == "upload" and principal:
+                self._read_away(headers, read)
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
             return self._unauthorized(refusal)
@@ -200,13 +215,43 @@ class V1:
         """A large body (#1327): a slow phone holds no request slot. The person is asked first; the handler reads the
         body to a file itself (read.into), under its own cap on how many are read at once."""
         if refused := self._forbidden(route, principal):
+            self._read_away(headers, read)
             return refused
+        began = []
+        if read is not None and hasattr(read, "into"):
+            def reader(limit, _read=read):
+                return _read(limit)
+
+            def into(f, n, *how, _into=read.into):
+                began.append(n)
+                return _into(f, n, *how)
+            reader.into = into
+        else:
+            reader = read
         ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
-                  limits=self.limits, method=method, read=read, alive=lambda: self._still(route, principal))
+                  limits=self.limits, method=method, read=reader, alive=lambda: self._still(route, principal))
         res = route.handler(ctx)
+        if not began:                       # answered without the body: read it away, so that the answer arrives
+            self._read_away(headers, read)
         if len(res) == 4:
             return res
         return res[0], json.dumps(res[1], separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
+
+    def _read_away(self, headers, read) -> None:
+        """A signed-in upload that is answered before its body was asked for: the body is read and dropped first (at most
+        READ_AWAY_MAX, at most READ_AWAY_AT_ONCE of them), because an answer sent over an unread body is lost when the
+        connection closes."""
+        into = getattr(read, "into", None)
+        try:
+            n = int(headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        if into is None or not 0 < n <= READ_AWAY_MAX or not _READING_AWAY.acquire(blocking=False):
+            return
+        try:
+            into(_Sink(), n, READ_AWAY_READ_S, READ_AWAY_GRACE_S + n / READ_AWAY_PACE, READ_AWAY_PACE, READ_AWAY_GRACE_S)
+        finally:
+            _READING_AWAY.release()
 
     def _stream(self, plan: StreamPlan, route: Route, principal, replaced: list) -> tuple[int, Body, str, dict]:
         """2 streams per device and the global cap (limits.open_stream). A device over its two gets the NEWEST: its

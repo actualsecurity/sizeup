@@ -1446,13 +1446,16 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return None
             return self._read(n, total_s) if 0 <= n <= limit else None
 
-        def _body_into(self, f, n: int, read_s: float, total_s: float) -> bool:
-            """n bytes of the body into the file f as they arrive; False when the client stalls or stops short."""
+        def _body_into(self, f, n: int, read_s: float, total_s: float, pace: float = 0.0, grace_s: float = 0.0) -> bool:
+            """n bytes of the body into the file f as they arrive; False when the client stalls or stops short, or (after
+            grace_s) has sent fewer than pace bytes for each second since."""
             before = self.connection.gettimeout()
-            end, got = time.monotonic() + total_s, 0
+            start, got = time.monotonic(), 0
+            end = start + total_s
             try:
                 while got < n:
-                    if (left := end - time.monotonic()) <= 0:
+                    now = time.monotonic()
+                    if (left := end - now) <= 0 or got < pace * (now - start - grace_s):
                         return False
                     self.connection.settimeout(min(read_s, left))
                     b = self.rfile.read1(min(65536, n - got))

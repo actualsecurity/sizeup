@@ -100,7 +100,9 @@ CREATE INDEX IF NOT EXISTS preplan_bldg ON preplan_points(bldg_key) WHERE active
 CREATE INDEX IF NOT EXISTS preplan_cell ON preplan_points(cell) WHERE active = 1;
 """
 # columns since the table was first made (ALTER TABLE ... ADD COLUMN, once), and the index that needs them
-ADDED_COLUMNS = (("version", "INTEGER NOT NULL DEFAULT 1"), ("author", "TEXT"), ("client_key", "TEXT"))
+# (site_lat, site_lon: where the building of a point added in the app is, for how far it may be moved there)
+ADDED_COLUMNS = (("version", "INTEGER NOT NULL DEFAULT 1"), ("author", "TEXT"), ("client_key", "TEXT"), ("site_lat", "REAL"),
+                 ("site_lon", "REAL"))
 KEY_INDEX = ("CREATE UNIQUE INDEX IF NOT EXISTS preplan_key ON preplan_points(author, client_key) "
              "WHERE client_key IS NOT NULL")
 
@@ -648,11 +650,11 @@ class Preplan:
                 raise Full("This building has as many points as it may")
             cur = db.execute(
                 "INSERT INTO preplan_points (bldg_key, addr_key, building_ref, link, addr_label, kind, label, note, lat, lon, "
-                "cell, level, priority, active, created_by, created_at, updated_by, updated_at, review_by, author, client_key) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+                "cell, level, priority, active, created_by, created_at, updated_by, updated_at, review_by, author, client_key, "
+                "site_lat, site_lon) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (a["bldg_key"], a["addr_key"], a["building_ref"], a["link"], a["addr_label"][:200], f["kind"], f["label"],
                  f["note"], lat, lon, cell_of(lat, lon), f["level"], f["priority"], op, now, op, now, f["review_by"],
-                 author, key))
+                 author, key, *(body.get("_anchor") or (None, None))))
             p = dict(db.execute("SELECT * FROM preplan_points WHERE id = ?", (cur.lastrowid,)).fetchone())
             self._audit(db, op, p, None, {k: p[k] for k in AUDITED})
         self._bump()
@@ -680,6 +682,15 @@ class Preplan:
             raise CadError("action: delete or restore")
         if "lat" in body or "lon" in body or "link" in body:
             lat, lon = self._point({"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])})
+            moved = (lat, lon) != (p["lat"], p["lon"])
+            if moved and body.get("_near"):
+                # near where it was first put (the app can't walk a point away from its building); the website's move is free
+                at = (p["site_lat"], p["site_lon"]) if p["site_lat"] is not None else (p["lat"], p["lon"])
+                if addrkey.meters(at[0], at[1], lat, lon) > body["_near"]:
+                    raise CadError(f"Within {body['_near']:.0f} m of the building")
+                f.update(site_lat=at[0], site_lon=at[1])
+            elif moved:
+                f.update(site_lat=None, site_lon=None)
             a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
             f.update(lat=lat, lon=lon, cell=cell_of(lat, lon), bldg_key=a["bldg_key"], addr_key=a["addr_key"],
                      building_ref=a["building_ref"], link=a["link"], addr_label=a["addr_label"][:200])
@@ -692,6 +703,11 @@ class Preplan:
             cur = db.execute("SELECT version FROM preplan_points WHERE id = ?", (pid,)).fetchone()[0]
             if cur != p["version"] or (seen is not None and seen != cur):      # (p was read before this transaction)
                 raise Conflict(cur)
+            if body.get("_limit") and ("bldg_key" in changes or ("cell" in changes and not f.get("bldg_key", p["bldg_key"]))):
+                key, cell = f.get("bldg_key", p["bldg_key"]), f.get("cell", p["cell"])
+                if db.execute("SELECT COUNT(*) FROM preplan_points WHERE active = 1 AND id != ? AND bldg_key = ? AND "
+                              "(bldg_key != '' OR cell = ?)", (pid, key, cell)).fetchone()[0] >= body["_limit"]:
+                    raise Full("This building has as many points as it may")
             db.execute(f"UPDATE preplan_points SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ?, "
                        f"version = version + 1 WHERE id = ?",
                        (*changes.values(), now, str(body.get("operator") or "")[:320], pid))

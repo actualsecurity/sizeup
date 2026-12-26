@@ -10,12 +10,14 @@ Never twice: a new item is made under the app's UUID, per person. Never over som
 item's version. The sends that write are recorded as the console's are (the Settings audit log, the person's activity)."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import re
 import threading
 
 from sizeup import docfiles, rbac
+from sizeup.cad import addrkey
 from sizeup.cad import preplan as pp
 from sizeup.cad import preplan_docs as pd
 from sizeup.cad.store import CadError
@@ -24,11 +26,16 @@ MAX_HEADER = 8192                                    # a full note and title, UR
 KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 POINTS_A_BUILDING, DOCS_A_BUILDING = 200, 200
 UPLOADS_A_DAY = 100                                  # a person
-UPLOAD_READ_S, UPLOAD_DEADLINE_S = 30.0, 300.0       # each read of an upload's body, and all of it
+REFUSED_A_DAY = 30                                   # ... and files that were refused (counted apart, since the start)
+POINTS_A_DAY = 200                                   # ... and points added
+# a body is waited for this long at most in one read; after UPLOAD_GRACE_S it must have come at UPLOAD_PACE bytes a second
+UPLOAD_READ_S, UPLOAD_GRACE_S, UPLOAD_PACE = 30.0, 60.0, 8 * 1024
 ID = re.compile(r"[0-9]{1,9}")
-# One app upload read and processed at a time on the hub: the file is held in memory only while it is processed, and the
-# console's own two upload slots (preplan_docs.UPLOADS) are never taken.
-UPLOAD_SLOT = threading.BoundedSemaphore(1)
+# App uploads arriving at once (each to a file on disk, one a person), and the one that is in memory being checked and
+# stored. The console's own two upload slots (preplan_docs.UPLOADS) are never taken.
+RECEIVING = 4
+PROCESSING = threading.BoundedSemaphore(1)
+PROCESS_WAIT_S = 60.0
 
 POINT_ADD = {"kind", "lat", "lon", "site", "label", "note", "level", "priority"}
 POINT_CHANGE = {"version", "kind", "lat", "lon", "label", "note", "level", "priority"}
@@ -99,13 +106,36 @@ def _answered(fn):
 class SiteInfo:
     """One per Cad (sizeup/cad/service.py)."""
 
-    max_bytes, upload_read_s, upload_deadline_s = pd.MAX_BYTES, UPLOAD_READ_S, UPLOAD_DEADLINE_S
+    upload_read_s, upload_grace_s, upload_pace = UPLOAD_READ_S, UPLOAD_GRACE_S, UPLOAD_PACE
 
     def __init__(self, cad):
         self.cad = cad
-    @property
-    def upload_slot(self):
-        return UPLOAD_SLOT
+        self._lock = threading.Lock()
+        self._receiving: set[str] = set()               # who has an upload arriving
+        self._refused: dict[str, list[float]] = {}      # person -> when a file of theirs was refused
+
+    @contextlib.contextmanager
+    def receiving(self, email: str):
+        """A place for one person's upload while it arrives and is stored; busy when they have one going or all are taken."""
+        with self._lock:
+            if email in self._receiving or len(self._receiving) >= RECEIVING:
+                raise self.busy()
+            self._receiving.add(email)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._receiving.discard(email)
+
+    @contextlib.contextmanager
+    def processing(self):
+        """The heavy part, one at a time, after the body is in."""
+        if not PROCESSING.acquire(timeout=PROCESS_WAIT_S):
+            raise self.busy()
+        try:
+            yield
+        finally:
+            PROCESSING.release()
 
     def log(self, message: str) -> None:
         self.cad.log(message)
@@ -126,7 +156,7 @@ class SiteInfo:
 
     @staticmethod
     def busy() -> Refusal:
-        return Refusal(503, "busy", "another upload is being read: send it again", 5)
+        return Refusal(503, "busy", "another upload is going: send it again", 5)
 
     @staticmethod
     def stalled() -> Refusal:
@@ -142,6 +172,16 @@ class SiteInfo:
         return who
 
     # -- the building -------------------------------------------------------------------------------------------------------
+
+    def _here(self, lat, lon) -> tuple[float, float]:
+        """A point on the map in our area (cad.lookup.in_area), else 400."""
+        try:
+            lat, lon = self.cad.preplan._point({"lat": lat, "lon": lon})
+        except CadError as e:
+            raise bad(str(e)) from None
+        if not self.cad.lookup.in_area(lat, lon):
+            raise bad("lat, lon: a point in our area")
+        return lat, lon
 
     def _building(self, ref) -> dict:
         """SiteRef {place} | {lat, lon} -> the context a new item is placed for (preplan.associate's)."""
@@ -159,10 +199,7 @@ class SiteInfo:
             lat, lon = found["lat"], found["lon"]
         else:
             lat, lon = ref["lat"], ref["lon"]
-        try:
-            lat, lon = self.cad.preplan._point({"lat": lat, "lon": lon})
-        except CadError as e:
-            raise bad(str(e)) from None
+        lat, lon = self._here(lat, lon)
         a = self.cad.preplan.associate(lat, lon, None)
         return {"bldg_key": a["bldg_key"], "addr_key": a["addr_key"], "label": a["addr_label"], "lat": lat, "lon": lon}
 
@@ -261,11 +298,16 @@ class SiteInfo:
         body = checked(body, POINT_ADD)
         if "kind" not in body or "lat" not in body:
             raise bad("kind, lat, lon")
+        lat, lon = self._here(body["lat"], body["lon"])
         ctx = self._building(body["site"]) if body.get("site") is not None else None
+        if ctx and addrkey.meters(ctx["lat"], ctx["lon"], lat, lon) > pd.CORNER_M:
+            raise bad(f"lat, lon: within {pd.CORNER_M:.0f} m of the building")
+        self._within_the_day(who["email"], "preplan_points", POINTS_A_DAY)
         fields = {k: v for k, v in body.items() if k != "site"}
         out = self.cad.preplan.create(fields | {
             "_ctx": ctx, "link": "call" if ctx and ctx["bldg_key"] else "auto", "_may": who["may"],
-            "operator": who["operator"], "_author": who["email"], "_key": key, "_limit": POINTS_A_BUILDING})
+            "operator": who["operator"], "_author": who["email"], "_key": key, "_limit": POINTS_A_BUILDING,
+            "_anchor": (ctx["lat"], ctx["lon"]) if ctx else (lat, lon)})
         pid = out["point"]["id"]
         if not out.get("repeat"):
             self._activity(who, "PUT /api/v1/me/site-points", f"Added pre-plan point {pid} in the app")
@@ -289,7 +331,10 @@ class SiteInfo:
         body = checked(body, POINT_CHANGE)
         if "version" not in body:
             raise bad("version: the item's version")
-        out = self.cad.preplan.edit(row["id"], body | {"_may": who["may"], "operator": who["operator"]})
+        if "lat" in body:
+            self._here(body["lat"], body["lon"])
+        out = self.cad.preplan.edit(row["id"], body | {"_may": who["may"], "operator": who["operator"],
+                                                       "_near": pd.CORNER_M, "_limit": POINTS_A_BUILDING})
         if out["changed"]:
             self._activity(who, "PUT /api/v1/me/site/points", f"Changed pre-plan point {row['id']} in the app")
         return self._shown_point(who, row["id"])
@@ -338,18 +383,28 @@ class SiteInfo:
             raise bad("kind, title, site")
         if meta.get("admin_only") and who["may"] != "admin":
             raise Refusal(403, "forbidden", "admin only: admins")
-        self._within_the_day(who["email"])
+        self._within_the_day(who["email"], "preplan_docs", UPLOADS_A_DAY)
+        with self._lock:
+            refused = self._refused_today(who["email"])
+            if len(refused) >= REFUSED_A_DAY:
+                raise self._day_over(refused[-REFUSED_A_DAY])
         return who, meta, None
 
-    def _within_the_day(self, email: str) -> None:
-        now = self.cad.clock()
-        since = (email, now - 86400)
-        n = self.cad.store.one("SELECT COUNT(*) AS n FROM preplan_docs WHERE author = ? AND created_at > ?", since)["n"]
-        if n >= UPLOADS_A_DAY:
-            # one more is taken when the oldest of the last UPLOADS_A_DAY is a day old
-            oldest = self.cad.store.one("SELECT created_at FROM preplan_docs WHERE author = ? AND created_at > ? "
-                                        "ORDER BY created_at LIMIT 1 OFFSET ?", (*since, n - UPLOADS_A_DAY))["created_at"]
-            raise Refusal(429, "daily_limit", "no more uploads today", max(1, math.ceil(oldest + 86400 - now)))
+    def _refused_today(self, email: str) -> list[float]:
+        since = self.cad.clock() - 86400
+        kept = self._refused[email] = [t for t in self._refused.get(email, ()) if t > since]
+        return kept
+
+    def _day_over(self, oldest: float) -> Refusal:
+        """One more is taken when `oldest` is a day old."""
+        return Refusal(429, "daily_limit", "no more today", max(1, math.ceil(oldest + 86400 - self.cad.clock())))
+
+    def _within_the_day(self, email: str, table: str, limit: int) -> None:
+        since = (email, self.cad.clock() - 86400)
+        n = self.cad.store.one(f"SELECT COUNT(*) AS n FROM {table} WHERE author = ? AND created_at > ?", since)["n"]
+        if n >= limit:
+            raise self._day_over(self.cad.store.one(f"SELECT created_at FROM {table} WHERE author = ? AND created_at > ? "
+                                                    "ORDER BY created_at LIMIT 1 OFFSET ?", (*since, n - limit))["created_at"])
 
     @_answered
     def upload(self, who: dict, key: str, meta: dict, data: bytes) -> dict:
@@ -359,9 +414,14 @@ class SiteInfo:
             body.update(at_lat=meta["lat"], at_lon=meta["lon"])
         if "heading" in meta:
             body["heading"] = meta["heading"]
-        out = self.cad.preplan_docs.upload(body | {
-            "_ctx": at, "_may": who["may"], "operator": who["operator"], "_author": who["email"], "_key": key,
-            "_limit": DOCS_A_BUILDING}, data)
+        try:
+            out = self.cad.preplan_docs.upload(body | {
+                "_ctx": at, "_may": who["may"], "operator": who["operator"], "_author": who["email"], "_key": key,
+                "_limit": DOCS_A_BUILDING}, data)
+        except pd.BadFile:
+            with self._lock:
+                self._refused_today(who["email"]).append(self.cad.clock())
+            raise
         did = out["doc"]["id"]
         if not out.get("repeat"):
             self._activity(who, "PUT /api/v1/me/site-documents", f"Uploaded site doc {did} in the app")

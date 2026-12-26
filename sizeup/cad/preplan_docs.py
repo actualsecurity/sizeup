@@ -54,7 +54,6 @@ OVERLAY = ("floor_plan", "site_plan")       # the kinds drawn on the map
 MAX_BYTES = 25 * 1024 * 1024
 PLAN_MAX_SIDE = docfiles.MAX_PX             # a plan picture's side: bigger ones are scaled down (one iPad texture)
 TITLE_MAX, FLOOR_MAX, NOTE_MAX = 80, 20, 300
-PENDING_STALE_S = 600.0                    # an app upload of this key still pending after this is given up on
 CORNER_M = 1000.0                           # every corner this close to the building's point
 SIDE_M = (1.0, 1000.0)                      # a plan's side, metres
 SECTION = "preplan_docs"
@@ -239,6 +238,7 @@ class PreplanDocs:
         self._lock = threading.Lock()
         self._viewed: dict[tuple, float] = {}
         self._said_limits = False
+        self._storing: set[tuple] = set()           # (author, key) of the app uploads being stored by this process
         self.may_write = lambda: True              # the app: the hub's fence (only the leader sweeps)
         self.sweep_status = ""
         self._thread, self._stop = None, threading.Event()
@@ -517,8 +517,9 @@ class PreplanDocs:
             return None
         if had["active"] != PENDING:
             return dict(had)
-        if now - had["created_at"] < PENDING_STALE_S:
+        if (author, key) in self._storing:
             raise Busy("Still being stored: try again in a moment")
+        # (pending and nobody here is storing it: a restart cut it short; a task that is no longer the leader can't finish it)
         db.execute("UPDATE preplan_docs SET client_key = NULL, active = ? WHERE id = ?", (DELETED, had["id"]))
         return None
 
@@ -652,24 +653,29 @@ class PreplanDocs:
                  f.get("admin_only", 0), PENDING, op, now, op, now, f.get("note", ""), place.get("at_lat"),
                  place.get("at_lon"), place.get("heading"), author, key))
             did = cur.lastrowid
-        keys = [store.key(ref, f"original.{docfiles.MIMES[mime]}")]
-        from sizeup.docstore import DocStoreError
+            if key:
+                self._storing.add((author, key))
         try:
-            store.put(keys[0], clean, mime)
-            if p["png"] is not None:
-                keys.append(store.key(ref, "plan.png"))
-                store.put(keys[1], p["png"], "image/png")
-        except DocStoreError as e:
-            self.cad.log(f"CAD site doc upload {did}: {errkind(e)}")
-            with self.db.tx() as db:                             # the key freed: the next send stores it
-                db.execute("UPDATE preplan_docs SET client_key = NULL WHERE id = ?", (did,))
-            if self._drop(keys):                                 # what isn't dropped now, the sweep takes (its row)
-                self._purged(did)
-            raise CadError("Not stored: try again") from None
-        with self.db.tx() as db:
-            db.execute("UPDATE preplan_docs SET active = ? WHERE id = ?", (ACTIVE, did))
-            d = dict(db.execute("SELECT * FROM preplan_docs WHERE id = ?", (did,)).fetchone())
-            self._audit(db, op, d, None, {k: d[k] for k in AUDITED}, bool(d["admin_only"]))
+            keys = [store.key(ref, f"original.{docfiles.MIMES[mime]}")]
+            from sizeup.docstore import DocStoreError
+            try:
+                store.put(keys[0], clean, mime)
+                if p["png"] is not None:
+                    keys.append(store.key(ref, "plan.png"))
+                    store.put(keys[1], p["png"], "image/png")
+            except DocStoreError as e:
+                self.cad.log(f"CAD site doc upload {did}: {errkind(e)}")
+                with self.db.tx() as db:                             # the key freed: the next send stores it
+                    db.execute("UPDATE preplan_docs SET client_key = NULL WHERE id = ?", (did,))
+                if self._drop(keys):                                 # what isn't dropped now, the sweep takes (its row)
+                    self._purged(did)
+                raise CadError("Not stored: try again") from None
+            with self.db.tx() as db:
+                db.execute("UPDATE preplan_docs SET active = ? WHERE id = ?", (ACTIVE, did))
+                d = dict(db.execute("SELECT * FROM preplan_docs WHERE id = ?", (did,)).fetchone())
+                self._audit(db, op, d, None, {k: d[k] for k in AUDITED}, bool(d["admin_only"]))
+        finally:
+            self._storing.discard((author, key))
         self._bump()
         return {"ok": True, "doc": self.shown(d)}
 

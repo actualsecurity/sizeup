@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import socket
 import sqlite3
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -57,7 +58,7 @@ class Body:
     def __call__(self, limit):
         return self.data if len(self.data) <= limit else None
 
-    def into(self, f, n, read_s, total_s):
+    def into(self, f, n, read_s, total_s, pace=0.0, grace_s=0.0):
         self.reads += 1
         f.write(self.data[:n])
         return len(self.data) >= n
@@ -216,20 +217,31 @@ def test_the_upload_is_judged_by_content_loses_its_metadata_and_is_limited(v1, c
     assert status == 429 and out["error"]["code"] == "daily_limit"
     assert 86000 < out["error"]["retry_after_s"] <= 86400
     monkeypatch.undo()
-    assert site.UPLOAD_SLOT.acquire(blocking=False)
+    with cad.siteinfo.receiving(JORDAN):
+        assert add_doc(v1)[0] == 503                                 # one going for this person
+        assert add_doc(v1, "casey")[0] == 200                        # someone else's is not held up
+    monkeypatch.setattr(site, "RECEIVING", 1)
+    with cad.siteinfo.receiving(CASEY):
+        assert add_doc(v1)[0] == 503
+    monkeypatch.undo()
+    monkeypatch.setattr(site, "PROCESS_WAIT_S", 0.01)
+    assert site.PROCESSING.acquire(blocking=False)
     try:
         assert add_doc(v1)[0] == 503
     finally:
-        site.UPLOAD_SLOT.release()
+        site.PROCESSING.release()
     assert ppd.UPLOADS.acquire(blocking=False) and ppd.UPLOADS.acquire(blocking=False)      # the console's: untouched
     ppd.UPLOADS.release(), ppd.UPLOADS.release()
 
 
-def test_a_refused_upload_is_never_read(v1, cad):
+def test_a_refused_uploads_body_is_read_away_never_kept(v1, cad):
     body = Body(png())
     h = {**hdr("val"), "Content-Length": str(len(body.data)), "X-Sizeup-Doc": "{}"}
     assert v1.respond("PUT", f"/api/v1/me/site-documents/{uuid.uuid4()}", "", h, read=body)[0] == 403
-    assert body.reads == 0
+    assert body.reads == 1 and not cad.store.q("SELECT 1 FROM preplan_docs")
+    h["Content-Length"] = str(10**9)                                        # past what is read away: left unread
+    assert v1.respond("PUT", f"/api/v1/me/site-documents/{uuid.uuid4()}", "", h, read=body)[0] == 403
+    assert body.reads == 1
 
 
 def test_bodies_that_are_not_the_schema_are_refused(v1, cad):
@@ -348,4 +360,106 @@ def test_a_place_of_the_search_is_the_building_its_look_up_reads(cad, tmp_path):
     assert [d["id"] for d in looked["documents"]] == [got["documents"][0]["id"]]
     assert (looked["documents"][0]["heading"], looked["documents"][0]["note"]) == (90.0, "Far end")
     assert req(v1, "GET", "/api/v1/site", query=f"place={found['id'][:-2]}xx")[0] == 404
+
+
+def test_places_and_points_are_limited_to_our_area_and_near_the_building(v1, cad):
+    for lat, lon in ((89.99999, 0.0), (0.0, 0.0), (51.5, -0.1)):
+        assert req(v1, "GET", "/api/v1/site", query=f"lat={lat}&lon={lon}")[0] == 400
+        assert add_point(v1, lat=lat, lon=lon, site=AT)[0] == 400
+        assert add_point(v1, site={"lat": lat, "lon": lon})[0] == 400
+    far = AT["lat"] + 0.02                                                                  # about 2 km
+    assert add_point(v1, lat=far, site=AT)[0] == 400
+    pid = add_point(v1)[1]["point"]["id"]
+    assert change(v1, "points", pid, version=1, lat=89.99999, lon=0.0)[0] == 400
+    assert change(v1, "points", pid, version=1, lat=far, lon=AT["lon"])[0] == 400
+    status, out = change(v1, "points", pid, version=1, lat=AT["lat"] + 0.006, lon=AT["lon"])      # about 660 m
+    assert status == 200, out
+    assert change(v1, "points", pid, version=2, lat=AT["lat"] + 0.012, lon=AT["lon"])[0] == 400   # step by step: no further
+    api = CadApi(cad)
+    assert call(api, f"/api/cad/preplan/{pid}", {"lat": far, "lon": AT["lon"]}, CASEY)[0] == 200    # the website's is free
+    assert change(v1, "points", pid, version=3, lat=far + 0.001, lon=AT["lon"])[0] == 200
+
+
+def test_a_move_counts_towards_the_buildings_points(v1, cad, monkeypatch):
+    monkeypatch.setattr(site, "POINTS_A_BUILDING", 1)
+    add_point(v1)
+    other = {"lat": AT["lat"] + 0.005, "lon": AT["lon"]}
+    pid = add_point(v1, **other, site=other)[1]["point"]["id"]
+    status, out = change(v1, "points", pid, version=1, lat=AT["lat"], lon=AT["lon"])
+    assert status == 409 and out["error"]["code"] == "site_full", out
+
+
+def test_points_and_refused_files_have_a_day_of_their_own(v1, cad, monkeypatch):
+    monkeypatch.setattr(site, "POINTS_A_DAY", 2)
+    pid = add_point(v1)[1]["point"]["id"]
+    assert remove(v1, "points", pid, 1)[0] == 200 and add_point(v1)[0] == 200                 # a removed one counts
+    status, out = add_point(v1)
+    assert status == 429 and out["error"]["code"] == "daily_limit"
+    monkeypatch.setattr(site, "REFUSED_A_DAY", 2)
+    for _ in range(2):
+        assert add_doc(v1, data=b"not a picture")[0] == 422
+    status, out = add_doc(v1)
+    assert status == 429 and out["error"]["code"] == "daily_limit" and out["error"]["retry_after_s"] > 0
+    assert add_doc(v1, "casey")[0] == 200
+
+
+def test_an_upload_a_restart_cut_short_is_stored_on_the_next_send(v1, cad):
+    key = str(uuid.uuid4())
+    add_doc(v1, key=key)
+    cad.store.db.execute("UPDATE preplan_docs SET active = ?", (ppd.PENDING,))                 # as a restart would leave it
+    status, out = add_doc(v1, key=key)
+    assert status == 200 and out["result"] == "saved", out
+
+
+def test_an_answer_given_before_the_body_still_arrives(cad, monkeypatch):
+    """A resend of a stored file, a person not allowed and a busy hub: each answer is read by a client that sends the
+    whole body first."""
+    on = Switches(lambda: True, lambda: {"reads": True, "site_info": True})
+    srv, url = serve(role="hub", cad=CadApi(cad), mobile=on, mobile_resolver=resolver)
+    big = png() + b"\0" * 4_000_000                                                          # past a socket's buffers
+
+    def send(who, key, data=big):
+        meta = {"X-Sizeup-Doc": quote(json.dumps({"kind": "photo", "title": "Side door", "site": AT}))}
+        r = urllib.request.Request(f"{url}/api/v1/me/site-documents/{key}", data=data, method="PUT",
+                                   headers={**hdr(who), **meta})
+        try:
+            with urllib.request.urlopen(r, timeout=20) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        key = str(uuid.uuid4())
+        assert send("jordan", key)[0] == 200
+        assert send("jordan", key)[0] == 200                                                  # stored already
+        assert send("val", str(uuid.uuid4()))[0] == 403
+        with cad.siteinfo.receiving(JORDAN):
+            assert send("jordan", str(uuid.uuid4()))[0] == 503
+    finally:
+        srv.shutdown()
+
+
+def test_a_body_that_comes_too_slowly_is_given_up(cad, monkeypatch):
+    on = Switches(lambda: True, lambda: {"reads": True, "site_info": True})
+    srv, url = serve(role="hub", cad=CadApi(cad), mobile=on, mobile_resolver=resolver)
+    monkeypatch.setattr(cad.siteinfo, "upload_grace_s", 0.2)
+    monkeypatch.setattr(cad.siteinfo, "upload_pace", 10_000.0)
+    meta = quote(json.dumps({"kind": "photo", "title": "Side door", "site": AT}))
+    try:
+        with socket.create_connection(("127.0.0.1", srv.httpd.server_address[1]), timeout=15) as s:
+            s.sendall((f"PUT /api/v1/me/site-documents/{uuid.uuid4()} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "
+                       f"tok-jordan\r\nX-Sizeup-Doc: {meta}\r\nContent-Length: 50000\r\n\r\n").encode())
+            s.settimeout(0.3)
+            began, answer = time.monotonic(), b""
+            while not answer and time.monotonic() - began < 10:
+                try:
+                    s.sendall(b"x" * 100)                                    # a few hundred bytes a second
+                    answer = s.recv(4096)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+            assert answer.startswith(b"HTTP/1.1 408"), answer[:100]
+    finally:
+        srv.shutdown()
 

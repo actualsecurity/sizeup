@@ -1259,10 +1259,18 @@ other value is 404, and the app can use `lat` and `lon`.
   removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
 - **Audit:** as the website's edits: the Settings audit log and the person's activity.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
-  outside v1's request slots and the store's lock; one at a time on the hub, apart from the console's own two, so a slow
-  phone never makes a dispatcher wait. Per person at most 100 a day (429 `daily_limit` with the seconds until one more
-  is taken, apart from ordinary throttling's `rate_limited`); per building at most 200 documents and 200 points. The
-  details header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
+  outside v1's request slots and the store's lock: up to four at once, one a person; then checked and stored one at a
+  time, apart from the console's own two, so a slow phone never makes a dispatcher or another phone wait. A body must
+  come at 8 KB a second or better after its first minute, with no pause over 30 s; there is no other time limit.
+- **What the app can count on:** to a signed-in upload of at most 25 MB, every answer arrives (the body is read first,
+  even when the answer is already known), so a stored file's resend is answered as stored. A 401, a body over 25 MB, a
+  flag off, or more such answers at once than the hub reads for, may close the connection instead: the app checks its
+  token and the file's size before sending, and treats a lost connection as "send again" with a back-off. The details
+  header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
+- **Limits:** per person a day, 100 files, 30 refused files and 200 points (429 `daily_limit` with the seconds until one
+  more is taken, apart from ordinary throttling's `rate_limited`); per building 200 documents and 200 points, a moved
+  point counting where it goes. A place is in our area (400 otherwise); a point, a photo's place and a move are within
+  1000 m of the building.
 - **With no signal:** `me.site_info` is what the app keeps to offer an add in a building. It is a hint: the write is
   checked again.
 - **On a call:** the size-up's documents (#1256) gain optional `lat`, `lon`, `heading` and `note`.
