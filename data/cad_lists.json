@@ -899,20 +899,6 @@
     "followed, nor counted as apparatus in matching or Full department / Specific units."
   ],
   "unit_placeholders": "DPT[0-9]+",
-  "_full_department": [
-    "60 Control mode: what a full department response puts on by itself (sizeup/cad/fulldept.py; the admin, 2026-12-25).",
-    "Per department: always (each one); spare_for_engines (one goes while an engine of always is out of service, not",
-    "merely unmanned); pairs [first, second]: one of the two, the second when the first is out, unmanned or working",
-    "another call. Never a unit out of service. Switch: Settings > Dispatch."
-  ],
-  "full_department": {
-    "Port Chester": {
-      "always": ["E58", "E60", "E61", "E62", "E63", "E64"],
-      "spare_for_engines": ["E59"],
-      "pairs": [["TL2", "L31"], ["R40", "R41"]]
-    },
-    "Rye Brook": {"pairs": [["L30", "E14"]]}
-  },
   "_geo": [
     "Location suggestions: towns in this order first (then anything else); a town typed in the box wins.",
     "geo_town_aliases: words in the box (or a gazetteer municipality) -> the town."
@@ -940,5 +926,19 @@
     "cos cob": "Greenwich",
     "old greenwich": "Greenwich",
     "riverside": "Greenwich"
+  },
+  "_full_department": [
+    "60 Control mode: what a full department response puts on by itself (sizeup/cad/fulldept.py; the admin, 2026-12-25).",
+    "Per department: always (each one); spare_for_engines (one goes while an engine of always is out of service, not",
+    "merely unmanned); pairs [first, second]: one of the two, the second when the first is out, unmanned or working",
+    "another call. Never a unit out of service. Switch: Settings > Dispatch."
+  ],
+  "full_department": {
+    "Port Chester": {
+      "always": ["E58", "E60", "E61", "E62", "E63", "E64"],
+      "spare_for_engines": ["E59"],
+      "pairs": [["TL2", "L31"], ["R40", "R41"]]
+    },
+    "Rye Brook": {"pairs": [["L30", "E14"]]}
   }
 }

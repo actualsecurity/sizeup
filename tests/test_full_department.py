@@ -1076,3 +1076,45 @@ def test_our_towns_and_streets_named_for_others_still_get_it(rig, location):
     toned(rig, f"Port Chester Fire Department, respond to a fire alarm, {location}.", depts=("Port Chester FD",),
           location=location)
     assert set(PC) <= set(rig.rigs())
+
+
+# -- as speech-to-text writes it; a department we don't list -------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    f"0 Rye a full response. Ryebrook one Engine. Largemont one Engine, {ADDR}, the Example Lodge.",
+    f"Rye for just a full response. Rybrook one engine, {ADDR}.",
+    f"Rye just a full response. Ry Brook, a ladder, {ADDR}."])
+def test_another_towns_full_response_as_it_is_heard(rig, text):
+    toned(rig, text, depts=("Rye FD", "Rye Brook FD"))
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+@pytest.mark.parametrize("name", ["Portchester", "Porchester", "Por Chester", "Fort Chester", "Fortchester",
+                                  "Forchester"])
+def test_port_chester_as_it_is_heard(rig, name):
+    toned(rig, f"{name} for a full department response, {ADDR}.")
+    assert set(PC) <= set(rig.rigs())
+
+
+def test_4_chester_right_before_full_is_port_chester(rig):
+    toned(rig, f"4 Chester full department response, {ADDR}.")
+    assert set(PC) <= set(rig.rigs())
+
+
+def test_a_house_number_before_chester_is_no_department():
+    from sizeup.cad.fulldept import said_of
+    ours = {"port chester", "rye brook"}
+    assert said_of("respond to 4 Chester Road, full department", ours, {"rye"}) == (set(), set(), False)
+    assert said_of("Ryebrook a full response", ours, {"rye"}) == ({"rye brook"}, set(), False)
+    assert said_of("Rye Brook, just a full response", ours, {"rye"}) == ({"rye brook"}, set(), False)
+
+
+@pytest.mark.parametrize("units", [("DPT9999",), ("DPT9999B",)])
+def test_a_placeholder_of_a_department_we_dont_list_is_not_ours(rig, units):
+    rig.county(units=units)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []

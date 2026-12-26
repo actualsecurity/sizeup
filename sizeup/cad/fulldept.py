@@ -36,7 +36,6 @@ from __future__ import annotations
 import json
 import re
 
-from sizeup.cad.lists import HOME_DEPARTMENT
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, latest_units, said_full
@@ -83,12 +82,24 @@ _STREET = (r"(?!\s+(?:road|rd|street|st|avenue|ave|av|lane|ln|drive|dr|place|pl|
            r"ridge|court|way|hill|terrace|circle|park)\b)")
 
 
+# Our two departments' names as speech-to-text writes them on real pages: for this rule's reading of the words only.
+# "4 chester" only right before "full" / "fire" / "department" (else a house number).
+_MISHEARD = (
+    ("port chester", r"portchester|porchester|por chester|fort chester|fortchester|forchester|"
+                     r"4 chester(?=[\s,]+(?:full|fire|department)\b)"),
+    ("rye brook", r"ryebrook|rybrook|ry brook"),
+)
+_FOR_A = r"(?:(?:for )?(?:just )?a )?"       # "Rye a full response", "for just a full department"
+
+
 def said_of(text: str, ours, others) -> tuple[set, set, bool]:
     """What a page's words say of each department, by name: (ours paged in full: "Port Chester, full department
     response", whatever the tones; ours asked for a number of rigs; another town's department paged for its own full
     response). ours / others: department keys ("port chester"). Only a name said right before counts."""
     from sizeup.dispatch import _norm
     t = _norm(str(text or ""))
+    for name, heard in _MISHEARD:
+        t = re.sub(rf"\b(?:{heard})\b", name, t)
     names = sorted({*ours, *others}, key=len, reverse=True)
     found = list(re.finditer(rf"\b({'|'.join(map(re.escape, names))})\b{_STREET}", t))
     full, asked, other = set(), set(), False
@@ -98,6 +109,8 @@ def said_of(text: str, ours, others) -> tuple[set, set, bool]:
         if lead is None:
             continue
         rest = rest[lead.end():]
+        asks = rest
+        rest = rest[re.match(_FOR_A + r"(?=full\b)|", rest).end():]
         hit = FULL_WORDS.match(rest)
         if hit or (name in ours and re.match(r"full\b", rest) and said_full(t[m.start():], [name])
                    and not FULL_WORDS.search(t)):
@@ -105,7 +118,7 @@ def said_of(text: str, ours, others) -> tuple[set, set, bool]:
                 full.add(name)
             else:
                 other = True
-        elif name in ours and re.match(_ASKED, rest):
+        elif name in ours and re.match(_ASKED, asks):
             asked.add(name)
     for m in re.finditer(rf"\b{_ASKED}(?: and {_ASKED})* (?:from|out of) ", t):
         hit = re.match(rf"(?:the )?({'|'.join(map(re.escape, names))})\b{_STREET}", t[m.end():])
@@ -196,20 +209,20 @@ class FullDept:
         return {dept_key(d): x for d, x in self.store.lists.full_department.items()}
 
     def _dept(self, code: str) -> str:
-        """A rig's department: the block that lists it, else the unit's own."""
+        """A rig's department: the block that lists it, else the unit's own; "" for a code the lists don't know."""
         for d, x in self._sets().items():
             if code in x["always"] or code in x["spare_for_engines"] or any(code in p for p in x["pairs"]):
                 return d
-        return dept_key(self.store.lists.department_of(code) or HOME_DEPARTMENT)
+        return dept_key(self.store.lists.department_of(code))
 
     def _holders(self, units) -> list[tuple[str, str]]:
-        """(department, the code) of each department entry or placeholder in a unit list."""
+        """(department, the code) of each department entry, or placeholder of a department the lists know."""
         L, entries, out = self.store.lists, self.auto._depts(), []
         for n in units or []:
             if self._key(n) in entries:
                 out.append((dept_key(entries[self._key(n)]), n))
-            elif is_placeholder(n) or L.placeholder(str(n)):
-                out.append((dept_key(L.department_of(str(n)) or HOME_DEPARTMENT), n))
+            elif (is_placeholder(n) or L.placeholder(str(n))) and (d := L.department_of(str(n))):
+                out.append((dept_key(d), n))
         return out
 
     @staticmethod
