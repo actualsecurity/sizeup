@@ -887,6 +887,7 @@
             "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
             "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, priority, left_s}.", "additionalProperties": true},
+            "p25": {"type": "object", "description": "From #1036 on: the P25 live tap (sizeup/radio/livep25.py stats). Sent only while some system has live audio on.", "additionalProperties": true, "properties": {"systems": {"type": "array", "items": {"type": "string"}, "description": "The systems that stream live (`live` and `per_tx` on), by their name in the keys. The hub tells the app from it which talkgroups can be heard from the key-up (#1394)."}}},
             "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms, missed} (encode_ms: the reader threads' time spent encoding; missed: {reason: n} by refused | lane_off | record_off | unknown_kind | folded | late, transmissions the hub wanted that made no stream (late: one that started partway), each also said in the station's log).", "additionalProperties": true},
             "ab": {
               "title": "Live vs clip A/B",

@@ -637,6 +637,8 @@ def _mobile(data: dict, role: str) -> dict:
         raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
     if "listen" in features and "media" not in features:
         raise ConfigError('mobile.features: "listen" (live radio) needs "media"')
+    if "listen_clips" in features and "listen" not in features:
+        raise ConfigError('mobile.features: "listen_clips" (recordings in live radio) needs "listen"')
     if "push" in features and "auth" not in features:       # an alert goes only to a signed-in phone
         raise ConfigError("mobile.features: push needs auth")
     if "stream" in features and "auth" not in features:
@@ -654,7 +656,7 @@ def _mobile(data: dict, role: str) -> dict:
 MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice", "profiles",
                    # (known together, each off and without effect until its own change is in)
                    "around", "documents", "listen", "lookup", "site_info", "auto_answers", "area",
-                   "response_location")
+                   "dispatching", "listen_clips", "response_location")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),

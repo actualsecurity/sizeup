@@ -22,6 +22,7 @@ from urllib.parse import unquote
 import numpy as np
 
 from sizeup import sourcekeys, tiers
+from sizeup.config import P25_JOB
 from sizeup.cloud import liveaudio
 
 from . import paging
@@ -39,6 +40,8 @@ MIN_WHOLE_S, MIN_RATE = 600.0, 4000   # a whole download: at least 10 minutes, o
 RECENT_DEFAULT, RECENT_MAX = 20, 50
 CACHE = "private, max-age=86400"
 BLOCKED_TIERS = (tiers.IGNORE, tiers.ACTIVITY)
+NOT_LIVE = ("after", "none")       # a `hear` that nothing is streamed for (#1394)
+NO_RECEIVER = ("off", "absent", "ambiguous", "down")    # a radio row's state: nothing receives it
 
 
 class Heard:
@@ -84,7 +87,56 @@ def row_audio(row: dict, heard: Heard, has_clip) -> dict:
             "voice_at_s": round(float(voice), 2) if isinstance(voice, (int, float)) and voice > 0 else None}
 
 
-def channels(cad, principal, headers, clock, listening: bool) -> tuple:
+class Hearing:
+    """How each channel can be heard now (#1394, docs/mobile-api.md section 5.1), from the station's last report to this
+    hub process. of(): (live | after | none | None for not known, no_receiver | station_away | None)."""
+
+    def __init__(self, cad):
+        report = getattr(cad, "station_report", None)
+        self.status = report() if report is not None else None
+        if not isinstance(self.status, dict):
+            return
+        self.here = bool(cad.station_here())
+        relay = cad.live_relay
+        self.streams = relay is not None and bool(relay.station_live())
+        rows = self.status.get("radios")
+        self.rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        lane = self.status.get("live_audio")
+        p25 = lane.get("p25") if isinstance(lane, dict) else None
+        on = p25.get("systems") if isinstance(p25, dict) else None
+        self.p25_live = {x for x in on if isinstance(x, str)} if isinstance(on, list) else set()
+
+    def _receivers(self, channel: str) -> list:
+        """The states of the radio rows that receive this channel."""
+        got = sourcekeys.parse(channel)
+        if got is not None:
+            if got[0] == sourcekeys.COUNTY:
+                return [r.get("state") for r in self.rows if r.get("label") == P25_JOB and not r.get("system")]
+            return [r.get("state") for r in self.rows if r.get("system") == got[0]]
+        label = channel.split(":", 1)[1]
+        out = []
+        for r in self.rows:
+            if r.get("system"):
+                continue
+            carried = r.get("freqs") if channel.startswith("airband:") else None   # (one dongle, several channels)
+            if r.get("label") == label or (isinstance(carried, list) and any(
+                    isinstance(f, dict) and f.get("label") == label and not f.get("elsewhere") for f in carried)):
+                out.append(r.get("state"))
+        return out
+
+    def of(self, channel: str) -> tuple:
+        if not isinstance(self.status, dict) or not channel:
+            return None, None
+        if not self.here:
+            return "none", "station_away"
+        states = self._receivers(channel)
+        if "ok" not in states:
+            return ("none", "no_receiver") if states and all(s in NO_RECEIVER for s in states) else (None, None)
+        got = sourcekeys.parse(channel)
+        return ("live" if self.streams and (got is None or got[0] in self.p25_live) else "after"), None
+
+
+def channels(cad, principal, headers, clock, listening: bool, hearing: bool = False) -> tuple:
     """The console's source tree (Cad.comms_sources: names, services, another system's gate), only what may be played."""
     with sourcekeys.request_context(principal):
         tree = cad.comms_sources(None)
@@ -99,6 +151,14 @@ def channels(cad, principal, headers, clock, listening: bool) -> tuple:
               "live": liveaudio.channel_of_source(s["key"]) in streaming,
               "busy": s["key"] in on_air if here else None, "last_heard_at": s["last"]}
              for s in tree["sources"] if heard.may(s["key"])]
+    if hearing and listening:                                 # (#1394, the listen_clips feature)
+        how = Hearing(cad)
+        for item in items:
+            hear, why = how.of(liveaudio.channel_of_source(item["key"]))
+            if hear:
+                item["hear"] = hear
+            if why:
+                item["hear_why"] = why
     rev = paging.rev_of(items)
     return paging.answer(headers, {"items": items, "live_available": available, "server_time": clock(), "rev": rev}, rev)
 

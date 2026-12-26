@@ -303,10 +303,16 @@ class Reads:
         """The radio IDs behind the call's alarms, for alarm_line to leave out."""
         return self._safe(lambda: self._cad.alarms.radio_ids_on(iid))
 
+    def dispatching(self) -> dict | None:
+        """Who is dispatching (#1398, automode.said), or None where the CAD has no modes. Never cached: a read made
+        because of a switch must not get the mode before it."""
+        auto = getattr(self._cad, "auto", None)
+        return None if auto is None else auto.said()
+
     # -- the reads ------------------------------------------------------------------------------------------------
 
     def snapshot(self, headers, mine=None) -> tuple:
-        """mine: what is the signed-in person's own (`my_rig`), added to the body and to its rev."""
+        """mine: the optional parts (`my_rig`, the person's own; `dispatching`), added to the body and to its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         alarms = self.alarms_all()
@@ -516,8 +522,8 @@ class Reads:
 
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
-    def channels(self, principal, headers, listening: bool = False) -> tuple:
-        return audio.channels(self._cad, principal, headers, self.clock, listening)
+    def channels(self, principal, headers, listening: bool = False, hearing: bool = False) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock, listening, hearing)
 
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
@@ -565,15 +571,21 @@ def _serve(ctx, fn):
 
 def snapshot(ctx):
     def read(r):
-        mine = None
+        mine = {}
         if (ctx.features or {}).get("rigs") and r.rigs() is not None:
             try:
-                mine = {"my_rig": rigs.my_rig(r, ctx.principal)}
+                mine["my_rig"] = rigs.my_rig(r, ctx.principal)
                 if chosen := r.follow(ctx.principal.email):
                     if said := chosen[0].sharing_of(chosen[1], ctx.principal.device):
                         mine["rig_sharing"] = said
             except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
                 r.log(f"api v1: my rig: {type(e).__name__}")
+        if (ctx.features or {}).get("dispatching"):
+            try:
+                if (said := r.dispatching()) is not None:
+                    mine["dispatching"] = said
+            except Exception as e:  # noqa: BLE001 - nor does this
+                r.log(f"api v1: dispatching: {type(e).__name__}")
         return r.snapshot(ctx.headers, mine)
     return _serve(ctx, read)
 
@@ -623,7 +635,9 @@ def listen_end(ctx):
 
 
 def channels(ctx):
-    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool((ctx.features or {}).get("listen"))))
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool(on.get("listen")),
+                                            bool(on.get("listen_clips"))))
 
 
 def recordings_of(ctx):

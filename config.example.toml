@@ -345,6 +345,7 @@ critical_alerts = false
 # dispatchers, admins and people given "Add site information" in Settings > Users (#1327, docs/mobile-api.md section 5.4).
 # "auto_answers" (with "responders"): an automation on a phone may answer a call, never over an answer given by hand,
 # and that answer can be withdrawn (#1334, docs/mobile-api.md section 10.3).
+# "dispatching": the app says who is dispatching, 60 Control or PCFD, as the console's header does (#1398).
 
 # [prealert]: the phone pre-alert. Tapout (an ESP32 on the PCFD headquarters phone line, repo
 # firehouse-ring-alerter) posts to ntfy.sh when the station's phone rings; the CAD shows each ring
