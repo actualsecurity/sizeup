@@ -13,8 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from sizeup.cad.store import CadError
 from tests.test_access import hub, jwks, keys  # noqa: F401 - fixtures
 from tests.test_api_v1_reads import get, v1_for
+from tests.test_cad import uid
 from tests.test_console_responders import Console, browser, open_page  # noqa: F401 - browser: a fixture
 from tests.test_hydrants import DLAT, LAT0, LON0, fake_gis, wire
 from tests.test_notif_hydrants import OOS_RULE, rules
@@ -289,5 +291,148 @@ def test_hydrants_waiting_to_be_applied_stay_in_sight_on_the_head(browser, site)
     assert "3 hydrants OOS proposed" in pg.inner_text(f"#q-notices li[data-key='{water}'] .nf-line")
     pg.click(f"{NEW} .q-ack")                                            # nothing new: the plain number
     pg.wait_for_function("document.querySelector('#q-notice-n').textContent.startsWith('· 3 · 3 hydrants')")
+    assert pg.errors == []
+    pg.context.close()
+
+
+# -- review: nothing that wants a person folds away, and nothing unseen does ---------------------------------------
+
+def test_an_acknowledged_notice_with_something_going_on_stays_a_row_with_no_button(browser, site, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(site.cad.store, "expire_until", lambda *a, **k: [])     # (held open past its Until)
+    staffed, talked, late, quiet = (site.notice(f"{n} Example Ave") for n in (1, 2, 3, 4))
+    for iid in (staffed, talked, late, quiet):
+        site.app_ack(iid, "Jordan")
+    site.cad.attach(staffed, {"unit_ids": [uid(site.cad, "E60")], "operator": "JD"})
+    site.cad.settings.post("reminders", {"action": "set", "key": "until_on", "value": True, "operator": "KM"})
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET until_at = ? WHERE id = ?", (site.cad.clock() - 120, late))
+    pg = open_page(browser, site)
+    pg.wait_for_selector(f"{NEW}[data-key='{staffed}']")
+    pg.wait_for_selector(f"{NEW}[data-key='{late}'][data-rem='until']")                      # its reminder is due
+    pg.evaluate("""(id) => { const real = callLive;                  // someone talking on this one
+        callLive = (o) => (o && o.id === id ? [{ key: "t", channel: "ch", ended: false }] : real(o)); }""", talked)
+    pg.wait_for_selector(f"{NEW}[data-key='{talked}']")
+    assert sorted(keys_of(pg, NEW)) == sorted([staffed, talked, late]) and pg.locator(".q-ack").count() == 0
+    assert pg.inner_text("#q-notice-n") == "· 1 acknowledged"
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_read_that_fails_serves_the_last_answer_else_none_and_is_logged_once(site, monkeypatch):
+    a = site.notice()
+    site.ack(a)
+    said = []
+    monkeypatch.setattr(site.cad, "log", said.append)
+    real = site.r.acknowledged
+
+    def broken(iids):
+        raise OSError("disk")
+
+    good = site.cad.state()["notice_acks"]
+    monkeypatch.setattr(site.r, "acknowledged", broken)
+    site.r.ack_rev += 1                                                  # so it has to read again
+    assert site.cad.state()["notice_acks"] == good and site.cad.state()["notice_acks"] == good
+    assert len([x for x in said if "acknowledgements" in x]) == 1
+    monkeypatch.setattr(site.r, "acknowledged", real)
+    assert site.acks(a) == ["Val"] and len([x for x in said if "acknowledgements" in x]) == 2     # ... and that it's back
+    monkeypatch.setattr(site.r, "acknowledged", broken)                  # a hub that never read them
+    site.cad._acks_good = None
+    site.r.ack_rev += 1
+    assert site.cad.state()["notice_acks"] is None                       # not the same as a hub that keeps none
+
+
+@pytest.mark.parametrize("fault", ["hub", "whoami"])
+def test_when_who_has_seen_what_cannot_be_told_nothing_folds_away(browser, site, monkeypatch, fault):  # noqa: F811
+    a, b = site.notice(), site.notice("9 Example Lane")
+    site.app_ack(a, "Jordan")
+    if fault == "hub":
+        def broken(iids):
+            raise OSError("disk")
+        monkeypatch.setattr(site.r, "acknowledged", broken)
+        site.cad._acks_good = None                                       # (never read them: the hub's own push may have)
+        site.r.ack_rev += 1
+    else:
+        monkeypatch.setattr(site.cad.settings, "whoami", lambda email: (_ for _ in ()).throw(CadError("no")))
+    ctx = browser.new_context(viewport={"width": 1600, "height": 1000}, extra_http_headers=site.headers(JORDAN))
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.route(lambda url: not url.startswith(site.hub.url), lambda route: route.abort())
+    pg.goto(site.hub.url + "/cad")
+    pg.wait_for_selector(f"{NEW}[data-key='{b}']")
+    assert sorted(keys_of(pg, NEW)) == sorted([a, b]) and pg.locator(".q-ack").count() == 0
+    assert not pg.is_visible("#q-notice-n") or pg.inner_text("#q-notice-n") == ""
+    ctx.close()
+
+
+def test_the_keyboard_stays_where_it_was(browser, site):  # noqa: F811
+    a, b = site.notice(), site.notice("9 Example Lane")
+    pg = open_page(browser, site)
+    button = f"{NEW}[data-key='{a}'] .q-ack"
+    pg.focus(button)
+    site.cad.note(a, {"text": "Invented note", "operator": "JD"})        # the row is drawn again
+    pg.wait_for_function("(s) => document.querySelector(s).textContent.includes('Invented note')",
+                         arg=f"{NEW}[data-key='{a}']")
+    assert pg.evaluate("(s) => document.activeElement === document.querySelector(s)", button)
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET emergency = 1 WHERE id = ?", (a,))
+    pg.wait_for_selector(f"#q-pending li[data-key='{a}']")
+    assert pg.evaluate("document.activeElement.closest('#q-pending li')?.dataset.key") == str(a)
+    pg.focus(f"{NEW}[data-key='{b}'] .q-ack")
+    site.app_ack(b, "Jordan")                                            # this person, on the phone
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent === '· 1'")
+    assert pg.evaluate("document.activeElement.id") == "q-notice-toggle"
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_card_keeps_the_keyboard_when_it_becomes_a_call(browser, site):  # noqa: F811
+    a = site.notice()
+    pg = open_page(browser, site)
+    pg.click(f"{NEW}[data-key='{a}']")
+    pg.focus("#d-acks .q-ack")
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET emergency = 1 WHERE id = ?", (a,))
+    pg.wait_for_selector(f"#q-pending li[data-key='{a}']")
+    pg.wait_for_selector("#d-acks", state="hidden")
+    assert pg.evaluate("document.activeElement.closest('#q-pending li')?.dataset.key") == str(a)
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_no_acknowledged_none_on_a_card_that_is_not_open_and_the_button_names_the_event(browser, site):  # noqa: F811
+    unseen, seen, live = site.notice(), site.notice("9 Example Lane"), site.notice("77 Sample Road")
+    site.app_ack(seen, "Val")
+    done = next(x["code"] for x in site.cad.store.lists.dispositions)
+    for iid in (unseen, seen):
+        site.cad.close(iid, {"disposition": done, "operator": "JD"})
+    pg = open_page(browser, site)
+    number = site.cad.store.incident(live)["number"]
+    assert pg.get_attribute(f"{NEW}[data-key='{live}'] .q-ack", "aria-label") == f"Acknowledge {number}"
+    pg.evaluate("(id) => selectIncident(id)", unseen)
+    pg.wait_for_selector("#d-reopen")
+    assert not pg.is_visible("#d-acks")
+    pg.evaluate("(id) => selectIncident(id)", seen)
+    pg.wait_for_selector("#d-acks .d-ack")
+    assert pg.locator("#d-acks .q-ack").count() == 0
+    with site.cad.store.tx() as db:                                      # queued, as a page is
+        db.execute("UPDATE incidents SET status = 'queued' WHERE id = ?", (live,))
+    pg.evaluate("(id) => selectIncident(id)", live)
+    pg.wait_for_selector("#d-dismiss")
+    assert not pg.is_visible("#d-acks")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_wall_boards_line_says_the_hydrants_held_and_proposed(browser, site):  # noqa: F811
+    wire(site.cad, fake_gis())
+    rules(site.cad, OOS_RULE)
+    held = site.notice("10 Sample St", lat=LAT0 + 0.5 * DLAT, lon=LON0, remarks="HYD 9001, 9002 OOS")
+    site.cad.notif.apply(held, {"operator": "Casey"})
+    site.notice("9 Example Lane", lat=LAT0 + 0.5 * DLAT, lon=LON0, remarks="HYD 9003 OOS")
+    pg = open_page(browser, site, path="/monitor")
+    pg.wait_for_selector("#ov-notices:visible")
+    pg.wait_for_function("document.querySelector('#ov-notices').textContent === "
+                         "'Notices · 2 · 2 hydrants OOS · 1 hydrant OOS proposed'")
+    shot(pg, f"{browser.browser_type.name}-9-wall-board-hydrants")
     assert pg.errors == []
     pg.context.close()

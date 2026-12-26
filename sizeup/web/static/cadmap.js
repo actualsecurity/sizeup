@@ -1868,7 +1868,11 @@ window.CadMap = (() => {
     show($("#ov-ne-h"), ne.length > 0);
     show($("#ov-nonemerg"), ne.length > 0);
     show($("#ov-notices"), BOARD && notices > 0);
-    setText($("#ov-notices"), `Notices · ${notices}`);
+    const theirs = incidents().filter(openNotice);                      // their hydrants aren't lost with their cards
+    const sum = (count) => (window.Notif ? theirs.reduce((n, i) => n + count(i), 0) : 0);
+    const held = sum((i) => Notif.held(i)), todo = sum((i) => Notif.toApply(i));
+    setText($("#ov-notices"), [`Notices · ${notices}`, held && Notif.heldText(held), todo && Notif.toApplyText(todo)]
+      .filter(Boolean).join(" · "));
     if (BOARD) syncList($("#ov-nonemerg"), ne, {
       key: (o) => String(o.id), sig: (o) => JSON.stringify([o.number, o.type, o.subtype, o.address, o.location_qualifier, o.units.map((u) => u.name), o.notif]),
       make: () => {

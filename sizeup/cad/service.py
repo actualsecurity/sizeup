@@ -238,6 +238,8 @@ class Cad:
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
         self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
+        self._acks_good: dict | None = None            # the last notice_acks read, and whether reading them fails now
+        self._acks_failed = False
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)
         self.store.log = log
@@ -635,15 +637,21 @@ class Cad:
 
     def _notice_acks(self, incidents: list[dict]) -> dict:
         """{"notice_acks": who has acknowledged each notice (#1349)}, {} on a hub that keeps none: the console then folds
-        every notice, with no button (a fault too: it never breaks the console)."""
+        every notice, with no button. When reading them fails: the last good answer, else None, which is not the same:
+        nobody knows who has seen what, so the console folds nothing away (and it never breaks the console)."""
         service = getattr(self, "responders", None)
         if service is None:
             return {}
         try:
-            return {"notice_acks": service.notice_acks(incidents)}
+            self._acks_good = service.notice_acks(incidents)
+            if self._acks_failed:
+                self._acks_failed = False
+                self.log("CAD: acknowledgements: read again")
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: acknowledgements: {errkind(e)}")
-            return {}
+            if not self._acks_failed:                    # once, until it reads again (this runs every second)
+                self._acks_failed = True
+                self.log(f"CAD: acknowledgements: {errkind(e)}")
+        return {"notice_acks": self._acks_good}
 
     def _trains_rev(self) -> int | None:
         try:

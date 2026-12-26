@@ -37,12 +37,14 @@ window.Notif = (() => {
   // the hydrants waiting to be marked (the queue card's line, and the Notices head's when its card is folded, cad.js)
   const toApply = (inc) => ((inc && inc.notif && inc.notif.rows) || []).filter((r) => r.state === "proposed" && r.action === "oos").length;
   const toApplyText = (count) => `${plural(count, "hydrant")} OOS proposed`;
+  const held = (inc) => (inc && inc.notif && inc.notif.oos) || 0;
+  const heldText = (count) => `${plural(count, "hydrant")} OOS`;
   // the queue card's line: "2 hydrants OOS" while held, "All back in service" once every one is
   function line(inc) {
     const n = inc && inc.notif;
     if (!n || !["queued", "pending", "active"].includes(inc.status)) return null;
-    if (n.oos) {
-      const d = el("div", "qs warn nf-line", plural(n.oos, "hydrant") + " OOS");
+    if (held(inc)) {
+      const d = el("div", "qs warn nf-line", heldText(held(inc)));
       d.title = "Held open until back in service";
       return d;
     }
@@ -213,5 +215,5 @@ window.Notif = (() => {
       ? { confirm: true } : null;
   }
 
-  return { label, line, sig, card, confirmClose, toApply, toApplyText };
+  return { label, line, sig, card, confirmClose, toApply, toApplyText, held, heldText };
 })();

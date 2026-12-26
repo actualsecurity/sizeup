@@ -952,13 +952,20 @@ const noticeAcks = (id) => ((cad.state && cad.state.notice_acks) || {})[String(i
 const mayAck = () => !BOARD && !!(cad.who && cad.who.person) && !!(cad.state && cad.state.notice_acks) && canDo("active");
 // Not yet acknowledged by whoever is signed in here. Nobody signed in, a deactivated account: never "new" (no button).
 const newNotice = (i) => mayAck() && !noticeAcks(i.id).some((a) => a.person === cad.who.person);
-// Something on its row waits for an answer (a page that may be this call, "County in service: close?"): never folded.
-const noticeAsks = (i) => nestedPages(i.id).length > 0 || !!(i.auto && i.auto.close_pending);
+// Something on it wants a person (a page that may be this call, "County in service: close?", units on it, someone
+// talking on it, a reminder due): never folded.
+const noticeAsks = (i) => nestedPages(i.id).length > 0 || !!(i.auto && i.auto.close_pending) || openAssignments(i).length > 0
+  || callLive(callSummary(i.id)).length > 0 || !!(window.Reminders && Reminders.dueNow(serverNow()).has(`i:${i.id}`));
+// Who has seen what can't be told (the hub couldn't read it: notice_acks null; or this page never learnt who it is):
+// nothing is folded away unseen. A hub that keeps none leaves notice_acks out, and folds them all.
+const acksUnknown = () => !BOARD && (!!cad.whoFailed || !!(cad.state && cad.state.notice_acks === null));
 function renderNotices(all, opts) {
-  const full = all.filter((i) => newNotice(i) || noticeAsks(i)), folded = all.filter((i) => !full.includes(i));
+  const unknown = acksUnknown();
+  const full = all.filter((i) => unknown || newNotice(i) || noticeAsks(i)), folded = all.filter((i) => !full.includes(i));
   const fresh = $("#q-notice-new"), box = $("#q-notices"), tog = $("#q-notice-toggle");
-  show($("#q-notice-sec"), all.length > 0);
   const at = document.activeElement, pressed = !!at && at.classList.contains("q-ack") && fresh.contains(at);
+  const was = pressed ? Number(at.closest("li").dataset.key) : 0;
+  show($("#q-notice-sec"), all.length > 0);
   show(fresh, full.length > 0);
   syncList(fresh, full, { ...opts, sig: (i) => opts.sig(i) + newNotice(i), fill: fillNewNotice, empty: "" });
   const open = cad.noticesOpen && folded.length > 0;
@@ -974,15 +981,31 @@ function renderNotices(all, opts) {
     ...(todo ? [`· ${Notif.toApplyText(todo)}`] : [])].join(" "));
   show(box, open);
   syncList(box, folded, { ...opts, empty: "" });
-  if (pressed && !at.isConnected && !tog.disabled) tog.focus();     // acknowledged by keyboard: on to the line it went into
+  if (pressed && document.activeElement !== at) refocusNotice(was);
+}
+// The keyboard's focus was on a notice's Acknowledge and the row was drawn again: on the same button if it still has
+// one, else on its row; one that is a call now, on its row among the calls; on the fold's line only once this person
+// has acknowledged it.
+function refocusNotice(iid) {
+  const row = document.querySelector(`#q-notice-new > li[data-key="${iid}"]`);
+  const to = row ? row.querySelector(".q-ack") || row : null;
+  if (to) return to.focus();
+  const inc = incidents().find((i) => i.id === iid);
+  if (inc && !inc.notice) return focusCallRow(iid);
+  if (noticeAcks(iid).some((a) => a.person === (cad.who && cad.who.person))) $("#q-notice-toggle").focus();
+}
+function focusCallRow(iid) {
+  const row = document.querySelector(["queued", "pending", "active", "nonemerg"].map((q) => `#q-${q} > li[data-key="${iid}"]`).join(", "));
+  if (row) row.focus();
 }
 function fillNewNotice(li, inc) {
   fillQueueItem(li, inc);
-  if (newNotice(inc)) li.append(ackButton(inc.id, "wide q-ack"));
+  if (newNotice(inc)) li.append(ackButton(inc, "wide q-ack"));
 }
-function ackButton(iid, cls) {
-  const b = el("button", cls, "Acknowledge");
+function ackButton(inc, cls) {
+  const iid = inc.id, b = el("button", cls, "Acknowledge");
   b.type = "button";
+  b.setAttribute("aria-label", `Acknowledge ${incTitle(inc)}`);
   b.title = "Seen: folds it for you, here and on your phone. Nobody is counted as responding";
   b.addEventListener("click", (e) => { e.stopPropagation(); acknowledgeNotice(iid, b); });
   return b;
@@ -1004,14 +1027,21 @@ function noticeFold(open) {
   store("sizeup.cad.noticesOpen", open ? "1" : "0");
   renderQueue();
 }
-// A notice's card: who has acknowledged it, and when, with the button until this person has. Only for one the state carries (an older one: not asked).
+// A notice's card: who has acknowledged it, and when, with the button until this person has. Only for one the state
+// carries (an older one: not asked); "None" only while it is open.
 function noticeCard(inc) {
   const box = $("#d-acks");
-  const on = inc.notice === true && !!(cad.state && cad.state.notice_acks) && incidents().some((i) => i.id === inc.id);
+  const at = document.activeElement, pressed = !!at && at.classList.contains("q-ack") && box.contains(at);
+  const on = inc.notice === true && !!(cad.state && cad.state.notice_acks) && incidents().some((i) => i.id === inc.id)
+    && (openNotice(inc) || noticeAcks(inc.id).length > 0);
   show(box, on);
-  if (!on) { box._sig = ""; return; }
+  if (!on) {
+    box._sig = "";
+    if (pressed) { box.replaceChildren(); focusCallRow(inc.id); }     // it is a call now: on to its row
+    return;
+  }
   const acks = noticeAcks(inc.id), mine = openNotice(inc) && newNotice(inc);
-  const sig = JSON.stringify([inc.id, mine, acks, acks.map((a) => fmtTime(a.at))]);
+  const sig = JSON.stringify([inc.id, mine, incTitle(inc), acks, acks.map((a) => fmtTime(a.at))]);
   if (box._sig === sig) return;
   box._sig = sig;
   const who = acks.map((a) => {
@@ -1019,9 +1049,8 @@ function noticeCard(inc) {
     n.append(el("b", "", a.name || a.callsign || "Unnamed"), ` ${fmtTime(a.at)}`);
     return n;
   });
-  const at = document.activeElement, pressed = !!at && at.classList.contains("q-ack") && box.contains(at);
   box.replaceChildren(el("span", "dim", "Acknowledged"), ...(who.length ? who : [el("span", "dim", "None")]),
-    ...(mine ? [ackButton(inc.id, "sm q-ack")] : []));
+    ...(mine ? [ackButton(inc, "sm q-ack")] : []));
   if (pressed) (box.querySelector(".q-ack") || $("#d-edit")).focus();    // by keyboard: kept, or on once it went
 }
 // The closed row's "⋯" (the queue, Records): Reopen (#89)
@@ -4879,6 +4908,7 @@ function whoami(fresh) {
 }
 async function loadWho(fresh) {
   const w = await whoami(fresh);
+  cad.whoFailed = !w && !cad.who;                    // never learnt who this is (notices: nothing folded unseen)
   if (!w || w.source !== "access") return;
   cad.who = w;
   const input = $("#operator"), tip = w.email + (w.name === w.email ? " (no name yet: Settings, Users)" : "");
