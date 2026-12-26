@@ -1341,6 +1341,7 @@ unit never sends a location.**
 | `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
 | `PUT /api/v1/me/rig/position` | my rig's newest fixes; the answer says whether to go on |
 | `PUT /api/v1/me/rig/phone` | use this phone for my rig, or "not in the rig" |
+| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392, spec only) |
 | `GET /api/v1/rigs` | where each unit is now, live or estimated |
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
@@ -1363,6 +1364,18 @@ return, the call it is returning from), after the person's last tap, either way,
 turned on, with 5 s of margin. An earlier one,
 such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the times of the
 last tap and of the switch, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
+
+**Taking the phone off (#1392, spec only).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
+my rig with no phone, at any time, on a call or not, whether the Settings switch is on or off. From the chosen phone it
+takes that one off; from another phone of the same person it takes the chosen one off (a lost or old phone). The place
+it gave goes at once, and so does everything the hub noted of it being at the firehouse: a phone chosen later, the same
+one too, starts from nothing. The tie stays, since that is the admin's. Sent again, or by a person tied to no unit, it
+changes nothing. The answer is `my_rig` as it now is, with `this_phone` null (no phone chosen): `share` is still about
+the unit, and nothing is sent until someone taps "use this phone". A "not in the rig" already said stands until then.
+Settings on the website shows the phone as cleared, and the change is audited as choosing one is.
+
+The app stops reading the location at the tap. With no signal, or a 503 (a standby hub), it says it is not sent and says
+it again, as with "not in the rig", and drops it once `my_rig.this_phone` is no longer what it was at the tap.
 
 **A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
 else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
