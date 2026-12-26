@@ -1,0 +1,59 @@
+type: object
+description: >
+  The size-up of a place with no call: the same notes, points, water, building and earlier calls, in the same shapes, as an
+  incident's detail (`premise`, `preplan`) and its size-up, so the app draws both with one screen. As there, a part that is
+  null is never "none": not known, or, named in `failed`, not read this time. The rev is per role (what a role may not
+  see is not in its hash).
+required: [place, premise, preplan, hydrants, building, history, failed, server_time, rev]
+properties:
+  place:
+    $ref: ./Place.yaml
+  premise:
+    description: >
+      The building's notes this person's role may see, ranked, as on an incident there. Null only when they could not be
+      read (`premise` is then in `failed`): the app says so, never "no hazards".
+    oneOf:
+      - type: array
+        items:
+          $ref: ./PremiseNote.yaml
+      - type: "null"
+  preplan:
+    description: The building's pre-plan points this role may see; null as `premise`.
+    oneOf:
+      - type: array
+        items:
+          $ref: ./PreplanPoint.yaml
+      - type: "null"
+  hydrants:
+    oneOf:
+      - $ref: ./AroundHydrants.yaml
+      - type: "null"
+  building:
+    oneOf:
+      - $ref: ./AroundBuilding.yaml
+      - type: "null"
+  history:
+    description: >
+      The department's calls at this place, open ones too (unlike an incident's, which counts only the calls before it).
+      Duplicate cards are left out.
+    oneOf:
+      - $ref: ./AroundHistory.yaml
+      - type: "null"
+  around:
+    $ref: ./Around.yaml
+  documents:
+    type: [array, "null"]
+    description: >
+      The building's site documents, as on an incident's size-up (#1256): admin-only ones to admins alone. Empty: there are
+      none. Null: the hub does not know, or could not read them (then in `failed`). Absent: the hub does not send them.
+    items:
+      $ref: ./SiteDocument.yaml
+  failed:
+    type: array
+    description: The parts the hub could not read this time; ask again. Empty when all were read.
+    items:
+      type: string
+      description: "premise | preplan | hydrants | building | history | around | documents; clients must tolerate a value they do not know."
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml

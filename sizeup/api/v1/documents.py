@@ -3,8 +3,8 @@ document's file and one page of it as a small JPEG. Who may see one is the conso
 anyone signed in, an admin-only one only admins; to anyone else it does not exist.
 
 Downloads go as recordings do (audio.py): no v1 request slot while the bytes are sent, the file in an unnamed temporary
-file, the same per-device cap, cut off when the phone's sign-in ends or the document is no longer theirs to see. A page is
-drawn when asked, in docfiles' confined child, one at a time, and kept in memory (CACHE_BYTES at most) so that a tone-out
+file, a cap of their own apart from the recordings', cut off when the phone's sign-in ends or the document is no longer theirs to see. A page is
+drawn when asked, in docfiles' confined child, one at a time (anyone else is told to ask again, at once), and kept in memory (CACHE_BYTES at most) so that a tone-out
 draws it once. Nothing is written to the CAD's records or the store; opening a document is one line in the person's
 activity (LOG_OPENS)."""
 from __future__ import annotations
@@ -25,11 +25,12 @@ from .paging import BadRequest
 
 SIZES = {"screen": 2048, "thumb": 320}         # the longer side, at most
 CACHE_BYTES = 32 * 1024 * 1024                 # drawn pages held in memory, all together
-RENDER_WAIT_S = 1.0                            # for the one drawing before: then 503, so the request slot is not held
 FAILED_S = 60.0                                # a page that could not be drawn is not tried again for this long
 CACHE = "private, no-store"                    # the app keeps nothing past the call
 LOG_OPENS = True                               # opening a document is a line in the person's activity: this one line decides
 OPENED_AGAIN_S = 600.0                         # ... once for a document and a phone in this long, however many pages
+DIFFERENT_A_DAY = 200                          # documents one person may open in 24 h; opening one again doesn't count
+DAY_S = 86400.0
 
 
 class Pages:
@@ -43,6 +44,7 @@ class Pages:
         self._kept: OrderedDict[tuple, bytes] = OrderedDict()
         self._failed: dict[tuple, float] = {}
         self._opened: dict[tuple, float] = {}
+        self._day: dict[str, dict[int, float]] = {}            # person: document: first opened
         self._bytes = 0
 
     def first_open(self, key: tuple) -> bool:
@@ -54,6 +56,19 @@ class Pages:
                 self._opened.clear()
             self._opened[key] = now
             return True
+
+    def within_day(self, person: str, doc: int) -> int:
+        """0: this person may open this document (and it is counted). Else the seconds until one falls out of the day."""
+        with self._lock:
+            now = self.clock()
+            seen = self._day.setdefault(person, {})
+            for old in [d for d, at in seen.items() if now - at >= DAY_S]:
+                del seen[old]
+            if doc not in seen:
+                if len(seen) >= DIFFERENT_A_DAY:
+                    return max(1, int(min(seen.values()) + DAY_S - now))
+                seen[doc] = now
+            return 0
 
     def get(self, key: tuple) -> bytes | None:
         with self._lock:
@@ -93,6 +108,10 @@ def _missing():
 
 def _busy(why: str):
     return error(503, "busy", why, 2)
+
+
+def _enough(wait: int):
+    return error(429, "rate_limited", f"{DIFFERENT_A_DAY} different documents in a day: try again later", wait)
 
 
 def _unavailable():
@@ -175,9 +194,11 @@ def file(cad, pages: Pages, raw_id: str, principal, may, headers, limits, alive,
     h = _headers(etag, f"site-doc-{row['id']}.{docfiles.MIMES[row['mime']]}")
     if paging.matches(headers, etag.strip('"')):
         return 304, b"", row["mime"], h
-    if not limits.open_download(principal.device):
+    if wait := pages.within_day(principal.email.lower(), row["id"]):
+        return _enough(wait)
+    if not limits.open_document(principal.device):
         return _busy("too many downloads at once: try again")
-    release = lambda: limits.close_download(principal.device)
+    release = lambda: limits.close_document(principal.device)
     spool = None
     try:
         spool = tempfile.TemporaryFile()
@@ -188,8 +209,7 @@ def file(cad, pages: Pages, raw_id: str, principal, may, headers, limits, alive,
         if part is None:
             return 416, b"", row["mime"], h
         status, first, last = part
-        if first == 0:
-            _opened(cad, pages, row, principal, log)
+        _opened(cad, pages, row, principal, log)
         body = Download(spool, b"", 0, False, b"", size, first, last, release, _still(cad, row, principal, may, alive))
         spool = release = None                                  # the body's from here
         return status, body, row["mime"], h
@@ -205,7 +225,7 @@ def _draw(cad, pages: Pages, row: dict, key: tuple, number: int, max_px: int, li
     no_preview = error(422, "no_preview", "this document can't be drawn: open the file")
     if pages.failed(key):
         return None, no_preview
-    if not pages.drawing.acquire(timeout=RENDER_WAIT_S):
+    if not pages.drawing.acquire(blocking=False):              # no waiting: a waiter would hold a request slot
         return None, _busy("another page is being drawn: try again")
     try:
         if jpeg := pages.get(key):                              # drawn while this one waited
@@ -243,9 +263,11 @@ def page(cad, pages: Pages, raw_id: str, raw_page: str, query: dict, principal, 
     h = _headers(etag, f"site-doc-{row['id']}-{number}.jpg")
     if paging.matches(headers, etag.strip('"')):
         return 304, b"", "image/jpeg", h
-    if not limits.open_download(principal.device):
+    if wait := pages.within_day(principal.email.lower(), row["id"]):
+        return _enough(wait)
+    if not limits.open_document(principal.device):
         return _busy("too many downloads at once: try again")
-    release = lambda: limits.close_download(principal.device)
+    release = lambda: limits.close_document(principal.device)
     try:
         key = (row["sha256"], number, size)
         jpeg = pages.get(key)
@@ -257,7 +279,7 @@ def page(cad, pages: Pages, raw_id: str, raw_page: str, query: dict, principal, 
         if part is None:
             return 416, b"", "image/jpeg", h
         status, first, last = part
-        if first == 0 and size == "screen":
+        if size == "screen":
             _opened(cad, pages, row, principal, log)
         body = Download(io.BytesIO(jpeg), b"", 0, False, b"", len(jpeg), first, last, release,
                         _still(cad, row, principal, may, alive))

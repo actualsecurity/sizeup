@@ -37,6 +37,7 @@ ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no princi
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
 DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
+DOCUMENTS_PER_DEVICE, DOCUMENTS = 4, 16       # site documents being sent: a share of their own, never the recordings'
 STORE_READS = 3                               # clips being fetched from the store at once, each holding a request slot;
                                               # the next is told 503 at once: a slow store can't take all 8
 META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
@@ -91,6 +92,7 @@ class Limits:
         self._waiting = 0
         self._streams: dict[str, int] = {}
         self._downloads: dict[str, int] = {}
+        self._documents: dict[str, int] = {}
         self._store_reads = threading.BoundedSemaphore(STORE_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
@@ -260,6 +262,28 @@ class Limits:
     def downloads(self) -> int:
         with self._lock:
             return sum(self._downloads.values())
+
+    def open_document(self, device: str) -> bool:
+        """A site document's file or page starts being sent: counted apart from the recordings, so slow ones never
+        block those. close_document when its last byte is sent or the phone is gone."""
+        with self._lock:
+            if (self._documents.get(device, 0) >= DOCUMENTS_PER_DEVICE
+                    or sum(self._documents.values()) >= DOCUMENTS):
+                return False
+            self._documents[device] = self._documents.get(device, 0) + 1
+            return True
+
+    def close_document(self, device: str) -> None:
+        with self._lock:
+            n = self._documents.get(device, 0) - 1
+            if n > 0:
+                self._documents[device] = n
+            else:
+                self._documents.pop(device, None)
+
+    def documents(self) -> int:
+        with self._lock:
+            return sum(self._documents.values())
 
     def open_store_read(self) -> bool:
         """A clip is about to be fetched from the store: False, without waiting, when STORE_READS are already.

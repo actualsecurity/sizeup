@@ -515,6 +515,7 @@ def recheck_pdf(pdf: bytes, original: int) -> None:
 # active, a picture without its metadata), drawn or scaled and written as a JPEG. argv [pdf | image, page, max px,
 # address space MB]; stdin the file; stdout the JPEG.
 VIEW_S = 20.0                     # the child, at most
+VIEW_MAX_PIXELS = {"image/png": 30_000_000, "image/jpeg": 50_000_000}   # a picture with more is not drawn at all
 VIEW_WAIT_S = 1.0                 # for the render slot (uploads use it too): a phone is told to ask again
 VIEW_SRC = r"""
 import io, os, sys
@@ -558,8 +559,13 @@ class Busy(Refused):
 
 def page_image(data: bytes, mime: str, page: int, max_px: int) -> bytes:
     """One page (1-based; a picture is page 1) as a JPEG at most max_px on its longer side, never scaled up beyond a
-    PDF's 288 dpi. Busy when another file is being read; Refused when this one can't be drawn."""
+    PDF's 288 dpi. Busy when another file is being read; Refused when this one can't be drawn (a picture with more
+    pixels than VIEW_MAX_PIXELS before anything decodes it)."""
     mode = "pdf" if mime == "application/pdf" else "image"
+    if mode == "image":
+        w, h = png_size(data) if mime == "image/png" else clean_jpeg(data)[1:]
+        if w * h > VIEW_MAX_PIXELS[mime]:
+            raise Refused("the picture has too many pixels to draw")
     if not _RENDER.acquire(timeout=VIEW_WAIT_S):
         raise Busy("Busy reading another file: try again in a moment")
     try:

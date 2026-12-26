@@ -8,6 +8,7 @@ aps:
     volume: 1.0
   interruption-level: critical
   thread-id: dispatch
+  category: call
   content-available: 1
 sizeup:
   v: 1

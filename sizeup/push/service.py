@@ -140,12 +140,13 @@ class PushService:
                  sns: snsmod.Sns | None = None, active: Callable[[], bool] | None = None,
                  critical_on: bool = False, settings: Callable[[], dict] | None = None,
                  draining: Callable[[], bool] | None = None, clock=time.time, log=print,
-                 submit: Callable | None = None):
+                 submit: Callable | None = None, respond: Callable[[], bool] = lambda: False):
         """signin: the app's sign-in, the only three things asked of it: device_active(device_id) -> bool (not revoked,
         its person active), session_live(device_id) -> bool (not run out) and add_revoke_hook(fn(device)). None: nothing
         is registered or sent.
         standing(email) -> {active, may}: the person in Settings, read only. submit(fn): runs a publish (tests)."""
         self.store, self.apps, self.cad, self.standing, self.signin = store, apps, cad, standing, signin
+        self.respond = respond                 # does the hub take answers to a call now (`responders`)
         self.sns, self.critical_on, self.clock, self.log = sns, bool(critical_on), clock, log
         self.active = active or (lambda: False)
         self.settings = settings or (lambda: {})
@@ -839,7 +840,7 @@ class PushService:
                 "push_id": got["push_id"] if got else rec["push_id"],
                 "rev": max(rec["rev"], got["rev"] + 1) if got else rec["rev"],     # (it ignores an older one)
                 "at": max(rec["fresh"], rec["reopened"]), "expires": expires, "drill": bool(rec["drill"]),
-                "test": "", "incident": rec["incident"], "ended": ended and not cleared, "sound": sound, "given": heard_as or sound}, rec
+                "test": "", "incident": rec["incident"], "ended": ended and not cleared, "sound": sound, "given": heard_as or sound, "respond": self.respond()}, rec
 
     def _send(self, key: tuple[str, str]) -> None:
         row = self._row(key)                           # as it is now

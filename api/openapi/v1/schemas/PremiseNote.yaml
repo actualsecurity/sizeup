@@ -1,0 +1,13 @@
+type: object
+description: A premise note on a building (hazard, access, medical ...), as the reader's role may see it.
+required: [id, category, priority, text, label, review_due, expires_at, updated_at, nearby]
+properties:
+  id: {type: string}
+  category: {type: string}
+  priority: {type: [integer, "null"]}
+  text: {type: string}
+  label: {type: string}
+  review_due: {type: boolean}
+  expires_at: {type: [number, "null"]}
+  updated_at: {type: [number, "null"]}
+  nearby: {type: boolean}

@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+import struct
+import subprocess
+import time
 
 import pytest
 
 from sizeup import docfiles, docstore
 from sizeup.api.v1 import documents
+from sizeup.api.v1.limits import DOCUMENTS, DOCUMENTS_PER_DEVICE, DOWNLOADS, DOWNLOADS_PER_DEVICE, Limits
 from tests.test_api_v1_reads import conforms, get, hdr, seed, v1_for
 from tests.test_preplan_docs import pdf, png
 
@@ -97,7 +101,7 @@ def test_the_file_resumes_and_is_never_kept(cad):
     assert status == 206 and whole[:100] + rest == whole and h2["Content-Range"] == f"bytes 100-{len(whole) - 1}/{len(whole)}"
     assert fetch(api, FILE.format(id=cad.sheet), Range=f"bytes={len(whole)}-")[0] == 416
     assert fetch(api, FILE.format(id=cad.sheet), **{"If-None-Match": h["ETag"]})[0] == 304
-    assert api.limits.downloads() == 0
+    assert api.limits.documents() == 0
 
 
 def test_an_admin_only_or_deleted_document_does_not_exist(cad):
@@ -129,7 +133,7 @@ def test_a_page_is_a_small_jpeg_drawn_once(cad, monkeypatch):
     assert fetch(api, PAGE.format(id=cad.sheet, page=3))[0] == 404
     assert fetch(api, PAGE.format(id=cad.sheet, page=0))[0] == 404
     assert fetch(api, PAGE.format(id=cad.sheet, page=1), query="size=huge")[0] == 400
-    assert api.limits.downloads() == 0
+    assert api.limits.documents() == 0
 
 
 def test_a_page_being_drawn_is_busy_and_a_bad_file_is_not_retried_at_once(cad, monkeypatch):
@@ -142,14 +146,14 @@ def test_a_page_being_drawn_is_busy_and_a_bad_file_is_not_retried_at_once(cad, m
     monkeypatch.setattr(docfiles, "page_image", bad)
     path = PAGE.format(id=cad.sheet, page=1)
     assert [fetch(api, path)[0] for _ in range(2)] == [422, 422] and len(calls) == 1
-    monkeypatch.setattr(documents, "RENDER_WAIT_S", 0.01)
     api.reads._pages.drawing.acquire()
     try:
+        began = time.monotonic()
         status, _, headers = fetch(api, PAGE.format(id=cad.photo, page=1))
-        assert status == 503 and headers["Retry-After"]
+        assert status == 503 and headers["Retry-After"] and time.monotonic() - began < 0.5       # no waiting
     finally:
         api.reads._pages.drawing.release()
-    assert api.limits.downloads() == 0
+    assert api.limits.documents() == 0
 
 
 def test_the_pages_kept_are_bounded(monkeypatch):
@@ -211,3 +215,56 @@ def test_a_download_is_cut_off_when_the_document_is_no_longer_theirs(cad, monkey
     with pytest.raises(TimeoutError):
         b"".join(body)
     body.close()
+
+
+@pytest.mark.parametrize("path", [FILE, PAGE])
+def test_an_opening_that_starts_past_the_first_byte_is_recorded(cad, path):
+    api = v1(cad)
+    status = fetch(api, path.format(id=cad.sheet, page=1), Range="bytes=1-")[0]
+    assert status == 206 and [a[1] for a in activity(cad)] == ["opened"]
+    assert fetch(api, path.format(id=cad.sheet, page=1))[0] == 200 and len(activity(cad)) == 1
+
+
+def test_documents_and_recordings_never_take_each_others_slots():
+    lim = Limits()
+    for n in range(DOCUMENTS):
+        assert lim.open_document(f"d{n // DOCUMENTS_PER_DEVICE}")
+    assert not lim.open_document("one-more") and lim.open_download("d0")
+    lim.close_download("d0")
+    lim.close_document("d0")
+    for n in range(DOWNLOADS):
+        assert lim.open_download(f"r{n // DOWNLOADS_PER_DEVICE}")
+    assert lim.open_document("d0")
+
+
+def test_one_person_opens_so_many_different_documents_a_day(cad, monkeypatch):
+    monkeypatch.setattr(documents, "DIFFERENT_A_DAY", 2)
+    api = v1(cad)
+    now = [1000.0]
+    api.reads._pages.clock = lambda: now[0]
+    for doc in (cad.sheet, cad.photo, cad.sheet):                   # one opened again doesn't count
+        assert fetch(api, FILE.format(id=doc), who="jordan")[0] == 200
+    status, body, headers = fetch(api, FILE.format(id=cad.secret), who="jordan")
+    assert status == 429 and json.loads(body)["error"]["code"] == "rate_limited" and headers["Retry-After"] == "86400"
+    assert fetch(api, PAGE.format(id=cad.secret, page=1), who="jordan")[0] == 429
+    assert fetch(api, FILE.format(id=cad.sheet), who="jordan")[0] == 200
+    assert fetch(api, FILE.format(id=cad.sheet), who="val")[0] == 200                             # each their own
+    now[0] += documents.DAY_S
+    assert fetch(api, FILE.format(id=cad.secret), who="jordan")[0] == 200
+
+
+@pytest.mark.parametrize("mime", ["image/png", "image/jpeg"])
+def test_a_picture_with_too_many_pixels_is_refused_before_it_is_drawn(mime, monkeypatch):
+    Image = pytest.importorskip("PIL.Image")
+    if mime == "image/png":
+        data = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 8000, 7000) + bytes(9)
+    else:
+        small = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(small, "JPEG")
+        data = bytearray(small.getvalue())
+        at = data.index(b"\xff\xc0") + 5                             # the frame header's height and width
+        data[at:at + 4] = struct.pack(">HH", 7000, 8000)
+        data = bytes(data)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("decoded"))
+    with pytest.raises(docfiles.Refused, match="too many pixels"):
+        docfiles.page_image(data, mime, 1, 2048)

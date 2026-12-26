@@ -1,0 +1,65 @@
+get:
+  operationId: searchPlaces
+  summary: Search for an address or a place
+  description: >
+    Search as you type: addresses, named places (the county's and the department's own), intersections, mile markers and
+    exits, from the hub's own data (no outside geocoder). Our district comes first. A misspelt word is corrected when
+    nothing matches as typed. The app waits for a pause in typing (250 ms or so) before it asks, asks nothing under
+    3 characters, and drops the answer to text that has since changed. The same for every role. Nothing is recorded.
+    Needs the `lookup` feature.
+  parameters:
+    - name: q
+      in: query
+      required: true
+      description: What was typed. A house number with its street, a place's name, or two streets.
+      schema: {type: string, minLength: 3, maxLength: 80}
+    - name: near
+      in: query
+      required: false
+      description: >
+        "lat,lon" to prefer what is close (the map's middle). Optional, and not to be the phone's own position unless the
+        person chose to search around it.
+      schema: {type: string, pattern: "^-?[0-9]{1,3}(\\.[0-9]{1,7})?,-?[0-9]{1,3}(\\.[0-9]{1,7})?$"}
+    - name: limit
+      in: query
+      required: false
+      schema: {type: integer, minimum: 1, maximum: 10, default: 8}
+  responses:
+    "200":
+      description: What was found.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PlaceList.yaml
+          example:
+            $ref: ../examples/PlaceList.yaml
+    "400":
+      description: "`q`, `near` or `limit` is wrong (`bad_request`)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: Not signed in.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: Too many searches (`rate_limited`), with Retry-After.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "The hub cannot search (`unavailable`, as with no gazetteer), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: An error.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

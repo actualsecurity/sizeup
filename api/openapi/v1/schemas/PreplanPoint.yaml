@@ -1,0 +1,14 @@
+type: object
+description: A pre-plan point on a building (Knox box, FDC, shutoffs ...), as the reader's role may see it.
+required: [id, kind, label, note, lat, lon, level, priority, review_due, nearby]
+properties:
+  id: {type: string}
+  kind: {type: string}
+  label: {type: string}
+  note: {type: string}
+  lat: {type: [number, "null"]}
+  lon: {type: [number, "null"]}
+  level: {type: [string, integer, "null"]}
+  priority: {type: [integer, "null"]}
+  review_due: {type: boolean}
+  nearby: {type: boolean}
