@@ -89,6 +89,7 @@ class AutoRelease:
     def __init__(self, auto):
         self.auto, self.cad, self.store, self.clock = auto, auto.cad, auto.store, auto.clock
         self._swept: float | None = None
+        self._started: float | None = None           # auto_release_start
         self._since = 0.0                            # sweeping without a gap since
         self._said = ""
         with self.store.lock:
@@ -410,8 +411,10 @@ class AutoRelease:
                 "ask": ask or not last}
 
     def _start(self) -> float | None:
-        r = self.store.one("SELECT at FROM auto_release_start")
-        return r["at"] if r else None
+        if self._started is None:                        # (written once, never changed: read once)
+            r = self.store.one("SELECT at FROM auto_release_start WHERE one = 1")
+            self._started = r["at"] if r else None
+        return self._started
 
     def _gone(self, iid: int) -> float:
         """When the county's list was last sure to be without a unit of ours it had (0: never)."""

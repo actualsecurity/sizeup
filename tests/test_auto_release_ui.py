@@ -74,9 +74,8 @@ def sent_back(site):
 def test_release_and_dismiss(browser, site, button, left):  # noqa: F811
     iid = sent_back(site)
     pg = opened(browser, site, iid)
-    row = pg.locator(f"li.qi[data-key='{iid}'] .auto-close")
+    row = pg.locator(f"li.qi[data-key='{iid}'] .auto-close", has_text="Mutual aid returned: release 2393?")
     row.wait_for()
-    assert "Mutual aid returned: release 2393?" in row.inner_text()
     shot(pg, "1-release")
     row.get_by_role("button", name="Dismiss" if button == "✕" else "release").click()
     row.wait_for(state="detached")
