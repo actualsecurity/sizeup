@@ -1345,7 +1345,7 @@ unit never sends a location.**
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
 quarters. After it cleared, the return ends at the first of: the in-quarters status (not one set with the release itself,
-#453), two fixes in a row at its own station, the estimated drive home plus a margin, or 60 min. A share while on a call
+#453), two fixes in a row at its own station (from a phone that counts, below), the estimated drive home plus a margin, or 60 min. A share while on a call
 ends 6 h after the assignment, and a call closed later than that doesn't start one again. A cancelled rig is on its way
 back like any other, except one taken off within 5 minutes that never responded, which doesn't share. A unit out of
 service doesn't either. Taking the tie away, turning off the master switch (in Settings, off by default, apart from the
@@ -1361,14 +1361,16 @@ restart; a tap that isn't allowed changes nothing.
 **From the firehouse with the rig (#1384).** Recommendations use these places, and a phone anywhere else would put
 the rig there. So a phone gives its rig a place only once it has left the firehouse with it:
 
-1. **Seen there:** two fixes in a row, taken during this share, within 150 m of the unit's station (any of ours for a
+1. **Seen there:** two fixes in a row at least 5 s apart, taken during this share, within 150 m of the unit's station (any of ours for a
    unit with none).
-2. **Left with it:** two fixes in a row more than 250 m away, having left within 3 minutes before or after the unit
-   went en route (else on scene) on that call.
+2. **Left with it:** two such fixes in a row more than 250 m away, having left within 3 minutes before or after the
+   unit went en route on that call. On scene with no en route recorded never does this by itself; an en route time
+   entered later, earlier than the phone got there, makes it late.
 
-A phone that got there after the rig had gone, or that stays, never counts by itself on that call. The person's own tap
+A phone that got there after the rig had gone, or that stays, never counts by itself on that call. A phone that
+doesn't count changes nothing: it doesn't end the trip home either, which is left to the status and the time estimate. The person's own tap
 ("use this phone" or "I'm in the rig", `in_rig: true`), made after it was seen there and once the unit is out, is their
-word, and counts once the phone is away; a tap before it was seen there never does. Until a phone counts, `share` stays
+word (on scene will do for "out" here), and counts once the phone is away; a tap before it was seen there never does. Until a phone counts, `share` stays
 true, so the app goes on sending; a fix is answered `kept: false` and its place is kept nowhere: the unit is drawn by its
 status, at the firehouse too. Once it counts it holds as long as the share goes on, to another call without a return and
 on the way back. It is dropped when the share ends, on "Not in the rig", another phone, the tie changed, the switch

@@ -1,4 +1,6 @@
 """A phone stands for its rig only once it has been at the firehouse (#1384). Invented people and made-up points."""
+import threading
+
 import pytest
 
 from sizeup.cad import rigs
@@ -41,7 +43,7 @@ def status(c, name, code):
 
 
 def out(c):
-    status(c, "E60", "OL")                              # on location (en route or on scene both count)
+    status(c, "E60", "RS")                              # en route
 
 
 def ride(c, clock, **kw):
@@ -299,3 +301,71 @@ def test_a_handover_keeps_the_mark_and_no_place(tmp_path, when):
         out(nxt)
     got = ride(nxt, clock)
     assert got[-1] == ("not_at_station" if when == "gone before the hub could see it" else True)
+
+
+def test_a_phone_that_does_not_count_ends_no_trip_home(cad):
+    c, clock = cad
+    inc = call(c, "E60")
+    out(c)
+    at_house(c, clock)                                       # came after the rig left
+    clear_call(c, clock, inc)
+    assert [send(c, clock, house(c)) for _ in range(3)] == ["not_at_station"] * 3
+    assert c.rigs.sharing("E60").reason == "returning"
+    assert c.store.meta_get(rigs.HOME_KEY) in (None, "", "{}") and c.rigs.positions() == {}
+
+
+def test_on_scene_with_no_en_route_counts_only_by_the_tap(cad):
+    c, clock = cad
+    call(c, "E60")
+    at_house(c, clock)
+    status(c, "E60", "OL")
+    assert ride(c, clock) == ["not_at_station"] * 2
+    c.rigs.choose_phone(RIG, TAB)
+    assert ride(c, clock) == ["not_at_station", True]
+
+
+def test_an_en_route_time_entered_later_can_make_it_late(cad):
+    c, clock = cad
+    call(c, "E60")
+    before = clock.t
+    at_house(c, clock)
+    assert ride(c, clock) == ["not_at_station"] * 2          # left, no en route yet
+    with c.store.tx() as db:
+        db.execute("UPDATE assignments SET enroute_at = ?", (before + 1,))       # ... it had gone before they got there
+    c.store.state_rev += 1
+    assert ride(c, clock) == ["not_at_station"] * 2 and c.rigs.positions() == {}
+
+
+def test_a_fix_sent_again_late_is_not_a_second_one(cad):
+    c, clock = cad
+    call(c, "E60")
+    clock.t += 10
+    for later in (0.0, rigs.FOLLOW_BETWEEN_S - 1):
+        clock.t += later
+        with pytest.raises(rigs.FixRefused):
+            c.rigs.take({**house(c), "at": clock.t}, RIG, TAB)
+    assert c.store.meta_get(rigs.AT_KEY) in (None, "", "{}")
+
+
+@pytest.mark.parametrize("how", ["not_in_rig", "free_phone", "choose_phone"])
+def test_a_tap_while_a_fix_is_looked_at_is_not_undone_by_it(cad, monkeypatch, how):
+    c, clock = cad
+    call(c, "E60")
+    at_house(c, clock)
+    out(c)
+    assert send(c, clock, FAR) == "not_at_station"           # the next one would count
+    real, threads = c.rigs._mark_put, []
+
+    def meanwhile(unit_id, mark):                            # the tap comes just before the write
+        if not threads:
+            device = PHONE if how == "choose_phone" else TAB
+            threads.append(threading.Thread(target=getattr(c.rigs, how), args=(RIG, device)))
+            threads[0].start()
+            threads[0].join(0.5)                             # it gets further only if nothing holds it
+        return real(unit_id, mark)
+
+    monkeypatch.setattr(c.rigs, "_mark_put", meanwhile)
+    send(c, clock, FAR)
+    threads[0].join(10)
+    assert not threads[0].is_alive()
+    assert c.store.meta_get(rigs.AT_KEY) == "{}" and c.rigs.positions() == {}
