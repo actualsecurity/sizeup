@@ -47,7 +47,7 @@ def check(pending: dict) -> None:
             for media in found:
                 assert not errors(media["schema"], media["example"]), (method, path, errors(media["schema"], media["example"]))
             if method != "get":
-                assert method == "put" and path.startswith("/api/v1/me/"), (method, path)
+                assert method in ("put", "delete") and path.startswith("/api/v1/me/"), (method, path)
 
 
 def test_the_spec_is_valid_and_its_examples_fit():

@@ -25,6 +25,8 @@ get:
               - $ref: ../examples/Unit.yaml
             alarms:
               - $ref: ../examples/Alarm.yaml
+            dispatching:
+              $ref: ../examples/Dispatching.yaml
             server_time: 1767225800.0
             epoch: null
             rev: 5d4c3b2a19080706

@@ -1403,7 +1403,7 @@ its own).**
 | `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
 | `PUT /api/v1/me/rig/position` | my rig's newest fixes; the answer says whether to go on |
 | `PUT /api/v1/me/rig/phone` | use this phone for my rig, or "not in the rig" |
-| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392, spec only) |
+| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392) |
 | `GET /api/v1/rigs` | where each unit is now, live or estimated |
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
@@ -1448,7 +1448,7 @@ turned on, with 5 s of margin. An earlier one,
 such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the times of the
 last tap and of the switch, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
 
-**Taking the phone off (#1392, spec only).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
+**Taking the phone off (#1392).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
 my rig with no phone, at any time, on a call or not, whether the Settings switch is on or off. From the chosen phone it
 takes that one off; from another phone of the same person it takes the chosen one off (a lost or old phone). The place
 it gave goes at once, and so does everything the hub noted of it being at the firehouse: a phone chosen later, the same
@@ -2111,6 +2111,25 @@ page naming the rig since), the rig is assumed: the console and the app draw it 
 rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
+
+**Who is dispatching (#1398).** The snapshot has an optional `dispatching` (`schemas/Dispatching.yaml`), behind the
+`[mobile]` feature `dispatching`, off by default: the department-wide mode of
+[#311](https://github.com/actualsecurity/sizeup/issues/311) (`sizeup/cad/automode.py`), for every signed-in person, as
+the console's header shows it to every role.
+
+- `mode` is `60control` or `pcfd`. It is a plain string: a client ignores the whole object for a mode it doesn't know.
+- `label` is the words to show: "60 Control is dispatching", "PCFD is dispatching".
+- `since` is when the mode was last switched: the time stored with the mode in the CAD's database, so it is the same
+  after a restart or a handover. Left out while there is no such record (never switched).
+- Who switched it is not said.
+- Left out with the feature off. An app shows nothing then: it never assumes 60 Control.
+- **A switch reaches an open app at once.** The snapshot's `rev` and ETag cover `dispatching`, the hub reads it for
+  each snapshot (not from a cached list, so a read made because of the change never gets the old mode), and the change
+  stream and `GET /api/v1/changes` get a kind `dispatching`, id `current`, whose `rev` is the object's. The app then reads the
+  snapshot again. The console's switch waits for none of this: the change log is written off the request's thread.
+- **An older app** ignores the new field. It doesn't know the new change kind: it ignores it, or, as the iPhone app of
+  2026-12 does, reads its lists once more.
+- The switch itself sends no alert.
 
 **Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
 then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
