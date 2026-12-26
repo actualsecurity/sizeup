@@ -108,10 +108,11 @@ def site(tmp_path):
 def browser():
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright")
     with sync_api.sync_playwright() as pw:
+        engine = os.environ.get("SIZEUP_BROWSER", "chromium")              # or firefox
         try:
-            b = pw.chromium.launch()
+            b = getattr(pw, engine).launch()
         except Exception as e:  # noqa: BLE001
-            pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
+            pytest.skip(f"no {engine} for Playwright: {str(e).splitlines()[0]}")
         yield b
         b.close()
 
@@ -506,7 +507,7 @@ def test_on_a_detailed_outline_the_nearest_corner_is_the_one_taken(browser, site
     x, y = px(pg, before[5])
     top = pg.evaluate("([x, y]) => document.elementFromPoint(x, y).getAttribute('aria-label')", [x, y])
     assert top != "Corner 6"                                                # a later corner lies over it
-    if touch:
+    if touch and pg.context.browser.browser_type.name == "chromium":       # (a finger drag needs Chromium's protocol)
         cdp = pg.context.new_cdp_session(pg)
         send = lambda kind, pts: cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})     # noqa: E731
         send("touchStart", [{"x": x, "y": y}])
@@ -946,7 +947,7 @@ def test_undo_after_typing_and_the_focus(browser, site):
     pg.wait_for_function("document.activeElement?.dataset.key === 'Save'")
     pg.keyboard.press("Enter")
     saved(pg)
-    pg.wait_for_function("document.activeElement?.dataset.key === 'Undo'")
+    pg.wait_for_function("document.activeElement?.dataset.key === 'done'")
     pg.fill("[data-key='f-floors']", "2")
     press(pg, "Undo")
     pg.wait_for_function("document.querySelector('#be-side .be-done')?.innerText.includes('Undone')")
@@ -1079,4 +1080,90 @@ def test_a_notice_takes_no_screen(browser, site):
     pg.wait_for_function("cad.state.incidents.some((i) => i.notice)")
     pg.wait_for_timeout(500)
     assert pg.is_visible("#be-root") and not pg.is_visible("#be-bar")
+    pg.context.close()
+
+
+def test_a_later_call_leaves_a_paused_console_where_it_is(browser, site):
+    pg = start_typing(browser, site, width=1024, height=768)
+    call_comes_in(site)
+    paused(pg)
+    pg.wait_for_function("window.scrollY === 0")
+    pg.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    assert pg.evaluate("window.scrollY") > 100
+    call_comes_in(site)
+    pg.wait_for_function("document.querySelectorAll('#q-pending li').length === 2")
+    pg.wait_for_timeout(500)
+    assert pg.evaluate("window.scrollY") > 100 and pg.errors == []
+    pg.context.close()
+
+
+def test_the_county_decision_waits_for_typed_fields(browser, site):
+    site.act("edit", ref="buildings/7100", name="Sample Hall")
+    county_redraws(site, square(lat_of(100), LON, 0.000038, 0.00005))
+    pg = county_changed(browser, site)
+    both = pg.locator("#be-side .be-decision").get_by_role("button", name=re.compile("Keep ours|Take county"))
+    off = "(els) => els.map((e) => e.disabled)"
+    assert both.evaluate_all(off) == [False, False]
+    pg.fill("[data-key='f-floors']", "3")
+    assert both.evaluate_all(off) == [True, True]
+    pg.fill("[data-key='f-floors']", "")
+    assert both.evaluate_all(off) == [False, False]
+    pg.context.close()
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_enter_again_and_again_undoes_and_destroys_nothing(browser, site, retire):
+    site.act("edit", ref="buildings/7100", name="Sample Hall")
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "Sample Hall")
+    if retire:
+        pg.focus("#be-side [data-key='Retire']")
+    else:
+        pg.fill("[data-key='f-floors']", "2")
+        pg.focus("#be-review")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#be-side .be-moves")
+    if retire:
+        pg.wait_for_function("document.activeElement?.dataset.key === 'Back'")     # not the button that retires
+        pg.keyboard.press("Enter")
+        pg.wait_for_timeout(500)
+        assert [b["name"] for b in site.ours()] == ["Sample Hall"]
+    else:
+        pg.wait_for_function("document.activeElement?.dataset.key === 'Save'")
+        pg.keyboard.press("Enter")
+        saved(pg)
+        pg.keyboard.press("Enter")
+        pg.wait_for_timeout(700)
+        (b,) = site.ours()
+        assert b["floors"] == 2 and "Saved" in pg.inner_text("#be-side .be-done")
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("mine", [False, True])
+def test_a_merge_saved_again_after_a_lost_answer(browser, site, mine):
+    if mine:                                                             # one of ours and a county one
+        site.act("edit", ref="buildings/7100", name="Sample Hall")
+    pg = open_page(browser, site)
+    enter(pg)
+    pick(pg, mid(100), "Sample Hall" if mine else "100 Example Ave")
+    press(pg, "Merge")
+    pick(pg, mid(102), "102 Example Ave")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+
+    def lose(r):
+        r.fetch()
+        r.abort()
+    pg.route("**/api/cad/buildings/merge", lose)
+    press(pg, "Save")
+    pg.wait_for_selector("#be-side .error")
+    pg.unroute("**/api/cad/buildings/merge")
+    press(pg, "Save")
+    pg.wait_for_function("document.querySelector('#be-side .be-done')?.innerText.includes('Already merged')")
+    assert work(pg, "tool") == "" and work(pg, "sources.length") == 0
+    assert pg.locator("#be-side [data-key='Put mine back'], #be-side .be-list").count() == 0
+    (b,) = site.ours()
+    assert work(pg, "target.id") == b["id"] and pg.errors == []
     pg.context.close()

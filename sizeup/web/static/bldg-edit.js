@@ -184,7 +184,13 @@ window.BldgEdit = (() => {
     }
     const r = await call("/preview", b);
     if (S.work !== w) return;                        // left meanwhile (Exit)
-    if (r.ok) { S.preview = { op: b.op, body: b, result: r.data }; S.conflict = null; S.focus = "Save"; return; }
+    if (r.ok) {
+      S.preview = { op: b.op, body: b, result: r.data };
+      S.conflict = null;
+      // where Save takes something off the map, Enter pressed again goes Back instead
+      S.focus = b.op === "retire" || (b.op === "decide" && b.take === "theirs") ? "Back" : "Save";
+      return;
+    }
     if (r.status === 409) return conflict(r);
     if (r.data.assign && b.op === "split") return askParts(w, b, r.data.assign);
     // "Keep ours" would hide what the county has beyond ours: the box says what to do instead
@@ -245,7 +251,7 @@ window.BldgEdit = (() => {
     S.work = made.length === 1 ? ofBuilding(made[0]) : null;
     const moved = G.counts(r.data.moved || {});
     S.done = { change: r.data.change, text: moved ? `Saved · ${moved} moved` : "Saved" };
-    S.focus = "Undo";
+    S.focus = "done";                                   // (the words "Saved", not the Undo beside them)
     reload();
   });
   const undo = (change) => send(async () => {
@@ -283,6 +289,11 @@ window.BldgEdit = (() => {
     const olds = w.sources.length ? w.sources : [sourceOf(w)];
     const got = await Promise.all(olds.map((s) => fresh(s.target, s.info, r.data.id)));
     if (S.work !== w) return;
+    if (olds.length > 1) {
+      const whole = await merged(olds, got);
+      if (S.work !== w) return;
+      if (whole) return alreadyMerged(w, whole);
+    }
     const i = olds.findIndex((s, k) => got[k] && (!eq(got[k].target, s.target) || got[k].info.id === r.data.id));
     const moved = got[Math.max(0, i)];
     const by = moved && moved.info.updated_by;
@@ -299,6 +310,28 @@ window.BldgEdit = (() => {
     const own = got[Math.max(0, olds.findIndex((s) => eq(s.target, mine.target)))];
     S.conflict = { note, mine, now: { target: own.target, info: own.info, type: own.type } };
     S.work = own.type === "building" ? ofBuilding(own.info) : ofCounty(own.info);
+    reload();
+  }
+  // The building a merge's sources are already part of, if any are: read twice over, or listed by another, or merged
+  // away (then it is the one standing where that source was).
+  async function merged(olds, got) {
+    const live = got.filter((g) => g && g.type === "building" && ["live", "provisional"].includes(g.info.state));
+    const holds = live.find((g) => got.filter((x) => x && x.info.id === g.info.id).length > 1
+      || olds.some((s, k) => got[k] !== g && s.target.ref && (g.info.county || []).includes(s.target.ref)));
+    if (holds) return holds.info;
+    const k = got.findIndex((g) => g && g.info.state === "merged");
+    if (k < 0 || !olds[k].info.geometry) return null;
+    const r = await at(G.within(olds[k].info.geometry));
+    return r.ok && r.data.building && r.data.building.state === "live" ? r.data.building : null;
+  }
+  // out of the merge, on the merged building; what was typed and isn't in it stays, as an edit
+  function alreadyMerged(w, made) {
+    const next = ofBuilding(made);
+    for (const [k] of FIELDS) if (k !== "addresses" && w.fields[k] !== w.orig[k]) next.fields[k] = w.fields[k];
+    S.work = next;
+    S.conflict = null;
+    S.done = { text: dirty(next) ? "Already merged · your changes are not in it yet" : "Already merged" };
+    S.focus = "done";
     reload();
   }
   // what was done here, over the building as it is now: what I did not change takes the new value
@@ -718,11 +751,10 @@ window.BldgEdit = (() => {
   // news: a call or an alarm did it (on a small screen, the queue comes into view)
   function pause(news) {
     if (!S.active) return;
-    if (news) {
-      closeAsk();
-      if (window.matchMedia("(max-width: 1100px)").matches) window.scrollTo(0, 0);
-    }
-    if (S.paused) return;
+    if (news) closeAsk();
+    if (S.paused) return;                               // (the console may be in use: it stays where it is)
+    // the editor on screen just now, on a stacked page: up to the queue
+    if (news && $("#be-root").getClientRects().length && window.matchMedia("(max-width: 1100px)").matches) window.scrollTo(0, 0);
     if (S.drop) S.drop();
     S.picking++;
     S.paused = true;
@@ -864,7 +896,10 @@ window.BldgEdit = (() => {
   }
   function doneBox() {
     const box = h("div", "be-done");
-    box.append(h("span", "", S.done.text), h("span", "spacer"));
+    const said = h("span", "", S.done.text);
+    said.tabIndex = -1;
+    said.dataset.key = "done";
+    box.append(said, h("span", "spacer"));
     const change = S.done.change;                   // (typing in a field clears S.done under the button)
     if (change) box.append(button("Undo", "sm", () => undo(change), { local: false, off: S.busy }));
     return box;
@@ -921,7 +956,7 @@ window.BldgEdit = (() => {
       if (gone) gone.replaceChildren(...unlinks(w));
       const go = $("#be-review");
       if (go) go.disabled = !ready(w) || S.busy;
-      if (!w.tool) for (const b of document.querySelectorAll("#be-side [data-alone]")) b.disabled = dirty(w);
+      for (const b of document.querySelectorAll("#be-side [data-alone]")) b.disabled = dirty(w);
     });
     lab.append(label, input);
     return lab;
@@ -1073,7 +1108,9 @@ window.BldgEdit = (() => {
     const row = h("div", "be-actions");
     for (const [take, label, tip] of [["ours", "Keep ours", "Ours stays; the county's outlines there are hidden"],
                                        ["theirs", "Take county's", "Ours is put away; the county's are shown"]]) {
-      row.append(button(label, "sm", () => review({ op: "decide", ...w.target, take }), { local: false, off: S.busy, title: tip }));
+      const b = button(label, "sm", () => review({ op: "decide", ...w.target, take }), { local: false, off: S.busy || dirty(w), title: tip });
+      b.setAttribute("data-alone", "");                 // (it would drop what is typed)
+      row.append(b);
     }
     box.append(row);
     if (w.refused && !w.tool) {
