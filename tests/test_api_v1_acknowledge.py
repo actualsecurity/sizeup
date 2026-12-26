@@ -9,6 +9,8 @@ import pytest
 from tests import test_api_v1_change_kinds as change_kinds
 from tests.test_api_v1_change_kinds import hub, phones  # noqa: F401 (hub: the fixture, a real server)
 from tests.test_api_v1_responders import JORDAN, VAL, Api, fits
+from tests.test_page_nest import streets  # noqa: F401 (the autouse fixture the nested scene needs)
+from tests.test_responders import _nested, _taken_out
 
 
 @pytest.fixture
@@ -97,3 +99,23 @@ def test_the_call_says_who_and_the_person_finds_themself(hub, monkeypatch):  # n
     me = a.get("/api/v1/me")["person_id"]
     assert [x["person"]["id"] for x in after["acknowledged"]] == [me] == [x["person"]["id"] for x in listed["acknowledged"]]
     assert after["rev"] != before["rev"] and b.get("/api/v1/me")["person_id"] != me
+
+
+@pytest.mark.parametrize("tapped_on", ["page", "county"])
+def test_one_tapped_after_a_page_was_taken_out_stays_on_its_own_card(tmp_path, tapped_on):
+    rig, hub, page, county = _nested(tmp_path)
+    other = county if tapped_on == "page" else page
+
+    def tap(iid, who):
+        return hub.r.acknowledge(hub.id[who], "p1", iid, {"seq": hub.nxt(None), "age_s": 0}, True)
+
+    def names(iid):
+        return sorted(x["person"]["name"] for x in hub.r.acknowledged([iid]).get(iid, []))
+    tap(county, "val")                                                     # while the two were one
+    _taken_out(rig, page, county, "maybe_other")
+    rig.at(100)
+    mine = page if tapped_on == "page" else county
+    tap(mine, "casey")
+    assert names(mine) == ["Casey", "Val"] and names(other) == ["Val"]
+    assert tap(other, "casey")["result"] == "applied"                      # not "unchanged" for the other card's tap
+    assert names(other) == ["Casey", "Val"]

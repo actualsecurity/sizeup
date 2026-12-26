@@ -198,16 +198,19 @@ class Grid:
 
     def query(self, box) -> list:
         ys, xs = self._span(box)
+        if len(ys) * len(xs) <= len(self.cells):
+            found = (self.cells.get((y, x), ()) for y in ys for x in xs)
+        else:                                   # a box wider than what is filled: the filled cells, not the box's
+            found = (self.cells[k] for k in sorted(self.cells) if k[0] in ys and k[1] in xs)
         seen, out = set(), []
-        for y in ys:
-            for x in xs:
-                for i in self.cells.get((y, x), ()):
-                    if i in seen:
-                        continue
-                    seen.add(i)
-                    b, item = self.items[i]
-                    if b[0] <= box[2] and b[2] >= box[0] and b[1] <= box[3] and b[3] >= box[1]:
-                        out.append(item)
+        for ids in found:
+            for i in ids:
+                if i in seen:
+                    continue
+                seen.add(i)
+                b, item = self.items[i]
+                if b[0] <= box[2] and b[2] >= box[0] and b[1] <= box[3] and b[3] >= box[1]:
+                    out.append(item)
         return out
 
     def __len__(self) -> int:

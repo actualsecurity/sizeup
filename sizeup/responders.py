@@ -59,7 +59,6 @@ RESTART_S = 30.0                   # a stand-down tapped this long after the pho
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
-DRIVES = ("ecc", "lcc", "rcc")      # the qualifications (#1273) that make a driver, unless the list itself says (`driver`)
 WAITING = ("AK",)                  # beside the "dispatched" ones: told of the call, not left yet
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
@@ -378,8 +377,8 @@ class CadRigs:
             raise
         if r is None:
             return False
-        said = {q["id"]: q["driver"] is True for q in self.cad.settings.section("profiles").get("quals", []) if "driver" in q}
-        return bool(r["rank"]) or any(said.get(q, q in DRIVES) for q in (r["quals"] or "").split(","))
+        drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
+        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(",")))
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
@@ -784,6 +783,11 @@ class Responders:
         """{thing: the incident's created_at} of the cards read as one call, as the answers are."""
         return {f"ack:{t[5:]}": made for t, made in scope.since.items()}
 
+    @staticmethod
+    def _ack_cuts(scope: Scope) -> dict[str, float]:
+        """{thing: only taps by then count here}: Scope.cuts, for the acknowledgements."""
+        return {f"ack:{t[5:]}": at for t, at in scope.cuts.items()}
+
     def acknowledge(self, person: str, device: str, iid: int, body: dict, notice: bool) -> dict:
         """PUT /api/v1/me/incidents/{id}/acknowledgement. The first tap stands. notice: the event is one now."""
         self._leader()
@@ -792,12 +796,12 @@ class Responders:
         self._link(iid)
         scope = self._call(iid)
         now = self.clock()
-        things, thing = self._ack_things(scope), f"ack:{iid}"
+        things, thing, cuts = self._ack_things(scope), f"ack:{iid}", self._ack_cuts(scope)
         with self._tx() as db:
             marks = ",".join("?" * len(things))
             had = [r for r in db.execute(f"SELECT acted_at, received_at, thing, device, seq FROM responder_changes "
                                          f"WHERE person = ? AND thing IN ({marks})", (person, *things))
-                   if r[1] >= things[r[2]]]
+                   if r[1] >= things[r[2]] and not (r[2] in cuts and r[0] > cuts[r[2]])]
             retry = any((r[2], r[3], r[4]) == (thing, device, seq) for r in had)
             if not had:
                 if not scope.call.open:
@@ -819,22 +823,24 @@ class Responders:
         """{incident: [{person, at}], earliest first} of those of `iids` somebody active has acknowledged. Reads only."""
         if not iids or not self._rows("SELECT 1 FROM responder_changes WHERE thing >= 'ack:' AND thing < 'ack;' LIMIT 1"):
             return {}
-        cards: dict[int, dict[str, float]] = {}
+        cards: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
         with self.calls.once():
             for iid in iids:
                 try:
-                    cards[iid] = self._ack_things(self._scope(iid))
+                    scope = self._scope(iid)
+                    cards[iid] = self._ack_things(scope), self._ack_cuts(scope)
                 except NoSuchCall:
                     continue
         rows = self._rows("SELECT person, acted_at, received_at, thing FROM responder_changes WHERE thing IN "
-                          "(SELECT value FROM json_each(?))", (json.dumps(sorted({t for c in cards.values() for t in c})),))
+                          "(SELECT value FROM json_each(?))", (json.dumps(sorted({t for things, _ in cards.values() for t in things})),))
         if not rows:
             return {}
         people, out = self.people.active(), {}
-        for iid, things in cards.items():
+        for iid, (things, cuts) in cards.items():
             first: dict[str, float] = {}
             for person, acted, received, thing in rows:
-                if thing in things and received >= things[thing] and person in people:
+                if (thing in things and received >= things[thing] and person in people
+                        and not (thing in cuts and acted > cuts[thing])):
                     first[person] = min(acted, first.get(person, acted))
             if first:
                 out[iid] = [{"person": people[p], "at": at} for p, at in sorted(first.items(), key=lambda x: (x[1], x[0]))]

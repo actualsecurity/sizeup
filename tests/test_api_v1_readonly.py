@@ -10,6 +10,8 @@ import json
 
 import pytest
 
+from sizeup import docfiles, docstore
+from sizeup.api.v1 import documents
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.responding import ResponderService
@@ -21,6 +23,7 @@ from sizeup.prealert import PreAlerts
 from sizeup.cloud.hubstore import MonitorDb
 from sizeup.responders import CadCalls, CadPeople, Responders
 from tests.test_api_v1_reads import link_radio, seed
+from tests.test_preplan_docs import png
 from tests.test_settings import post
 
 # The ONLY non-GET routes /api/v1 may have, by (method, path): the app's own device bookkeeping (sign-in sessions and
@@ -45,6 +48,14 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "where the person's own rig is, held in memory (#1285): no call, unit status or chronology changes",
     ("PUT", "/api/v1/me/rig/phone"):
         "which of the person's phones stands in for their rig, or none of it (#1285): nothing of a call or unit",
+    # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points and site documents, by a
+    # dispatcher, an admin or a person given "Add site information" (#1327); never a call, a unit or a note
+    ("PUT", "/api/v1/me/site-points/{key}"): "adding a pre-plan point, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site/points/{id}"): "changing a pre-plan point, by a person who may (#1327)",
+    ("DELETE", "/api/v1/me/site/points/{id}"): "removing a pre-plan point, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site-documents/{key}"): "adding a site document, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site/documents/{id}"): "changing a site document, by a person who may (#1327)",
+    ("DELETE", "/api/v1/me/site/documents/{id}"): "removing a site document, by a person who may (#1327)",
 }
 
 PEOPLE = {"Bearer t-viewer": "val@example.org", "Bearer t-dispatcher": "jordan@example.org",
@@ -62,7 +73,8 @@ def make_v1(cad):
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
-             "around": True, "documents": True, "listen": True, "lookup": True}
+             "around": True, "documents": True, "listen": True, "lookup": True,
+             "site_info": True}
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -131,7 +143,7 @@ def cad(tmp_path):
 FAIL_CLOSED = {"/api/v1/changes", "/api/v1/stream"}
 
 
-def all_gets(cad):
+def all_gets(cad, tmp_path, monkeypatch):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
              "/api/v1/incoming-page": "",
@@ -139,11 +151,18 @@ def all_gets(cad):
              "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
              "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
+             "/api/v1/site": "lat=41.0&lon=-73.66",
              "/api/v1/layers": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
     cad.clip_audio = lambda cid: b"RIFF" + bytes(64)
+    # and a site document (#1256): its file and a page (no drawing here: the page is made up)
+    cad.preplan_docs.store = docstore.FsDocStore(tmp_path / "docs")
+    did = cad.preplan_docs.upload({"kind": "photo", "title": "Example photo", "incident_id": cad.ids[0]},
+                                  png())["doc"]["id"]
+    monkeypatch.setattr(docfiles, "page_image", lambda *a: b"\xff\xd8\xff" + bytes(16))
+    monkeypatch.setattr(docfiles, "can_plan_images", lambda: True)
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
@@ -155,6 +174,8 @@ def all_gets(cad):
             out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
         elif r.path == "/api/v1/channels/{key}/recordings":
             out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
+        elif r.path.startswith("/api/v1/documents/"):
+            out += [(r.path.replace("{id}", str(i)).replace("{page}", "1"), "") for i in (did, 999999)]
         elif r.path == "/api/v1/layers/{key}":            # (no data here: the read of one that is not there)
             out += [(r.path.replace("{key}", "999999"), "")]
         elif "{listen_id}" in r.path:
@@ -168,9 +189,10 @@ def all_gets(cad):
 
 
 @pytest.mark.parametrize("token", sorted(PEOPLE))
-def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token):
+def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token, tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "LOG_OPENS", False)     # (the one write a read may make: test_api_v1_documents.py)
     people_before = cad.store.one("SELECT COUNT(*) AS n FROM operators")["n"]
-    gets = all_gets(cad)                                     # (it seeds the recording: before the fingerprint)
+    gets = all_gets(cad, tmp_path, monkeypatch)    # (it seeds the recording and the document: before the fingerprint)
     before = fingerprint(cad)
     v1 = make_v1(cad)
     for path, query in gets:

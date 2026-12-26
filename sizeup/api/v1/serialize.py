@@ -294,6 +294,19 @@ BUILDING = ("at_point", "height_ft", "height_as_of", "year_built", "living_area_
             "record_as_of")
 
 
+def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
+    """A site document of the console's list (preplan_docs.for_incident). Its title and floor as typed; never who
+    uploaded or aligned it, its building's keys or its corners. placed (`site_info`): where someone put it on the map, the way
+    it faces and its note."""
+    pdf = d.get("mime") == "application/pdf"
+    return {"id": sid(d["id"]), "kind": d.get("kind") or "other", "title": d.get("title") or "", "floor": d.get("floor"),
+            "content_type": d.get("mime") or "", "bytes": d.get("bytes") or 0, "pages": d.get("pages") or 1,
+            "page_images": page_images, "plan_page": d.get("page") if pdf else None,
+            "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at"),
+            **({"lat": d.get("at_lat"), "lon": d.get("at_lon"), "heading": d.get("heading"), "note": d.get("note") or ""}
+               if placed else {})}
+
+
 def _around(parts: dict) -> dict:
     """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
     or could not be read (the caller's `failed`): never an empty one."""
@@ -308,7 +321,8 @@ def _around(parts: dict) -> dict:
 
 def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
     """What is around a call (no rev yet)."""
-    return {"incident_id": sid(inc["id"]), **_around(parts), "failed": failed}
+    documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
+    return {"incident_id": sid(inc["id"]), **_around(parts), **documents, "failed": failed}
 
 
 def place(p: dict, pid: str) -> dict:
