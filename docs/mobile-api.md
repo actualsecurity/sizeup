@@ -47,7 +47,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
-  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257-spec-only)).
+  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257)).
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -777,7 +777,8 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
 
-**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call, on the new alert and on
+**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call (`"notice"` where that
+event is a notice, with Acknowledge instead: §10.3), on the new alert and on
 each change (a change replaces the notification, and its buttons with it). It is absent on an ending, a drill, a test
 alert and every other kind, and on everything while the `responders` feature is off, so nobody gets a button the hub
 would refuse. Every account that can be sent a call may answer it (the `read` role).
@@ -977,10 +978,10 @@ offline maps, or self-host PMTiles of the response area); the camera sources' te
 ### 5.1 Radio audio: live and recorded (#564)
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
-the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
-the rows' new fields), behind the `media` feature. **Live listening is not yet**: its paths are not in
-`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them). It has its own feature, `listen`, which needs `media`
-and stays off until it has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
+the recording is the truth. **Both halves are built, each behind its own feature:** the recordings (the list, a
+channel's newest transmissions, a clip's audio and the rows' new fields) behind `media`, and live listening
+(`sizeup/api/v1/listen.py`, over the console's live lane) behind `listen`, which needs `media`. `listen` is off until it
+has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -1028,6 +1029,14 @@ servers for progressive media, and we found no Apple document of a live use of i
 
 **Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
 listening, so the app ends the listen whenever nothing can be heard.
+
+**What the app does.** It reads `listen` from `meta`; off, it offers no live listening. It opens one listen for all
+its channels and reads the answer line by line as it arrives (`URLSession`, the bearer header), ignoring a line type it
+does not know. It plays `audio` (mu-law 8 kHz, base64) through `AVAudioEngine`, one transmission at a time, Priority
+first then in air-time order; calls `keep` every `keep_every_s` while the person can hear, and `end` or closes when they
+cannot; on 12 s without a line or a new network path it opens again with `have=sid@seq`; says "Not live right now" for a
+channel in `waiting` and when `live_available` is false; lowers live audio for an `alert` line; after an `end` with every
+chunk heard, does not play that clip again. It needs the `audio` background mode.
 
 **The spike that decides it, before `listen` is switched on.** On a real iPhone, locked, on cellular and in CarPlay, for
 an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
@@ -1134,9 +1143,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 
 #### Hub work
 
-The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
-listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
-request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
+The station does not change. On the hub: a reader that follows the streams of several channels, a lease per
+listener, a streaming answer that holds no request slot, and `alert` lines. Both use device sign-in (#558):
 `[mobile] features` takes `"media"` only together with `"auth"`, and `"listen"` only together with `"media"`, and the
 hub refuses to start otherwise.
 
@@ -1439,7 +1447,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1794,11 +1802,60 @@ nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228
 more. The list is under the call's `rev`: nesting, Separate and Merge change it without touching the call's own row,
 and the change stream (#561) announces the call.
 
-**What a unit's status means (#1237, spec only).** A unit gains an optional `state` (`available | dispatched |
+**What a unit's status means (#1237).** A unit has an optional `state` (`available | dispatched |
 responding | on_scene | out_of_service | other`) and `status_name`, so the app keeps no list of codes of its own. The
 hub works `state` out from the status's role in Settings > Lists as it is now: free is `available`, enroute is
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
 unit's `rev`.
+
+**Rigs assumed to be going.** A full department call puts its department's rigs on as dispatched, before
+anything says which went. While nothing does (no en route or on location time, and no status, person, county listing or
+page naming the rig since), the rig is assumed: the console and the app draw it lighter. A unit of a call
+(`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
+(`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
+rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
+words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
+
+**Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
+then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
+`notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. A rule counts
+only while the type itself is non-emergency. An emergency, or an event the alerts treat as one (an emergency page on it
+or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once.
+It is under the call's `rev`, so an upgrade or a changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
+lists notices apart from the calls, leaves them out of the number on Calls and off the widget's open call, starts no lock
+screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
+which alerts are sent, to whom, and what they say do not change.
+
+**Acknowledging a notice (#1349).** A person says they have seen a notice:
+`PUT /api/v1/me/incidents/{id}/acknowledgement` with `seq` and `age_s`, under the `responders` feature (no new feature
+name), for every account with the `read` role, the person taken from the token.
+
+- **A kind of its own.** Never among `responders`: not in its items or counts, not in the console's Responding, not in the
+  `responders` change kind. An app that knows nothing of it ignores the new field and shows the notice as before.
+- **Once.** A tap is dated receive time less `age_s`; a retry, a second press or another phone answers `unchanged`.
+  The earliest tap counts: a second phone's earlier one that arrives later moves the time back to it, as long as it is
+  sent within 24 h of the tap. There is no taking it back.
+- **Refused** with 409 `call_closed` once the event is closed or dismissed, and 409 `not_notice` when it is no notice now
+  (an emergency or one the alerts treat as such, an emergency type, or a changed rule). The app drops a queued one then
+  and, as for answers from an alert, tells the person: it wasn't recorded, and for `not_notice`, that this is now a call,
+  with the answer buttons. A retry of one already recorded is 200.
+- **Answers on a notice** are still accepted while it is open, as older apps send them: listed and counted among the
+  responders as on any call, the console's Responding included. They are not acknowledgements.
+- **Served** as `acknowledged` on the incident, wherever a notice is served: each person (as `Person`, never an email)
+  with their time, the reader included, the same for everyone signed in. `Me.person_id` says which one is the reader.
+  Under the incident's `rev`; the change stream announces the incident. Left out while it is not a notice: earlier
+  acknowledgements are kept, and show again if it goes back to one.
+- **Two cards of one call** are read together, as answers are: each person once, the earliest time.
+- **Kept** as answers are: in `hub.sqlite`, never `cad.sqlite`, every write kept for audit for 1 year. So, like an
+  answer, it is not a line in the event's chronology.
+- **From the alert.** A `dispatch` of an open notice has `aps.category` `"notice"` where a call's has `"call"` (same
+  conditions: new or changed, not an ending, a drill or a test, `responders` on). The app registers the category `notice`
+  with one action, Acknowledge, which works on a locked phone and does not open the app. An app that does not know the
+  category shows a plain alert. Upgraded to an emergency, the next change of the alert has `call`, and its buttons.
+- **No signal.** The app keeps it, shows it as not sent, and sends it later until a 200, a 400, a 404 or a 409. It
+  drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
+  again.
 
 ### 10.2 The size-up as built (#1215)
 
@@ -1828,15 +1885,15 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
-#### Around the address (#1262, spec)
+#### Around the address (#1262)
 
-An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
+`sizeup/cad/around.py`. An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
 It holds what changes how a crew arrives or works, and nothing else:
 
 | Part | What | From | Not known when |
 |---|---|---|---|
 | `weather` | wind and gust with the direction it blows from, temperature (flagged at 32 F or colder, 85 F or warmer), rain, snow, ice or fog | the hub's NWS station | the observation is over 2 h old; over 25 km from the hub's area |
-| `alerts` | NWS alerts in force, at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
+| `alerts` | NWS alerts in force or starting within 6 h (with the start), at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
 | `roads` | closures and road works in effect now, at most 3 | 511NY and Thruway events, the road projects list | 511NY's events not read for 30 min and nothing to show; outside the county |
 | `rail` | a railroad within 100 m | the county's layer | the layer is not loaded; outside the county |
 | `highways` | a highway, parkway or ramp within 100 m | the road graph | no graph; off its area |
@@ -1844,6 +1901,9 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Near** for a road item: within 300 m of the map point, or on the call's own street within 1.5 km (as the console's
   incident line), or along the usual drive from one of our firehouses, for items within 3 km of the call. The drive is
   worked out on the road graph without regard to the closure, so what is closed on the way a crew would take shows up.
+- **The drive in is worked out off the request.** The first answer for a new call may say `way_in_checked: false`;
+  the app asks again, as it does anyway. It stays `false` until every firehouse has its route; a drive that missed
+  one is tried again after a minute.
 - **No new outside request.** A phone asking reads what the hub has in memory and does not wake a source that is read only
   while someone looks. Such a source's items count only when it was read in the last hour.
 - **What is thin.** The road feeds are mostly about state roads; a village street closed for local work is usually in none.
@@ -1851,7 +1911,7 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Not in it:** trains approaching (the MTA feed is read only while someone looks), village road notices and project
   lists (no dates), tides, vessels, aircraft, cameras, and the other GIS hazards of #797.
 
-### 10.2.1 Look-up: a size-up with no call (#1257, spec only)
+### 10.2.1 Look-up: a size-up with no call (#1257)
 
 For a call that comes in by phone or radio before it is in the system, for a wrong address, and for learning buildings.
 `GET /api/v1/places?q=` searches; `GET /api/v1/places/size-up?id=` gives one result's notes, pre-plan points, hydrants,
@@ -1872,7 +1932,14 @@ default), the `read` role.
 - **Address history is sensitive.** Per person, over all their devices: 30 different places in 10 minutes, 150 in a day
   (the numbers are the admin's to change); a place already opened that day is free. Each place opened is a line in the
   person's activity (kind `search`, at most once in 10 minutes for the same place), readable by them and the platform
-  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address.
+  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address. Reaching
+  a limit is a `refused` line. The limits are counted by the running hub.
+- **Cost:** a search is one pass of the index in memory, a few milliseconds of one core with about a thousand place
+  names; one that finds nothing may cost a few tens of milliseconds while the misspelt word is looked for (4 a
+  second per person at most). A place's size-up costs what an incident's does, and its hydrants and building are kept
+  apart from the calls' (64 answers), so browsing never pushes out what a tone-out's phones are reading. With `around`,
+  the drive in is worked out on a background worker of the look-up's own, never the one a live call waits on. At most 2
+  places are sized up at once (503, ask again), so look-ups leave the app's other request slots to the calls.
 - **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
 ### 10.3 Responder status and duty (#567)

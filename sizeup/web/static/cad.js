@@ -398,6 +398,15 @@ function statusChip(code, text) {   // the old outline chip, in the data file's 
   c.title = st.code === (text ?? st.name) ? st.code : `${st.code}: ${st.name}`;
   return c;
 }
+// A rig only the full department rule put on its call (the hub's `assumed`, sizeup/cad/store.py): its chip drawn lighter,
+// until it goes or something names it. Anything else: as it is.
+const ASSUMED_TIP = "Full department: not confirmed yet";
+function lighter(chip, u) {
+  if (!u.assumed) return chip;
+  chip.classList.add("asm");
+  chip.title = `${chip.title}\n${ASSUMED_TIP}`;
+  return chip;
+}
 function statusColors(node, st) {  // a status button (style.css .stat): its color, and its text color when filled
   node.classList.add("stat");
   node.style.setProperty("--c", st.bg || "#9AA3AD");
@@ -751,7 +760,7 @@ function fillQueueItem(li, inc) {
   if (on.length) {
     const chips = el("div", "chips");
     for (const a of on) {
-      const c = statusChip(a.status, `${a.name} ${a.status}`);
+      const c = lighter(statusChip(a.status, `${a.name} ${a.status}`), a);
       if (txNow(a.name)) c.classList.add("talking");
       c.dataset.remUnit = a.name;                    // flashes with its reminder (reminders.js)
       chips.append(c);
@@ -902,7 +911,7 @@ function renderQueue() {
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
   const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
-    i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
+    i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],
@@ -2396,19 +2405,19 @@ function renderOnUnits(inc) {
   syncList($("#d-units"), rows, {
     key: (a) => (a.outside ? `o${a.id}` : String(a.id)),
     sig: (a) => (a.outside ? JSON.stringify(["o", a.name, a.department, a.via, a.dispatched_at, a.enroute_at, a.onscene_at,
-      a.command_at, a.cleared_at, talkSig(a.code)]) : JSON.stringify([a.status, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, cad.listSig.length, cmd,
+      a.command_at, a.cleared_at, talkSig(a.code)]) : JSON.stringify([a.status, a.assumed, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, cad.listSig.length, cmd,
       (a.next || []).join(), (a.return || []).join(), talkSig(a.name), window.DispatchMode ? DispatchMode.sig(inc, a) : "",
       cad.ask && cad.ask.uid === a.unit_id && cad.ask.where === "inc" ? cad.ask.status : null, !a.cleared_at && onMap(a.name)])),
     make: () => { const li = el("li", "ou"); hoverRig(li); return li; },
     fill: (li, a) => {
       if (a.outside) { outsideRow(li, a); return; }
-      li.className = "ou" + (a.cleared_at ? " cleared" : "");
+      li.className = "ou" + (a.cleared_at ? " cleared" : a.assumed ? " asm" : "");
       li._rig = a.cleared_at ? "" : a.name;
       if (a.cleared_at) { delete li.dataset.remUnit; delete li.dataset.remChip; delete li.dataset.rem; }
       else { li.dataset.remUnit = a.name; li.dataset.remChip = ""; }     // "DP 6 min" (reminders.js)
       const head = el("div", "ouh");
       head.append(el("b", "", a.name));
-      if (!a.cleared_at) head.append(statusChip(a.status, agencySet(a) ? statusLabel(a, a.status) : undefined), el("span", "rem-slot"));
+      if (!a.cleared_at) head.append(lighter(statusChip(a.status, agencySet(a) ? statusLabel(a, a.status) : undefined), a), el("span", "rem-slot"));
       const ac = window.DispatchMode && DispatchMode.unitChip(inc, a, autoDeps());      // set automatically (#311)
       if (ac) head.append(ac);
       const times = el("span", "dim small times");
@@ -4126,7 +4135,7 @@ function renderUnits() {
     if (box.children[i] !== g) box.insertBefore(g, box.children[i] || null);
     syncList(g.querySelector("ol"), rows, {
       key: (u) => String(u.id),
-      sig: (u) => JSON.stringify([u.status, u.status_at, u.incident_number, u.out_of_service, u.spare, cad.openUnit === u.id,
+      sig: (u) => JSON.stringify([u.status, u.assumed, u.status_at, u.incident_number, u.out_of_service, u.spare, cad.openUnit === u.id,
         talkSig(u.name),
         cad.ask && cad.ask.uid === u.id && cad.ask.where === "board" ? cad.ask.status : null, cad.listSig.length,
         cad.pick && cad.pick.uid === u.id ? cad.pick.status : null, !BOARD && onMap(u.name),
@@ -4155,7 +4164,7 @@ function renderUnits() {
       fill: (li, u) => {
         const oos = roleOf(u.status) === "oos";
         const talk = Radio.talkingFor(u.name);
-        li.className = "urow item" + (cad.openUnit === u.id ? " open" : "") + (oos ? " oos" : "")
+        li.className = "urow item" + (cad.openUnit === u.id ? " open" : "") + (oos ? " oos" : "") + (u.assumed ? " asm" : "")
           + (talk ? (talk.ended ? " talked" : " talking") : "");
         li.style.setProperty("--st", unitStatus(u.status).bg || "#9AA3AD");     // Dispatch's rig tile: its status edge (#205)
         li._rig = u.name;
@@ -4183,7 +4192,7 @@ function renderUnits() {
         }
         if (!BOARD && onMap(u.name)) head.append(followBtn(u.name));
         const ust = el("span", "ust");                                        // the status and its time: one piece (#205)
-        ust.append(statusChip(u.status, agencySet(u) ? statusLabel(u, u.status) : undefined), since(el("span", "ut"), u.status_at, true));   // compact, exact on hover (#209)
+        ust.append(lighter(statusChip(u.status, agencySet(u) ? statusLabel(u, u.status) : undefined), u), since(el("span", "ut"), u.status_at, true));   // compact, exact on hover (#209)
         head.append(el("span", "spacer"), ust);
         li.replaceChildren(head);
         const sub = [];

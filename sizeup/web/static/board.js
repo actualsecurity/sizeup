@@ -129,16 +129,16 @@
     const list = units.slice().sort((x, y) => busy(x) - busy(y));
     syncList($("#b-units"), list, {
       key: (u) => String(u.id),
-      sig: (u) => JSON.stringify([u.name, u.status, u.incident_id, talkSig(u.name), cad.listSig.length]),
+      sig: (u) => JSON.stringify([u.name, u.status, u.assumed, u.incident_id, talkSig(u.name), cad.listSig.length]),
       make: () => el("span"),
       fill: (node, u) => {
         const inc = u.incident_id && incidents().find((i) => i.id === u.incident_id);
-        const c = statusChip(u.status, u.name);
+        const c = lighter(statusChip(u.status, u.name), u);
         node.className = c.className + " b-unit" + (Radio.talkingFor(u.name) ? " talking" : "");
         node.dataset.remUnit = u.name;                 // flashes with its reminder (reminders.js)
         node.style.cssText = c.style.cssText;
         node.textContent = u.name;
-        node.title = `${u.name}: ${unitStatus(u.status).name}` + (inc ? `, ${incTitle(inc)} ${(typeof locText === "function" ? locText(inc) : inc.address) || ""}` : "");
+        node.title = `${u.name}: ${unitStatus(u.status).name}` + (inc ? `, ${incTitle(inc)} ${(typeof locText === "function" ? locText(inc) : inc.address) || ""}` : "") + (u.assumed ? `\n${ASSUMED_TIP}` : "");
       },
       empty: "None",
     });

@@ -1,0 +1,353 @@
+"""Live listening for the app (#564, docs/mobile-api.md section 5.1): a read with a lease. One long NDJSON answer sends
+each transmission of the asked channels as the station streams it; `keep` renews the lease, `end` drops it. It is the
+console's live lane (#986, sizeup/cloud/liveaudio.py): the same relay and ring, nothing stored, nothing written.
+
+The listen's demand is kept apart from the consoles' (Want.phone): the station is asked for a channel only phones want
+only while there is room beside the consoles' (liveaudio.STATION_STREAMS); the rest are named in `waiting`. A listen
+holds no v1 request slot. It ends when its lease lapses, at once on `end` or a newer listen of the same phone, and
+within seconds of a sign-out or deactivation."""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import threading
+import time
+
+from sizeup import sourcekeys
+from sizeup.cloud import liveaudio
+
+from . import audio, paging
+from .errors import error
+from .paging import BadRequest
+
+LEASE_S, KEEP_EVERY_S = liveaudio.PHONE_LEASE_S, 4.0
+PER_DEVICE, PER_PERSON, TOTAL = 1, 2, 60       # apart from the consoles' listeners (liveaudio.MAX_LISTENERS)
+MAX_S = 4 * 3600.0
+TREE_S = 2.0                                   # the channel tree (names, ours), built this often for every listen together
+PIECE_BYTES = 64 * 1024                        # the most written at once: a backlog goes in pieces, each with its own time
+QUIET_LINE_S = 5.0                             # an empty line when there is nothing to say
+CHECK_S = 3.0                                  # who it is, asked this often while it is open
+ALERTS_S = 2.0                                 # what sounds an alert, read this often for every listen together
+WRITE_TIMEOUT_S = 10.0
+MEMORY_PCT = 80.0                              # past it no new listen: none already open is dropped
+MAX_CHANNELS, MAX_HAVE = 32, 16
+HAVE = re.compile(r"([A-Za-z0-9][A-Za-z0-9:._ /-]{0,79})@([0-9]{1,9})")
+CODECS = ("mulaw8k", "pcm16_8k")
+NDJSON = "application/x-ndjson"
+OPEN_CALLS = ("queued", "pending", "active")
+
+
+def memory_pct() -> float | None:
+    from sizeup.replicawatch import container_memory
+    try:
+        got = container_memory()
+    except Exception:  # noqa: BLE001 - not known: nothing is refused
+        return None
+    return float(got["pct"]) if got and got.get("pct") is not None else None
+
+
+def _line(obj: dict) -> bytes:
+    return json.dumps(obj, separators=(",", ":")).encode() + b"\n"
+
+
+def _pieces(lines: list):
+    """Whole lines, at most PIECE_BYTES at once (a longer line by itself)."""
+    piece, size = [], 0
+    for line in lines:
+        if piece and size + len(line) > PIECE_BYTES:
+            yield b"".join(piece)
+            piece, size = [], 0
+        piece.append(line)
+        size += len(line)
+    if piece:
+        yield b"".join(piece)
+
+
+class Listen:
+    def __init__(self, lid: str, principal, asked: list, codec: str, have: dict):
+        self.id, self.device, self.email, self.principal = lid, principal.device, principal.email, principal
+        self.asked, self.codec, self.have = asked, codec, have
+        self.channels: dict[str, dict] = {}    # the station's channel -> {key, name, first}: what may be heard now
+        self.until = 0.0                       # the lease (time.monotonic)
+        self.why = ""                          # the close line's reason, once someone else decided it
+
+
+class Listens:
+    """The open listens of one hub, in memory."""
+
+    def __init__(self, memory=memory_pct, mono=time.monotonic):
+        self.memory, self.mono = memory, mono
+        self._lock = threading.Lock()
+        self._open: dict[str, Listen] = {}
+        self._alerts: tuple[float, list] = (-1e9, [])
+        self._reading = threading.Lock()       # held while the alerts are read
+        self._tree: tuple[float, dict] = (-1e9, {})
+        self._building = threading.Lock()      # held while the channel tree is built
+        self._swept = -1e9
+
+    def sweep(self, relay) -> None:
+        """The relay's housekeeping (streams that went quiet end), at most once a second for all the listens together."""
+        with self._lock:
+            now = self.mono()
+            if now - self._swept < 1.0:
+                return
+            self._swept = now
+        relay.sweep()
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._open)
+
+    # -- what may be heard --------------------------------------------------------------------------------------------
+    def _channel_tree(self, cad, principal) -> dict:
+        """{key: its row} for a signed-in person (the same tree for each of them): only names and whose it is are taken
+        from here. What may be heard is asked afresh every time."""
+        with self._building:
+            at, tree = self._tree
+            if self.mono() - at >= TREE_S:
+                with sourcekeys.request_context(principal):
+                    tree = {s["key"]: s for s in cad.comms_sources(None)["sources"]}
+                self._tree = (self.mono(), tree)
+            return tree
+
+    def _heard(self, cad, listen: Listen) -> dict:
+        """The asked channels this person may hear now, as the channel list has them and the console's live rule."""
+        relay = cad.live_relay
+        tree = self._channel_tree(cad, listen.principal)
+        with sourcekeys.request_context(listen.principal):
+            context_ok = sourcekeys.may_see_context()
+        rules = audio.Heard(cad)
+        out = {}
+        for key in listen.asked:
+            row, channel = tree.get(key), liveaudio.channel_of_source(key)
+            if (row is None or not channel or not rules.may(key)
+                    or (relay is not None and not relay.want.hears(channel, context_ok, listen.principal))):
+                continue
+            out[channel] = {"key": key, "name": row["name"],
+                            "first": bool(row["ours"]) and (row["service"] or "") in ("fire", "ems")}
+        return out
+
+    @staticmethod
+    def _available(cad) -> bool:
+        relay = cad.live_relay
+        return relay is not None and bool(cad.station_here()) and bool(relay.station_live())
+
+    @staticmethod
+    def _want(cad, listen: Listen) -> None:
+        relay = cad.live_relay
+        if relay is not None:
+            relay.want.phone(listen.id, listen.channels,
+                             [c for c, v in listen.channels.items() if v["first"]], LEASE_S)
+
+    @staticmethod
+    def _drop(cad, listen: Listen) -> None:
+        if cad.live_relay is not None:
+            cad.live_relay.want.phone_end(listen.id)
+
+    @staticmethod
+    def _wake(cad) -> None:
+        if cad.live_relay is not None:
+            with cad.live_relay.cond:
+                cad.live_relay.cond.notify_all()
+
+    # -- the three requests -------------------------------------------------------------------------------------------
+    def open(self, reads, cad, query: dict, principal, alive, features: dict, method: str) -> tuple:
+        asked = list(dict.fromkeys(query.get("channel") or []))
+        codec = paging.one(query, "codec") or CODECS[0]
+        have = [HAVE.fullmatch(h) for h in query.get("have") or []]
+        if not asked or len(asked) > MAX_CHANNELS or len(query.get("priority") or []) > MAX_CHANNELS:
+            raise BadRequest("bad_request", f"channel: 1 to {MAX_CHANNELS}")
+        if codec not in CODECS or len(have) > MAX_HAVE or not all(have):
+            raise BadRequest("bad_request", "codec or have")
+        headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        if method == "HEAD":                                       # opens nothing
+            return 200, b"", NDJSON, headers
+        listen = Listen(secrets.token_hex(16), principal, asked, codec, {m[1]: int(m[2]) for m in have})
+        listen.channels = self._heard(cad, listen)
+        if not listen.channels:
+            return error(404, "no_channel", "no such channel")
+        listen.until = self.mono() + LEASE_S
+        with self._lock:
+            old = [x for x in self._open.values() if x.device == listen.device]
+            others = [x for x in self._open.values() if x.device != listen.device]
+            if sum(x.email == listen.email for x in others) >= PER_PERSON or len(others) >= TOTAL:
+                return error(429, "too_many_streams", "too many live listeners", 5)
+            if not old and (pct := self.memory()) is not None and pct > MEMORY_PCT:
+                return error(503, "busy", "the hub is busy: try again", 10)
+            for x in old[:len(old) - PER_DEVICE + 1]:
+                x.why = "superseded"
+                del self._open[x.id]
+            self._open[listen.id] = listen
+        self._want(cad, listen)                     # (the new demand before the old goes: the station sees no gap)
+        for x in old:
+            self._drop(cad, x)
+        self._wake(cad)
+        seen = {(k, i) for k, i, _ in self._sounding(reads, principal, features, wait=True)}
+        refused = [k for k in asked if k not in {v["key"] for v in listen.channels.values()}]
+        return 200, Body(self, reads, cad, listen, alive, features, refused, seen), NDJSON, headers
+
+    def _mine(self, lid: str, principal) -> Listen | None:
+        with self._lock:
+            x = self._open.get(lid)
+        return x if x is not None and x.device == principal.device else None
+
+    def keep(self, cad, lid: str, principal) -> tuple:
+        listen = self._mine(lid, principal)
+        if listen is None or listen.why or self.mono() > listen.until:
+            return error(404, "listen_ended", "this listen is over: open a new one")
+        listen.channels = self._heard(cad, listen)          # (one whose Record was turned off has gone)
+        listen.until = self.mono() + LEASE_S
+        self._want(cad, listen)
+        self._wake(cad)
+        return 200, {"listen_id": lid, "lease_s": LEASE_S, "keep_every_s": KEEP_EVERY_S,
+                     "live_available": self._available(cad), "channels": [v["key"] for v in listen.channels.values()]}
+
+    def end(self, cad, lid: str, principal) -> tuple:
+        listen = self._mine(lid, principal)
+        if listen is not None:
+            listen.why = "ended"
+            self.gone(listen)
+            self._drop(cad, listen)
+            self._wake(cad)
+        return 200, {"ended": True}                 # (another's and an unknown one look the same)
+
+    def gone(self, listen: Listen) -> None:
+        with self._lock:
+            self._open.pop(listen.id, None)
+
+    # -- what sounds an alert -----------------------------------------------------------------------------------------
+    def _sounding(self, reads, principal, features: dict, wait: bool = False) -> list:
+        """[(kind, id, at)]: the open calls, the emergencies standing and the incoming pages, read at most every
+        ALERTS_S for all the listens together. A part that can't be read is left out. Only a finished read is ever
+        answered: while another listen is reading, `wait` waits for it (what a new listen takes as already known), else
+        nothing is said this time."""
+        if not self._reading.acquire(blocking=wait):
+            return []
+        try:
+            at, known = self._alerts
+            if self.mono() - at < ALERTS_S:
+                return known
+            out = []
+            for part in (
+                    lambda: [("dispatch", s["id"], s["created_at"]) for _, s in reads.incidents_all()
+                             if s["status"] in OPEN_CALLS],
+                    lambda: [("alarm", a["id"], a["at"]) for a in reads.alarms_all()
+                             if a["state"] == "open" and not a["quiet"]],
+                    lambda: [("incoming_page", p["id"], p["at"])
+                             for p in reads.incoming_pages().listing(principal.email)["items"] if p["status"] == "open"]
+                    if features.get("incoming_page") and reads.incoming_pages() is not None else []):
+                try:
+                    out += part()
+                except Exception as e:  # noqa: BLE001 - the radio goes on; the push still sounds
+                    reads.log(f"api v1: listen alerts not read: {type(e).__name__}")
+            self._alerts = (self.mono(), out)
+            return out
+        finally:
+            self._reading.release()
+
+
+class Body:
+    """The listen's answer (web/server.py sends it in pieces to the end of the connection, outside v1's request slots
+    and the deploy's drain)."""
+    write_timeout = WRITE_TIMEOUT_S
+    length = None
+    deadline = None
+
+    def __init__(self, listens: Listens, reads, cad, listen: Listen, alive, features, refused: list, seen: set):
+        self.listens, self.reads, self.cad, self.listen = listens, reads, cad, listen
+        self.alive, self.features, self.refused, self.seen = alive or (lambda: True), features, refused, seen
+        self.stop = lambda: False              # the server's: a deploy is draining
+
+    def _keys(self, channels) -> list:
+        return [v["key"] for c, v in self.listen.channels.items() if c in channels]
+
+    def _status(self) -> tuple[bool, list]:
+        relay = self.cad.live_relay
+        waiting = relay.want.waiting(self.listen.channels) if relay is not None else []
+        return self.listens._available(self.cad), self._keys(set(waiting))
+
+    def _closing(self, began: float) -> str:
+        """The reason to close now, else ""."""
+        listen, mono = self.listen, self.listens.mono()
+        if listen.why:
+            return listen.why
+        if self.stop():
+            return "handover"
+        if mono > listen.until:
+            return "lapsed"
+        return "expired" if mono - began > MAX_S else ""
+
+    def __iter__(self):
+        listen, relay, mono = self.listen, self.cad.live_relay, self.listens.mono
+        began = wrote = checked = looked = mono()
+        status = self._status()
+        # a transmission over before the listen is not replayed (unless `have` asks); one ending from here on is sent
+        marks = relay.over(listen.have) if relay is not None else {}
+        yield _line({"type": "listen", "listen_id": listen.id, "lease_s": LEASE_S, "keep_every_s": KEEP_EVERY_S,
+                     "live_available": status[0], "channels": [v["key"] for v in listen.channels.values()],
+                     "refused": self.refused, "waiting": status[1], "server_time": time.time()})
+        told, opening, first = set(), True, True
+        while True:
+            why = self._closing(began)
+            if not why and mono() - checked >= CHECK_S:
+                checked = mono()
+                if not self.alive():
+                    why = listen.why = "revoked"
+            if why:
+                if why == "revoked":
+                    self.listens._drop(self.cad, listen)
+                yield _line({"type": "close", "reason": why})
+                return
+            out = []
+            if not first and mono() - looked >= 1.0:
+                looked = mono()
+                now = self._status()
+                if now != status:
+                    status = now
+                    out.append(_line({"type": "status", "live_available": now[0], "waiting": now[1]}))
+                for kind, ident, at in self.listens._sounding(self.reads, listen.principal, self.features):
+                    if (kind, ident) not in self.seen:
+                        self.seen.add((kind, ident))
+                        out.append(_line({"type": "alert", "kind": kind, "id": ident, "at": at}))
+            first = False
+            if relay is None:
+                if not out:
+                    time.sleep(1.0)
+            else:
+                self.listens.sweep(relay)
+                channels = listen.channels
+                with relay.cond:
+                    events = relay.follow(channels, marks, told, listen.have)
+                    if not events and not out and not opening:
+                        relay.cond.wait(1.0)
+                opening = False
+                out += self._lines(events, channels)
+            if out:
+                wrote = mono()
+                yield from _pieces(out)
+            elif mono() - wrote >= QUIET_LINE_S:
+                wrote = mono()
+                yield b"\n"
+
+    def _lines(self, events: list, channels: dict) -> list:
+        out = []
+        for sid, st, due, chunks, end in events:
+            if due:
+                out.append(_line({"type": "stream", "sid": sid, "channel": channels[st.channel]["key"],
+                                  "name": channels[st.channel]["name"], "at": round(st.start, 3),
+                                  "emergency": st.emergency, "provisional": st.provisional}))
+            head = b'{"type":"audio","sid":' + json.dumps(sid).encode() + b","
+            for ln in chunks:                 # the ring's own line, named: nothing is decoded or copied twice
+                if self.listen.codec == "mulaw8k":
+                    ln = liveaudio.to_mulaw(ln)
+                out.append(head + ln[1:])
+            if end is not None:
+                out.append(_line({"type": "end", "sid": sid, "outcome": end["outcome"], "clips": end["clips"]}))
+        return out
+
+    def close(self) -> None:
+        """The connection is over. A phone that dropped keeps its demand until the lease lapses, so a new network takes
+        over without the station stopping; a newer listen or `end` has already let it go."""
+        self.listens.gone(self.listen)
+        self.listen.why = self.listen.why or "lapsed"

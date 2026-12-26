@@ -12,6 +12,7 @@ shows). A new export can replace the file without a code change:
     dispositions                     {code, name}: Close event needs one
     received_via                     {code, name}: how the call came in
     event_class                      emergency / non-emergency by TYPE/SUBTYPE, */SUBTYPE or TYPE
+    event_notice                     notice / call by the same keys: shown apart from the calls (#1349)
     unit_statuses                    {code, name, role, bg, fg}: the status dropdown; the role is what
                                      the store does with it (free, oos, dispatched, enroute, onscene);
                                      free_status: the free one Close event sets (else the first free);
@@ -89,6 +90,7 @@ DEFAULT_PATH = ROOT / "data" / "cad_lists.json"
 ROLES = ("free", "oos", "dispatched", "enroute", "onscene")
 EVENT_STATUSES = ("queued", "pending", "open", "active", "closed", "dismissed")   # open: non-emergency, no units
 CLASSES = ("emergency", "non-emergency")
+NOTICE_CLASSES = ("notice", "call")          # event_notice: shown apart as a Notice, or among the calls (#1349)
 CODE = re.compile(r"[A-Z0-9][A-Z0-9_\-]{0,23}")                  # types, subtypes, new unit codes
 UNIT_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,23}")        # unit codes as the department wrote them
 LONG_CODE = re.compile(r"[A-Z0-9][A-Z0-9 _/\-]{0,39}")           # dispositions, statuses, received via
@@ -188,6 +190,7 @@ class Lists:
     full_department: dict = field(default_factory=dict)    # department -> {"always", "spare_for_engines", "pairs"}
     location_qualifiers: tuple[dict, ...] = ()             # {"code", "name", "short", "spoken"}: where at a location
     notification_kinds: tuple[dict, ...] = ()              # {"code", "name"}: a Notification's sub-type (notif.py)
+    event_notice: dict = field(default_factory=dict)       # as event_class -> notice | call (#1349)
     path: str = ""
     _names: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     _board_of: dict[str, str] = field(default_factory=dict, repr=False)
@@ -391,6 +394,19 @@ class Lists:
             if k in self.event_class:
                 return self.event_class[k] == "emergency"
         return True
+
+    def is_notice(self, typ: str, subtype: str = "", emergency: bool = False) -> bool:
+        """An event nobody responds to, shown apart from the calls (#1349): TYPE/SUBTYPE, then */SUBTYPE, then TYPE in
+        event_notice; not listed = a call. Never an emergency event, whatever its type says, and never a type that is
+        itself an emergency now (event_class): Settings shows the tick off for those, so a rule stored earlier waits,
+        unused, until the type is non-emergency again. Only where it is shown:
+        nothing about dispatching or alerting reads this (is_notification is another thing)."""
+        if emergency or self.is_emergency(typ, subtype):
+            return False
+        for k in ([key(typ, subtype), f"*/{subtype}"] if subtype else []) + [typ]:
+            if k in self.event_notice:
+                return self.event_notice[k] == "notice"
+        return False
 
     # -- unit statuses ----------------------------------------------------------------------------
 
@@ -664,6 +680,7 @@ class Lists:
                 "type_subtypes": {k: list(v) for k, v in self.type_subtypes.items()},
                 "dispositions": [dict(x) for x in self.dispositions],
                 "received_via": [dict(x) for x in self.received_via], "event_class": self.event_class,
+                "event_notice": self.event_notice,
                 "unit_statuses": [dict(s) for s in self.unit_statuses], "event_statuses": self.event_statuses,
                 "agency_statuses": list(self.agency_statuses()), "command_status": self.command_status,
                 "agency_status_sets": {"default": self.agency_status_sets["default"],
@@ -808,16 +825,21 @@ def build(d: dict, where: str, path: str | Path = "") -> Lists:
         if t not in type_codes or (s and s not in sub_codes):
             raise ListsError(f"{where}: {what}: {k!r} is not TYPE or TYPE/SUBTYPE from the lists")
 
-    event_class = {}
-    for k, v in (d.get("event_class") or {}).items():
-        if v not in CLASSES:
-            raise ListsError(f"{where}: event_class[{k!r}]: emergency or non-emergency")
-        if k.startswith("*/"):
-            if k[2:] not in sub_codes:
-                raise ListsError(f"{where}: event_class: {k!r}: {k[2:]!r} is not in event_subtypes")
-        else:
-            check_key(k, "event_class")
-        event_class[k] = v
+    def rules(name: str, values: tuple) -> dict:            # TYPE, TYPE/SUBTYPE or */SUBTYPE -> one of `values`
+        out = {}
+        for k, v in (d.get(name) or {}).items():
+            if v not in values:
+                raise ListsError(f"{where}: {name}[{k!r}]: {values[0]} or {values[1]}")
+            if k.startswith("*/"):
+                if k[2:] not in sub_codes:
+                    raise ListsError(f"{where}: {name}: {k!r}: {k[2:]!r} is not in event_subtypes")
+            else:
+                check_key(k, name)
+            out[k] = v
+        return out
+
+    event_class = rules("event_class", CLASSES)
+    event_notice = rules("event_notice", NOTICE_CLASSES)
 
     for i, s in enumerate(statuses):
         if s.get("role", "") not in ("",) + ROLES:
@@ -999,7 +1021,7 @@ def build(d: dict, where: str, path: str | Path = "") -> Lists:
         aliases.setdefault(t.lower(), t)
 
     return Lists(event_types=types, event_subtypes=subtypes, type_subtypes=type_subtypes, dispositions=dispositions,
-                 received_via=received, event_class=event_class, unit_statuses=statuses, event_statuses=event_statuses,
+                 received_via=received, event_class=event_class, event_notice=event_notice, unit_statuses=statuses, event_statuses=event_statuses,
                  unit_kinds=tuple({"id": k["id"], "label": str(k.get("label") or k["id"]), "attach_only": bool(k.get("attach_only")),
                                    "by_name": bool(k.get("by_name"))} for k in kinds),
                  unit_boards=tuple(boards), units=units, spoken=dict(spoken), run_cards=tuple(cards),

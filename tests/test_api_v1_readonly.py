@@ -31,6 +31,7 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/me/push"): "a phone registers its own push address: its own row in push_phones, hub.sqlite (#563)",
     ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
     ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/incidents/{id}/acknowledgement"): "a person has seen a notice: their row in hub.sqlite (#1349)",
     ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
     # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
     ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
@@ -60,7 +61,8 @@ def make_v1(cad):
     cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True}
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
+             "around": True, "documents": True, "listen": True, "lookup": True}
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -110,6 +112,8 @@ def test_the_writes_flag_does_not_exist():
 def cad(tmp_path):
     c, ids = seed(tmp_path, calls=4)
     c.ids = ids
+    from tests.test_api_v1_places import with_places
+    with_places(c, tmp_path / "gaz.sqlite")
     link_radio(c, ids[0], "FG1-ours", "", "Engine 60 on scene")
     c.premise.create({"incident_id": ids[0], "text": "Knox box at the side door", "category": "access",
                       "operator": "Casey"})
@@ -130,7 +134,10 @@ FAIL_CLOSED = {"/api/v1/changes", "/api/v1/stream"}
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
+             "/api/v1/incoming-page": "",
+             "/api/v1/listen": "channel=fm:FG1",
+             "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
+             "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
              "/api/v1/layers": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
@@ -140,7 +147,9 @@ def all_gets(cad):
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
-        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push"):
+        # a place's size-up writes its line in the person's activity, the one read that may (tests/test_api_v1_places.py
+        # holds it to that table)
+        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push", "/api/v1/places/size-up"):
             continue
         if r.path == "/api/v1/clips/{id}/audio":
             out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
@@ -148,6 +157,8 @@ def all_gets(cad):
             out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
         elif r.path == "/api/v1/layers/{key}":            # (no data here: the read of one that is not there)
             out += [(r.path.replace("{key}", "999999"), "")]
+        elif "{listen_id}" in r.path:
+            out.append((r.path.replace("{listen_id}", "999999"), ""))
         elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:
