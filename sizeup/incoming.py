@@ -18,6 +18,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Callable
 
+from sizeup.cad import profiles
 from sizeup.cad.store import CadError
 
 SOURCE = "Incoming page"
@@ -180,7 +181,8 @@ class IncomingPages:
         if r is None or r["ring_at"] is not None:
             sources.append({"kind": "phone", "at": r["ring_at"] if r else p["at"], "by": None, "cancelled_at": None})
         if r is not None:
-            by = {"id": str(r["person_id"]), "name": "" if "@" in r["name"] else r["name"], "callsign": r["callsign"]}
+            by = {"id": str(r["person_id"]), "name": "" if "@" in r["name"] else r["name"], "callsign": r["callsign"],
+                  **self._titles(r["person_id"])}
             sources.append({"kind": "button", "at": r["paged_at"], "by": by, "cancelled_at": r["cancelled_at"]})
             if (r["type"] or r["note"]) and r["cancelled_at"] is None:
                 name = self.pa.cad.lists.name("event_types", r["type"]) if r["type"] else None
@@ -193,6 +195,13 @@ class IncomingPages:
                 "incident_number": p.get("incident_number") or None, "my_key": r["key"] if mine else None,
                 "details": details,
                 "delivery": self.delivery(p["id"])}
+
+    def _titles(self, person_id: int) -> dict:
+        """The sender's company and titles as they are now (#1273); {} with profiles off."""
+        if not self.pa.cad.profiles:
+            return {}
+        row = self.store.one("SELECT company, rank, quals FROM operators WHERE id = ?", (person_id,))
+        return profiles.person_fields(row or {}, self.settings.profile_lists())
 
     def _page(self, pid: int | None, me: int | None) -> dict | None:
         if pid is None:
