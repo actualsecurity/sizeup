@@ -1813,8 +1813,8 @@ words nor the push payload changes, and the lock screen card is not asked to mar
 then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
 `notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. A rule counts
 only while the type itself is non-emergency. An emergency, or an event the alerts treat as one (an emergency page on it
-or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
-changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
+or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once.
+It is under the call's `rev`, so an upgrade or a changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
 lists notices apart from the calls, leaves them out of the number on Calls and off the widget's open call, starts no lock
 screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
 which alerts are sent, to whom, and what they say do not change.
@@ -1828,7 +1828,7 @@ name), for every account with the `read` role, the person taken from the token.
 - **Once.** The first tap is kept (dated receive time less `age_s`); a retry, a second press or another phone answers
   `unchanged` with that time. There is no taking it back.
 - **Refused** with 409 `call_closed` once the event is closed or dismissed, and 409 `not_notice` when it is no notice now
-  (an emergency, or the type's rule changed). The app drops a queued one then. A retry of one already recorded is 200.
+  (an emergency or one the alerts treat as such, an emergency type, or a changed rule). The app drops a queued one then. A retry of one already recorded is 200.
 - **Served** as `acknowledged` on the incident, wherever a notice is served: each person (as `Person`, never an email)
   with their time, the reader included, the same for everyone signed in. `Me.person_id` says which one is the reader.
   Under the incident's `rev`; the change stream announces the incident. Left out while it is not a notice: earlier
