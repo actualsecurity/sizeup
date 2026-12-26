@@ -41,7 +41,8 @@ def test_an_automatic_answer_counts_like_any_and_only_the_person_is_told(hub):
     assert "auto" not in hub.r.responders(iid, hub.id["val"], "p1")["mine"]                        # the feature off
 
 
-def test_an_automation_never_replaces_a_hand_and_a_hand_always_replaces_it(hub):
+def test_an_automation_never_replaces_a_hand_and_a_hand_always_replaces_it(hub, monkeypatch):
+    monkeypatch.setattr(R, "AUTO_OPEN_S", 10 * R.RESPONDING_S)      # (the age rule has its own tests)
     iid = hub.call()
     say(hub, iid, "not_coming")
     out = say(hub, iid, auto=True)
@@ -204,3 +205,49 @@ def test_an_undo_leaves_what_was_answered_on_a_card_after_it_was_taken_out(tmp_p
     say(hub, county, auto=True)
     assert say(hub, page, "withdrawn")["result"] == "applied"
     assert hub.listed(county) == [("Val", "responding")] and hub.listed(page) == []
+
+
+def refused(hub, iid, status="responding", **kw):
+    with pytest.raises(R.AutoRefused) as e:
+        say(hub, iid, status, auto=True, **kw)
+    return str(e.value)
+
+
+def test_an_automation_is_refused_for_an_old_call_and_nothing_is_changed(hub):
+    iid = hub.call()
+    say(hub, iid, auto=True, seq=1)
+    hub.clock.t += R.AUTO_OPEN_S + 1
+    assert "30 minutes" in refused(hub, iid, "not_coming", seq=2)
+    assert mine(hub, iid) == ("responding", True)
+    assert say(hub, iid, auto=True, seq=1, age=R.AUTO_OPEN_S + 1)["result"] == "unchanged"        # a retry
+    assert say(hub, iid, "not_coming", seq=3)["result"] == "applied"                              # by hand: as ever
+    assert say(hub, iid, "withdrawn", seq=4)["result"] == "superseded"
+
+
+def test_an_automatic_arrival_follows_an_automatic_coming_however_old_the_call(hub):
+    iid, other = hub.call(1), hub.call(2)
+    say(hub, iid, auto=True)
+    hub.clock.t += R.AUTO_OPEN_S + 1
+    assert say(hub, iid, "arrived", auto=True)["result"] == "applied" and mine(hub, iid) == ("arrived", True)
+    assert "30 minutes" in refused(hub, other, "arrived")                                         # no first answer
+
+
+def test_an_automation_is_refused_for_a_notice_and_for_a_call_not_ours(hub, monkeypatch):
+    iid = hub.call(1)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET emergency = 0 WHERE id = ?", (iid,))
+    assert "not one of our calls" in refused(hub, iid)
+    assert say(hub, iid)["result"] == "applied"
+    other = hub.call(2)
+    monkeypatch.setattr(hub.cad.store, "notice", lambda i: i == other)
+    assert "a notice" in refused(hub, other)
+
+
+def test_after_a_merge_the_age_is_that_of_the_call_it_counts_on(tmp_path):
+    rig, hub, page, county = _two_cards(tmp_path)
+    rig.at(R.AUTO_OPEN_S - 10)
+    later = hub.call(9)
+    rig.cad.sources.merge_page(page, county, "Lt. Test")
+    rig.at(R.AUTO_OPEN_S + 100)
+    assert "30 minutes" in refused(hub, page)
+    assert say(hub, later, auto=True)["result"] == "applied"

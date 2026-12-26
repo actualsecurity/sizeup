@@ -65,6 +65,7 @@ RESTART_S = 30.0                   # a stand-down tapped this long after the pho
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
+AUTO_OPEN_S = 1800.0               # an automation gives a first answer to a call opened this recently
 WAITING = ("AK",)                  # beside the "dispatched" ones: told of the call, not left yet
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
@@ -113,6 +114,10 @@ class CallClosed(ResponderError):
 
 class NotNotice(ResponderError):
     code, status = "not_notice", 409
+
+
+class AutoRefused(ResponderError):
+    code, status = "auto_not_allowed", 409
 
 
 class AreaOff(ResponderError):
@@ -189,6 +194,20 @@ class CadCalls:
     def made(self, iid: int) -> float | None:
         r = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (iid,))
         return None if r is None else r["created_at"]
+
+    def no_automation(self, iid: int, now: float, aged: bool = True) -> str | None:
+        """Why an automation may not answer the call this card counts on now (after a merge: the one it went into);
+        None: it may. aged: an old call is refused. Ours: as the phones' alerts have it (sizeup/push/sources.py)."""
+        from sizeup.push.sources import CALL_SOURCES
+        root = self.family(iid)[0]
+        r = self.store.one("SELECT source, emergency, created_at FROM incidents WHERE id = ?", (root,))
+        if aged and now - r["created_at"] > AUTO_OPEN_S:
+            return "opened more than 30 minutes ago"
+        if self.store.notice(root):
+            return "a notice"
+        if not (r["source"] in CALL_SOURCES or r["emergency"] or self.store.page_emergencies([root])):
+            return "not one of our calls"
+        return None
 
     def parted(self, card: int, calls: list[int]) -> bool:
         """A person said this card is another call than these: its Separate (#1228), or a merge of it undone."""
@@ -774,8 +793,17 @@ class Responders:
             def current():
                 return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
 
+            def allowed():
+                check()
+                if not auto:
+                    return
+                # (arriving, after an automation said they were coming: the age was for that first answer)
+                cur = current() if status == "arrived" else None
+                if why := self.calls.no_automation(iid, now, aged=not (cur and cur["body"].get("auto"))):
+                    raise AutoRefused(f"no automatic answer for this call: {why}")
+
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
-                                  acted, now, status == "not_coming", make, check, auto,
+                                  acted, now, status == "not_coming", make, allowed, auto,
                                   lambda: self._withdrawn(db, person, scope.since, scope.cuts))
             cur = current()
         self._changed()

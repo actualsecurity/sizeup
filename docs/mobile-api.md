@@ -2101,8 +2101,16 @@ ignores a kind it does not know.
 
 **Answers an automation sends (#1334).** The app can be told by an automation (Shortcuts) to answer a call.
 Behind `auto_answers`, off by default, which needs `responders`. The rule (decided 2026-12-25): **an automation never
-overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes; the hub
-checks that the call is open.
+overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes.
+
+The hub refuses an `auto` answer with 409 `auto_not_allowed`, changing nothing, when the call it counts on now (after a
+merge: the one the card went into) is a notice, is not ours (as the phones' alerts have it: the county feed's, a page's
+or an emergency) or was opened more than 30 minutes ago. The age does not stop an automatic `arrived` from a person
+whose automatic answer already says they are coming. A retry of one already taken is answered as before; answers by
+hand and `withdrawn` are never refused for this. Choosing between two open calls, or asking, is the app's.
+
+Known limit: on two joined cards with a hand answer on the other one, Undo is answered `superseded` and takes nothing
+back, so the automatic answer shows again on its card if the two are parted.
 
 `PUT /api/v1/me/incidents/{id}/response` takes `auto: true`, and the status `withdrawn`. The hub decides, over all the
 cards of one call, as they are read together:
