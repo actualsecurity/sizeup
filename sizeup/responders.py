@@ -524,7 +524,9 @@ class Responders:
             if r[3] >= since[r[5]] and (until is None or r[3] <= until):
                 per[r[5]] = r
         per = {t: r for t, r in per.items() if not (cuts and t in cuts and r[2] > cuts[t])}
-        if any(Responders._auto(r) for r in per.values()) and Responders._withdrawn(db, person, since):
+        withdrawn = bool(stood or any(Responders._auto(r) for r in per.values())) and \
+            Responders._withdrawn(db, person, since, cuts)
+        if withdrawn:
             per = {t: r for t, r in per.items() if not Responders._auto(r)}
 
         def tap(r):
@@ -535,7 +537,8 @@ class Responders:
             gone |= moved or set()
             rows = [r for r in db.execute("SELECT id, device, acted_at, received_at, body, thing FROM responder_changes "
                                           "WHERE person = ? AND applied = 1 AND thing = ? ORDER BY id", (person, thing))
-                    if r[3] >= made and r[2] <= split and (until is None or r[3] <= until)]
+                    if r[3] >= made and r[2] <= split and (until is None or r[3] <= until)
+                    and not (withdrawn and Responders._auto(r))]
             if not rows or json.loads(rows[-1][4])["status"] != "not_coming":
                 continue
             if moved is None:
@@ -563,10 +566,11 @@ class Responders:
         return bool(json.loads(row[4]).get("auto"))
 
     @staticmethod
-    def _withdrawn(db, person: str, since: dict[str, float]) -> bool:
-        """Has the person withdrawn an automatic answer on any of these cards."""
+    def _withdrawn(db, person: str, since: dict[str, float], cuts: dict[str, float] | None = None) -> bool:
+        """Has the person withdrawn an automatic answer on any of these cards (of one taken out since: before it was)."""
         return any(db.execute("SELECT 1 FROM responder_changes WHERE person = ? AND thing = ? AND applied = 1 AND "
-                              "received_at >= ? LIMIT 1", (person, "withdrawn:" + thing[5:], made)).fetchone()
+                              "received_at >= ? AND acted_at <= ? LIMIT 1",
+                              (person, "withdrawn:" + thing[5:], made, (cuts or {}).get(thing, math.inf))).fetchone()
                    for thing, made in since.items() if thing.startswith("call:"))
 
     def _change(self, db, person: str, device: str, thing: str, current: Callable[[], dict | None], since: float,
@@ -768,7 +772,7 @@ class Responders:
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
                                   acted, now, status == "not_coming", make, check, auto,
-                                  lambda: self._withdrawn(db, person, scope.since))
+                                  lambda: self._withdrawn(db, person, scope.since, scope.cuts))
             cur = current()
         self._changed()
         return {"result": result, "current": self._response(who, cur, call.closed_at or now, auto_answers),
@@ -804,10 +808,12 @@ class Responders:
                            "applied, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}')",
                            (person, device, thing, seq, _digest({"status": "withdrawn"}), now - age, now, int(applied)))
                 if applied:
-                    things = sorted({*scope.since, *scope.stood})
-                    db.execute(f"UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing IN "
-                               f"({','.join('?' * len(things))}) AND json_extract(body, '$.auto') IS NOT NULL",
-                               (person, *things))
+                    # only what counts on this call: never a card parted from it (`stood`), and of one taken out
+                    # since, only what was tapped before that
+                    for t in scope.since:
+                        db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ? AND "
+                                   "acted_at <= ? AND json_extract(body, '$.auto') IS NOT NULL",
+                                   (person, t, scope.cuts.get(t, math.inf)))
                 cur = current()
         self._changed()
         return {"result": result, "current": self._response(who, cur, call.closed_at or now, True),

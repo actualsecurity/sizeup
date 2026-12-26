@@ -2032,10 +2032,12 @@ cards of one call, as they are read together:
   an answer.
 - **Off:** `auto: true` and `withdrawn` are 400 `bad_request`, so nothing automatic is ever stored as given by hand.
   `auto` is left out of answers. What was stored keeps its rules: a withdrawn answer stays gone.
-- **Going back a version** is safe in any order: a withdrawal is kept apart from the answers, and the automatic rows it
+- **Going back a version** is safe in any order for what is stored: a withdrawal is kept apart from the answers, and the automatic rows it
   takes back stop counting, so an older hub shows nothing for that person. (An older hub would fail on a status it does
   not know, so `withdrawn` is never stored as one.) An automatic answer that was not withdrawn reads there as an
   ordinary one.
+  A write with `auto` sent **to** an older hub is taken there as given by hand (it does not know the field), and
+  `withdrawn` is refused.
 
 **Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.

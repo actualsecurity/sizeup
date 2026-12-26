@@ -8,7 +8,8 @@ from sizeup import config
 from sizeup import responders as R
 from sizeup.api.v1.switches import Switches
 from sizeup.config import ConfigError, load
-from tests.test_responders import Hub, _two_cards
+from tests.test_responders import Hub, _nested, _taken_out, _two_cards
+from tests.test_page_nest import streets  # noqa: F401 - the made-up street map
 from tests.test_api_v1_responders import Api, answer, fits, JORDAN, VAL
 
 
@@ -171,3 +172,37 @@ def test_it_needs_responders(tmp_path, monkeypatch):
     f.write_text('[cloud]\nrole = "hub"\n\n[mobile]\nenabled = true\nfeatures = ["auth", "auto_answers"]\n')
     with pytest.raises(ConfigError, match='needs "responders"'):
         load(f)
+
+
+@pytest.mark.parametrize("status", ["responding", "not_coming"])
+def test_an_undo_after_a_separate_leaves_the_other_calls_answer(tmp_path, status):
+    rig, hub, page, county = _nested(tmp_path)
+    hub.r.settle()
+    rig.cad.sources.separate_page(page, "Lt. Test")
+    rig.at(100)
+    say(hub, county, status, auto=True)
+    assert say(hub, page, "withdrawn")["result"] == "applied"
+    assert hub.listed(county) == [("Val", status)] and hub.listed(page) == []
+
+
+@pytest.mark.parametrize("status", ["responding", "not_coming"])
+@pytest.mark.parametrize("undo", ["page", "county"])
+def test_an_answer_given_while_joined_then_separated_is_undone_on_one_card_only(tmp_path, status, undo):
+    rig, hub, page, county = _nested(tmp_path)
+    say(hub, county, status, auto=True)
+    rig.at(100)
+    rig.cad.sources.separate_page(page, "Lt. Test")
+    here, there = (page, county) if undo == "page" else (county, page)
+    before = hub.listed(there)
+    assert say(hub, here, "withdrawn")["result"] == "applied"
+    assert hub.listed(here) == [] and hub.listed(there) == before
+
+
+def test_an_undo_leaves_what_was_answered_on_a_card_after_it_was_taken_out(tmp_path):
+    rig, hub, page, county = _nested(tmp_path)
+    hub.r.settle()
+    _taken_out(rig, page, county, "maybe_other")
+    rig.at(100)
+    say(hub, county, auto=True)
+    assert say(hub, page, "withdrawn")["result"] == "applied"
+    assert hub.listed(county) == [("Val", "responding")] and hub.listed(page) == []
