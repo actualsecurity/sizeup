@@ -328,6 +328,24 @@ class Registry:
 
     # -- resolving ------------------------------------------------------------------------------
 
+    def learned(self, system: str, radio_id: str) -> str:
+        """The talker alias this radio was heard with, "" none (from memory: no query)."""
+        with self._lock:
+            r = self._rows.get((system, radio_id))
+            return (r["alias"] or "") if r else ""
+
+    def named_talker(self, radio_id: str, talker: str, labels: bool = False) -> str:
+        """A county row's talker text with each bare radio ID (one of the row's own) replaced by the alias on file;
+        labels: a person's (or the department file's) label first. As given when nothing is known, or when its talkers
+        and radio IDs don't pair one to one ("a, b")."""
+        ids = [x.strip() for x in str(radio_id or "").split(",") if x.strip()]
+        said = [x.strip() for x in str(talker or "").split(",")]
+        if len(ids) != len(said):
+            return talker
+        out = [((self.label_shown("p25", s) if labels else "") or self.learned("p25", s) or s)
+               if s in ids and s not in ("0", "-1") else s for s in said]
+        return talker if out == said else ", ".join(out)
+
     def resolve(self, system: str, radio_id: str = "", alias: str = "") -> dict | None:
         """{unit, label, source, radio_id} for one radio, or None when nothing names a unit.
         A row with a unit wins (a person's edit, a confirmed or guessed ID); then the alias."""
@@ -456,7 +474,8 @@ class Registry:
         row as recorded: its own alias is never thrown away.
         The county's and the fireground's (#977): a row with no rig whose every radio ID has a label a person set
         (label_shown) shows the labels in place of the alias or bare ID it heard; a row with a rig, or any ID
-        without one, as recorded (the rig itself follows the table: Comms.relink / Comms.rerig).
+        without one, as recorded (the rig itself follows the table: Comms.relink / Comms.rerig), except that a
+        county row's bare radio ID shows the alias since learned for it (named_talker).
         Cached per rev."""
         system = str(system or "")
         ids = [x.strip() for x in str(radio_id or "").split(",") if x.strip()]
@@ -471,7 +490,7 @@ class Registry:
                 self._shown_rev = rev
             hit = self._shown.get(key)
         if hit is not None:
-            return hit or stored
+            return hit or self._unlabelled(system, radio_id, stored)
         out: list[str] = []
         for rid in ids:
             if ours:
@@ -491,7 +510,11 @@ class Registry:
         with self._lock:
             if self._shown_rev == rev:                  # an edit landed meanwhile: never cache an answer from before it
                 self._shown[key] = got
-        return got or stored
+        return got or self._unlabelled(system, radio_id, stored)
+
+    def _unlabelled(self, system: str, radio_id: str, stored: str) -> str:
+        """shown_talker of a row not every radio of which has a label: as recorded, a county row's bare IDs named."""
+        return self.named_talker(radio_id, stored, labels=True) if system == "p25" else stored
 
     def show_talkers(self, rows) -> None:
         """Each row's `talker` as shown (shown_talker; in place, on the copies a reader is served: nothing stored

@@ -38,9 +38,17 @@ def tone(hz, s):
 
 def wait(cond, s=5.0):
     end = time.time() + s
-    while time.time() < end and not cond():
+    got = cond()
+    while not got and time.time() < end:                  # the first true one counts: never asked again
         time.sleep(0.02)
-    return cond()
+        got = cond()
+    return got
+
+
+def test_wait_takes_the_first_true_answer():
+    """A condition true for a moment (an outbox seen empty just before the next event) was asked again, and failed."""
+    seen = iter([False, True, False, False])
+    assert wait(lambda: next(seen))
 
 
 def test_page_opens_incident_and_traffic_stays_loose(tmp_path):

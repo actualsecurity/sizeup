@@ -5,6 +5,7 @@ aps:
   sound: default
   interruption-level: active
   thread-id: aircraft
+  content-available: 1
 sizeup:
   v: 1
   kind: aircraft

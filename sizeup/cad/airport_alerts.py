@@ -82,6 +82,7 @@ MAX_PHRASES = 12
 LEVELS = ((0.8, "high"), (0.6, "medium"), (0.0, "low"))
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS airport_due (alert_id INTEGER PRIMARY KEY, n INTEGER NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS airport_alerts (
   id INTEGER PRIMARY KEY,
   source TEXT NOT NULL,                 -- atc | adsb
@@ -258,8 +259,11 @@ class AirportAlerts:
                 new = True
             if new and a.join_event:
                 out = self._join_open_event(out)
-        if new and a.push and self._push(out):
-            out = self._pushed(out)
+        if new and a.push:
+            sent = self._push(out)                     # ntfy first: nothing of the app's stands before it
+            out = self._due(out)
+            if sent:
+                out = self._pushed(out)
         self.on_change()
         return out, new
 
@@ -308,6 +312,18 @@ class AirportAlerts:
             db.execute("UPDATE airport_alerts SET updated_at = ?, data = ?, confidence = ?, title = ?, detail = ?, kind = ?, "
                        "count = count + 1 WHERE id = ?", (now, json.dumps(data), conf, title[:200], detail[:400], kind, row["id"]))
         return self.get(row["id"])
+
+    def _due(self, r: dict) -> dict:
+        """It is one to tell people of (now, or again: repush): recorded whether or not ntfy took it, for the app's
+        alerts (sizeup/push/sources.py). A table of its own: the pre-alert itself is unchanged. Never raises: called
+        after the ntfy send, and a failure here is only the app's."""
+        try:
+            with self._lock, self.store.tx() as db:
+                db.execute("INSERT INTO airport_due (alert_id, n, at) VALUES (?, 1, ?) ON CONFLICT(alert_id) DO UPDATE "
+                           "SET n = n + 1, at = excluded.at", (r["id"], self.clock()))
+        except Exception as e:  # noqa: BLE001
+            self.log(f"airport pre-alert: not recorded for the app's alerts: {errkind(e)}")
+        return r
 
     def _pushed(self, r: dict) -> dict:
         """Keep the confidence the one push said (additions may raise it later; it is not pushed again)."""
@@ -450,7 +466,9 @@ class AirportAlerts:
             r = self.get(int(pid))
         except CadError:
             return False
-        return self._push(r)
+        sent = self._push(r)
+        self._due(r)
+        return sent
 
     def _open_airport_events(self) -> list[dict]:
         return self.store.q("SELECT id, number FROM incidents WHERE status NOT IN ('closed', 'dismissed') AND type = 'AIRPORT' "

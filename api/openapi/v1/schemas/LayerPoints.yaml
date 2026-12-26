@@ -1,0 +1,11 @@
+type: object
+required: [key, version, points]
+properties:
+  key: {type: string, pattern: "^[a-z0-9-]{1,40}$"}
+  version: {type: string, pattern: "^[0-9a-f]{16}$"}
+  points:
+    type: array
+    description: Always in the same order for the same data.
+    maxItems: 5000
+    items:
+      $ref: ./LayerPoint.yaml

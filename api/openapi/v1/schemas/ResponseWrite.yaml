@@ -14,6 +14,19 @@ properties:
     minimum: 0
     maximum: 7200
     description: "Optional, only with responding: the estimated time to arrive, in seconds from the tap."
+  place:
+    type: string
+    maxLength: 32
+    description: >
+      Optional, only with responding to the station: the firehouse's id, from `rig_choice.places`. An id the hub does
+      not know is left out; the answer stands. Arrived keeps what was said while responding.
+  rig:
+    type: string
+    maxLength: 32
+    description: >
+      Optional, only with responding to the station: the rig's id, from `rig_choice.rigs`. Taken also when the rig has
+      left since. Not kept, and the answer stands, when the hub does not know it or does not ask this person.
+      It changes nothing of the unit.
   seq:
     type: integer
     minimum: 1

@@ -1,0 +1,7 @@
+type: object
+description: A rank or a qualification, as the admins' list has it now. It gives no permission.
+required: [id, short, name]
+properties:
+  id: {type: string, description: "Stable: it does not change when the title is reworded."}
+  short: {type: string, description: "Shown beside a name, e.g. LT or ECC."}
+  name: {type: string, description: "The full name, e.g. Lieutenant."}

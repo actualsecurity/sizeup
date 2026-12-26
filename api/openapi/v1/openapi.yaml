@@ -26,14 +26,46 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
+  /api/v1/channels:
+    $ref: ./paths/channels.yaml
+  /api/v1/channels/{key}/recordings:
+    $ref: ./paths/channel-recordings.yaml
+  /api/v1/clips/{id}/audio:
+    $ref: ./paths/clip-audio.yaml
+  /api/v1/changes:
+    $ref: ./paths/changes.yaml
+  /api/v1/stream:
+    $ref: ./paths/stream.yaml
   /api/v1/me:
     $ref: ./paths/me.yaml
+  /api/v1/me/push:
+    $ref: ./paths/me-push.yaml
+  /api/v1/me/push-choices:
+    $ref: ./paths/me-push-choices.yaml
+  /api/v1/me/push-tests/{key}:
+    $ref: ./paths/me-push-test.yaml
   /api/v1/incoming-page:
     $ref: ./paths/incoming-page.yaml
   /api/v1/me/incoming-pages/{key}:
     $ref: ./paths/me-incoming-page.yaml
+  /api/v1/me/incoming-pages/{key}/details:
+    $ref: ./paths/me-incoming-page-details.yaml
   /api/v1/me/incoming-pages/{key}/cancellation:
     $ref: ./paths/me-incoming-page-cancellation.yaml
+  /api/v1/incidents/{id}/responders:
+    $ref: ./paths/responders.yaml
+  /api/v1/me/incidents/{id}/response:
+    $ref: ./paths/me-response.yaml
+  /api/v1/duty:
+    $ref: ./paths/duty.yaml
+  /api/v1/me/duty:
+    $ref: ./paths/me-duty.yaml
+  /api/v1/me/rig/position:
+    $ref: ./paths/me-rig-position.yaml
+  /api/v1/me/rig/phone:
+    $ref: ./paths/me-rig-phone.yaml
+  /api/v1/rigs:
+    $ref: ./paths/rig-places.yaml
 components:
   securitySchemes:
     deviceToken:

@@ -1,6 +1,6 @@
-"""The responder and duty spec (#567), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps
-that and the served routes the same set), so they are added to a copy here and held to the same rules. A handler's pull
-request moves its path into openapi.yaml and out of PENDING."""
+"""The responder and duty spec (#567): its four paths, agreed before their handlers and now SERVED, held to the rules
+they were agreed with. A path agreed ahead of its handler is listed in PENDING instead: it is added to a copy of
+openapi.yaml and held to the same rules. (What the hub answers: tests/test_api_v1_responders.py.)"""
 from __future__ import annotations
 
 import pytest
@@ -10,12 +10,13 @@ from openapi_spec_validator import validate
 
 from tests import openapi_spec as oas
 
-PENDING = {
+SERVED = {
     "/api/v1/incidents/{id}/responders": "responders",
     "/api/v1/me/incidents/{id}/response": "me-response",
     "/api/v1/duty": "duty",
     "/api/v1/me/duty": "me-duty",
 }
+PENDING: dict[str, str] = {}
 
 
 def load(rel: str):
@@ -49,8 +50,9 @@ def check(pending: dict) -> None:
                 assert method == "put" and path.startswith("/api/v1/me/"), (method, path)
 
 
-def test_the_pending_spec_is_valid_and_its_examples_fit():
-    check(PENDING)
+def test_the_spec_is_valid_and_its_examples_fit():
+    assert set(SERVED) <= set(oas.spec()["paths"])                 # served, so in openapi.yaml
+    check({**SERVED, **PENDING})
 
 
 @pytest.mark.parametrize("name", ["ResponseWrite", "DutyWrite"])
@@ -66,4 +68,4 @@ def test_a_write_cannot_go_without_what_orders_it(name):
 def test_nobody_is_named_in_a_write_and_nobody_is_shown_by_email():
     for name in ("ResponseWrite", "DutyWrite"):
         assert not {"person", "person_id", "email", "unit_id"} & set(load(f"schemas/{name}.yaml")["properties"])
-    assert set(load("schemas/Person.yaml")["properties"]) == {"id", "name", "callsign"}
+    assert not {"email", "role"} & set(load("schemas/Person.yaml")["properties"])      # a title is no role

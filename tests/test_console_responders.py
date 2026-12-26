@@ -1,0 +1,267 @@
+"""Who is coming and who is on duty on the web console (GET /api/cad/responders, static/responders.js): a real hub with
+Cloudflare Access (made-up keys), the phone app's answers written through sizeup/responders.py. The page half runs in
+headless Chromium and Firefox (skipped where Playwright isn't installed). Everything here is invented."""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+import pytest
+
+from sizeup.api.v1.switches import Switches
+from sizeup.api.v1.wire import make_responders
+from tests.test_access import hub, jwks, jwt, keys  # noqa: F401 - fixtures
+from tests.test_cad import uid
+from tests.test_cloud import hub_cfg
+from tests.test_roles import CASEY, DEE, JORDAN, VAL, people
+from tests.test_settings import post
+
+SITE = {"id": "st1", "name": "Sample Station", "ll": [-73.66, 41.0]}
+MAP = "/api/cad/responders"
+
+
+class Console:
+    """The hub, signed-in people, and answers as their phones would write them."""
+
+    def __init__(self, keys, hub, tmp_path, feature=True):  # noqa: F811
+        self.keys, self.hub, self.cad, self.seq = keys, hub, hub.app.cad, 0
+        self.ids = {k: str(v) for k, v in people(self.cad).items()}
+        self.r = None
+        if feature:
+            on = {"responders": True, "rig_choice": True}
+            make_responders(hub_cfg(tmp_path), hub.app, Switches(lambda: True, lambda: on), log=lambda m: None)
+            self.r = self.cad.responders.responders
+            self.r.places = lambda: [SITE]
+            self.r.rigs.may = lambda person: True               # an officer: asked which house and rig
+
+    def headers(self, email):
+        return {"Cf-Access-Jwt-Assertion": jwt(self.keys[0], email=email)}
+
+    def get(self, email=VAL, path=MAP, etag=None):
+        h = self.headers(email) if email else {}
+        if etag:
+            h["If-None-Match"] = etag
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.hub.url + path, headers=h), timeout=10) as res:
+                return res.status, res.read(), dict(res.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), dict(e.headers)
+
+    def read(self, email=VAL, path=MAP):
+        code, raw, _ = self.get(email, path)
+        assert code == 200, (code, raw)
+        return json.loads(raw)
+
+    def call(self, address="412 Sample Road", **kw):
+        return self.cad.create({"type": "STRU", "address": address, "operator": "JD", **kw})["id"]
+
+    def answer(self, iid, who="Val", status="responding", to="station", **kw):
+        self.seq += 1
+        body = {"status": status, "seq": self.seq, "age_s": 0, **kw}
+        if status != "not_coming":
+            body["to"] = to
+        return self.r.set_response(self.ids[who], f"phone-{who}", iid, body)
+
+    def duty(self, who="Val", on=True, **kw):
+        self.seq += 1
+        return self.r.set_duty(self.ids[who], f"phone-{who}", {"on": on, "seq": self.seq, "age_s": 0, **kw})
+
+
+@pytest.fixture
+def site(keys, hub, tmp_path):  # noqa: F811
+    return Console(keys, hub, tmp_path)
+
+
+# -- the route ----------------------------------------------------------------------------------------------------
+
+def test_answers_and_duty_with_names_only(site):
+    a, b = site.call(), site.call("9 Example Lane")
+    rig = str(uid(site.cad, "E60"))
+    site.answer(a, place="st1", rig=rig, eta_s=240)
+    site.answer(a, "Jordan", to="scene")
+    site.answer(a, "Casey", status="not_coming")
+    site.duty(place="st1")
+    out = site.read()
+    assert set(out) == {"duty", "calls"} and set(out["calls"]) == {str(a)} and str(b) not in out["calls"]
+    call = out["calls"][str(a)]
+    assert call["counts"] == {"to_station": 1, "to_scene": 1, "arrived": 0, "not_coming": 1}
+    val = next(x for x in call["items"] if x["name"] == "Val")
+    assert set(val) == {"name", "callsign", "status", "to", "eta_at", "at", "station", "rig"}
+    assert (val["station"], val["rig"], val["status"], val["to"]) == ("Sample Station", "E60", "responding", "station")
+    assert val["eta_at"] - val["at"] == pytest.approx(240)
+    (d,) = out["duty"]
+    assert set(d) == {"name", "callsign", "place", "since", "until"} and (d["name"], d["place"]) == ("Val", "Sample Station")
+    text = site.get()[1].decode()
+    for secret in ("@", "phone-", "person", "device", "seq", "inside", "sharing", "lat", "lon"):
+        assert secret not in text, secret
+
+
+def test_who_may_read_it(site):
+    for email in (CASEY, JORDAN, VAL, "newcomer@example.org"):
+        assert site.get(email)[0] == 200, email
+    assert site.get(DEE)[0] == 403                              # a deactivated account
+    assert site.get(None)[0] == 401
+
+
+def test_reading_writes_nothing_to_the_cad_or_the_answers(site):
+    a = site.call()
+    site.answer(a)
+    site.read("newcomer@example.org")                           # (the sign-in itself may add them: before the look)
+    before = (site.cad.store.rev, site.cad.settings.operators(), site.r.version())
+    for _ in range(3):
+        site.read("newcomer@example.org", f"{MAP}?call={a}")
+    assert (site.cad.store.rev, site.cad.settings.operators(), site.r.version()) == before
+
+
+def test_an_etag_until_an_answer_which_moves_no_cad_rev(site):
+    a = site.call()
+    code, raw, h = site.get()
+    assert code == 200 and json.loads(raw)["calls"] == {} and h["Cache-Control"] == "private, no-cache"
+    assert site.get(etag=h["ETag"])[0] == 304
+    rev = site.cad.store.rev
+    site.answer(a)
+    assert site.cad.store.rev == rev
+    code, raw, h2 = site.get(etag=h["ETag"])
+    assert code == 200 and h2["ETag"] != h["ETag"] and str(a) in json.loads(raw)["calls"]
+    site.duty()
+    assert [d["name"] for d in site.read()["duty"]] == ["Val"]
+    site.duty(on=False)
+    assert site.read()["duty"] == []
+
+
+def test_a_closed_call_is_asked_for_by_id(site):
+    a = site.call()
+    site.answer(a)
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'closed', closed_at = strftime('%s', 'now') + 1 WHERE id = ?", (a,))
+    assert site.read()["calls"] == {}
+    assert site.read(path=f"{MAP}?call={a}")["calls"][str(a)]["counts"]["to_station"] == 1
+    for bad in ("999999", "x", "-1", "1" * 30):                 # no such call, or no number: not an error
+        assert site.read(path=f"{MAP}?call={bad}")["calls"] == {}
+
+
+def test_whoami_says_so(site):
+    assert site.read(VAL, "/api/cad/whoami")["responders"] is True
+
+
+def test_nothing_without_the_feature(keys, hub, tmp_path):  # noqa: F811
+    site = Console(keys, hub, tmp_path, feature=False)
+    assert site.get()[0] == 404
+    assert "responders" not in site.read(VAL, "/api/cad/whoami")
+
+
+# -- the page -----------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module", params=["chromium", "firefox"])
+def browser(request):
+    sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright)")
+    with sync_api.sync_playwright() as pw:
+        try:
+            b = getattr(pw, request.param).launch()
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"no {request.param} for Playwright: {str(e).splitlines()[0]}")
+        yield b
+        b.close()
+
+
+def open_page(browser, site, email=JORDAN, width=1600, height=1000, path="/cad"):
+    ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme="dark",
+                              extra_http_headers=site.headers(email))
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.route(lambda url: not url.startswith(site.hub.url), lambda route: route.abort())      # nothing off this machine
+    pg.errors, pg.asked = [], []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    pg.on("request", lambda r: pg.asked.append(r.url) if MAP in r.url else None)
+    pg.goto(site.hub.url + path)
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && cad.who")
+    return pg
+
+
+def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
+    a = site.call()
+    pg = open_page(browser, site)
+    pg.click(f"#q-pending li[data-key='{a}']")
+    pg.wait_for_selector("#d-resp:visible .empty")                   # nobody yet
+    pg.wait_for_selector("#duty:visible .empty")
+    assert pg.locator(".resp-line").count() == 0
+    rev = site.cad.store.rev
+    site.answer(a, place="st1", rig=str(uid(site.cad, "E60")), eta_s=300)
+    site.duty(place="st1")
+    assert site.cad.store.rev == rev                                 # no push will bring these
+    pg.wait_for_selector("#d-resp-list .resp-row")
+    row = pg.inner_text("#d-resp-list .resp-row")
+    for want in ("Val", "To station", "Sample Station", "E60", "ETA"):
+        assert want in row, (want, row)
+    assert pg.inner_text("#d-resp-counts") == "To station 1"
+    assert pg.inner_text(f"#q-pending li[data-key='{a}'] .resp-line") == "To station 1"
+    pg.wait_for_selector("#duty-list .duty-row")
+    assert "Val" in pg.inner_text("#duty-list") and "Sample Station" in pg.inner_text("#duty-list")
+    assert pg.inner_text("#duty-n") == "· 1"
+    site.answer(a, status="not_coming")
+    pg.wait_for_function("document.querySelector('#d-resp-counts').textContent === 'Not coming 1'")
+    pg.click("#duty-toggle")                                         # folded, and remembered
+    assert not pg.is_visible("#duty-list")
+    pg.reload()
+    pg.wait_for_selector("#duty:visible")
+    assert not pg.is_visible("#duty-list")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_names_are_text_and_a_viewer_folds_on_duty(browser, site):
+    a = site.call()
+    post(site.cad, "users", action="edit", id=int(site.ids["Val"]), name="<img src=x onerror=alert(1)>")
+    site.answer(a)
+    site.duty()
+    pg = open_page(browser, site, VAL, width=390, height=844)
+    pg.wait_for_selector(".resp-line")
+    pg.click(f"#q-pending li[data-key='{a}']")
+    pg.wait_for_selector("#d-resp-list .resp-row")
+    assert pg.inner_text("#d-resp-list .resp-row b") == "<img src=x onerror=alert(1)>"
+    assert pg.locator("#d-resp img, #duty img").count() == 0
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    pg.click("#duty-toggle")
+    assert not pg.is_visible("#duty-list")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_closed_call_shows_its_answers(browser, site):
+    a = site.call()
+    site.answer(a)
+    site.cad.close(a, {"disposition": next(iter(x["code"] for x in site.cad.store.lists.dispositions)), "operator": "JD"})
+    pg = open_page(browser, site)
+    pg.evaluate("(id) => selectIncident(id)", a)
+    pg.wait_for_selector("#d-resp-list .resp-row")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_hidden_it_stops_asking_and_errors_back_off(browser, site):
+    pg = open_page(browser, site)
+    pg.wait_for_selector("#duty:visible")
+    pg.evaluate("Object.defineProperty(document, 'hidden', {configurable: true, get: () => true})")
+    pg.wait_for_timeout(4500)                    # the timer set before has run out
+    n = len(pg.asked)
+    pg.wait_for_timeout(9000)
+    assert len(pg.asked) == n
+    pg.route("**" + MAP + "*", lambda route: route.fulfill(status=500, body="no"))
+    pg.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+    pg.wait_for_timeout(14000)                   # asked at 0 and 8 s; the next at 24 s (every 4 s would be 4)
+    assert len(pg.asked) - n == 2, pg.asked[n:]
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_no_feature_no_panel_and_nothing_asked(browser, keys, hub, tmp_path):  # noqa: F811
+    site = Console(keys, hub, tmp_path, feature=False)
+    a = site.call()
+    pg = open_page(browser, site)
+    pg.click(f"#q-pending li[data-key='{a}']")
+    pg.wait_for_selector("#d-card:visible")
+    pg.wait_for_timeout(1500)
+    assert not pg.is_visible("#d-resp") and not pg.is_visible("#duty") and pg.asked == []
+    assert pg.errors == []
+    pg.context.close()

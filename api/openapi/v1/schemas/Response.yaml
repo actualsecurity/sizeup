@@ -16,4 +16,12 @@ properties:
     description: >
       The estimated arrival, hub clock; only while responding, null if not given. Once it has passed the person
       is still responding, not arrived.
+  place:
+    description: The firehouse they are going to, or arrived at. Left out when none was said.
+    $ref: ./DutyPlace.yaml
+  rig:
+    description: >
+      The rig they are getting. Left out when none was said. More than one person can have the same one (a driver
+      and an officer). It says nothing of the unit's status.
+    $ref: ./RigRef.yaml
   updated_at: {type: number, description: "When the person tapped, hub clock: show how old the answer is."}

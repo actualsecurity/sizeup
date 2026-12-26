@@ -1,0 +1,24 @@
+type: object
+required: [share, unit_id, kept, server_time]
+properties:
+  share:
+    type: boolean
+    description: "False: stop sending and stop the phone's location updates."
+  unit_id:
+    type: [string, "null"]
+    description: "The unit the person is tied to; null when to none."
+  kept:
+    type: boolean
+    description: >
+      Whether the fix was taken. False with share true (too old, too inaccurate, too soon after the last, a time ahead of
+      the hub's, too far from the last for the time between): drop it and go on with the next.
+  reason:
+    type: string
+    description: >
+      Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig |
+      no_phone | other_phone (false). A client goes by `share` and reads an unknown reason as none.
+  every_s:
+    type: number
+    exclusiveMinimum: 0
+    description: "With share true, not required: send no oftener than this while moving (5 when left out)."
+  server_time: {type: number}

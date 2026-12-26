@@ -1,8 +1,8 @@
 type: object
 description: >
   The screens' first load: the open incidents (at most 200), the units, the alarms, the hub's clock and the change
-  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs: if it is unchanged, so is
-  everything here.
+  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig` where there is
+  one): if it is unchanged, so is everything here but `server_time`.
 required: [incidents, units, alarms, server_time, epoch, rev]
 properties:
   incidents:
@@ -17,6 +17,13 @@ properties:
     type: array
     items:
       $ref: ./Alarm.yaml
+  my_rig:
+    description: >
+      The signed-in person's unit (#1285); null when they are tied to none. Only with the `rigs` feature on, and not
+      required. The one part of the snapshot that is the person's own: `rev` and the ETag cover it.
+    oneOf:
+      - $ref: ./MyRig.yaml
+      - type: "null"
   server_time: {type: number}
   epoch: {type: [string, "null"]}
   rev:
