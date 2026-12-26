@@ -171,7 +171,8 @@ class Reads:
         return any(seen >= since for _, _, waiting in list(self._radio.values()) for seen in list(waiting.values()))
 
     def _build_units(self) -> list[tuple[tuple, dict]]:
-        out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u))) for u in self._cad.store.units()]
+        out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u, self._cad.store.lists)))
+               for u in self._cad.store.units()]
         out.sort(key=lambda kv: kv[0])
         return out
 
