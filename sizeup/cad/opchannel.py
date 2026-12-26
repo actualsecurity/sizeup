@@ -54,8 +54,13 @@ CREATE TABLE IF NOT EXISTS incident_channels (
   PRIMARY KEY (incident_id, talkgroup)
 );
 CREATE INDEX IF NOT EXISTS incident_channels_tg ON incident_channels(talkgroup);
-CREATE INDEX IF NOT EXISTS incidents_status ON incidents(status);
+-- the open calls, for the outside units' reads alone (OPEN_CALLS): "id > 0" is in no other query, so none is steered
+CREATE INDEX IF NOT EXISTS incidents_open_outside ON incidents(id)
+  WHERE status IN ('queued', 'pending', 'active') AND id > 0;
 """
+# FROM these rows first, by their own index: incidents and outside_assignments only ever grow
+OPEN_CALLS = ("incidents i INDEXED BY incidents_open_outside CROSS JOIN outside_assignments a ON a.incident_id = i.id "
+              "AND i.status IN ('queued', 'pending', 'active') AND i.id > 0")
 LEAD_S = 60.0               # its traffic counts from this long before what said it
 TAIL_S = 600.0              # promoted this long after the incident closed
 QUIET_S = 1800.0            # ... and while it was put on, or traffic on it went on the incident, this recently
@@ -514,9 +519,8 @@ class OpChannels:
                 or int(tg) not in self.names():
             return
         heard = self._radio_keys(t.get("rig"), t.get("unit"))
-        others = self.store.q("SELECT DISTINCT a.incident_id, o.code, o.unit FROM incidents i CROSS JOIN outside_assignments a "
-                              "ON a.incident_id = i.id JOIN outside_units o ON o.id = a.outside_id WHERE a.removed_at IS "
-                              f"NULL AND i.status IN ({','.join('?' * len(OPEN))})", OPEN) if heard else []
+        others = self.store.q(f"SELECT DISTINCT a.incident_id, o.code, o.unit FROM {OPEN_CALLS} JOIN outside_units o "
+                              "ON o.id = a.outside_id WHERE a.removed_at IS NULL") if heard else []
         theirs = [r["incident_id"] for r in others if heard & self._unit_keys(r["code"], r["unit"])]
         for iid in dict.fromkeys([*iids, *theirs]):
             self._units_rule(iid, int(tg), tid)
@@ -557,9 +561,8 @@ class OpChannels:
             return {}
         marks = ",".join("?" * len(OPEN))
         elsewhere: set[str] = set()
-        for r in self.store.q("SELECT o.code, o.unit FROM incidents i CROSS JOIN outside_assignments a ON a.incident_id = i.id "
-                              "JOIN outside_units o ON o.id = a.outside_id WHERE a.incident_id != ? AND a.cleared_at IS NULL "
-                              f"AND a.removed_at IS NULL AND i.status IN ({marks})", (iid, *OPEN)):
+        for r in self.store.q(f"SELECT o.code, o.unit FROM {OPEN_CALLS} JOIN outside_units o ON o.id = a.outside_id "
+                              "WHERE a.incident_id != ? AND a.cleared_at IS NULL AND a.removed_at IS NULL", (iid,)):
             elsewhere |= self._unit_keys(r["code"], r["unit"])
         for r in self.store.q("SELECT u.name, u.spoken FROM assignments a JOIN units u ON u.id = a.unit_id JOIN incidents i "
                               "ON i.id = a.incident_id WHERE a.incident_id != ? AND a.cleared_at IS NULL AND "
