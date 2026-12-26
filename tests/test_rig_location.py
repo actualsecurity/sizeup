@@ -1064,3 +1064,99 @@ def test_a_taps_time_is_kept_before_it_takes_effect(monkeypatch, slack):
                         lambda *a, **kw: (seen.append(c.rigs._taps()[str(person(c, RIG))] == clock.t), write(*a, **kw)))
     c.rigs.choose_phone(RIG, TAB)
     assert seen == [True]
+
+
+# -- a rig on a call only by the full department rule (sizeup/cad/fulldept.py) ---------------------------------------
+
+
+def _full_dept_rig(tmp_path):
+    """A 60 Control mode call whose full department put E60 on, which nothing says has moved."""
+    from tests.test_full_department import R, full
+    r = R(tmp_path)
+    add(r.cad, "Rig Tablet", RIG)
+    post(r.cad, action="tie", id=person(r.cad, RIG), unit="E60")
+    r.cad.rigs.choose_phone(RIG, TAB)
+    post(r.cad, action="set", key="on", value=True)
+    full(r)
+    assert r.cad.store.unit(uid(r.cad, "E60"))["assumed"] is True
+    assert not r.cad.rigs.sharing("E60").on
+    return r
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_shares_only_once_responding(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.heard("E60", "Engine 60 responding", T0 + 60, "307-1-call_1-t0")
+    assert r.cad.rigs.sharing("E60").reason == "on_call" and r.cad.rigs.sharing("E60").on
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_shares_once_the_county_names_it(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.change_(units=("DPT239", "E60"))
+    assert r.cad.rigs.sharing("E60").reason == "on_call"
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_taken_off_unmoved_has_no_way_back(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.clock.t += 60
+    r.paged("p1", "Port Chester Fire Department, Engine 62, respond to a fire alarm, 412 Sample Road.")
+    assert not r.cad.store.unit(uid(r.cad, "E60"))["incident_id"]
+    assert not r.cad.rigs.sharing("E60").on and r.cad.positions() == {}
+
+
+@pytest.mark.hand_dispatch_gate
+def test_a_fix_from_while_it_was_only_added_is_too_old_once_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(rigs, "EARLY_SLACK_S", SLACK)
+    r = _full_dept_rig(tmp_path)
+    r.clock.t += 300                                                    # still in quarters, only added
+    r.change_(units=("DPT239", "E60"))
+    r.clock.t += 20
+    assert refused(r.cad, fix(r.clock, age=60)) == "too_old"            # after the assignment, before it was named
+    assert r.cad.rigs.take(fix(r.clock, age=2), RIG, TAB)
+
+
+@pytest.mark.hand_dispatch_gate
+def test_the_apps_places_keep_an_added_rig_in_quarters(tmp_path):
+    from tests.test_full_department import R, full
+    r = R(tmp_path)
+    r.cad.unit_station(uid(r.cad, "E60"), {"station": "PCFD Headquarters"})
+    full(r)
+    with r.cad.store.tx() as db:                                        # the call has a map point
+        db.execute("UPDATE incidents SET lat = ?, lon = ?", CALL)
+    m = next(m for m in r.cad.map_places() if m["unit"] == "E60")
+    assert m["place"] == "station" and m["line_to"] is None
+    r.heard("E60", "Engine 60 responding", T0 + 60, "307-1-call_1-t0")
+    assert next(m for m in r.cad.map_places() if m["unit"] == "E60")["line_to"]
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_taken_off_never_ends_the_way_home(tmp_path):
+    from tests.test_full_department import R
+    r = R(tmp_path)
+    add(r.cad, "Rig Tablet", RIG)
+    post(r.cad, action="tie", id=person(r.cad, RIG), unit="E60")
+    r.cad.rigs.choose_phone(RIG, TAB)
+    post(r.cad, action="set", key="on", value=True)
+    r.county(eid="Z1", units=("E60",), location="9 Earlier Lane")
+    r.clock.t += 600
+    r.person("E60", "AQ")                                               # released straight to AQ: still on the way
+    assert r.cad.rigs.sharing("E60").reason == "returning"
+    r.clock.t += 100
+    r.county()
+    r.clock.t += 34
+    r.paged()
+    assert r.cad.store.unit(uid(r.cad, "E60"))["assumed"] is True
+    r.clock.t += 6
+    r.paged("p1", "Port Chester Fire Department, Engine 62, respond to a fire alarm, 412 Sample Road.")
+    assert not r.cad.store.unit(uid(r.cad, "E60"))["incident_id"]
+    assert r.cad.rigs.sharing("E60").reason == "returning"
+
+
+@pytest.mark.hand_dispatch_gate
+def test_not_in_the_rig_while_only_added_does_not_cover_the_real_assignment(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.cad.rigs.not_in_rig(RIG, TAB)
+    r.heard("E60", "Engine 60 responding", T0 + 60, "307-1-call_1-t0")
+    assert r.cad.rigs.sharing("E60").reason == "on_call"

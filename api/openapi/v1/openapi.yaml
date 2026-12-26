@@ -26,6 +26,10 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
+  /api/v1/layers:
+    $ref: ./paths/layers.yaml
+  /api/v1/layers/{key}:
+    $ref: ./paths/layer.yaml
   /api/v1/channels:
     $ref: ./paths/channels.yaml
   /api/v1/channels/{key}/recordings:

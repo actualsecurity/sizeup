@@ -1,0 +1,153 @@
+put:
+  operationId: putMySiteDocumentChange
+  summary: Change a document's details, or where a photo is and which way it faces
+  description: >
+    Only the fields sent are changed; the file is not (remove it and add another). Who may, and a repeated send, are as
+    for a point's change.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: >
+        The item's id, from `/api/v1/site`.
+      schema: {type: string, pattern: "^[0-9]{1,9}$"}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/SiteDocumentChange.yaml
+        example:
+          $ref: ../examples/SiteDocumentChange.yaml
+  responses:
+    "200":
+      description: Saved.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/SiteDocumentResult.yaml
+          example:
+            $ref: ../examples/SiteDocumentResult.yaml
+    "400":
+      description: "A body that is not the schema's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Not allowed to add site information, or this item is not theirs to change (forbidden); or deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No such item, or not the person's to see; or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "version_conflict: somebody else changed it since `version`. Nothing was changed. The error carries the item's `version` now: read the site again, show it, and let the person decide."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+delete:
+  operationId: deleteMySiteDocument
+  summary: Remove a document
+  description: >
+    Who may is as for a change. Its file is deleted. Removing again what this person removed is 200.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: >
+        The item's id, from `/api/v1/site`.
+      schema: {type: string, pattern: "^[0-9]{1,9}$"}
+    - name: version
+      in: query
+      required: true
+      description: >
+        The version the person was looking at.
+      schema: {type: integer, minimum: 1}
+  responses:
+    "200":
+      description: Removed.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/SiteDocumentResult.yaml
+          example:
+            $ref: ../examples/SiteDocumentRemoved.yaml
+    "400":
+      description: "No `version` (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Not allowed to add site information, or this item is not theirs to change (forbidden); or deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No such item, or not the person's to see; or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "version_conflict: somebody else changed it since `version`. Nothing was changed. The error carries the item's `version` now: read the site again, show it, and let the person decide."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

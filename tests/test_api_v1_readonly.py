@@ -135,7 +135,8 @@ def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
              "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/me/profile": "", "/api/v1/duty": "", "/api/v1/channels": "",
-             "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": ""}
+             "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
+             "/api/v1/layers": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
@@ -149,6 +150,8 @@ def all_gets(cad):
             out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
         elif r.path == "/api/v1/channels/{key}/recordings":
             out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
+        elif r.path == "/api/v1/layers/{key}":            # (no data here: the read of one that is not there)
+            out += [(r.path.replace("{key}", "999999"), "")]
         elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:

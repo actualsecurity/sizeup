@@ -31,6 +31,7 @@ import threading
 from typing import NamedTuple
 
 from sizeup.cad import eta, mapview
+from sizeup.cad.store import assumed
 
 SECTION = "rig_location"          # Settings: {"on": true} (the master switch; absent: off)
 SOURCE = mapview.RIG_LOGIN        # "rig-login"
@@ -192,7 +193,7 @@ class Rigs:
         row = self._chosen(email, device)
         self._drop(row["email"])
         r = self.cad.store.one("SELECT MAX(a.id) AS id FROM assignments a JOIN units u ON u.id = a.unit_id "
-                               "WHERE u.name = ?", (row["rig_unit"],))
+                               f"WHERE u.name = ? AND NOT {assumed('a')}", (row["rig_unit"],))
         mark = str(r["id"] or 0)
         if row["rig_out"] != mark:
             self._write(row, "rig_out", mark, "rig sharing", "on", "not in the rig")
@@ -218,7 +219,8 @@ class Rigs:
         units, _, clears, _ = self._board(now)
         u = units[unit]
         if reason == "on_call":
-            start = u.get("assigned_at") or u.get("status_at")
+            # (one the full department rule added: from when something first said it was really on it)
+            start = max(u.get("assigned_at") or u.get("status_at") or 0.0, u.get("firm_at") or 0.0)
         else:
             start = clears[u["id"]].get("assigned_at") or clears[u["id"]]["cleared_at"]
         taps = self._taps()
@@ -228,7 +230,7 @@ class Rigs:
         """Put on another call since that assignment: a newer one, on an incident none of the older ones are on."""
         return self.cad.store.one(
             "SELECT 1 AS x FROM assignments n WHERE n.unit_id = ? AND n.id > ? AND n.incident_id NOT IN "
-            "(SELECT incident_id FROM assignments o WHERE o.unit_id = ? AND o.id <= ?) LIMIT 1",
+            f"(SELECT incident_id FROM assignments o WHERE o.unit_id = ? AND o.id <= ?) AND NOT {assumed('n')} LIMIT 1",
             (unit_id, mark, unit_id, mark)) is not None
 
     def _board(self, now: float) -> tuple[dict, set, dict, dict]:
@@ -241,7 +243,10 @@ class Rigs:
         if got is None or got[0] != key:
             since = self.cad.clock() - mapview.RECENT_S
             back = {r["unit_id"]: r["at"] for r in store.q(
-                "SELECT unit_id, MAX(at) AS at FROM unit_history WHERE new_status = ? AND at >= ? GROUP BY unit_id",
+                "SELECT unit_id, MAX(at) AS at FROM unit_history h WHERE new_status = ? AND at >= ? AND NOT EXISTS "
+                # (not the full department rule taking an unmoved rig off: nobody reported it in quarters)
+                "(SELECT 1 FROM full_rigs f JOIN assignments a ON a.id = f.assignment_id WHERE f.taken_at = h.at AND "
+                "a.unit_id = h.unit_id) GROUP BY unit_id",
                 (q, since))} if q else {}
             got = (key, {u["name"]: u for u in store.units()},
                    {r["id"] for r in store.q("SELECT id FROM incidents WHERE status IN ('queued', 'pending', 'active')")},
@@ -284,7 +289,7 @@ class Rigs:
             return Sharing(False, "not_in_rig", None)
         if role == "oos":
             return Sharing(False, "not_on_call", None)
-        if u.get("incident_id") in open_ids and role != "free":
+        if u.get("incident_id") in open_ids and role != "free" and not u.get("assumed"):
             since = u.get("assigned_at") or u.get("status_at")
             if since and now < since + ON_CALL_MAX_S:
                 return Sharing(True, "on_call", since + ON_CALL_MAX_S)
