@@ -1,0 +1,67 @@
+put:
+  operationId: putMyRigSharing
+  summary: Share my location while responding, or not
+  description: >
+    The consent for location from the rig choice (#1380, docs/mobile-api.md section 6.2). Only on the person's own tap.
+    Yes is for the phone that says it; no takes back every phone of the person and ends sharing at once. Sent again it
+    changes nothing. A person who is not asked (tied to a unit, or neither a driver nor an officer) gets rig_sharing
+    null and nothing is shared. Served only with the `response_location` feature.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/RigSharingWrite.yaml
+        example:
+          $ref: ../examples/RigSharingWrite.yaml
+  responses:
+    "200":
+      description: My sharing and my rig as they now are.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/RigSharingResult.yaml
+          example:
+            $ref: ../examples/RigSharingResult.yaml
+    "400":
+      description: "A body that is not the schema's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

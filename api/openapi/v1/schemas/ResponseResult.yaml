@@ -19,4 +19,9 @@ properties:
       The highest `seq` the hub holds from the phone asking (in or out reports count only in the area's
       answers); null if none. The app counts on from it (its own
       counter may have started over).
+  my_rig:
+    description: >
+      Only with the `response_location` feature, when this answer leaves a pick that this phone shares (#1380): as the
+      snapshot's, so the app starts while it is still open. Left out otherwise.
+    $ref: ./MyRig.yaml
   server_time: {type: number}
