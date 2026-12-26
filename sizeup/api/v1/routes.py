@@ -85,7 +85,18 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     p = ctx.principal
     may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
     return 200, {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
-                 "device_id": p.device}
+                 "device_id": p.device, **_person_id(ctx)}
+
+
+def _person_id(ctx: Ctx) -> dict:
+    """{person_id} with `responders`, so the app finds itself among who acknowledged; {} where there is none to give."""
+    service = ctx.reads.responders() if ctx.reads is not None and (ctx.features or {}).get("responders") else None
+    if service is None:
+        return {}
+    try:
+        return {"person_id": service.person(ctx.principal.email)}
+    except responding.ResponderError:
+        return {}
 
 
 ROUTES: list[Route] = [
@@ -122,6 +133,7 @@ ROUTES: list[Route] = [
     # responder status and duty (#567): everyone signed in reads, and writes their own only
     Route("GET", "/api/v1/incidents/{id}/responders", responding.get_responders, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/incidents/{id}/acknowledgement", responding.put_acknowledgement, "device", "responders", "read"),
     Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
     # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks

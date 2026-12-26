@@ -19,7 +19,7 @@ def aps(row: dict, level: str) -> dict:
     # the app's answers on the alert itself (#1268): an open call, never a drill or a test, and only while the hub takes them
     if (row.get("respond") and row["kind"] == "dispatch" and row["incident"]
             and not (row["ended"] or row["drill"] or row["test"])):
-        out["category"] = "call"
+        out["category"] = "notice" if row.get("notice") else "call"
     if phase(row) == "new":                # a change or an ending replaces the notification silently
         out["sound"] = CRITICAL_SOUND if level == CRITICAL else "default"
     if row["kind"] in WAKES:               # iOS also wakes the app, which reads the call again for its lock screen card

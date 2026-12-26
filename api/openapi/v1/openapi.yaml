@@ -60,6 +60,8 @@ paths:
     $ref: ./paths/responders.yaml
   /api/v1/me/incidents/{id}/response:
     $ref: ./paths/me-response.yaml
+  /api/v1/me/incidents/{id}/acknowledgement:
+    $ref: ./paths/me-acknowledgement.yaml
   /api/v1/duty:
     $ref: ./paths/duty.yaml
   /api/v1/me/duty:

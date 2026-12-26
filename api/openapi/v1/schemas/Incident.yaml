@@ -43,8 +43,7 @@ properties:
     minItems: 1
     description: >
       Who has acknowledged this notice, earliest first, the reader included (match `person.id` with `Me.person_id`). Only
-      on a notice, left out when nobody has, and without the `responders` feature. Nobody here is counted as coming. Not
-      served yet.
+      on a notice, left out when nobody has, and without the `responders` feature. Nobody here is counted as coming.
     items:
       $ref: ./Acknowledgement.yaml
   units:

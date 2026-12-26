@@ -142,7 +142,8 @@ def _assignment(a: dict) -> dict:
 
 def incident_summary(i: dict) -> dict:
     """What a list or the snapshot shows of an incident (no rev yet). notice (#1349): the store's, left out when false."""
-    return {**({"notice": True} if i.get("notice") else {}), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
+    return {**({"notice": True} if i.get("notice") else {}),
+            **({"acknowledged": i["acknowledged"]} if i.get("notice") and i.get("acknowledged") else {}), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
             "subtype": i.get("subtype") or "", "emergency": bool(i.get("emergency")),
             "received_via": i.get("received_via") or "", "priority": i.get("priority"),
             "address": scrub(i.get("address")), "unit": scrub(i.get("unit")), "cross_street": scrub(i.get("cross_street")),

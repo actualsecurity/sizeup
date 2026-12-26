@@ -1819,7 +1819,7 @@ lists notices apart from the calls, leaves them out of the number on Calls and o
 screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
 which alerts are sent, to whom, and what they say do not change.
 
-**Acknowledging a notice (#1349, spec only).** A person says they have seen a notice:
+**Acknowledging a notice (#1349).** A person says they have seen a notice:
 `PUT /api/v1/me/incidents/{id}/acknowledgement` with `seq` and `age_s`, under the `responders` feature (no new feature
 name), for every account with the `read` role, the person taken from the token.
 

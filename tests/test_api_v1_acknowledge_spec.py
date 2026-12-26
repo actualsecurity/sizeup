@@ -1,5 +1,5 @@
-"""Acknowledging a notice (#1349): the spec, agreed ahead of its handler: the path is in PENDING, added to a copy of
-openapi.yaml and held to the rules of the responder writes."""
+"""Acknowledging a notice (#1349): the spec, held to the rules of the responder writes. (What the hub answers:
+tests/test_api_v1_acknowledge.py.)"""
 from __future__ import annotations
 
 import yaml
@@ -7,7 +7,7 @@ import yaml
 from tests import openapi_spec as oas
 from tests.test_api_v1_responders_spec import check, errors, load
 
-PENDING = {"/api/v1/me/incidents/{id}/acknowledgement": "me-acknowledgement"}
+SERVED = {"/api/v1/me/incidents/{id}/acknowledgement": "me-acknowledgement"}
 
 
 def example(name: str):
@@ -15,7 +15,8 @@ def example(name: str):
 
 
 def test_the_path_and_its_examples_fit():
-    check(PENDING)
+    assert set(SERVED) <= set(oas.spec()["paths"])
+    check(SERVED)
 
 
 def test_the_write_names_nobody_and_cannot_go_without_what_orders_it():
