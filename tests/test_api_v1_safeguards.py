@@ -161,8 +161,8 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
         else:
             assert r.need == "device" and r.flag in FEATURES, (r.method, r.path)   # the flag it needs
             assert r.role in ROLES, (r.method, r.path)                              # and the least role
-    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice",
-                             "around", "documents", "listen", "lookup"}
+    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "around",
+                             "lookup", "listen"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------
