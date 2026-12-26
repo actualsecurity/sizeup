@@ -40,3 +40,8 @@ properties:
   delivery:
     description: What is known about the newest message to phones about it.
     $ref: ./Delivery.yaml
+  details:
+    description: What the sender said it may be; null when nothing, or once they cancelled. Absent from an older hub.
+    oneOf:
+      - $ref: ./IncomingPageDetails.yaml
+      - type: "null"
