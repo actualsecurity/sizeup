@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, push, reads, responding, rigs, stream
+from . import API_VERSION, changes, incoming, push, reads, responding, rigs, site, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -40,7 +40,8 @@ class Route(NamedTuple):
     need: str          # one of NEEDS (see above)
     flag: str = ""     # one of switches.FEATURES (see above)
     role: str = ""     # one of ROLES, "" for a public route (see above)
-    bucket: str = ""   # a public route's shared rate-limit bucket: "signin" (limits.py), else meta's
+    bucket: str = ""   # a public route's shared rate-limit bucket: "signin" (limits.py), else meta's;
+                       # "upload": a PUT whose body the handler reads itself, holding no request slot
 
 
 class Ctx(NamedTuple):
@@ -125,4 +126,12 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
     Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
+    # site information (#1327): everyone signed in reads; who may write is asked of the person by the service
+    Route("GET", "/api/v1/site", site.get_site, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site-points/{key}", site.put_point, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site/points/{id}", site.put_point_change, "device", "site_info", "read"),
+    Route("DELETE", "/api/v1/me/site/points/{id}", site.delete_point, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site-documents/{key}", site.put_document, "device", "site_info", "read", "upload"),
+    Route("PUT", "/api/v1/me/site/documents/{id}", site.put_document_change, "device", "site_info", "read"),
+    Route("DELETE", "/api/v1/me/site/documents/{id}", site.delete_document, "device", "site_info", "read"),
 ]

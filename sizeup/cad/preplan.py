@@ -51,7 +51,9 @@ from sizeup.cad.store import TZ, CadError
 KINDS = {"knox_box": "Knox box", "fdc": "FDC", "standpipe_riser": "Standpipe riser", "sprinkler_valve": "Sprinkler valve",
          "alarm_panel": "Alarm panel", "gas_shutoff": "Gas shutoff", "electric_shutoff": "Electric shutoff",
          "water_shutoff": "Water shutoff", "elevator": "Elevator", "roof_access": "Roof access", "gate_access": "Gate access",
-         "hazmat_storage": "Hazmat storage", "solar_disconnect": "Solar disconnect", "other": "Other"}
+         "hazmat_storage": "Hazmat storage", "solar_disconnect": "Solar disconnect", "stairs": "Stairs",
+         "entrance": "Entrance", "electrical_room": "Electrical room", "utility_room": "Utility room",
+         "standpipe_connection": "Standpipe connection", "hazard": "Hazard", "other": "Other"}
 # The kinds an admin may keep to some roles (Settings > System > Address notes: the premise_visibility setting, beside
 # the note categories): where the keys are, and the gate codes.
 RESTRICTABLE = ("knox_box", "gate_access")
@@ -88,11 +90,47 @@ CREATE TABLE IF NOT EXISTS preplan_points (
   created_at REAL NOT NULL,
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at REAL NOT NULL,
-  review_by REAL
+  review_by REAL,
+  version INTEGER NOT NULL DEFAULT 1,   -- up with every change, the website's and the app's (#1327)
+  author TEXT,                          -- the sign-in email of who added it from the app; NULL: added on the website
+  client_key TEXT                       -- the app's key for that add: a repeat finds this row
 );
 CREATE INDEX IF NOT EXISTS preplan_bldg ON preplan_points(bldg_key) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS preplan_cell ON preplan_points(cell) WHERE active = 1;
 """
+# columns since the table was first made (ALTER TABLE ... ADD COLUMN, once), and the index that needs them
+ADDED_COLUMNS = (("version", "INTEGER NOT NULL DEFAULT 1"), ("author", "TEXT"), ("client_key", "TEXT"))
+KEY_INDEX = ("CREATE UNIQUE INDEX IF NOT EXISTS preplan_key ON preplan_points(author, client_key) "
+             "WHERE client_key IS NOT NULL")
+
+
+class Conflict(CadError):
+    """The item changed since the version the writer was looking at; version: its version now."""
+
+    def __init__(self, version: int):
+        super().__init__("Someone else changed this: look again")
+        self.version = version
+
+
+def add_columns(db, table: str, columns) -> None:
+    have = {r[1] for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
+    for col, decl in columns:
+        if col not in have:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
+class Full(CadError):
+    """A building holds as many as it may (the app's adds)."""
+
+
+def version_of(body: dict) -> int | None:
+    """The version a change says it is of; None when it says none (the website's older pages)."""
+    v = body.get("version")
+    if v in (None, ""):
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise CadError("version: the item's version")
+    return v
 
 
 def cell_of(lat: float, lon: float) -> str:
@@ -200,6 +238,8 @@ class Preplan:
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
                 self.store.db.executescript(SCHEMA)
+                add_columns(self.store.db, "preplan_points", ADDED_COLUMNS)
+                self.store.db.execute(KEY_INDEX)
 
     # -- who sees what ------------------------------------------------------------------------------------------------
 
@@ -219,7 +259,7 @@ class Preplan:
 
     def shown(self, p: dict, now: float) -> dict:
         out = {k: p[k] for k in ("id", "kind", "label", "note", "lat", "lon", "level", "priority", "bldg_key", "addr_label",
-                                 "building_ref", "link", "created_at", "updated_at", "review_by")}
+                                 "building_ref", "link", "created_at", "updated_at", "review_by", "version")}
         out["active"] = bool(p["active"])
         out["review_due"] = p["review_by"] is not None and p["review_by"] <= now
         out["by"] = who(p["updated_by"] or p["created_by"])
@@ -589,16 +629,25 @@ class Preplan:
         if not may_see(f["kind"], may, self.visible()):
             raise CadError(f"kind: one of {', '.join(k for k in KINDS if may_see(k, may, self.visible()))}")
         lat, lon = self._point(body)
-        a = self.associate(lat, lon, self._ctx(body), str(body.get("link") or "auto"))
+        a = self.associate(lat, lon, body["_ctx"] if "_ctx" in body else self._ctx(body), str(body.get("link") or "auto"))
         op = str(body.get("operator") or "")[:320]
         now = self.cad.clock()
+        author, key = body.get("_author") or None, body.get("_key") or None      # the app's (never a page's body)
         with self.store.tx() as db:
+            if key and (had := db.execute("SELECT * FROM preplan_points WHERE author = ? AND client_key = ?",
+                                          (author, key)).fetchone()):
+                return {"ok": True, "point": self.shown(dict(had), now), "repeat": True}
+            if body.get("_limit") and db.execute("SELECT COUNT(*) FROM preplan_points WHERE active = 1 AND bldg_key = ? "
+                                                 "AND (bldg_key != '' OR cell = ?)",
+                                                 (a["bldg_key"], cell_of(lat, lon))).fetchone()[0] >= body["_limit"]:
+                raise Full("This building has as many points as it may")
             cur = db.execute(
                 "INSERT INTO preplan_points (bldg_key, addr_key, building_ref, link, addr_label, kind, label, note, lat, lon, "
-                "cell, level, priority, active, created_by, created_at, updated_by, updated_at, review_by) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                "cell, level, priority, active, created_by, created_at, updated_by, updated_at, review_by, author, client_key) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
                 (a["bldg_key"], a["addr_key"], a["building_ref"], a["link"], a["addr_label"][:200], f["kind"], f["label"],
-                 f["note"], lat, lon, cell_of(lat, lon), f["level"], f["priority"], op, now, op, now, f["review_by"]))
+                 f["note"], lat, lon, cell_of(lat, lon), f["level"], f["priority"], op, now, op, now, f["review_by"],
+                 author, key))
             p = dict(db.execute("SELECT * FROM preplan_points WHERE id = ?", (cur.lastrowid,)).fetchone())
             self._audit(db, op, p, None, {k: p[k] for k in AUDITED})
         self._bump()
@@ -631,11 +680,16 @@ class Preplan:
                      building_ref=a["building_ref"], link=a["link"], addr_label=a["addr_label"][:200])
         changes = {k: v for k, v in f.items() if p[k] != v}
         now = self.cad.clock()
-        if not changes:
+        if not changes:                  # already so (a send repeated after a lost answer too): never a conflict
             return {"ok": True, "point": self.shown(p, now), "changed": []}
+        seen = version_of(body)
         with self.store.tx() as db:
-            db.execute(f"UPDATE preplan_points SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ? "
-                       f"WHERE id = ?", (*changes.values(), now, str(body.get("operator") or "")[:320], pid))
+            cur = db.execute("SELECT version FROM preplan_points WHERE id = ?", (pid,)).fetchone()[0]
+            if cur != p["version"] or (seen is not None and seen != cur):      # (p was read before this transaction)
+                raise Conflict(cur)
+            db.execute(f"UPDATE preplan_points SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ?, "
+                       f"version = version + 1 WHERE id = ?",
+                       (*changes.values(), now, str(body.get("operator") or "")[:320], pid))
             aud = {k: v for k, v in changes.items() if k in AUDITED}
             self._audit(db, str(body.get("operator") or "")[:320], p, {k: p[k] for k in aud}, aud)
             p = dict(db.execute("SELECT * FROM preplan_points WHERE id = ?", (pid,)).fetchone())

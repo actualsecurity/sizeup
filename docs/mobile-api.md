@@ -42,7 +42,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
   - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
-    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327-spec-only),
+    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
     2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
@@ -1193,11 +1193,12 @@ person.
 - **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
   and anything live.
 
-### 5.4 Site information from the app (#1327, spec only)
+### 5.4 Site information from the app (#1327)
 
-Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. **Nothing
-here is served yet** and the paths are not in `openapi.yaml` (`tests/test_api_v1_site_spec.py` holds them). Behind a
-feature of its own, `site_info` (it needs `auth` and `documents`), off by default.
+Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. Behind a
+feature of its own, `site_info` (it needs `auth`; off by default). `site_info` needs `documents` too for the app to show
+a file it lists (`/api/v1/documents`, [§5.2](#52-site-documents-1256-spec-only)). `place` waits for the place search
+(#1257): until it is served the answer is 404, and the app uses `lat` and `lon`.
 
 | Endpoint | What |
 |---|---|
@@ -1220,7 +1221,7 @@ feature of its own, `site_info` (it needs `auth` and `documents`), off by defaul
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
   outside v1's request slots and the store's lock; one at a time on the hub, apart from the console's own two, so a slow
   phone never makes a dispatcher wait. Per person at most 100 a day; per building at most 200 documents and 200 points.
-- **On a call:** the size-up's documents gain optional `lat`, `lon`, `heading` and `note`.
+- **On a call:** the size-up's documents (#1256) gain optional `lat`, `lon`, `heading` and `note`.
 - **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 
 ---
@@ -1412,7 +1413,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`), `site_info` (with `auth`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

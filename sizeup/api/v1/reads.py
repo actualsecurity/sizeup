@@ -104,6 +104,10 @@ class Reads:
         """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
         return getattr(self._cad, "responders", None)
 
+    def site(self):
+        """Site information (#1327, sizeup/cad/siteinfo.py): its writes are pre-plan points and site documents only."""
+        return getattr(self._cad, "siteinfo", None)
+
     def rigs(self):
         """Rig location from a phone (#1285, sizeup/cad/rigs.py); its writes are its own, never a call or a unit."""
         return getattr(self._cad, "rigs", None)

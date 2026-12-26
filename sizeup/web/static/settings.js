@@ -2626,6 +2626,16 @@ function sPersonPage(panel, o) {
       () => { box.checked = !!now().can_page; }));
     access.append(label);
   }
+  if (S.data.site_info) {
+    // "Add site information" (sizeup/api/v1/site.py): from the app, for someone who is not a dispatcher or admin
+    const [label, box] = sCheck("Add site information", !!o.can_site,
+      "Add points, photos and documents to buildings from the app. Dispatchers and admins already can.");
+    box.disabled = !o.can_site && !(o.active && o.email);
+    keyed(box, "can-site");
+    box.addEventListener("change", () => edit({ can_site: box.checked }, `${who}: ${box.checked ? "can" : "cannot"} add site information`,
+      () => { box.checked = !!now().can_site; }));
+    access.append(label);
+  }
 
   const phones = sCard(null);
   phones.id = "s-phones";

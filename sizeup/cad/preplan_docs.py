@@ -44,7 +44,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import docfiles
 from sizeup.cad import addrkey
 from sizeup.cad.premise import who
-from sizeup.cad.preplan import cell_of, cells, footprint
+from sizeup.cad.preplan import Conflict, Full, add_columns, cell_of, cells, footprint, version_of
 from sizeup.cad.settings import Editor
 from sizeup.cad.store import CadError
 
@@ -53,7 +53,8 @@ KINDS = {"floor_plan": "Floor plan", "site_plan": "Site plan", "preplan": "Pre-p
 OVERLAY = ("floor_plan", "site_plan")       # the kinds drawn on the map
 MAX_BYTES = 25 * 1024 * 1024
 PLAN_MAX_SIDE = docfiles.MAX_PX             # a plan picture's side: bigger ones are scaled down (one iPad texture)
-TITLE_MAX, FLOOR_MAX = 80, 20
+TITLE_MAX, FLOOR_MAX, NOTE_MAX = 80, 20, 300
+PENDING_STALE_S = 600.0                    # an app upload of this key still pending after this is given up on
 CORNER_M = 1000.0                           # every corner this close to the building's point
 SIDE_M = (1.0, 1000.0)                      # a plan's side, metres
 SECTION = "preplan_docs"
@@ -109,10 +110,18 @@ SWEEP_FIRST_S, SWEEP_EVERY_S = 72 * 3600.0, 6 * 3600.0   # never in a process's 
 SWEEP_MAX_N = 50                            # documents purged a pass, at most
 SWEEP_MIN_ALLOW = 0                         # objects no row names: never deleted
 PENDING, DELETED, ACTIVE = -1, 0, 1         # preplan_docs.active
-ADDED_COLUMNS = (("purged", "REAL"),)       # since the table was first made (05f9f30): ALTER TABLE ... ADD COLUMN
+ADDED_COLUMNS = (("purged", "REAL"),
+                 # where someone put it on the map (a photo: where it was taken), the way it faces (degrees from true
+                 # north), a note; its version; who added it from the app and under which key (#1327)
+                 ("at_lat", "REAL"), ("at_lon", "REAL"), ("heading", "REAL"), ("note", "TEXT NOT NULL DEFAULT ''"),
+                 ("version", "INTEGER NOT NULL DEFAULT 1"), ("author", "TEXT"), ("client_key", "TEXT"))
+KEY_INDEX = ("CREATE UNIQUE INDEX IF NOT EXISTS preplan_docs_key ON preplan_docs(author, client_key) "
+             "WHERE client_key IS NOT NULL")
+PLACE = ("at_lat", "at_lon", "heading")
+# since the table was first made (05f9f30): ALTER TABLE ... ADD COLUMN
 VIEW_S = 600.0                              # the same person opening the same document: in their activity once a while
 AUDITED = ("kind", "title", "floor", "mime", "bytes", "sha256", "pages", "page", "bldg_key", "building_ref", "link",
-           "corners", "admin_only", "active")
+           "corners", "admin_only", "active", "note", "at_lat", "at_lon", "heading")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS preplan_docs (
@@ -212,6 +221,10 @@ def check_corners(v, near: tuple[float, float] | None) -> list[list[float]]:
     return out
 
 
+class BadFile(CadError):
+    """The file itself is refused (docfiles): sending it again won't help."""
+
+
 class Busy(CadError):
     """Every download slot is taken (the API answers 503)."""
 
@@ -233,10 +246,8 @@ class PreplanDocs:
             if self.db.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
                 self.db.db.executescript(SCHEMA)
                 # columns added after the table was first made (a database an earlier build created): additive, once
-                have = {r[1] for r in self.db.db.execute("PRAGMA table_info(preplan_docs)").fetchall()}
-                for col, decl in ADDED_COLUMNS:
-                    if col not in have:
-                        self.db.db.execute(f"ALTER TABLE preplan_docs ADD COLUMN {col} {decl}")
+                add_columns(self.db.db, "preplan_docs", ADDED_COLUMNS)
+                self.db.db.execute(KEY_INDEX)
 
     # -- reading ----------------------------------------------------------------------------------------------------------
 
@@ -250,7 +261,7 @@ class PreplanDocs:
     def shown(self, d: dict) -> dict:
         out = {k: d[k] for k in ("id", "kind", "title", "floor", "mime", "bytes", "pages", "page", "plan_w", "plan_h",
                                  "bldg_key", "addr_label", "building_ref", "lat", "lon", "created_at", "updated_at",
-                                 "aligned_at")}
+                                 "aligned_at", "at_lat", "at_lon", "heading", "note", "version")}
         out["corners"] = json.loads(d["corners"]) if d["corners"] else None
         out["plan"] = bool(d["plan"])
         out["admin_only"] = bool(d["admin_only"])
@@ -439,11 +450,71 @@ class PreplanDocs:
             if len(t) > FLOOR_MAX:
                 raise CadError(f"floor: at most {FLOOR_MAX} characters")
             f["floor"] = t or None
+        if "note" in body:
+            t = " ".join(str(body.get("note") or "").split())
+            if len(t) > NOTE_MAX:
+                raise CadError(f"note: at most {NOTE_MAX} characters")
+            f["note"] = t
         if "admin_only" in body:
             if not isinstance(body["admin_only"], bool):
                 raise CadError("admin_only: true or false")
             f["admin_only"] = int(body["admin_only"])
         return f
+
+    @staticmethod
+    def _place(body: dict, was: dict, near: tuple[float, float] | None) -> dict:
+        """at_lat, at_lon (together; both null: off the map, its direction too) and heading (null: none) as asked, over
+        what was. On the map within CORNER_M of the building; a direction only for something on the map."""
+        if not any(k in body for k in PLACE):
+            return {}
+        if ("at_lat" in body) != ("at_lon" in body):
+            raise CadError("at_lat, at_lon: together")
+        f: dict = {}
+
+        def num(k: str, lo: float, hi: float):
+            v = body[k]
+            if v is None:
+                return None
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:      # (nan too)
+                raise CadError(f"{k}: a number from {lo:g} to {hi:g}")
+            return float(v)
+        if "at_lat" in body:
+            lat, lon = num("at_lat", -90, 90), num("at_lon", -180, 180)
+            if (lat is None) != (lon is None):
+                raise CadError("at_lat, at_lon: together")
+            if lat is not None and near is not None and addrkey.meters(near[0], near[1], lat, lon) > CORNER_M:
+                raise CadError(f"Within {CORNER_M:.0f} m of the building")
+            f.update(at_lat=None if lat is None else round(lat, 7), at_lon=None if lon is None else round(lon, 7))
+        if "heading" in body:
+            h = num("heading", 0, 360)
+            if h == 360:
+                raise CadError("heading: 0 to under 360 degrees from true north")
+            f["heading"] = None if h is None else round(h, 1) % 360
+        if f.get("at_lat", was.get("at_lat")) is None:
+            if f.get("heading") is not None:
+                raise CadError("heading: put it on the map first")
+            f["heading"] = None
+        return f
+
+    def _claim(self, db, author: str | None, key: str | None, now: float) -> dict | None:
+        """The row an earlier send of this app upload made (within the caller's transaction), else None. One still being
+        stored: Busy; one abandoned long ago: given up (the sweep takes its bytes) and the key freed."""
+        if not key:
+            return None
+        had = db.execute("SELECT * FROM preplan_docs WHERE author = ? AND client_key = ?", (author, key)).fetchone()
+        if had is None:
+            return None
+        if had["active"] != PENDING:
+            return dict(had)
+        if now - had["created_at"] < PENDING_STALE_S:
+            raise Busy("Still being stored: try again in a moment")
+        db.execute("UPDATE preplan_docs SET client_key = NULL, active = ? WHERE id = ?", (DELETED, had["id"]))
+        return None
+
+    def repeat(self, author: str, key: str) -> dict | None:
+        """The row an app upload of this key made (stored or removed), else None (asked before the body is read)."""
+        d = self.db.one("SELECT * FROM preplan_docs WHERE author = ? AND client_key = ?", (author, key))
+        return None if d is None or d["active"] == PENDING else d
 
     @staticmethod
     def _page(v) -> int:
@@ -527,7 +598,7 @@ class PreplanDocs:
         page = self._page(meta["page"]) if meta.get("page") not in (None, "") else None
         if not 0 < len(data) <= MAX_BYTES:
             raise CadError(f"a file of at most {MAX_BYTES // (1024 * 1024)} MB")
-        ctx = self.cad.preplan._ctx({"incident_id": meta.get("incident_id"), "where": meta.get("where")})
+        ctx = meta.get("_ctx") or self.cad.preplan._ctx({"incident_id": meta.get("incident_id"), "where": meta.get("where")})
         if ctx is None or not (ctx["bldg_key"] or ctx["lat"] is not None):
             raise CadError("incident_id or where: a building the map knows")
         if ctx["lat"] is not None:
@@ -541,24 +612,36 @@ class PreplanDocs:
                 docfiles.clean_image(data, mime)                 # refused here when it isn't a whole picture
             p = self._prepare(f["kind"], mime, data, page)
         except docfiles.Refused as e:
-            raise CadError(str(e)) from None
+            if str(e).startswith("Busy"):
+                raise Busy(str(e)) from None
+            raise BadFile(str(e)) from None
+        lat, lon = ctx["lat"], ctx["lon"]
+        place = self._place(meta, {}, (lat, lon) if lat is not None else None)
         clean = p["stored"]
         ref = secrets.token_hex(8)
         op = str(meta.get("operator") or "")[:320]
         now = self.cad.clock()
-        lat, lon = ctx["lat"], ctx["lon"]
+        author, key = meta.get("_author") or None, meta.get("_key") or None      # the app's (never a page's header)
         # the row first, pending: an object is never written that no row names (a restore of the database to before it
         # leaves no object the sweep could mistake; one that never finished is the sweep's, by its row)
         with self.db.tx() as db:
+            if had := self._claim(db, author, key, now):
+                return {"ok": True, "doc": self.shown(had), "repeat": True}
+            if meta.get("_limit") and db.execute("SELECT COUNT(*) FROM preplan_docs WHERE active != ? AND bldg_key = ? "
+                                                 "AND (bldg_key != '' OR cell IS ?)",
+                                                 (DELETED, a["bldg_key"], cell_of(lat, lon) if lat is not None else None)
+                                                 ).fetchone()[0] >= meta["_limit"]:
+                raise Full("This building has as many documents as it may")
             cur = db.execute(
                 "INSERT INTO preplan_docs (ref, bldg_key, addr_key, building_ref, link, addr_label, lat, lon, cell, kind, "
                 "title, floor, mime, bytes, sha256, pages, page, plan, plan_w, plan_h, admin_only, active, created_by, "
-                "created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "?, ?, ?, ?, ?, ?)",
+                "created_at, updated_by, updated_at, note, at_lat, at_lon, heading, author, client_key) VALUES (?, ?, ?, ?, "
+                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ref, a["bldg_key"], a["addr_key"], a["building_ref"], a["link"], (a["addr_label"] or "")[:200], lat, lon,
                  cell_of(lat, lon) if lat is not None else None, f["kind"], f["title"], f["floor"], mime, len(clean),
                  hashlib.sha256(clean).hexdigest(), p["pages"], p["page"], p["plan"], p["plan_w"], p["plan_h"],
-                 f.get("admin_only", 0), PENDING, op, now, op, now))
+                 f.get("admin_only", 0), PENDING, op, now, op, now, f.get("note", ""), place.get("at_lat"),
+                 place.get("at_lon"), place.get("heading"), author, key))
             did = cur.lastrowid
         keys = [store.key(ref, f"original.{docfiles.MIMES[mime]}")]
         from sizeup.docstore import DocStoreError
@@ -569,6 +652,8 @@ class PreplanDocs:
                 store.put(keys[1], p["png"], "image/png")
         except DocStoreError as e:
             self.cad.log(f"CAD site doc upload {did}: {errkind(e)}")
+            with self.db.tx() as db:                             # the key freed: the next send stores it
+                db.execute("UPDATE preplan_docs SET client_key = NULL WHERE id = ?", (did,))
             if self._drop(keys):                                 # what isn't dropped now, the sweep takes (its row)
                 self._purged(did)
             raise CadError("Not stored: try again") from None
@@ -654,8 +739,13 @@ class PreplanDocs:
                 if png is not None:
                     raise CadError("corners: align the new page once it is drawn")
                 f["corners"] = json.dumps(check_corners(body["corners"], near), separators=(",", ":"))
+        if not act:
+            f.update(self._place(body, d, (d["lat"], d["lon"]) if d["lat"] is not None else None))
         changes = {k: v for k, v in f.items() if d[k] != v}
         now = self.cad.clock()
+        seen = version_of(body)
+        if changes and seen is not None and seen != d["version"]:
+            raise Conflict(d["version"])
         if not changes:
             return {"ok": True, "doc": self.shown(d), "changed": []}
         if png is not None:
@@ -670,7 +760,11 @@ class PreplanDocs:
             sets.update(aligned_at=now if changes["corners"] else None, aligned_by=op if changes["corners"] else "")
         before = dict(d)
         with self.db.tx() as db:
-            db.execute(f"UPDATE preplan_docs SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), did))
+            cur = db.execute("SELECT version FROM preplan_docs WHERE id = ?", (did,)).fetchone()[0]
+            if cur != d["version"]:                       # changed since it was read above
+                raise Conflict(cur)
+            db.execute(f"UPDATE preplan_docs SET {', '.join(f'{k} = ?' for k in sets)}, version = version + 1 WHERE id = ?",
+                       (*sets.values(), did))
             aud = {k: v for k, v in changes.items() if k in AUDITED}
             if aud:
                 old = {k: d[k] for k in aud}
@@ -757,5 +851,4 @@ def meta_of(header: str) -> dict:
         raise CadError("X-Sizeup-Doc: the document's title, kind and building (JSON)") from None
     if not isinstance(v, dict):
         raise CadError("X-Sizeup-Doc: a JSON object")
-    v.pop("_may", None)
-    return v
+    return {k: x for k, x in v.items() if not k.startswith("_")}       # (the server's own: never a header's)

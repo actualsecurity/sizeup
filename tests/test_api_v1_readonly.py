@@ -44,6 +44,14 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "where the person's own rig is, held in memory (#1285): no call, unit status or chronology changes",
     ("PUT", "/api/v1/me/rig/phone"):
         "which of the person's phones stands in for their rig, or none of it (#1285): nothing of a call or unit",
+    # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points and site documents, by a
+    # dispatcher, an admin or a person given "Add site information" (#1327); never a call, a unit or a note
+    ("PUT", "/api/v1/me/site-points/{key}"): "adding a pre-plan point, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site/points/{id}"): "changing a pre-plan point, by a person who may (#1327)",
+    ("DELETE", "/api/v1/me/site/points/{id}"): "removing a pre-plan point, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site-documents/{key}"): "adding a site document, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site/documents/{id}"): "changing a site document, by a person who may (#1327)",
+    ("DELETE", "/api/v1/me/site/documents/{id}"): "removing a site document, by a person who may (#1327)",
 }
 
 PEOPLE = {"Bearer t-viewer": "val@example.org", "Bearer t-dispatcher": "jordan@example.org",
@@ -60,7 +68,7 @@ def make_v1(cad):
     cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True}
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True, "site_info": True}
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -131,7 +139,8 @@ def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
              "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
-             "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": ""}
+             "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
+             "/api/v1/site": "lat=41.0&lon=-73.66"}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"

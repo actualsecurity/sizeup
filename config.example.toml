@@ -337,6 +337,8 @@ critical_alerts = false
 # "rigs" in `features` (with "auth"): a phone says where its rig is while it is on a call, and the app's map draws the
 # rigs (#1285, docs/mobile-api.md section 6.1). Also needs the switch and a tie in Settings.
 # "rig_choice" (with "responders"): drivers and officers going to the station say which firehouse and which rig.
+# "site_info" (with "auth"): a building's points, photos and documents from the app at any address, and adding to them:
+# dispatchers, admins and people given "Add site information" in Settings > Users (#1327, docs/mobile-api.md section 5.4).
 
 # [prealert]: the phone pre-alert. Tapout (an ESP32 on the PCFD headquarters phone line, repo
 # firehouse-ring-alerter) posts to ntfy.sh when the station's phone rings; the CAD shows each ring

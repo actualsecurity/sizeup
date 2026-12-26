@@ -13,6 +13,7 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
     (a sign-in POST instead has its body read first, then its own limit and its own slots: _signin_post)
+    (an upload, route bucket "upload": after step 7 the handler reads the body itself, to a file, holding no slot)
     (a PUT's body is read just before this, under a cap of its own on the bodies being read: a slow one holds no slot;
      who is asking is then looked up again, as it is now)
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
@@ -147,6 +148,8 @@ class V1:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
             return self._unauthorized(refusal)
+        if route.bucket == "upload" and principal:
+            return self._upload(route, params, query, headers, principal, method, read)
         if read is not None and route.method == "PUT" and principal:    # a body, read before a slot is taken
             device = principal.device
             if busy := self.limits.start_body(device):
@@ -190,6 +193,19 @@ class V1:
             self.limits.leave()
             for old in replaced:
                 old.end()                              # its thread is gone before this one goes on; no slot held
+
+    def _upload(self, route: Route, params: dict, query: str, headers, principal, method: str,
+                read: Callable | None) -> tuple[int, bytes, str, dict]:
+        """A large body (#1327): a slow phone holds no request slot. The person is asked first; the handler reads the
+        body to a file itself (read.into), under its own cap on how many are read at once."""
+        if refused := self._forbidden(route, principal):
+            return refused
+        ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
+                  limits=self.limits, method=method, read=read, alive=lambda: self._still(route, principal))
+        res = route.handler(ctx)
+        if len(res) == 4:
+            return res
+        return res[0], json.dumps(res[1], separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
 
     def _stream(self, plan: StreamPlan, route: Route, principal, replaced: list) -> tuple[int, Body, str, dict]:
         """2 streams per device and the global cap (limits.open_stream). A device over its two gets the NEWEST: its

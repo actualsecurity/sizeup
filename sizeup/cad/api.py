@@ -1778,8 +1778,10 @@ class CadApi:
             return _json(400, {"error": "the body must be a JSON object"})
         c = self.cad
         signed = who is not None and bool(who.email)
-        body.pop("_may", None)                     # never the page's: what the person may read (premise notes, #403)
-        body.pop("_email", None)                   # ... nor who wrote an intel note (notes.py: the sign-in's)
+        # "_..." is the server's own, never the page's: what the person may read (_may, premise notes #403), who wrote an
+        # intel note (_email, notes.py), the app's site adds (_author, _key, _ctx, #1327)
+        for k in [k for k in body if k.startswith("_")]:
+            del body[k]
         if path in ("/api/cad/stations", "/api/cad/stt-workers") and not signed:
             return _json(403, {"error": "Platform admins only: sign in"})     # a station's keys: never without a verified admin
         try:
