@@ -1358,17 +1358,24 @@ Signing the chosen phone out or revoking it frees the choice, and the hub forget
 phone sends. `my_rig.this_phone` tells a phone which it is. The chosen phone and "not in the rig" are kept across a hub
 restart; a tap that isn't allowed changes nothing.
 
-**At the firehouse first (#1384).** Recommendations use these places, and a phone anywhere else would put the rig
-there. So a phone stands for its rig only once the hub has seen it at the firehouse: two fixes in a row, taken during
-this share, within 150 m of the unit's station (any of ours for a unit with none), and then only once the unit is en
-route or on scene. Neither the tie, "use this phone" nor `in_rig: true` replaces it. Until then `share` stays true, so
-the app goes on sending; a fix is answered `kept: false` and its place is kept nowhere: the unit is drawn by its status,
-as with no phone. Once it counts it holds as long as the share goes on, to another call without a return and on the way
-back. A return by a phone that doesn't count gives no place. It is dropped when the share ends, on "Not in the rig",
-another phone, the tie changed, the switch turned off, or the phone signed out or revoked, and then the phone must be
-seen at the firehouse again. Where the hub can't tell, there is no place. The hub keeps, across a handover, only who,
-which phone, unit and call, since when, and whether it counts yet; never a place. Known limit: a phone at the firehouse
-that doesn't leave with the rig still counts; "Not in the rig" is how it stops.
+**From the firehouse with the rig (#1384).** Recommendations use these places, and a phone anywhere else would put
+the rig there. So a phone gives its rig a place only once it has left the firehouse with it:
+
+1. **Seen there:** two fixes in a row, taken during this share, within 150 m of the unit's station (any of ours for a
+   unit with none).
+2. **Left with it:** two fixes in a row more than 250 m away, having left within 3 minutes before or after the unit
+   went en route (else on scene) on that call.
+
+A phone that got there after the rig had gone, or that stays, never counts by itself on that call. The person's own tap
+("use this phone" or "I'm in the rig", `in_rig: true`), made after it was seen there and once the unit is out, is their
+word, and counts once the phone is away; a tap before it was seen there never does. Until a phone counts, `share` stays
+true, so the app goes on sending; a fix is answered `kept: false` and its place is kept nowhere: the unit is drawn by its
+status, at the firehouse too. Once it counts it holds as long as the share goes on, to another call without a return and
+on the way back. It is dropped when the share ends, on "Not in the rig", another phone, the tie changed, the switch
+turned off, or the phone signed out or revoked. Where the hub can't tell, there is no place: a departure it didn't see
+(more than 2 minutes without a fix, or a handover in between) never counts by itself. The hub keeps, across a handover,
+who, which phone, unit and call, since when, when it left, the tap and whether it counts; never a place. The numbers are
+first guesses, named `FOLLOW_*` in `sizeup/cad/rigs.py`, to be set after real calls.
 
 **Only what was taken while sharing.** A fix counts only if it was taken after the unit was put on the call (for a
 return, the call it is returning from), after the person's last tap, either way, and after the master switch was last
