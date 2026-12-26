@@ -594,11 +594,11 @@ class PreAlerts:
                 return
 
     def _counts(self, inc: dict) -> bool:
-        """A 60 Control page for us (queued from the monitor) or a new emergency event."""
+        """A 60 Control page for us (queued from the monitor) or a new call (emergency or not; never a notice)."""
         auto = inc["source"] in ("60 Control page", "CAD feed")      # a page, or an external CAD feed's (#297)
         if inc["status"] in ("closed", "dismissed") and not auto:
             return False
-        return auto or bool(inc["emergency"])
+        return auto or not self.store.notice(inc["id"])
 
     def match(self, inc: dict | None) -> list[int]:
         """Cad.create / Cad.from_monitor made an event: the open pre-alerts it answers are matched."""

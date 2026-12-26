@@ -1,7 +1,8 @@
 type: object
 description: >
-  The unit an admin tied the signed-in person to, and whether their app should send its location now. The hub decides;
-  the app never does.
+  The unit an admin tied the signed-in person to, or (by: choice, #1380) the one they said they are getting, and
+  whether their app should send its location now. The hub decides; the app never does. A choice's is sent only to the
+  phone that picked it and said yes to sharing (docs/mobile-api.md section 6.2), and only while the pick stands.
 required: [unit_id, name, share, this_phone]
 properties:
   unit_id: {type: string}
@@ -20,3 +21,22 @@ properties:
     description: >
       Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig
       (false). Which phone is chosen is this_phone's to say. A client goes by `share` and reads an unknown reason as none.
+      With response_location also: standby (true), no_firehouse | getting_other | too_long (false).
+  by:
+    type: string
+    enum: [tie, choice]
+    description: "Left out: tie."
+  phase:
+    type: string
+    enum: [on_way, at_firehouse, left, in_rig]
+    description: "Only for a choice, decided by the hub (section 6.2). Read an unknown value as none."
+  ask:
+    type: boolean
+    description: >
+      Only for a choice. True: ask "Are you in <name>?" and send the answer with PUT /api/v1/me/rig/phone. Left out: false.
+  place:
+    description: "Only for a choice: the firehouse they are going to or were at."
+    $ref: ./DutyPlace.yaml
+  incident_id:
+    type: string
+    description: "Only for a choice: the call it was picked for."

@@ -4,7 +4,7 @@ A department member, through the admin: "if a call sits in pending for longer th
 unit sits DP for longer than 5 minutes it flashes". Rules (Settings > Dispatch > Reminders; section "reminders", admins,
 audited as Dispatch):
 
-    pending      an emergency event in Pending (accepted, no unit on it) for min minutes        on, 5 min
+    pending      a call (emergency or not) in Pending (accepted, no unit on it) for min minutes        on, 5 min
     dispatched   a unit in the dispatched status (DP; a third party's Dispatch other too when the
                  units take them in) on a call for min minutes, not responding / on location     on, 5 min
     queued       a page from 60 Control not accepted for min minutes                              off, 3 min
@@ -129,7 +129,7 @@ def in_scope(u: dict, units: str) -> bool:
 
 
 def pending_since(inc: dict) -> float:
-    """When an emergency event became Pending with no unit: accepted, its last unit cleared or reopened, the latest."""
+    """When a call became Pending with no unit: accepted, its last unit cleared or reopened, the latest."""
     at = [inc.get("accepted_at") or inc.get("created_at") or 0.0]
     at += [a["cleared_at"] for a in inc.get("assignments") or () if a.get("cleared_at")]
     at += [e["at"] for e in inc.get("events") or () if e.get("kind") == "reopened"]
@@ -145,7 +145,7 @@ def candidates(cfg: dict, incs: list[dict], units: list[dict], lists) -> list[di
                     "unit": unit, "uid": uid, "status": status, "since": float(since), "after": R[kind]["min"] * 60})
     for inc in incs:
         st, iid, num = inc.get("status"), inc["id"], inc.get("number")
-        if st == "pending" and inc.get("emergency") and R["pending"]["on"] \
+        if st == "pending" and not inc.get("notice") and R["pending"]["on"] \
                 and not any(not a.get("cleared_at") for a in inc.get("assignments") or ()):
             add("pending", pending_since(inc), iid, num)
         if st == "queued" and R["queued"]["on"]:

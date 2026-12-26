@@ -27,6 +27,7 @@ MAX_BODY = 1024
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
 CONSOLE_CALLS = 200              # open calls looked at, newest first
 IID = re.compile(r"[0-9]{1,12}")
+CONSOLE_DEVICE = "console"       # the device an acknowledgement made on the web console is stored under
 
 
 class ResponderService:
@@ -39,6 +40,7 @@ class ResponderService:
         self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
+        self._acks: tuple[list, int, dict] | None = None     # (the incidents and ack_rev it was made from, notice_acks)
 
     def person(self, email: str) -> str:
         """The signed-in person as the module knows them (operators.id)."""
@@ -49,7 +51,8 @@ class ResponderService:
 
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
-        looked at) and who is on duty, names only: no person or device id, no email, nothing of "in the area". Made
+        looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or
+        device id, no email, nothing of "in the area". Made
         once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
         r = self.responders
         key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S))
@@ -65,6 +68,24 @@ class ResponderService:
         if asked is not None and str(asked) not in out["calls"]:
             out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}
         return out
+
+    def console_acknowledge(self, email: str, iid: int) -> dict:
+        """POST /api/cad/notice/<id>/acknowledge (sizeup/cad/api.py): the signed-in person's own, stored as the app's is,
+        so it holds on their phones too. The seq is the time: the console keeps none to retry with."""
+        return self.responders.acknowledge(self.person(email), CONSOLE_DEVICE, iid,
+                                           {"seq": time.time_ns() // 1000, "age_s": 0}, self.cad.store.notice(iid))
+
+    def notice_acks(self, incidents: list[dict]) -> dict:
+        """The console state's `notice_acks` (#1349): {incident id: [{person, name, callsign, at}], earliest first} of the
+        notices among `incidents`. The same object until the incidents or an acknowledgement change."""
+        rev = self.responders.ack_rev
+        kept = self._acks
+        if kept is None or kept[0] is not incidents or kept[1] != rev:
+            got = self.responders.acknowledged([i["id"] for i in incidents if i.get("notice")])
+            out = {str(iid): [{"person": x["person"]["id"], **_name(x["person"]), "at": x["at"]} for x in rows]
+                   for iid, rows in got.items()}
+            kept = self._acks = (incidents, rev, out)
+        return kept[2]
 
     def turn(self) -> None:
         """One look: settle() if the CAD changed since the last, now and then the sweep, then the area's. Never raises,
@@ -110,7 +131,9 @@ class ResponderService:
 
 
 def _name(person: dict) -> dict:
-    return {"name": person["name"], "callsign": person["callsign"] or ""}
+    """Who, for the console: the titles as CadPeople put them on /api/v1's Person (only with profiles on)."""
+    return {"name": person["name"], "callsign": person["callsign"] or "",
+            **{k: person[k] for k in ("company", "rank", "quals") if k in person}}
 
 
 def _shown(calls: dict) -> dict:
