@@ -147,7 +147,7 @@ WRITERS = {"record", "retext", "set_alt", "set_stt", "set_route", "rerun_done", 
            "retag", "prune"}
 # Public methods of Comms that write nothing a row of the Radio page shows (activity: the per-minute counts)
 READERS = {"activity", "activity_rows", "audio_per_day", "context_clips", "corrections_kept", "noted_kept", "emergencies", "events_of", "facets", "for_incidents", "row", "on_source",
-           "id_stats", "kept_for_events", "kept_for_tier", "minute_counts", "page", "policies", "query", "cursor", "source_names",
+           "id_stats", "kept_for_events", "kept_for_tier", "minute_counts", "page", "page_rows", "policies", "query", "cursor", "source_names",
            "rev_for", "sources_seen", "split", "talkgroups",
            "shed_clips", "catchup_tries", "catchup_tries_of", "caught_up", "radio_tg_counts"}         # (the speech-to-text catch-up's, sizeup/sttcatchup.py)
 NOTES = {"touch", "touch_reset", "note_change", "flush_changes", "quiet"}               # the change notes themselves
