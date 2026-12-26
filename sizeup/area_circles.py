@@ -3,6 +3,7 @@ circles only, and at most 20. The district is the smallest polygon around a poin
 named here. Deterministic: the same shapes give the same circles."""
 from __future__ import annotations
 
+import heapq
 import math
 
 SAMPLES = 40                 # grid points across the district's longer side
@@ -74,14 +75,23 @@ def cover(geometry: dict, limit: int) -> list[tuple[float, float, float]]:
             if contains(geometry, lon0 + x / kx, lat0 + y / M_PER_DEG):
                 inside.append((x, y, max(MIN_M, to_edge(x, y) + SLACK_M)))
     left, out = set(range(len(inside))), []
-    while left and len(out) < limit and len(left) > (1 - ENOUGH) * len(inside):
-        def gain(c):
-            x, y, r = c
-            return sum(1 for i in left if math.hypot(inside[i][0] - x, inside[i][1] - y) <= r)
 
-        x, y, r = best = max(inside, key=gain)
-        if not gain(best):
+    def reached(c):
+        x, y, r = c
+        return {i for i in left if (inside[i][0] - x) ** 2 + (inside[i][1] - y) ** 2 <= r * r}
+
+    # a circle's gain only shrinks as others are taken: only the ones at the top are counted again
+    best = [(-len(reached(c)), n) for n, c in enumerate(inside)]
+    heapq.heapify(best)
+    while best and len(out) < limit and len(left) > (1 - ENOUGH) * len(inside):
+        _, n = heapq.heappop(best)
+        got = reached(inside[n])
+        if best and len(got) < -best[0][0]:
+            heapq.heappush(best, (-len(got), n))
+            continue
+        if not got:
             break
-        left -= {i for i in left if math.hypot(inside[i][0] - x, inside[i][1] - y) <= r}
+        left -= got
+        x, y, r = inside[n]
         out.append((round(lat0 + y / M_PER_DEG, 5), round(lon0 + x / kx, 5), float(round(r))))
     return out

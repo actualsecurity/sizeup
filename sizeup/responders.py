@@ -1107,6 +1107,7 @@ class Responders:
     def area(self, me: str, device: str) -> dict:
         """GET /api/v1/area, without server_time and rev: who is in, my own sharing, what to watch."""
         people = self.people.active()
+        regions = self.regions()                 # (not under the lock: the first time takes a moment)
         with self._area_lock:
             values = self._load()[0]
             items = []
@@ -1115,7 +1116,7 @@ class Responders:
                 if v and v["inside"] and p in people:
                     items.append({"person": people[p], "reported_at": v["at"], "expires_at": v["at"] + AREA_S})
             items.sort(key=lambda x: x["person"]["id"])
-            return {"items": items, "mine": self._mine(me, device), "boundary": None, "regions": self.regions(),
+            return {"items": items, "mine": self._mine(me, device), "boundary": None, "regions": regions,
                     "last_seq": self._area_seq(me, device)}
 
     def regions(self) -> list[dict]:
