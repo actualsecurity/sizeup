@@ -70,7 +70,7 @@ allOf:
         type: array
         maxItems: 50
         description: >
-          The 60 Control pages of this call, oldest first (#1271). Optional, and not served yet: absent means the hub
+          The 60 Control pages of this call, oldest first (#1271). Optional: absent means the hub
           does not say, [] that there is no page. A page is listed only where the person sees it on the console: one
           a person took off the call, or whose radio row `radio` would leave out, is not. Every text is scrubbed as the
           radio rows' is. The call's rev covers this list.
