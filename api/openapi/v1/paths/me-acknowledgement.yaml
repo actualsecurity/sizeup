@@ -1,0 +1,78 @@
+put:
+  operationId: putMyAcknowledgement
+  summary: Acknowledge a notice
+  description: >
+    The signed-in person has seen a notice (#1349). Never taken back; sending it again, from any phone, changes nothing
+    but the time, which is the earliest tap's. A kind of its own: it is not an answer, is never listed or counted among the responders,
+    and changes nothing of the incident's status or its units. Served behind the `responders` feature.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The incident's id.
+      schema: {type: string, pattern: "^[0-9]{1,12}$"}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/AcknowledgementWrite.yaml
+        example:
+          $ref: ../examples/AcknowledgementWrite.yaml
+  responses:
+    "200":
+      description: It is recorded, now or before.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/AcknowledgementResult.yaml
+          example:
+            $ref: ../examples/AcknowledgementResult.yaml
+    "400":
+      description: "A body that is not the schema's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No such incident, or mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "The event is closed or dismissed (call_closed), or is not a notice now (not_notice): drop it, nothing was recorded. A retry of one already recorded answers 200."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
