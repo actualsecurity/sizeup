@@ -486,6 +486,8 @@ LEASE = dict(ttl=1.0, safety=0.4, grace=0.3)        # holder: 0.6 s after a rene
 # loaded CI runner starving the process for over 0.6 s doesn't fence it (2026-12-02: a Litestream-restart test fenced
 # in its drain on a busy shard, "the lease wasn't renewed in time", exit 3).
 ROOMY_LEASE = dict(ttl=4.0, safety=1.0, grace=0.3)
+# For tests where every change of leader is a release: no lease can run out, however long the runner stalls.
+ENDLESS_LEASE = dict(ttl=600.0, safety=1.0, grace=0.3)
 
 
 class Task:
@@ -689,18 +691,27 @@ def test_a_new_task_that_never_gets_warm_is_never_healthy_and_the_old_one_carrie
 
 
 def test_a_new_task_that_fails_before_writing_hands_back_and_the_old_one_takes_it_back(world, tmp_path):
-    a = Task(world, "A", tmp_path).start()
+    # RETAKE_S: A takes nothing back until B has given up (a starved B would otherwise find the lock already retaken);
+    # the other bounds are out of the way, so only that order decides
+    a = Task(world, "A", tmp_path, lease=ENDLESS_LEASE, RETAKE_S=1e9, OVERLAP_S=600.0, STOP_TIMEOUT_S=600.0,
+             APP_READY_S=60.0)
+    ahead = [0.0]                                             # A's supervisor's clock, moved on by the test
+    a.sup.mono = lambda: time.monotonic() + ahead[0]
+    a.start()
     until(lambda: a.sup.role == "active")
-    b = Task(world, "B", tmp_path).start()
+    b = Task(world, "B", tmp_path, lease=ENDLESS_LEASE).start()
     until(lambda: b.sup.role == "standby" and b.sup.warm())
     b.env.quick_check = lambda path: "*** in database main ***"     # B's copy is bad: it never starts writing
     a.sup.on_term()
     until(lambda: b.code is not None, what="B gives up")
+    a.sup.t["RETAKE_S"] = 0.0
     assert b.code == 1 and "replicate" not in b.env.calls and "app" not in b.env.calls
     until(lambda: a.sup.role == "active" and "A" in world.alive["app"], what="A takes it back")
     assert any("taken back" in e for e in a.sup.events) and a.leader_file.exists()
     assert world.s3.doc()["holder"] == "A" and world.s3.doc()["generation"] == 3   # A 1, B 2, A 3
+    ahead[0] = a.sup.t["STOP_TIMEOUT_S"] - a.sup.t["REDRAIN_S"]      # as late as that after the SIGTERM
     assert a.wait(10) == 0                                    # it drains again before ECS's SIGKILL
+    assert any("draining again before ECS stops this task" in e for e in a.sup.events)
     assert world.s3.doc()["state"] == "released" and world.violations == []
 
 

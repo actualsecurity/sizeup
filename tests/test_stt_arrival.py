@@ -184,16 +184,28 @@ def test_the_stt_input_follows_its_event_at_once_not_at_the_lanes_next_look(tmp_
     and a GPU worker's audio request waited out the hub's 2 s for it (#678). Its look here is 60 s: only the wake can
     send it within the test's wait."""
     from sizeup.cloud import station as station_mod
-    monkeypatch.setattr(station_mod, "STT_LANE_LOOK_S", 60.0)
+    monkeypatch.setattr(station_mod, "STT_LANE_LOOK_S", 600.0)
     hub = TimedHub(["p25_systems", "stt_input"])
     st = offline_station(tmp_path, client=hub)
+    waiting, wake_wait = threading.Event(), st.link._stt_wake.wait
+
+    def noted_wait(timeout=None):                    # set: the lane goes to wait with an event and an input queued
+        if st.link.outbox.pending()[0] and st.link.outbox.stt_pending()[0]:
+            waiting.set()
+        return wake_wait(timeout)
+    st.link._stt_wake.wait = noted_wait
     try:
+        # An event waits before the input is made: a transmission's input is queued before its own event, and the lane
+        # could take it in between
+        st.link.outbox.add("note", {"id": "waiting"})
         t = _transmission(st, "FG1-1790000000777", "FG1", voice(1.0, seed=3), True, eng="aws")
-        assert wait(lambda: stt_rows(st, t.id), 10)
-        time.sleep(0.3)                              # the lane is in its wait now (an event in the outbox)
+        assert wait(lambda: stt_rows(st, t.id) and queued(st, "traffic", t.id), 10)
+        waiting.clear()
+        st.link._stt_wake.set()                      # one more look, so that its wait is one we see
+        assert waiting.wait(10)
         assert hub.stt_posts == []
         hub.down = False
-        assert wait(lambda: hub.stt_at, 20)
+        assert wait(lambda: hub.stt_at, 60)
         assert hub.events_at and hub.stt_at[0] >= hub.events_at[0]
         assert st.link.status(talkgroups=False)["stt_input"]["wake_on_ack"] is True     # (what the hub's waits go by)
     finally:
@@ -325,50 +337,46 @@ def test_the_lane_order_is_an_index_and_never_a_pass_over_the_flac(tmp_path):
 
 
 def test_an_event_never_waits_on_a_full_stt_lane(tmp_path):
-    """The emergency button's add() while the lane's sender picks its batch over ~86 MB of FLAC: the outbox's lock is
-    only ever held for one small read. Medians (robust under a loaded CI): the old sort of the whole lane under the
-    lock held it ~20 ms each time here (p95 add() ~21 ms; 105 ms on the station's i5)."""
+    """The emergency button's add() shares the outbox's lock with the lane's sender picking its batch over ~86 MB of
+    FLAC, so what the sender does under that lock is all an event can ever wait for: one small read at a time, never a
+    pass over the lane's rows. Checked on the statements it really runs, not by timing them (#813: a latency limit
+    failed on a loaded machine). The old sort of the whole lane under the lock held it ~20 ms each time here."""
     ob = Outbox(tmp_path / "o.sqlite", max_audio_bytes=300 * 1024 * 1024)
     blob = np.random.default_rng(1).integers(0, 256, 48_000, dtype=np.uint8).tobytes()
     for k in range(1800):                                                       # every priority, fresh and stale
         ob.add_stt({"id": f"X-{k}"}, blob, {}, prio=k % 4, at=time.time() - 3600 + k)
 
-    class Timed:
+    class Recorded:
         def __init__(self, lock):
-            self.lock, self.holds, self.t0 = lock, [], 0.0
+            self.lock, self.holds, self.open = lock, [], None
 
         def __enter__(self):
             self.lock.acquire()
-            self.t0 = time.perf_counter()
+            self.open = []
 
         def __exit__(self, *exc):
-            if threading.current_thread().name == "lane":
-                self.holds.append(time.perf_counter() - self.t0)
+            self.holds.append(self.open)
+            self.open = None
             self.lock.release()
-    ob._lock = timed = Timed(ob._lock)
-    stop, batches = threading.Event(), [0]
+    ob._lock = lock = Recorded(ob._lock)
+    outside = []
 
-    def sender():
-        while not stop.is_set():
-            assert len(ob.stt_batch()) >= 1
-            ob.stt_pending()
-            batches[0] += 1
-    t = threading.Thread(target=sender, name="lane", daemon=True)
-    t.start()
-    lat = []
-    try:
-        for k in range(200):
-            t0 = time.perf_counter()
-            ob.add("alarm", {"id": f"FG1-{k}", "emergency": True})
-            lat.append(time.perf_counter() - t0)
-            time.sleep(0.002)
-    finally:
-        stop.set()
-        t.join(10)
-    holds, lat = sorted(timed.holds), sorted(lat)
-    assert batches[0] >= 5 and len(holds) > 50
-    assert holds[len(holds) // 2] < 0.003, holds[len(holds) // 2]
-    assert lat[len(lat) // 2] < 0.005, lat[len(lat) // 2]
+    def ran(sql):
+        (outside if lock.open is None else lock.open).append(sql)
+    ob.db.set_trace_callback(ran)
+    batch = ob.stt_batch()
+    assert len(batch) > 1 and ob.stt_pending()[0] == 1800
+    ob.db.set_trace_callback(None)
+    assert outside == []                                                        # every read is under the lock ...
+    reads_flac = [h for h in lock.holds if any("flac" in q.split("FROM")[0] for q in h)]
+    assert len(reads_flac) >= len(batch)                                        # ... each row's FLAC on its own
+    assert all(len(h) == 1 for h in reads_flac), reads_flac
+    for q in {q for h in lock.holds for q in h}:
+        plan = [r[-1] for r in ob.db.execute("EXPLAIN QUERY PLAN " + q)]
+        # by its row number, or from the index alone: never the table's rows gone through, never a sort
+        assert all("USING INTEGER PRIMARY KEY (rowid=?)" in p or "USING COVERING INDEX" in p for p in plan), (q, plan)
+    ob.add("alarm", {"id": "FG1-1", "emergency": True})                         # (the lock was let go)
+    assert [r["data"]["id"] for r in ob.batch()] == ["FG1-1"]
 
 
 def test_too_long_or_failed_pre_alerts_arent_pressure_drops():
