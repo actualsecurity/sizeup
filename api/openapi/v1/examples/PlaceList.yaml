@@ -1,0 +1,5 @@
+items:
+  - {id: eyJ2IjoxfQ, kind: address, label: 100 Example Ave, detail: "", town: Exampleton, lat: 41.5, lon: -73.5, approximate: false}
+  - {id: eyJ2IjoyfQ, kind: place, label: Example School, detail: 200 Example Ave, town: Exampleton, lat: 41.501, lon: -73.5, approximate: false}
+number_needed: false
+server_time: 1767225800.0

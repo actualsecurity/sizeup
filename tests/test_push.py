@@ -1843,3 +1843,25 @@ def test_settings_is_told_each_phones_alert_setup_in_one_read(hub, monkeypatch):
     assert [hub.svc.working(d) for d in ("ok", "off", "gone", "old")] == [True, False, False, False]
     hub.svc.active = lambda: False
     assert hub.svc.setups() is None
+
+
+def categories(hub):
+    return [p["aps"].get("category") for _, p, _ in hub.sns.sent]
+
+
+def test_an_open_calls_alert_can_be_answered_only_while_the_hub_takes_answers(hub):
+    hub.phone()
+    first = hub.call()
+    hub.tick()
+    assert categories(hub) == [None]                   # `responders` off: no button the hub would refuse
+    hub.svc.respond = lambda: True
+    hub.cad.store.update_incident(first, {"address": "14 Example St"}, "x")
+    hub.tick()
+    assert categories(hub)[-1] == "call" and "sound" not in hub.sns.sent[-1][1]["aps"]
+    mayday(hub)
+    hub.tick()
+    assert categories(hub)[-1] is None                 # no other kind
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (first,))
+    hub.tick()
+    assert categories(hub)[-1] is None and hub.sns.sent[-1][1]["sizeup"]["phase"] == "ended"

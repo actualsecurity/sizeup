@@ -42,6 +42,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
+- **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
+  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257-spec-only)).
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -770,6 +772,17 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | APNs priority | 10 | 10 | 5 |
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
+
+**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call, on the new alert and on
+each change (a change replaces the notification, and its buttons with it). It is absent on an ending, a drill, a test
+alert and every other kind, and on everything while the `responders` feature is off, so nobody gets a button the hub
+would refuse. Every account that can be sent a call may answer it (the `read` role).
+
+The app registers the category `call` with three actions, To station, To scene and Not coming, which work on the lock
+screen and on an Apple Watch. Each sends `PUT /api/v1/me/incidents/{sizeup.incident}/response` (section on responder
+status): no other write. So the app must be able to read its token while the phone is locked. A call that closed
+meanwhile answers `409 call_closed`; the app says the answer was not recorded. An answer that could not be sent is said
+so too, never dropped silently. An app without the category shows the alert as before.
 
 `content-available: 1` goes with every `dispatch`, `emergency` and `aircraft` push, changes and ends too: iOS then also
 wakes the app, which reads the call again for its lock screen card. iOS doesn't after a force-quit or with Background App
@@ -1800,6 +1813,30 @@ It holds what changes how a crew arrives or works, and nothing else:
   An empty list is worded "none reported by 511NY, Thruway", never "clear".
 - **Not in it:** trains approaching (the MTA feed is read only while someone looks), village road notices and project
   lists (no dates), tides, vessels, aircraft, cameras, and the other GIS hazards of #797.
+
+### 10.2.1 Look-up: a size-up with no call (#1257, spec only)
+
+For a call that comes in by phone or radio before it is in the system, for a wrong address, and for learning buildings.
+`GET /api/v1/places?q=` searches; `GET /api/v1/places/size-up?id=` gives one result's notes, pre-plan points, hydrants,
+building and earlier calls, in the shapes of the incident's detail and size-up. A device, the `lookup` flag (off by
+default), the `read` role.
+
+- **`around` (#1262) and `documents` (#1256) too**, each behind its own flag and in the shapes of the incident's
+  size-up: a call not yet in the system gets the weather, the roads in and the building's plans.
+- **The same sources as the console:** the place search behind `/api/cad/places` (the gazetteer in memory, the
+  department's place names), the address keys behind History here, premise notes and pre-plan points with their role
+  rules. No outside geocoder, at any keystroke.
+- **A street alone is no result:** a size-up at an arbitrary point of it would read as facts about an address.
+- **Our district first**, whatever else matches better elsewhere. Spelling is corrected only when nothing matches as
+  typed, so a right address is never "corrected".
+- **Never more than a role sees:** the console's place search, History here and premise notes are open to anyone signed
+  in, by role for notes and points; site documents follow §5.2's rule. The radio log is not served. A place name's
+  internal note is not sent by the search.
+- **Address history is sensitive.** Per person, over all their devices: 30 different places in 10 minutes, 150 in a day
+  (the numbers are the admin's to change); a place already opened that day is free. Each place opened is a line in the
+  person's activity (kind `search`, at most once in 10 minutes for the same place), readable by them and the platform
+  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address.
+- **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
 ### 10.3 Responder status and duty (#567)
 
