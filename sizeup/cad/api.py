@@ -131,7 +131,7 @@ POST /api/cad/profile                     {company: id | ""}: the signed-in pers
 GET  /api/cad/settings/export             every setting as one JSON file (edits, run cards, operators)
 GET  /api/cad/settings/audit?section=     every Settings change (who, section, key, old -> new), newest first
 POST /api/cad/settings/<section>          {action, ..., operator?}: event_types | event_subtypes | dispositions |
-                                          received_via | unit_statuses | event_class | type_subtypes | geo_town_order | units |
+                                          received_via | unit_statuses | event_class | event_notice | type_subtypes | geo_town_order | units |
                                           places {action: set, name, aliases?, place: {label, lat, lon, sub?}, note?} |
                                           {action: delete, key}: the department's own place names (#67) |
                                           local_addresses {action: set, address ("189-1/2 Example St"), lat,

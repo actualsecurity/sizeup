@@ -2368,6 +2368,7 @@ class Store:
         for r in by.values():
             r["events"] = r["events"][-max_events:]
             r["town"] = self.lists.event_town(r)
+            r["notice"] = self.lists.is_notice(r["type"], r.get("subtype") or "", r["emergency"])     # (#1349)
             r["joint_call"] = self.lists.joint_call(r)      # "Rye Brook": their call (their units first)
         return list(by.values())
 
@@ -2395,7 +2396,8 @@ class Store:
         if not rows:
             return rows
         ids = json.dumps([r["id"] for r in rows])
-        by = {r["id"]: dict(r, emergency=bool(r["emergency"]), assignments=[], events=[], dispatches=[], radio_key=None)
+        by = {r["id"]: dict(r, emergency=bool(r["emergency"]), assignments=[], events=[], dispatches=[], radio_key=None,
+                            notice=self.lists.is_notice(r["type"], r.get("subtype") or "", bool(r["emergency"])))
               for r in rows}
         for a in self.q("SELECT a.incident_id, a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, "
                         "u.name, u.status FROM assignments a JOIN units u ON u.id = a.unit_id "

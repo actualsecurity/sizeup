@@ -1809,7 +1809,7 @@ rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
 
-**Notices (#1349, spec only).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
+**Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
 then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
 `notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. An emergency is
 never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
