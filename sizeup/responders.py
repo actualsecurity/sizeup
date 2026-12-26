@@ -84,9 +84,11 @@ SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
 BLOB_TRIES = 5
 WRITE_WAIT_S = 8.0                  # a report waits this long for this hub's other writes of the area object
-# Requests writing it or waiting to, each holding one of the app API's 8 request slots; the next is told 503 at once,
-# so that a store that hangs can't take them all (as limits.STORE_READS)
+# Requests writing it or waiting on the writer's lock, each holding one of the app API's 8 request slots. The next waits
+# this long for one of these places, which covers everyone arriving together, and then is told 503: a store that hangs
+# keeps WRITERS slots for as long as it does, and any more only this long.
 WRITERS = 4
+PLACE_WAIT_S = 2.0
 BUSY_RETRY_S = 2
 
 SCHEMA = (
@@ -1197,7 +1199,7 @@ class Responders:
     def _save(self, edit: Callable[[dict], None], request: bool = True) -> None:
         """edit(state) applied and written by compare-and-swap; expired values and ended duties go with every write."""
         self._leader()
-        if request and not self._writers.acquire(blocking=False):
+        if request and not self._writers.acquire(timeout=PLACE_WAIT_S):
             raise Busy("the area is busy: try again")
         try:
             if not self._write_lock.acquire(timeout=WRITE_WAIT_S):

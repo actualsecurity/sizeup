@@ -456,19 +456,19 @@ def test_the_duty_rev_is_keyed_by_the_process(hub, monkeypatch):
     assert changelog.DutyFollow(reads, lambda feature: True)({}) != before       # one change: the apps read again
 
 
-def test_twenty_reports_at_once_are_all_taken_in_the_end(hub):
+def test_twenty_reports_at_once_are_all_taken(hub):
     class Slow(type(hub.blob)):
         def __init__(self):
             super().__init__()
             self.mu = threading.Lock()
 
         def get(self):
-            time.sleep(0.005)
+            time.sleep(0.03)                # (a healthy store: 30 ms a call)
             with self.mu:
                 return super().get()
 
         def put(self, data, tag):
-            time.sleep(0.005)
+            time.sleep(0.03)
             with self.mu:
                 return super().put(data, tag)
 
@@ -478,14 +478,10 @@ def test_twenty_reports_at_once_are_all_taken_in_the_end(hub):
     refused = []
 
     def report(n):
-        for _ in range(200):                    # (as a phone does: told busy, it sends again)
-            try:
-                return hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": next(seqs), "age_s": 0})
-            except R.Busy:
-                time.sleep(0.02)
-            except R.ResponderError:
-                return
-        refused.append(n)
+        try:                                    # (once, as a phone that has no timer does)
+            hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": next(seqs), "age_s": 0})
+        except R.ResponderError as e:
+            refused.append(e)
 
     seqs = itertools.count(100)
     threads = [threading.Thread(target=report, args=(n,)) for n in range(20)]
@@ -543,24 +539,27 @@ def test_a_store_that_hangs_holds_only_a_few_of_the_apps_request_slots(hub):
 
     hub.blob.get = get
     answers = []
+    started = time.monotonic()
 
     def report():
         try:
             hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": hub.nxt(None), "age_s": 0})
             answers.append("taken")
         except R.Busy as e:
-            answers.append(e.retry_after_s)
+            answers.append((e.retry_after_s, time.monotonic() - started))
 
     threads = [threading.Thread(target=report) for _ in range(8)]
     for t in threads:
         t.start()
     inside.wait(10)
-    for _ in range(200):
+    for _ in range(300):
         if len(answers) >= 8 - R.WRITERS:
             break
         time.sleep(0.02)
-    at_once = list(answers)
+    turned_away = list(answers)
     hangs.set()
     for t in threads:
         t.join(30)
-    assert at_once == [R.BUSY_RETRY_S] * (8 - R.WRITERS)
+    # the extra ones gave their request slots back after about PLACE_WAIT_S, while the store still hung
+    assert [a for a, _ in turned_away] == [R.BUSY_RETRY_S] * (8 - R.WRITERS)
+    assert all(R.PLACE_WAIT_S - 0.1 <= took < R.PLACE_WAIT_S + 2 for _, took in turned_away), turned_away
