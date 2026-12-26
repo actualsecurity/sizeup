@@ -1,0 +1,28 @@
+type: object
+description: A person getting a rig. Not a unit, and no part of any recommendation, status or time.
+required: [person, rig, incident_id, place, state, lat, lon, at, stale]
+properties:
+  person:
+    $ref: ./Person.yaml
+  rig:
+    $ref: ./RigRef.yaml
+  incident_id: {type: string}
+  place:
+    $ref: ./DutyPlace.yaml
+  state:
+    type: string
+    enum: [on_way, at_firehouse]
+    description: Read an unknown value as other, and draw no marker for it.
+  lat: {type: [number, "null"], description: "Null at_firehouse: no place is served there."}
+  lon: {type: [number, "null"]}
+  at: {type: [number, "null"], description: "When the place was true, hub clock; null with no place."}
+  stale: {type: boolean, description: "A place over 60 s old."}
+allOf:
+  - if:
+      properties:
+        state: {const: at_firehouse}
+    then:
+      properties:
+        lat: {type: "null"}
+        lon: {type: "null"}
+        at: {type: "null"}

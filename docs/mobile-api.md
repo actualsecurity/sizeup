@@ -1334,7 +1334,8 @@ until an admin also turns the master switch on in Settings and ties a person to 
 track point every 30 s. Now: an admin ties one signed-in **person** to one unit in Settings (nobody by default, one person
 a unit, taken away with one click); the request names no unit; and **no track is kept**. It is also the one exception to
 D5's "no position from a member's phone": a person tied to a unit, while that rig is on a call. **A person not tied to a
-unit never sends a location.**
+unit sends a location only by their own choice of a rig ([§6.2](#62-location-from-the-rig-choice-1380), a feature of
+its own).**
 
 | Endpoint | What |
 |---|---|
@@ -1401,6 +1402,170 @@ straight-line estimate.
 `If-None-Match`. Places are in no other answer, so a moving rig changes neither the snapshot's `rev` nor a call's.
 
 **Not verified:** anything on a real phone: background delivery, battery, and App Review.
+
+### 6.2 Location from the rig choice (#1380)
+
+Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
+rig, stands for the rig as a tied phone does (6.1). **Spec only.**
+
+**Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
+the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
+stays the department's one off switch. Nothing is switched on for a person: their own yes is all it takes. Without the
+feature, or with an older hub or app, the choice works as today.
+
+**One sharing machine.** The app gets no second one. It is told `my_rig` as in 6.1, sends the same
+`PUT /api/v1/me/rig/position`, obeys the same `share`, and says "in the rig" or not with the same
+`PUT /api/v1/me/rig/phone`. The hub decides the phase. One route is new:
+
+| Endpoint | What |
+|---|---|
+| `PUT /api/v1/me/rig/sharing` | new: my yes or no to sharing my location while responding |
+| `GET /api/v1/snapshot` | optional `rig_sharing` (`unasked`, `on`, `off`) and, for a choice, `my_rig` |
+| `PUT /api/v1/me/incidents/{id}/response` | the answer may carry `my_rig`, so the app starts at once |
+| `PUT /api/v1/me/rig/position`, `.../rig/phone` | unchanged requests; `phase` and `ask` in what comes back |
+| `GET /api/v1/rigs` | optional `people`: who is on the way or at a firehouse |
+
+**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1 only: they are not
+asked, never listed and never stand for another rig.
+
+**Consent.** `rig_sharing` is in the snapshot only for those people. At `unasked` the app asks, once, after the first
+rig is picked ("Share your location while responding?"), and says what is shared, when, and who sees it. It can be
+changed later in the app.
+
+- **Kept** in `hub.sqlite`, the current value only, one row a phone. A new phone is asked again.
+- **Yes** is for the phone that says it. **No takes back every phone of the person**, at once: the hub forgets the
+  places, takes them off the list and answers `share` false. The app stops reading the location at the tap, whether or
+  not the hub can be reached, and repeats the no until the hub has it. Writes go one at a time, in the order tapped.
+- Deactivating the person or revoking the phone removes it, and ends sharing at once.
+- Because only an app that knows this can say yes, **an older app is never sent a choice's `my_rig`.**
+
+**What starts it.** The person's own standing answer on an open call is responding to the station with a `rig`, sent by
+hand, from a phone whose sharing is `on`. That phone, and no other, is the one. Never "to station" alone, an `auto`
+answer or an answer from the lock screen (the app isn't open). The firehouse is the answer's `place`, else the rig's
+home station; with neither, nothing is shared. With two such answers on two calls, the later tap counts. The app starts
+reading only while it is open and then goes on with the screen locked (6.1). Fixes count only from taken after the
+pick, the yes and the switch.
+
+**Phases** (`my_rig.phase`). "At" is two fixes in a row within 150 m of that firehouse, "away" two in a row farther
+than 250 m. The rig is "out" when its status is en route or on scene on the picked call, never when only dispatched or
+assumed on it.
+
+| `phase` | When | What others see |
+|---|---|---|
+| `on_way` | from the pick until at the firehouse | in `people`, with the place |
+| `at_firehouse` | at it, or the person answered `arrived` | in `people`, at that firehouse, **no place** |
+| `left` | was at it, is away, and the hub doesn't know they are in the rig | nothing |
+| `in_rig` | below | the rig, where this phone is (not listed in `people`) |
+
+**At the firehouse the phone goes on sending, and the hub serves no place:** others see only that the person is there.
+`share` is true in every phase, since the phone's fixes are how the hub sees it leave, and iOS would not let an app in
+the background start again.
+
+**"In the rig" only after the firehouse.** A phone gives a rig's place only if the hub has seen it at the firehouse on
+this call: two fixes in a row there, at least 5 s apart. Neither an `arrived` answer nor a yes replaces that; a yes from a phone never seen
+there changes nothing. Such a person stays `on_way` (or `at_firehouse`, by their answer) until it ends, and is never
+asked. A phone that has been seen there is `in_rig` only once it is away from it, and then either:
+
+- by the hub, when it left within 3 minutes before or after the rig went en route (the assignment's en route time
+  only: on scene with none recorded never does this by itself). Not for one that got there after the rig had gone, or
+  stayed (also when an en route time entered later shows it); and not for a departure the hub didn't see (more than 2
+  minutes without a fix, or a handover in between);
+- or by the person's own `in_rig: true`, made after being seen there and once the rig is out.
+
+**The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
+`reason` not `standby`, no tap of theirs), the app raises a notification of its own, "You're shown as <rig>", with a
+**Not in the rig** button that works on a locked phone. No push is involved.
+
+**The rig says otherwise.** A phone `in_rig`, however it got there, stops being used for the rig at once, and goes to
+`left` with `ask` true, when:
+
+- the rig is on scene and two fixes in a row are more than 500 m from the call (not checked for a call with no map
+  point);
+- the rig is reported back in quarters and two fixes in a row are more than 250 m from its firehouse, or the report
+  comes while the newest fix is. That report ends the rig's share as in 6.1, so a yes feeds nothing unless the rig
+  shares again (the status set right, or another call).
+
+A yes after that is the person's word: the same report is not held against them again.
+**"Are you in <rig>?"** (`ask: true`). The hub never guesses. Of a phone it has seen at the firehouse, it asks when:
+
+- the phone has left and no en route or on scene status came within 3 minutes, or the rig had been out longer than that
+  already, or the rig is only assumed or dispatched;
+- a rig this phone is in is put on a call other than the one picked (until answered, this phone does not give its place).
+
+The question is on the screen only; the app may raise its own notification, the hub sends no push. A yes is `in_rig:
+true`. **A tap on "Not in the rig" always wins.** It is `in_rig: false`, after which the hub neither asks nor finds any
+phone of that person in that rig on that call, whatever they pick again (only their own yes undoes it), and sharing
+ends (`share` false, `reason` `not_in_rig`, and "I'm in the rig" stays offered as in 6.1). The app offers both buttons
+`at_firehouse`, `left` and `in_rig`, not `on_way`. If `left`, a question nobody answers for 15 minutes ends the share.
+A yes about a rig on another call moves `incident_id` to that call.
+
+**The rig's place.** A phone `in_rig` is one more source in `Cad.positions`, under 6.1's rules for which fixes are
+taken and for when the unit shares (`on_call`, `returning`, ended by two fixes at its station, at most 6 h on a call and
+60 min after clearing). A yes for a rig not yet put on the call is kept and feeds nothing until it is.
+
+- **A tie or a vendor's feed goes before.** While the hub holds a place from one, the choice's is not used; the phone
+  goes on sending and takes over if that one ages out (300 s).
+- **A tied person who picks another rig** (someone whose tie is E99 answers with L99) stops their tie: E99 shares
+  nothing from their phone while that answer stands on an open call (`reason` `getting_other`). Nothing starts for L99.
+- **Two people in one rig:** the first `in_rig` gives the place; the other stands by (`share` true, `reason`
+  `standby`), and takes over when the first is over 60 s old or says no. Both fresh and more than 300 m apart, after
+  their accuracies: neither is used and both are asked, until one says no, or one says yes (the latest yes is used).
+- **Another rig picked:** the old place goes at once and the new pick starts over at `on_way`. The same firehouse is
+  seen again by the next two fixes.
+
+**Ends.** Before `in_rig`: not coming, to the scene, Undo (`withdrawn`), another rig (starts over), the call closed or
+dismissed, the rig out of service, `on_way` 45 minutes after the pick, and every phase 60 minutes after it.
+Once `in_rig`, those times and the call's close no longer apply (also while asked about another call): the rig's own
+ends above do, a changed answer, and "Not in the rig"; closing the call starts the way back.
+Always: the sharing taken back, either switch off, the person deactivated, the phone signed out or revoked. When a
+choice no longer stands, `my_rig` is null and the position answer is `share` false.
+
+**People on the way, for the map.** `GET /api/v1/rigs` gains `people`, a list of its own, **never among `items`**:
+the person (name, callsign), the rig they are getting, the call, the firehouse, `on_way` or `at_firehouse`, and for
+`on_way` the place and when it was true. Stale after 60 s; off the list after 300 s without a fix. `rev` covers it. The
+console's map gets the same list in the answer it already reads for live rig places, only while the feature is on; its
+marker is a person's, not a unit's.
+
+**Following changes.** Nothing new on the change stream or in the change log: a map on screen already asks for
+`/api/v1/rigs` every 5 s with `If-None-Match`, and nothing else shows these people. The phone sharing learns its phase
+from each position answer, and from the snapshot it reads anyway.
+
+**No effect on dispatch.** A place of someone `on_way`, `at_firehouse` or `left` is held apart from `Cad.positions`
+and reaches no recommendation, unit status, route, arrival time or chronology. It changes no answer either:
+`at_firehouse` does not mark them `arrived`. Only `in_rig` feeds the rig, as a tied phone does.
+
+**What is kept.** The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
+logs, activity, audit, the change log, pushes or machine feeds, and it is dropped when its phase ends. In `hub.sqlite`:
+the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the marks "seen at the firehouse" and
+"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends.
+
+**Handover.** Choices, taps and two marks survive, "seen at the firehouse" and "in the rig" (person, phone, rig, call,
+since when); places do not. A deploy during a call does not ask the crew again: a phone marked in the rig is `in_rig`
+and gives the rig's place at its next fix, and the guards above apply as before. One marked only as seen at the
+firehouse is `left` or `at_firehouse` again by its next fixes, and its departure, if the hub had seen it, is kept with
+the mark (a time, no place). A standby answers writes with 503 and the app sends the
+next fix.
+
+**Limits.** As 6.1: every 5 to 10 s moving, 30 s stopped, at most 10 fixes a request, nothing older than 300 s or less
+accurate than 100 m, at most one in 2 s for a phone, a jump refused once. The numbers of this section are **first
+guesses, to be set after real calls,** and the hub holds them as named constants in one place (6.1 uses the same):
+
+| Constant | Value | What |
+|---|---|---|
+| `FOLLOW_AT_M` | 150 m | at the firehouse |
+| `FOLLOW_AWAY_M` | 250 m | away from it |
+| `FOLLOW_FIXES` | 2 | fixes in a row that settle at, away or contradicted |
+| `FOLLOW_BETWEEN_S` | 5 s | the least between those fixes' times |
+| `FOLLOW_WENT_OUT_S` | 3 min | the rig going out, either side of the phone leaving |
+| `FOLLOW_GAP_S` | 2 min | the longest silence across a departure that still tells when it was |
+| `FOLLOW_ON_WAY_S` | 45 min | on the way, from the pick |
+| `FOLLOW_PICK_S` | 60 min | a pick that never reached "in the rig" |
+| `FOLLOW_ASK_S` | 15 min | an unanswered question after leaving |
+| `FOLLOW_APART_M` | 300 m | two phones in one rig too far apart |
+| `FOLLOW_SCENE_M` | 500 m | from the call with the rig on scene |
+
+**Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
+the department's firehouses and calls.
 
 ---
 
@@ -1475,7 +1640,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
