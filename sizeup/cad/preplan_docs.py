@@ -537,8 +537,6 @@ class PreplanDocs:
                  "building_ref": None}
         try:
             mime = docfiles.sniff(data)
-            if mime != "application/pdf":
-                docfiles.clean_image(data, mime)                 # refused here when it isn't a whole picture
             p = self._prepare(f["kind"], mime, data, page)
         except docfiles.Refused as e:
             raise CadError(str(e)) from None

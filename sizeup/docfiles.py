@@ -44,6 +44,12 @@ MAX_SIDE = 20000                 # an image's width or height, at most
 MAX_PIXELS = 100_000_000         # and its pixels (a browser decoding a bomb)
 MAX_PX = 4096                    # a plan's longer side, rendered or scaled (every iPad's WebGL takes 4096)
 RENDER_S = 45.0                  # the child process, at most
+# a picture's parts, at most (photos, scans and progressive JPEGs have tens; a PNG of 64 MB in 8 KB chunks has 8,192)
+MAX_SEGMENTS = 4000
+MAX_CHUNKS = 65_536
+FILL = re.compile(rb"\xff+")
+SCAN_END = re.compile(rb"\xff(?=[^\x00\xd0-\xd7\xff])")        # the next marker after a scan's data
+TOO_MANY = "image: too many parts in the file: save it again as a plain JPEG or PNG"
 
 
 class Refused(ValueError):
@@ -107,13 +113,13 @@ def clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
     if data[:2] != b"\xff\xd8":
         raise Refused("not a JPEG")
     out, i, n = [b"\xff\xd8"], 2, len(data)
+    view, parts = memoryview(data), 0               # what is kept is a view of the file, not a copy
     size, orient, scanned, ended = None, 1, False, False
     after_app0 = 1                                      # where the orientation block goes: after JFIF, else after SOI
     while i < n:
         if data[i] != 0xFF:
             raise Refused("not a whole JPEG")
-        while i < n and data[i] == 0xFF:                # fill bytes
-            i += 1
+        i = FILL.match(data, i).end()                   # fill bytes
         if i >= n:
             break
         m = data[i]
@@ -122,16 +128,18 @@ def clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
             out.append(b"\xff\xd9")
             ended = True
             break
-        if 0xD0 <= m <= 0xD7 or m == 0x01:              # standalone markers
-            out.append(bytes((0xFF, m)))
-            continue
+        parts += 1
+        if parts > MAX_SEGMENTS:
+            raise Refused(TOO_MANY)
+        if 0xD0 <= m <= 0xD8 or m in (0x00, 0x01):      # markers with no length belong inside a scan only
+            raise Refused("not a whole JPEG")
         if i + 2 > n:
             raise Refused("not a whole JPEG")
         (ln,) = struct.unpack(">H", data[i:i + 2])
         if ln < 2 or i + ln > n:
             raise Refused("not a whole JPEG")
-        seg = data[i + 2:i + ln]
-        whole = bytes((0xFF, m)) + data[i:i + ln]
+        seg = bytes(view[i + 2:i + ln])                 # (at most 64 KB)
+        whole = view[i - 2:i + ln]                      # the marker and its segment
         i += ln
         if m in SOF and len(seg) >= 5:
             h, w = struct.unpack(">HH", seg[1:5])
@@ -154,18 +162,11 @@ def clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
         out.append(whole)
         if m == 0xDA:                                   # a scan: its entropy-coded data, to the next real marker
             scanned = True
-            j = i
-            while True:
-                j = data.find(b"\xff", j)
-                if j < 0 or j + 1 >= n:
-                    raise Refused("not a whole JPEG")
-                nb = data[j + 1]
-                if nb == 0x00 or 0xD0 <= nb <= 0xD7 or nb == 0xFF:
-                    j += 1 if nb == 0xFF else 2
-                    continue
-                break
-            out.append(data[i:j])
-            i = j
+            end = SCAN_END.search(data, i)
+            if end is None:
+                raise Refused("not a whole JPEG")
+            out.append(view[i:end.start()])
+            i = end.start()
     if not (ended and scanned and size):
         raise Refused("not a whole JPEG")
     _check_size(*size)
@@ -184,24 +185,27 @@ def clean_png(data: bytes) -> tuple[bytes, int, int]:
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise Refused("not a PNG")
     out, i, n, size, first = [data[:8]], 8, len(data), None, True
+    view, parts = memoryview(data), 0
     while True:
+        parts += 1
+        if parts > MAX_CHUNKS:
+            raise Refused(TOO_MANY)
         if i + 12 > n:
             raise Refused("not a whole PNG")
         (ln,) = struct.unpack(">I", data[i:i + 4])
         typ = data[i + 4:i + 8]
         if ln > n or i + 12 + ln > n:
             raise Refused("not a whole PNG")
-        body = data[i + 8:i + 8 + ln]
         (crc,) = struct.unpack(">I", data[i + 8 + ln:i + 12 + ln])
-        if zlib.crc32(typ + body) != crc:
+        if zlib.crc32(view[i + 4:i + 8 + ln]) != crc:       # the type and the body
             raise Refused("not a whole PNG (a damaged chunk)")
         if first and (typ != b"IHDR" or ln != 13):
             raise Refused("not a PNG")
         if first:
-            size = struct.unpack(">II", body[:8])
+            size = struct.unpack(">II", data[i + 8:i + 16])
             first = False
         if typ in PNG_KEEP:
-            out.append(data[i:i + 12 + ln])
+            out.append(view[i:i + 12 + ln])
         i += 12 + ln
         if typ == b"IEND":
             break                                       # anything after IEND: dropped
