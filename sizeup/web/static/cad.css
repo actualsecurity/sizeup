@@ -569,8 +569,12 @@
   #q-notice-sec .sec-toggle:disabled .caret { visibility: hidden; }
   #q-notice-new:not([hidden]) + #q-notices { margin-block-start: var(--s-1); }
   #q-notices > li.qi:not(.sel) { opacity: 0.75; }     /* seen: put away */
-  .q-ack { margin-block-start: var(--s-2); min-block-size: var(--ctl-lg); }
-  .d-acks { display: flex; flex-wrap: wrap; gap: var(--s-0) var(--s-3); margin-block: var(--s-1); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  #q-notice-sec .sec-toggle { block-size: auto; }             /* a long head wraps beside its name, never cut */
+  #q-notice-sec .sec-toggle .h2 { flex: none; }
+  #q-notice-sec .sec-toggle .sum { flex: 1 1 0; min-inline-size: 0; white-space: normal; }
+  .q-ack { min-block-size: var(--ctl-lg); }
+  .q .q-ack { margin-block-start: var(--s-2); }
+  .d-acks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-0) var(--s-3); margin-block: var(--s-1); font-size: var(--fs-sm); overflow-wrap: anywhere; }
   .d-acks[hidden] { display: none; }
   .d-ack { min-inline-size: 0; }
   .closed-foot { display: flex; align-items: center; gap: var(--s-1); }

@@ -948,11 +948,10 @@ function closedFold(open) {
 // comes in the state (notice_acks), which a hub that keeps none leaves out.
 const openNotice = (i) => i.notice === true && (i.status === "pending" || i.status === "active");
 const noticeAcks = (id) => ((cad.state && cad.state.notice_acks) || {})[String(id)] || [];
+// May this screen acknowledge: a signed-in, active person on a console, on a hub that keeps acknowledgements.
+const mayAck = () => !BOARD && !!(cad.who && cad.who.person) && !!(cad.state && cad.state.notice_acks) && canDo("active");
 // Not yet acknowledged by whoever is signed in here. Nobody signed in, a deactivated account: never "new" (no button).
-function newNotice(i) {
-  const me = cad.who && cad.who.person;
-  return !BOARD && !!me && !!(cad.state && cad.state.notice_acks) && canDo("active") && !noticeAcks(i.id).some((a) => a.person === me);
-}
+const newNotice = (i) => mayAck() && !noticeAcks(i.id).some((a) => a.person === cad.who.person);
 // Something on its row waits for an answer (a page that may be this call, "County in service: close?"): never folded.
 const noticeAsks = (i) => nestedPages(i.id).length > 0 || !!(i.auto && i.auto.close_pending);
 function renderNotices(all, opts) {
@@ -966,20 +965,27 @@ function renderNotices(all, opts) {
   $("#q-notice-sec").classList.toggle("open", open);
   tog.disabled = !folded.length;
   tog.setAttribute("aria-expanded", String(open));
-  tog.title = folded.length ? (full.length ? "Acknowledged, still open" : "Open notices") : "";
-  setText($("#q-notice-n"), folded.length ? `· ${folded.length}` : "");
+  // Beside a row shown in full the number isn't the total: what was folded by this person's own acknowledgement says so.
+  const acked = full.length > 0 && mayAck();
+  // Hydrants waiting to be marked don't disappear with their card: the head says so (the card's own count, notif.js).
+  const todo = folded.reduce((n, i) => n + (globalThis.Notif ? Notif.toApply(i) : 0), 0);
+  tog.title = !folded.length ? "" : todo ? "Open the notice to apply" : acked ? "Acknowledged, still open" : "Open notices";
+  setText($("#q-notice-n"), !folded.length ? "" : [`· ${folded.length}${acked ? " acknowledged" : ""}`,
+    ...(todo ? [`· ${Notif.toApplyText(todo)}`] : [])].join(" "));
   show(box, open);
   syncList(box, folded, { ...opts, empty: "" });
   if (pressed && !at.isConnected && !tog.disabled) tog.focus();     // acknowledged by keyboard: on to the line it went into
 }
 function fillNewNotice(li, inc) {
   fillQueueItem(li, inc);
-  if (!newNotice(inc)) return;
-  const b = el("button", "wide q-ack", "Acknowledge");
+  if (newNotice(inc)) li.append(ackButton(inc.id, "wide q-ack"));
+}
+function ackButton(iid, cls) {
+  const b = el("button", cls, "Acknowledge");
   b.type = "button";
   b.title = "Seen: folds it for you, here and on your phone. Nobody is counted as responding";
-  b.addEventListener("click", (e) => { e.stopPropagation(); acknowledgeNotice(inc.id, b); });
-  li.append(b);
+  b.addEventListener("click", (e) => { e.stopPropagation(); acknowledgeNotice(iid, b); });
+  return b;
 }
 async function acknowledgeNotice(iid, b) {      // (not disabled while it goes: that would drop the keyboard's focus)
   if (b.getAttribute("aria-busy")) return;
@@ -998,14 +1004,14 @@ function noticeFold(open) {
   store("sizeup.cad.noticesOpen", open ? "1" : "0");
   renderQueue();
 }
-// A notice's card: who has acknowledged it, and when. Only for one the state carries (an older one: not asked).
+// A notice's card: who has acknowledged it, and when, with the button until this person has. Only for one the state carries (an older one: not asked).
 function noticeCard(inc) {
   const box = $("#d-acks");
   const on = inc.notice === true && !!(cad.state && cad.state.notice_acks) && incidents().some((i) => i.id === inc.id);
   show(box, on);
   if (!on) { box._sig = ""; return; }
-  const acks = noticeAcks(inc.id);
-  const sig = JSON.stringify([inc.id, acks, acks.map((a) => fmtTime(a.at))]);
+  const acks = noticeAcks(inc.id), mine = openNotice(inc) && newNotice(inc);
+  const sig = JSON.stringify([inc.id, mine, acks, acks.map((a) => fmtTime(a.at))]);
   if (box._sig === sig) return;
   box._sig = sig;
   const who = acks.map((a) => {
@@ -1013,7 +1019,10 @@ function noticeCard(inc) {
     n.append(el("b", "", a.name || a.callsign || "Unnamed"), ` ${fmtTime(a.at)}`);
     return n;
   });
-  box.replaceChildren(el("span", "dim", "Acknowledged"), ...(who.length ? who : [el("span", "dim", "None")]));
+  const at = document.activeElement, pressed = !!at && at.classList.contains("q-ack") && box.contains(at);
+  box.replaceChildren(el("span", "dim", "Acknowledged"), ...(who.length ? who : [el("span", "dim", "None")]),
+    ...(mine ? [ackButton(inc.id, "sm q-ack")] : []));
+  if (pressed) (box.querySelector(".q-ack") || $("#d-edit")).focus();    // by keyboard: kept, or on once it went
 }
 // The closed row's "⋯" (the queue, Records): Reopen (#89)
 function closedMenuItems(inc) {

@@ -34,6 +34,9 @@ window.Notif = (() => {
     const k = inc && inc.notif && inc.notif.kind_name;
     return k ? (base ? `${base} · ${k}` : k) : base;
   }
+  // the hydrants waiting to be marked (the queue card's line, and the Notices head's when its card is folded, cad.js)
+  const toApply = (inc) => ((inc && inc.notif && inc.notif.rows) || []).filter((r) => r.state === "proposed" && r.action === "oos").length;
+  const toApplyText = (count) => `${plural(count, "hydrant")} OOS proposed`;
   // the queue card's line: "2 hydrants OOS" while held, "All back in service" once every one is
   function line(inc) {
     const n = inc && inc.notif;
@@ -43,9 +46,9 @@ window.Notif = (() => {
       d.title = "Held open until back in service";
       return d;
     }
-    const todo = (n.rows || []).filter((r) => r.state === "proposed" && r.action === "oos").length;
+    const todo = toApply(inc);
     if (n.all_back) return Object.assign(el("div", "qs dim nf-line", "All hydrants back in service"), { title: "Close it" });
-    if (todo) return Object.assign(el("div", "qs dim nf-line", `${plural(todo, "hydrant")} OOS proposed`), { title: "Open it to apply" });
+    if (todo) return Object.assign(el("div", "qs dim nf-line", toApplyText(todo)), { title: "Open it to apply" });
     return null;
   }
   const sig = (inc) => JSON.stringify(inc.notif ? [inc.notif.kind_name, inc.notif.oos, inc.notif.all_back,
@@ -210,5 +213,5 @@ window.Notif = (() => {
       ? { confirm: true } : null;
   }
 
-  return { label, line, sig, card, confirmClose };
+  return { label, line, sig, card, confirmClose, toApply, toApplyText };
 })();

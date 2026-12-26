@@ -16,6 +16,8 @@ import pytest
 from tests.test_access import hub, jwks, keys  # noqa: F401 - fixtures
 from tests.test_api_v1_reads import get, v1_for
 from tests.test_console_responders import Console, browser, open_page  # noqa: F401 - browser: a fixture
+from tests.test_hydrants import DLAT, LAT0, LON0, fake_gis, wire
+from tests.test_notif_hydrants import OOS_RULE, rules
 from tests.test_roles import CASEY, DEE, JORDAN, VAL
 
 SHOTS = os.environ.get("SIZEUP_SHOTS")
@@ -100,6 +102,26 @@ def test_an_emergency_and_back_keeps_the_earlier_ones(site):
     assert site.acks(a) == ["Val"]
 
 
+def test_the_state_is_made_again_for_a_changed_rule_or_person_with_no_new_acknowledgement(site):
+    a = site.notice()
+    site.ack(a)
+    rev, first = site.r.ack_rev, site.cad.state()["notice_acks"]
+    assert [x["name"] for x in first[str(a)]] == ["Val"]
+
+    def users(**body):
+        site.cad.settings.post("users", {"action": "edit", "id": int(site.ids["Val"]), "operator": "Casey", **body})
+
+    users(name="Valerie")
+    assert site.acks(a) == ["Valerie"]
+    users(active=False)
+    assert site.acks(a) == []
+    users(active=True)
+    site.cad.settings.post("event_notice", {"action": "set", "key": "NOTIF", "value": "call", "operator": "Casey"})
+    assert site.cad.state()["notice_acks"] == {}
+    site.cad.settings.post("event_notice", {"action": "reset", "key": "NOTIF", "operator": "Casey"})
+    assert site.acks(a) == ["Valerie"] and site.r.ack_rev == rev
+
+
 def test_without_the_feature_no_acks_and_no_route(keys, hub, tmp_path):  # noqa: F811
     site = Site(keys, hub, tmp_path, feature=False)
     a = site.notice()
@@ -138,7 +160,7 @@ def test_a_new_notice_is_a_row_under_the_calls_and_folds_when_acknowledged(brows
     call, old, new = board(site)
     pg = open_page(browser, site)                                        # Jordan
     pg.wait_for_selector(NEW)
-    assert keys_of(pg, NEW) == [new] and pg.inner_text("#q-notice-n") == "· 2"
+    assert keys_of(pg, NEW) == [new] and pg.inner_text("#q-notice-n") == "· 2 acknowledged"
     assert not pg.is_visible("#q-notices") and not pg.is_visible("#q-nonemerg-sec")
     below = pg.locator(f"#q-pending li[data-key='{call}']").bounding_box()
     assert below["y"] + below["height"] < pg.locator("#q-notice-sec").bounding_box()["y"]
@@ -219,5 +241,53 @@ def test_without_the_feature_all_folded_and_no_button(browser, keys, hub, tmp_pa
     pg.click("#q-notice-toggle")
     pg.wait_for_selector(FOLDED)
     assert pg.locator(".q-ack").count() == 0 and not pg.is_visible("#q-notice-new")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_opened_notice_has_the_button_until_this_person_has_acknowledged(browser, site):  # noqa: F811
+    a = site.notice()
+    pg = open_page(browser, site)
+    pg.click(f"{NEW}[data-key='{a}']")
+    pg.wait_for_selector("#d-acks .q-ack")
+    assert "None" in pg.inner_text("#d-acks")
+    site.app_ack(a, "Val")                                               # someone else's: the button stays
+    pg.wait_for_selector("#d-acks .d-ack")
+    assert pg.is_visible("#d-acks .q-ack")
+    shot(pg, f"{browser.browser_type.name}-7-card-button")
+    pg.evaluate("LiveConn.up = () => {}; LiveConn.down(0, false)")       # the connection down: held, as the row's is
+    pg.wait_for_function("[...document.querySelectorAll('.q-ack')].every((b) => b.hasAttribute('data-conn-off'))")
+    assert pg.locator(".q-ack").count() == 2
+    pg.reload()
+    pg.wait_for_selector(f"{NEW}[data-key='{a}']")
+    pg.click(f"{NEW}[data-key='{a}']")
+    pg.focus("#d-acks .q-ack")
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("!document.querySelector('.q-ack')")
+    assert site.acks(a) == ["Val", "Jordan"] and pg.evaluate("document.activeElement.id") == "d-edit"
+    assert "Jordan" in pg.inner_text("#d-acks")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_hydrants_waiting_to_be_applied_stay_in_sight_on_the_head(browser, site):  # noqa: F811
+    wire(site.cad, fake_gis())
+    rules(site.cad, OOS_RULE)
+    old = site.notice("9 Example Lane")
+    water = site.notice("10 Sample St", lat=LAT0 + 0.5 * DLAT, lon=LON0, remarks="HYD 9001, 9002, 9099 OOS")
+    new = site.notice("200 Example Ave")
+    for iid in (old, water):
+        site.app_ack(iid, "Jordan")
+    pg = open_page(browser, site)
+    pg.wait_for_selector(f"{NEW}[data-key='{new}']")
+    head = "· 2 acknowledged · 3 hydrants OOS proposed"
+    pg.wait_for_function("(t) => document.querySelector('#q-notice-n').textContent === t", arg=head)
+    assert pg.get_attribute("#q-notice-toggle", "title") == "Open the notice to apply"
+    assert pg.evaluate("(() => { const n = document.querySelector('#q-notice-n'); return n.scrollWidth <= n.clientWidth + 1; })()")
+    shot(pg, f"{browser.browser_type.name}-8-head-hydrants")
+    pg.click("#q-notice-toggle")                                         # the number is the card's own line's
+    assert "3 hydrants OOS proposed" in pg.inner_text(f"#q-notices li[data-key='{water}'] .nf-line")
+    pg.click(f"{NEW} .q-ack")                                            # nothing new: the plain number
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent.startsWith('· 3 · 3 hydrants')")
     assert pg.errors == []
     pg.context.close()
