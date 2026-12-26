@@ -1826,6 +1826,25 @@ hub works `state` out from the status's role in Settings > Lists as it is now: f
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
 unit's `rev`.
 
+**Rigs assumed to be going.** A full department call puts its department's rigs on as dispatched, before
+anything says which went. While nothing does (no en route or on location time, and no status, person, county listing or
+page naming the rig since), the rig is assumed: the console and the app draw it lighter. A unit of a call
+(`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
+(`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
+rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
+words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
+
+**Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
+then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
+`notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. A rule counts
+only while the type itself is non-emergency. An emergency, or an event the alerts treat as one (an emergency page on it
+or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
+changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
+lists notices apart from the calls, leaves them out of the number on Calls and off the widget's open call, starts no lock
+screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
+which alerts are sent, to whom, and what they say do not change.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
