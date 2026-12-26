@@ -33,7 +33,8 @@ TITLE = {"platform": "Platform admins only", "app": "App admins only", "dispatch
 # It gives nothing over the website, and ROLES give no app role. The roles are the admins' list (sizeup/cad/profiles.py);
 # what one MAY do is here, by id, and nowhere else: "member" is what every active person may already do in the app
 # (read calls, their own status and duty), and an id without an entry has that only, whatever its name. A power for a
-# role is added here and checked with app_allows(). The ids here are never given to a newly added role.
+# role is added here and checked with app_allows(). An added role's id starts "added-" (profiles.ADDED_ROLE): none
+# such is ever listed here.
 APP_DEFAULT = "firefighter"           # everyone's until an admin says otherwise; its role can't be removed
 APP_MAY = {"firefighter": ("member",), "chauffeur": ("member",), "officer": ("member",)}
 

@@ -17,6 +17,7 @@ from sizeup.cad import mapview
 SECTION = "profiles"
 LISTS = ("companies", "ranks", "quals", "app_roles")
 MAX_ITEMS, NAME_MAX, SHORT_MAX = 40, 60, 8
+ADDED_ROLE = "added-"
 # until the admins save their own (ranks: most senior first; app roles: lowest first). Companies start empty.
 DEFAULTS = {
     "companies": [],
@@ -55,6 +56,12 @@ def sites() -> list[dict]:
     """The firehouses a company can be at: duty's (those with an id of their own), in the file's order."""
     return [{"id": f["id"], "name": f["name"], "lat": f["ll"][1], "lon": f["ll"][0]}
             for f in mapview.load_firehouses() if f.get("id")]
+
+
+def role_id(name: str, taken: set[str]) -> str:
+    """An added app role's id: a form rbac.APP_MAY never lists, so no name gives a role a power."""
+    n = len(ADDED_ROLE)
+    return ADDED_ROLE + new_id(name, {t[n:] for t in taken if t.startswith(ADDED_ROLE)})
 
 
 def new_id(text: str, taken: set[str]) -> str:
@@ -101,14 +108,21 @@ def person_fields(row: dict, have: dict) -> dict:
 
 
 def redact_app_roles(rows: list[dict], own: set[str]) -> None:
-    """The Settings audit log for someone who is not an admin: nobody's app role but their own."""
+    """The Settings audit log for someone who is not an admin: nobody's app role but their own, and no row at all
+    where that was all that changed."""
+    kept = []
     for r in rows:
-        if r["section"] != "users" or r["key"] in own:
-            continue
-        for side in ("old", "new"):
-            try:
-                v = json.loads(r[side])
-            except (TypeError, ValueError):
+        if r["section"] == "users" and r["key"] not in own:
+            sides, took = [], False
+            for side in ("old", "new"):
+                try:
+                    v = json.loads(r[side])
+                except (TypeError, ValueError):
+                    v = None
+                if isinstance(v, dict) and v.pop("app_role", None) is not None:
+                    r[side], took = json.dumps(v), True
+                sides.append(v)
+            if took and not any(sides):
                 continue
-            if isinstance(v, dict) and v.pop("app_role", None) is not None:
-                r[side] = json.dumps(v)
+        kept.append(r)
+    rows[:] = kept

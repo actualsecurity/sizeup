@@ -3,6 +3,7 @@ role, and who may write each. Every name, company and firehouse is invented."""
 
 import json
 import sqlite3
+import threading
 
 import pytest
 
@@ -243,31 +244,33 @@ def test_the_admins_keep_the_app_roles_and_ids_stay(api):
     assert admin(api, VAL, action="add", list="app_roles", name="Probationary")[0] == 403
     assert admin(api, AMY, action="add", list="app_roles", name="Probationary")[0] == 200
     assert admin(api, AMY, action="edit", list="app_roles", id="chauffeur", name="Driver")[0] == 200
-    assert admin(api, AMY, action="move", list="app_roles", id="probationary", up=True)[0] == 200
+    assert admin(api, AMY, action="move", list="app_roles", id="added-probationary", up=True)[0] == 200
     assert [(r["id"], r["name"]) for r in roles(api)] == [
-        ("firefighter", "Firefighter"), ("chauffeur", "Driver"), ("probationary", "Probationary"), ("officer", "Officer")]
-    assert admin(api, AMY, action="assign", id=api.ids["Jordan"], app_role="probationary")[0] == 200
+        ("firefighter", "Firefighter"), ("chauffeur", "Driver"), ("added-probationary", "Probationary"), ("officer", "Officer")]
+    assert admin(api, AMY, action="assign", id=api.ids["Jordan"], app_role="added-probationary")[0] == 200
     mine = get(api, "/api/cad/profile", JORDAN)[1]
-    assert (mine["app_role"], mine["app_role_name"]) == ("probationary", "Probationary")
-    log = api.cad.store.q("SELECT key FROM settings_audit WHERE key = 'app_roles/probationary'")
+    assert (mine["app_role"], mine["app_role_name"]) == ("added-probationary", "Probationary")
+    log = api.cad.store.q("SELECT key FROM settings_audit WHERE key = 'app_roles/added-probationary'")
     assert log
 
 
 def test_removing_an_app_role_puts_its_people_on_the_default(api):
     admin(api, action="add", list="app_roles", name="Probationary")
-    admin(api, action="edit", list="quals", id="ecc", suggest="probationary")
-    admin(api, action="assign", id=api.ids["Jordan"], app_role="probationary")
+    admin(api, action="edit", list="quals", id="ecc", suggest="added-probationary")
+    admin(api, action="assign", id=api.ids["Jordan"], app_role="added-probationary")
     assert admin(api, action="remove", list="app_roles", id="firefighter")[0] == 400       # the default stays
-    assert admin(api, action="remove", list="app_roles", id="probationary")[0] == 200
+    assert admin(api, action="remove", list="app_roles", id="added-probationary")[0] == 200
     assert person(api, "Jordan")["app_role"] == "firefighter"
     assert api.cad.settings.profile_lists()["quals"][0]["suggest"] == ""
 
 
-def test_a_new_role_never_takes_an_id_that_may_do_something(api):
+def test_an_added_roles_id_is_one_no_code_lists(api):
     admin(api, action="remove", list="app_roles", id="officer")
     assert api.cad.settings.profile_lists()["ranks"][0]["suggest"] == ""
-    assert admin(api, action="add", list="app_roles", name="Officer")[0] == 200
-    assert roles(api)[-1] == {"id": "officer-2", "name": "Officer"}
+    for name_ in ("Officer", "Chief", "!!", "??"):
+        assert admin(api, action="add", list="app_roles", name=name_)[0] == 200
+    assert [r["id"] for r in roles(api)][-4:] == ["added-officer", "added-chief", "added-item", "added-item-2"]
+    assert not any(k.startswith(profiles.ADDED_ROLE) for k in rbac.APP_MAY)
 
 
 def test_an_app_admin_cannot_remove_the_app_role_a_platform_admin_has(api):
@@ -295,3 +298,62 @@ def test_what_others_see_of_a_title_is_its_names_only(api):
     have = api.cad.settings.profile_lists()
     got = profiles.person_fields({"rank": "captain", "quals": "ecc"}, have)
     assert set(got["rank"]) == set(got["quals"][0]) == {"id", "short", "name"}
+
+
+def test_the_audit_log_shows_others_nothing_of_an_app_role_not_even_that_it_changed(api):
+    admin(api, action="add", list="app_roles", name="Probationary")
+    admin(api, action="assign", id=api.ids["Jordan"], app_role="added-probationary")
+    admin(api, action="assign", id=api.ids["Val"], app_role="chauffeur", rank="captain")
+    admin(api, action="remove", list="app_roles", id="added-probationary")
+
+    def rows(email):
+        return [(r["key"], r["old"], r["new"]) for r in get(api, "/api/cad/settings/audit", email)[1]["audit"]
+                if r["section"] == "users" and r["key"] in ("Jordan", "Val")]
+
+    of = lambda email, name_: [(old, new) for k, old, new in rows(email) if k == name_]
+    assert sum("app_role" in new for _, new in of(AMY, "Jordan")) == 2                    # given, then taken away
+    assert len(of(VAL, "Jordan")) == len(of(AMY, "Jordan")) - 2                           # neither row for another
+    assert ("{}", "{}") not in of(VAL, "Jordan") and any("app_role" in new for _, new in of(VAL, "Val"))    # own: whole
+    assert any("captain" in new for _, new in of(JORDAN, "Val"))                          # the rank stays
+    assert all("app_role" not in old + new for old, new in of(JORDAN, "Val"))
+
+
+@pytest.mark.parametrize("first", ["list", "person"])
+def test_two_writes_at_once_lose_neither(api, monkeypatch, first):
+    """The first is held between its read and its write; the second waits for it."""
+    admin(api, action="add", list="app_roles", name="Probationary")
+    s = api.cad.settings
+    reading, go = threading.Event(), threading.Event()
+    real = profiles.stored if first == "person" else profiles.new_id
+
+    def slow(*args):
+        monkeypatch.undo()
+        out = real(*args)
+        reading.set()
+        go.wait(5)
+        return out
+
+    monkeypatch.setattr(mapview, "load_firehouses", lambda *a: HOUSES)
+    jordan = api.ids["Jordan"]
+    if first == "person":
+        a = {"action": "assign", "id": jordan, "app_role": "added-probationary"}
+        b = {"action": "remove", "list": "app_roles", "id": "added-probationary"}
+        monkeypatch.setattr(profiles, "stored", slow)
+    else:
+        a = {"action": "add", "list": "quals", "short": "ONE", "name": "One"}
+        b = {"action": "add", "list": "quals", "short": "TWO", "name": "Two"}
+        monkeypatch.setattr(profiles, "new_id", slow)
+    one = threading.Thread(target=s.post, args=("profiles", a))
+    two = threading.Thread(target=s.post, args=("profiles", b))
+    one.start()
+    assert reading.wait(5)
+    two.start()
+    two.join(0.3)
+    assert two.is_alive()
+    go.set()
+    one.join(5)
+    two.join(5)
+    if first == "person":
+        assert s.store.one("SELECT app_role FROM operators WHERE id = ?", (jordan,))["app_role"] == ""
+    else:
+        assert [q["short"] for q in s.profile_lists()["quals"]][-2:] == ["ONE", "TWO"]
