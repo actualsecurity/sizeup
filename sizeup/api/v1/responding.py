@@ -151,6 +151,13 @@ def put_response(ctx, service, person, device):
 
 
 @_handler
+def put_acknowledgement(ctx, service, person, device):
+    iid = _incident(ctx)
+    out = service.responders.acknowledge(person, device, iid, _body(ctx), service.cad.store.notice(iid))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
 def get_duty(ctx, service, person, device):
     return _list(ctx, service.responders.duty(person, device))
 

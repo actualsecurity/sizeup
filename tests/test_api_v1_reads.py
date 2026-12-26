@@ -824,7 +824,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     for obj, schema in ((snap["incidents"][0], inc_schema), (snap["units"][0], unit_schema),
                         (snap["alarms"][0], alarm_schema)):
         optional = ({"state", "status_name", "assumed"} if schema is unit_schema    # (not always sent: an older hub,
-                    else {"notice"} if schema is inc_schema else set())             # or only when true)
+                    else {"notice", "acknowledged"} if schema is inc_schema else set())   # or only when there is any)
         assert set(obj) - optional == set(schema["properties"]) - optional == set(schema["required"])
     props = {**det_schema["allOf"][0]["properties"], **det_schema["allOf"][1]["properties"]}
     required = set(det_schema["allOf"][0]["required"]) | set(det_schema["allOf"][1]["required"])

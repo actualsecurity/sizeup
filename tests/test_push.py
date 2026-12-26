@@ -1865,3 +1865,18 @@ def test_an_open_calls_alert_can_be_answered_only_while_the_hub_takes_answers(hu
         db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (first,))
     hub.tick()
     assert categories(hub)[-1] is None and hub.sns.sent[-1][1]["sizeup"]["phase"] == "ended"
+
+
+def test_a_notices_alert_offers_acknowledge_in_place_of_the_answers(hub):
+    hub.phone()
+    hub.svc.respond = lambda: True
+    hub.svc.notice = lambda iid: hub.cad.store.notice(int(iid))
+    call = hub.call(source="60 Control page")
+    with hub.cad.store.tx() as db:                                        # a type nobody responds to
+        db.execute("UPDATE incidents SET type = 'NOTIF', subtype = '', emergency = 0 WHERE id = ?", (call,))
+    hub.tick()
+    assert categories(hub)[-1] == "notice"
+    with hub.cad.store.tx() as db:                                        # upgraded: a call, with its answers
+        db.execute("UPDATE incidents SET type = 'STRU', emergency = 1 WHERE id = ?", (call,))
+    hub.tick()
+    assert categories(hub)[-1] == "call"

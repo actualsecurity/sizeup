@@ -140,13 +140,15 @@ class PushService:
                  sns: snsmod.Sns | None = None, active: Callable[[], bool] | None = None,
                  critical_on: bool = False, settings: Callable[[], dict] | None = None,
                  draining: Callable[[], bool] | None = None, clock=time.time, log=print,
-                 submit: Callable | None = None, respond: Callable[[], bool] = lambda: False):
+                 submit: Callable | None = None, respond: Callable[[], bool] = lambda: False,
+                 notice: Callable[[str], bool] = lambda iid: False):
         """signin: the app's sign-in, the only three things asked of it: device_active(device_id) -> bool (not revoked,
         its person active), session_live(device_id) -> bool (not run out) and add_revoke_hook(fn(device)). None: nothing
         is registered or sent.
         standing(email) -> {active, may}: the person in Settings, read only. submit(fn): runs a publish (tests)."""
         self.store, self.apps, self.cad, self.standing, self.signin = store, apps, cad, standing, signin
         self.respond = respond                 # does the hub take answers to a call now (`responders`)
+        self.notice = notice                   # is that incident a notice: its alert offers Acknowledge instead (#1349)
         self.sns, self.critical_on, self.clock, self.log = sns, bool(critical_on), clock, log
         self.active = active or (lambda: False)
         self.settings = settings or (lambda: {})
@@ -842,6 +844,12 @@ class PushService:
                 "at": max(rec["fresh"], rec["reopened"]), "expires": expires, "drill": bool(rec["drill"]),
                 "test": "", "incident": rec["incident"], "ended": ended and not cleared, "sound": sound, "given": heard_as or sound, "respond": self.respond()}, rec
 
+    def _is_notice(self, incident) -> bool:
+        try:
+            return bool(incident) and self.notice(incident)
+        except Exception:  # noqa: BLE001 - the alert goes either way
+            return False
+
     def _send(self, key: tuple[str, str]) -> None:
         row = self._row(key)                           # as it is now
         if row is None:
@@ -880,6 +888,7 @@ class PushService:
             view, rec = self._view(key, row, now, words, page)
         if view is None:
             return
+        view["notice"] = self._is_notice(view.get("incident"))     # (asks the CAD: never inside the lock above)
         if row["kind"] == "emergency" and not words and not row["test"]:
             # a button with nothing heard: no FIRST alert after ntfy's own limit, however late it was composed or
             # however often it failed; nor kept at Apple past it
