@@ -88,7 +88,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_PATH = ROOT / "data" / "cad_lists.json"
 ROLES = ("free", "oos", "dispatched", "enroute", "onscene")
-EVENT_STATUSES = ("queued", "pending", "open", "active", "closed", "dismissed")   # open: non-emergency, no units
+EVENT_STATUSES = ("queued", "pending", "open", "active", "closed", "dismissed")   # open: a notice with no units (a label)
 CLASSES = ("emergency", "non-emergency")
 NOTICE_CLASSES = ("notice", "call")          # event_notice: shown apart as a Notice, or among the calls (#1349)
 CODE = re.compile(r"[A-Z0-9][A-Z0-9_\-]{0,23}")                  # types, subtypes, new unit codes
@@ -396,11 +396,14 @@ class Lists:
         return True
 
     def is_notice(self, typ: str, subtype: str = "", emergency: bool = False) -> bool:
-        """An event nobody responds to, shown apart from the calls (#1349): TYPE/SUBTYPE, then */SUBTYPE, then TYPE in
+        """The three kinds of event, decided here: an emergency; a notice (True: nobody responds to it, shown apart from
+        the calls, attach only, #1349); else a non-emergency call, which is dispatched and worked like any call (only its
+        phone alerts are never critical and the full department rule is off). Ask Store.notice for an event: it also
+        counts an emergency page on it. TYPE/SUBTYPE, then */SUBTYPE, then TYPE in
         event_notice; not listed = a call. Never an emergency event, whatever its type says, and never a type that is
         itself an emergency now (event_class): Settings shows the tick off for those, so a rule stored earlier waits,
-        unused, until the type is non-emergency again. Only where it is shown:
-        nothing about dispatching or alerting reads this (is_notification is another thing)."""
+        unused, until the type is non-emergency again. (is_notification is another thing:
+        what automation puts units on.)"""
         if emergency or self.is_emergency(typ, subtype):
             return False
         for k in ([key(typ, subtype), f"*/{subtype}"] if subtype else []) + [typ]:

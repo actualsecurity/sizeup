@@ -1766,6 +1766,7 @@ window.CadMap = (() => {
     const head = el("div", "ov-h");
     const es = eventStatus(o);
     head.append(el("b", "ov-n", incTitle(o)), stBadge(el("span"), es.name, es.bg), el("span", "rem-slot"));
+    if (!o.emergency && !o.notice) head.append(nonEmergencyChip());
     li.dataset.remInc = String(o.id);                   // the wall board's card: a reminder's flash and chip (reminders.js)
     li.dataset.remChip = "";
     if (o.joint_call) head.append(el("span", "chip joint", o.joint_call));
@@ -1815,11 +1816,11 @@ window.CadMap = (() => {
     if (on) show($("#d-empty"), false);             // the overview is the landing view (and all of the wall board)
     if (!on || !cad.state) return;
     const ov = cad.state.overview || [];
-    const emerg = ov.filter((o) => o.emergency && o.status !== "queued")
+    const calls = ov.filter((o) => !o.notice && o.status !== "queued")   // emergency or not
       .sort((a, b) => (ACTIVE_FIRST[a.status] - ACTIVE_FIRST[b.status]) || (a.created_at - b.created_at));
     const pages = ov.filter((o) => o.status === "queued" && (BOARD || !o.nested || (cad.fullSeen && cad.fullSeen.has(o.id))));   // (the board has no queue: it lists them)
-    const ne = ov.filter((o) => !o.emergency && o.status !== "queued");
-    const n = (k) => emerg.filter((o) => o.status === k).length;
+    const ne = ov.filter((o) => o.notice && o.status !== "queued");
+    const n = (k) => calls.filter((o) => o.status === k).length;
     const counts = [["Active", n("active")], ["Pending", n("pending")], ["Non-emerg", ne.length], ...(pages.length ? [["Pages", pages.length]] : [])];
     const csig = JSON.stringify(counts), cbox = $("#ov-counts");
     if (cbox._sig !== csig) { cbox._sig = csig; cbox.replaceChildren(...counts.map(([k, v]) => el("span", "", `${k} ${v}`))); }
@@ -1849,7 +1850,7 @@ window.CadMap = (() => {
                                         el("span", "dim", " Accept / Dismiss")),
       empty: "",
     });
-    if (BOARD) syncList($("#ov-cards"), emerg, {
+    if (BOARD) syncList($("#ov-cards"), calls, {
       key: (o) => String(o.id),
       sig: (o) => JSON.stringify([o, callLive(o).map((e) => [e.key, e.rig]), o.units.map((u) => talkState(u.name)), cad.listSig.length]),
       make: () => {
@@ -1884,7 +1885,8 @@ window.CadMap = (() => {
       empty: "None",
     });
     if (BOARD && window.MapLayers) {        // the wall board: the active highway event's two cameras, small (#95)
-      const act = emerg.find((o) => o.status === "active" && o.lat != null) || emerg.find((o) => o.lat != null) || null;
+      const first = [...calls].sort((a, b) => !!b.emergency - !!a.emergency);   // an emergency's cameras first
+      const act = first.find((o) => o.status === "active" && o.lat != null) || first.find((o) => o.lat != null) || null;
       MapLayers.cameras(act, $("#ov-cams"), { small: true });
     }
     if (mapsOk()) {

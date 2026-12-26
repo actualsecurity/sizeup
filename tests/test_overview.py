@@ -65,7 +65,7 @@ def test_the_console_overview_has_no_cards_of_its_own_the_board_keeps_them():
     assert 'id="ov-cards"' in side and 'id="ov-nonemerg"' in side           # the wall board's, hidden on the console
     assert "events" not in re.search(r'<span id="ov-layout".*?</span>', html, re.S).group(0)   # no events column to name
     cadmap = text("cadmap.js")
-    assert 'if (BOARD) syncList($("#ov-cards"), emerg, {' in cadmap and 'if (BOARD) syncList($("#ov-nonemerg"), ne, {' in cadmap
+    assert 'if (BOARD) syncList($("#ov-cards"), calls, {' in cadmap and 'if (BOARD) syncList($("#ov-nonemerg"), ne, {' in cadmap
     css = text("cadmap.css")
     assert "html:not(.board) .ov-grid, html:not(.board) .ov-grid[data-layout] { grid-template-columns: minmax(0, 1fr); }" in css
     # the layouts and the map stay

@@ -1253,7 +1253,7 @@ function sItemRow(sec, x, i, n) {
   }
   if (x.system) {
     const sys = el("span", "dim small", "set by the hub");
-    sys.title = "A non-emergency event closes with this when its Until passes. Not on the pick lists; can't be edited, retired or deleted.";
+    sys.title = "A notice closes with this when its Until passes. Not on the pick lists; can't be edited, retired or deleted.";
     li.append(sys);
     if (x.state === "edited") li.append(sBtn("Reset", "Default", () => sPost(sec, { action: "reset", code: x.code }, `${x.code} reset`)));
     return li;
@@ -1439,7 +1439,8 @@ function sClassRules() {
     sPost("event_class", { action: "set", key, value: c.value }, `${ruleLabel(key)}: ${c.value}`);
   });
   return sCard(sCardHead("Emergency rules", `${count} rules`,
-    sHelp("Non-emergency events (notifications, closures, hydrants) are logged and tracked, never dispatched. "
+    sHelp("A non-emergency call is dispatched like any call; its phone alerts are never critical. A notice is logged "
+      + "and tracked, never dispatched. "
       + "The most specific rule wins: type and subtype, then any type with the subtype, then the type. Anything "
       + "not listed is an emergency. The operator can still change it on an event."), reset), ol, f);
 }
@@ -2191,7 +2192,7 @@ function sDispatch(panel) {
 // What flashes when a call or a unit is left too long (sizeup/cad/reminders.py, reminders.js): each rule on or off and its
 // minutes, which units the unit rules watch, how long an OK quiets one. For everyone, by the hub's clock.
 const REM_TIPS = {
-  pending: "An emergency event accepted with no unit on it (or its last unit cleared)",
+  pending: "A call accepted with no unit on it (or its last unit cleared)",
   dispatched: "A unit in the dispatched status that has not gone responding or on location",
   queued: "A page from 60 Control not yet accepted",
   onscene: "A unit on location with no status change (a welfare check)",

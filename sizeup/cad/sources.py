@@ -4879,7 +4879,7 @@ class Sources:
         self._settle_err = err
 
     def _expire(self) -> None:
-        """Non-emergency events past their Until closed (Cad.expire_until, from the stored until_at: nothing in memory)."""
+        """Notices past their Until closed (Cad.expire_until, from the stored until_at: nothing in memory)."""
         fn = getattr(self.cad, "expire_until", None)
         if fn is None:
             return

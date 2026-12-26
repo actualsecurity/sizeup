@@ -214,7 +214,7 @@
   ],
   "_event_class": [
     "Emergency (Pending events, then Active events once units go: run card, dispatch) or non-emergency",
-    "(Non-emergency events: notifications, road closures, hydrants; logged and tracked, no dispatch).",
+    "(a non-emergency call: dispatched and worked like any call, phone alerts never critical; or a notice, see event_notice).",
     "Keys: TYPE/SUBTYPE, then */SUBTYPE (any type), then TYPE; the most specific wins; anything",
     "not matched is emergency. The operator can override it per event."
   ],
@@ -229,7 +229,7 @@
     "Events nobody responds to: the app and the console show them apart from the calls, as Notices (#1349). Keys as",
     "event_class (TYPE/SUBTYPE, then */SUBTYPE, then TYPE): notice | call; not matched is a call. An emergency event is",
     "never a notice, and a rule counts only while its type is non-emergency (event_class). Only where an event is",
-    "shown: no alert and no dispatching depends on it."
+    "shown, and whether it takes a dispatch: a notice has units attached only, and its Until closes it."
   ],
   "event_notice": {
     "NOTIF": "notice"
@@ -279,7 +279,7 @@
   "release_on_close": ["CN", "CE", "FR", "NR"],
   "_event_statuses": [
     "pending and active are the sheet's (with its colors). The rest are sizeup's: queued = from a",
-    "60 Control page waiting to be accepted (no number yet); open = a non-emergency event with no units."
+    "60 Control page waiting to be accepted (no number yet); open = a notice with no units (shown only; stored pending)."
   ],
   "event_statuses": {
     "queued": {"name": "From 60 Control", "bg": "#7A5C12", "fg": "#FFFFFF"},

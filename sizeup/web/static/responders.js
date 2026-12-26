@@ -53,8 +53,8 @@ const Responding = (() => {
     const box = $("#d-resp");
     const inc = cad.mode === "view" ? selected() : null;
     const c = inc && callOf(inc.id);
-    // "None" says nobody has answered: only for a working emergency, and only from an answer that is current
-    const none = !c && on() && !!data && !stale && !!inc && isOpen(inc) && inc.emergency;
+    // "None" says nobody has answered: only for a working call, and only from an answer that is current
+    const none = !c && on() && !!data && !stale && !!inc && isOpen(inc) && !inc.notice;
     show(box, !!c || none);
     if (!c && !none) { box._sig = ""; return; }
     const s = JSON.stringify([inc.id, c, stale, c && c.items.map((x) => [fmtTime(x.at), fmtTime(x.eta_at)])]);
@@ -75,7 +75,7 @@ const Responding = (() => {
     const box = $("#coming");
     const inc = cad.mode === "view" ? selected() : null;
     const calls = !on() || !data || !cad.state ? []
-      : inc ? [inc].filter((x) => callOf(x.id) || (!stale && isOpen(x) && x.emergency))
+      : inc ? [inc].filter((x) => callOf(x.id) || (!stale && isOpen(x) && !x.notice))
         : cad.state.incidents.filter((x) => isOpen(x) && callOf(x.id));
     show(box, calls.length > 0);
     const s = JSON.stringify([!!inc, stale, calls.map((x) => {

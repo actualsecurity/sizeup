@@ -164,6 +164,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 def _dispatches(cad, now: float, since: float) -> list[Alert]:
     rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
+    calls_from = float(cad.store.meta_get("quiet_calls_from") or 0)
     pages = cad.store.page_emergencies([r["id"] for r in rows if not r["emergency"]])   # (the rule notices go by too)
     for r in rows:
         page = pages.get(r["id"])
@@ -174,7 +175,9 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             r = dict(r, paged=None, page_type="", page_subtype="")
         paged = bool(r["paged"])                                 # an emergency page on a non-emergency event
         emergency = bool(r["emergency"]) or paged
-        if not (r["source"] in CALL_SOURCES or emergency):
+        # the feed's and a page's events, emergencies, and a non-emergency call typed in (never a notice)
+        if not (r["source"] in CALL_SOURCES or emergency
+                or (r["created_at"] >= calls_from and not cad.store.notice(r["id"]))):
             continue
         aid, born = f"dispatch:{r['id']}", float(r["created_at"])
         survivor = _survivor(cad, r["id"]) or _nested_in(cad, r, now)
