@@ -952,7 +952,7 @@ Known limits:
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
 | Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
-| Layers | GeoJSON with ETag | v1 wrappers (`/api/v1/layers/<key>?bbox=`), the same caching |
+| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565-spec-only)). Others (large or live) are not designed yet |
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
@@ -1159,6 +1159,35 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   the person's activity, a write to the CAD's database that the app's reads do not make ([Scope](#scope-read-only-situational-awareness));
   adding it for the app is the owner's decision.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
+
+### 5.3 Map layers (#565, spec only)
+
+The slow-changing points the web map shows that the app does not ship with. **Nothing here is served yet** and the
+paths are not in `openapi.yaml` (`tests/test_api_v1_layers_spec.py` holds them). Behind `reads`: every signed-in active
+person.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/layers` | the layers the hub has: key, version, source, date, credit, count (`schemas/LayerList.yaml`) |
+| `GET /api/v1/layers/{key}` | every point of one layer: lat, lon, kind, label (`schemas/LayerPoints.yaml`) |
+
+| Key | Points | Kinds | The hub's copy | About |
+|---|---|---|---|---|
+| `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
+| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 14 KB, 3 KB gzipped |
+| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 71 KB, 9 KB gzipped |
+
+- **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
+  whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
+- **Nothing about the phone.** No bbox, address or call number in either request: a layer is read whole.
+- **Version and ETag.** The version is made from the points alone, in a fixed order, so a restart, a deploy hand-over or
+  a re-read of the same data does not change it. The layer's ETag is that version. The list has its own ETag. Both
+  answer `304` to `If-None-Match`, say `Cache-Control: private, max-age=3600` and are gzipped when accepted.
+- **No new work.** The hub builds each layer from what it already holds in memory or ships, once per change: no fetch
+  from a source, nothing under the store's lock. No data for a layer: it is not listed and its read is `404`.
+- **Credit** is shown with the layer. No data file is kept in the repository.
+- **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
+  and anything live.
 
 ---
 
