@@ -239,18 +239,20 @@ def test_documents_and_recordings_never_take_each_others_slots():
 
 def test_one_person_opens_so_many_different_documents_a_day(cad, monkeypatch):
     monkeypatch.setattr(documents, "DIFFERENT_A_DAY", 2)
+    third = str(cad.preplan_docs.upload({"kind": "photo", "title": "Example yard", "incident_id": cad.ids[0]},
+                                        png(40, 40))["doc"]["id"])
     api = v1(cad)
     now = [1000.0]
     api.reads._pages.clock = lambda: now[0]
     for doc in (cad.sheet, cad.photo, cad.sheet):                   # one opened again doesn't count
         assert fetch(api, FILE.format(id=doc), who="jordan")[0] == 200
-    status, body, headers = fetch(api, FILE.format(id=cad.secret), who="jordan")
+    status, body, headers = fetch(api, FILE.format(id=third), who="jordan")
     assert status == 429 and json.loads(body)["error"]["code"] == "rate_limited" and headers["Retry-After"] == "86400"
-    assert fetch(api, PAGE.format(id=cad.secret, page=1), who="jordan")[0] == 429
+    assert fetch(api, PAGE.format(id=third, page=1), who="jordan")[0] == 429
     assert fetch(api, FILE.format(id=cad.sheet), who="jordan")[0] == 200
     assert fetch(api, FILE.format(id=cad.sheet), who="val")[0] == 200                             # each their own
     now[0] += documents.DAY_S
-    assert fetch(api, FILE.format(id=cad.secret), who="jordan")[0] == 200
+    assert fetch(api, FILE.format(id=third), who="jordan")[0] == 200
 
 
 @pytest.mark.parametrize("mime", ["image/png", "image/jpeg"])
