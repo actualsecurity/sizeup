@@ -579,6 +579,7 @@ def test_a_save_shows_on_another_console_in_2d_and_3d(browser, site):
 
 def test_a_finger_on_a_tablet_and_the_keyboard(browser, site):
     pg = open_page(browser, site, width=820, height=1180, has_touch=True)
+    wide_as = pg.evaluate("document.documentElement.scrollWidth")        # (Firefox: the header's clock is past 820)
     enter(pg)
     tap(pg, mid(102), touch=True)
     pg.wait_for_function("document.querySelector('#be-side').innerText.includes('102 Example Ave')")
@@ -588,7 +589,7 @@ def test_a_finger_on_a_tablet_and_the_keyboard(browser, site):
     pg.wait_for_timeout(300)
     assert pg.locator("#be-root .be-mapbox").bounding_box()["y"] >= -1         # the map is back in view for the tool
     shot(pg, "17-tablet")
-    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert pg.evaluate("document.documentElement.scrollWidth") <= wide_as    # the editor adds no sideways scroll
     pg.keyboard.press("Escape")                                          # out of the outline
     pg.keyboard.press("Escape")                                          # and off the building
     pg.wait_for_selector("#be-side .empty")
