@@ -329,3 +329,20 @@ def test_one_line_decides_whether_look_ups_are_written_to_the_activity_log(cad, 
     monkeypatch.setattr(v1_reads, "RECORD_LOOKUPS", True)
     size_up(cad, first(cad, "example school"), "casey")
     assert lines() == before + 1
+
+
+def test_only_two_places_are_sized_up_at_once_and_a_refusal_counts_for_nothing(cad):
+    place = first(cad, "100 example ave")
+    reads = cad.v1.reads
+    before = len(looked(cad))
+    assert reads._looking.acquire(blocking=False) and reads._looking.acquire(blocking=False)
+    try:
+        code, body, headers = get(cad.v1, SIZE_UP, urlencode({"id": place["id"]}), who="casey")
+        assert code == 503 and body["error"]["code"] == "unavailable" and len(looked(cad)) == before
+        conforms(body, "GET", SIZE_UP, status=503)
+        assert get(cad.v1, SEARCH, urlencode({"q": "100 exam"}), who="casey")[0] == 200     # searching goes on
+    finally:
+        reads._looking.release()
+        reads._looking.release()
+    size_up(cad, place, "casey")
+    assert len(looked(cad)) == before + 1

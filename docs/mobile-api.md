@@ -1813,7 +1813,8 @@ default), the `read` role.
   names; one that finds nothing may cost a few tens of milliseconds while the misspelt word is looked for (4 a
   second per person at most). A place's size-up costs what an incident's does, and its hydrants and building are kept
   apart from the calls' (64 answers), so browsing never pushes out what a tone-out's phones are reading. With `around`,
-  the drive in is worked out on a background worker of the look-up's own, never the one a live call waits on.
+  the drive in is worked out on a background worker of the look-up's own, never the one a live call waits on. At most 2
+  places are sized up at once (503, ask again), so look-ups leave the app's other request slots to the calls.
 - **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
 ### 10.3 Responder status and duty (#567)

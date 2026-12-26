@@ -40,6 +40,7 @@ from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incide
 OPEN = ("queued", "pending", "active")
 QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
 PLACES_DEFAULT, PLACES_MAX = 8, 10   # ... and its results
+LOOKING_AT_ONCE = 2                  # places being sized up at once: the app's other request slots stay for the calls
 RECORD_LOOKUPS = True                # places looked up are lines in the person's activity; False: none are (not decided yet)
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
 UNITS_DEFAULT, UNITS_MAX = 100, 500  # units (rows) a page by default and at most; a board larger than UNITS_MAX has its
@@ -103,6 +104,7 @@ class Reads:
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
         self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
+        self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
@@ -353,6 +355,14 @@ class Reads:
         p = self._cad.lookup.place_of(pid)
         if p is None:
             return error(404, "not_found", "no such place: search again")
+        if not self._looking.acquire(blocking=False):           # nothing counted: it was not looked up
+            return error(503, "unavailable", "busy with other look-ups: try again", 1)
+        try:
+            return self._size_up_place(pid, p, principal, headers, with_around, with_documents)
+        finally:
+            self._looking.release()
+
+    def _size_up_place(self, pid: str, p: dict, principal, headers, with_around: bool, with_documents: bool) -> tuple:
         person = principal.email.lower()
         wait, record = self.lookups.open(person, f"{p['lat']:.5f},{p['lon']:.5f},{p['label'].lower()}")
         if wait:
