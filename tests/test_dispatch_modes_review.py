@@ -639,3 +639,36 @@ def test_a_report_first_seen_over_never_accepts_a_queued_page_or_dispatches(rig)
     inc = rig.cad.full(page["id"])
     assert inc["status"] == "queued" and inc["assignments"] == []
     assert any("shows it over" in e["text"] for e in inc["events"])
+
+
+# -- a department's placeholder written with a letter after it ("DPT239B") ----------------------------------------------
+
+
+def on_call(rig) -> set[str]:
+    return {a["name"] for a in rig.inc()["assignments"] if a["cleared_at"] is None}
+
+
+def test_a_placeholder_with_a_letter_is_the_same_departments(rig):
+    L = rig.cad.lists
+    for code, base, dept in (("DPT239B", "DPT239", "Port Chester FD"), ("dpt-266 c", "DPT266", "Rye Brook")):
+        assert L.placeholder(code) and L.placeholder_unit(code) == base and L.department_of(code) == dept
+    assert L.placeholder_unit("DPT239") == "" and L.placeholder_unit("E60") == "" and L.placeholder_unit("U239") == ""
+    assert L.placeholder("DPT9999B") and L.placeholder_unit("DPT9999B") == "" and L.department_of("DPT9999B") == ""
+    rig.created(units=("DPT239B", "DPT266C"))
+    assert on_call(rig) == {"DPT239", "DPT266"} and rig.status("DPT239") == "DP"
+    assert not [e for e in rig.inc()["events"] if "not assigned" in e["text"]]
+    assert rig.inc()["scope"]["short"] == "Full dept"            # never apparatus: not "Specific units"
+
+
+def test_a_placeholder_whose_letter_changes_stays_on_the_call(rig):
+    rig.created(units=("DPT239",))
+    before = len([a for a in rig.inc()["assignments"] if a["name"] == "DPT239"])
+    rig.at(30)
+    rig.feed.put("A1", units=("DPT239B",))
+    rig.poll()
+    assert on_call(rig) == {"DPT239"} and len([a for a in rig.inc()["assignments"] if a["name"] == "DPT239"]) == before
+    assert not [e for e in rig.inc()["events"] if "no longer lists" in e["text"]]
+    rig.at(60)
+    rig.feed.put("A1", units=("E60",))                           # its engine signs on, the placeholder unlisted
+    rig.poll()
+    assert "DPT239" not in on_call(rig) and "E60" in on_call(rig)

@@ -110,3 +110,16 @@ def test_the_dispatchers_own_name_an_age_and_the_house_number_are_no_engines(sai
 def test_engines_said_without_the_word_are_still_read(said, numbers, units):
     d = parse(said)
     assert d.numbers == numbers and d.units == units
+
+
+@pytest.mark.parametrize("text, units, numbers, where", [
+    ("Port Chester Fire Department, Engine 6-2, Engine 6-4 with Tower Ladder 2, 20 Sample Lane, a residential CO alarm.",
+     ["Engine 62", "Engine 64", "Tower Ladder 2"], [], "20 sample lane"),
+    ("Engine 6-2, 6-4 and 6-0, 4-1-2 Sample Road, a fire alarm", ["Engine 62"], [64, 60], "412 sample road"),
+    ("Rescue 4-1 and Ladder 3-1, 12 Sample Road", ["Rescue 41", "Ladder 31"], [], "12 sample road"),
+    ("16-10-191-22, Engine 60, 5 Sample Road", ["Engine 60"], [], "5 sample road"),          # the run number: no unit
+    ("Engine 6-2-20 Sample Road", ["Engine 6"], [2], "20 sample road"),                        # not digit by digit: as before
+])
+def test_a_units_number_read_digit_by_digit_is_one_number(text, units, numbers, where):
+    d = parse(text)
+    assert (d.units, d.numbers, d.location) == (units, numbers, where) and d.text == text

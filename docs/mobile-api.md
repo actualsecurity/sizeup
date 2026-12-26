@@ -34,6 +34,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+    qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
@@ -450,8 +452,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds so far are `incident`, `unit` and `alarm` (the radio log, incoming pages and
-  positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty` and `incoming_page` (the radio
+  log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
   EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
@@ -950,7 +952,7 @@ Known limits:
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
 | Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
-| Layers | GeoJSON with ETag | v1 wrappers (`/api/v1/layers/<key>?bbox=`), the same caching |
+| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565-spec-only)). Others (large or live) are not designed yet |
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
@@ -1157,6 +1159,35 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   the person's activity, a write to the CAD's database that the app's reads do not make ([Scope](#scope-read-only-situational-awareness));
   adding it for the app is the owner's decision.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
+
+### 5.3 Map layers (#565, spec only)
+
+The slow-changing points the web map shows that the app does not ship with. **Nothing here is served yet** and the
+paths are not in `openapi.yaml` (`tests/test_api_v1_layers_spec.py` holds them). Behind `reads`: every signed-in active
+person.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/layers` | the layers the hub has: key, version, source, date, credit, count (`schemas/LayerList.yaml`) |
+| `GET /api/v1/layers/{key}` | every point of one layer: lat, lon, kind, label (`schemas/LayerPoints.yaml`) |
+
+| Key | Points | Kinds | The hub's copy | About |
+|---|---|---|---|---|
+| `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
+| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 14 KB, 3 KB gzipped |
+| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 71 KB, 9 KB gzipped |
+
+- **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
+  whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
+- **Nothing about the phone.** No bbox, address or call number in either request: a layer is read whole.
+- **Version and ETag.** The version is made from the points alone, in a fixed order, so a restart, a deploy hand-over or
+  a re-read of the same data does not change it. The layer's ETag is that version. The list has its own ETag. Both
+  answer `304` to `If-None-Match`, say `Cache-Control: private, max-age=3600` and are gzipped when accepted.
+- **No new work.** The hub builds each layer from what it already holds in memory or ships, once per change: no fetch
+  from a source, nothing under the store's lock. No data for a layer: it is not listed and its read is `404`.
+- **Credit** is shown with the layer. No data file is kept in the repository.
+- **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
+  and anything live.
 
 ---
 
@@ -1757,7 +1788,7 @@ It holds what changes how a crew arrives or works, and nothing else:
 
 To replace IamResponding in the app. **Served behind the `responders` feature, off by default:** `[mobile] features` with
 `auth` and `responders` (the hub refuses to start with `responders` and no `auth`). The web console shows none of it
-yet, and the app polls until the live kinds below are built.
+yet. The app hears of changes by the kinds below, and polls too.
 
 | Endpoint | What |
 |---|---|
@@ -1877,19 +1908,19 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 **Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
-firehouse (#1273) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
 **Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
 its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
 
-**Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
+**Live updates (#561).** Two change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
-**Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
+**Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 
 ### 10.4 In the area (D5, decided 2026-12-24)
@@ -1934,6 +1965,46 @@ stays, for a client built before this.
 - **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
   refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
 - **Switch:** its own feature flag, `area`, apart from `responders`.
+
+---
+
+### 10.5 Profiles and titles (#1273, spec only)
+
+Everyone who signs in has a profile: the person in Settings > Users, with four more things.
+
+- **Company** (or rig), from a list the admins keep. The person picks their own; an admin can set or correct it. A
+  company has a home firehouse from duty's list (10.3, `DutySite`, same ids): that is the person's normal location.
+  Choosing a company puts nobody on duty. Automatic duty (10.3, #1275) uses the home firehouse only to choose between
+  two that are close together; the app reads it from `GET /api/v1/me/profile` (the `home` of the company whose id is
+  `person.company.id`). No company, no home, or `profiles` off: as with no home firehouse.
+- **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
+- **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
+- **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
+
+**Two roles, apart.** `role` is website access (platform admin, app admin, dispatcher, viewer), unchanged. `app_role`
+is what someone is in the app, so that a member who also dispatches can be an officer, and more members can be added
+without handing out website roles. Every active member does in the app what is already decided: read calls, set their
+own status and duty. Chauffeur may do the same as firefighter for now, and so may officer, until it is decided what an
+officer may mark on a call. The server checks an app role in one place (`sizeup/rbac.py`, `app_allows`), deny by
+default. "Can send incoming page" stays its own permission.
+
+Only admins set ranks, qualifications and app roles, and edit the two title lists (short form and full name).
+**A title gives no permission.** When an admin gives one, the website suggests the app role that goes with it
+(a chauffeur qualification: chauffeur; Lieutenant and up: officer), and the admin confirms.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
+| `PUT /api/v1/me/profile` | my company, or none |
+
+`GET /api/v1/me` also says `app_role`.
+
+**Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
+`quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
+`ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
+going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
+
+The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
 
 ---
 
