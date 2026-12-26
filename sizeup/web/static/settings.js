@@ -1366,24 +1366,61 @@ function ruleLabel(k) {
   return typeLabel(t, s);
 }
 
+// A key's rules in event_class and event_notice share a row (#1349). ruleOf: what the key itself gets, by the store's
+// precedence (TYPE/SUBTYPE, */SUBTYPE, TYPE); "" for */SUBTYPE with no rule of its own where the type decides.
+function ruleOf(rules, key, unset, decides) {
+  const live = new Map(rules.filter((r) => r.state !== "deleted").map((r) => [r.key, r.value]));
+  const [t, s] = key.split("/");
+  for (const k of s ? [key, `*/${s}`, t] : [t]) if (live.has(k)) return live.get(k);
+  return t === "*" && [...live].some(([k, v]) => !k.includes("/") && v === decides) ? "" : unset;
+}
+
+// one post a section the row's button touches, in turn; a refusal stops there (sPost says why)
+async function sRulePosts(posts, done) {
+  for (const [sec, body] of posts) if (!await sPost(sec, body, done)) return;
+}
+
 function sClassRules() {
-  const d = S.data.event_class;
-  const reset = d.edited ? sBtn("Reset to default", "", () => {
-    sAsk("Reset emergency rules?", () => sPost("event_class", { action: "reset_section" }, "Emergency rules reset"), "Reset");
+  const d = S.data.event_class, n = S.data.event_notice || { rules: [], edited: false };
+  const reset = d.edited || n.edited ? sBtn("Reset to default", "", () => {
+    const posts = [["event_class", d], ["event_notice", n]].filter(([, x]) => x.edited)
+      .map(([sec]) => [sec, { action: "reset_section" }]);
+    sAsk("Reset emergency rules?", () => sRulePosts(posts, "Emergency rules reset"), "Reset");
   }, "danger-quiet") : null;
   const ol = el("ol", "s-rows");
-  for (const r of d.rules) {
-    const li = el("li", "s-row" + (r.state === "deleted" ? " deleted" : ""));
-    li.append(el("b", "s-rule", ruleLabel(r.key)), el("code", "s-code", r.key));
-    if (r.state === "deleted") {
-      li.append(el("span", "dim small", `was ${r.default}`), sState("deleted"), el("span", "spacer"),
-        sBtn("Restore", "", () => sPost("event_class", { action: "reset", key: r.key }, `${r.key} reset`)));
+  const keys = [...new Set([...d.rules, ...n.rules].map((r) => r.key))];
+  let count = 0;
+  for (const key of keys) {
+    const rules = [["event_class", d], ["event_notice", n]]
+      .map(([sec, x]) => [sec, x.rules.find((r) => r.key === key)]).filter(([, r]) => r);
+    const on = rules.filter(([, r]) => r.state !== "deleted");
+    const edited = rules.filter(([, r]) => r.state !== "default");
+    const posts = (list, action) => list.map(([sec]) => [sec, { action, key }]);
+    const li = el("li", "s-row" + (on.length ? "" : " deleted"));
+    li.append(el("b", "s-rule", ruleLabel(key)), el("code", "s-code", key));
+    if (!on.length) {
+      li.append(el("span", "dim small", `was ${rules[0][1].default}`), sState("deleted"), el("span", "spacer"),
+        sBtn("Restore", "", () => sRulePosts(posts(edited, "reset"), `${key} reset`)));
     } else {
-      li.append(sSelect([["emergency", "Emergency"], ["non-emergency", "Non-emergency"]], r.value,
-        (v) => sPost("event_class", { action: "set", key: r.key, value: v }, `${r.key}: ${v}`), "Class"),
-      sState(r.state), el("span", "spacer"),
-      sBtn("Remove", "Next rule applies", () => sPost("event_class", { action: "remove", key: r.key }, `${r.key} removed`), "danger-quiet"));
-      if (r.state === "edited") li.append(sBtn("Reset", "", () => sPost("event_class", { action: "reset", key: r.key }, `${r.key} reset`)));
+      count++;
+      const cls = ruleOf(d.rules, key, "emergency", "non-emergency");
+      const notice = ruleOf(n.rules, key, "call", "notice");
+      const never = cls === "emergency";
+      const [lab, cb] = sCheck("Notice", !never && notice === "notice",
+        never ? "An emergency is never a notice"
+          : notice ? "Shown apart from the calls, as a notice: nobody responds"
+            : "No rule for this subtype: the type's decides");
+      cb.indeterminate = !never && !notice;
+      cb.disabled = never;
+      cb.addEventListener("change", () => {
+        const value = cb.checked ? "notice" : "call";
+        sPost("event_notice", { action: "set", key, value }, `${key}: ${value}`);
+      });
+      li.append(sSelect([["emergency", "Emergency"], ["non-emergency", "Non-emergency"]], cls,
+        (v) => sPost("event_class", { action: "set", key, value: v }, `${key}: ${v}`), "Class"),
+      lab, sState(edited.length ? "edited" : "default"), el("span", "spacer"),
+      sBtn("Remove", "Next rule applies", () => sRulePosts(posts(on, "remove"), `${key} removed`), "danger-quiet"));
+      if (edited.length) li.append(sBtn("Reset", "", () => sRulePosts(posts(edited, "reset"), `${key} reset`)));
     }
     ol.append(li);
   }
@@ -1401,7 +1438,7 @@ function sClassRules() {
     const key = s.value ? `${t.value}/${s.value}` : t.value;
     sPost("event_class", { action: "set", key, value: c.value }, `${ruleLabel(key)}: ${c.value}`);
   });
-  return sCard(sCardHead("Emergency rules", `${d.rules.filter((r) => r.state !== "deleted").length} rules`,
+  return sCard(sCardHead("Emergency rules", `${count} rules`,
     sHelp("Non-emergency events (notifications, closures, hydrants) are logged and tracked, never dispatched. "
       + "The most specific rule wins: type and subtype, then any type with the subtype, then the type. Anything "
       + "not listed is an emergency. The operator can still change it on an event."), reset), ol, f);
