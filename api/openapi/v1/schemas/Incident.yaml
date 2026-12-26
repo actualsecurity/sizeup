@@ -11,6 +11,12 @@ properties:
   type: {type: string, description: "The event type code (STRU)."}
   subtype: {type: string}
   emergency: {type: boolean}
+  notice:
+    type: boolean
+    description: >
+      An event type nobody responds to (Settings > Lists): show it apart from the calls and leave it out of their
+      number. Left out when false. Never on an emergency, on an event the
+      alerts treat as an emergency, or on a type that is an emergency type. Not to be worked out from the type.
   received_via: {type: string}
   priority: {type: [integer, "null"]}
   address: {type: string}
@@ -32,6 +38,15 @@ properties:
       The largest id in the incident's chronology (a note or any other event raises it, so the incident's rev moves
       with the chronology); null only for an incident with no events. An id, never a count: the chronology keeps its
       last 300 events.
+  acknowledged:
+    type: array
+    minItems: 1
+    description: >
+      Who has acknowledged this notice, earliest first, the reader included (match `person.id` with `Me.person_id`). Only
+      on a notice, left out when nobody has, and without the `responders` feature. Nobody here is counted as coming. Not
+      served yet.
+    items:
+      $ref: ./Acknowledgement.yaml
   units:
     type: array
     items:
