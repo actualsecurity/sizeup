@@ -230,6 +230,10 @@ def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | Non
             "properties": f.get("properties") or {}}
 
 
+# filed under no building: by where it is alone
+BY_SPOT = {"bldg_key": "", "addr_key": None, "addr_label": "", "building_ref": None, "link": "point"}
+
+
 # ---- the service ------------------------------------------------------------------------------------------------------
 
 class Preplan:
@@ -427,13 +431,13 @@ class Preplan:
         sure = k.how == "gazetteer" or (self.cad.geocoder is None and k.how == "text")
         return k if sure and k.bldg_key else None
 
-    def associate(self, lat: float, lon: float, ctx: dict | None, link: str = "auto") -> dict:
+    def associate(self, lat: float, lon: float, ctx: dict | None, link: str = "auto", near_m: float = NEAR_M) -> dict:
         """Where a point at lat / lon belongs: {bldg_key, addr_key, addr_label, building_ref, link, dist_m, choices,
         geometry}. ctx: the call's (or typed address's, or the point's own) building {bldg_key, addr_key, label, lat,
         lon}. link: auto | building (the footprint's address) | call (ctx) | point (none). choices: what each link would
         give, for the editor's picker."""
         gis = getattr(self.cad, "gis", None)
-        fp = footprint(gis, lat, lon)
+        fp = footprint(gis, lat, lon, near_m)
         k = self._parcel_key(fp) if fp else None
         ctx = ctx or {}
         ck = ctx.get("bldg_key") or ""
@@ -636,7 +640,13 @@ class Preplan:
         if not may_see(f["kind"], may, self.visible()):
             raise CadError(f"kind: one of {', '.join(k for k in KINDS if may_see(k, may, self.visible()))}")
         lat, lon = self._point(body)
-        a = self.associate(lat, lon, body["_ctx"] if "_ctx" in body else self._ctx(body), str(body.get("link") or "auto"))
+        ctx = body["_ctx"] if "_ctx" in body else self._ctx(body)
+        # (_inside, the app's: only a footprint the point is in counts, never the nearest, which may be the neighbour's)
+        a = self.associate(lat, lon, ctx, str(body.get("link") or "auto"), 0.0 if body.get("_inside") else NEAR_M)
+        if body.get("_spot"):                                     # the app's "not on the map"
+            a = BY_SPOT
+        elif ctx and ctx.get("ref") and (a["link"] == "call" or a["building_ref"] is None):
+            a = {**a, "building_ref": ctx["ref"]}
         op = str(body.get("operator") or "")[:320]
         now = self.cad.clock()
         author, key = body.get("_author") or None, body.get("_key") or None      # the app's (never a page's body)
@@ -680,7 +690,9 @@ class Preplan:
             f["active"] = 1
         elif act:
             raise CadError("action: delete or restore")
-        if "lat" in body or "lon" in body or "link" in body:
+        there = ("lat" in body or "lon" in body) and self._point(
+            {"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])}) == (p["lat"], p["lon"])
+        if ("lat" in body or "lon" in body or "link" in body) and not (body.get("_near") and there):
             lat, lon = self._point({"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])})
             moved = (lat, lon) != (p["lat"], p["lon"])
             if moved and body.get("_near"):
@@ -691,7 +703,9 @@ class Preplan:
                 f.update(site_lat=at[0], site_lon=at[1])
             elif moved:
                 f.update(site_lat=None, site_lon=None)
-            a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
+            a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"), 0.0 if body.get("_near") else NEAR_M)
+            if body.get("_near") and a["link"] == "call":                  # still its building: the outline it had
+                a = {**a, "building_ref": a["building_ref"] or p["building_ref"]}
             f.update(lat=lat, lon=lon, cell=cell_of(lat, lon), bldg_key=a["bldg_key"], addr_key=a["addr_key"],
                      building_ref=a["building_ref"], link=a["link"], addr_label=a["addr_label"][:200])
         changes = {k: v for k, v in f.items() if p[k] != v}

@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import math
 import re
 import threading
 
 from sizeup import docfiles, rbac
 from sizeup.cad import addrkey
+from sizeup.cad import buildings
 from sizeup.cad import preplan as pp
 from sizeup.cad import preplan_docs as pd
 from sizeup.cad.store import CadError
@@ -31,6 +33,7 @@ POINTS_A_DAY = 200                                   # ... and points added
 # a body is waited for this long at most in one read; after UPLOAD_GRACE_S it must have come at UPLOAD_PACE bytes a second
 UPLOAD_READ_S, UPLOAD_GRACE_S, UPLOAD_PACE = 30.0, 60.0, 8 * 1024
 ID = re.compile(r"[0-9]{1,9}")
+SPOT = "point"                                       # the choice "not on the map"
 # App uploads arriving at once (each to a file on disk, one a person), and the one that is in memory being checked and
 # stored. The console's own two upload slots (preplan_docs.UPLOADS) are never taken.
 RECEIVING = 4
@@ -183,25 +186,49 @@ class SiteInfo:
             raise bad("lat, lon: a point in our area")
         return lat, lon
 
-    def _building(self, ref) -> dict:
-        """SiteRef {place} | {lat, lon} -> the context a new item is placed for (preplan.associate's)."""
-        if not isinstance(ref, dict) or set(ref) not in ({"place"}, {"lat", "lon"}):
+    def _found(self, ref) -> dict:
+        """SiteRef's {place} | {lat, lon} -> the building there (buildings.find) and the spot it was asked at."""
+        if not isinstance(ref, dict) or set(ref) - {"choice"} not in ({"place"}, {"lat", "lon"}):
             raise bad("site: a place, or lat and lon")
+        row = None
         if "place" in ref:
             # (#1257) a place-search result: only place_of reads an id (it checks that this hub gave it out)
-            found = self.cad.lookup.place_of(ref["place"] if isinstance(ref["place"], str) else "")
-            if found is None:
+            place = self.cad.lookup.place_of(ref["place"] if isinstance(ref["place"], str) else "")
+            if place is None:
                 raise Refusal(404, "not_found", "no such place: search again")
-            k = self.cad.lookup.subject(found)
-            if k.get("bldg_key"):                    # the building that address is, as its look-up reads it
-                return {"bldg_key": k["bldg_key"], "addr_key": k["addr_key"], "label": k["addr_label"],
-                        "lat": found["lat"], "lon": found["lon"]}
-            lat, lon = found["lat"], found["lon"]
+            k = self.cad.lookup.subject(place)
+            row = k if k.get("bldg_key") else None       # the building that address is, as its look-up reads it
+            lat, lon = place["lat"], place["lon"]
         else:
             lat, lon = ref["lat"], ref["lon"]
-        lat, lon = self._here(lat, lon)
-        a = self.cad.preplan.associate(lat, lon, None)
-        return {"bldg_key": a["bldg_key"], "addr_key": a["addr_key"], "label": a["addr_label"], "lat": lat, "lon": lon}
+        if row is None:
+            lat, lon = self._here(lat, lon)
+        return {**buildings.find(self.cad, lat, lon, row), "lat": lat, "lon": lon}
+
+    @staticmethod
+    def _choices(found: dict) -> list[dict]:
+        """Where something added here can be filed: the building found, when there is one, or by the spot alone."""
+        out = []
+        if found["ref"] or found["bldg_key"]:
+            what = f"{found['ref']}|{found['bldg_key']}".encode()
+            out.append({"id": "b" + hashlib.sha256(what).hexdigest()[:16],
+                        "label": found["label"] or "Building with no address", "spot": False})
+        return [*out, {"id": SPOT, "label": "Not on the map", "spot": True}]
+
+    def _building(self, ref) -> dict:
+        """SiteRef -> the context a new item is filed under: the choice it names, else the building found; by its spot
+        alone when there is none, or only the nearest one (which may be the neighbour's). spot: filed so; asked: the
+        person chose that."""
+        found = self._found(ref)
+        choices = self._choices(found)
+        choice = ref.get("choice")
+        if choice is not None and choice not in [c["id"] for c in choices]:
+            raise Refusal(409, "building_changed", "the building there is not as it was: read it again")
+        spot = choice == SPOT or (choice is None and (found["match"] == "nearest" or len(choices) == 1))
+        at = {"lat": found["lat"], "lon": found["lon"], "spot": spot, "asked": choice == SPOT}
+        if spot:
+            return {**at, "bldg_key": "", "addr_key": None, "label": "", "ref": None}
+        return {**at, **{k: found[k] for k in ("bldg_key", "addr_key", "label", "ref")}}
 
     # -- what the app is told -----------------------------------------------------------------------------------------------
 
@@ -247,7 +274,7 @@ class SiteInfo:
                 raise bad("lat, lon: numbers") from None
         else:
             raise bad("place, or lat and lon")
-        who, at = self.person(principal), self._building(ref)
+        who, at = self.person(principal), self._found(ref)
         preplan, docs = self.cad.preplan, self.cad.preplan_docs
         failed: list[str] = []
         points = documents = None
@@ -265,7 +292,8 @@ class SiteInfo:
             except Exception as e:  # noqa: BLE001
                 self.log(f"api v1: site documents: {type(e).__name__}")
                 failed.append("documents")
-        return {"building": {"label": at["label"] or "", "lat": at["lat"], "lon": at["lon"]},
+        return {"building": {"label": at["label"] or "", "lat": at["lat"], "lon": at["lon"], "match": at["match"],
+                             "outline": at["outline"], "choices": self._choices(at)},
                 "points": points, "documents": documents,
                 "kinds": self._kinds(who),
                 "may": {"add": who["add"], "change_any": who["editor"], "admin_only": who["may"] == "admin"},
@@ -304,8 +332,10 @@ class SiteInfo:
             raise bad(f"lat, lon: within {pd.CORNER_M:.0f} m of the building")
         self._within_the_day(who["email"], "preplan_points", POINTS_A_DAY)
         fields = {k: v for k, v in body.items() if k != "site"}
+        filed = None if ctx is None or ctx["spot"] else ctx
         out = self.cad.preplan.create(fields | {
-            "_ctx": ctx, "link": "call" if ctx and ctx["bldg_key"] else "auto", "_may": who["may"],
+            "_ctx": filed, "link": "call" if filed and filed["bldg_key"] else "auto", "_may": who["may"],
+            "_inside": True, "_spot": bool(ctx and ctx["asked"]),
             "operator": who["operator"], "_author": who["email"], "_key": key, "_limit": POINTS_A_BUILDING,
             "_anchor": (ctx["lat"], ctx["lon"]) if ctx else (lat, lon)})
         pid = out["point"]["id"]
@@ -415,12 +445,14 @@ class SiteInfo:
         if "heading" in meta:
             body["heading"] = meta["heading"]
         try:
+            self.cad.preplan_docs._place(body, {}, (at["lat"], at["lon"]))       # (before the file is worked on)
             out = self.cad.preplan_docs.upload(body | {
-                "_ctx": at, "_may": who["may"], "operator": who["operator"], "_author": who["email"], "_key": key,
-                "_limit": DOCS_A_BUILDING}, data)
-        except pd.BadFile:
-            with self._lock:
-                self._refused_today(who["email"]).append(self.cad.clock())
+                "_ctx": at, "_inside": True, "_may": who["may"], "operator": who["operator"], "_author": who["email"],
+                "_key": key, "_limit": DOCS_A_BUILDING}, data)
+        except CadError as e:
+            if isinstance(e, pd.BadFile) or str(e).startswith(("at_", "heading", "Within")):
+                with self._lock:
+                    self._refused_today(who["email"]).append(self.cad.clock())
             raise
         did = out["doc"]["id"]
         if not out.get("repeat"):
