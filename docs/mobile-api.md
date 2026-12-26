@@ -961,9 +961,9 @@ offline maps, or self-host PMTiles of the response area); the camera sources' te
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
 the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
-the rows' new fields), behind the `media` feature, which is off. **Live listening is not**: its paths are not in
-`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them), and it waits for a test on a real phone. All need a
-signed-in device with role `read`.
+the rows' new fields), behind the `media` feature. **Live listening is not yet**: its paths are not in
+`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them). It has its own feature, `listen`, which needs `media`
+and stays off until it has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -1012,7 +1012,7 @@ servers for progressive media, and we found no Apple document of a live use of i
 **Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
 listening, so the app ends the listen whenever nothing can be heard.
 
-**The spike that decides it, before any handler is written.** On a real iPhone, locked, on cellular and in CarPlay, for
+**The spike that decides it, before `listen` is switched on.** On a real iPhone, locked, on cellular and in CarPlay, for
 an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
 session and the engine rendering zeros between transmissions? Apple's developer forum says playing silence to stay
 alive is not a supported technique (read only as a search excerpt), and we found nothing on whether a quiet radio
@@ -1120,7 +1120,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
 listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
 request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
-`[mobile] features` takes `"media"` only together with `"auth"`, and the hub refuses to start otherwise.
+`[mobile] features` takes `"media"` only together with `"auth"`, and `"listen"` only together with `"media"`, and the
+hub refuses to start otherwise.
 
 Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
 [HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),
