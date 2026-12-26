@@ -2478,7 +2478,9 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     placeholder are left ("Units heard are back · close?"), a person cleared the last unit of our own call, it was paged
     again since, automation reopened it before, or it was empty since before the last mode switch or the first start of
     this version. Never with a unit on it, a call that had none of ours, one a person reopened, a notice, or in the first
-    30 s after a start. A unit the county sends again goes back on, and reopens a call its timer closed, once.
+    30 s after a start. A unit the county sends again (off its list for 25 s, then on it anew) goes
+    back on, also after the radio freed it, and reopens a call its timer closed, once. One the county merely goes on
+    listing 2 minutes after the radio freed it is one timeline line: "County still lists R40".
   - Only a feed whose report was seen open here at least once releases units or closes a call. A report first seen
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
