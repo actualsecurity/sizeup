@@ -14,12 +14,14 @@ import random
 import pytest
 
 from sizeup.cad.ownbuildings import STATES, same_shape
+from sizeup.docstore import FsDocStore
 from sizeup.cad.store import CadError
 from sizeup.gis import contains, geometry_bbox
 from tests.test_address_history import fake_geocode
 from tests.test_cad import make_cad
 from tests.test_own_buildings_review import Gaz
 from tests.test_preplan import LON, fake_gis, lat_of, square
+from tests.test_preplan_docs import png
 
 SEEDS = (*range(14), 1016, 1038, 1189, 1306)          # (the last four each found something)
 STEPS = 30
@@ -73,6 +75,7 @@ class Town:
         c = make_cad(path, geocoder=fake_geocode)
         c.gis = fake_gis(numbers=(), parcels=False, more_buildings=self.county, more_lots=self.lots)
         c.footprints.gaz = Gaz(self.points)
+        c.preplan_docs.store = FsDocStore(path / "docs")
         return c
 
     # -- what happens -------------------------------------------------------------------------------------------------
@@ -133,7 +136,22 @@ class Town:
             c.preplan.create({**body, "label": label})
         if drawn and "where" not in body:
             self.free.add(label)          # (in an outline an admin drew, on no county building: ours to key)
+        if rng.random() < 0.3:
+            self.add_document(label, lat, lon, body.get("where"), drawn)
         return f"point {label} {'where ' + body['where'] if 'where' in body else ''}"
+
+    def add_document(self, label, lat, lon, where, drawn):
+        """A document at the same spot: for an address, for the building there, or by the spot alone."""
+        how = self.rng.choice(("building", "spot"))
+        for c in (self.real, self.main):
+            ctx = None if where else {"bldg_key": "", "addr_key": None, "label": "", "lat": lat, "lon": lon,
+                                      "spot": how == "spot"}
+            c.preplan_docs.upload({"kind": "floor_plan", "title": label, "where": where, "_ctx": ctx, "_may": "admin",
+                                   "operator": "x"}, png())
+
+    def documents(self, c, number, pin):
+        lat, lon = (lat_of(number - number % 4), LON) if pin else (None, None)
+        return {d["title"] for d in c.preplan_docs._at(key(number), lat, lon)}
 
     def targets(self):
         """Every building that can be changed, as the editor would name it."""
@@ -238,6 +256,8 @@ class Town:
             for pin in (False, True):
                 if pin and number >= 500:
                     continue
+                lost = self.documents(self.main, number, pin) - self.documents(self.real, number, pin) - self.free
+                assert not lost, f"D: a call at {number} (pin {pin}) lost the documents {sorted(lost)}\n" + "\n".join(self.log)
                 missing = self.shows(self.main, number, pin) - self.shows(self.real, number, pin) - self.free
                 assert not missing, (f"D: a call at {number} (pin {pin}) lost {sorted(missing)}; main: "
                                      f"{ {m: rows[m]['bldg_key'] for m in missing} } ours: "

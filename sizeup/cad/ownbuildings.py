@@ -66,6 +66,7 @@ SCHEMA = (
   addresses TEXT NOT NULL DEFAULT '[]',   -- [{bldg_key, addr_key, label}]: the first is the building's address
   former TEXT NOT NULL DEFAULT '[]',      -- the same: addresses that still lead here
   base TEXT NOT NULL DEFAULT '[]',        -- [{ref, geometry, properties, sig}]: the county's features it stands over
+  near TEXT NOT NULL DEFAULT '[]',
   client_key TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   created_by TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
@@ -94,9 +95,10 @@ SOURCES_MAX, PARTS_MAX = 16, 10
 HISTORY_MAX = 200
 ROW_GROW_M = 40.0                       # rows this near a building's box are looked at for being linked to it
 HEIR_M = 100                            # how far from a spot an earlier building there is looked for
+NEIGHBOUR_M, NEIGHBOURS_MAX = 60, 60   # how far round a building the county's others are remembered, and how many
 BEYOND = 0.25                           # this share of a county outline outside ours: "keep ours" would hide ground
 LOT_M = 150                             # how far round an outline other parcels of its lot's address are looked for
-JSON_COLS = ("addresses", "former", "base")
+JSON_COLS = ("addresses", "former", "base", "near")   # near: county outlines beside it when it was drawn
 FIELDS = ("geometry", "height_ft", "floors", "name", "notes", "addresses", "unlink", "lat", "lon")
 STATES = ("live", "provisional", "retired")
 ROW_TABLES = {"preplan_points": "points", "preplan_docs": "documents"}
@@ -181,7 +183,8 @@ def _read_row(r: dict) -> dict:
                 for k in ("addresses", "former")) \
         and isinstance(r["base"], list) and all(
             texts(b, "ref", "sig") and _shape(b.get("geometry")) and isinstance(b.get("properties"), dict)
-            for b in r["base"])
+            for b in r["base"]) \
+        and isinstance(r["near"], list) and all(_shape(g) for g in r["near"])
     if not ok:
         raise ValueError("not a building")
     return r
@@ -521,8 +524,10 @@ class OwnBuildings:
             under = self._under.get(ck)
             if under is None:
                 under = self._under[ck] = self._county_under(grid, [r["geometry"], *(b["geometry"] for b in r["base"])])
-            for fp in under:               # (the same building drawn or numbered anew; anything else stays shown)
-                if any(same_shape(fp.geometry, b["geometry"]) for b in r["base"]):
+            mine = [r["geometry"], *(b["geometry"] for b in r["base"])]
+            for fp in under:               # (the same building drawn or numbered anew; anything else stays shown:
+                if any(same_shape(fp.geometry, b["geometry"]) for b in r["base"]) \
+                        and not self._left_out(r, fp.geometry, mine)[0]:        # ... a neighbour taken in above all)
                     s.hidden.setdefault(fp.ref, []).append(fp.geometry)
             now = self._features(county, under)
             sigs = {sig(f) for f in now}
@@ -530,39 +535,57 @@ class OwnBuildings:
             gone = [b for b in r["base"] if b["sig"] not in sigs and not any(
                 sig(f) == b["sig"] for f in self._features(county, grid.query(geometry_bbox(b["geometry"]))))]
             if new or gone:
-                mine = [r["geometry"], *(b["geometry"] for b in r["base"])]
-                beyond = [f["geometry"] for f in now if _beyond(f["geometry"], mine) > BEYOND]
-                s.pending[r["id"]] = {"now": now, "gone": gone, "beyond": bool(beyond),
-                                      "disappear": self._lost(r, beyond, mine)}
+                left = [self._left_out(r, f["geometry"], mine) for f in now]
+                s.pending[r["id"]] = {"now": now, "gone": gone, "beyond": any(hides for hides, _ in left),
+                                      "disappear": [label for _, label in sorted(dict(
+                                          x for _, got in left for x in got.items()).items())]}
         return s
 
-    def _lost(self, rec: dict, beyond: list[dict], mine: list[dict]) -> list[str]:
-        """The addresses on county ground outside our outline that "keep ours" would hide (rec's own apart)."""
+    def _left_out(self, rec: dict, geometry: dict, mine: list[dict]) -> tuple[bool, dict]:
+        """Whether a county outline put under ours would hide something outside `mine` (much of its ground, an address
+        point, a county building that stood beside ours), and the addresses there (bldg_key -> label; ours apart)."""
         found: dict = {}
+        wide = _beyond(geometry, mine) > BEYOND
+        swallowed = [n for n in rec["near"] if cover(n, geometry) >= COVER and _beyond(n, mine) > 0.5]
+        points = False
+        own = set(keys_of(rec))
         try:
             g, fp = self._gis(), self.cad.footprints
-            for geometry in beyond:
-                box = geometry_bbox(geometry)
-                for p in fp._inside(Fp("", geometry, box, 0.0)):
-                    if not any(contains(a, p.lat, p.lon) for a in mine):
-                        name, town = fp._street_name(p.sid), fp._town(p.muni)
-                        found[f"{p.num}{p.suf}|{street_key(name)}|{town}"] = f"{p.num}{p.suf.upper()} {name}, {town.title()}"
-                if PARCELS not in g.layers:
-                    continue
+            box = geometry_bbox(geometry)
+            for p in fp._inside(Fp("", geometry, box, 0.0)):
+                if not any(contains(a, p.lat, p.lon) for a in mine):
+                    name, town = fp._street_name(p.sid), fp._town(p.muni)
+                    k = f"{p.num}{p.suf}|{street_key(name)}|{town}"
+                    if k not in own:
+                        points = True
+                        found[k] = f"{p.num}{p.suf.upper()} {name}, {town.title()}"
+            spots = [_centre(n) for n in swallowed]
+            if wide:
+                spots += [(y, x) for y, x in samples(geometry) if not any(contains(a, y, x) for a in mine)]
+            if PARCELS in g.layers and spots:
                 lots = g.features_in(PARCELS, box)
-                for y, x in samples(geometry):
-                    if any(contains(a, y, x) for a in mine):
-                        continue
+                for y, x in spots:
                     for lot in (lot for lot in lots if contains(lot.get("geometry") or {}, y, x)):
                         pr = lot.get("properties") or {}
                         text = ", ".join(t for k in ("PARCEL_ADDR", "MUNI_NAME") if (t := str(pr.get(k) or "").strip()))
                         k = self.cad.premise._key_text(text) if text else None
-                        if k is not None and k.bldg_key:
+                        if k is not None and k.bldg_key and k.bldg_key not in own:
                             found.setdefault(k.bldg_key, k.label or text)
         except Exception as e:  # noqa: BLE001 - the refusal stands without the list
             self._log(f"addresses beyond not listed ({type(e).__name__})")
-        own = set(keys_of(rec))
-        return [label for k, label in sorted(found.items()) if k not in own]
+        return wide or points or bool(swallowed), found
+
+    def _neighbours(self, geometry: dict, base: list[dict], had: list[dict]) -> list[dict]:
+        """The county's other buildings beside an outline, with those remembered before: should the county draw one into
+        ours, "keep ours" knows it was a building."""
+        _rev, grid, _ = self._grid(self._county_rev())
+        if grid is None:
+            return had
+        out = list(had)
+        for fp in grid.query(grow(geometry_bbox(geometry), NEIGHBOUR_M)):
+            if fp.geometry not in out and not any(same_shape(fp.geometry, b["geometry"]) for b in base):
+                out.append(fp.geometry)
+        return out[:NEIGHBOURS_MAX]
 
     def stamp(self) -> int:
         """For caches of what was read through the merged layer."""
@@ -1035,7 +1058,7 @@ class OwnBuildings:
 
     def _new(self, **kw) -> dict:
         return {"id": None, "state": "live", "geometry": None, "lat": 0.0, "lon": 0.0, "height_ft": None, "height_at": None,
-                "floors": None, "name": "", "notes": "", "addresses": [], "former": [], "base": [], "version": 0, **kw}
+                "floors": None, "name": "", "notes": "", "addresses": [], "former": [], "base": [], "near": [], "version": 0, **kw}
 
     def _over_county(self, f: dict) -> dict:
         """A new record standing where a county building does, as the county has it."""
@@ -1047,7 +1070,7 @@ class OwnBuildings:
         if county_ref(f) not in {b["ref"] for b in base}:
             base.insert(0, _base_of(f))
         base.sort(key=lambda b: b["ref"] != county_ref(f))
-        return self._new(geometry=g, lat=lat, lon=lon, base=base)
+        return self._new(geometry=g, lat=lat, lon=lon, base=base, near=self._neighbours(g, base, []))
 
     def _apply_fields(self, r: dict, f: dict, derive: bool) -> dict:
         """r with the editor's fields. Addresses it stops listing stay in `former` (they still lead here) unless unlinked."""
@@ -1078,7 +1101,8 @@ class OwnBuildings:
             raise CadError("The county's buildings are not loaded")
         s = self.snap()
         allowed = [b["geometry"] for r in after for b in r["base"]] \
-            + [b["geometry"] for i in replaced for b in rows[i]["base"]]
+            + [b["geometry"] for i in replaced for b in rows[i]["base"]] \
+            + [f["geometry"] for i in replaced if i in s.pending for f in s.pending[i]["now"]]   # (drawing it out)
         for n, r in enumerate(after):
             if r["state"] != "live":
                 continue
@@ -1107,6 +1131,8 @@ class OwnBuildings:
                 raise CadError("geometry, or lat, lon and a name or address")
             r = self._apply_fields(r, f, derive="geometry" in f)
             self._check_room([r], rows, set())
+            if r["geometry"]:
+                r["near"] = self._neighbours(r["geometry"], [], [])
             return [(None, r)], []
         if op == "merge":
             targets = body.get("sources")
@@ -1126,8 +1152,12 @@ class OwnBuildings:
                 raise CadError(f"addresses: together more than {ADDRESSES_MAX}")
             if "notes" not in f and len(notes) > NOTES_MAX:
                 raise CadError(f"notes: together more than {NOTES_MAX} characters; give the merged ones")
-            r = self._new(geometry=geometry, lat=lat, lon=lon, addresses=addresses,
-                          former=both("former"), base=list({b["sig"]: b for s in olds for b in s["base"]}.values()),
+            pending = self.snap().pending
+            gone = {b["sig"] for s in olds if s["id"] in pending for b in pending[s["id"]]["gone"]}
+            every = [g for s in olds for g in s["near"]]
+            near = [g for i, g in enumerate(every) if g not in every[:i]]
+            r = self._new(geometry=geometry, lat=lat, lon=lon, addresses=addresses, near=near[:NEIGHBOURS_MAX],
+                          former=both("former"), base=list({b["sig"]: b for s in olds for b in s["base"] if b["sig"] not in gone}.values()),
                           height_ft=max((h for s in olds if (h := _height(s)) is not None), default=None),
                           floors=max((s["floors"] for s in olds if s["floors"] is not None), default=None),
                           name=next((s["name"] for s in olds if s["name"]), ""),
@@ -1147,7 +1177,8 @@ class OwnBuildings:
                 if not isinstance(p, dict) or p.get("geometry") is None:
                     raise CadError("parts: each with its geometry")
                 pf = self._fields(p)
-                r = self._new(base=old["base"], **{k: old[k] for k in ("height_ft", "height_at", "floors", "name", "notes")})
+                r = self._new(base=old["base"], **{k: old[k] for k in ("height_ft", "height_at", "floors", "name", "notes",
+                                                                      "near")})
                 r = self._apply_fields(r, pf, derive=False)
                 auto.append("addresses" not in pf)
                 if auto[-1]:
@@ -1181,6 +1212,11 @@ class OwnBuildings:
                 r = self._apply_fields(r, f, derive=True)
             if "geometry" in f:
                 self._check_room([r], rows, {old["id"]} if old["id"] else set())
+                pending = self.snap().pending.get(old["id"])
+                if pending is None:
+                    r["near"] = self._neighbours(r["geometry"], r["base"], r["near"])
+                else:
+                    self._drawn_out(r, pending)
             return [(before, r)], []
         if op == "retire":
             return [(before, {**old, "state": "retired"})], []
@@ -1205,6 +1241,16 @@ class OwnBuildings:
             if o["id"] != old["id"] and o["state"] in STATES and gone & {b["sig"] for b in o["base"]}:
                 changes.append((dict(o), {**o, "base": [b for b in o["base"] if b["sig"] not in gone]}))
         return changes, []
+
+    def _drawn_out(self, r: dict, pending: dict) -> None:
+        """An outline drawn during a decision: what the county now has that it takes in, leaving nothing out, stands
+        under ours from here, in place of what the county no longer has."""
+        take = [f for f in pending["now"] if cover(f["geometry"], r["geometry"]) >= COVER
+                and not self._left_out(r, f["geometry"], [r["geometry"]])[0]]
+        if take:
+            gone = {b["sig"] for b in pending["gone"]}
+            kept = [b for b in r["base"] if b["sig"] not in gone]
+            r["base"] = kept + [_base_of(f) for f in take if sig(f) not in {b["sig"] for b in kept}]
 
     def _source(self, t, rows: dict) -> tuple[dict, dict | None]:
         """A merge's or split's source: (as it stands, its row before | None for a county building)."""
@@ -1278,7 +1324,8 @@ class OwnBuildings:
             county = [(f, self._county_keys(f["geometry"])) for f in under]     # (as a new point there is keyed)
             mine = keys_of(record)
             for table, row in self._near_rows([record]):
-                if row["lat"] is None or row["created_at"] < since or not contains(geometry, row["lat"], row["lon"]) \
+                if row["link"] == "call" or row["lat"] is None or row["created_at"] < since \
+                        or not contains(geometry, row["lat"], row["lon"]) \
                         or not any(addrkey.same_building(k, row["bldg_key"]) for k in mine):
                     continue
                 at = next((r for r in standing if r["geometry"] and contains(r["geometry"], row["lat"], row["lon"])), None)
