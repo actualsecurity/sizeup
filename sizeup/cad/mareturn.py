@@ -42,7 +42,7 @@ _POST = rf"(?:[\s,-]+(?:now|at\s+this\s+time|thank\s+you|thanks|(?:(?:per|by)\s+
 _SAID = [re.compile(_PRE + p + _HOME + _POST, re.I) for p in (     # the whole sentence, nothing else in it
     rf"return(?:ing|ed)?\s+{_ALL}{_MA}\s+{_NOUN}(?![\w'])",
     rf"{_ALL}{_MA}\s+{_NOUN}(?:[\s,]+(?:are|is|have|has|been|being|be|now|all|you|can|may|to|and|please))*[\s,]+"
-    r"(?:returned|returning|released|return|go\s+(?:back\s+)?in[\s-]+service|go(?:ing)?\s+back(?:\s+in[\s-]+service)?|"
+    r"(?:returned|returning|released|return|go(?:ing)?\s+(?:back\s+)?in[\s-]+service|go(?:ing)?\s+back|"
     r"back\s+in[\s-]+service)\b",
 )]
 # a later comment about mutual aid that is no order back: held, needed again

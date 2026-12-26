@@ -640,7 +640,8 @@ def closed_by_timer(rig, units=("R40",)):
 
 def test_a_flapping_list_after_a_timed_close_does_not_reopen(rig):
     iid = ma_call(rig, units=("R40", "2393"))
-    freed_by_radio(rig, ("R40",))
+    rig.at(300)
+    by_hand(rig, "R40")
     by_hand(rig, "2393")
     gone(rig, 400)
     wait(rig, 300)
@@ -716,7 +717,7 @@ def test_a_report_with_no_apparatus_says_nothing_about_who_is_off(rig, units):
 
 @pytest.mark.parametrize("text,said", [
     ("All mutual aid companies are in service.", False), ("Mutual aid companies in service", False),
-    ("MA CO'S IN SERVICE", False), ("All mutual aid companies going in service", False),
+    ("MA CO'S IN SERVICE", False), ("All mutual aid companies going in service", True),
     ("All mutual aid companies are back in service.", True), ("All mutual aid companies go in service", True),
     ("All mutual aid companies, you can go back in service.", True), ("MA CO'S RETURNED", True), (MA, True)])
 def test_in_service_alone_is_no_return(text, said):
@@ -791,3 +792,59 @@ def test_one_sweep_reads_the_board_once(rig, monkeypatch):
     monkeypatch.setattr(AutoDispatch, "_ours", lambda self, *a, **kw: n.append(1) or real(self, *a, **kw))
     rig.cad.auto.rel.sweep()
     assert len(n) <= 1
+
+
+# -- sent again after the radio freed it, or only still listed ----------------------------------------------------------
+
+
+def still(rig, iid):
+    return [t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if "still lists" in t]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_rig_the_radio_freed_goes_back_on_when_the_county_sends_it_again(rig, closed):
+    iid = ma_call(rig, units=("R40",) if closed else ("R40", "2393"))
+    freed_by_radio(rig, ("R40",))
+    others = ("E9901",) if closed else ("2393", "E9901")
+    gone(rig, 400, units=others)
+    wait(rig, 300)
+    assert "R40" not in on_call(rig, iid) and status(rig, iid) == ("closed" if closed else "active")
+    rig.at(800)
+    rig.change_(units=("R40", *others))
+    assert "R40" in on_call(rig, iid) and status(rig, iid) == "active" and rig.status("R40") == "DP"
+
+
+def test_a_rig_off_the_list_for_a_moment_or_a_persons_does_not(rig):
+    iid = ma_call(rig)
+    freed_by_radio(rig, ("R40",))
+    rig.at(400)
+    rig.change_(units=("2393", "E9901"))
+    rig.at(405)
+    rig.change_(units=(*OURS, "E9901"))
+    assert on_call(rig, iid) == ["2393"]
+    by_hand(rig, "2393")
+    gone(rig, 500)
+    rig.at(700)
+    rig.change_(units=("2393", "E9901"))
+    assert on_call(rig, iid) == []
+
+
+def test_one_line_when_the_county_still_lists_a_rig_the_radio_freed(rig):
+    iid = ma_call(rig)
+    freed_by_radio(rig, ("R40",))
+    wait(rig, 90)
+    assert still(rig, iid) == []                                            # the county is a moment behind: no news
+    wait(rig, 1200)
+    restart(rig)
+    rig.change_(units=(*OURS, "E9901", "E9902"))
+    wait(rig, 600)
+    assert still(rig, iid) == ["County still lists R40"] and on_call(rig, iid) == ["2393"]
+
+
+def test_no_such_line_once_the_county_has_it_back(rig):
+    iid = ma_call(rig)
+    freed_by_radio(rig, ("R40",))
+    rig.at(310)
+    rig.change_(unit_times={"R40": {"in_service": T0 + 305}})
+    wait(rig, 1200)
+    assert still(rig, iid) == []

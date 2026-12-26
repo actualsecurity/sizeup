@@ -135,9 +135,7 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
     ("free", r"\b(?:back\s+)?in[\s-]service\b"),
     ("free", r"\bavailable\b(?!\s+(?:on|by|via)\s+(?:the\s+)?(?:radio|phone|cell|channel|landline)\b)"
              r"(?!\s+(?:to|for|if)\b)"),                      # "available to respond": not off its call
-    # "returning to 412 Sample Road" is going there: only "returning", or to its own quarters
-    ("free", r"\breturning\b(?!\s+to\b(?!\s+(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|"
-             r"headquarters|service|base)\b))(?!\s+(?:your|the|a)\s+call\b)"),
+    ("free", r"\breturning\b(?!\s+(?:your|the|a)\s+call\b)"),     # (what may follow: FREE_TAIL)
     ("free", r"\bclear(?:ing)?\b"),
     ("oos", r"\bout\s+of\s+service\b"),
     ("command", r"\b(?:establish(?:ing|ed)?|assum(?:e|ing|ed)|tak(?:e|ing)|took|(?:will|'ll|gonna)\s+(?:be|have)|"
@@ -145,21 +143,32 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
                 r"[\w'-]+\s+){0,3}?command\b(?!\s+(?:post|channel|frequency|vehicle|van|bus|unit|staff|board|officer|"
                 r"center|centre|level|structure|is|will)\b)"),
 )]
-# "in service", "returning", "available" of a unit at work or not yet back: "in service at the hydrant", "returning for
-# more hose", "in service, with a line", "available shortly". A missed one costs a click; a false one frees a rig at work.
-_OWN = (r"(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|headquarters|service|base|district|"
-        r"village|town|city)\b")
+# "in service", "returning", "available": free only when nothing after it says otherwise. The rest of its clause is made of
+# _TAIL alone ("10-4", "on the air", "with all members"); no later clause goes on with a place or a time (WORKING: "in
+# service, at the hydrant"), and no word of WORK comes in the rest of the transmission, up to another unit's own words. A
+# missed one costs a click; a false one frees a rig at work.
+_TOWNS = r"(?:port\s+chester|rye\s+brook)\b(?!\s+(?:road|rd|street|st|avenue|ave|drive|dr|lane|place|blvd)\b)"
+_OWN = (r"(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|headquarters|service|base|barn|district|"
+        rf"village|town|city)\b|home\b|{_TOWNS}")
 _AT_CLOCK = r"(?:[01]\d|2[0-3]):?[0-5]\d\b(?!\s*[a-z])"
-WORKING = re.compile(rf"[\s,.;-]*(?:(?:right|just|over|here|up|down|out|back)[\s,]+)*(?:"
-                     rf"at\b(?!\s+(?:this\s+time|{_AT_CLOCK}|{_OWN}))|to\b(?!\s+{_OWN})|in\b(?!\s+(?:service|{_OWN}))|"
-                     r"(?:on|with|for|by|near|behind|inside|outside|when|once|after|until|as\s+soon|if|shortly|soon|"
-                     r"momentarily)\b)", re.I)
-FREE_TAIL = re.compile(rf"\s*(?:$|[.,;!-]|{_AT_CLOCK}|(?:now|again|at|to|in|from|back|sixty|60|control|thanks?|out|over|"
-                       r"copy|returning|available|clear|engine|ladder|tower|rescue|chief|car)\b|"
-                       r"and\s+(?:is\s+|are\s+|we're\s+)?(?:now\s+)?(?:returning|available|back|clear|in\s+(?:service|quarters)|"
-                       r"(?:heading|going)\s+back|responding|en[\s-]?route)\b)", re.I)
-NOT_YET = re.compile(r"(?<![\w])(?:(?:will|shall|gonna|(?:going|about)\s+to)|\w+'ll)(?:\s+\w+){0,2}\s*$|"
-                     r"(?<![\w])going\s*$", re.I)    # "will be in service", "going in service"
+_CALLSIGN = r"(?:(?:engine|(?:tower\s+)?ladder|tower|rescue|truck|squad|car|chief)\s+)?\d{1,4}\b(?!['’])"
+_WITH = (rf"(?:on\s+the\s+(?:air|radio|road)\b(?!\s+side)|in\s+the\s+(?:area|vicinity)\b(?!\s+of\b)|(?:in\s+|at\s+|to\s+)?(?:{_OWN})|"
+         rf"at\s+(?:this\s+time\b|{_AT_CLOCK})|with\s+(?:all\s+(?:members|personnel|companies|units|hands)\b|"
+         rf"{_CALLSIGN}(?:\s+and\s+{_CALLSIGN})*))")
+_TAIL = (rf"(?:{_WITH}|(?:(?:60|sixty)\s+)?control\b|{_AT_CLOCK}|10-4|ten-four|(?:now|again|back|too|also|as\s+well|okay|ok|copy|out|over|thanks|thank\s+you|"
+         rf"returning|available|in\s+service|clear(?:\s+of\s+the\s+scene)?)\b|sixty\b|"
+         rf"per\s+(?:the\s+)?(?:command|chief|ic|{_CALLSIGN})\b|from\s+(?:the\s+)?(?:scene|call|hospital|job|box|alarm|"
+         rf"location|assignment)\b|(?:heading|going)\s+back\b|and\b(?!\s+(?:responding|en[\s-]?route)\b)|(?:is|are|we're|we\s+are)\b|{_CALLSIGN}|"
+         r"and\s+(?:responding|en[\s-]?route)\b.*)")
+FREE_TAIL = re.compile(rf"(?:[\s-]*(?>{_TAIL}))*+[\s.,;!-]*", re.I)     # (atomic: "60 60 60 ..." read once, not 2^n ways)
+WORKING = re.compile(rf"[\s,.;-]*(?:(?:right|just|over|here|up|down|out|back)[\s,]+)*(?!{_WITH})(?:at|to|in|on|with|for|by|near|"
+                     r"behind|inside|outside|when|once|after|until|as\s+soon|if|shortly|soon|momentarily)\b", re.I)
+WORK = re.compile(r"\b(?:(?<!land\s)(?<!land)lines?|stretch\w*|hoses?|water|hydrants?|standpipes?|sprinklers?|extinguishers?|"
+                  r"tools?|saws?|packs?|bottles?|nozzles?|pump(?:s|ing)?|feed(?:ing)?|supply(?:ing)?|(?:ladder|stick|bucket)"
+                  r"(?:['’]s|\s+is)?\s+up|ladders|laddering|throw\w*|rais(?:e|ing)|search\w*|roof|floors?|basement|attic|"
+                  r"vent\w*|overhaul\w*|smoke|victims?|another|start(?:ing)?|(?:to|on|at)\s+(?:the\s+)?(?:fire\s+)?scene)\b", re.I)
+OTHERS = re.compile(r"[,.;!?\n]\s*(?:and\s+)?(?:engine|(?:tower\s+)?ladder|tower|rescue|truck|squad|car|chief)\s+\d{1,4}\b(?!['’])", re.I)
+NOT_YET = re.compile(r"(?<![\w])(?:(?:will|shall|gonna|(?:going|about)\s+to)|\w+'ll)(?:\s+\w+){0,2}\s*$", re.I)
 # 60 Control sending units of ours back by name ("Rescue 40, you can go back in service"): the whole rest of the
 # sentence, nothing else in it ("... when you're ready", "... on scene": not this). THEY: said about the last named.
 _BACK = (r"(?:(?:go|return)\s+(?:back\s+)?in[\s-]+service|(?:head|get|be)\s+back\s+in[\s-]+service|"
@@ -378,7 +387,8 @@ class Phrases:
                 if near and (near_not or not NEAR_AFTER.match(clause[e:])):
                     continue                                    # "back in the area", "in the area if you need us"
                 if intent == "free" and not re.match("clear", clause[s:e], re.I) and (
-                        WORKING.match(text, m.start() + e) or not FREE_TAIL.match(clause[e:])
+                        WORKING.match(text, m.start() + e) or not FREE_TAIL.fullmatch(clause[e:])
+                        or self.at_work(text, m.start() + e)
                         or not re.match("back", clause[s:e], re.I) and NOT_YET.search(clause[last_end:s])
                         or re.search(r"(?:\bwill|'ll)\b", clause[last_end:s], re.I)):
                     continue                                    # at work, or not yet
@@ -392,6 +402,18 @@ class Phrases:
                     out.append(f)
                     last_end = e
         return out
+
+    def at_work(self, text: str, at: int) -> bool:
+        """A word of work in the rest of the transmission after `at`, before another unit's own words begin."""
+        m = WORK.search(text, at)
+        if m is None:
+            return False
+        said = {c for _, _, c in self.named(text[:at])}
+        starts = [x.start() for x in OTHERS.finditer(text, at)
+                  if not {c for _, _, c in self.named(x.group(0))} & said]
+        starts += [at + a for a, b, c in self.named(text[at:]) if c not in said and not re.match(r"['’]", text[at + b:])
+                   and re.search(r"[,.;!?\n]\s*(?:and\s+)?$", text[at:at + a])]
+        return m.start() < min(starts, default=len(text) + 1)
 
     def cleared(self, text: str) -> list[Found]:
         """60 Control's words: the units of ours it sends back by name (CLEARED_YOU, CLEARED_THEY), read sentence by
@@ -423,7 +445,8 @@ class Phrases:
                         units.insert(0, a[2])
             elif not CLEARED_YOU.fullmatch(s):
                 units = []
-            if units and not s.endswith("?") and not re.match(r"\s*(?:when|once|after|until|as\s+soon|if)\b", text[m.end():], re.I):
+            if units and not s.endswith("?") and not re.match(r"\s*(?:when|once|after|until|as\s+soon|if)\b", text[m.end():], re.I) \
+                    and not self.at_work(text, m.end() - 1):
                 said = " ".join(s.split())[:SAID_MAX]
                 out.append(Found("free", "back in service", said, list(dict.fromkeys(units)), lead="unit", at=m.start()))
         return out

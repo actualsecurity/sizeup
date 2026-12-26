@@ -353,3 +353,48 @@ def test_60_control_clearing_units_by_name(text, units):
                                   "Rescue 40 returning to the scene"])
 def test_available_to_and_returning_to_a_place_free_nobody(text):
     assert [f for f in P.find(text) if f.intent == "free"] == []
+
+
+@pytest.mark.parametrize("tail", ["returning 10-4", "in service 10-4", "returning, 10-4", "returning per command",
+                                  "in service per command", "available on the air", "in service on the air",
+                                  "returning on the air", "in service on the radio", "returning on the radio",
+                                  "returning on the road", "available in the area", "returning quarters", "returning home",
+                                  "returning to the barn", "returning to Port Chester", "returning to Rye Brook",
+                                  "returning with all members", "returning with Ladder 31", "returning now, 60 Control",
+                                  "in service, on the air", "returning, with all members", "back in service at this time",
+                                  "in service and returning to quarters", "returning from the scene"])
+def test_ordinary_ways_to_say_free(tail):
+    """#1385: what ends such a sentence on the air; also PCFD mode's suggestions."""
+    assert any(f.intent == "free" and f.units == ["E60"] for f in P.find(f"Engine 60 {tail}"))
+
+
+def test_going_in_service_said_by_the_unit_itself():
+    assert [(f.intent, f.lead) for f in P.find("We are going in service")] == [("free", "first")]
+
+
+@pytest.mark.parametrize("tail", ["in service, stretching a line", "in service, water on the fire",
+                                  "returning, start another line", "in service, feeding the standpipe",
+                                  "returning now with the extinguisher", "returning. Going back to the scene",
+                                  "in service on the air, we're on the roof", "returning 10-4, need a tool",
+                                  "available, searching the second floor", "in service. Ladder's up. Hose is charged",
+                                  "returning with all members to the hydrant", "returning with Ladder 31 and a hose",
+                                  "returning to Port Chester Road", "returning on the road side", "returning now for more",
+                                  "returning with Ladder 31's saw", "in service, throwing ladders", "in service the second floor"])
+def test_a_word_of_work_later_in_the_transmission_frees_nobody(tail):
+    assert [f for f in P.find(f"Engine 60 {tail}") if f.intent == "free"] == []
+
+
+def test_the_work_is_another_units():
+    assert [f.units for f in P.find("Rescue 40 returning. Engine 60, stretch another line.") if f.intent == "free"] == [["R40"]]
+    assert [f.units for f in P.cleared("Rescue 40, you can go back in service. Engine 60, stretch a line.")] == [["R40"]]
+    assert P.cleared("Rescue 40, you can go back in service. Leave the hose line.") == []
+
+
+@pytest.mark.parametrize("loop", ["60 ", "1412 ", "Engine 60 returning ", "in service and ", "10-4 ", "with Ladder 31 and ",
+                                  "returning. ", "Engine 60, ", "on the air "])
+def test_a_transcript_that_loops_is_read_in_bounded_time(loop):
+    import time
+    t = time.process_time()
+    P.find("Engine 60 returning " + loop * 200 + "x")
+    P.cleared("Engine 60 " + loop * 200 + "x")
+    assert time.process_time() - t < 1.5
