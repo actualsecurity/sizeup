@@ -49,7 +49,8 @@ class ResponderService:
 
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
-        looked at) and who is on duty, names only: no person or device id, no email, nothing of "in the area". Made
+        looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or
+        device id, no email, nothing of "in the area". Made
         once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
         r = self.responders
         key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S))
@@ -110,7 +111,9 @@ class ResponderService:
 
 
 def _name(person: dict) -> dict:
-    return {"name": person["name"], "callsign": person["callsign"] or ""}
+    """Who, for the console: the titles as CadPeople put them on /api/v1's Person (only with profiles on)."""
+    return {"name": person["name"], "callsign": person["callsign"] or "",
+            **{k: person[k] for k in ("company", "rank", "quals") if k in person}}
 
 
 def _shown(calls: dict) -> dict:

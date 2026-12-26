@@ -665,6 +665,12 @@
   .duty-who { flex: 0 1 auto; font-weight: 700; }
   .duty-at { flex: 1 1 0; }
   .duty-end { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  /* rank and qualifications after a name (#1342): the name stays whole; the place shortens, the titles wrap */
+  .who-title { white-space: nowrap; }
+  .duty-row.titled { flex-wrap: wrap; row-gap: var(--s-0); }
+  .duty-row.titled .duty-who { white-space: normal; overflow-wrap: anywhere; }
+  .duty-row.titled .who-titles { min-inline-size: 0; }
+  .duty-row.titled .duty-at { flex-basis: 4rem; }
 
   /* who is talking: the rig's row, its chips */
   .ulist > li.urow.talking { outline: 2px solid var(--ok); outline-offset: -1px; background: color-mix(in srgb, var(--ok) 10%, transparent);

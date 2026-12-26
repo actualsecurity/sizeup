@@ -49,7 +49,9 @@ GET  /api/cad/places/map                  the maps' Common places layer: the dep
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
                                           {duty: [{name, callsign, place, since, until}], calls: {<id>: {counts, items:
                                           [{name, callsign, status, to, eta_at, at, station, rig}]}}}: the open calls
-                                          (and `call`, a closed one) with an answer; signed in, active; ETag (304)
+                                          (and `call`, a closed one) with an answer; signed in, active; ETag (304). With
+                                          profiles on, a person in either also has company {id, name}, rank {id, short,
+                                          name} and quals [the same], each only where there is one
 GET  /api/cad/runcards                    run cards
 GET  /api/cad/airport                     the Airport map layer (#87): data/khpn_airport.geojson, with "airport" (where the
                                           field is) and "sources"; {} when the file isn't there
