@@ -13,7 +13,8 @@ get:
     closed and resumes by its id.
     Every stream ends with `max_age` within 30 minutes of opening: the app reconnects within 5 s, with a fresh access
     token, and resumes by its id. Kinds: incident, unit, alarm (an item
-    of GET /api/v1/alarms; an empty rev: no longer listed). After `close` stopping, handover, epoch_changed or max_age, a 409 or a 503,
+    of GET /api/v1/alarms; an empty rev: no longer listed) and, with the `dispatching` feature, dispatching (id `current`:
+    read the snapshot again). After `close` stopping, handover, epoch_changed or max_age, a 409 or a 503,
     wait a random 0 to 5 s before reconnecting (every phone got it at once). Served only while the `stream` feature is on.
   parameters:
     - name: after

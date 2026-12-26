@@ -1,0 +1,17 @@
+type: object
+description: >
+  Who is dispatching the department (#1398): the mode a dispatcher or admin set in the console. Department-wide, the
+  same for every signed-in person. It never says who switched it.
+required: [mode, label]
+properties:
+  mode:
+    type: string
+    description: "60control (60 Control dispatching) or pcfd (PCFD dispatching). A client ignores the whole object for a mode it doesn't know."
+  label:
+    type: string
+    description: The words to show, as they are.
+  since:
+    type: number
+    description: >
+      Unix seconds of the switch to this mode. Not required: left out when the hub has no record of a switch (the mode
+      was never changed).
