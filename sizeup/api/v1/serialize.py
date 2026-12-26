@@ -167,13 +167,27 @@ def detail_facts(full: dict) -> dict:
                          if full.get("acft_type") else None)}
 
 
-def incident_revs(i: dict, radio: str) -> tuple[dict, str, str]:
+PAGES_MAX = 50
+
+
+def call_pages(pages: list[dict]) -> list[dict]:
+    """A call's 60 Control pages as the app gets them (Sources.call_pages): the words scrubbed as a radio row's are; over
+    the spec's most, the one that made the call and the newest."""
+    if len(pages) > PAGES_MAX:
+        keep = [p for p in pages if p["opened"]]
+        pages = sorted(keep + [p for p in pages if not p["opened"]][-(PAGES_MAX - len(keep)):], key=lambda p: p["at"])
+    return [{**p, "text": scrub(p["text"]), "incident_id": sid(p["incident_id"])} for p in pages]
+
+
+def incident_revs(i: dict, radio: str, pages: list | None = None) -> tuple[dict, str, str]:
     """(an item of the lists and the snapshot with its rev, the rev of everything but the radio rows, the rows' own).
     i: store.incidents_lean(); radio: the hash of the call's radio rows as the detail returns them. The item's rev
     covers what GET /incidents/{id} returns of the call (not the premise and pre-plan notes), by the detail's own
-    functions, so it moves when the detail does and not otherwise. Those parts are hashed, not sent."""
+    functions, so it moves when the detail does and not otherwise. Those parts are hashed, not sent. pages: the call's
+    (call_pages): nesting, Separate and Merge change them without touching the call's own row."""
     out = incident_summary(i)
-    rest = rev_of({**out, **detail_facts(i), "_dispatches": [_dispatch(d) for d in (i.get("dispatches") or [])[-DISPATCH_MAX:]]})
+    rest = rev_of({**out, **detail_facts(i), "_dispatches": [_dispatch(d) for d in (i.get("dispatches") or [])[-DISPATCH_MAX:]],
+                   **({"_pages": pages} if pages else {})})
     return {**out, "rev": rev_of([rest, radio])}, rest, radio
 
 
@@ -243,7 +257,7 @@ def radio_rows(rows: list[dict], sees_context: bool) -> list[dict]:
 
 
 def incident_detail(full: dict, premise: list, preplan: list, radio: list, units=frozenset(),
-                    radio_ids=()) -> dict:
+                    radio_ids=(), pages=()) -> dict:
     """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet).
     units: the board's unit names; radio_ids: the call's alarms' (alarm_line)."""
     out = incident_summary(full)
@@ -251,7 +265,8 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
     out.update({
         "events": [_event(e, units, radio_ids) for e in (full.get("events") or [])[-EVENT_MAX:]],
         "dispatches": [_dispatch(d) for d in (full.get("dispatches") or [])[-DISPATCH_MAX:]],
-        "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio})
+        "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio,
+        "pages": list(pages)})
     return out
 
 

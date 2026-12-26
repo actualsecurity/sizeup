@@ -1300,6 +1300,19 @@ class Comms:
             self.fix(shown)
         return out
 
+    def page_rows(self, ids: list[int]) -> list[dict]:
+        """The 60 Control page clips on these events (why 'page'), oldest first, each with its incident_id, behind the
+        same context gate and with the words as for_incidents gives them (the app's list of a call's pages, #1271)."""
+        if not ids:
+            return []
+        rows = self.store.q(f"SELECT t.*, l.incident_id FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id "
+                            f"WHERE l.why = 'page' AND l.incident_id IN ({','.join('?' * len(ids))}) "
+                            + ("" if self._sees_context() else f"AND t.system IN {sources.OURS_SQL} ")
+                            + "ORDER BY t.start, t.id", list(ids))
+        if self.fix is not None:
+            self.fix(rows)
+        return rows
+
     def row(self, tid: str) -> dict | None:
         """One row of the radio log: what says which channel a clip is (the app's clip download, #564)."""
         return self.store.one("SELECT id, source, system, talkgroup, channel FROM radio_traffic WHERE id = ?", (tid,))

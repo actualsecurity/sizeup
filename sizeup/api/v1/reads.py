@@ -33,7 +33,7 @@ from . import audio, paging, rigs
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
+from .serialize import RADIO_MAX, alarm, call_pages, incident_detail, incident_revs, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -123,7 +123,9 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
-        out = [(i, incident_revs(i, self._radio_stamp(i))) for i in rows]
+        with sourcekeys.request_context(True):                     # (as _radio_stamp: a signed-in person)
+            pages = self._cad.sources.call_pages([i["id"] for i in rows])
+        out = [(i, incident_revs(i, self._radio_stamp(i), call_pages(pages.get(i["id"], [])))) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
@@ -288,8 +290,10 @@ class Reads:
         _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
+        with sourcekeys.request_context(principal):
+            pages = call_pages(self._cad.sources.call_pages([iid]).get(iid, []))
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
-                               self.alarm_ids(iid))
+                               self.alarm_ids(iid), pages)
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
