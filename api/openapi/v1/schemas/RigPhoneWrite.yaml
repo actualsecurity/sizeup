@@ -1,0 +1,10 @@
+type: object
+description: A person's own tap on this phone. Never sent by the app by itself.
+required: [in_rig]
+additionalProperties: false
+properties:
+  in_rig:
+    type: boolean
+    description: >
+      True: use this phone for my rig. It takes over from any other, and undoes "not in the rig". False: this phone is
+      not in the rig; the hub forgets the place it gave at once and takes none until the unit is put on another call.

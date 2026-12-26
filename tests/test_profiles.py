@@ -42,7 +42,7 @@ def company(api, name="Example Engine Co.", firehouse="example-1"):
 
 
 def person(api, name):
-    return next(p for p in api.cad.settings.profiles_page()["people"] if p["name"] == name)
+    return next(p for p in api.cad.settings.page()["operators"] if p["name"] == name)
 
 
 def test_the_titles_start_with_defaults_and_the_companies_empty(api):
@@ -84,6 +84,14 @@ def test_only_admins_set_titles_and_the_lists(api):
     got = person(api, "Jordan")
     assert (got["rank"], got["quals"], got["app_role"]) == ("captain", ["ecc", "rcc"], "officer")
     assert api.cad.settings.standing(JORDAN)["may"] == "dispatcher"            # a title and an app role give nothing
+
+
+def test_an_app_admin_sets_nothing_on_a_platform_admin(api):
+    casey = api.ids["Casey"]
+    assert admin(api, AMY, action="assign", id=casey, rank="chief")[0] == 403
+    assert admin(api, AMY, action="assign", id=casey, app_role="officer")[0] == 403
+    assert person(api, "Casey")["rank"] == ""
+    assert admin(api, CASEY, action="assign", id=casey, rank="chief")[0] == 200
 
 
 def test_a_title_gives_no_access(api):

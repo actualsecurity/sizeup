@@ -1,4 +1,4 @@
-"""The radio audio spec (#564), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that and
+"""The live radio spec (#564), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that and
 the served routes the same set), so they are added to a copy here. A handler's pull request moves its path into
 openapi.yaml and out of PENDING."""
 from __future__ import annotations
@@ -13,11 +13,9 @@ from openapi_spec_validator import validate
 from tests import openapi_spec as oas
 
 PENDING = {
-    "/api/v1/channels": "channels",
     "/api/v1/listen": "listen",
     "/api/v1/listen/{listen_id}/keep": "listen-keep",
     "/api/v1/listen/{listen_id}/end": "listen-end",
-    "/api/v1/clips/{id}/audio": "clip-audio",
 }
 
 
@@ -44,8 +42,8 @@ def test_the_pending_spec_is_valid_and_its_examples_fit():
                 if "example" in media and "x-lines" not in media:
                     assert not errors(media["schema"], media["example"]), (path, errors(media["schema"], media["example"]))
                     checked += 1
-    assert checked >= 3
-    assert not any(p.startswith(("/api/v1/listen", "/api/v1/channels", "/api/v1/clips")) for p in oas.spec()["paths"])
+    assert checked >= 2
+    assert not any(p.startswith("/api/v1/listen") for p in oas.spec()["paths"])
 
 
 def test_every_line_of_the_example_listen_fits():
@@ -64,10 +62,3 @@ def test_the_line_types_are_these_and_each_is_held_to_its_shape():
     # "a line whose type the app does not know is ignored" is the app's rule; the hub sends only these
     assert {s["properties"]["type"]["const"] for s in schema["oneOf"]} == {
         "listen", "stream", "audio", "end", "alert", "status", "close"}
-
-
-def test_the_radio_rows_new_fields_wait_for_the_handler():
-    schema = load("schemas/RadioAudio.yaml")
-    assert not errors(schema, load("examples/RadioAudio.yaml"))
-    row = load("schemas/IncidentDetail.yaml")["allOf"][1]["properties"]["radio"]["items"]
-    assert not set(schema["properties"]) & set(row["properties"])      # served rows and the call's schema agree

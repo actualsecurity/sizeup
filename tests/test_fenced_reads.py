@@ -204,11 +204,11 @@ def test_a_first_sign_in_on_a_fenced_task_is_let_in_and_not_added(api):
     code, raw, _ = api.get("/api/cad/whoami", "", Identity(email=NEWBIE))
     me = json.loads(raw)
     assert code == 200 and (me["email"], me["name"], me["role"], me["may"], me["source"]) == (
-        NEWBIE, NEWBIE, "dispatcher", "dispatcher", "access")
+        NEWBIE, NEWBIE, "viewer", "viewer", "access")
     st = api.cad.settings.standing(NEWBIE)
     assert st["operator"] == NEWBIE and st["admins"] == ["Casey"]
     assert api.cad.settings.operators() == ops and changes(api) == n and api.cad.settings.audit_log("users")[0]["key"] != NEWBIE
-    # ... a dispatcher's POST is the leader's to take (the Gate answers 503 there first); a viewer's read is still a read
+    # ... a POST is the leader's to take (the Gate answers 503 there first); a viewer's read is still a read
     api.sw.ours = True
     api.cad.settings.person(NEWBIE)                                  # the leader: added, as before
     assert NEWBIE in [o["email"] for o in api.cad.settings.operators()]
@@ -668,7 +668,11 @@ class Leader:
         self.lease.write_text(json.dumps({"generation": 3, "valid_until": time.monotonic() + valid_s, "holder": "t"}))
 
     def has(self, tid):
-        return any(t.id == tid for t in list(self.app.store.loose) + [x for i in self.app.store.incidents for x in i.traffic])
+        return self.row(tid) is not None
+
+    def row(self, tid):
+        traffic = list(self.app.store.loose) + [x for i in self.app.store.incidents for x in i.traffic]
+        return next((t for t in traffic if t.id == tid), None)
 
     def close(self):
         self.server.shutdown()
@@ -687,7 +691,8 @@ def test_a_station_upload_during_a_drain_lands_on_the_new_leader(tmp_path, monke
     b = None
     try:
         first = fm_segment(st)
-        assert wait(lambda: a.has(first), 15) and wait(lambda: st.link.outbox.pending()[0] == 0, 10)
+        # its transcript too, an event of its own queued a moment after the clip's: only then is the outbox empty for good
+        assert wait(lambda: a.has(first) and a.row(first).text, 15) and wait(lambda: st.link.outbox.pending()[0] == 0, 10)
         a.server.gate.draining.set()                                 # SIGTERM: draining
         time.sleep(0.01)
         tid = fm_segment(st)

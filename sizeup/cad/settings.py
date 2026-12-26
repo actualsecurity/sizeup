@@ -24,7 +24,7 @@ Reset to default = drop the override (one item, or a whole section).
                                    "return_margin_min", "order" (nearest | card), "quarters_status"; "weather_speak"
                                    (true: an NWS warning is said once by the dispatch voice where a console plays
                                    it, never keyed; sizeup/weather.py, #132)
-    channels                       key "FG1" | "South 2" | "tg:307" -> {record?, transcribe?, engine?}: which channel is
+    channels                       key "FG1" | "South 2" | "tg:307" -> {record?, transcribe?, engine?, second?}: which channel is
                                    kept, transcribed, and by what (sizeup/channels.py; Settings > Radios)
     stt                            key "vocabulary" -> [phrases] (Amazon Transcribe's custom vocabulary),
                                    "aws_monthly_limit_usd" -> the monthly AWS limit (sizeup/transcribe.py),
@@ -139,7 +139,7 @@ from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
-from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, runcards, tonelist
+from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import notif as notif_mod
 from sizeup import rbac
@@ -203,6 +203,9 @@ def _g(v) -> str:
 
 SWAP_SECTION, SWAP_KEYS = "dongle_swap", {"auto_critical": "Auto-replace a gone dongle for Fire/EMS 15 and paging"}
 PAGE_SECTION[SWAP_SECTION] = "radios"
+# A rig's location from its signed-in device (#1285, sizeup/cad/rigs.py): Settings > Users, admins, audited as Users.
+RIG_SECTION = rigs.SECTION
+PAGE_SECTION[RIG_SECTION] = "users"
 # What flashes when a call or a unit is left too long (sizeup/cad/reminders.py): Settings > Dispatch, audited as Dispatch.
 REM_SECTION = reminders.SECTION
 PAGE_SECTION[REM_SECTION] = "dispatch"
@@ -945,6 +948,11 @@ class Editor:
             held = {r["id"] for r in self.store.q("SELECT id FROM operators WHERE can_page = 1")}
             for o in out["operators"]:
                 o["can_page"] = o["id"] in held
+        if self.cad.profiles:            # each person's company, titles and app role, with the lists they are from
+            have = self.profile_lists()
+            mine = {r["id"]: profiles.stored(r, have) for r in self._profile_rows()}
+            for o in out["operators"]:
+                o.update(mine[o["id"]])
         out["operator_roles"] = list(OPERATOR_ROLES)
         if self.cad.profiles:
             out["profiles"] = self.profiles_page()
@@ -956,6 +964,7 @@ class Editor:
         out["aircraft_area"] = self.area_page(ov)
         out["hub_errors"] = self.errors_page(ov)
         out["dongle_swap"] = self.swap_page(ov)
+        out[RIG_SECTION] = self.rig_page(ov, live)
         out["map_display"] = self.mapd_page(ov)
         out["premise_visibility"] = self.premise_page(ov)
         out["radio_emergencies"] = self.em_page(ov)
@@ -1591,6 +1600,74 @@ class Editor:
                            [("radios", f"{SWAP_SECTION}/{key}", "on" if cur else "off", "on" if v else "off")])
         return {**out, "dongle_swap": self.swap_page()}
 
+    def rig_page(self, ov: dict | None = None, units: list[dict] | None = None) -> dict:
+        """Settings > Users > rig location: the switch, who is tied to which unit, the units to pick from."""
+        a = (self.section(RIG_SECTION) if ov is None else (ov.get(RIG_SECTION) or {}))
+        return {"on": a.get("on") is True,
+                "ties": {str(r["id"]): r["rig_unit"] for r in
+                         self.store.q("SELECT id, rig_unit FROM operators WHERE rig_unit != ''")},
+                # whether each has chosen a phone (never which one)
+                "phones": {str(r["id"]): True for r in
+                           self.store.q("SELECT id FROM operators WHERE rig_unit != '' AND rig_phone != ''")},
+                "units": [u["name"] for u in (self.store.units() if units is None else units)
+                          if u["board"] and not u["placeholder"]]}
+
+    def _rig_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        """set {key: on, value} | reset {key: on}: the switch. tie {id, unit} | untie {id}: whose rig a person's device
+        is (one person a unit, one unit a person). clear_phone {id}: no device of theirs stands in. Admins; an app admin ties no platform admin."""
+        def done(out):
+            self.cad.rigs.prune()                       # what may no longer be shared goes now
+            return {**out, RIG_SECTION: self.rig_page()}
+        if action in ("set", "reset"):
+            if body.get("key") != "on":
+                raise CadError("key: on")
+            cur = self.section(RIG_SECTION).get("on") is True
+            v = body.get("value") if action == "set" else False
+            if not isinstance(v, bool):
+                raise CadError("on: true or false")
+            if v == cur:
+                return done({"ok": True})
+            if v:
+                self.cad.rigs.switched_on()             # before it is on: only what is taken from now counts
+            return done(self._commit([(RIG_SECTION, "on", v if v else REMOVE)], op,
+                                     [("users", f"{RIG_SECTION}/on", "on" if cur else "off", "on" if v else "off")]))
+        if action not in ("tie", "untie", "clear_phone"):
+            raise CadError("action: set, reset, tie, untie or clear_phone")
+        oid = body.get("id")
+        if not isinstance(oid, int) or isinstance(oid, bool):
+            raise CadError("id: the operator's id")
+        who = self._operator(oid)
+        row = self.store.one("SELECT rig_unit, rig_phone FROM operators WHERE id = ?", (oid,))
+        cur = row["rig_unit"]
+        if action == "clear_phone":
+            if row["rig_phone"]:
+                now = self.store.clock()
+                with self.store.tx() as db:
+                    db.execute("UPDATE operators SET rig_phone = '', updated_at = ? WHERE id = ?", (now, oid))
+                    self._audit(db, now, op, "users", f"{who['name']} (rig phone)", "chosen", None)
+            return done({"ok": True})
+        unit = ""
+        if action == "tie":
+            if actor is not None and rbac.role_of(actor) != "platform_admin" \
+                    and rbac.role_of(who["role"]) == "platform_admin":
+                raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
+            unit = _text(body.get("unit"), "unit", 24)
+            if unit not in self.rig_page()["units"]:
+                raise CadError(f"no unit {unit} on a board")
+            if not (who["active"] and who["email"]):
+                raise CadError("rig location: for an active person with a sign-in email")
+            other = self.store.one("SELECT name FROM operators WHERE rig_unit = ? AND id != ?", (unit, oid))
+            if other:
+                raise CadError(f"{unit} is tied to {other['name']}: remove that first")
+        if unit == cur:
+            return done({"ok": True})
+        now = self.store.clock()
+        with self.store.tx() as db:
+            db.execute("UPDATE operators SET rig_unit = ?, rig_phone = '', rig_out = '', updated_at = ? WHERE id = ?",
+                       (unit, now, oid))
+            self._audit(db, now, op, "users", f"{who['name']} (rig location)", cur or None, unit or None)
+        return done({"ok": True})
+
     def _rem_op(self, action: str, body: dict, op: str) -> dict:
         """set {key, value} | reset {key} | reset_section: admins (Settings > Dispatch > Reminders)."""
         cur = self.section(REM_SECTION)
@@ -1800,7 +1877,7 @@ class Editor:
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
               "places": self._places_op, COMMON_SECTION: self._common_op, ADDR_SECTION: self._addresses_op, TONES_SECTION: self._tones_op, WALL_SECTION: self._wall_op, DS_SECTION: self._ds_op,
-              NOTIFY_SECTION: self._notify_op, ATC_SECTION: self._atc_op, AREA_SECTION: self._area_op, HYD_SECTION: self._hyd_op, SWAP_SECTION: self._swap_op, REM_SECTION: self._rem_op, ERR_SECTION: self._errors_op, MAPD_SECTION: self._mapd_op, PREMISE_SECTION: self._premise_op, EM_SECTION: self._em_op, FM_MAIN_SECTION: self._fm_main_op, SIGNAL_SECTION: self._signal_op, FOLDERS_SECTION: self._folders_op, VIEWS_SECTION: self._views_op, SVC_SECTION: self._services_op, RET_SECTION: self._retention_op,
+              NOTIFY_SECTION: self._notify_op, ATC_SECTION: self._atc_op, AREA_SECTION: self._area_op, HYD_SECTION: self._hyd_op, SWAP_SECTION: self._swap_op, REM_SECTION: self._rem_op, RIG_SECTION: self._rig_op, ERR_SECTION: self._errors_op, MAPD_SECTION: self._mapd_op, PREMISE_SECTION: self._premise_op, EM_SECTION: self._em_op, FM_MAIN_SECTION: self._fm_main_op, SIGNAL_SECTION: self._signal_op, FOLDERS_SECTION: self._folders_op, VIEWS_SECTION: self._views_op, SVC_SECTION: self._services_op, RET_SECTION: self._retention_op,
               TRS_SECTION: lambda a, b, o: self._retention_op(a, b, o, TRS_SECTION), MUTE_SECTION: self._mutes_op, LOGS_SECTION: self._logs_op, DEPT_SECTION: self._dept_op, FT_SECTION: self._feed_types_op,
               NOTIF_SECTION: lambda a, b, o: self.cad.notif.settings_op(a, b, o), "alarms": lambda a, b, o: self.cad.alarms.settings_op(a, b, o),
               "intel": lambda a, b, o: self.cad.intel_admin.settings_op(a, b, o),
@@ -1820,7 +1897,7 @@ class Editor:
         fn = self.ops().get(section)
         if fn is None:
             raise CadError(f"no settings section {section!r}")
-        if section in ("users", "import"):
+        if section in ("users", "import", RIG_SECTION, profiles.SECTION):
             return fn(action, body, op, guard, actor)
         return fn(action, body, op)
 
@@ -2949,7 +3026,8 @@ class Editor:
     def _channel_value(self, key: str, cur: dict, vals: dict):
         """The override to store for key: only what differs from the default (REMOVE: nothing does)."""
         dflt = channels_mod.defaults(key, self._aws_channels(), self._record_only(), self._context())
-        new = {k: v for k, v in {**cur, **vals}.items() if k in channels_mod.FIELDS and v != dflt.get(k)}
+        new = {k: v for k, v in {**cur, **vals}.items()
+               if k in channels_mod.HUB_FIELDS and v != dflt.get(k, True if k == "second" else None)}
         if channels_mod.is_tg(key):
             new.pop("record", None)
         return new or REMOVE
@@ -3015,7 +3093,7 @@ class Editor:
         return out
 
     def _channels_op(self, action: str, body: dict, op: str) -> dict:
-        """set {key, record?, transcribe?, engine?} | set_many {keys, transcribe?, engine?} | reset {key}.
+        """set {key, record?, transcribe?, engine?, second?} | set_many {keys, transcribe?, engine?} | reset {key}.
         A talkgroup's record goes to its own Record switch (the station's TalkgroupPrefs)."""
         ctx = self.cad.radio_ctx
         locked = ctx.channels_locked() if ctx is not None else ""
@@ -3030,7 +3108,7 @@ class Editor:
             if body.get("engine") == "aws":           # (#896: AWS is pinned AWS; "aws" is never stored again)
                 body = {**body, "engine": channels_mod.PIN_AWS}
             try:
-                vals = {k: channels_mod.clean(k, {f: body.get(f) for f in channels_mod.FIELDS}) for k in keys}
+                vals = {k: channels_mod.clean(k, {f: body.get(f) for f in channels_mod.HUB_FIELDS}) for k in keys}
             except ValueError as e:
                 raise CadError(str(e)) from None
             changes, audit, applied = [], [], []
@@ -3056,7 +3134,8 @@ class Editor:
                 after = channels_mod.pref(key, {key: {} if new is REMOVE else new}, aws, ro, self._context())
                 if before != after:
                     changes.append((channels_mod.SECTION, key, new))
-                    audit.append(("radios", f"channel/{key}", {k: before[k] for k in v}, {k: after[k] for k in v}))
+                    audit.append(("radios", f"channel/{key}", {k: before.get(k, True) for k in v},
+                                  {k: after.get(k, True) for k in v}))
             if not changes and not applied:
                 return {"ok": True}
             out = self._commit(changes, op, applied + audit)
@@ -3951,6 +4030,8 @@ class Editor:
             return out
         if key in (notify.PREALERT_RING, notify.PREALERT_STATUS, notify.PROTECTED):
             return self._notify_protected_op(action, body, op, key, p, cur)
+        if key == "devices":
+            return self._notify_devices_op(action, body, op, cur)
         if key not in notify.KINDS:
             raise CadError("key: alerts, status or intel")
         def said(v) -> str:                          # never the name: the audit log is open to everyone signed in
@@ -3995,6 +4076,33 @@ class Editor:
                            [("system", f"{NOTIFY_SECTION}/{key}", said(old), said(None if new is REMOVE else new))])
         self.cad.log(p.line() + " (Settings changed)")
         return out
+
+    def _notify_devices_op(self, action: str, body: dict, op: str, cur: dict) -> dict:
+        """set {policy: {off?, <kind>: {on?, per_minute?, per_hour?, per_day?}}} (replaces all of it) | reset: the
+        app's device pushes (sizeup/push/service.py, #563): the kill switch per kind and its caps, range-checked there.
+        Admins. Dispatch stays off until `{"dispatch": {"on": true}}` is set here."""
+        from sizeup.push.service import validate_policy
+        old = cur.get("devices")
+        if action == "set":
+            try:
+                new = validate_policy(body.get("policy"))
+            except ValueError as e:
+                raise CadError(str(e)) from None
+            if not new:
+                raise CadError("devices: nothing to set")
+        elif action == "reset":
+            if old is None:
+                raise CadError("device pushes are on their defaults already")
+            new = REMOVE
+        else:
+            raise CadError("action: set or reset")
+        if old == new or (old is None and new is REMOVE):
+            return {"ok": True}
+
+        def said(v) -> str:
+            return json.dumps(v, sort_keys=True) if isinstance(v, dict) else "defaults"
+        return self._commit([(NOTIFY_SECTION, "devices", new)], op,
+                            [("system", f"{NOTIFY_SECTION}/devices", said(old), said(None if new is REMOVE else new))])
 
     def _notify_protected_op(self, action: str, body: dict, op: str, key: str, p, cur: dict) -> dict:
         """The pre-alert topics sizeup subscribes to (prealert_ring / prealert_status: set {topic} | off | reset) and the
@@ -4109,6 +4217,7 @@ class Editor:
 
     def _people_changed(self) -> None:
         try:
+            self.cad.rigs.prune()
             self.on_people_change()
         except FencedWrite:
             raise
@@ -4162,14 +4271,14 @@ class Editor:
 
     def person(self, email: str) -> dict:
         """{email, name, callsign, operator} for a verified email. An email not on the list is added
-        (named by its email, a dispatcher) so an admin can give it a name in Settings > Users."""
+        (named by its email, a viewer: the least) so an admin can name them and pick their role in Settings > Users."""
         email = email.strip().lower()
         if not EMAIL.fullmatch(email):
             raise CadError("not an email address")
         r = self.store.one("SELECT name, callsign FROM operators WHERE email = ?", (email,))
         if r is None and not self.store.may_write():
             # a fenced hub task (not the leader, sizeup/fence.py, #501): signed in all the same, nothing written: the
-            # row the leader would give them (one entered by hand under this email as its name), else a dispatcher
+            # row the leader would give them (one entered by hand under this email as its name), else a viewer
             # named by their email; the leader adds them on their next request there
             r = self._unlinked(email) or {"name": email, "callsign": ""}
         elif r is None:
@@ -4179,7 +4288,7 @@ class Editor:
                 if row is None:
                     now = self.store.clock()
                     db.execute("INSERT INTO operators (name, role, active, created_at, updated_at, email) "
-                               "VALUES (?, 'dispatcher', 1, ?, ?, ?)", (email, now, now, email))
+                               "VALUES (?, 'viewer', 1, ?, ?, ?)", (email, now, now, email))
                     self._audit(db, now, email, "users", email, None,
                                 {"email": email, "seen": "signed in through Cloudflare Access (not named yet)"})
                     self.store.rev += 1
@@ -4207,7 +4316,7 @@ class Editor:
         p = self.person(email)
         r = (self.store.one("SELECT role, active FROM operators WHERE email = ?", (p["email"],))
              or (None if self.store.may_write() else self._unlinked(p["email"]))      # fenced: as the leader would
-             or {"role": "dispatcher", "active": 1})
+             or {"role": "viewer", "active": 1})
         admins = self.admins()
         active, role = bool(r["active"]), rbac.role_of(r["role"])
         may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
@@ -4217,7 +4326,7 @@ class Editor:
     def standing_readonly(self, email: str) -> dict:
         """standing() for a reader that must not write (the mobile app's reads, #560): the same role, active, may and
         bootstrap, but never person()'s side effects. An email not on the list is NOT added (no operators row, no
-        settings audit row, no store.rev bump): it is a viewer, never a dispatcher. A bad email raises CadError, as
+        settings audit row, no store.rev bump): it is a viewer and is not added. A bad email raises CadError, as
         person() does. {email, role, active, may, bootstrap}."""
         email = email.strip().lower()
         if not EMAIL.fullmatch(email):
@@ -4337,6 +4446,8 @@ class Editor:
                     raise CadError("Make someone an admin first: nobody can give this until there is one")
                 if not (new["active"] and new["email"]):
                     raise CadError("can_page: for an active person with a sign-in email")
+        rig = self.store.one("SELECT rig_unit FROM operators WHERE id = ?", (oid,))["rig_unit"]
+        unrig = bool(rig) and (not new["active"] or new["email"] != cur["email"])
         if not new["active"] or new["email"] != cur["email"]:
             page = False            # deactivated or another sign-in: off, and not restored by itself
         diff = {k: (cur[k], new[k]) for k in ("name", "role", "active", "email", "callsign") if cur[k] != new[k]}
@@ -4353,6 +4464,9 @@ class Editor:
             if diff:
                 self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()},
                             {k: b for k, (_, b) in diff.items()})
+            if unrig:
+                db.execute("UPDATE operators SET rig_unit = '', rig_phone = '', rig_out = '' WHERE id = ?", (oid,))
+                self._audit(db, now, op, "users", f"{cur['name']} (rig location)", rig, None)
             if page != held:                                       # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (can send incoming page)", held, page)
             if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
@@ -4374,14 +4488,12 @@ class Editor:
         return profiles.lists(self.section(profiles.SECTION))
 
     def _profile_rows(self, where: str = "", args: tuple = ()) -> list[dict]:
-        return self.store.q(f"SELECT id, name, email, active, company, rank, quals, app_role FROM operators{where} "
+        return self.store.q(f"SELECT id, name, email, role, active, company, rank, quals, app_role FROM operators{where} "
                             "ORDER BY name COLLATE NOCASE", args)
 
     def profiles_page(self) -> dict:
         have = self.profile_lists()
-        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()],
-                "people": [{"id": r["id"], "name": r["name"], **profiles.stored(r, have)}
-                           for r in self._profile_rows(" WHERE active = 1")]}
+        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()]}
 
     def my_profile(self, email: str) -> dict:
         """GET /api/cad/profile: the signed-in person's own, and the companies (home: the firehouse's name, or '')."""
@@ -4440,14 +4552,18 @@ class Editor:
             self._audit(db, now, op, "users", row["name"], {k: cur[k] for k in diff}, {k: new[k] for k in diff})
             self.store.rev += 1
 
-    def _profiles_op(self, action: str, body: dict, op: str) -> dict:
+    def _profiles_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
         """assign {id, company?, rank?, quals?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
-        | remove {list, id} (off everyone who had it) | move {list, id, up}: admins (app and platform)."""
+        | remove {list, id} (off everyone who had it) | move {list, id, up}: admins (app and platform). An app admin
+        assigns nothing to a platform admin, as with the rest of their row."""
         if action == "assign":
             oid = body.get("id")
             rows = self._profile_rows(" WHERE id = ?", (oid,)) if type(oid) is int else []
             if not rows:
                 raise CadError("id: a person")
+            if actor is not None and rbac.role_of(actor) != "platform_admin" \
+                    and rbac.role_of(rows[0]["role"]) == "platform_admin":
+                raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
             self._assign(rows[0], {k: body[k] for k in ("company", "rank", "quals", "app_role") if k in body}, op)
             return {"ok": True}
         name = body.get("list")
@@ -4850,7 +4966,7 @@ class Editor:
             if ops is not None:
                 for o in ops:      # an email the file gives someone else moves to them (the file wins)
                     if o["email"]:
-                        db.execute("UPDATE operators SET email = '', can_page = 0 WHERE email = ? AND name != ?",
+                        db.execute("UPDATE operators SET email = '', can_page = 0, rig_unit = '', rig_phone = '', rig_out = '' WHERE email = ? AND name != ?",
                                    (o["email"], o["name"]))
                 for o in ops:
                     row = db.execute("SELECT id FROM operators WHERE name = ?", (o["name"],)).fetchone()
@@ -4858,10 +4974,15 @@ class Editor:
                         # (a file neither carries nor gives "can send incoming page"; a deactivated or re-emailed
                         # person loses it, as by hand: email on the right of CASE is the row's before this)
                         db.execute("UPDATE operators SET name = ?, role = ?, active = ?, "
-                                   "can_page = CASE WHEN email = ? AND ? THEN can_page ELSE 0 END, email = ?, "
+                                   "can_page = CASE WHEN email = ? AND ? THEN can_page ELSE 0 END, "
+                                   "rig_unit = CASE WHEN email = ? AND ? THEN rig_unit ELSE '' END, "
+                                   "rig_phone = CASE WHEN email = ? AND ? THEN rig_phone ELSE '' END, "
+                                   "rig_out = CASE WHEN email = ? AND ? THEN rig_out ELSE '' END, email = ?, "
                                    "callsign = ?, updated_at = ? WHERE id = ?",
                                    (o["name"], o.get("role", "dispatcher"), int(o.get("active", True)), o["email"],
-                                    int(o.get("active", True)), o["email"], o["callsign"], now, row[0]))
+                                    int(o.get("active", True)), o["email"], int(o.get("active", True)),
+                                    o["email"], int(o.get("active", True)), o["email"], int(o.get("active", True)),
+                                    o["email"], o["callsign"], now, row[0]))
                     else:
                         db.execute("INSERT INTO operators (name, role, active, created_at, updated_at, email, callsign) "
                                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (o["name"], o.get("role", "dispatcher"),

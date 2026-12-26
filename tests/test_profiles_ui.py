@@ -1,11 +1,14 @@
-"""Member profiles on the page (#1273): Settings > Users > Companies and titles, and the profile menu's My profile. In
+"""Member profiles on the page (#1273): Settings > Users (the Companies and titles
+lists, a person's page and list line), and the profile menu's My profile. In
 headless Chromium against a real WebServer and CAD (skipped where Playwright isn't installed, as on CI). Invented data."""
 import json
 
 import pytest
 
 from sizeup.cad import mapview
-from tests.test_reminders_ui import page, shot, site  # noqa: F401  (fixtures)
+from tests.test_person_page_ui import open_page
+from tests.test_reminders_ui import SHOTS, page, shot, site  # noqa: F401  (fixtures)
+from tests.test_roles_ui import APP, PLATFORM
 
 WHO = {"source": "access", "email": "casey@example.org", "name": "Casey", "callsign": "", "role": "platform_admin",
        "may": "platform_admin", "enforced": True, "active": True, "admins": ["Casey"], "bootstrap": False, "profile": True}
@@ -32,22 +35,106 @@ def on(site, monkeypatch):  # noqa: F811
     return site
 
 
-def test_an_admin_adds_a_company_and_gives_a_title(on, browser):
-    pg = page(browser, on, path="/cad#settings/app/users/titles", who=WHO)
+def jordan(on):
+    return next(o["id"] for o in on.cad.settings.operators() if o["name"] == "Jordan Sample")
+
+
+def stored(on, name="Jordan Sample"):
+    return next(o for o in on.cad.settings.page()["operators"] if o["name"] == name)
+
+
+def test_an_admin_adds_a_company_and_gives_titles_on_the_persons_page(on, browser):
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [])
     form = pg.locator("#settings form.s-add").first
     form.locator("input").fill("Example Engine Co.")
     form.locator("select").select_option("example-1")
     form.locator("button").click()
-    company = pg.get_by_label("Jordan Sample: company")
-    company.select_option(label="Example Engine Co.")
-    pg.get_by_label("Jordan Sample: rank").select_option("lieutenant")
+    pg.wait_for_function("S.data.profiles.companies.length === 1")
+    assert "Jordan" not in pg.inner_text("#s-users")           # who has what is on their page only
+    pg.evaluate(f"location.hash = '#settings/app/users/{jordan(on)}'")
+    pg.get_by_label("Company", exact=True).select_option(label="Example Engine Co.")
+    pg.wait_for_function("document.querySelector('.s-home')?.textContent === 'Example Firehouse 1'")
+    pg.get_by_label("Rank").select_option("lieutenant")
     pg.get_by_role("button", name="Officer", exact=True).click()           # the suggestion, confirmed
-    pg.wait_for_function("S.data.profiles.people.some((p) => p.app_role === 'officer')")
-    pg.get_by_label("Jordan Sample: Engine Company Chauffeur").check()      # no suggestion: already higher
-    pg.wait_for_function("S.data.profiles.people.some((p) => p.quals.includes('ecc'))")
+    pg.wait_for_function("S.data.operators.some((o) => o.app_role === 'officer')")
+    pg.get_by_label("Engine Company Chauffeur").check()                    # no suggestion: already higher
+    pg.get_by_label("Ladder Company Chauffeur").check()
+    pg.wait_for_function("S.data.operators.some((o) => o.quals.join() === 'ecc,lcc')")
     assert pg.get_by_role("alertdialog").count() == 0
-    shot(pg, "titles")
+    got = stored(on)
+    assert (got["rank"], got["quals"], got["app_role"], got["role"]) == ("lieutenant", ["ecc", "lcc"], "officer", "dispatcher")
+    assert pg.get_by_label("Website role").input_value() == "dispatcher"
+    shot(pg, "profiles-person-desktop")
+    pg.evaluate("location.hash = '#settings/app/users/people'")
+    pg.wait_for_selector("#settings ol.users .s-p-title")
+    line = pg.locator("#settings ol.users > li", has_text="Jordan Sample")
+    assert line.locator(".s-p-title").inner_text() == "LT · Example Engine Co."
+    assert line.locator("input, select").count() == 0 and line.bounding_box()["height"] < 60
     assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_refused_title_puts_the_control_back(on, browser):
+    pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
+    pg.route(on.base + "/api/cad/settings/profiles",
+             lambda r: r.fulfill(status=403, body='{"error": "Admins only"}', content_type="application/json"))
+    pg.get_by_label("Rank").select_option("captain")
+    pg.wait_for_function("document.querySelector('#s-msg').textContent.includes('Admins only')")
+    assert pg.get_by_label("Rank").input_value() == ""
+    pg.get_by_label("Rescue Company Chauffeur").click()
+    pg.wait_for_function("!document.querySelector('[aria-label=\\'Rescue Company Chauffeur\\']').checked")
+    assert pg.get_by_role("alertdialog").count() == 0 and pg.errors == []
+    pg.context.close()
+
+
+def test_an_app_admin_sets_nothing_on_a_platform_admins_page(on, browser):
+    on.cad.settings_post("users", {"action": "add", "name": "Casey Sample", "email": "casey@example.org",
+                                   "role": "platform_admin"})
+    casey = next(o["id"] for o in on.cad.settings.operators() if o["name"] == "Casey Sample")
+    pg = open_page(browser, on, f"/cad#settings/app/users/{casey}", APP, [])
+    pg.wait_for_function("[...document.querySelectorAll('.s-person-page :is(input, select)')].every((n) => n.disabled)")
+    assert pg.get_by_label("Company", exact=True).is_disabled() and pg.get_by_label("App role").is_disabled()
+    pg.context.close()
+
+
+def test_a_narrow_screen_fits_the_titles(on, browser):
+    cad = on.cad
+    cad.settings.post("profiles", {"action": "add", "list": "companies", "name": "Example Engine Co.",
+                                   "firehouse": "example-1", "operator": "JD"})
+    cid = cad.settings.profile_lists()["companies"][0]["id"]
+    cad.settings.post("profiles", {"action": "assign", "id": jordan(on), "company": cid, "rank": "captain",
+                                   "quals": ["rcc"], "operator": "JD"})
+    for name_, rank in (("Riva Placeholder", "lieutenant"), ("Robin Example", "")):
+        cad.settings_post("users", {"action": "add", "name": name_, "email": f"{name_.split()[0].lower()}@example.org",
+                                    "role": "viewer", "callsign": "C-7"})
+        cad.settings.post("profiles", {"action": "assign", "id": next(o["id"] for o in cad.settings.operators()
+                                                                       if o["name"] == name_),
+                                       "company": cid if rank else "", "rank": rank, "operator": "JD"})
+    pg = open_page(browser, on, "/cad#settings/app/users/people", PLATFORM, [])
+    pg.wait_for_selector("#settings ol.users .s-p-title")
+    shot(pg, "profiles-list-desktop")
+    assert max(pg.locator("#settings ol.users > li").evaluate_all("els => els.map((e) => e.offsetHeight)")) < 60
+    pg.context.close()
+    for hash_, name, sel in (("people", "profiles-list-narrow", "#settings ol.users .s-p-title"),
+                             (str(jordan(on)), "profiles-person-narrow", ".s-person-page .s-quals")):
+        pg = open_page(browser, on, f"/cad#settings/app/users/{hash_}", PLATFORM, [], width=390)
+        pg.wait_for_selector(sel)
+        pg.wait_for_timeout(300)
+        shot(pg, name)
+        if hash_ != "people" and SHOTS:
+            pg.locator(".s-person-page > .s-card").nth(1).screenshot(path=f"{SHOTS}/{name}-access.png")
+        assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert pg.evaluate("""() => [...document.querySelectorAll('#s-users a, #s-users select, #s-users .check')]
+            .every((n) => !n.offsetParent || n.getBoundingClientRect().height >= 43)""")
+        pg.context.close()
+
+
+def test_off_there_is_nothing_of_it(site, browser):  # noqa: F811
+    site.cad.settings_post("users", {"action": "add", "name": "Jordan Sample", "email": "jordan@example.org"})
+    pg = open_page(browser, site, f"/cad#settings/app/users/{jordan(site)}", PLATFORM, [])
+    pg.get_by_label("Role").wait_for()
+    assert pg.locator("#s-users >> text=Company").count() == 0 and pg.locator(".s-quals").count() == 0
+    assert not pg.locator("#s-subtabs a", has_text="Companies and titles").count()
     pg.context.close()
 
 

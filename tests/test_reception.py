@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 import time
 import wave
 from dataclasses import replace
@@ -885,10 +886,23 @@ def test_every_side_is_swept_before_trunk_recorder_takes_the_dongle(lab, tmp_pat
     app.cfg = replace(app.cfg, rtl_fm=str(tmp_path / "rtl_fm"))
     asked = []
 
+    def lock_is_free():
+        """Asked from another thread (the lock is reentrant: this one would get it while holding it), waiting out the
+        reception tests' own ticker, which holds it a moment each second."""
+        got = []
+
+        def ask():
+            got.append(app.reception._lock.acquire(timeout=5))
+            if got[0]:
+                app.reception._lock.release()
+        asker = threading.Thread(target=ask)
+        asker.start()
+        asker.join()
+        return got[0]
+
     def fake_sweep(binary, index, listed, center, rate, started=None):
         asked.append((binary, index, len(listed), center, json.loads((claims.DIR / "air.json").read_text())["mode"],
-                      app.assign["air"], app.reception._lock.acquire(blocking=False)))
-        app.reception._lock.release()
+                      app.assign["air"], lock_is_free()))
         return {"floor_db": -48.0, "channels": [{"mhz": round(listed[0] / 1e6, 5), "db": -30.0, "over_db": 18.0}]}
     app.reception.sweep_fn = fake_sweep
     assert start(app, "air", pause="HPN Tower", jobs=["MRRS 770", "MRRS 773"], job=None) is None

@@ -119,12 +119,36 @@ def test_whoami_says_the_role_and_that_it_is_enforced(api):
     amy = json.loads(api.get("/api/cad/whoami", "", Identity(email=AMY))[1])
     assert (amy["may"], amy["tier"], amy["admin"], amy["role"]) == ("app_admin", "app", False, "app_admin")
     assert json.loads(api.get("/api/cad/whoami", "", Identity(email=VAL))[1])["tier"] == "read"
-    # someone new: added as a dispatcher, may what a dispatcher may
+    # someone new: added as a viewer, the least
     new = json.loads(api.get("/api/cad/whoami", "", Identity(email="new@example.org"))[1])
-    assert (new["name"], new["role"], new["may"]) == ("new@example.org", "dispatcher", "dispatcher")
+    assert (new["name"], new["role"], new["may"]) == ("new@example.org", "viewer", "viewer")
     # all-in-one: nobody known, nothing enforced
     assert json.loads(api.get("/api/cad/whoami", "")[1]) == {"email": "", "name": "", "callsign": "", "source": "none",
                                                              "role": "", "enforced": False}
+
+
+def test_a_first_sign_in_is_a_viewer_and_those_listed_keep_their_role(api):
+    new = "new@example.org"
+    code, out = call(api, "/api/cad/incident", {}, new)
+    assert code == 403 and "you: viewer" in out["error"]
+    listed = {o["email"]: o["role"] for o in api.cad.settings.operators()}
+    assert listed[new] == "viewer"
+    assert (listed[CASEY], listed[AMY], listed[JORDAN], listed[VAL]) == ("platform_admin", "app_admin", "dispatcher", "viewer")
+
+
+def test_a_first_sign_in_on_a_task_that_may_not_write_is_a_viewer(api):
+    api.cad.may_write = lambda: False
+    st = api.cad.settings.standing("new@example.org")
+    assert (st["role"], st["may"]) == ("viewer", "viewer")
+
+
+def test_with_no_admin_yet_the_first_person_still_sets_things_up(tmp_path):
+    api = CadApi(make_cad(tmp_path))
+    st = api.cad.settings.standing("first@example.org")
+    assert (st["role"], st["may"], st["bootstrap"]) == ("viewer", "platform_admin", True)
+    oid = next(o["id"] for o in api.cad.settings.operators() if o["email"] == "first@example.org")
+    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": oid, "role": "platform_admin"},
+                "first@example.org")[0] == 200
 
 
 def test_an_admin_changes_settings(api):

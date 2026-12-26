@@ -1,0 +1,4 @@
+items:
+  - {id: "Example Fire-1767225650", at: 1767225650.0, channel: Example Fire, text: "On scene, smoke showing", unit: E99, emergency: false, has_audio: true, duration_s: 4.2, channel_key: "fm:Example Fire", voice_at_s: null}
+server_time: 1767225800.0
+rev: 2b3c4d5e6f7a8b9c

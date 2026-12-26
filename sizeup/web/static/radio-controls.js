@@ -1246,7 +1246,7 @@ window.RadioControls = (() => {
   function chan(key) {
     const c = (st.state && st.state.channels) || {};
     const p = { record: true, transcribe: !(c.record_only || []).includes(key),
-                engine: dfltEngine(key),
+                engine: dfltEngine(key), second: true,
                 ...((c.prefs || {})[key] || {}) };
     const q = st.cpending.get(key);
     if (q) Object.assign(p, q.vals, { cpending: true });
@@ -1273,7 +1273,7 @@ window.RadioControls = (() => {
     const c = (st.state && st.state.channels) || {};
     for (const [key, p] of st.cpending) {
       const saved = { record: true, transcribe: !(c.record_only || []).includes(key),
-                      engine: dfltEngine(key),
+                      engine: dfltEngine(key), second: true,
                       ...((c.prefs || {})[key] || {}) };
       if (saved.engine === "aws") saved.engine = "pin:aws";     // (#896, as chan() shows it)
       if (now > p.until || Object.entries(p.vals).every(([k, v]) => saved[k] === v)) st.cpending.delete(key);
@@ -2019,7 +2019,7 @@ window.RadioControls = (() => {
             // the same switches on every row (Record, Transcribe, Alerts, Main; Activity only: another system's
             // encrypted talkgroup), then the engine: its own slot
             sw.append(switchButton("record"), switchButton("transcribe"), switchButton("alerts"), switchButton("main"),
-                      switchButton("activity"), engineSelect(), modelSelect(), challengerBits());
+                      switchButton("activity"), engineSelect(), switchButton("second"), modelSelect(), challengerBits());
             li.append(id, info, sw);
             return li;
           },
@@ -2076,7 +2076,7 @@ window.RadioControls = (() => {
             setText(note, t);
             note.className = "tg-note" + (confirming ? " warn" : r.encrypted ? " enc" : "");
             show(note, !!t);
-            const [recB, sttB, alrB, mainB, actB, engS, modS, chS] = sw.children;
+            const [recB, sttB, alrB, mainB, actB, engS, secB, modS, chS] = sw.children;
             show(modS, modeled);                          // the hub's admins only (sttworkers.js models)
             if (modeled) fillModel(modS, r, lock);
             show(chS, modeled && !!(st.models.catalog || []).length);
@@ -2106,6 +2106,15 @@ window.RadioControls = (() => {
             show(actB, sealed);
             setSwitch(sttB, !!r.transcribe, "Transcribe");
             sttB.title = r.transcribe ? "Speech-to-text on" : "Kept without a transcript";
+            // a paging channel's: the other engine reads our pages too (the hub's; sizeup/cloud/secondread.py)
+            const paged = !!r.fm && r.kind === "paging" && !!((st.state && st.state.channels) || {}).engines;
+            show(secB, paged);
+            if (paged) {
+              setSwitch(secB, !!r.second, "2nd reading");
+              secB.title = "Second reading for our pages: a second engine reads them too; the better reading is kept"
+                + (r.engine === "both" ? "\nCompare already reads both" : "");
+              secB.disabled = lock || !r.record || !r.transcribe;
+            }
             const eo = fillEngines(engS, r);
             engS.title = `Speech-to-text engine: ${eo ? `${eo.label}${eo.state ? ` · ${eo.state}` : ""}` : r.engine}`
               + `${r.effective !== r.engine && r.transcribe ? ` (running: ${r.effective})` : ""}`

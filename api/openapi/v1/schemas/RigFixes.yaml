@@ -1,0 +1,14 @@
+type: object
+description: >
+  The newest fix, or after a dead spot the last few. The unit is the one the signed-in person is tied to: a request
+  cannot name one.
+required: [fixes]
+additionalProperties: false
+properties:
+  fixes:
+    type: array
+    minItems: 1
+    maxItems: 10
+    description: "Only the newest (least age_s) is used."
+    items:
+      $ref: ./RigFix.yaml

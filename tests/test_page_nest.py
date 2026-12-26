@@ -98,6 +98,69 @@ def test_a_direction_moved_or_a_name_split_joins_on_the_number(tmp_path, feed, s
     assert p == a and paging_on(rig) == a and len(open_incidents(rig)) == 1
 
 
+STORAGE = "473 SAMPLEFORD AVE : @EXAMPLE STORAGE"
+# 60 Control says the address twice; speech-to-text garbled the first ("47, 473" run together, the street's name split)
+TWICE = ("47473 Sample Ford Avenue between So Modelton Drive and Speck Street, commercial alarm, "
+         "473 Sampleford Avenue between Modelton Street and Specimen Place")
+
+
+def test_every_address_a_page_says():
+    from sizeup.dispatch import addresses
+    assert addresses(say(TWICE)) == ["47473 sample ford avenue", "473 sampleford avenue"]
+    assert addresses(say("473, 473 Sampleford Avenue")) == ["473 sampleford avenue"]
+    assert addresses("Engine 60, respond to a commercial alarm. Time out 1431.") == []
+
+
+def test_a_page_whose_first_reading_is_garbled_joins_on_its_second(tmp_path):
+    rig, a, p = scene(tmp_path, TWICE, feed=STORAGE, dt=5)
+    assert p == a and paging_on(rig) == a and len(open_incidents(rig)) == 1
+    assert state_inc(rig, a)["address"].startswith("473 Sampleford Ave")
+
+
+def test_a_page_that_came_first_joins_the_county_call_on_its_second_reading(tmp_path):
+    rig = Rig(tmp_path)
+    rig.page("p1", say(TWICE))
+    rig.at(40)
+    a = feed_event(rig, "A1", STORAGE, ("PCFD",), typ="ALARM/COMM", dt=30)
+    assert paging_on(rig) == a and [i["id"] for i in open_incidents(rig)] == [a]
+
+
+def test_the_page_read_again_joins_on_its_second_reading(tmp_path):
+    rig, a, p = scene(tmp_path, "47473 Sample Ford Avenue", feed=STORAGE, dt=5)
+    assert p != a                                                      # one reading, garbled: its own card
+    rig.at(20)
+    rig.page("p1", say(TWICE))
+    assert paging_on(rig) == a and len(open_incidents(rig)) == 1
+
+
+@pytest.mark.parametrize("feed, said, tail", [
+    (STORAGE, "475 Sampleford Avenue, commercial alarm, 475 Sampleford Avenue", "commercial alarm"),   # the house next door
+    (STORAGE, "47473 Sampleford Avenue", "commercial alarm"),            # one reading only: not proven
+    (STORAGE, "475 Sampleford Avenue, commercial alarm, 477 Sampleford Avenue", "commercial alarm"),   # neither is the call's
+    (STORAGE, "12 Modelton Street, commercial alarm, 473 Sampleford Avenue", "commercial alarm"),      # two places, not one read twice
+    (STORAGE, TWICE.replace("commercial alarm", "motor vehicle accident"), "motor vehicle accident"),   # another kind of call
+])
+def test_a_page_for_another_house_keeps_its_own_card(tmp_path, feed, said, tail):
+    rig, a, p = scene(tmp_path, said, tail=tail, feed=feed, dt=5)
+    assert p != a and nested(rig, p) is None and len(open_incidents(rig)) == 2
+
+
+def test_two_county_calls_the_readings_name_leave_the_page_as_read(tmp_path):
+    rig = Rig(tmp_path)
+    a = feed_event(rig, "A1", STORAGE, ("PCFD",), typ="ALARM/COMM")
+    b = feed_event(rig, "A2", "47473 SAMPLEFORD AVE", ("PCFD",), typ="ALARM/COMM", dt=5)
+    rig.at(20)
+    assert rig.page("p1", say("47473 Sampleford Avenue, commercial alarm, 473 Sampleford Avenue"))["id"] == b != a
+
+
+def test_a_second_reading_never_puts_a_page_on_a_call_that_has_one(tmp_path):
+    rig, a, p = scene(tmp_path, "473 Sampleford Avenue", feed=STORAGE, dt=5)
+    assert p == a
+    rig.at(400)
+    q = rig.page("p2", say(TWICE), fresh=True)["id"]
+    assert q != a
+
+
 def test_the_same_number_and_street_joins_whatever_the_heard_type(tmp_path):
     rig, a, p = scene(tmp_path, "47 Sampleford Avenue", tail="carbon monoxide alarm")
     assert p == a and len(open_incidents(rig)) == 1
@@ -203,9 +266,9 @@ def test_separate_is_its_own_card_and_remembered_across_a_reload_and_a_second_ca
         again.sources.separate_page(a, "Lt. Test")                   # not a page's card
 
 
-def test_separate_is_refused_for_a_card_that_is_not_nested(tmp_path):
+def test_separate_is_refused_for_a_card_never_nested(tmp_path):
     rig, a, p = scene(tmp_path, "88 Dummerford Avenue")             # clearly another call: never nested
-    with pytest.raises(CadError, match="not shown inside"):
+    with pytest.raises(CadError, match="never shown inside"):
         rig.cad.sources.separate_page(p, "Lt. Test")
 
 
@@ -888,3 +951,201 @@ def test_why_an_undone_merge_is_separated(tmp_path):
     assert why(rig, p)[0] == "person"
     rig.cad.merge(p, {"undo": True, "operator": "Lt. Test"})
     assert why(rig, p) == ("separated", a)
+
+
+# -- "two calls", said after the card came back out --------------------------------------------------------------------
+
+
+def second_call(rig, dt=75):
+    """Another county call the page could be: the nested card comes out (maybe_other)."""
+    return feed_event(rig, "A2", "47 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/COMM", dt=dt)
+
+
+def came_out(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    second_call(rig)
+    assert nested(rig, p) is None and why(rig, p) == ("maybe_other", a)
+    return rig, a, p
+
+
+def kept(rig, p):
+    return [x for x in feed_lines(rig, p) if x.startswith("Kept as its own call")]
+
+
+def named_out(tmp_path):
+    """Nested on the call's business alone, then out: a second call at that business."""
+    rig, a, p = bare_scene(tmp_path)
+    feed_event(rig, "A2", "9 PATTERNWOOD AVE : @EXAMPLE BISTRO", ("PCFD",), typ="ALARM/COMM", dt=75)
+    assert nested(rig, p) is None and why(rig, p) == ("maybe_other", a)
+    return rig, a, p
+
+
+def test_separate_after_the_page_came_out_is_recorded_and_no_automatic_step_joins_it(tmp_path):
+    rig, a, p = named_out(tmp_path)
+    assert state_inc(rig, p)["apart"]["into"] == a
+    assert rig.cad.sources.separate_page(p, "Lt. Test")["status"] == "queued"
+    assert why(rig, p) == ("separated", a) and kept(rig, p) == ["Kept as its own call by Lt. Test"]
+    assert rig.cad.sources._separated(p) == {a} and "apart" not in state_inc(rig, p)
+    rig.at(90)
+    rig.page("p1", say("47 Sampleford Avenue"))                       # read again, proving that very place
+    assert state_inc(rig, p)["status"] == "queued" and paging_on(rig) == p and rig.cad.sources._sweepable(a) == []
+
+
+def test_the_same_reading_joins_a_card_that_came_out_and_was_not_separated(tmp_path):
+    rig, a, p = named_out(tmp_path)
+    rig.at(90)
+    rig.page("p1", say("47 Sampleford Avenue"))
+    assert paging_on(rig) == a                                        # (the control for the test above)
+
+
+def test_separate_after_the_call_closed_or_a_person_worked_on_the_card(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rig.cad.note(p, {"text": "looking", "operator": "Lt. Test"})
+    rig.cad.sources.settle_nested()
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    assert why(rig, p) == ("separated", a)
+    (tmp_path / "x").mkdir()
+    rig, a, p = scene(tmp_path / "x", "47 Dummerford Avenue")
+    rig.cad.sources.on_seen({"source": "county", "ids": [], "label": "County", "complete": True})
+    rig.cad.accept(a, {})
+    rig.cad.close(a, {"disposition": rig.cad.store.lists.disposition_codes[0]})
+    assert "apart" not in state_inc(rig, p)                           # no open call to name
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    assert why(rig, p) == ("separated", a)
+
+
+def test_separate_twice_or_by_two_dispatchers_changes_nothing_the_second_time(tmp_path):
+    for i, make in enumerate((came_out, bare_scene)):   # out already, or still nested
+        (tmp_path / str(i)).mkdir()
+        rig, a, p = make(tmp_path / str(i))
+        rig.cad.sources.separate_page(p, "Lt. Test")
+        first = rig.cad.store.q("SELECT * FROM page_merges WHERE card_id = ?", (p,))
+        rig.at(200)
+        assert rig.cad.sources.separate_page(p, "Capt. Other")["id"] == p
+        assert rig.cad.store.q("SELECT * FROM page_merges WHERE card_id = ?", (p,)) == first
+        assert kept(rig, p) == ["Kept as its own call by Lt. Test"]
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_separate_an_accepted_card_touches_no_unit_status_or_address(tmp_path, active):
+    rig, a, p = came_out(tmp_path)
+    rig.cad.accept(p, {"type": "ALARM", "subtype": "COMM", "operator": "Lt. Test"})
+    if active:
+        rig.cad.dispatch(p, {"unit_ids": [rig.uid("E60")], "operator": "Lt. Test"})
+    before = rig.cad.store.incident(p)
+    assert before["status"] == ("active" if active else "pending") and state_inc(rig, p)["apart"]["into"] == a
+    out = rig.cad.sources.separate_page(p, "Lt. Test")
+    assert why(rig, p) == ("separated", a) and kept(rig, p) and "apart" not in state_inc(rig, p)
+    same = lambda i: {k: v for k, v in i.items() if k not in ("updated_at", "rev")}
+    assert same(out) == same(before)
+
+
+def test_separate_is_refused_from_a_screen_behind_a_dismiss_or_a_merge(tmp_path):
+    rig, a, p = came_out(tmp_path)
+    rig.cad.merge(p, {"into": a, "operator": "Capt. Other"})
+    with pytest.raises(CadError, match="dismissed: nothing changed"):
+        rig.cad.sources.separate_page(p, "Lt. Test")
+    assert not kept(rig, p) and rig.cad.sources._separated(p) == set()
+    rig.cad.merge(p, {"undo": True, "operator": "Capt. Other"})       # undone: said already, two calls
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    assert not kept(rig, p) and "apart" not in state_inc(rig, p)
+
+
+def test_separate_follows_a_call_folded_before_it_was_said(tmp_path):
+    rig, a, p = came_out(tmp_path)
+    kept_call = feed_event(rig, "A3", "9 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/RESD", dt=80)
+    rig.feed.put("A3", type="ALARM/RESD", location="9 PATTERNWOOD AVE", units=("PCFD",), times={"dispatched": T0 + 80},
+                 aliases=("A1",))
+    rig.poll()
+    assert rig.cad.store.incident(a)["status"] == "dismissed" and state_inc(rig, p)["apart"]["into"] == kept_call
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    assert rig.cad.sources._separated(p) == {a, kept_call}
+    assert "merge_offer" not in state_inc(rig, p)                     # no new "Merge into" the call just ruled out
+
+
+def test_a_card_never_nested_is_as_it_was(tmp_path):
+    rig, a, p = scene(tmp_path, "88 Dummerford Avenue")
+    assert "apart" not in state_inc(rig, p)
+    rig.cad.accept(p, {"type": "ALARM", "subtype": "COMM"})
+    with pytest.raises(CadError, match="never shown inside"):
+        rig.cad.sources.separate_page(p, "Lt. Test")
+    assert "apart" not in state_inc(rig, p) and not kept(rig, p)
+    with pytest.raises(CadError, match="Not a page's own card"):
+        rig.cad.sources.separate_page(a, "Lt. Test")
+
+
+def test_separate_is_a_dispatchers_and_parts_the_responder_answers(tmp_path):
+    from sizeup.responders import CadCalls
+    rig, a, p = came_out(tmp_path)
+    assert needs(f"/api/cad/incident/{p}/separate") == "dispatch"
+    calls = CadCalls(rig.cad.store)
+    assert not calls.parted(p, [a])
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    assert calls.parted(p, [a])
+
+
+# -- merging never flashes the page as a card of its own --------------------------------------------------------------
+
+
+def watched(rig, p, out):
+    """What a screen could be sent after every write (each is a rev, and a push): (its status, the call it is inside)."""
+    store, tx = rig.cad.store, rig.cad.store.tx
+    state = {"in": False}
+
+    class Seen:
+        def __init__(self):
+            self.t = tx()
+
+        def __enter__(self):
+            return self.t.__enter__()
+
+        def __exit__(self, *e):
+            r = self.t.__exit__(*e)
+            if not state["in"] and not e[0]:
+                state["in"] = True
+                try:
+                    look(rig, p, out)
+                finally:
+                    state["in"] = False
+            return r
+    store.tx = Seen
+
+
+def look(rig, p, out):
+    i = next((x for x in rig.cad.state()["incidents"] if x["id"] == p), None)
+    out.append((i["status"], (i.get("nested_in") or {}).get("into")) if i else ("gone", None))
+
+
+def test_a_merge_shows_the_page_inside_until_it_is_gone(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    out = []
+    watched(rig, p, out)
+    rig.cad.sources.merge_page(p, a, "Lt. Test", nested=True)
+    assert out and ("queued", None) not in out and rig.cad.store.incident(p)["status"] == "dismissed"
+
+
+def test_a_reading_that_joins_shows_the_page_inside_until_it_is_gone(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    out = []
+    watched(rig, p, out)
+    src_ = rig.cad.sources
+    rep = rig.cad.store.one("SELECT * FROM source_reports WHERE source = 'paging' AND incident_id = ?", (p,))
+    data = json.loads(rep["data"])
+    how, got = src_.rematch_page(rep["ref"], p, data["at"], "47 Sampleford Avenue", data["units"], data)    # read again: proven
+    assert (how, got) == ("attached", a) and rig.cad.store.incident(p)["status"] == "dismissed"
+    assert out and ("queued", None) not in out
+
+
+def test_a_merge_that_fails_part_way_is_a_full_card_again(tmp_path, monkeypatch):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rev = None
+
+    def fails(*x, **k):
+        nonlocal rev
+        rev = rig.cad.store.rev
+        raise RuntimeError("disk")
+    monkeypatch.setattr(rig.cad.store, "dismiss", fails)
+    with pytest.raises(RuntimeError):
+        rig.cad.sources.merge_page(p, a, "Lt. Test", nested=True)
+    assert nested(rig, p) is None and state_inc(rig, p)["status"] == "queued"
+    assert rig.cad.store.rev > rev                                   # ... and the screens are told

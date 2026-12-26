@@ -23,12 +23,11 @@ SOURCE = "Incoming page"
 MAX_AGE_S = 60.0               # a key not seen before, pressed longer ago than this: too_old
 JOIN_S = 120.0                 # a ring and a press are one pre-alert only when this close in time
 UNUSED_KEYS = 20               # of a person's keys that raised nothing, the newest this many are kept
-COOLDOWN_S = 30.0              # after a cancel, a press raises nothing
 ENDED_LIST_S = 600.0           # GET lists the ones ended this recently beside the open ones
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS incoming_pages (prealert_id INTEGER PRIMARY KEY, ring_at REAL, paged_at REAL NOT NULL, "
     "person_id INTEGER NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, callsign TEXT NOT NULL DEFAULT '', "
-    "cancelled_at REAL, last_at REAL NOT NULL)",
+    "cancelled_at REAL, last_at REAL NOT NULL, another_call INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS incoming_page_keys (person_id INTEGER NOT NULL, key TEXT NOT NULL, prealert_id INTEGER, "
     "result TEXT NOT NULL, accepted_at REAL, at REAL NOT NULL, cancel TEXT, PRIMARY KEY (person_id, key))",
 )
@@ -67,6 +66,9 @@ class IncomingPages:
         with self.store.lock:
             for stmt in SCHEMA:
                 self.store.db.execute(stmt)
+            have = {r[1] for r in self.store.db.execute("PRAGMA table_info(incoming_pages)")}
+            if "another_call" not in have:         # a table from before the press recorded it: not said, so 0
+                self.store.db.execute("ALTER TABLE incoming_pages ADD COLUMN another_call INTEGER NOT NULL DEFAULT 0")
 
     def may_send(self, email: str) -> dict | None:
         """The person's operators row when they may send an incoming page now, else None. Anything unclear is None."""
@@ -160,11 +162,6 @@ class IncomingPages:
         rows = self.pa._rows("p.id = ?", (pid,))
         return self._view(rows[0], me, self.pa.clock()) if rows else None
 
-    def _cooldown(self, now: float) -> float | None:
-        r = self.store.one("SELECT MAX(cancelled_at) AS at FROM incoming_pages")
-        until = (r["at"] or 0) + COOLDOWN_S
-        return until if until > now else None
-
     def listing(self, email: str) -> dict:
         """GET /api/v1/incoming-page, without server_time and rev. Writes nothing."""
         now = self.pa.clock()
@@ -172,7 +169,7 @@ class IncomingPages:
         rows = self.pa._rows("p.test = 0 AND p.note != 'received late' AND (p.status = 'open' OR p.outcome_at >= ?)",
                              (now - ENDED_LIST_S,), 50)
         return {"items": [self._view(p, who and who["id"], now) for p in rows],
-                "can_raise": self.may_send(email) is not None, "cooldown_until": self._cooldown(now)}
+                "can_raise": self.may_send(email) is not None, "cooldown_until": None}    # (no wait; the app reads the field)
 
     # -- the press and its cancel ------------------------------------------------------------------------------------
 
@@ -192,10 +189,8 @@ class IncomingPages:
 
     def _answer(self, result: str, pid: int | None, me: int, accepted: float | None) -> dict:
         retry = None
-        if result == "cooling_down":
-            now = self.pa.clock()
-            until = self._cooldown(now)
-            retry, pid = max(0, int(until - now + 0.999)) if until else 0, None
+        if result == "cooling_down":               # its cancel came first: nothing was raised, and there is no wait
+            retry, pid = 0, None
         return {"result": result, "page": self._page(pid, me), "retry_after_s": retry, "accepted_at": accepted}
 
     def _keep(self, db, me: int, key: str, pid: int | None, result: str, accepted: float | None, now: float) -> None:
@@ -231,11 +226,11 @@ class IncomingPages:
                     self._keep(db, who["id"], key, None, "too_old", None, now)
                 raise too_old
             at = now - age_s
-            result, pid = self._decide(another_call, at, now)
+            result, pid = self._decide(another_call, at)
             accepted = now if result in ("raised", "joined") else None
             with self.store.tx() as db:
                 if accepted is not None:
-                    pid = self._add(db, pid, who, key, at, now)
+                    pid = self._add(db, pid, who, key, at, now, another_call)
                 self._keep(db, who["id"], key, pid, result, accepted, now)
             if result == "raised":
                 pa._match_recent(pid, at)          # a call made just before it, as for a ring
@@ -243,10 +238,8 @@ class IncomingPages:
                 self._note(email, "action", "Sent an incoming page")
             return self._answer(result, pid, who["id"], accepted), accepted is not None
 
-    def _decide(self, another_call: bool, at: float, now: float) -> tuple[str, int | None]:
+    def _decide(self, another_call: bool, at: float) -> tuple[str, int | None]:
         """What a new press does: (result, the pre-alert it is about; None for a new one)."""
-        if self._cooldown(now) is not None:
-            return "cooling_down", None
         if another_call:                 # the sender says it is not the one shown: its own pre-alert, which alerts
             return "raised", None
         is_open = self.store.one("SELECT p.id FROM incoming_pages i JOIN prealerts p ON p.id = i.prealert_id WHERE "
@@ -263,7 +256,7 @@ class IncomingPages:
             return "already_raised", hit["id"]
         return "joined", hit["id"]
 
-    def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float) -> int:
+    def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float, another_call: bool) -> int:
         shown, ring_at, last = _shown(who["name"]), None, at
         if pid is None:
             pid = db.execute("INSERT INTO prealerts (ntfy_id, topic, at, received_at, source, title, message, test, status, "
@@ -275,8 +268,8 @@ class IncomingPages:
             ring_at = p[1] if p[1] is not None else p[0]       # no press row yet: the row is the ring's
             last = max(at, ring_at)
         db.execute("INSERT OR REPLACE INTO incoming_pages (prealert_id, ring_at, paged_at, person_id, key, name, callsign, "
-                   "cancelled_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-                   (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last))
+                   "cancelled_at, last_at, another_call) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                   (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last, int(another_call)))
         self.pa._log(db, f"Incoming page sent by {shown}", operator=self.settings.recorded(who["name"], who["email"]), at=at)
         return pid
 
