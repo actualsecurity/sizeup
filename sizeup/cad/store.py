@@ -7,8 +7,8 @@
                       pending   accepted / entered, no units yet
                       active    units on it
                       closed    with a DISPOSITION;  dismissed: a queued page nobody took
-                    emergency = 1: PENDING EVENTS -> ACTIVE EVENTS (run card, dispatch);
-                    emergency = 0: NON-EMERGENCY EVENTS (notifications, road closures, hydrants:
+                    a call, emergency or not: PENDING EVENTS -> ACTIVE EVENTS (run card, dispatch);
+                    a notice (Lists.is_notice: emergency = 0 and marked so; notifications:
                     logged and tracked until closed, units attached but never dispatched)
       assignments   unit x incident, with dispatched / en route / on scene / cleared times
       run_cards     TYPE or TYPE/SUBTYPE -> ordered slots ("3 x engine", "2398")
@@ -73,7 +73,7 @@ OPEN = ("queued", "pending", "active")
 # here is well under that; the cap also bounds the radio links the state fetches for them, comms.for_incidents).
 CLOSED_HOURS = 24
 CLOSED_MAX = 40
-# A non-emergency event's Until enforced (Store.expire_until): closed with this disposition, by this operator.
+# A notice's Until enforced (Store.expire_until): closed with this disposition, by this operator.
 EXPIRED = "EXPIRED"
 UNTIL_OPERATOR = "Until"
 UNTIL_GRACE_S = 60.0       # an Until this far in the past still taken (the minute typed is the current one)
@@ -83,7 +83,7 @@ UNTIL_OPEN = "until_at IS NOT NULL AND status IN ('pending', 'active')"    # inc
 # clear-then-assign) never flaps it. Its received time and elapsed clock stay (created_at is never touched).
 SETTLE_S = 30.0            # (a person taking the wrong unit off, then putting the right one on, takes this long)
 UNSTAFFED = "Event status: pending (no units)"
-UNSTAFFED_NE = "Event status: open (no units)"   # a non-emergency one: "Open" on the boards
+UNSTAFFED_NE = "Event status: open (no units)"   # a notice: "Open" on the boards
 # A timeline line's label (events.label): recorded while the event was closed, or by a quiet edit (Edit with
 # quiet: true): the record put right, not a live change (muted on the timeline, never "New" in the comments box)
 AFTER_CLOSE, QUIET_EDIT = "after close", "quiet edit"
@@ -105,6 +105,9 @@ UPGRADE_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_upgrades (incident_id INTE
 # own type; the app's alerts treat it as an emergency from then, saying the page's type. Read by push alone.
 PAGE_EMERGENCY_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_page_emergencies (incident_id INTEGER PRIMARY KEY, "
                          "at REAL NOT NULL, type TEXT NOT NULL DEFAULT '', subtype TEXT NOT NULL DEFAULT '')")
+# An event a unit of ours was put on while it was a call (dispatched, or added responding / on location): its Until
+# never closes it, whatever it is made later (a unit attached to a notice writes no row).
+WORKED_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_worked (incident_id INTEGER PRIMARY KEY)"
 QUIET_OPEN = "t.emergency = 0 AND t.status IN ('queued', 'pending', 'active')"
 # what the alerts' look reads by time (sizeup/push/sources.py): indexed, it runs every second under the CAD's lock
 PUSH_INDEXES = ("CREATE INDEX IF NOT EXISTS incidents_created ON incidents(created_at)",
@@ -164,7 +167,7 @@ CREATE TABLE incidents (
   type TEXT NOT NULL DEFAULT '',        -- EVENT TYPE ('' only while queued and the page didn't say)
   subtype TEXT NOT NULL DEFAULT '',     -- EVENT SUBTYPE
   type_note TEXT NOT NULL DEFAULT '',   -- why the type/subtype is blank or unsure (from a page)
-  emergency INTEGER NOT NULL DEFAULT 1, -- 0: a non-emergency event (notification, closure): no dispatch
+  emergency INTEGER NOT NULL DEFAULT 1, -- 0: non-emergency (a call, or a notice: Lists.is_notice)
   received_via TEXT NOT NULL DEFAULT '',   -- PHONE | WALK-IN | RADIO | 60 CONTROL | ... (cad_lists.json)
   until_at REAL,                        -- a closure / hydrant out of service: until when (optional)
   priority INTEGER,
@@ -619,7 +622,10 @@ class Store:
                 self.db.execute(stmt)
         self.db.execute(MERGE_SCHEMA)                     # which incident a card or duplicate was folded into
         self.db.execute(UPGRADE_SCHEMA)                   # when an event became an emergency
+        # when non-emergency calls began to alert phones: one typed in before that never does (push/sources.py)
+        self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
@@ -1612,13 +1618,13 @@ class Store:
         cleared the last one (a person, automation, the unit going available or in service elsewhere), once SETTLE_S
         has passed since (a unit cleared and put back within it: never flapped). "Event status: pending (no units)" on
         its timeline; created_at (received, the elapsed clock), accepted_at and its number stay. Emergency or not (a
-        non-emergency one is "Open" again). Never a queued, closed or dismissed one. hold(iid) -> True: leave it active
+        notice is "Open" again). Never a queued, closed or dismissed one. hold(iid) -> True: leave it active
         for now (60 Control automation still has it: AutoDispatch.holds_active), looked at again on the next sweep.
         The leader only (may_write). The incident sources' ticker runs it every TICK_S. -> the ids it moved."""
         now = self.clock() if now is None else now
         if not self.may_write():
             return []
-        rows = self.q("SELECT i.id, i.emergency, (SELECT MAX(a.cleared_at) FROM assignments a WHERE a.incident_id = i.id) AS last "
+        rows = self.q("SELECT i.id, (SELECT MAX(a.cleared_at) FROM assignments a WHERE a.incident_id = i.id) AS last "
                       "FROM incidents i WHERE i.status = 'active' AND NOT EXISTS (SELECT 1 FROM assignments a "
                       "WHERE a.incident_id = i.id AND a.cleared_at IS NULL) ORDER BY i.id")
         out = []
@@ -1631,7 +1637,7 @@ class Store:
                 if db.execute("UPDATE incidents SET status = 'pending' WHERE id = ? AND status = 'active' AND NOT EXISTS "
                               "(SELECT 1 FROM assignments a WHERE a.incident_id = incidents.id AND a.cleared_at IS NULL)",
                               (r["id"],)).rowcount:
-                    self._event(db, r["id"], "status", UNSTAFFED if r["emergency"] else UNSTAFFED_NE, AUTO, at=now)   # (signed: _worked reads it as no person's)
+                    self._event(db, r["id"], "status", UNSTAFFED_NE if self.notice(r["id"]) else UNSTAFFED, AUTO, at=now)   # (signed: _worked reads it as no person's)
                     out.append(r["id"])
         return out
 
@@ -1746,7 +1752,9 @@ class Store:
                 what += f" ({type_note})"
             if received_via:
                 what += f"; received via {L.name('received_via', received_via)}"
-            head = (f"Event created ({'pending' if emergency else 'non-emergency'})" if number
+            kind = ("pending" if emergency else
+                    "non-emergency" if self.lists.is_notice(type, subtype) else "pending, non-emergency")
+            head = (f"Event created ({kind})" if number
                     else f"From {source}, waiting to be accepted")
             self._event(db, iid, "created", f"{head}: {what}", operator, at=now)
             if caller_name or caller_address or phone:
@@ -1812,7 +1820,9 @@ class Store:
         # close it on its next look, so the Until goes, said on the timeline (a new one is set with Edit)
         now, passed = self.clock(), None
         until = changes.get("until_at", inc["until_at"])
-        if changes.get("emergency") == 0 and inc["emergency"] and until is not None and until <= now and not closed:
+        if until is not None and until <= now and not closed and (
+                (changes.get("emergency") == 0 and inc["emergency"])
+                or (self.lists.is_notice(t, s, bool(changes.get("emergency", inc["emergency"]))) and not self.notice(iid))):
             passed, changes["until_at"] = until, None
         if not changes:
             return inc
@@ -1864,19 +1874,19 @@ class Store:
         return self.incident(iid)
 
     def accept(self, iid: int, operator: str = "") -> dict:
-        """A queued page accepted: numbered; an emergency one goes to PENDING EVENTS to be
-        dispatched, a non-emergency one to NON-EMERGENCY EVENTS."""
+        """A queued page accepted: numbered; a call goes to PENDING EVENTS to be dispatched, a notice to its own list."""
         inc = self.incident(iid)
         if inc["status"] != "queued":
             raise CadError(f"Event {inc['status']}: not a page")
         if not inc["type"]:
             raise CadError("Pick a type")
         now = self.clock()
+        kind = "pending" if inc["emergency"] else "non-emergency" if self.notice(iid) else "pending, non-emergency"
         with self.tx() as db:
             number = self._next_number(db, now)
             db.execute("UPDATE incidents SET status = 'pending', number = ?, accepted_at = ? WHERE id = ?", (number, now, iid))
             self._event(db, iid, "accepted", f"Accepted as {number}: event created "
-                        f"({'pending' if inc['emergency'] else 'non-emergency'}): {self.lists.type_label(inc['type'], inc['subtype'])}",
+                        f"({kind}): {self.lists.type_label(inc['type'], inc['subtype'])}",
                         operator, at=now)
         return self.incident(iid)
 
@@ -2054,13 +2064,14 @@ class Store:
                     + (f"; cleared {names}" if names else ""), operator, at=now)
 
     def expire_until(self, now: float | None = None) -> list[dict]:
-        """A non-emergency event's Until (a closure, a hydrant out of service, a notification) enforced: every open
+        """A notice's Until (a closure, a hydrant out of service, a notification) enforced: every open
         one whose until_at has passed is closed, disposition EXPIRED, "Event closed: Expired at 13:37 (until
         13:37)" on its timeline by UNTIL_OPERATOR. Derived from the stored until_at alone, so a restart, a takeover
         or a sleep only makes it later, never forgotten (Sources' ticker runs it at its start and every TICK_S). A
         unit still on the event (anything attached: our rigs, agencies, keyholders) keeps it open (a clock never
         takes a unit off a call): one line "Until 13:37 passed: open while E60 is on it", and it closes on the sweep
-        after the last one clears. An emergency event or a queued page: never. The leader only (may_write): a
+        after the last one clears. A call (emergency or not: Until is only a reminder there), one ever worked as a call
+        (was_worked), or a queued page: never. The leader only (may_write): a
         standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
         already said costs no commit, no rev). The lease lost part way (FencedWrite): what was committed before it
         is returned, the rest left to the next leader.
@@ -2089,7 +2100,8 @@ class Store:
     def _expire_one(self, iid: int, now: float) -> dict | None:
         def due(inc) -> bool:
             return (inc is not None and inc["status"] in ("pending", "active") and not inc["emergency"]
-                    and inc["until_at"] is not None and inc["until_at"] <= now)
+                    and inc["until_at"] is not None and inc["until_at"] <= now
+                    and self.notice(inc["id"]) and not self.was_worked(inc["id"]))      # never a call, or one that was
 
         def held_line(inc, on) -> str:
             if on and isinstance(on[-1], tuple):         # what else holds it (self.holds): "2 hydrants OOS"
@@ -2139,8 +2151,8 @@ class Store:
         return d
 
     def reopen(self, iid: int, operator: str = "") -> dict:
-        """A closed or dismissed event back on the boards, its number kept (#89). Closed: Pending (a non-emergency
-        one: open again), since no unit comes back by itself (the admin, 2026-11-25: an active one with no units is
+        """A closed or dismissed event back on the boards, its number kept (#89). Closed: Pending (a notice: open
+        again), since no unit comes back by itself (the admin, 2026-11-25: an active one with no units is
         pending, "even after being reopened"); a unit put on it makes it active as on any call. The disposition is
         cleared and kept in the chronology ("Reopened by JD; was Complete at 16:46"); its received time and elapsed
         clock stay. Dismissed: back to the 60 Control queue, to accept or dismiss."""
@@ -2183,6 +2195,15 @@ class Store:
             if units and self.touch is not None:        # a note tagged with a unit is a row of the Radio page
                 self.touch("note-new", "")
 
+    def was_worked(self, iid: int) -> bool:
+        """Was it ever a call that was worked: a dispatch logged, a unit of ours put on it as a call (WORKED_SCHEMA),
+        or, for rows from before that table, one of ours with a dispatch time."""
+        if self.has_dispatch(iid) or self.one("SELECT 1 AS x FROM incident_worked WHERE incident_id = ?", (iid,)):
+            return True
+        sent = self.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? "
+                      "AND a.dispatched_at IS NOT NULL", (iid,))
+        return any(self.lists.response(r["name"]) != "agency" for r in sent)
+
     def has_dispatch(self, iid: int) -> bool:
         return self.one("SELECT 1 AS x FROM dispatches WHERE incident_id = ? LIMIT 1", (iid,)) is not None
 
@@ -2192,7 +2213,7 @@ class Store:
     def assign(self, iid: int, unit_ids: list[int], operator: str = "", attach: bool = False, verb: str = "",
                quiet: bool = False, status: str = "", by: str = AUTO, rule: dict | None = None) -> list[str]:
         """Units dispatched to the event (PENDING -> ACTIVE), or, attach=True, attached with no
-        dispatch (a non-emergency event: logged on the chronology, unit status unchanged). A unit
+        dispatch (a notice: logged on the chronology, unit status unchanged). A unit
         committed elsewhere is moved (its old assignment cleared, noted on both chronologies);
         one already on this event stays. verb: how the chronology says it ("added to the assignment");
         default the dispatched status ("E63 dispatched").
@@ -2238,6 +2259,8 @@ class Store:
                     left.append(a["incident_id"])
                 cur = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, assigned_at) VALUES (?, ?, ?, ?)",
                                  (iid, uid, None if attach or status else now, now))
+                if self.lists.response(u["name"]) != "agency" and not self.notice(iid):
+                    db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (iid,))
                 if by == PERSON:
                     hand.append(cur.lastrowid)
                 if status and self.lists.placeholder(u["name"]):
@@ -2501,6 +2524,7 @@ class Store:
                     lst.append(a["name"])
             for r in rows:
                 r["units"], r["emergency"] = names.get(r["id"], []), bool(r["emergency"])
+            self._mark_notices(rows)
         return rows
 
     def unit_log(self, limit: int = 50) -> list[dict]:

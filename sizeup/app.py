@@ -72,7 +72,7 @@ from sizeup.cad import Cad
 from sizeup.cad.alarms import STUCK_WITHIN_S
 from sizeup.cad.api import CadApi
 from sizeup.dispatch import parse, split_joined
-from sizeup.incidents import IncidentStore, Traffic
+from sizeup.incidents import SPLIT_PAGE_S, IncidentStore, Traffic
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
                               pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
 from sizeup.radio.fm import SegmentWorkers
@@ -130,7 +130,6 @@ MARINE_OPEN_SQL = ("SELECT 1 FROM incidents i WHERE i.status IN ('queued', 'pend
                    "AND u.kind = 'marine' AND a.cleared_at IS NULL AND UPPER(u.name) NOT LIKE 'DPT%')) LIMIT 1")
 HUB_SWITCH_S = 0.001    # the hub's GIL switch interval (sys.setswitchinterval; Python's default 0.005), start_app() (#284)
 STATION_SWITCH_S = 0.001    # ... and a station's: its radio readers (start_app())
-SPLIT_PAGE_S = 30.0      # voice this soon after a tones-only page for us = that page's voice
 PROFILE_NAMES = 4          # a police profile's prompt: at most this many talkers' names after it (its budget)
 ATC_CONTEXT_AGE_S = 120.0  # an airband clip older than this gets no aircraft in its context (a catch-up, a re-run)
 # The gazetteer names a town only from this confidence up (#80: "34 Longdale Avenue" read as Port Chester at

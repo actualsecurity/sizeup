@@ -258,7 +258,7 @@ def test_apply_marks_them_oos_with_the_notification_as_the_reason_and_audits(cad
     inc = state_inc(cad, iid)
     assert inc["notif"]["oos"] == 2 and inc["notif"]["linked"] == ["c990001", "c990002"]
     assert inc["hydrants"]["linked"] == ["c990001", "c990002"]                    # (c) the call's list marks them
-    ov = next(o for o in cad.state()["overview"] if o["id"] == iid)               # the wall board's Non-emergency list
+    ov = next(o for o in cad.state()["overview"] if o["id"] == iid)               # the console's overview
     assert ov["notif"] == {"kind_name": "Hydrants OOS", "oos": 2}
     assert {r["number"]: r["state"] for r in inc["notif"]["rows"]} == {"9001": "linked", "9002": "linked", "9099": "proposed"}
     t = texts(cad, iid)
@@ -506,7 +506,8 @@ def test_the_incident_card_and_the_hydrants_on_the_map_in_a_browser(tmp_path):
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(base + "/cad")
         pg.fill("#operator", "JD")
-        card = f"#q-nonemerg li[data-key='{iid}']"
+        card = f"#q-notices li[data-key='{iid}']"
+        pg.click("#q-notice-toggle")                          # a notification is a notice (#1349): folded
         pg.wait_for_selector(card)
         assert "Notification · Hydrants OOS" in pg.inner_text(f"{card} .qt")          # the sub-type after the type
         assert "4 hydrants OOS proposed" in pg.inner_text(card)

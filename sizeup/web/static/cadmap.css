@@ -498,8 +498,6 @@
   .ov-radio .q { color: var(--text-2); }
   .ov-note .k { color: var(--info); font-weight: 700; margin-inline-end: var(--s-1); }
   .ov-sub { margin-block-start: var(--s-2); }
-  .ov-nelist > li.ov-ne { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-2); border-radius: var(--radius-s); }
-  .ov-addr-s { overflow-wrap: anywhere; min-inline-size: 0; }
 
   /* the camera wall (camwall.js, #125): in the map's place, the same height, scrolling inside; columns by its own
      width (2-3 on the dispatch screen, 4-6 on the wall board's big screen, 1 on a phone) */

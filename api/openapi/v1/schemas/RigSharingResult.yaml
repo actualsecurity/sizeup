@@ -1,0 +1,13 @@
+type: object
+required: [rig_sharing, my_rig, server_time]
+properties:
+  rig_sharing:
+    type: [string, "null"]
+    enum: [unasked, "on", "off", null]
+    description: "As the snapshot's, after the tap; null for a person who is not asked."
+  my_rig:
+    description: "As the snapshot's, after the tap."
+    oneOf:
+      - $ref: ./MyRig.yaml
+      - type: "null"
+  server_time: {type: number}

@@ -1,0 +1,10 @@
+type: object
+description: A person's own tap. Never sent by the app by itself.
+required: ["on"]
+additionalProperties: false
+properties:
+  "on":
+    type: boolean
+    description: >
+      True: this phone may share its location while I am responding to a rig I picked. False: none of my phones may;
+      sharing ends at once.

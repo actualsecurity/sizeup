@@ -55,14 +55,14 @@ now it should not"): Alarms.push_decision. It decides the pushes only: every con
 sounds, acknowledges and clears an alarm the same either way (the card adds "No push: not ours"). An aircraft alarm, a
 drill and a mayday heard on one of our own analog channels are pushed as always. A mayday heard on a shared channel
 (a county talkgroup, paging) is pushed when the radio or its unit is ours or on an open call, the words name our units,
-department or towns, or we have an open emergency call that may be on that channel (the setting
+department or towns, or we have an open call (emergency or not, never a notice) that may be on that channel (the setting
 shared_mayday_ours_only, on by default; off: every heard mayday is pushed). A button alone (no alarm words heard) is pushed when its radio is
 one of the department's units; or its unit or radio is on one of the open calls; or nothing names its unit and it is on
 one of our own analog fireground channels, or on a shared channel an open call is operating on (a call with nothing on it
-for STALE_CALL_S no longer stands for "any open emergency call"). A radio whose talker alias names a unit or department that isn't ours
+for STALE_CALL_S no longer stands for "any open call"). A radio whose talker alias names a unit or department that isn't ours
 is another department's (_other_department): pushed, button or mayday, only when it is on an open call (also by its
 alias's unit code or department: the county feed's list, outside and mutual-aid units), when a mayday's words name us,
-or, a mayday only, while our emergency call has other departments on it or is mutual aid. When that can't be told
+or, a mayday only, while a call of ours has other departments on it or is mutual aid. When that can't be told
 (an error, missing data) it is pushed. One not pushed is looked at again (recheck, every RECHECK_S, and on each new
 transcript) and pushed once, late, if it becomes ours, up to MAX_AGE_S * LATE_FILL_SLACK after it ended.
 
@@ -146,14 +146,14 @@ RECHECK_S = 5.0                            # an alarm not pushed yet is looked a
 PUSH_AIRCRAFT = "aircraft"                 # an aircraft emergency (ADS-B)
 PUSH_HEARD = "heard"                       # mayday words on our own analog channel (or shared_mayday_ours_only off)
 PUSH_NAMES_US = "names_us"                 # a shared channel's mayday naming our unit, department or town
-PUSH_OPEN_EMERGENCY = "open_emergency"     # a shared channel's mayday while an emergency call of ours may be on it
+PUSH_OPEN_EMERGENCY = "open_emergency"     # a shared channel's mayday while a call of ours may be on it
 PUSH_DRILL = "drill"                       # drill mode: as before, never filtered
 PUSH_OUR_UNIT = "our_unit"                 # the radio is on one of the department's units
 PUSH_ON_OUR_CALL = "on_our_call"           # its unit or radio is assigned or linked to an open call
 PUSH_OUR_FIREGROUND = "our_fireground"     # an unidentified radio on our own analog channel
 PUSH_CALL_ON_CHANNEL = "call_on_channel"   # an unidentified radio on a shared channel an open call is operating on
 PUSH_NAMED = "named"                       # a radio a person named in Settings, with no unit: may be one of ours
-PUSH_OUTSIDE_SCENE = "outside_scene"       # another department's mayday; our emergency call has other departments on it
+PUSH_OUTSIDE_SCENE = "outside_scene"       # another department's mayday; a call of ours has other departments on it
 PUSH_UNSURE = "unsure"                     # it couldn't be told (an error, missing data): push
 # No push:
 NOPUSH_NOT_OURS = "not_ours"               # another department's radio, on none of the open calls
@@ -163,15 +163,15 @@ NOPUSH_MAYDAY = "no_mayday"                # a shared channel's mayday that isn'
 NOPUSH_LATE_WORDS = "late_words"           # a notice: alarm words that came too late to push
 PUSH_WHY = {
     PUSH_AIRCRAFT: "aircraft emergency", PUSH_HEARD: "alarm words heard", PUSH_DRILL: "drill",
-    PUSH_NAMES_US: "the words name us", PUSH_OPEN_EMERGENCY: "we have an open emergency call",
+    PUSH_NAMES_US: "the words name us", PUSH_OPEN_EMERGENCY: "we have an open call",
     NOPUSH_MAYDAY: "Mayday on a shared channel: not our radio, on none of our open calls, not naming us, and no "
-                   "emergency call of ours on that channel",
+                   "call of ours on that channel",
     PUSH_OUR_UNIT: "our unit", PUSH_ON_OUR_CALL: "on one of our open calls",
     PUSH_OUR_FIREGROUND: "unidentified radio on our fireground channel",
     PUSH_CALL_ON_CHANNEL: "unidentified radio on a channel one of our open calls is using",
     PUSH_NAMED: "a radio named in Settings with no unit, or aliased as ours: may be ours",
     PUSH_UNSURE: "couldn't tell whose it is",
-    PUSH_OUTSIDE_SCENE: "we have an open emergency call with other departments",
+    PUSH_OUTSIDE_SCENE: "we have an open call with other departments",
     NOPUSH_OTHER_DEPT: "Another department's radio",
     NOPUSH_NOT_OURS: "Another department's radio, on none of our open calls",
     NOPUSH_NO_CALL: "Unidentified radio on a shared channel none of our open calls is using",
@@ -475,7 +475,7 @@ def aircraft_text(ev: dict) -> str:
 # -- the alarms ------------------------------------------------------------------------------------------
 
 
-# "Any open emergency call" (an unidentified radio's) is one with something on it this recently (Alarms._live)
+# "Any open call" (an unidentified radio's) is one with something on it this recently (Alarms._live)
 STALE_CALL_S = 6 * 3600.0
 STALE_ASSIGNED_S = 24 * 3600.0          # ... or this recently, while a unit of ours is still on it
 # A talker alias that names nobody: the words radios are filled with before anyone names them, and their numbers
@@ -1124,7 +1124,7 @@ class Alarms:
             if r:
                 return r["id"]
         if not a["rig"] and a["channel"] in set(self.cad.comms.tactical):
-            rows = st.q(f"SELECT i.id FROM incidents i WHERE {self.OPEN} AND i.id IN ({Comms.ACTIVE_EVENTS})", (at, at))
+            rows = Comms.active_calls(st, at, open_only=True)
             if len(rows) == 1:                  # FG1 with one call on it: the alarm is that call's (a mayday can't
                 return rows[0]["id"]            # wait for an ID; the transmission itself isn't put on it, #163)
         return None
@@ -1381,12 +1381,12 @@ class Alarms:
                     (*calls, tg, _county())):
                 return PushDecision(True, PUSH_CALL_ON_CHANNEL)
         # which channel a call uses isn't known: on a fire channel (ours, paging, the county's fire talkgroups; never
-        # police or another service's), any open emergency call. Dispatch and airport talkgroups carry every call.
+        # police or another service's), any open call (not a notice). Dispatch and airport talkgroups carry every call.
         channels = self.config()["channels"]
         if a["channel"] in channels or key in channels or a["channel"] in self.cad.s.paging \
                 or (tg is not None and tg in self.cad.opchan.names()):
             always = tg in {*self.cad.s.incident_talkgroups, *self.cad.s.airport_talkgroups}
-            if any(c["emergency"] and (always or i not in working) and self._live(i, at) for i, c in calls.items()):
+            if any(not c["notice"] and (always or i not in working) and self._live(i, at) for i, c in calls.items()):
                 return PushDecision(True, PUSH_CALL_ON_CHANNEL)
         return PushDecision(False, NOPUSH_NO_CALL)
 
@@ -1560,10 +1560,10 @@ class Alarms:
         return None
 
     def _outside_scene(self, calls: dict, at: float) -> int | None:
-        """A live emergency call of ours that other departments are working on, or that is itself mutual aid."""
+        """A live call of ours (never a notice) that other departments are working on, or that is itself mutual aid."""
         ctx = None
         for iid, c in calls.items():
-            if not c["emergency"] or not self._live(iid, at):
+            if c["notice"] or not self._live(iid, at):
                 continue
             i = self.store.incident(iid)
             if mutual_aid(" ".join(str(i[k] or "") for k in ("subtype", "type_note", "remarks", "address")), i["type"]):
@@ -1604,9 +1604,11 @@ class Alarms:
 
     def _open_calls(self, at: float) -> dict:
         """The calls not closed or dismissed (or closed only since `at`), newest first."""
-        return {r["id"]: r for r in self.store.q(
-            "SELECT id, emergency, created_at FROM incidents WHERE status != 'dismissed' AND "
-            "(status != 'closed' OR closed_at >= ?) ORDER BY created_at DESC", (at,))}
+        rows = self.store.q(
+            "SELECT id, type, subtype, emergency, created_at FROM incidents WHERE status != 'dismissed' AND "
+            "(status != 'closed' OR closed_at >= ?) ORDER BY created_at DESC", (at,))
+        self.store._mark_notices(rows)                 # (a notice is no call: never counts as one of ours open)
+        return {r["id"]: r for r in rows}
 
     def _heard_decision(self, a: dict) -> PushDecision:
         """A heard alarm. Our own analog channels: always (and anything that can't be classed as shared). A county
@@ -1634,7 +1636,7 @@ class Alarms:
             if iid is not None:                       # on our scene, maybe, and not listed
                 return PushDecision(True, PUSH_OUTSIDE_SCENE, iid)
             return PushDecision(False, NOPUSH_OTHER_DEPT)
-        emergencies = [i for i, c in calls.items() if c["emergency"] and self._live(i, at)]
+        emergencies = [i for i, c in calls.items() if not c["notice"] and self._live(i, at)]    # any call of ours
         if emergencies:
             # paging, dispatch and airport talkgroups carry every call; else a call known to work elsewhere isn't this
             if tg is None or tg in {*self.cad.s.incident_talkgroups, *self.cad.s.airport_talkgroups}:
