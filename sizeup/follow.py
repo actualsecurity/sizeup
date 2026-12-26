@@ -172,7 +172,32 @@ class Follow:
             got = self._here.get(key)
         return bool(got and ll and rig._metres(got[0], [ll]) > rig.FOLLOW_AWAY_M)
 
+    def _end(self, key) -> None:
+        """This phone's share is over: its mark says neither "seen" nor "in the rig" any more, only that it ended."""
+        mark = self._mark(key)
+        if mark and "ended" not in mark:
+            now = self.cad.clock()
+            self._save(key, {**{k: mark[k] for k in ("pick", "call", "unit")}, "at": now, "ended": now})
+
     # -- how one phone stands --------------------------------------------------------------------------------------
+
+    def _over(self, person: str, mark: dict) -> bool:
+        """Has an answer since this mark was made ended what it stands for (not coming, to the scene, another rig)?
+        Read from the history, so that one taken back and given again between two looks is still an end. "arrived" never
+        is: the one in the rig says it on scene."""
+        unit, ours = str(mark["unit"]), self._family(mark["call"]) | self._family(mark["pick"])
+        for thing, text in self.responders._rows(
+                "SELECT thing, body FROM responder_changes WHERE person = ? AND applied = 1 AND received_at > ? "
+                "AND thing LIKE 'call:%'", (person, mark["at"])):
+            body = _doc(text) or {}
+            status, picked = body.get("status"), str((body.get("rig") or {}).get("id") or "")
+            here = int(thing[5:]) in ours
+            if status == "responding" and picked and picked != unit:
+                return True
+            if here and (status == "not_coming" or status == "responding"
+                         and (body.get("to") != "station" or picked != unit)):
+                return True
+        return False
 
     def _stand(self, person: str, device: str) -> Stand | None:
         """None: nothing of this phone's is shared and nothing is asked of it."""
@@ -183,11 +208,15 @@ class Follow:
         if consent is None or consent[0] != "on" or not self._asked(person):
             return None
         mark = self._mark(key)
-        if mark and mark["at"] < self.rigs._taps().get(rig.SWITCHED, 0.0):
+        if mark and (mark["at"] < self.rigs._taps().get(rig.SWITCHED, 0.0) or self._over(person, mark)):
             mark = None
         pick = self.picks().get(person)
         if pick and pick["device"] != device:
             pick = None
+        if mark and "ended" in mark:                     # over: only an answer given since starts again
+            if pick is None or pick["acted_at"] <= mark["ended"]:
+                return None
+            mark = None
         if mark and mark.get("rode"):
             other = pick and pick["rig"] != str(mark["unit"]) and pick["acted_at"] > mark["picked"]
             if not other:
@@ -227,7 +256,9 @@ class Follow:
             return None
         row = self.responders.standing(mark["pick"]).get(person)
         body = row["body"] if row else {}
-        if body.get("status") not in ("responding", "arrived") or str((body.get("rig") or {}).get("id")) != str(mark["unit"]):
+        status = body.get("status")
+        if status != "arrived" and (status != "responding"
+                                    or str((body.get("rig") or {}).get("id")) != str(mark["unit"])):
             return None
         unit = self._unit(str(mark["unit"]))
         if unit is None:
@@ -310,6 +341,8 @@ class Follow:
             st = self._stand(person, device)
             if st is None or not st.share:
                 self._drop(lambda who: who == key)
+                if st is None:
+                    self._end(key)
                 return {"share": False, "unit": st.unit["name"] if st else None, "kept": False,
                         "reason": st.reason if st else "not_tied"}
             try:
@@ -344,6 +377,7 @@ class Follow:
         st = self._stand(person, device)
         if st is None:
             self._drop(lambda who: who == key)
+            self._end(key)
             return {"share": False, "unit": name, "kept": True, "reason": "not_on_call"}
         if st.ask and st.mark is not None and "asked" not in st.mark:
             self._save(key, {**st.mark, "asked": now})
@@ -550,5 +584,11 @@ class Follow:
                             ("DELETE FROM responder_follow WHERE device = ?", (device,)))
 
     def turn(self) -> None:
-        """Now and then: places whose phase has ended go, whether or not anyone looks."""
+        """Now and then: places and marks whose share has ended go, whether or not anyone looks."""
         self._current()
+        if not self.responders.mdb.may_write():
+            return
+        with self._lock:
+            for person, device in self.responders._rows("SELECT person, device FROM responder_follow"):
+                if self._stand(person, device) is None:
+                    self._end((person, device))

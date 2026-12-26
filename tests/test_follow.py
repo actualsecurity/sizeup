@@ -427,3 +427,51 @@ def test_the_app_is_asked_says_yes_answers_and_is_on_the_map(tmp_path):
     hub.mdb.may_write = hub.cad.may_write = lambda: False
     api.call("PUT", "/api/v1/me/rig/sharing", body={"on": False}, status=503)
     api.call("PUT", "/api/v1/me/rig/sharing", body={"on": "no"}, status=400)
+
+
+# -- ends --------------------------------------------------------------------------------------------------------------
+
+
+def marks(hub):
+    return hub.mdb.db.execute("SELECT COUNT(*) FROM responder_follow").fetchone()[0]
+
+
+def answer(hub, inc, **body):
+    hub.seq += 1
+    hub.clock.t += 5
+    hub.r.set_response(hub.ava, P1, inc["id"], {"seq": hub.seq, "age_s": 0, **body})
+
+
+@pytest.mark.parametrize("change", [{"status": "not_coming"}, {"status": "responding", "to": "scene"}])
+def test_an_answer_taken_back_and_given_again_starts_over(hub, change):
+    inc = started(hub)
+    hub.house()
+    hub.ride()
+    answer(hub, inc, **change)
+    assert hub.f.positions() == {} and hub.mine() is None
+    hub.pick(inc)                                         # nobody looked in between: still not the old mark
+    assert hub.mine()["phase"] == "on_way" and hub.at(900)["phase"] == "on_way" and hub.f.positions() == {}
+
+
+def test_saying_they_arrived_does_not_take_the_rig_away(hub):
+    inc = started(hub)
+    hub.house()
+    hub.ride()
+    answer(hub, inc, status="arrived", to="scene")
+    assert hub.at(900)["phase"] == "in_rig" and list(hub.f.positions()) == ["E60"]
+
+
+def test_a_mark_is_dropped_when_the_share_ends(hub):
+    started(hub)
+    hub.house()
+    assert marks(hub) == 1
+    hub.f.turn()
+    assert marks(hub) == 1
+    hub.clock.t += 3601
+    was = hub.mdb.may_write
+    hub.mdb.may_write = lambda: False
+    hub.f.turn()                                          # a standby writes nothing
+    assert marks(hub) == 1
+    hub.mdb.may_write = was
+    hub.f.turn()
+    assert '"seen"' not in hub.mdb.db.execute("SELECT doc FROM responder_follow").fetchone()[0]

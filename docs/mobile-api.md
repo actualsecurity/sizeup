@@ -1538,7 +1538,8 @@ taken and for when the unit shares (`on_call`, `returning`, ended by two fixes a
 **Ends.** Before `in_rig`: not coming, to the scene, Undo (`withdrawn`), another rig (starts over), the call closed or
 dismissed, the rig out of service, `on_way` 45 minutes after the pick, and every phase 60 minutes after it.
 Once `in_rig`, those times and the call's close no longer apply (also while asked about another call): the rig's own
-ends above do, a changed answer, and "Not in the rig"; closing the call starts the way back.
+ends above do, a changed answer (saying they arrived is not one), and "Not in the rig"; closing the call starts the way
+back.
 Always: the sharing taken back, either switch off, the person deactivated, the phone signed out or revoked. When a
 choice no longer stands, `my_rig` is null and the position answer is `share` false.
 
@@ -1559,7 +1560,8 @@ and reaches no recommendation, unit status, route, arrival time or chronology. I
 **What is kept.** The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
 logs, activity, audit, the change log, pushes or machine feeds, and it is dropped when its phase ends. In `hub.sqlite`:
 the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the marks "seen at the firehouse" and
-"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends.
+"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends; what stays
+says only that it ended (rig, call, when), so that the same answer does not start it again.
 
 **Handover.** Choices, taps and two marks survive, "seen at the firehouse" and "in the rig" (person, phone, rig, call,
 since when); places do not. A deploy during a call does not ask the crew again: a phone marked in the rig is `in_rig`
