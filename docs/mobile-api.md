@@ -2207,8 +2207,9 @@ stays, for a client built before this.
   first firehouse of its list and covers it with what is left of the 20 after the firehouses, each circle reaching at
   most about 80 m past the edge. With no such layer only the firehouses are watched. `boundary` is null.
 - **Storage setup.** `SIZEUP_AREA_BUCKET` names the bucket (versioning never enabled; the hub asks before first use and
-  refuses one that keeps versions), object `area/current.json`; the task needs get and put on it and
-  `s3:GetBucketVersioning`. Without it the three routes answer 503.
+  refuses one that keeps versions), object `area/current.json`; the task needs get and put on it,
+  `s3:GetBucketVersioning`, and `s3:ListBucket` (else an object not there yet answers 403, not 404). Without the bucket
+  the three routes answer 503.
 
 ---
 
