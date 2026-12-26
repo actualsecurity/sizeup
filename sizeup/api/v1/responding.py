@@ -131,7 +131,7 @@ def _handler(fn):
         try:
             return fn(ctx, service, service.person(ctx.principal.email), ctx.principal.device)
         except ResponderError as e:
-            return error(e.status, e.code, str(e), 30 if e.status == 503 else None)
+            return error(e.status, e.code, str(e), getattr(e, "retry_after_s", 30) if e.status == 503 else None)
     return handle
 
 
@@ -169,6 +169,13 @@ def get_responders(ctx, service, person, device):
 def put_response(ctx, service, person, device):
     iid = _incident(ctx)
     out = service.responders.set_response(person, device, iid, _body(ctx), _auto_answers(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_acknowledgement(ctx, service, person, device):
+    iid = _incident(ctx)
+    out = service.responders.acknowledge(person, device, iid, _body(ctx), service.cad.store.notice(iid))
     return 200, {**out, "server_time": time.time()}
 
 

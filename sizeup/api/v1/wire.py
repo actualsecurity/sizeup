@@ -87,7 +87,7 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
                 return shapes
         return []
 
-    responders = Responders(mdb, CadPeople(cad.store), calls, blob=S3AreaBlob(bucket) if area and bucket else None,
+    responders = Responders(mdb, CadPeople(cad.store, cad), calls, blob=S3AreaBlob(bucket) if area and bucket else None,
                             places=lambda: cad.firehouses, rigs=CadRigs(cad) if switches.allows("rig_choice") else None,
                             auto=lambda: switches.allows("area") and switches.allows("responders"), district=district,
                             department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]))

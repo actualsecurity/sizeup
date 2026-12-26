@@ -34,7 +34,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
-  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273)), never their rank,
     qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
@@ -777,7 +777,8 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
 
-**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call, on the new alert and on
+**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call (`"notice"` where that
+event is a notice, with Acknowledge instead: §10.3), on the new alert and on
 each change (a change replaces the notification, and its buttons with it). It is absent on an ending, a drill, a test
 alert and every other kind, and on everything while the `responders` feature is off, so nobody gets a button the hub
 would refuse. Every account that can be sent a call may answer it (the `read` role).
@@ -1466,7 +1467,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1840,11 +1841,41 @@ words nor the push payload changes, and the lock screen card is not asked to mar
 then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
 `notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. A rule counts
 only while the type itself is non-emergency. An emergency, or an event the alerts treat as one (an emergency page on it
-or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
-changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
+or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once.
+It is under the call's `rev`, so an upgrade or a changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
 lists notices apart from the calls, leaves them out of the number on Calls and off the widget's open call, starts no lock
 screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
 which alerts are sent, to whom, and what they say do not change.
+
+**Acknowledging a notice (#1349).** A person says they have seen a notice:
+`PUT /api/v1/me/incidents/{id}/acknowledgement` with `seq` and `age_s`, under the `responders` feature (no new feature
+name), for every account with the `read` role, the person taken from the token.
+
+- **A kind of its own.** Never among `responders`: not in its items or counts, not in the console's Responding, not in the
+  `responders` change kind. An app that knows nothing of it ignores the new field and shows the notice as before.
+- **Once.** A tap is dated receive time less `age_s`; a retry, a second press or another phone answers `unchanged`.
+  The earliest tap counts: a second phone's earlier one that arrives later moves the time back to it, as long as it is
+  sent within 24 h of the tap. There is no taking it back.
+- **Refused** with 409 `call_closed` once the event is closed or dismissed, and 409 `not_notice` when it is no notice now
+  (an emergency or one the alerts treat as such, an emergency type, or a changed rule). The app drops a queued one then
+  and, as for answers from an alert, tells the person: it wasn't recorded, and for `not_notice`, that this is now a call,
+  with the answer buttons. A retry of one already recorded is 200.
+- **Answers on a notice** are still accepted while it is open, as older apps send them: listed and counted among the
+  responders as on any call, the console's Responding included. They are not acknowledgements.
+- **Served** as `acknowledged` on the incident, wherever a notice is served: each person (as `Person`, never an email)
+  with their time, the reader included, the same for everyone signed in. `Me.person_id` says which one is the reader.
+  Under the incident's `rev`; the change stream announces the incident. Left out while it is not a notice: earlier
+  acknowledgements are kept, and show again if it goes back to one.
+- **Two cards of one call** are read together, as answers are: each person once, the earliest time.
+- **Kept** as answers are: in `hub.sqlite`, never `cad.sqlite`, every write kept for audit for 1 year. So, like an
+  answer, it is not a line in the event's chronology.
+- **From the alert.** A `dispatch` of an open notice has `aps.category` `"notice"` where a call's has `"call"` (same
+  conditions: new or changed, not an ending, a drill or a test, `responders` on). The app registers the category `notice`
+  with one action, Acknowledge, which works on a locked phone and does not open the app. An app that does not know the
+  category shows a plain alert. Upgraded to an emergency, the next change of the alert has `call`, and its buttons.
+- **No signal.** The app keeps it, shows it as not sent, and sends it later until a 200, a 400, a 404 or a 409. It
+  drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
+  again.
 
 ### 10.2 The size-up as built (#1215)
 
@@ -2057,7 +2088,7 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 **Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
-firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
 **Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival, is only in the area's overwritten object
@@ -2066,7 +2097,7 @@ hand is kept 1 year as before. **What others see** of an automatic duty: that th
 `until` null; when it ends is told to that person only (`mine`).
 
 **Live updates (#561).** Two change kinds, both visible to every signed-in person: `responders`
-(id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
+(id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items), the duty entry's with a key the hub keeps only in memory, so that the rev, which is logged, can't be worked back to who is listed; the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
@@ -2161,7 +2192,7 @@ stays, for a client built before this.
 
 ---
 
-### 10.5 Profiles and titles (#1273, spec only)
+### 10.5 Profiles and titles (#1273)
 
 Everyone who signs in has a profile: the person in Settings > Users, with four more things.
 
@@ -2202,8 +2233,6 @@ treats an id it does not know as a role with no powers beyond a member's, and sh
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
 going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
-
-The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
 
 ---
 

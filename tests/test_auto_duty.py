@@ -2,6 +2,7 @@
 places and calls."""
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 import time
@@ -455,7 +456,7 @@ def test_the_duty_rev_is_keyed_by_the_process(hub, monkeypatch):
     assert changelog.DutyFollow(reads, lambda feature: True)({}) != before       # one change: the apps read again
 
 
-def test_twenty_reports_at_once_are_all_taken(hub):
+def test_twenty_reports_at_once_are_all_taken_in_the_end(hub):
     class Slow(type(hub.blob)):
         def __init__(self):
             super().__init__()
@@ -474,20 +475,25 @@ def test_twenty_reports_at_once_are_all_taken(hub):
     slow = Slow()
     slow.data, slow.tag, slow.puts = hub.blob.data, hub.blob.tag, hub.blob.puts
     hub.r.blob = slow
-    refused, seqs = [], iter(range(100, 200))
+    refused = []
 
     def report(n):
-        try:
-            hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": next(seqs), "age_s": 0})
-        except R.ResponderError as e:
-            refused.append(e)
+        for _ in range(200):                    # (as a phone does: told busy, it sends again)
+            try:
+                return hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": next(seqs), "age_s": 0})
+            except R.Busy:
+                time.sleep(0.02)
+            except R.ResponderError:
+                return
+        refused.append(n)
 
+    seqs = itertools.count(100)
     threads = [threading.Thread(target=report, args=(n,)) for n in range(20)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(30)
-    assert [e for e in refused if isinstance(e, R.Unavailable)] == []
+    assert refused == []
 
 
 def test_automatic_answers_and_automatic_duty_leave_each_others_hand_alone(hub):
@@ -502,3 +508,59 @@ def test_automatic_answers_and_automatic_duty_leave_each_others_hand_alone(hub):
     hub.wait(10 * MIN)
     assert out["result"] == "superseded" and out["current"]["status"] == "not_coming"
     assert hub.mine()["until"] == until and "auto" not in hub.mine()
+
+
+def test_an_acknowledgement_is_neither_an_answer_nor_a_word_on_duty(hub):
+    """#1349 with #1275: acknowledging a notice leaves automatic duty standing and lists no answer."""
+    arrived(hub)
+    mine = hub.mine()
+    iid = hub.call()
+    hub.r.acknowledge(hub.id["val"], "p1", iid, {"seq": hub.nxt(None), "age_s": 0}, True)
+    hub.wait(MIN)
+    assert hub.mine() == mine and hub.listed(iid) == []
+    assert hub.r.glance([iid]) == {} and not hub.r.answered()
+
+
+def test_titles_go_with_the_duty_list_and_the_end_still_stays_the_persons(hub):
+    """#1273 with #1275."""
+    hub.r.people = type(hub.r.people)(hub.cad.store, hub.cad)
+    hub.cad.profiles = True
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rank = 'captain' WHERE id = ?", (int(hub.id["val"]),))
+    arrived(hub)
+    item = hub.r.duty(hub.id["casey"], "c1")["items"][0]
+    assert item["until"] is None and item["person"].keys() > {"id", "name", "callsign"}
+
+
+def test_a_store_that_hangs_holds_only_a_few_of_the_apps_request_slots(hub):
+    hangs, inside = threading.Event(), threading.Event()
+    real = hub.blob.get
+
+    def get():
+        inside.set()
+        hangs.wait(30)
+        return real()
+
+    hub.blob.get = get
+    answers = []
+
+    def report():
+        try:
+            hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": hub.nxt(None), "age_s": 0})
+            answers.append("taken")
+        except R.Busy as e:
+            answers.append(e.retry_after_s)
+
+    threads = [threading.Thread(target=report) for _ in range(8)]
+    for t in threads:
+        t.start()
+    inside.wait(10)
+    for _ in range(200):
+        if len(answers) >= 8 - R.WRITERS:
+            break
+        time.sleep(0.02)
+    at_once = list(answers)
+    hangs.set()
+    for t in threads:
+        t.join(30)
+    assert at_once == [R.BUSY_RETRY_S] * (8 - R.WRITERS)

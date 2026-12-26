@@ -61,6 +61,7 @@ from contextlib import contextmanager
 from typing import Callable, NamedTuple, Protocol
 
 from sizeup import area_circles
+from sizeup.cad import profiles
 from sizeup.fence import FencedWrite, refuse
 
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
@@ -83,6 +84,10 @@ SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
 BLOB_TRIES = 5
 WRITE_WAIT_S = 8.0                  # a report waits this long for this hub's other writes of the area object
+# Requests writing it or waiting to, each holding one of the app API's 8 request slots; the next is told 503 at once,
+# so that a store that hangs can't take them all (as limits.STORE_READS)
+WRITERS = 4
+BUSY_RETRY_S = 2
 
 SCHEMA = (
     # every distinct change to an answer or to duty, applied or not (audit, and what a retry is recognised by).
@@ -125,6 +130,10 @@ class CallClosed(ResponderError):
     code, status = "call_closed", 409
 
 
+class NotNotice(ResponderError):
+    code, status = "not_notice", 409
+
+
 class AreaOff(ResponderError):
     code, status = "area_off", 409
 
@@ -139,6 +148,10 @@ class SeqReused(ResponderError):
 
 class Unavailable(ResponderError):
     code, status = "unavailable", 503
+
+
+class Busy(Unavailable):
+    retry_after_s = BUSY_RETRY_S
 
 
 class BlobChanged(Exception):
@@ -375,13 +388,25 @@ class CadPeople:
     """The active people, by id (operators.id as text): {id, name, callsign}. Never an email: a person nobody has
     named has an empty name. Operator rows are never deleted, so "removed" is "deactivated"."""
 
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, cad=None):
+        self.store, self.cad = store, cad          # cad: for profiles (#1273), where they are on
 
     def active(self) -> dict[str, dict]:
-        rows = self.store.q("SELECT id, name, callsign FROM operators WHERE active = 1")
+        """With profiles on, each also has their company, rank and quals, where there is something to say."""
+        titled = self._titled()
+        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals' if titled else ''} FROM operators "
+                            "WHERE active = 1")
+        have = self.cad.settings.profile_lists() if titled else None
         return {str(r["id"]): {"id": str(r["id"]), "name": "" if "@" in r["name"] else r["name"],
-                               "callsign": r["callsign"]} for r in rows}
+                               "callsign": r["callsign"], **(profiles.person_fields(r, have) if titled else {})}
+                for r in rows}
+
+    def quals(self) -> list[dict]:
+        """The admins' qualifications in their order; [] with profiles off."""
+        return self.cad.settings.profile_lists()["quals"] if self._titled() else []
+
+    def _titled(self) -> bool:
+        return self.cad is not None and self.cad.profiles
 
 
 class CadRigs:
@@ -486,7 +511,9 @@ class Responders:
         # writers of the object take turns, or reports arriving together lose the compare-and-swap. Only writers take
         # it: no read, sign-out or settle() waits here.
         self._write_lock = threading.Lock()
+        self._writers = threading.BoundedSemaphore(WRITERS)            # requests only: reconcile() takes none
         self._cache: tuple[dict, str | None, float] | None = None       # (the area object, tag, read at)
+        self.ack_rev = 0             # moves with each acknowledgement written here: what the calls' lists are made from
 
     # -- the database ---------------------------------------------------------------------------------------------
 
@@ -865,10 +892,11 @@ class Responders:
         """Has anyone ever answered a call here."""
         return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
 
-    def shown(self, iid: int) -> tuple[bool, list[dict]]:
-        """(the call is open, who has answered) as GET lists them. Reads only, unlike responders()."""
-        call, items, _counts = self._answers(iid, self.people.active())
-        return call.open, items
+    def shown(self, iid: int, people: dict) -> tuple[bool, list[dict], dict]:
+        """(the call is open, who has answered, {qual_counts} where there are any) as GET lists them. people:
+        people.active(), read once for the whole look. Reads only, unlike responders()."""
+        call, items, _counts = self._answers(iid, people)
+        return call.open, items, self._qual_counts(people, items)
 
     def responders(self, iid: int, me: str, device: str, auto_answers: bool = False) -> dict:
         """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
@@ -880,6 +908,7 @@ class Responders:
         if mine is not None and auto_answers and self._mine_is_auto(iid, me):
             mine = {**mine, "auto": True}                    # (a copy: `items` never says it)
         return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts, "mine": mine,
+                **self._qual_counts(people, items),
                 **({"rig_choice": choice} if choice is not None else {}),
                 "last_seq": self._last_seq(me, device)}
 
@@ -888,6 +917,20 @@ class Responders:
         with self.mdb._lock:
             row = self._current(self.mdb.db, me, scope.since, scope.call.closed_at, scope.cuts, scope.stood)
         return row is not None and bool(row["body"].get("auto"))
+
+    def _qual_counts(self, people: dict, items: list[dict]) -> dict:
+        """{qual_counts} (#1273): of those coming, how many have each qualification some active member has, and how many
+        of those are going to the station; {} with profiles off or nobody qualified."""
+        held = {q["id"] for p in people.values() for q in p.get("quals", ())}
+        quals = [q for q in (self.people.quals() if held else []) if q["id"] in held]
+        if not quals:
+            return {}
+        coming = [(x["to"], {q["id"] for q in x["person"].get("quals", ())}) for x in items
+                  if x["status"] in ("responding", "arrived")]
+        return {"qual_counts": [{"id": q["id"], "short": q["short"], "name": q["name"],
+                                 "coming": sum(q["id"] in has for _, has in coming),
+                                 "to_station": sum(q["id"] in has and to == "station" for to, has in coming)}
+                                for q in quals]}
 
     def _answers(self, iid: int, people: dict) -> tuple[Call, list[dict], dict]:
         """(the call, the answers as shown, their counts). Reads only."""
@@ -909,6 +952,76 @@ class Responders:
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
         return call, items, counts
+
+    # -- acknowledging a notice (#1349): a thing of its own ("ack:<id>"), never among the answers ----------------
+
+    @staticmethod
+    def _ack_things(scope: Scope) -> dict[str, float]:
+        """{thing: the incident's created_at} of the cards read as one call, as the answers are."""
+        return {f"ack:{t[5:]}": made for t, made in scope.since.items()}
+
+    @staticmethod
+    def _ack_cuts(scope: Scope) -> dict[str, float]:
+        """{thing: only taps by then count here}: Scope.cuts, for the acknowledgements."""
+        return {f"ack:{t[5:]}": at for t, at in scope.cuts.items()}
+
+    def acknowledge(self, person: str, device: str, iid: int, body: dict, notice: bool) -> dict:
+        """PUT /api/v1/me/incidents/{id}/acknowledgement. The first tap stands. notice: the event is one now."""
+        self._leader()
+        seq, age = _order(body)
+        self._person(person)
+        self._link(iid)
+        scope = self._call(iid)
+        now = self.clock()
+        things, thing, cuts = self._ack_things(scope), f"ack:{iid}", self._ack_cuts(scope)
+        with self._tx() as db:
+            marks = ",".join("?" * len(things))
+            had = [r for r in db.execute(f"SELECT acted_at, received_at, thing, device, seq FROM responder_changes "
+                                         f"WHERE person = ? AND thing IN ({marks})", (person, *things))
+                   if r[1] >= things[r[2]] and not (r[2] in cuts and r[0] > cuts[r[2]])]
+            retry = any((r[2], r[3], r[4]) == (thing, device, seq) for r in had)
+            if not had:
+                if not scope.call.open:
+                    raise CallClosed("the event is closed")
+                if not notice:
+                    raise NotNotice("not a notice now")
+            if not retry:
+                db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, "
+                           "applied, body) VALUES (?, ?, ?, ?, '', ?, ?, ?, '{}')",
+                           (person, device, thing, seq, now - age, now, int(not had)))
+        at = min([r[0] for r in had] + ([] if retry else [now - age]))
+        if not retry:
+            self.ack_rev += 1
+            self._changed()
+        return {"incident_id": str(iid), "result": "unchanged" if had else "applied", "at": at,
+                "last_seq": self._last_seq(person, device)}
+
+    def acknowledged(self, iids: list[int]) -> dict[int, list[dict]]:
+        """{incident: [{person, at}], earliest first} of those of `iids` somebody active has acknowledged. Reads only."""
+        if not iids or not self._rows("SELECT 1 FROM responder_changes WHERE thing >= 'ack:' AND thing < 'ack;' LIMIT 1"):
+            return {}
+        cards: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
+        with self.calls.once():
+            for iid in iids:
+                try:
+                    scope = self._scope(iid)
+                    cards[iid] = self._ack_things(scope), self._ack_cuts(scope)
+                except NoSuchCall:
+                    continue
+        rows = self._rows("SELECT person, acted_at, received_at, thing FROM responder_changes WHERE thing IN "
+                          "(SELECT value FROM json_each(?))", (json.dumps(sorted({t for things, _ in cards.values() for t in things})),))
+        if not rows:
+            return {}
+        people, out = self.people.active(), {}
+        for iid, (things, cuts) in cards.items():
+            first: dict[str, float] = {}
+            for person, acted, received, thing in rows:
+                if (thing in things and received >= things[thing] and person in people
+                        and not (thing in cuts and acted > cuts[thing])):
+                    first[person] = min(acted, first.get(person, acted))
+            if first:
+                out[iid] = [{"person": people[p], "at": at} for p, at in sorted(first.items(), key=lambda x: (x[1], x[0]))]
+        return out
 
     # -- for a screen nobody is "me" on (the web console) ----------------------------------------------------------
 
@@ -1081,15 +1194,21 @@ class Responders:
             self._keep(*self._read())
         return self._cache[0]
 
-    def _save(self, edit: Callable[[dict], None]) -> None:
+    def _save(self, edit: Callable[[dict], None], request: bool = True) -> None:
         """edit(state) applied and written by compare-and-swap; expired values and ended duties go with every write."""
         self._leader()
-        if not self._write_lock.acquire(timeout=WRITE_WAIT_S):
-            raise Unavailable("the area is busy: try again")
+        if request and not self._writers.acquire(blocking=False):
+            raise Busy("the area is busy: try again")
         try:
-            moved = self._swap(edit)
+            if not self._write_lock.acquire(timeout=WRITE_WAIT_S):
+                raise Busy("the area is busy: try again")
+            try:
+                moved = self._swap(edit)
+            finally:
+                self._write_lock.release()
         finally:
-            self._write_lock.release()
+            if request:
+                self._writers.release()
         if moved:
             self._moves += 1
             self._changed()
@@ -1395,7 +1514,7 @@ class Responders:
                 else:
                     state["auto"].pop(p, None)               # automatic duty off: none is left to come back
 
-        self._save(edit)
+        self._save(edit, request=False)
         self._area_changed(listed)
 
     # -- what the hub calls ---------------------------------------------------------------------------------------

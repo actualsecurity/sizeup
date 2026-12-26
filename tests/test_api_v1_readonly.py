@@ -35,6 +35,7 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/me/push"): "a phone registers its own push address: its own row in push_phones, hub.sqlite (#563)",
     ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
     ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/incidents/{id}/acknowledgement"): "a person has seen a notice: their row in hub.sqlite (#1349)",
     ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
     # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
     ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
@@ -48,6 +49,8 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "the person's own yes to in-the-area (#1223), in hub.sqlite and the area object: nothing of the CAD changes",
     ("PUT", "/api/v1/me/area"):
         "whether the person's own phone is in the area, and at which firehouse (#1275): nothing of the CAD changes",
+    ("PUT", "/api/v1/me/profile"):
+        "the person's own company, one column of their own row on the user list, audited (#1273): no call, unit or role",
     ("PUT", "/api/v1/me/rig/position"):
         "where the person's own rig is, held in memory (#1285): no call, unit status or chronology changes",
     ("PUT", "/api/v1/me/rig/phone"):
@@ -78,7 +81,8 @@ def make_v1(cad):
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
              "around": True, "documents": True, "listen": True, "lookup": True,
-             "site_info": True, "area": True}
+             "site_info": True, "profiles": True, "area": True}
+    cad.profiles = True
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -152,7 +156,7 @@ def all_gets(cad, tmp_path, monkeypatch):
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
              "/api/v1/incoming-page": "",
              "/api/v1/listen": "channel=fm:FG1",
-             "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/area": "", "/api/v1/channels": "",
+             "/api/v1/me": "", "/api/v1/me/profile": "", "/api/v1/duty": "", "/api/v1/area": "", "/api/v1/channels": "",
              "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
              "/api/v1/site": "lat=41.0&lon=-73.66",
@@ -205,7 +209,7 @@ def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token, tm
             assert status == 503, (path, status)
             continue
         # (responder status is for the people on the list; an unknown email can't sign in, and is refused here too)
-        refused = token == "Bearer t-inactive" or (token == "Bearer t-unknown" and path.endswith(("/responders", "/duty", "/area")))
+        refused = token == "Bearer t-inactive" or (token == "Bearer t-unknown" and path.endswith(("/responders", "/duty", "/area", "/profile")))
         assert status in ((403,) if refused else (200, 404)), (path, status)
         if "999999" not in path:
             assert status == (403 if refused else 200), path

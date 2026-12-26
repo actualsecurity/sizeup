@@ -19,6 +19,7 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
     svc = service.PushService(
         store, sns.Apps.from_env(env), cad, cad.settings.standing_readonly, signin=signin,
         active=lambda: switches.allows("push"), respond=lambda: switches.allows("responders"),
+        notice=lambda iid: cad.store.notice(int(iid)),
         critical_on=cfg.mobile_critical_alerts,
         settings=lambda: (cad.settings.section(NOTIFY_SECTION) or {}).get("devices") or {},
         draining=draining, log=log)

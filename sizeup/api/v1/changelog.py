@@ -629,12 +629,13 @@ class RespondersFollow(_Timed):
         if svc is None or not self.on("responders") or not svc.responders.answered():
             return {}
         out: dict = {}
+        people = svc.responders.people.active()      # (once for the look, not once a call)
         with svc.responders.calls.once():
             listed = {str(i["id"]) for i in self.reads._cad.store.incidents_lean()}
             for iid in listed:
-                is_open, items = svc.responders.shown(int(iid))
+                is_open, items, quals = svc.responders.shown(int(iid), people)
                 if items or iid in heads:
-                    out[iid] = rev_of({"open": is_open, "items": items})
+                    out[iid] = rev_of({"open": is_open, "items": items, **quals})
                 if is_open:
                     due += [max(x["updated_at"], x["eta_at"] or 0) + RESPONDING_S
                             for x in items if x["status"] == "responding"]
@@ -644,8 +645,8 @@ class RespondersFollow(_Timed):
 
 
 # The duty entry's rev is kept in the log (hub.sqlite): keyed with this process's own key, so that it can't be worked
-# back to who is listed or since when. Another process (a restart, a standby taking over) finds another rev and logs one
-# change, at which the apps read the list again.
+# back to who is listed or since when. A process that takes over the lead finds another rev than the one logged and logs
+# one change, at which the apps read the list again. A restart logs none: its baseline is made anew.
 _DUTY_KEY = secrets.token_bytes(32)
 
 
