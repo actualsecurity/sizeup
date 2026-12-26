@@ -183,24 +183,25 @@ def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
     a = site.call()
     pg = open_page(browser, site)
     pg.click(f"#q-pending li[data-key='{a}']")
-    pg.wait_for_selector("#d-resp:visible .empty")                   # nobody yet
+    pg.wait_for_selector("#coming:visible .empty")                   # nobody yet
     pg.wait_for_selector("#duty:visible .empty")
     assert pg.locator(".resp-line").count() == 0
     rev = site.cad.store.rev
     site.answer(a, place="st1", rig=str(uid(site.cad, "E60")), eta_s=300)
     site.duty(place="st1")
     assert site.cad.store.rev == rev                                 # no push will bring these
-    pg.wait_for_selector("#d-resp-list .resp-row")
-    row = pg.inner_text("#d-resp-list .resp-row")
+    pg.wait_for_selector("#coming-list .resp-row")
+    row = pg.inner_text("#coming-list .resp-row")
     for want in ("Val", "To station", "Sample Station", "E60", "ETA"):
         assert want in row, (want, row)
-    assert pg.inner_text("#d-resp-counts") == "To station 1"
+    assert pg.inner_text("#coming-n") == "· 1"
     assert pg.inner_text(f"#q-pending li[data-key='{a}'] .resp-line") == "To station 1"
     pg.wait_for_selector("#duty-list .duty-row")
     assert "Val" in pg.inner_text("#duty-list") and "Sample Station" in pg.inner_text("#duty-list")
     assert pg.inner_text("#duty-n") == "· 1"
     site.answer(a, status="not_coming")
-    pg.wait_for_function("document.querySelector('#d-resp-counts').textContent === 'Not coming 1'")
+    pg.wait_for_function("document.querySelector('#coming-n').textContent === '· 0'")
+    assert not pg.is_visible("#d-resp")                              # in one place
     pg.click("#duty-toggle")                                         # folded, and remembered
     assert not pg.is_visible("#duty-list")
     pg.reload()
@@ -220,10 +221,33 @@ def test_names_are_text_and_a_viewer_folds_on_duty(browser, site):
     pg.click(f"#q-pending li[data-key='{a}']")
     pg.wait_for_selector("#d-resp-list .resp-row")
     assert pg.inner_text("#d-resp-list .resp-row b") == "<img src=x onerror=alert(1)>"
-    assert pg.locator("#d-resp img, #duty img").count() == 0
+    assert pg.locator("#d-resp img, #coming img, #duty img").count() == 0
+    assert not pg.is_visible("#coming")                              # the columns stack: on the incident instead
     assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     pg.click("#duty-toggle")
     assert not pg.is_visible("#duty-list")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_who_is_coming_is_above_on_duty_for_any_kind_of_call(browser, site):
+    a = site.call(type="SERVICE", emergency=False)                   # a non-emergency
+    b, c = site.call("9 Example Lane"), site.call("77 Sample Road")
+    site.answer(a, place="st1", rig=str(uid(site.cad, "E60")))
+    site.answer(b, "Jordan", to="scene")
+    pg = open_page(browser, site)
+    pg.wait_for_selector("#coming:visible .resp-row")                # the Overview: each call that has answers
+    text = pg.inner_text("#coming-list")
+    for want in ("412 Sample Road", "Val", "To station", "E60", "9 Example Lane", "Jordan", "To scene"):
+        assert want in text, (want, text)
+    assert "77 Sample Road" not in text and pg.locator("#coming .empty").count() == 0
+    top = pg.locator("#coming").bounding_box()
+    assert top["y"] + top["height"] <= pg.locator("#duty").bounding_box()["y"] and top["y"] + top["height"] < 1000
+    pg.evaluate("(id) => selectIncident(id)", a)
+    pg.wait_for_function("document.querySelector('#coming-n').textContent === '· 1'")
+    assert "Val" in pg.inner_text("#coming-list") and "Jordan" not in pg.inner_text("#coming-list")
+    pg.evaluate("(id) => selectIncident(id)", c)                     # its own: nobody yet
+    pg.wait_for_selector("#coming-list .empty")
     assert pg.errors == []
     pg.context.close()
 
@@ -233,8 +257,9 @@ def test_a_closed_call_shows_its_answers(browser, site):
     site.answer(a)
     site.cad.close(a, {"disposition": next(iter(x["code"] for x in site.cad.store.lists.dispositions)), "operator": "JD"})
     pg = open_page(browser, site)
+    assert not pg.is_visible("#coming")                              # the Overview: open calls only
     pg.evaluate("(id) => selectIncident(id)", a)
-    pg.wait_for_selector("#d-resp-list .resp-row")
+    pg.wait_for_selector("#coming-list .resp-row")
     assert pg.errors == []
     pg.context.close()
 
@@ -262,6 +287,6 @@ def test_no_feature_no_panel_and_nothing_asked(browser, keys, hub, tmp_path):  #
     pg.click(f"#q-pending li[data-key='{a}']")
     pg.wait_for_selector("#d-card:visible")
     pg.wait_for_timeout(1500)
-    assert not pg.is_visible("#d-resp") and not pg.is_visible("#duty") and pg.asked == []
+    assert not any(map(pg.is_visible, ("#d-resp", "#coming", "#duty"))) and pg.asked == []
     assert pg.errors == []
     pg.context.close()
