@@ -564,6 +564,9 @@ class PushService:
 
     def _reconcile(self, a: sources.Alert, phones: list[dict], now: float) -> None:
         rec = self._alert(a.id)
+        if a.told_only and (rec is None or rec["skipped"] or rec["into_id"]
+                            or (rec["born"] >= 0 and abs(rec["born"] - a.born) > 1)):
+            return                                     # no phone was given it: never told as new
         if a.merged_into:
             return self._merge(a, rec, now)
         if rec is not None and rec["born"] >= 0 and abs(rec["born"] - a.born) > 1:

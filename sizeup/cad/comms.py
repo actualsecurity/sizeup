@@ -714,11 +714,20 @@ class Comms:
     # Airport events (#87) open at time T: created by then and not yet closed or dismissed (a late transcript
     # from while it was open still links).
     OPEN_AIRPORT = "SELECT id FROM incidents WHERE type = ? AND created_at <= ? AND (closed_at IS NULL OR closed_at >= ?)"
-    # Emergency events with any unit on them at time T (their tactical channel is in use): the alarms' FG1 mayday
-    # with no ID (sizeup/cad/alarms.py) and the new-ID prompt's "during 26-000016" (sizeup/cad/newids.py).
-    ACTIVE_EVENTS = ("SELECT DISTINCT a.incident_id FROM assignments a JOIN incidents i ON i.id = a.incident_id "
-                     "WHERE i.emergency = 1 AND a.assigned_at IS NOT NULL AND a.assigned_at <= ? "
-                     "AND (a.cleared_at IS NULL OR a.cleared_at >= ?)")
+    # Calls (never notices) with any unit on them at time T: their tactical channel is in use. The alarms' FG1 mayday
+    # with no ID (sizeup/cad/alarms.py), the new-ID prompt's "during 26-000016" (newids.py), status hints.
+    @staticmethod
+    def active_calls(store, at: float, open_only: bool = False) -> list[dict]:
+        """[{id, emergency, ...}] newest first; the emergencies alone when there is one, so a non-emergency call beside
+        it never makes it ambiguous. open_only: not closed or dismissed now."""
+        rows = store.q("SELECT id, type, subtype, emergency FROM incidents WHERE id IN (SELECT a.incident_id FROM "
+                       "assignments a WHERE a.assigned_at IS NOT NULL AND a.assigned_at <= ? "
+                       "AND (a.cleared_at IS NULL OR a.cleared_at >= ?))"
+                       + (" AND status NOT IN ('closed', 'dismissed')" if open_only else "")
+                       + " ORDER BY created_at DESC", (at, at))
+        store._mark_notices(rows)
+        calls = [r for r in rows if not r["notice"]]
+        return [r for r in calls if r["emergency"]] or calls
 
     def _dispatcher_links(self, db, tid: str, call_id: str, turn: int, disp: bool, mine: dict) -> None:
         """60 Control answering (or calling) a linked unit: the turn right before or after it in the

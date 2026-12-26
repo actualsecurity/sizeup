@@ -3,7 +3,7 @@ a 400 with the reason), keeps the lists, store, run cards, dispatch audio and th
 
     monitor incident for Port Chester (60 Control page with PCFD's or Rye Brook's tones) -> from_monitor()
               -> queued CAD event (any other page stays a page row in the feed and Radio, #80)
-    operator: Event info -> Accept event (numbered; emergency -> Pending events, else Non-emergency)
+    operator: Event info -> Accept event (numbered; a call -> Pending events, a notice -> its own list)
               -> recommend -> preview -> dispatch (assign, log, audio, NullTransmitter) -> Active events
               -> Close event with a disposition
     radio traffic (monitor) -> record_traffic(): the rig from the radio registry (radios.py), linked
@@ -238,6 +238,8 @@ class Cad:
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
         self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
+        self._acks_good: dict | None = None            # the last notice_acks read, and whether reading them fails now
+        self._acks_failed = False
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)
         self.store.log = log
@@ -628,9 +630,28 @@ class Cad:
                     talking=self._talking(), paging=self.paging(), cloud=self.cloud(), prealert=self.prealert_state(now),
                     airport_alerts=self.airport_alerts_state(now), intel=self.intel_state(now),
                     status_hints=self.status_hints(), oos_notices=self.oos_notices(), alarms=self.alarms_state(now), radio_ids=self.radio_ids(now),
+                    **self._notice_acks(st["incidents"]),
                     dongle_swaps=self.dongle_swaps(), sources=self.sources_state(now), trains_rev=self._trains_rev(),
                     build=os.environ.get("SIZEUP_BUILD", "").strip(),   # #1042: a tab on another build offers a reload
                     update=self.update_notice.current())               # "update coming" (sizeup/updatenotice.py)
+
+    def _notice_acks(self, incidents: list[dict]) -> dict:
+        """{"notice_acks": who has acknowledged each notice (#1349)}, {} on a hub that keeps none: the console then folds
+        every notice, with no button. When reading them fails: the last good answer, else None, which is not the same:
+        nobody knows who has seen what, so the console folds nothing away (and it never breaks the console)."""
+        service = getattr(self, "responders", None)
+        if service is None:
+            return {}
+        try:
+            self._acks_good = service.notice_acks(incidents)
+            if self._acks_failed:
+                self._acks_failed = False
+                self.log("CAD: acknowledgements: read again")
+        except Exception as e:  # noqa: BLE001
+            if not self._acks_failed:                    # once, until it reads again (this runs every second)
+                self._acks_failed = True
+                self.log(f"CAD: acknowledgements: {errkind(e)}")
+        return {"notice_acks": self._acks_good}
 
     def _trains_rev(self) -> int | None:
         try:
@@ -1249,7 +1270,7 @@ class Cad:
         f["address"] = (f"{street} {tail}" if street else tail)[:200]
 
     def create(self, body: dict) -> dict:
-        """Accept event (Event info): numbered at once; emergency -> Pending events, else Non-emergency."""
+        """Accept event (Event info): numbered at once; a call -> Pending events, a notice -> its own list."""
         f = self._fields(body, partial=False)
         if f.get("until_at") is not None and f["until_at"] < self.clock() - UNTIL_GRACE_S:
             raise CadError("Until is in the past: check the day (or leave it empty)")   # it would expire at once
@@ -1371,7 +1392,7 @@ class Cad:
         return done
 
     def expire_until(self, now: float | None = None) -> list[dict]:
-        """Non-emergency events whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its
+        """Notices whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its
         start and every TICK_S), each one a line in the hub log."""
         done = self.store.expire_until(now)
         for d in done:
@@ -1459,10 +1480,10 @@ class Cad:
 
     def recommend(self, iid: int, body: dict) -> dict:
         inc = self.store.incident(iid)
-        if not inc["emergency"]:
+        if self.store.notice(iid):
             on = [u["name"] for u in self.store.units() if iid in u["incident_ids"]]
             return {"card": None, "card_label": "", "units": [], "unfilled": [], "already": on,
-                    "note": "Non-emergency: no run card, no dispatch. Attach units if needed."}
+                    "note": "Notice: no run card, no dispatch. Attach units if needed."}
         typ = _text(body, "type", 24) or inc["type"]
         sub = _text(body, "subtype", 24) if "type" in body else inc["subtype"]
         r = runcards.recommend(self.store, typ, sub, iid, where=self.locations(), params=self.eta,
@@ -1725,8 +1746,8 @@ class Cad:
             raise CadError("Accept first")
         if inc["status"] not in ("pending", "active"):
             raise CadError(f"event is {inc['status']}")
-        if not inc["emergency"]:
-            raise CadError("Non-emergency: attach units, no dispatch")
+        if self.store.notice(inc["id"]):
+            raise CadError("Notice: attach units, no dispatch")
 
     def _audio_url(self, path: Path | None) -> str | None:
         return f"/api/cad/audio/{path.stem}.wav" if path else None
@@ -1872,8 +1893,8 @@ class Cad:
         inc = self.store.incident(iid)
         if inc["status"] not in ("queued", "pending", "active"):
             raise CadError(f"event is {inc['status']}")
-        if not inc["emergency"]:
-            raise CadError("Non-emergency: attach units, no dispatch")
+        if self.store.notice(inc["id"]):
+            raise CadError("Notice: attach units, no dispatch")
         units = self._units_for(body)
         remarks = self._remarks(body)
         kind = "add_on" if self.store.has_dispatch(iid) else "new"
@@ -1922,8 +1943,10 @@ class Cad:
                 L.check_type(typ, sub)
             except ValueError as e:
                 raise CadError(str(e)) from None
-        if not (inc["emergency"] or (changed and L.is_emergency(typ, sub))):
-            raise CadError("Non-emergency: mark it emergency first")
+        if self.store.notice(iid) and not (changed and L.is_emergency(typ, sub)):
+            raise CadError("Notice: mark it emergency first")
+        if changed and L.is_notice(typ, sub):
+            raise CadError("That type is a notice: no dispatch")
         info = _text(body, "info", 300)
         remarks = self._remarks(body)
         full = bool(_bool(body, "full"))
@@ -1952,7 +1975,7 @@ class Cad:
         return self._send(iid, text, units, operator, channel, "upgrade", moved, remarks, plan)
 
     def attach(self, iid: int, body: dict) -> dict:
-        """Units on an event with no dispatch (a non-emergency event: a hydrant, a closure).
+        """Units on an event with no dispatch (a notice: a hydrant, a closure).
         status (RS, OL...: Assigned > Add unit): a unit heard on the air responding, or showing up,
         that nobody toned out (user, 2026-10-08: "we need to 'add someone responding' even if they
         were not on the original dispatch"). Any open event, emergency too; nothing is said on the air.

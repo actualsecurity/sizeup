@@ -301,7 +301,7 @@ console.log(JSON.stringify(cases.map(([inc, now]) => untilInfo(inc, now))));
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_console_says_the_day_and_flags_a_wrong_or_passed_until():
     c, now = local(2026, 10, 7, 12, 37), local(2026, 10, 7, 12, 40)
-    base = {"status": "pending", "emergency": False, "created_at": c}
+    base = {"status": "pending", "emergency": False, "notice": True, "created_at": c}
     cases = [
         [dict(base, until_at=local(2026, 10, 7, 13, 37)), now],              # today, the day it began: the time
         [dict(base, until_at=local(2026, 10, 8, 13, 37)), now],              # tomorrow: the day too
@@ -311,16 +311,18 @@ def test_the_console_says_the_day_and_flags_a_wrong_or_passed_until():
         [dict(base, until_at=local(2026, 10, 7, 12, 38)), now],              # passed, still open (a unit on it)
         [dict(base, until_at=local(2026, 10, 7, 12, 38), status="closed"), now],
         [dict(base, until_at=None), now],
+        [dict(base, until_at=local(2026, 10, 7, 12, 38), notice=False), now],   # a call: never closes by itself
     ]
     r = subprocess.run([NODE, "-e", UNTIL, str(STATIC / "cad.js"), json.dumps(cases)], capture_output=True, text=True,
                        timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert [(o or {}).get("text") for o in out] == ["13:37", "Oct 8 13:37", "Oct 7 13:37", "09:00 · before created",
-                                                    "12:36", "12:38 · passed", "12:38", None]
-    assert [(o or {}).get("warn") for o in out] == [False, False, False, True, False, True, False, None]
+                                                    "12:36", "12:38 · passed", "12:38", None, "12:38 · passed"]
+    assert [(o or {}).get("warn") for o in out] == [False, False, False, True, False, True, False, None, True]
     assert out[0]["tip"] == "10/07 13:37:00: closes by itself then (Expired)"
     assert out[3]["tip"].endswith("check the day") and "closes once no unit is on it" in out[5]["tip"]
+    assert out[8]["tip"] == "Until has passed"
 
 
 def test_the_queue_card_and_the_facts_use_it():

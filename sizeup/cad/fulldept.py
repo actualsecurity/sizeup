@@ -441,7 +441,7 @@ class FullDept:
         inc = s.calls[iid]
         words = " ".join(str(inc.get(k) or "") for k in ("subtype", "type_note", "remarks", "address"))
         if not inc["type"] or inc["type"] in NOT_TYPES or mutual_aid(words, inc["type"]) or not inc["emergency"]:
-            return                               # (a non-emergency event, a notification among them: no dispatch)
+            return                               # (a non-emergency event, a notification among them: not the full department)
         kinds = {x["kind"] for x in s.steps.get(iid, [])}
         if (iid, "close") in s.manual or kinds & {"close", "close?"}:
             return

@@ -116,7 +116,9 @@ def test_a_possible_duplicate_of_an_accepted_call_is_left_for_a_person(rig):
         assert sum(1 for e in rig.inc()["events"] if e["text"].startswith("Not accepted automatically")) == 1
     rig.at(900)
     rig.change(times={"in_service": T0 + 890})
-    assert rig.cad.store.incident(first)["status"] == "active" and rig.status("E60") == "DP"
+    joined = rig.iid() == first                                                    # the person's call is the feed's: over (#1385)
+    assert rig.cad.store.incident(first)["status"] == ("closed" if joined else "active")
+    assert rig.status("E60") == ("AV" if joined else "DP")
 
 
 # -- H4: the radio places a unit only by its own words, with one call open ------------------------------------------

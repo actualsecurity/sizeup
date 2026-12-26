@@ -307,7 +307,7 @@ class AutoRelease:
         """What the timer has to do with an open tracked call: {due, off, ma, ask}, None: nothing (see the head)."""
         iid = inc["id"]
         L = self.store.lists
-        if inc["until_at"] is not None or self.auto._notif_held(iid) or self.auto._manual(iid, "close") \
+        if inc["until_at"] is not None or self.store.notice(iid) or self.auto._notif_held(iid) or self.auto._manual(iid, "close") \
                 or self.auto._possibly_open(iid) is not None:
             return None
         if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close'", (iid,)):

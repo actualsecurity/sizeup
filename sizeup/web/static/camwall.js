@@ -143,7 +143,7 @@ window.CamWall = (() => {
 
   // ---- the list --------------------------------------------------------------------------------------------
   function highwayEvent() {          // the event whose cameras are pinned: an active one with a point, else a pending one
-    const ov = ((cad.state && cad.state.overview) || []).filter((o) => o.emergency && o.lat != null && o.lon != null);
+    const ov = ((cad.state && cad.state.overview) || []).filter((o) => !o.notice && o.lat != null && o.lon != null);
     return ov.find((o) => o.status === "active") || ov.find((o) => o.status === "pending") || null;
   }
   async function loadList(force) {

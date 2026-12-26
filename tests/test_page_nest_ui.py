@@ -252,7 +252,7 @@ def why(site, p):
 
 def card(pg, p):
     return pg.locator(f'#q-queued > li[data-key="{p}"], #q-pending > li[data-key="{p}"], '
-                      f'#q-nonemerg > li[data-key="{p}"], #q-active > li[data-key="{p}"]')
+                      f'#q-notices > li[data-key="{p}"], #q-active > li[data-key="{p}"]')
 
 
 @pytest.mark.parametrize("how", ["keyboard", "touch"])

@@ -92,13 +92,13 @@ def test_the_whole_call(rig, order):
     rig.at(900)
     rig.change_(comments=((T0 + 890, "RETURN ALL MA COMPANIES"),))
     p = release(rig, iid)
-    assert p["units"] == ["R40", "2393"] and p["text"] == "Mutual aid returned: release R40, 2393?"
-    assert on_call(rig, iid) == ["2393", "R40"]                     # never by itself
+    assert p["units"] == ["2393"] and p["text"] == "Mutual aid returned: release 2393?"
+    assert on_call(rig, iid) == ["2393"]                            # R40, not there yet, by itself; 2393 on location: asked
     restart(rig)
     out = rig.cad.ma_return(iid, {"step": p["id"], "release": True, "operator": "Lt. Test"})
-    assert out["released"] == ["R40", "2393"] and on_call(rig, iid) == []
+    assert out["released"] == ["2393"] and on_call(rig, iid) == []
     assert rig.status("R40") == "AV" and release(rig, iid) is None
-    assert rig.cad.store.incident(iid)["status"] != "closed"        # closing stays the county's or a person's
+    assert rig.cad.store.incident(iid)["status"] != "closed"        # (2 minutes later by itself: test_auto_release.py)
     rig.at(960)
     rig.change_(comments=((T0 + 890, "RETURN ALL MA COMPANIES"), (T0 + 950, "MA CO'S RETURNED")))
     assert release(rig, iid) is None and on_call(rig, iid) == []
@@ -110,7 +110,8 @@ def test_the_whole_call(rig, order):
 def test_dismissed_is_never_asked_again(rig):
     iid = accept_first(rig)
     county(rig)
-    rig.change_(comments=((T0 + 80, "MA CO'S RETURNED"),))
+    rig.at(100)
+    rig.change_(unit_times={u: {"on_location": T0 + 75} for u in OURS}, comments=((T0 + 80, "MA CO'S RETURNED"),))
     p = release(rig, iid)
     rig.cad.ma_return(iid, {"step": p["id"], "release": False, "operator": "Lt. Test"})
     restart(rig)
@@ -124,6 +125,8 @@ def test_dismissed_is_never_asked_again(rig):
 def test_60_control_on_the_radio_offers_it_and_a_rig_returning_leaves_the_list(rig):
     iid = accept_first(rig)
     county(rig)
+    rig.at(100)
+    rig.change_(unit_times={u: {"on_location": T0 + 90} for u in OURS})
     rig.radio("307-r-call_r-t0", T0 + 500, "Rescue 40 returning", rig="R40", unit="R40")
     assert on_call(rig, iid) == ["2393"]
     rig.radio("307-m-call_m-t0", T0 + 600, SAID, unit="60 CTRL",
@@ -248,6 +251,7 @@ def test_stays_manual(rig, why):
 def test_a_pages_mutual_aid_counts_unless_the_county_types_our_own_call(rig, kind, offered):
     iid = accept_first(rig, text="Port Chester Fire Department, your Rescue, mutual aid, fire alarm, 412 Sample Road.")
     county(rig, kind=kind, units=("R40",))
-    rig.change_(comments=((T0 + 80, "MA CO'S RETURNED"),))
+    rig.at(100)
+    rig.change_(unit_times={"R40": {"on_location": T0 + 75}}, comments=((T0 + 80, "MA CO'S RETURNED"),))
     assert on_call(rig, iid) == ["R40"]
     assert (release(rig, iid) is not None) is offered

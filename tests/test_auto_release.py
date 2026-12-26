@@ -1,0 +1,558 @@
+"""Our units released, and the call closed, by themselves (sizeup/cad/autorelease.py, #1385): from the radio, the county's
+updates and 60 Control's words. Invented data only: a scripted feed, made-up places, talkgroups and words."""
+
+from __future__ import annotations
+
+import pytest
+
+from sizeup.cad.automode import AutoDispatch
+from sizeup.cad.store import CadError
+from tests.test_dispatch_modes_review import _two_feeds
+from tests.test_early_accept import OURS, accept_first, county, on_call, release, restart
+from tests.test_full_department import R, two_towns
+from tests.test_incident_sources import T0
+from tests.test_opchannel import ROWS, TG31, TG32
+
+pytestmark = pytest.mark.hand_dispatch_gate
+MA = "RETURN ALL MA COMPANIES"
+SENT_BACK = "All mutual aid companies respond to Sample Road. Go back in service."
+WHO = {"operator": "Lt. Test"}
+
+
+@pytest.fixture
+def rig(tmp_path):
+    r = R(tmp_path)
+    r.cad.source_rows = lambda: ROWS
+    return r
+
+
+def wait(rig, s: float, step: float = 10.0) -> None:
+    """The sources' ticker runs on."""
+    end = rig.clock.t + s
+    while rig.clock.t < end:
+        rig.clock.t = min(end, rig.clock.t + step)
+        rig.tick()
+
+
+def says(rig, tid, dt, text, tg=307, rig_="", control=False):
+    """One transmission; its text comes after it, as speech-to-text's does."""
+    rig.radio(tid, T0 + dt, "", tg=tg, source="Fire/EMS 15" if tg == 307 else f"TG {tg}", rig=rig_, unit=rig_)
+    rig.cad.store.db.execute("UPDATE radio_traffic SET text = ?, dispatcher = ? WHERE id = ?", (text, int(control), tid))
+    rig.cad._on_text(tid)
+    rig.tick()
+
+
+def control(rig, tid, dt, text, tg=307):
+    says(rig, tid, dt, text, tg, control=True)
+
+
+def status(rig, iid):
+    return rig.cad.store.incident(iid)["status"]
+
+
+def steps(rig, iid, kind=None, unit=None):
+    return [s for s in rig.cad.full(iid)["auto"]["steps"] if (kind is None or s["kind"] == kind)
+            and (unit is None or s["unit"] == unit)]
+
+
+def undo(rig, iid, s):
+    return rig.cad.auto_undo(iid, {"step": s["id"], **WHO})
+
+
+def by_hand(rig, name, st="AV"):
+    rig.cad.unit_status(rig.uid(name), {"status": st, **WHO})
+
+
+def ma_call(rig, units=OURS, kind="MA/FIRE", **kw) -> int:
+    iid = accept_first(rig)
+    county(rig, units=(*units, "E9901"), kind=kind, **kw)
+    assert rig.iid() == iid
+    return iid
+
+
+def own_call(rig, units=("R40", "E60")) -> int:
+    rig.county(units=units, kind="ALARM/COMM")
+    return rig.iid()
+
+
+# -- the call as it went --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+def test_the_whole_call_by_itself(rig, restarts):
+    """Accepted before the county's report, R40 added by hand a second after it, sent back on the call's channel, heard
+    returning, off the county's list, closed."""
+    again = (lambda: restart(rig)) if restarts else (lambda: None)
+    iid = ma_call(rig)
+    rig.at(71)
+    rig.cad.attach(iid, {"unit_ids": [rig.uid("R40")], "status": "RS", **WHO})
+    rig.cad.opchan.assign(iid, TG31, "manual", T0, operator="Lt. Test")
+    again()
+    rig.at(200)
+    rig.change_(unit_times={"2393": {"on_location": T0 + 190}})
+    again()
+    control(rig, "4031-1-call_1-t0", 600, SENT_BACK, tg=TG31)
+    assert on_call(rig, iid) == ["2393"] and rig.status("R40") == "AV"      # not there yet: off; on location: asked
+    assert release(rig, iid)["units"] == ["2393"]
+    control(rig, "4031-2-call_2-t0", 610, SENT_BACK, tg=TG31)                # said twice
+    again()
+    says(rig, "4031-3-call_3-t0", 660, "2393, Rescue 40 returning.", tg=TG31, rig_="2393")
+    assert on_call(rig, iid) == [] and rig.status("2393") == "AV" and release(rig, iid) is None
+    rig.at(690)
+    rig.change_(units=("E9901",), comments=((T0 + 680, MA),))
+    again()
+    wait(rig, 60)
+    assert status(rig, iid) == "active"                                     # not "pending (no units)" meanwhile
+    rig.cad.settle_unstaffed()
+    assert status(rig, iid) == "active"
+    again()
+    wait(rig, 120)
+    inc = rig.cad.full(iid)
+    assert inc["status"] == "closed" and inc["disposition"] == "COMPLETE"
+    assert [s["source"] for s in steps(rig, iid, "close")] == ["units"]
+    freed = {s["unit"]: s["source"] for s in steps(rig, iid, "status") if s["status"] == "AV"}
+    assert freed == {"R40": "radio", "2393": "radio"}
+    undo(rig, iid, steps(rig, iid, "close")[0])
+    assert status(rig, iid) == "pending"
+    wait(rig, 900)
+    assert status(rig, iid) == "pending"                                    # a person's from then on
+
+
+# -- released ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arrived", ["onscene", "staging"])
+def test_a_comment_releases_only_the_rigs_that_have_not_arrived(rig, arrived):
+    iid = ma_call(rig)
+    rig.at(100)
+    if arrived == "onscene":
+        rig.change_(unit_times={"2393": {"on_location": T0 + 95}})
+    else:
+        by_hand(rig, "2393", rig.cad.auto._code("staging"))
+    rig.at(300)
+    rig.change_(comments=((T0 + 290, MA),))
+    assert on_call(rig, iid) == ["2393"] and release(rig, iid)["units"] == ["2393"]
+    s = steps(rig, iid, "status", "R40")[-1]
+    assert s["source"] == "county" and "mutual aid returned" in s["text"]
+    undo(rig, iid, s)
+    assert "R40" in on_call(rig, iid) and rig.status("R40") == "DP"
+    rig.at(330)
+    rig.change_(units=(*OURS, "E9901", "E9902"))                            # the same comment again: never
+    assert "R40" in on_call(rig, iid)
+    rig.at(400)
+    rig.change_(comments=((T0 + 290, MA), (T0 + 390, "MA CO'S RETURNED")))   # said again after the undo: newer
+    assert on_call(rig, iid) == ["2393"]
+
+
+def test_a_rig_a_person_sent_again_after_the_words_stays(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    rig.change_(comments=((T0 + 290, MA),))
+    assert on_call(rig, iid) == []
+    rig.at(320)
+    rig.cad.return_unit(iid, {"unit_id": rig.uid("R40"), "status": "RS", **WHO})
+    rig.at(350)
+    rig.change_(units=(*OURS, "E9902"))
+    wait(rig, 300)
+    assert on_call(rig, iid) == ["R40"] and status(rig, iid) == "active"
+    says(rig, "307-9-call_9-t0", 700, "Rescue 40 returning", rig_="R40")     # its own later word does
+    assert on_call(rig, iid) == []
+
+
+def test_one_rig_returning_leaves_the_other_and_the_call(rig):
+    iid = ma_call(rig)
+    says(rig, "307-1-call_1-t0", 200, "Rescue 40 returning", rig_="R40")
+    assert on_call(rig, iid) == ["2393"]
+    wait(rig, 1500)
+    assert on_call(rig, iid) == ["2393"] and status(rig, iid) == "active"
+
+
+@pytest.mark.parametrize("text", ["Rescue 40 returning to the scene", "Rescue 40 returning to 412 Sample Road",
+                                  "Rescue 40 available to respond", "Rescue 40 available if needed",
+                                  "Rescue 40, you can go back in service when you're clear"])
+def test_words_that_free_nobody(rig, text):
+    iid = ma_call(rig)
+    says(rig, "307-1-call_1-t0", 200, text, rig_="" if "you" in text else "R40", control="you" in text)
+    assert "R40" in on_call(rig, iid)
+
+
+@pytest.mark.parametrize("text", ["Rescue 40, you can go back in service.", "Rescue 40. You can go back in service.",
+                                  "Rescue 40, return to quarters, 1412."])
+def test_60_control_clears_one_by_name_also_a_persons(rig, text):
+    iid = ma_call(rig)
+    by_hand(rig, "R40", "OL")
+    control(rig, "307-1-call_1-t0", 200, text)
+    assert on_call(rig, iid) == ["2393"] and steps(rig, iid, "status", "R40")[-1]["source"] == "radio"
+    undo(rig, iid, steps(rig, iid, "status", "R40")[-1])
+    assert "R40" in on_call(rig, iid) and rig.status("R40") == "OL"
+
+
+@pytest.mark.parametrize("who,freed,asked", [("2393", ["2393", "R40"], []), ("", ["R40"], ["2393"]), ("R40", ["R40"], [])])
+def test_2393_rescue_40_returning(rig, who, freed, asked):
+    iid = ma_call(rig)
+    says(rig, "307-1-call_1-t0", 200, "2393, Rescue 40 returning.", rig_=who)
+    assert on_call(rig, iid) == sorted({*OURS} - {*freed})
+    assert [h["unit"] for h in rig.cad.hints.active()] == asked
+
+
+def test_status_words_count_on_the_calls_own_channel_only(rig):
+    iid = ma_call(rig)
+    says(rig, "4031-1-call_1-t0", 100, "Rescue 40 returning", tg=TG31, rig_="R40")
+    assert "R40" in on_call(rig, iid)                                       # not linked to the call
+    rig.cad.opchan.assign(iid, TG31, "manual", T0 + 110, operator="Lt. Test")
+    says(rig, "4032-1-call_1-t0", 120, "Rescue 40 returning", tg=TG32, rig_="R40")
+    assert "R40" in on_call(rig, iid)
+    says(rig, "4031-2-call_2-t0", 130, "Engine 60 returning", tg=TG31, rig_="E60")
+    assert rig.cad.hints.active() == []                                     # not on that call
+    says(rig, "4031-3-call_3-t0", 200, "Rescue 40 returning", tg=TG31, rig_="R40")
+    assert on_call(rig, iid) == ["2393"]
+
+
+def test_60_control_sending_back_another_towns_mutual_aid(rig):
+    iid = ma_call(rig)
+    elsewhere = "All mutual aid companies responding to Elsewhere Avenue, go back in service."
+    control(rig, "307-1-call_1-t0", 200, elsewhere)
+    assert on_call(rig, iid) == sorted(OURS) and release(rig, iid) is None
+    rig.cad.opchan.assign(iid, TG31, "manual", T0 + 110, operator="Lt. Test")
+    control(rig, "4031-1-call_1-t0", 220, elsewhere, tg=TG31)               # on its own channel: asked
+    assert on_call(rig, iid) == sorted(OURS)
+    wait(rig, 900)
+    assert on_call(rig, iid) == sorted(OURS) and status(rig, iid) == "active"
+
+
+def test_no_street_on_our_own_channel_is_asked(rig):
+    iid = ma_call(rig)
+    control(rig, "307-1-call_1-t0", 200, "All mutual aid companies, go back in service.")
+    assert on_call(rig, iid) == sorted(OURS) and release(rig, iid)["units"] == ["R40", "2393"]
+
+
+# -- the county's list ------------------------------------------------------------------------------------------------
+
+
+def test_off_the_list_twice_is_released_once_is_not(rig):
+    iid = ma_call(rig)
+    by_hand(rig, "R40", "RS")                                               # a person's: a later release still counts
+    rig.at(300)
+    rig.change_(units=("2393", "E9901"))
+    assert "R40" in on_call(rig, iid)
+    rig.at(310)
+    rig.poll()
+    assert "R40" in on_call(rig, iid)
+    rig.at(331)
+    rig.change_(units=("2393", "E9901", "E9902"))                           # the next report: still off
+    assert on_call(rig, iid) == ["2393"]
+    s = steps(rig, iid, "status", "R40")[-1]
+    assert (s["source"], s["text"]) == ("county", "R40 available: no longer listed")
+    assert s["at"] == T0 + 300
+    undo(rig, iid, s)
+    rig.at(400)
+    rig.change_(units=("2393", "E9901"))
+    rig.at(500)
+    rig.change_(units=("2393", "E9901", "E9902"))
+    assert "R40" in on_call(rig, iid)                                       # the undone release never comes back
+
+
+def test_an_unchanged_list_is_confirmed_by_a_later_good_poll(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    rig.change_(units=("2393", "E9901"))
+    rig.feed.outage(raise_=True)                                            # nothing for some minutes: nobody off
+    for dt in range(330, 700, 30):
+        rig.at(dt)
+        rig.poll()
+    assert "R40" in on_call(rig, iid)
+    rig.feed.recover()
+    rig.at(730)
+    rig.poll()
+    assert on_call(rig, iid) == ["2393"]
+
+
+def test_a_feed_that_briefly_lists_no_units_takes_nobody_off(rig):
+    iid = ma_call(rig)
+    for dt in (300, 330, 360, 480, 600):
+        rig.at(dt)
+        rig.change_(units=()) if dt == 300 else rig.poll()
+    assert on_call(rig, iid) == sorted(OURS)
+    rig.at(630)
+    rig.change_(units=("E9901",))
+    rig.at(640)
+    rig.change_(units=(*OURS, "E9901"))                                     # back within the half minute
+    wait(rig, 300)
+    rig.poll()
+    assert on_call(rig, iid) == sorted(OURS)
+
+
+def test_what_a_person_did_after_it_went_off_the_list_stays(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    rig.change_(units=("2393", "E9901"))
+    rig.at(310)
+    by_hand(rig, "R40", "OL")
+    for dt in (340, 470, 600):
+        rig.at(dt)
+        rig.poll()
+    assert "R40" in on_call(rig, iid)
+
+
+def test_a_unit_another_live_feed_lists_stays(rig):
+    mirror = _two_feeds(rig)
+    iid = own_call(rig)
+    rig.at(10)
+    mirror.put("M1", type="ALARM/COMM", location="412 Sample Road", units=("R40", "E60"), times={"dispatched": T0})
+    rig.poll()
+    rig.at(100)
+    rig.change_(units=("E60",))
+    rig.at(240)
+    rig.poll()
+    assert on_call(rig, iid) == ["E60", "R40"]
+
+
+def test_listed_again_after_an_automatic_release_it_goes_back_on(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    rig.change_(units=("2393", "E9901"))
+    rig.at(330)
+    rig.change_(units=("2393", "E9901", "E9902"))
+    assert on_call(rig, iid) == ["2393"]
+    rig.at(400)
+    rig.change_(units=(*OURS, "E9901"))
+    assert on_call(rig, iid) == sorted(OURS)
+
+
+def test_the_countys_in_service_frees_a_persons_unit_only_when_newer(rig):
+    iid = own_call(rig)
+    rig.at(100)
+    by_hand(rig, "R40", "OL")
+    rig.at(200)
+    rig.change_(unit_times={"R40": {"in_service": T0 + 90}})                # older than the person's
+    assert on_call(rig, iid) == ["E60", "R40"]
+    rig.at(300)
+    rig.change_(unit_times={"R40": {"in_service": T0 + 290}})
+    assert on_call(rig, iid) == ["E60"]
+    rig.at(320)
+    rig.change_(unit_times={"R40": {"in_service": T0 + 290}, "E60": {"responding": T0 + 310}})
+    assert on_call(rig, iid) == ["E60"]
+
+
+# -- closed -----------------------------------------------------------------------------------------------------------
+
+
+def test_mutual_aid_cleared_by_hand_closes_after_two_minutes(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    by_hand(rig, "R40")
+    by_hand(rig, "2393")
+    wait(rig, 110)
+    assert status(rig, iid) == "active"
+    wait(rig, 20)
+    assert status(rig, iid) == "closed"
+
+
+def test_a_unit_put_back_on_within_two_minutes_stops_the_close(rig):
+    iid = ma_call(rig, units=("R40",))
+    rig.at(300)
+    by_hand(rig, "R40")
+    wait(rig, 100)
+    rig.cad.return_unit(iid, {"unit_id": rig.uid("R40"), "status": "RS", **WHO})
+    wait(rig, 600)
+    assert status(rig, iid) == "active"
+
+
+def test_our_own_call_closes_at_the_countys_in_service_with_a_persons_units(rig):
+    iid = own_call(rig)
+    rig.at(100)
+    by_hand(rig, "R40", "OL")
+    rig.at(500)
+    rig.change_(times={"in_service": T0 + 490})
+    assert status(rig, iid) == "closed" and steps(rig, iid, "close")[0]["source"] == "county"
+    undo(rig, iid, steps(rig, iid, "close")[0])
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"] and rig.status("R40") == "OL"
+
+
+def freed_by_radio(rig, units=("R40", "E60")):
+    for i, n in enumerate(units):
+        says(rig, f"307-f{i}-call_f{i}-t0", 300 + i, {"R40": "Rescue 40", "E60": "Engine 60"}[n] + " returning", rig_=n)
+
+
+def test_our_own_call_ten_minutes_after_the_radio_freed_the_last(rig):
+    iid = own_call(rig)
+    freed_by_radio(rig)
+    assert on_call(rig, iid) == []
+    wait(rig, 400)
+    rig.cad.settle_unstaffed()
+    says(rig, "307-t-call_t-t0", 710, "60 Control, status at 412 Sample Road", control=False)   # the call is spoken of
+    assert "307-t-call_t-t0" in rig.links(iid)
+    wait(rig, 590)
+    assert status(rig, iid) in ("pending", "active")
+    wait(rig, 30)
+    assert status(rig, iid) == "closed"
+
+
+def test_our_own_call_last_cleared_by_hand_is_asked(rig):
+    iid = own_call(rig)
+    freed_by_radio(rig, ("R40",))
+    rig.at(320)
+    by_hand(rig, "E60")
+    wait(rig, 1200)
+    assert status(rig, iid) in ("pending", "active")
+    ask = rig.cad.full(iid)["auto"]["close_pending"]
+    assert ask["text"].startswith("All units back") and ask["source"] == "units"
+    assert len(steps(rig, iid, "close?")) == 1
+    rig.cad.return_unit(iid, {"unit_id": rig.uid("E60"), "status": "RS", **WHO})
+    assert rig.cad.full(iid)["auto"]["close_pending"] is None               # a unit on it: no question
+
+
+def test_an_outside_unit_on_our_own_call_keeps_it_open(rig):
+    iid = own_call(rig, units=("R40", "E60", "E9901"))
+    freed_by_radio(rig)
+    wait(rig, 1500)
+    assert status(rig, iid) in ("pending", "active") and steps(rig, iid, "close?") == []
+
+
+@pytest.mark.parametrize("why", ["reopened", "possibly", "pcfd", "none of ours", "undone dispatch", "paged again",
+                                 "notice", "a unit it lists isn't here"])
+def test_never_closed_by_the_timer(rig, why):
+    iid = ma_call(rig, units=() if why == "none of ours" else ("R40",))
+    rig.at(300)
+    if why == "undone dispatch":
+        undo(rig, iid, steps(rig, iid, "assign", "R40")[0])
+    elif why != "none of ours":
+        by_hand(rig, "R40")
+    if why == "reopened":
+        rig.cad.close(iid, {"disposition": "COMPLETE", **WHO})
+        rig.cad.reopen(iid, WHO)
+    if why == "possibly":
+        other = rig.cad.create({"type": "STRU", "address": "88 Invented Avenue", **WHO})["id"]
+        rig.cad.auto.possibly(iid, other)
+    if why == "pcfd":
+        rig.mode("pcfd")
+    if why == "paged again":
+        rig.at(330)
+        rig.paged("p2")
+    if why == "notice":
+        rig.cad.update(iid, {"type": "NOTIF", "subtype": "", **WHO})
+    if why == "a unit it lists isn't here":
+        by_hand(rig, "E60", "OS")
+        rig.change_(units=("R40", "E60", "E9901"))
+    wait(rig, 1500)
+    assert status(rig, iid) in ("pending", "active")
+    assert bool(steps(rig, iid, "close?")) is (why == "a unit it lists isn't here")
+
+
+def test_nothing_closes_right_after_a_start_or_a_takeover(rig):
+    """The hub was down past the 2 minutes; meanwhile the county sent R40 again."""
+    iid = ma_call(rig, units=("R40",))
+    rig.at(300)
+    rig.change_(units=("E9901",))
+    rig.at(331)
+    rig.change_(units=("E9901", "E9902"))
+    assert on_call(rig, iid) == []
+    rig.at(1000)
+    restart(rig)
+    rig.tick()
+    assert status(rig, iid) == "active"
+    rig.at(1010)
+    rig.change_(units=("R40", "E9901"))
+    wait(rig, 300)
+    assert on_call(rig, iid) == ["R40"] and status(rig, iid) == "active"
+
+
+def test_two_hubs_on_a_handover_close_it_once(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    by_hand(rig, "R40")
+    by_hand(rig, "2393")
+    old, new = rig.cad.auto, AutoDispatch(rig.cad, clock=rig.clock, log=lambda m: None)
+    for dt in range(310, 520, 10):
+        rig.at(dt)
+        old.sweep()
+        new.sweep()
+    assert status(rig, iid) == "closed" and len(steps(rig, iid, "close")) == 1
+    assert [e["kind"] for e in rig.cad.full(iid)["events"]].count("closed") == 1
+
+
+def test_sent_again_after_the_timer_closed_it(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    rig.change_(comments=((T0 + 290, MA),))
+    wait(rig, 150)
+    assert status(rig, iid) == "closed"
+    rig.at(600)
+    rig.change_(units=("E9901", "E9902"))                                   # the county's event runs on: nothing
+    assert status(rig, iid) == "closed"
+    rig.at(700)
+    rig.change_(units=("R40", "E9901"))
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["R40"]
+    rig.at(900)
+    rig.change_(times={"in_service": T0 + 890})
+    assert status(rig, iid) == "closed"
+
+
+# -- calls joined, runs, faults -----------------------------------------------------------------------------------------
+
+
+def test_the_mutual_aid_run_of_a_split_call_never_closes_our_own(rig):
+    iid = two_towns(rig, ("E60",), ("L30",))
+    rig.at(100)
+    rig.change_("C2", type="MA/FIRE")
+    rig.at(200)
+    rig.change_("C2", comments=((T0 + 190, MA),))
+    assert "E60" in on_call(rig, iid) and "L30" not in on_call(rig, iid)
+    wait(rig, 1500)
+    assert status(rig, iid) == "active" and "E60" in on_call(rig, iid)
+
+
+def test_a_merged_call_goes_on_by_the_same_rules(rig):
+    rig.county(units=("R40", "E9901"), kind="MA/FIRE")
+    old = rig.iid()
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue", units=("2393", "E9901"), kind="MA/FIRE")
+    kept = rig.iid("B1")
+    rig.at(100)
+    rig.change_("B1", units=(*OURS, "E9901"), aliases=("A1",))
+    assert status(rig, old) == "closed" and on_call(rig, kept) == sorted(OURS)
+    rig.at(200)
+    rig.change_("B1", units=("2393", "E9901"))
+    rig.at(240)
+    rig.change_("B1", units=("2393", "E9901", "E9902"))
+    assert on_call(rig, kept) == ["2393"]
+    rig.at(300)
+    rig.change_("B1", comments=((T0 + 290, MA),))
+    assert on_call(rig, kept) == []
+    wait(rig, 150)
+    assert status(rig, kept) == "closed"
+    undo(rig, kept, steps(rig, kept, "close")[0])
+    undo(rig, kept, steps(rig, kept, "status", "R40")[-1])
+    assert on_call(rig, kept) == ["R40"]
+
+
+@pytest.mark.parametrize("name", ["on_feed", "sweep", "newer", "judge", "returned", "after_person", "sent_again"])
+def test_a_fault_here_stops_no_report_page_or_person(rig, monkeypatch, name):
+    iid = ma_call(rig)
+
+    def boom(*a, **kw):
+        raise RuntimeError("x")
+    monkeypatch.setattr(rig.cad.auto.rel, name, boom)
+    rig.at(300)
+    rig.change_(comments=((T0 + 290, MA),), units=("2393", "E9901"))
+    rig.paged("p2")
+    says(rig, "307-1-call_1-t0", 310, "Rescue 40 returning", rig_="R40")
+    by_hand(rig, "2393", "OL")
+    rig.poll()
+    rig.tick()
+    assert rig.status("2393") == "OL"
+    by_hand(rig, "2393")
+    by_hand(rig, "R40")
+    rig.cad.close(iid, {"disposition": "COMPLETE", **WHO})
+    assert status(rig, iid) == "closed"
+
+
+def test_an_undo_after_a_person_moved_the_unit_is_refused(rig):
+    iid = ma_call(rig)
+    rig.at(300)
+    rig.change_(comments=((T0 + 290, MA),))
+    s = steps(rig, iid, "status", "R40")[-1]
+    rig.at(310)
+    rig.cad.return_unit(iid, {"unit_id": rig.uid("R40"), "status": "RS", **WHO})
+    with pytest.raises(CadError):
+        undo(rig, iid, s)
