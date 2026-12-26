@@ -488,3 +488,17 @@ def test_twenty_reports_at_once_are_all_taken(hub):
     for t in threads:
         t.join(30)
     assert [e for e in refused if isinstance(e, R.Unavailable)] == []
+
+
+def test_automatic_answers_and_automatic_duty_leave_each_others_hand_alone(hub):
+    """#1334 with #1275: an automatic answer never replaces one by hand, nor an automatic duty the duty set by hand."""
+    hub.duty(True, until=hub.clock() + 2 * H)
+    until = hub.mine()["until"]
+    iid = hub.call()
+    hub.r.set_response(hub.id["val"], "p1", iid, {"status": "not_coming", "seq": hub.nxt(None), "age_s": 0})
+    out = hub.r.set_response(hub.id["val"], "p2", iid, {"status": "responding", "to": "station", "auto": True,
+                                                        "seq": hub.nxt(None), "age_s": 0}, True)
+    hub.at()
+    hub.wait(10 * MIN)
+    assert out["result"] == "superseded" and out["current"]["status"] == "not_coming"
+    assert hub.mine()["until"] == until and "auto" not in hub.mine()

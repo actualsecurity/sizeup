@@ -1088,8 +1088,8 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     rt = running(app, clock)
     d = Path(rt.system.capture_dir) / "mrrs" / "2026" / "11" / "10"
     d.mkdir(parents=True)
-    # the call is made beside the capture directory and moved in once the test runs: the app's own "p25-ingest" thread
-    # polls every 0.25 s (#986), and a call it found before the start would be no test's (traffic, as it should be)
+    # the call is made beside the capture directory and moved in once the test runs: a call found before the start would
+    # be no test's (traffic, as it should be)
     staged = Path(rt.system.capture_dir).with_name("staged-call")
     staged.mkdir()
     name = "9211-1790954731.970_770181250.1-call_5"
@@ -1099,6 +1099,7 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     (staged / f"{name}.json").write_text(json.dumps(meta))
     assert app.set_talkgroup_tier(9563, "off", "mrrs") is None     # a talkgroup a person switched Off
     assert start(app, keep_min=10) is None
+    rt.ingest.stop()          # this test's scan is the only one from here: with the thread's, both could take the call
     for ext in (".wav", ".json"):                              # the JSON last, as trunk-recorder's own rename
         os.replace(staged / f"{name}{ext}", d / f"{name}{ext}")
     for c in rt.ingest.scan() + rt.ingest.scan():              # the call as its ingest hands it over
@@ -1110,12 +1111,7 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     enc = a_call(PD, name="enc", at=clock.t)
     enc.encrypted = True
     app._call_system(rt, enc)                                  # a call that says it was encrypted: the same
-    # trunk-recorder's own files: gone. The app's own "p25-ingest" thread may have taken the call before this test's
-    # scan did, and drops them on its own time: up to 10 s under a loaded CI runner (#984), never a fixed sleep
-    end = time.monotonic() + 10.0
-    while ((d / f"{name}.wav").exists() or (d / f"{name}.json").exists()) and time.monotonic() < end:
-        time.sleep(0.05)
-    time.sleep(0.3)
+    time.sleep(0.3)                                            # (speech-to-text's thread: time to take what it shouldn't)
     assert not app.said                                        # no speech-to-text
     assert not app.cad.store.q("SELECT * FROM radio_traffic") and not app.store.loose      # no row, no transmission
     assert not list(app.clips_dir.glob("*.wav"))               # no clip
