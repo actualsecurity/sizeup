@@ -1403,7 +1403,7 @@ its own).**
 | `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
 | `PUT /api/v1/me/rig/position` | my rig's newest fixes; the answer says whether to go on |
 | `PUT /api/v1/me/rig/phone` | use this phone for my rig, or "not in the rig" |
-| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392, spec only) |
+| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392) |
 | `GET /api/v1/rigs` | where each unit is now, live or estimated |
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
@@ -1448,7 +1448,7 @@ turned on, with 5 s of margin. An earlier one,
 such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the times of the
 last tap and of the switch, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
 
-**Taking the phone off (#1392, spec only).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
+**Taking the phone off (#1392).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
 my rig with no phone, at any time, on a call or not, whether the Settings switch is on or off. From the chosen phone it
 takes that one off; from another phone of the same person it takes the chosen one off (a lost or old phone). The place
 it gave goes at once, and so does everything the hub noted of it being at the firehouse: a phone chosen later, the same
