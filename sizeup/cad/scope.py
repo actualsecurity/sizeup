@@ -457,8 +457,10 @@ class Scope:
         says otherwise (once: never if that text is there already)."""
         full = getattr(getattr(self.cad, "auto", None), "full", None)
         if full is not None:
-            with self.store.tx() as db:
-                full.move_pages(db, src, dst)
+            try:
+                full.move_pages(src, dst)
+            except Exception as e:  # noqa: BLE001 - the page's label moves whatever this does
+                self.cad.log(f"CAD: full department move: {type(e).__name__}")
         r = self.store.one("SELECT page FROM dispatch_scope WHERE incident_id = ?", (src,))
         if r is None or not r["page"]:
             return

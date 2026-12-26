@@ -2924,8 +2924,6 @@ class Sources:
                     if radio:
                         self.cad.comms.rev += 1
                     self._move_units(db, old, iid, label, now)
-                    if (auto := getattr(self.cad, "auto", None)) is not None:
-                        auto.full.fold(db, old, iid, now)
                 if old and old != iid:
                     o, i = self.store.incident(old), self.store.incident(iid)
                     self.store._event(db, iid, "feed", f"{label}: merged {_ref(o)} into this", at=now)
@@ -2938,9 +2936,21 @@ class Sources:
             if dismiss:
                 self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}", into=iid)
             if fold:
+                self._full_hook("fold", old, iid, now)        # the full department's state, after the merge's write
                 self.cad.radiolog.units_soon(iid)            # the units moved: their radio since dispatch here
             if (dismiss or fold) and pages:
                 self.cad.comms.link_pages(iid, pages)
+
+    def _full_hook(self, name: str, *args) -> None:
+        """A full department rule hook (sizeup/cad/fulldept.py), after the write it follows: its fault is logged and
+        nothing else."""
+        full = getattr(getattr(self.cad, "auto", None), "full", None)
+        if full is None:
+            return
+        try:
+            getattr(full, name)(*args)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: full department {name}: {type(e).__name__}")
 
     def _attached(self, inc: dict, source: str, label: str, rank: int, seen: float) -> None:
         """A note on the incident: this source has it too, how long after (or before) the one that made it."""
@@ -4531,6 +4541,8 @@ class Sources:
                                (card, PAGING, m["ref"], m["into_id"]))
             undo = json.loads(m["undo"] or "{}")
             self._put_back(t, undo)
+            rep = self._report(PAGING, m["ref"])
+            self._full_hook("unmerged", card, m["into_id"], json.loads(rep["data"] or "{}").get("pages") or [] if rep else [])
             with self.store.tx() as db:
                 db.execute("UPDATE page_merges SET merged_at = NULL, merged_by = '', undone_at = ?, undone_by = ? "
                            "WHERE card_id = ? AND into_id = ?", (now, operator or "", card, m["into_id"]))

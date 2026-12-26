@@ -9,7 +9,7 @@ from sizeup.cad.store import CadError
 from sizeup.dispatch import parse
 from sizeup.incidents import IncidentStore
 from tests.test_dispatch_modes import AutoRig
-from tests.test_incident_sources import T0
+from tests.test_incident_sources import T0, FakeFeed
 
 ADDR = "412 Sample Road"
 PC = ["E58", "E60", "E61", "E62", "E63", "E64", "TL2", "R40"]
@@ -533,11 +533,11 @@ def test_a_run_joining_later_waits_its_own_90_s(rig):
 
 def test_a_later_page_naming_a_rig_adds_it_and_takes_nothing_off(rig):
     full(rig)
-    rig.at(90)
+    rig.at(200)
     rig.paged("p2", f"Port Chester Fire Department, Ladder 31, respond to a fire alarm, {ADDR}.")
     rig.tick()
     assert rig.rigs() == sorted([*PC, "L31"])
-    rig.heard("L31", "Ladder 31 responding", T0 + 120, "307-50-call_50-t0")
+    rig.heard("L31", "Ladder 31 responding", T0 + 230, "307-50-call_50-t0")
     rig.tick()
     assert "L31" in rig.rigs() and "TL2" not in rig.rigs()      # it moved: the pair's swap
 
@@ -642,7 +642,7 @@ def test_never_when_a_person_put_a_rig_on_first(rig):
     assert rig.rigs() == ["E60"]
 
 
-def test_a_newer_set_undone_gives_the_older_call_its_rigs_back(rig):
+def test_a_newer_set_undone_leaves_the_older_call_as_it_is(rig):
     rig.person("R40", "OS")
     full(rig)
     rig.at(300)
@@ -651,12 +651,12 @@ def test_a_newer_set_undone_gives_the_older_call_its_rigs_back(rig):
     rig.paged("p9", PAGE.replace(ADDR, "88 Invented Avenue"), new=True)
     assert "E60" in rig.rigs("B1") and "E60" not in rig.rigs()
     assert len([t for t in rig.lines() if "reassigned" in t]) == 1
+    older = rig.rigs()
     step = next(s for s in rig.inc("B1")["auto"]["steps"] if s["kind"] == "full")
     rig.cad.auto_undo(rig.iid("B1"), {"step": step["id"], "operator": "Lt. Test"})
     rig.tick()
-    assert rig.rigs("B1") == []
-    assert rig.rigs() == sorted(set(PC) - {"R40"} | {"R41"})
-    assert rig.cad.store.unit(rig.uid("E60"))["assumed"] is True
+    assert rig.rigs("B1") == [] and rig.rigs() == older
+    assert len([t for t in rig.lines() if "reassigned" in t]) == 1
 
 
 def test_mutual_aid_said_in_words_gets_nothing(rig):
@@ -762,3 +762,191 @@ def test_a_rig_a_person_took_off_the_kept_call_is_not_brought_back_by_a_fold(rig
     rig.poll()
     rig.tick()
     assert sdept(rig, kept) == sorted(set(PC) - {"E60"}) and rig.status("E60") == "AV"
+
+
+# -- the second review ---------------------------------------------------------------------------------------------
+
+
+def _boom(*a, **kw):
+    raise RuntimeError("full department broken")
+
+
+@pytest.mark.parametrize("broken", ["hand_rigs", "first_rigs", "note_reports", "page_read", "sweep", "release"])
+def test_a_fault_here_stops_no_page_county_update_close_or_person(rig, monkeypatch, broken):
+    if broken == "hand_rigs":
+        rig.cad.store.db.execute("DROP TABLE hand_rigs")
+    else:
+        monkeypatch.setattr(rig.cad.auto.full, broken, _boom)
+    rig.county()
+    iid = rig.iid()
+    rig.at(34)
+    rig.paged()
+    assert rig.cad.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND source = 'paging'", (iid,))
+    rig.at(60)
+    rig.change_(location="414 Sample Road")
+    assert rig.cad.store.incident(iid)["address"] .startswith("414 Sample")
+    rig.person("E59", "DP", incident_id=iid)
+    assert "E59" in rig.on_call()
+    rig.person("E59", "AV")
+    rig.at(600)
+    rig.change_(times={"dispatched": T0, "in_service": T0 + 590})
+    assert rig.cad.store.incident(iid)["status"] == "closed"
+
+
+@pytest.mark.parametrize("broken", ["fold", "move_pages"])
+def test_a_fault_in_a_merge_hook_never_stops_the_merge_or_the_feed(rig, monkeypatch, broken):
+    full(rig)
+    old = rig.iid()
+    monkeypatch.setattr(rig.cad.auto.full, broken, _boom)
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue")
+    kept = rig.iid("B1")
+    rig.at(70)
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("DPT239",), aliases=["A1"],
+                 times={"dispatched": T0 + 60})
+    rig.poll()
+    assert rig.cad.store.incident(old)["status"] == "closed"
+    rig.change_("B1", location="90 Invented Avenue")
+    assert rig.cad.store.incident(kept)["address"].startswith("90 Invented")
+    rig.cad.scope.move(old, kept)
+
+
+def test_a_set_taken_off_stays_off_when_the_county_event_carries_on_as_another(rig):
+    full(rig)
+    old = rig.iid()
+    step = rig.step("full")
+    rig.cad.auto_undo(old, {"step": step["id"], "operator": "Lt. Test"})
+    rig.person("E59", "OS", incident_id=old)                    # worked: the merge keeps it
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue")
+    rig.at(70)
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("DPT239",), aliases=["A1"],
+                 times={"dispatched": T0 + 60})
+    rig.poll()
+    assert rig.cad.store.incident(old)["status"] != "closed"
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs("B1") == []
+
+
+def test_the_announcement_repeated_as_another_page_still_narrows(rig):
+    full(rig)
+    rig.at(90)
+    rig.paged("p2", PAGE_UNITS)
+    rig.tick()
+    assert rig.rigs() == ["E60", "L31"]
+
+
+def test_mutual_aid_said_on_the_page_gets_nothing(rig):
+    rig.county()
+    rig.at(34)
+    rig.paged(text=f"Port Chester Fire Department, respond mutual aid to a fire alarm, {ADDR}.")
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_the_countys_first_minute_is_the_creation(rig):
+    rig.county(units=())
+    rig.at(30)
+    rig.change_(units=("DPT239", "E60"))
+    rig.at(40)
+    rig.paged()
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+
+
+def test_a_rig_listed_after_the_first_minute_signed_on(rig):
+    rig.county(units=())
+    rig.at(90)
+    rig.change_(units=("DPT239", "E60"))
+    rig.paged()
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+
+
+def test_an_untyped_page_of_a_roles_tones_alone_gets_nothing_later_either(rig):
+    rig.county()
+    rig.at(34)
+    rig.monitor = IncidentStore({"Port Chester FD", "Port Chester · Fire"}, geocode=lambda d: None)
+    rig.cad.monitor_names |= {"Port Chester · Fire"}
+    rig.paged(text=f"Call headquarters about {ADDR}.", depts=CHIEFS)
+    assert rig.cad.store.one("SELECT 1 AS x FROM auto_full_pages WHERE incident_id = ?", (rig.iid(),))
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_an_unmerged_page_takes_its_reading_with_it(rig):
+    rig.paged(text="Port Chester Fire Department, Engine 60, Ladder 31, respond to a fire alarm, 7 Made Up Lane.")
+    [card] = [i["id"] for i in rig.incidents()]
+    rig.at(20)
+    rig.county(location="400 Sample St")
+    iid = rig.iid()
+    assert iid != card
+    rig.cad.sources.merge_page(card, iid, "Lt. Test")
+    rig.tick()
+    assert "E58" not in rig.rigs()
+    rig.at(60)
+    rig.cad.sources.unmerge_page(card, "Lt. Test")
+    rig.at(200)
+    rig.tick()
+    assert "E58" in rig.rigs()
+
+
+def test_two_towns_a_narrowed_departments_rigs_are_never_put_back(rig):
+    iid = two_towns(rig, ("DPT239",), ("DPT266",))
+    rig.at(120)
+    rig.tick()
+    assert sdept(rig, iid) == sorted([*PC, "L30"])
+    rig.paged(text="Port Chester Fire Department, Engine 60, respond to a fire alarm, I 999 southbound mile marker 12.6.")
+    assert sdept(rig, iid) == ["E60", "L30"]
+    rig.paged(text="Port Chester Fire Department, full department, respond to a fire alarm, I 999 southbound mile marker 12.6.")
+    rig.at(200)
+    rig.tick()
+    assert sdept(rig, iid) == ["E60", "L30"]
+
+
+def test_a_later_pages_tones_narrow_no_department(rig):
+    iid = two_towns(rig, ("DPT239",), ("DPT266",))
+    rig.paged(text="Port Chester Fire Department, Engine 60, respond to a fire alarm, I 999 southbound mile marker 12.6.")
+    rig.at(130)
+    rig.tick()
+    assert "L30" in sdept(rig, iid)
+    rig.at(200)
+    rig.paged("p2", "Rye Brook Fire Department, Engine 14, respond to a fire alarm, I 999 southbound mile marker 12.6.",
+              depts=("Rye Brook FD",))
+    rig.tick()
+    assert "L30" in sdept(rig, iid)
+
+
+def test_the_lesser_feeds_first_version_never_decides_over_the_ruling_feeds(tmp_path):
+    rig = R(tmp_path, FakeFeed("county", "County feed", rank=1), FakeFeed("mirror", "Mirror feed", rank=2))
+    county, mirror = rig.feeds
+    mirror.put("M1", type="ALARM/COMM", location=ADDR, units=("DPT239", "E60"), times={"dispatched": T0})
+    rig.poll()
+    rig.at(20)
+    county.put("A1", type="ALARM/COMM", location=ADDR, units=("DPT239",), times={"dispatched": T0})
+    rig.poll()
+    assert len(rig.incidents()) == 1
+    rig.at(34)
+    rig.paged()
+    rig.tick()
+    assert set(PC) <= set(rig.rigs())
+
+
+def test_the_sweeps_cost(rig):
+    for n in range(10):
+        rig.county(eid=f"A{n}", location=f"{100 + n} Sample Road")
+    rig.at(100)
+    rig.tick()
+    rig.tick()                                                   # (the look after its own writes)
+    seen: list[str] = []
+    rig.cad.store.db.set_trace_callback(lambda q: seen.append(q) if q.lstrip()[:6].upper() in ("SELECT", "WITH a") else None)
+    rig.tick()
+    assert seen == []                                            # nothing changed: no query at all
+    rig.cad.store.rev += 1                                       # something did: one look at everything
+    rig.tick()
+    rig.cad.store.db.set_trace_callback(None)
+    assert len(seen) < 60, len(seen)

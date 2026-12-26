@@ -235,6 +235,7 @@ class Cad:
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)
+        self.store.log = log
         for m in self.store.migrated:
             log(f"CAD: {m}")
         if s.audio_dir:

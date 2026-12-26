@@ -97,7 +97,7 @@ import re
 from sizeup.cad.fulldept import FullDept
 from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
-from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked
+from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, assumed
 
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
@@ -285,9 +285,9 @@ class AutoDispatch:
         try:
             with self._lock:
                 first = self._on_feed(iid)
-                self.full.note_reports(iid)              # whom each report's first version named (fulldept.py)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        self._note_reports(iid)                          # the creation's version of each report (fulldept.py)
         self.sweep()                                     # full department rigs (fulldept.py)
         if first:                                        # the radio log's backfill: after, outside the lock (M3)
             self.cad.radiolog.backfill_soon(iid)
@@ -459,11 +459,11 @@ class AutoDispatch:
         from sizeup.radio.tones import base_name
         return base_name(name) in set(self.cad.s.monitor_departments) | set(self.cad.monitor_names)
 
-    def _ours(self) -> dict[str, dict]:
+    def _ours(self, everyone: list[dict] | None = None) -> dict[str, dict]:
         """A feed's unit code as written -> our board unit (the fire response: PCFD and the joint response): the board
         code or its spoken name, exactly (spaces, dashes and case aside), or an alias. Nothing looser (M1). Never a
         department entry (#370)."""
-        units = [u for u in self.store.units() if u["response"] == "fire" and u["board"]]
+        units = [u for u in (self.store.units() if everyone is None else everyone) if u["response"] == "fire" and u["board"]]
         out: dict[str, dict] = {}
         for u in units:
             for k in (_key(u["name"]), _key(u["spoken"])):
@@ -611,6 +611,13 @@ class AutoDispatch:
         except Exception as e:  # noqa: BLE001 - the accept stands whatever this does
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
         self.sweep()
+
+    def _note_reports(self, iid: int) -> None:
+        try:
+            with self._lock:
+                self.full.note_reports(iid)
+        except Exception as e:  # noqa: BLE001 - the report stands whatever this does
+            self.log(f"CAD: full department: {type(e).__name__}")
 
     def sweep(self) -> None:
         """The full department rigs looked at again (fulldept.py): after anything that may change them, and on the
@@ -861,7 +868,11 @@ class AutoDispatch:
         ours = self._ours()
         L = self.store.lists
         keys = {_key(n) for n in listed or []}
-        released = self.full.release(iid, t, op, label)  # full department rigs never heard from never hold it
+        try:                                             # full department rigs never heard from never hold it
+            released, broke = self.full.release(iid, t, op, label), False
+        except Exception as e:  # noqa: BLE001 - the county's in service goes on whatever this does
+            self.log(f"CAD: full department: {type(e).__name__}")
+            released, broke = [], True                   # (its rigs then hold nothing: the close releases them)
         for r in self.store.q("SELECT u.id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
                               "WHERE a.incident_id = ? AND a.cleared_at IS NULL ORDER BY a.id", (iid,)):
             on_list = any(ours.get(k, {}).get("id") == r["id"] for k in keys)
@@ -879,7 +890,7 @@ class AutoDispatch:
                     released.append(sid)
         if self._hydrants_hold(iid, t, op, label):      # the units it lists released; the call itself stays open
             return
-        blocking = self._blocking(iid)
+        blocking = self._blocking(iid, skip_assumed=broke)
         if blocking:
             if not self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close?' AND ref = ?",
                                   (iid, str(t))):
@@ -888,10 +899,10 @@ class AutoDispatch:
             return
         self._do_close(iid, t, op, label, released)
 
-    def _blocking(self, iid: int) -> list[str]:
+    def _blocking(self, iid: int, skip_assumed: bool = False) -> list[str]:
         return [r["name"] for r in self.store.q(
             "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL "
-            "ORDER BY a.id", (iid,))]
+            + (f"AND NOT {assumed('a')} " if skip_assumed else "") + "ORDER BY a.id", (iid,))]
 
     def _do_close(self, iid: int, t: float, op: str, label: str, released=()) -> None:
         """Closed; the step remembers the units the close released and those this in service released (released: their
