@@ -13,7 +13,7 @@
 
 const S = {
   section: null, list: store("sizeup.cad.settings.list") || "event_types",
-  data: null, sig: "", sigLive: "", loading: false, again: null, deferred: false, pressDeferred: false, deferFresh: false, pressing: 0, msgT: null,
+  data: null, sig: "", sigLive: "", loading: false, again: null, waiting: [], deferred: false, pressDeferred: false, deferFresh: false, pressing: 0, msgT: null,
   boardsOpen: null, audit: "", auditRows: null, auditFor: "", admin: null, importing: null, common: null,
   previewT: null, previewSeq: 0, tsOpen: new Set(), ftDraft: null,
   saved: "", pressT: null, refreshDue: false,                            // the section a save of ours just changed; the press's time limit
@@ -420,7 +420,7 @@ function sSigs(d, sec) {           // [the section's settings, those and what mo
 async function sLoad(opts = {}) {
   if (S.loading) {
     S.again = { must: !!((S.again && S.again.must) || opts.must), fresh: !!((S.again && S.again.fresh) || opts.fresh) };
-    return;
+    return new Promise((done) => S.waiting.push(done));       // (read after the one in flight: a caller waits for it)
   }
   S.loading = true;
   if (cad.state) S.seenSettingsRev = cad.state.settings_rev;       // (sHook: read again when it moves)
@@ -443,6 +443,7 @@ async function sLoad(opts = {}) {
   } finally {
     S.loading = false;
     if (S.again) { const again = S.again; S.again = null; sLoad(again); }
+    else S.waiting.splice(0).forEach((done) => done());
   }
 }
 // No redraw (nothing in the section's settings changed, or it waits for a field): what is read apart from the settings

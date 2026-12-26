@@ -240,6 +240,30 @@ def test_add_opens_the_new_person(site, browser):  # noqa: F811
     pg.context.close()
 
 
+def test_a_save_while_the_settings_are_being_read_waits_for_the_newer_read(site, browser):  # noqa: F811
+    people(site)
+    pg = open_page(browser, site, "/cad#settings/app/users/people", PLATFORM, [])
+    held = []
+
+    def settings(route):
+        if held:
+            return route.continue_()
+        held.append((route, route.fetch()))             # the settings as they were before the add
+
+    pg.route(site.base + "/api/cad/settings", settings)
+    pg.evaluate("void sLoad()")
+    pg.wait_for_timeout(200)
+    pg.fill("#s-users form.s-add input[aria-label=Name]", "Robin Sample")
+    pg.click("#s-users form.s-add button")
+    pg.wait_for_timeout(500)                            # the add is answered; the older read is still out
+    route, before = held[0]
+    route.fulfill(response=before)
+    pg.wait_for_function("/#settings\\/app\\/users\\/\\d+$/.test(location.hash)")
+    assert pg.input_value("#s-users input[aria-label=Name]") == "Robin Sample"
+    assert pg.errors == []
+    pg.context.close()
+
+
 def test_revoke_posts_the_phone_and_reads_again(site, browser):  # noqa: F811
     ids = people(site)
     pg = open_page(browser, site, f"/cad#settings/app/users/{ids[JORDAN]}", APP, sample_phones())
