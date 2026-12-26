@@ -271,6 +271,9 @@ class Preplan:
     def shown(self, p: dict, now: float) -> dict:
         out = {k: p[k] for k in ("id", "kind", "label", "note", "lat", "lon", "level", "priority", "bldg_key", "addr_label",
                                  "building_ref", "link", "created_at", "updated_at", "review_by", "version")}
+        out["building_ref"] = self.cad.own_buildings.ref_of(p)       # (ours, when it stands in one: #1181)
+        if p["building_ref"] and out["building_ref"] is None:
+            out["link"] = "call" if p["bldg_key"] else "point"
         out["active"] = bool(p["active"])
         out["review_due"] = p["review_by"] is not None and p["review_by"] <= now
         out["by"] = who(p["updated_by"] or p["created_by"])
@@ -396,7 +399,7 @@ class Preplan:
         from sizeup.cad.export import _csv, ts
         rows = self.store.q("SELECT * FROM preplan_points WHERE active = 1 ORDER BY addr_label, id")
         out = [[r["addr_label"], KINDS.get(r["kind"], r["kind"]), r["label"], r["note"], r["level"] or "",
-                PRIORITIES.get(r["priority"], ""), f"{r['lat']:.6f}", f"{r['lon']:.6f}", r["link"], r["building_ref"] or "",
+                PRIORITIES.get(r["priority"], ""), f"{r['lat']:.6f}", f"{r['lon']:.6f}", r["link"], self.cad.own_buildings.ref_of(r) or "",
                 ts(r["review_by"]) if r["review_by"] else "", who(r["updated_by"]), ts(r["updated_at"])] for r in rows]
         return _csv(["Building", "Kind", "Label", "Note", "Level", "Priority", "Lat", "Lon", "Linked", "Footprint",
                      "Review by", "By", "Changed"], out), len(rows)
@@ -652,6 +655,7 @@ class Preplan:
             a = BY_SPOT
         elif ctx and ctx.get("ref") and (a["link"] == "call" or a["building_ref"] is None):
             a = {**a, "building_ref": ctx["ref"]}
+        a = {**a, "building_ref": self.cad.own_buildings.stored(a["building_ref"], lat, lon)}
         op = str(body.get("operator") or "")[:320]
         now = self.cad.clock()
         author, key = body.get("_author") or None, body.get("_key") or None      # the app's (never a page's body)
@@ -711,7 +715,8 @@ class Preplan:
                 if moved:
                     f.update(site_lat=None, site_lon=None)
                 a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
-                f.update(bldg_key=a["bldg_key"], addr_key=a["addr_key"], building_ref=a["building_ref"], link=a["link"],
+                f.update(bldg_key=a["bldg_key"], addr_key=a["addr_key"], link=a["link"],
+                         building_ref=self.cad.own_buildings.stored(a["building_ref"], lat, lon),
                          addr_label=a["addr_label"][:200])
         changes = {k: v for k, v in f.items() if p[k] != v}
         now = self.cad.clock()

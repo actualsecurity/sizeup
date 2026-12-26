@@ -972,6 +972,8 @@ class Gis:
         self.rev += 1
         self.status[key]["rev"] = self.rev
         self._bytes.pop(key, None)
+        if key in self.merges:
+            self.merges[key].county_changed()
 
     # -- the disk cache --------------------------------------------------------------------------------------
 

@@ -262,6 +262,7 @@ class PreplanDocs:
         out = {k: d[k] for k in ("id", "kind", "title", "floor", "mime", "bytes", "pages", "page", "plan_w", "plan_h",
                                  "bldg_key", "addr_label", "building_ref", "lat", "lon", "created_at", "updated_at",
                                  "aligned_at", "at_lat", "at_lon", "heading", "note", "version")}
+        out["building_ref"] = self.cad.own_buildings.ref_of(d)       # (ours, when it stands in one: #1181)
         out["corners"] = json.loads(d["corners"]) if d["corners"] else None
         out["plan"] = bool(d["plan"])
         out["admin_only"] = bool(d["admin_only"])
@@ -294,7 +295,8 @@ class PreplanDocs:
                 if r["id"] in seen or (bldg_key and r["bldg_key"]):
                     continue
                 # the footprint the pin is in (or nearest) when both have one; else by distance
-                if (r["building_ref"] == ref) if (ref and r["building_ref"]) else (
+                mine = self.cad.own_buildings.ref_of(r)
+                if (mine == ref) if (ref and mine) else (
                         r["lat"] is not None and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M):
                     r["nearby"] = True
                     rows.append(r)
@@ -653,7 +655,7 @@ class PreplanDocs:
                 "title, floor, mime, bytes, sha256, pages, page, plan, plan_w, plan_h, admin_only, active, created_by, "
                 "created_at, updated_by, updated_at, note, at_lat, at_lon, heading, author, client_key) VALUES (?, ?, ?, ?, "
                 "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ref, a["bldg_key"], a["addr_key"], a["building_ref"], a["link"], (a["addr_label"] or "")[:200], lat, lon,
+                (ref, a["bldg_key"], a["addr_key"], self.cad.own_buildings.stored(a["building_ref"], lat, lon), a["link"], (a["addr_label"] or "")[:200], lat, lon,
                  cell_of(lat, lon) if lat is not None else None, f["kind"], f["title"], f["floor"], mime, len(clean),
                  hashlib.sha256(clean).hexdigest(), p["pages"], p["page"], p["plan"], p["plan_w"], p["plan_h"],
                  f.get("admin_only", 0), PENDING, op, now, op, now, f.get("note", ""), place.get("at_lat"),

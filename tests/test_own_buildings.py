@@ -147,6 +147,7 @@ def test_a_county_refresh_is_a_decision_never_applied(town):
         town.gis.data["buildings"], town.gis._boxes["buildings"] = new.data["buildings"], new._boxes["buildings"]
         with town.gis._lock:
             town.gis._changed("buildings")
+        town.own_buildings.settle()
 
     refresh()
     assert outlines_of(town) == [ours["ref"].split("/")[1]]           # the same buildings without ids: nothing to decide
@@ -254,14 +255,15 @@ def test_the_apps_points_follow_edit_merge_split_retire_and_undo(v1, cad):
 
     edited = do("edit", ref="buildings/7100", geometry=big(A), name="Sample Hall", addresses=["104 Example Ave"])
     assert (labels(v1, spot(A)), labels(v1, spot(B))) == (at_a, at_b)
-    assert cad.store.one("SELECT building_ref FROM preplan_points WHERE label = 'point A'")["building_ref"] \
-        == edited["buildings"][0]["ref"]
+    at = cad.store.one("SELECT * FROM preplan_points WHERE label = 'point A'")
+    assert cad.preplan.shown(dict(at), cad.clock())["building_ref"] == edited["buildings"][0]["ref"]
+    assert at["building_ref"] == "buildings/7100"              # (the row keeps the county's)
 
     merged = do("merge", sources=[target(edited), {"ref": "buildings/7102"}])
     assert (labels(v1, spot(A)), labels(v1, spot(B))) == (both, both)
 
     parts = do("split", source=target(live(merged)[0] and merged),
-               parts=[{"geometry": big(A), "addresses": ["100 Example Ave"]},
+               parts=[{"geometry": big(A), "addresses": ["100 Example Ave", "104 Example Ave"]},
                       {"geometry": big(B), "addresses": ["102 Example Ave"]}])
     assert (labels(v1, spot(A)), labels(v1, spot(B))) == (at_a, at_b)
     south, north = live(parts)
@@ -310,6 +312,7 @@ def test_something_added_at_a_building_not_drawn_yet_is_still_there_once_it_is(v
     assert cad.own_buildings.listing("provisional", "dispatcher")["spots"][0]["points"] == 1
     out = act(cad, "edit", id=made["id"], version=1, geometry=big(n))
     assert labels(v1, spot(n)) == (["by spot", "keyed"], ["by spot"])
-    assert cad.store.one("SELECT building_ref FROM preplan_docs")["building_ref"] == out["buildings"][0]["ref"]
+    doc = dict(cad.store.one("SELECT * FROM preplan_docs"))
+    assert cad.preplan_docs.shown(doc)["building_ref"] == out["buildings"][0]["ref"] and doc["building_ref"] is None
     act(cad, "undo", change=out["change"])
     assert labels(v1, spot(n)) == (["by spot", "keyed"], ["by spot"])

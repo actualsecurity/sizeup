@@ -18,7 +18,7 @@ county: [ref], decision, created_by, created_at, updated_by, updated_at}`
 
 | path | answer |
 |---|---|
-| `?state=` (empty \| `live` \| `provisional` \| `retired` \| `decision` \| `all`) | `{buildings, decisions, gen, county_loaded}`; `provisional` adds `spots: [{lat, lon, points, documents}]`: added in the app "not on the map" |
+| `?state=` (empty \| `live` \| `provisional` \| `retired` \| `decision` \| `all`) | `{buildings, decisions, gen, county_loaded}` (right after a county refresh `decisions` can lag by the rebuild); `provisional` adds `spots: [{lat, lon, points, documents}]`: added in the app "not on the map" |
 | `/<id>` | `{building, gen}` |
 | `/at?lat=&lon=` or `?ref=` | `{building, county, gen}`: ours, or `county: {ref, geometry, height_ft, addresses}`, or neither |
 | `/history?id=` | `{changes: [{id, at, by, op, buildings, moved, undone_at, undone_by, can_undo}]}`, newest first, at most 200 |
@@ -32,7 +32,7 @@ here), `lat`, `lon`. `null` clears `height_ft` / `floors`.
 
 | op | body |
 |---|---|
-| `add` | fields; `geometry`, or `lat`, `lon` and `name` or `addresses` (provisional) |
+| `add` | fields; `geometry`, or `lat`, `lon` and `name` or `addresses` (provisional); `key` (below) |
 | `edit` | target + fields. Giving a provisional one a `geometry` makes it live |
 | `retire` | target |
 | `restore` | `{id, version}` of a retired one |
@@ -46,17 +46,32 @@ Answer: `{ok, change, buildings: [every building touched], moved: {points, docum
 changed since, left as they are). Preview: `{preview, op, buildings, moves: [{kind, id, from, to}], follows: {points,
 documents, notes, calls}}`; a building not made yet has `id: null` and `ref: "buildings/own--1"`, `own--2` ...
 
-What follows a building: pre-plan points and documents are re-linked (`building_ref`). Premise notes, earlier calls
-and address keys stay as written and are read from every address of the building. Only a split changes a row's address:
-one standing in a part that does not list it.
+**A retried add.** Send `key` (any new text to 64 characters, one per building the person makes) with `add`, and the
+same one on every retry. A repeat answers with that building and `repeat: true` and makes nothing.
+
+**A split's addresses.** Each address of the source has to be listed by a part (or be in `unlink`). One with its own
+address point inside exactly one part is that part's without saying. A lot's address is never guessed: the answer is
+400 `{error, assign: [label]}`; ask which part has each and send again with `addresses` on the parts. A part takes the
+source's name, notes, height and floors unless it gives its own (`""` or `null` clears).
+
+What follows a building: a pre-plan point or document is read with the building of ours it lies in (`building_ref`),
+else the county's it names; a retired one's read with none. Premise notes, earlier calls and address keys stay as
+written and are read from every address of the building, except an address that two buildings of ours list. A lot's
+address is not given to one building while another county building stands on the lot. A split re-keys a row standing in a
+part that does not list its address. An undo (and `take: "theirs"`) re-keys what was added since by where it lies.
+
+A county building is hidden only while it is the outline that was put under ours. One the county redraws much
+differently, fuses with its neighbours or adds there is shown as well, with a `decision`; `ours` hides what `now` lists.
 
 ## Errors
 
 | status | body | when |
 |---|---|---|
-| 400 | `{error}` | bad field or geometry; the outline covers another building (merge instead); county layer not loaded |
+| 400 | `{error}` | bad field or geometry; the outline covers another building (merge instead); an undo where a newer building stands; more addresses or notes than the limit after a merge; county layer not loaded |
+| 400 | `{error, assign: [label]}` | a split that can't tell which part has an address |
 | 403 | `{error}` | not an app admin |
 | 409 | `{error, conflict: true, id?, version?}` | changed since it was read (ours, or the county's ref): read it again |
 
-Limits: 16 polygons, 8 rings each, 500 points in all, no crossing edges, 4 to 200,000 m², within 1 km, in our area;
-`height_ft` 3 to 1500; `floors` 1 to 120; `name` 80, `notes` 1000 characters; 20 addresses.
+Limits: 16 polygons, 8 rings each, 500 points in all, no crossing edges, holes inside their outline, 4 to 200,000 m², within 1 km, in our area;
+`height_ft` 3 to 1500; `floors` 1 to 120; `name` 80, `notes` 1000 characters; 200 addresses (nothing is ever cut to fit).
+The limits are the same for a drawn outline and for a merge's.

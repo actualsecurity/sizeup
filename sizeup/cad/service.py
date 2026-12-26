@@ -533,6 +533,7 @@ class Cad:
         self._gis = gis
         if hasattr(gis, "merges"):
             gis.merges["buildings"] = self.own_buildings
+            self.own_buildings.county_changed()
 
     @classmethod
     def from_config(cls, cfg, geocoder=None, log=print) -> Cad:

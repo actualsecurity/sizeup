@@ -21,7 +21,8 @@ def find(cad, lat: float, lon: float, row: dict | None = None) -> dict:
            "label": a["addr_label"]}
     # in no outline: one of ours that has none to show (retired: it stood here; provisional: not drawn yet) is still the
     # building, so what is kept there is read and added to, never the neighbour's
-    if match != "inside" and (r := cad.own_buildings.unmapped(lat, lon)) is not None:
+    if match != "inside" and (r := cad.own_buildings.unmapped(lat, lon)) is not None \
+            and (r["state"] == "retired" or match == "none"):      # (a spot never wins over an outline near by)
         at = r["addresses"][0] if r["addresses"] else {"bldg_key": "", "addr_key": None, "label": r["name"]}
         return {"match": "none", "outline": None, "ref": None, "bldg_key": at["bldg_key"], "addr_key": at["addr_key"],
                 "label": at["label"]}
