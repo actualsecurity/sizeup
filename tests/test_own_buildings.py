@@ -8,13 +8,16 @@ import json
 import pytest
 
 from sizeup.cad import buildings
+from sizeup.cad.api import CadApi
 from sizeup.cad.ownbuildings import Conflict
 from sizeup.cad.store import CadError
+from sizeup.cloud.access import Identity
 from tests.test_api_v1_reads import LON as SITE_LON
 from tests.test_api_v1_site import add_doc, add_point, cad as site_cad, get_site, v1  # noqa: F401 - fixtures
 from tests.test_cad import make_cad
 from tests.test_preplan import DLAT, LON, fake_gis, lat_of, square
 from tests.test_address_history import fake_geocode
+from tests.test_roles import CASEY, JORDAN, VAL, call, people
 
 cad = site_cad                                   # the app's fixture: a CAD with a document store
 
@@ -185,6 +188,35 @@ def test_notes_and_earlier_calls_are_read_from_every_address_of_a_merged_buildin
     assert [r["id"] for r in town.addrs.building(key, None, None, "example ave|port chester")] == [old]
     act(town, "undo", change=out["change"])
     assert town.premise._at(key, None, None) == [] and outlines(town) == ["7100", "7102"]
+
+
+# -- the API --------------------------------------------------------------------------------------------------------------
+
+def test_the_routes_admins_change_everyone_reads(town):
+    people(town)
+    api = CadApi(town)
+    body = {"ref": ref_of(town, 100), "name": "Sample Hall"}
+    for who in (VAL, JORDAN):
+        assert call(api, "/api/cad/buildings/edit", body, who)[0] == 403
+        assert call(api, "/api/cad/buildings/preview", {"op": "edit", **body}, who)[0] == 403
+    status, out = call(api, "/api/cad/buildings/edit", body, CASEY)
+    assert status == 200, out
+    bid = out["buildings"][0]["id"]
+    status, out2 = call(api, "/api/cad/buildings/edit", body, CASEY)
+    assert status == 409 and (out2["id"], out2["version"], out2["conflict"]) == (bid, 1, True)
+    def get(path):
+        code, raw, *_ = api.get(path, "", Identity(email=VAL))
+        return code, json.loads(raw)
+    for path in ("/api/cad/buildings", f"/api/cad/buildings/{bid}", "/api/cad/buildings/history"):
+        assert get(path)[0] == 200
+    changes = get("/api/cad/buildings/history")[1]["changes"]
+    assert [(c["op"], c["buildings"], c["can_undo"]) for c in changes] == [("edit", [bid], True)]
+    assert changes[0]["by"] and "@" not in changes[0]["by"]
+    assert town.store.q("SELECT * FROM settings_audit WHERE section = 'buildings'")
+    assert [r["summary"] for r in town.store.q("SELECT summary FROM user_activity WHERE summary LIKE 'Buildings%'")] \
+        == [f"Buildings: edit {bid}"]
+    assert call(api, "/api/cad/buildings/undo", {"change": changes[0]["id"]}, CASEY)[0] == 200
+    assert outlines(town) == ["7100", "7102"]
 
 
 # -- the app: what is kept at a place never vanishes from it (#1327) ----------------------------------------------------

@@ -74,6 +74,7 @@ GET  /api/cad/preplan?bbox=w,s,e,n | incident=<id> | where=<address> | (all=1)
                                           of those, every point: admins. ETag (304); restricted kinds per person
 GET  /api/cad/preplan/where?lat=&lon=&incident_id= | where= | point=&link=
                                           the editor's: the building a point there belongs to (dispatchers and admins)
+GET  /api/cad/buildings..., POST /api/cad/buildings/<op>: the department's own buildings (#1181): docs/buildings-api.md
 GET  /api/cad/preplan.csv                 every active point: admins only (ADMIN_READS); in the person's activity
 POST /api/cad/preplan                     {kind, lat, lon, label?, note?, level?, priority?, review_by?, incident_id |
                                           where?, link?: auto | building | call | point}
@@ -512,6 +513,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.cad import airport, profiles
 from sizeup.cad import hydrants as hydrants_mod
+from sizeup.cad.ownbuildings import Conflict as BuildingConflict
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.service import Cad
 from sizeup import rbac
@@ -534,6 +536,8 @@ SUGGEST = re.compile(r"/api/cad/incident/(\d{1,9})/units")
 HERE = re.compile(r"/api/cad/incident/(\d{1,9})/here")                          # History here (#403)
 PREMISE = re.compile(r"/api/cad/premise(?:/(\d{1,9})(?:/(ack))?)?")              # premise notes (#403)
 PREPLAN = re.compile(r"/api/cad/preplan(?:/(\d{1,9}))?")                         # pre-plan points (#456)
+BUILDINGS = re.compile(r"/api/cad/buildings/(add|edit|retire|restore|merge|split|decide|undo|preview)")   # #1181
+BUILDING = re.compile(r"/api/cad/buildings(?:/(\d{1,9}|at|history))?")
 DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                       # site documents (#459)
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
 NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
@@ -623,6 +627,7 @@ WRITES = (
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
     (re.compile(r"/api/cad/radio-id"), "dispatch"),                          # who a new FG1 radio is (#163)
+    (BUILDINGS, "app"),                                                     # the department's own buildings (#1181)
     (PREMISE, "dispatch"),                                                  # premise notes: add, edit, expire, seen (#403)
     (PREPLAN, "dispatch"),                                                  # pre-plan points: add, edit, move, delete (#456)
     (DOCS, "dispatch"),                                                     # site documents: upload, edit, align, delete (#459)
@@ -838,6 +843,14 @@ def _premise(m, b, o, c):
     return f"Edited address note {nid}: {', '.join(k for k in b if k not in ('operator', 'action', '_may')) or 'nothing'}", ""
 
 
+def _buildings(m, b, o, c):
+    """One of our own buildings (#1181): what was done, and to which; never its name or address."""
+    if m.group(1) == "preview":
+        return None
+    ids = ", ".join(str(x["id"]) for x in (o or {}).get("buildings") or [])
+    return f"Buildings: {m.group(1)} {ids}".strip(), ""
+
+
 def _preplan(m, b, o, c):
     """A pre-plan point (#456): its number and kind, never its label, note, building or point (the server log has this
     line; the Settings audit log has the rest)."""
@@ -959,6 +972,7 @@ DOES = (
         (o.get("linked") or [""])[0])),
     (PREMISE, _premise),
     (PREPLAN, _preplan),
+    (BUILDINGS, _buildings),
     (DOCS, _docs),
     (HYDRANT, _hydrant),
     (NOTIF_KIND, lambda m, b, o, c: (f"Notification sub-type: {_clip(b.get('kind'), 24) or 'from the rules'}",
@@ -1194,6 +1208,20 @@ class CadApi:
             return 200, csv_rows(out["rows"], self.cad.lists), "text/csv; charset=utf-8", {
                 "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
         return _json(200, out)
+
+    def _buildings_get(self, what: str | None, q: dict, who) -> tuple:
+        """GET /api/cad/buildings(?state=), /<id>, /at?lat=&lon= | ref=, /history?id= (docs/buildings-api.md): anyone
+        signed in."""
+        own = self.cad.own_buildings
+        if what is None:
+            out = own.listing((q.get("state") or [""])[0][:20], self._may(who))
+        elif what == "at":
+            out = own.at(q)
+        elif what == "history":
+            out = own.history(q)
+        else:
+            out = own.one(int(what))
+        return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
 
     def _preplan(self, path: str, query: str, who) -> tuple:
         """GET /api/cad/preplan(?bbox= | incident= | where= | all), /preplan/where (the editor's: dispatchers and admins)
@@ -1751,6 +1779,8 @@ class CadApi:
                 return _json(200, self.cad.alarms_page())
             if path in ("/api/cad/search", "/api/cad/search.csv"):
                 return self._search(parse_qs(query), who, csv=path.endswith(".csv"))
+            if m := BUILDING.fullmatch(path):
+                return self._buildings_get(m.group(1), parse_qs(query), who)
             if path == "/api/cad/premise":
                 return _json(200, self.cad.premise.listing(parse_qs(query), self._may(who)))
             if path in ("/api/cad/preplan", "/api/cad/preplan/where", "/api/cad/preplan.csv"):
@@ -1859,6 +1889,8 @@ class CadApi:
             if signed:
                 self.refused(path, who, str(e), client)
             return _json(429, {"error": str(e)})
+        except BuildingConflict as e:          # a building changed under the editor (#1181): look again
+            return _json(409, e.body())
         except CadError as e:
             return _json(400, {"error": str(e)})
         if out is None:
@@ -2015,6 +2047,8 @@ class CadApi:
             if m.group(1) is None:
                 return c.premise.create(body)
             return (c.premise.ack if m.group(2) else c.premise.edit)(int(m.group(1)), body)
+        if m := BUILDINGS.fullmatch(path):
+            return c.own_buildings.act(m.group(1), body)
         if m := PREPLAN.fullmatch(path):
             return c.preplan.create(body) if m.group(1) is None else c.preplan.edit(int(m.group(1)), body)
         if m := STT_CORRECTION.fullmatch(path):

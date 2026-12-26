@@ -110,6 +110,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/radio-id", {}, "dispatch"),
     ("/api/cad/premise", {}, "dispatch"),
     ("/api/cad/preplan/3", {}, "dispatch"),
+    ("/api/cad/buildings/merge", {}, "app"),
     ("/api/cad/preplan/docs/3", {}, "dispatch"),
     ("/api/cad/hydrants", {}, "app"),
     ("/api/cad/hydrants/import", {}, "app"),
