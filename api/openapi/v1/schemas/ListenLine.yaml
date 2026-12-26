@@ -68,8 +68,8 @@ oneOf:
             dur_s: {type: number, exclusiveMinimum: 0}
   - title: recording
     description: >
-      A finished transmission of a picked channel that was not streaming. Only on a listen opened with
-      `recordings=true`. It carries no sound: fetch /api/v1/clips/{id}/audio.
+      A finished transmission of a picked channel that this listen was not sent whole live, ended at most 60 s ago.
+      Only on a listen opened with `recordings=true`. It carries no sound: fetch /api/v1/clips/{id}/audio.
     required: [type, channel, name, id, at, dur_s, from_s, emergency]
     properties:
       type: {const: recording}

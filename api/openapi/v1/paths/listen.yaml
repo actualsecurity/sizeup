@@ -13,7 +13,7 @@ get:
     the hub at most 60 (429 `too_many_streams`). A hub short of memory refuses new listens (503 `busy`) and drops none. A HEAD opens nothing. No line for 12 seconds means the connection is dead.
 
     With `recordings=true` (and the `listen_clips` feature on), a `recording` line names each finished transmission of a
-    picked channel that was not streaming: fetch it at `/api/v1/clips/{id}/audio`. Without it none is sent.
+    picked channel that was not sent whole live: fetch it at `/api/v1/clips/{id}/audio`. Without it none is sent.
   parameters:
     - name: channel
       in: query

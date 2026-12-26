@@ -1072,11 +1072,13 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
   gap, or `lost`, play the clip from where live stopped.
 - **Station away.** `live_available` is false and nothing streams. Recordings still work.
 
-#### A channel that can't stream (#1394, feature `listen_clips`)
+#### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
-Designed, not built. A picked channel is silent in a listen when its P25 system doesn't stream live at the station, when
-the station has no receiver on it, or when it was left out for room. `[mobile] features` `"listen_clips"` (only with
-`"listen"`; off by default) adds two things. The station does not change, and the console neither.
+Designed, not built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
+was left out for room (the station streams 8 at once, all systems together, the consoles' included); its P25 system's
+live switch is off; a stream was cut or lost, or never made. With live on for a system, its recordings are the fallback,
+not the usual way. `[mobile] features` `"listen_clips"` (only with `"listen"`; off by default) adds two things. The
+station does not change, and the console neither.
 
 **`hear` in `GET /api/v1/channels`** (and `hear_why`), under the list's `rev`. All of it is in what the station already
 posts to `/api/station/state`. The first row that fits:
@@ -1092,6 +1094,9 @@ posts to `/api/station/state`. The first row that fits:
 
 - **An FM or airband channel's row** is one whose `label` is the channel's. One dongle may carry several airband
   channels: a row whose `freqs[]` has the label, not `elsewhere`, counts too. Any such row `ok` is a receiver.
+- **An unplugged dongle reaches the hub** in that row: `absent` ("SDR ... not plugged in"), or `off` when its job has no
+  dongle (an antenna group short of dongles). `status.sdr.missing[]` and `sdr.groups[].short` name the same jobs; the
+  rows are enough.
 - **A talkgroup's row** is its system's: the one whose `system` is the system's name; the county's is the one whose
   `label` is `P25_MODE`, with no `system`.
 - **A system's live switch** is `live_audio.p25.systems`: the systems with `live` and `per_tx` on. No `p25` there (no
@@ -1106,21 +1111,26 @@ posts to `/api/station/state`. The first row that fits:
 recording: the token in the header, the same checks, `Range`, mu-law. Sound in the line would have the listen read and
 encode each clip for each listener, and hold live audio behind it.
 
-- **Which.** A transmission on a channel of the listen whose audio the hub has, where at some time since it was keyed the
-  channel could not stream for this listen (`hear` `after`, or in `waiting`).
-- **Never twice.** One id is sent once in a listen. Where part of it went live (the channel lost its room midway),
-  `from_s` says where live stopped; all of it heard live, no line. The app also keeps the ids it has played, over
-  reconnects, and skips a `recording` for a clip an `end` named.
-- **Nothing old.** Only one that ended at most 60 s ago, and after the listen opened (or after `since`). The app drops one
-  still waiting 60 s after it ended, an emergency's excepted.
+- **Which.** A transmission on a channel of the listen whose audio the hub has and that this listen was not sent whole
+  live, whatever the reason.
+- **Never one heard live, however late its clip.** A clip can come well after its stream: some county transmissions get
+  theirs only with the whole call's file. So the match is by channel and air time, not by the `end`'s ids, which a
+  stream may never get. A listen remembers the span of air time it sent of each stream (a bounded number, at least the
+  last 60 s' worth; where one had to be forgotten early, nothing as old as it is sent). A row inside a span, within
+  1 s, gets no line. One partly sent gets `from_s`, where live stopped. While a stream still sending covers a row, the
+  row waits. One id is sent once. The app holds the same rule over its reconnects, where a new listen remembers
+  nothing: it keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps it.
+- **A late clip not heard live** is sent only if its transmission ended at most 60 s ago (by the station's clock, set
+  right by the skew the hub already keeps), and after the listen opened (or after `since`). Later than that it is not
+  played by itself: it is in the channel's recordings (`/api/v1/channels/{key}/recordings`) and the call's radio. The
+  app drops one still waiting 60 s after it ended, an emergency's excepted.
 - **One queue.** The app puts it in the live queue by the same order (an emergency, then our fire and EMS, then air
   time): one sound at a time. An alert goes first: a recording is paused for it and resumed.
 - **Fetching.** After a short random wait (under 1 s: many phones hear of one clip together); on 503 again after
   `Retry-After`, while it is still fresh.
 - **Hub work.** The radio log is read at most every 2 s for all listens together, by its start index, the newest rows of
-  the last few minutes (bounded), and only while some listen with `recordings` has a channel that can't stream. Nothing
-  per channel, nothing added to the station's posts, no write. A listen remembers a bounded number of sent ids and live
-  spans. Who may hear each is checked as for the listen's channels.
+  the last few minutes (bounded), and only while a listen with `recordings` is open. Nothing per channel, nothing added
+  to the station's posts, no write. Who may hear each is checked as for the listen's channels.
 - **Older apps** don't ask, so get none; their parser skips a line type it does not know.
 
 #### Cost and limits
