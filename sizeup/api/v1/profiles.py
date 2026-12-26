@@ -4,6 +4,7 @@ This module imports no database: the reads and the write are sizeup/cad/settings
 from __future__ import annotations
 
 import json
+import math
 
 from .errors import error
 from .paging import answer
@@ -51,5 +52,7 @@ def put_profile(ctx, settings):
     done = settings.app_set_company(ctx.principal.email, company or "")
     if done is False:
         return error(422, "unknown_company", "no such company")
+    if done is not None and done is not True:
+        return error(429, "rate_limited", "too many changes of company today: try again later", math.ceil(done))
     out = _view(settings, ctx.principal.email) if done else None
     return _gone() if out is None else (200, out)

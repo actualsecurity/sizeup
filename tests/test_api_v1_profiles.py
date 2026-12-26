@@ -6,8 +6,10 @@ import json
 
 import pytest
 
+from sizeup.api.v1 import changelog
 from sizeup.api.v1.switches import Switches
 from sizeup.cad import mapview
+from sizeup.cad import settings as settings_module
 from tests.test_api_v1_responders import JORDAN, VAL, Api, answer, fits
 from tests.test_incoming import JORDAN as JORDAN_EMAIL
 from tests.test_incoming import Hub as Pages
@@ -155,3 +157,54 @@ def test_who_sent_an_incoming_page_has_their_titles(tmp_path):
     assert sender()["rank"]["short"] == "CPT"
     hub.cad.profiles = False
     assert set(sender()) == {"id", "name", "callsign"}
+
+
+def test_the_audit_names_me_as_the_website_does(api):
+    api.call("PUT", MINE, body={"company": api.company})
+    got = api.cad.store.one("SELECT key, operator FROM settings_audit WHERE section = 'users' ORDER BY id DESC LIMIT 1")
+    email = api.cad.store.one("SELECT email FROM operators WHERE id = ?", (api.hub.id["val"],))["email"]
+    assert got["operator"] == api.cad.settings.recorded(got["key"], email) and email in got["operator"]
+
+
+def test_so_many_changes_a_day_and_no_more(api, monkeypatch):
+    monkeypatch.setattr(settings_module, "COMPANY_CHANGES_A_DAY", 2)
+    other = api.cad.settings.profile_lists()["companies"][1]["id"]
+    put = lambda company, who=VAL: api.call("PUT", MINE, who, {"company": company})
+    assert put(api.company)[0] == put(other)[0] == 200
+    status, got, extra = put(api.company)
+    assert status == 429 and got["error"]["code"] == "rate_limited" and 0 < int(extra["Retry-After"]) <= 86400
+    assert row(api, "val")["company"] == other
+    assert put(other)[0] == 200                          # nothing changes: nothing to stop
+    assert put(api.company, JORDAN)[0] == 200            # each person their own
+    with api.cad.store.tx() as db:
+        db.execute("UPDATE settings_audit SET at = at - 86401")
+    assert put(api.company)[0] == 200
+
+
+def test_deactivated_between_the_check_and_the_write(api, monkeypatch):
+    real = api.cad.settings.set_my_company
+
+    def off_first(email, body):
+        with api.cad.store.tx() as db:
+            db.execute("UPDATE operators SET active = 0 WHERE id = ?", (api.hub.id["val"],))
+        return real(email, body)
+
+    monkeypatch.setattr(api.cad.settings, "set_my_company", off_first)
+    status, got, _ = api.call("PUT", MINE, body={"company": api.company})
+    assert status == 403 and got["error"]["code"] == "user_inactive" and row(api, "val")["company"] == ""
+
+
+def test_the_follower_reads_the_people_once_and_hears_a_renamed_qualification(api, monkeypatch):
+    assign(api, "val", quals=["ecc"])
+    assign(api, "jordan", quals=["lcc"])                 # (held, and not coming: in the counts only)
+    for n in (1, 2):
+        iid = api.hub.call(n)
+        api.call("PUT", f"/api/v1/me/incidents/{iid}/response", body=answer())
+    follow = changelog.RespondersFollow(api.v1.reads, lambda f: True)
+    asked, real = [], api.hub.r.people.active
+    monkeypatch.setattr(api.hub.r.people, "active", lambda: asked.append(1) or real())
+    before = follow({})
+    assert len(before) == 2 and len(asked) == 1
+    post(api.cad, "profiles", action="edit", list="quals", id="lcc", short="LAD")
+    after = follow(before)
+    assert after.keys() == before.keys() and all(after[i] != before[i] for i in before)

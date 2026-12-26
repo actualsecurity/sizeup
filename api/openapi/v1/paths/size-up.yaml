@@ -4,7 +4,8 @@ get:
   description: >
     The nearest hydrants with estimated hose lays, the building's county records, the department's earlier calls there,
     and, with the hub's `around` flag on, the weather, road closures, rail and highways around the address (see the schema:
-    null, empty and failed are three different answers). The same for every role. Ask again with `If-None-Match`.
+    null, empty and failed are three different answers). The same for every role but for `documents`, the building's site
+    documents (#1256). Ask again with `If-None-Match`.
   parameters:
     - name: id
       in: path

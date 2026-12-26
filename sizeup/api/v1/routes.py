@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, layers, profiles, push, reads, responding, rigs, stream
+from . import API_VERSION, changes, incoming, layers, profiles, push, reads, responding, rigs, site, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -40,7 +40,8 @@ class Route(NamedTuple):
     need: str          # one of NEEDS (see above)
     flag: str = ""     # one of switches.FEATURES (see above)
     role: str = ""     # one of ROLES, "" for a public route (see above)
-    bucket: str = ""   # a public route's shared rate-limit bucket: "signin" (limits.py), else meta's
+    bucket: str = ""   # a public route's shared rate-limit bucket: "signin" (limits.py), else meta's;
+                       # "upload": a PUT whose body the handler reads itself, holding no request slot
 
 
 class Ctx(NamedTuple):
@@ -58,7 +59,7 @@ class Ctx(NamedTuple):
     peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
-    alive: Callable | None = None                 # alive(): the switches and the sign-in still good (a long answer)
+    alive: Callable | None = None                 # alive(): the person and device are still good (an answer that stays open)
 
     changes: object = None       # the change log's Feed (#561), None where there is none
     layers: object = None        # layers.Layers (#565), None where the hub has none
@@ -84,9 +85,17 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     hides what the role may not do (role and tier: /api/cad/whoami's `may` and `tier`)."""
     p = ctx.principal
     may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
+    out = {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may), "device_id": p.device}
+    site = ctx.reads.site() if ctx.reads is not None and ctx.features.get("site_info") else None
+    if site is not None:
+        try:
+            out["site_info"] = site.offer(p)
+        except Exception as e:  # noqa: BLE001 - who this is answers without it
+            site.log(f"api v1: me: site_info: {type(e).__name__}")
     settings = ctx.reads.profiles() if ctx.reads is not None and (ctx.features or {}).get("profiles") else None
-    return 200, {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
-                 "device_id": p.device, **(settings.app_role_fields(p.email) if settings else {})}
+    if settings is not None:
+        out.update(settings.app_role_fields(p.email))
+    return 200, out
 
 
 ROUTES: list[Route] = [
@@ -109,6 +118,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
     Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
     Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
+    # live listening (#564): reads with a lease; the "listen" flag, off until tried on a phone
+    Route("GET", "/api/v1/listen", reads.listen_open, "device", "listen", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "listen", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/end", reads.listen_end, "device", "listen", "read"),
     # alerts to the app (#563): the token's own phone and person
     Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),
@@ -134,4 +147,15 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
     Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
+    # site documents (#1256): the "documents" flag, off until proven; the list is in the size-up, with the same flag
+    Route("GET", "/api/v1/documents/{id}/file", reads.document_file, "device", "documents", "read"),
+    Route("GET", "/api/v1/documents/{id}/pages/{page}", reads.document_page, "device", "documents", "read"),
+    # site information (#1327): everyone signed in reads; who may write is asked of the person by the service
+    Route("GET", "/api/v1/site", site.get_site, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site-points/{key}", site.put_point, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site/points/{id}", site.put_point_change, "device", "site_info", "read"),
+    Route("DELETE", "/api/v1/me/site/points/{id}", site.delete_point, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site-documents/{key}", site.put_document, "device", "site_info", "read", "upload"),
+    Route("PUT", "/api/v1/me/site/documents/{id}", site.put_document_change, "device", "site_info", "read"),
+    Route("DELETE", "/api/v1/me/site/documents/{id}", site.delete_document, "device", "site_info", "read"),
 ]

@@ -747,10 +747,11 @@ class Responders:
         """Has anyone ever answered a call here."""
         return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
 
-    def shown(self, iid: int) -> tuple[bool, list[dict]]:
-        """(the call is open, who has answered) as GET lists them. Reads only, unlike responders()."""
-        call, items, _counts = self._answers(iid, self.people.active())
-        return call.open, items
+    def shown(self, iid: int, people: dict) -> tuple[bool, list[dict], dict]:
+        """(the call is open, who has answered, {qual_counts} where there are any) as GET lists them. people:
+        people.active(), read once for the whole look. Reads only, unlike responders()."""
+        call, items, _counts = self._answers(iid, people)
+        return call.open, items, self._qual_counts(people, items)
 
     def responders(self, iid: int, me: str, device: str) -> dict:
         """GET /api/v1/incidents/{id}/responders, without server_time and rev."""

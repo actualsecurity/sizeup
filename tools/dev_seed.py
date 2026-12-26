@@ -22,12 +22,14 @@ import io
 import json
 import os
 import secrets
+import struct
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+import zlib
 
 LOCAL = ("127.0.0.1", "localhost", "::1")
 OPERATOR = "dev-seed"
@@ -79,10 +81,11 @@ def local_base(url: str) -> str:
     return url.rstrip("/")
 
 
-def call(base: str, path: str, body: dict | None = None, token: str = "") -> dict:
-    req = urllib.request.Request(base + path, method="POST" if body is not None else "GET",
-                                 data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json"})
+def call(base: str, path: str, body: dict | None = None, token: str = "", raw: bytes | None = None,
+         headers: dict | None = None) -> dict:
+    data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, method="POST" if data is not None else "GET", data=data,
+                                 headers={"Content-Type": "application/json", **(headers or {})})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
@@ -165,10 +168,63 @@ def building(base: str) -> None:
                 call(base, "/api/cad/preplan", {"kind": kind, "label": label, "note": note, "lat": lat, "lon": lon,
                                                 "incident_id": iid, "link": "call", "operator": OPERATOR})
         placed = hydrants(base)
+        shown = documents(base, iid)
     finally:                                      # the earlier call is over, whatever happened
         call(base, f"/api/cad/incident/{iid}/close", {"disposition": e["close"], "operator": OPERATOR})
     print(f"building {at['address']}: {len(BUILDING['notes'])} notes, {len(BUILDING['points'])} pre-plan points, "
-          f"{placed}, earlier incident {iid}")
+          f"{placed}, {shown}, earlier incident {iid}")
+
+
+def drawing(w: int = 1600, h: int = 1100) -> bytes:
+    """An invented floor plan as a PNG: white, an outer wall and two inner ones."""
+    rows = bytearray()
+    for y in range(h):
+        line = bytearray(b"\xff" * w)
+        if 60 <= y < h - 60:
+            for x in (60, w // 2, w - 68):
+                line[x:x + 8] = bytes(8)
+        if y in range(60, 68) or y in range(h // 2, h // 2 + 8) or y in range(h - 68, h - 60):
+            line[60:w - 60] = bytes(w - 120)
+        rows += b"\0" + line
+
+    def chunk(t: bytes, b: bytes) -> bytes:
+        return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+
+
+def sheet(pages: int = 2) -> bytes:
+    """An invented pre-plan sheet as a PDF: a framed box on each page."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [" + " ".join(f"{3 + 2 * i} 0 R" for i in range(pages)).encode()
+            + b"] /Count " + str(pages).encode() + b" >>"]
+    for i in range(pages):
+        ink = f"0.2 g 50 50 500 {600 - 200 * i} re S".encode()
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R >>".encode())
+        objs.append(b"<< /Length " + str(len(ink)).encode() + b" >>\nstream\n" + ink + b"\nendstream")
+    out, offs = b"%PDF-1.4\n", []
+    for n, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{n} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offs)
+    return out + f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+def documents(base: str, iid: int) -> str:
+    """The building's site documents, once; in words, for the line printed."""
+    try:
+        if call(base, f"/api/cad/preplan/docs?incident={iid}").get("docs"):
+            return "documents there already"
+        made = [("floor_plan", "Example first floor", "1", drawing()), ("preplan", "Example pre-plan sheet", "", sheet())]
+        for kind, title, floor, data in made:
+            meta = {"kind": kind, "title": title, "floor": floor, "incident_id": iid, "operator": OPERATOR}
+            call(base, "/api/cad/preplan/docs", raw=data, headers={
+                "Content-Type": "application/octet-stream", "X-Sizeup-Doc": urllib.parse.quote(json.dumps(meta))})
+    except SystemExit as e:                  # no document storage, or no PDF or picture library here
+        return f"no documents ({e})"
+    return f"{len(made)} documents"
 
 
 def hydrants(base: str) -> str:

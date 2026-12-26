@@ -36,6 +36,7 @@ from sizeup.cad.comms import (COUNT_MINUTES, MAIN_LIMIT, MAX_ROWS, MUTE_MAX, OTH
 from sizeup.cad.history import AddressHistory
 from sizeup.cad.premise import Premise
 from sizeup.cad.sttfix import SttCorrections
+from sizeup.cad.siteinfo import SiteInfo
 from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
 from sizeup.cad.around import Around
@@ -384,6 +385,7 @@ class Cad:
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
         self.ours_others: Callable[[], list] = lambda: []
+        self.live_relay = None               # the hub's live-audio relay (cloud/liveaudio.py), for the app's listens (#564)
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -499,6 +501,7 @@ class Cad:
         # Site documents (#459, sizeup/cad/preplan_docs.py): a building's floor plans (on the call's map) and other
         # documents; .store: where their bytes are (sizeup/docstore.py; the app sets it)
         self.preplan_docs = PreplanDocs(self)
+        self.siteinfo = SiteInfo(self)                  # the app's reading and adding of both (#1327)
         # Hydrants (#799, sizeup/cad/hydrants.py): the department's overlay on the county's hydrant layer (status, flow,
         # class ...): the gis serves the layer through it (the app sets gis.overlays), each open call gets its nearest
         self.hydrants = Hydrants(self)
