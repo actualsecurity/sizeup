@@ -234,7 +234,10 @@ def test_decide_on_the_units():
     ev = lambda **kw: pagematch.Evidence(inc={"id": kw.pop("id", 1)}, **{**ok, **kw})
     d = lambda *evs: pagematch.decide(list(evs))
     strong = lambda x: x is not None and x.decision == "strong"
-    assert strong(d(ev(number="other")))                                   # every rig the page names, there
+    assert strong(d(ev(number="misread")))                                 # every rig the page names, there
+    assert d(ev(number="other")).decision == "weak"                        # another number said: a person's to say
+    assert d(ev(number="other", emergency=True)) is None
+    assert d(ev(number="misread", emergency=True)) is None                 # a garbled number: the units alone
     assert not strong(d(ev(number="other", page_units=4)))                 # one it names the county didn't send
     assert strong(d(ev(number="doubled", page_units=6)))                   # the place's number: half of them is enough
     assert d(ev(number="other", shared=1, page_units=1)) is None           # one engine
@@ -244,7 +247,7 @@ def test_decide_on_the_units():
     assert d(ev(number="exact", mutual="differ")) is None
     for kw in (dict(cross="differ"), dict(taken=True), dict(fresh=False), dict(lag_s=6 * 60), dict(feed_town_ok=False),
                dict(street="snapped", dirs_same=False)):
-        assert not strong(d(ev(number="other", **kw))), kw
+        assert not strong(d(ev(number="misread", **kw))), kw
     two = d(ev(id=1, number="doubled"), ev(id=2, number="other"))
     assert two.decision == "strong" and two.inc["id"] == 1
     assert not strong(d(ev(id=1, number="near"), ev(id=2, number="near")))   # both fit: a person picks
