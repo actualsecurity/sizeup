@@ -65,6 +65,7 @@ RESTART_S = 30.0                   # a stand-down tapped this long after the pho
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
+AUTO_OPEN_S = 1800.0               # an automation gives a first answer to a call opened this recently
 WAITING = ("AK",)                  # beside the "dispatched" ones: told of the call, not left yet
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
@@ -109,6 +110,14 @@ class NoSuchCall(ResponderError):
 
 class CallClosed(ResponderError):
     code, status = "call_closed", 409
+
+
+class NotNotice(ResponderError):
+    code, status = "not_notice", 409
+
+
+class AutoRefused(ResponderError):
+    code, status = "auto_not_allowed", 409
 
 
 class AreaOff(ResponderError):
@@ -185,6 +194,20 @@ class CadCalls:
     def made(self, iid: int) -> float | None:
         r = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (iid,))
         return None if r is None else r["created_at"]
+
+    def no_automation(self, iid: int, now: float, aged: bool = True) -> str | None:
+        """Why an automation may not answer the call this card counts on now (after a merge: the one it went into);
+        None: it may. aged: an old call is refused. Ours: as the phones' alerts have it (sizeup/push/sources.py)."""
+        from sizeup.push.sources import CALL_SOURCES
+        root = self.family(iid)[0]
+        r = self.store.one("SELECT source, emergency, created_at FROM incidents WHERE id = ?", (root,))
+        if aged and now - r["created_at"] > AUTO_OPEN_S:
+            return "opened more than 30 minutes ago"
+        if self.store.notice(root):
+            return "a notice"
+        if not (r["source"] in CALL_SOURCES or r["emergency"] or self.store.page_emergencies([root])):
+            return "not one of our calls"
+        return None
 
     def parted(self, card: int, calls: list[int]) -> bool:
         """A person said this card is another call than these: its Separate (#1228), or a merge of it undone."""
@@ -448,6 +471,7 @@ class Responders:
         self.places = places            # the firehouses as the maps load them (cad.mapview.load_firehouses)
         self.rigs = rigs                # None: nobody is asked which rig they are getting (`rig_choice` off)
         self.on_change: Callable[[], None] | None = None               # an answer or a duty was written
+        self.ack_rev = 0             # moves with each acknowledgement written here: what the calls' lists are made from
         self._area_lock = threading.RLock()
         self._cache: tuple[dict, str | None, float] | None = None       # (people's values, tag, read at)
 
@@ -769,8 +793,17 @@ class Responders:
             def current():
                 return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
 
+            def allowed():
+                check()
+                if not auto:
+                    return
+                # (arriving, after an automation said they were coming: the age was for that first answer)
+                cur = current() if status == "arrived" else None
+                if why := self.calls.no_automation(iid, now, aged=not (cur and cur["body"].get("auto"))):
+                    raise AutoRefused(f"no automatic answer for this call: {why}")
+
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
-                                  acted, now, status == "not_coming", make, check, auto,
+                                  acted, now, status == "not_coming", make, allowed, auto,
                                   lambda: self._withdrawn(db, person, scope.since, scope.cuts))
             cur = current()
         self._changed()
@@ -866,6 +899,76 @@ class Responders:
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
         return call, items, counts
+
+    # -- acknowledging a notice (#1349): a thing of its own ("ack:<id>"), never among the answers ----------------
+
+    @staticmethod
+    def _ack_things(scope: Scope) -> dict[str, float]:
+        """{thing: the incident's created_at} of the cards read as one call, as the answers are."""
+        return {f"ack:{t[5:]}": made for t, made in scope.since.items()}
+
+    @staticmethod
+    def _ack_cuts(scope: Scope) -> dict[str, float]:
+        """{thing: only taps by then count here}: Scope.cuts, for the acknowledgements."""
+        return {f"ack:{t[5:]}": at for t, at in scope.cuts.items()}
+
+    def acknowledge(self, person: str, device: str, iid: int, body: dict, notice: bool) -> dict:
+        """PUT /api/v1/me/incidents/{id}/acknowledgement. The first tap stands. notice: the event is one now."""
+        self._leader()
+        seq, age = _order(body)
+        self._person(person)
+        self._link(iid)
+        scope = self._call(iid)
+        now = self.clock()
+        things, thing, cuts = self._ack_things(scope), f"ack:{iid}", self._ack_cuts(scope)
+        with self._tx() as db:
+            marks = ",".join("?" * len(things))
+            had = [r for r in db.execute(f"SELECT acted_at, received_at, thing, device, seq FROM responder_changes "
+                                         f"WHERE person = ? AND thing IN ({marks})", (person, *things))
+                   if r[1] >= things[r[2]] and not (r[2] in cuts and r[0] > cuts[r[2]])]
+            retry = any((r[2], r[3], r[4]) == (thing, device, seq) for r in had)
+            if not had:
+                if not scope.call.open:
+                    raise CallClosed("the event is closed")
+                if not notice:
+                    raise NotNotice("not a notice now")
+            if not retry:
+                db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, "
+                           "applied, body) VALUES (?, ?, ?, ?, '', ?, ?, ?, '{}')",
+                           (person, device, thing, seq, now - age, now, int(not had)))
+        at = min([r[0] for r in had] + ([] if retry else [now - age]))
+        if not retry:
+            self.ack_rev += 1
+            self._changed()
+        return {"incident_id": str(iid), "result": "unchanged" if had else "applied", "at": at,
+                "last_seq": self._last_seq(person, device)}
+
+    def acknowledged(self, iids: list[int]) -> dict[int, list[dict]]:
+        """{incident: [{person, at}], earliest first} of those of `iids` somebody active has acknowledged. Reads only."""
+        if not iids or not self._rows("SELECT 1 FROM responder_changes WHERE thing >= 'ack:' AND thing < 'ack;' LIMIT 1"):
+            return {}
+        cards: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
+        with self.calls.once():
+            for iid in iids:
+                try:
+                    scope = self._scope(iid)
+                    cards[iid] = self._ack_things(scope), self._ack_cuts(scope)
+                except NoSuchCall:
+                    continue
+        rows = self._rows("SELECT person, acted_at, received_at, thing FROM responder_changes WHERE thing IN "
+                          "(SELECT value FROM json_each(?))", (json.dumps(sorted({t for things, _ in cards.values() for t in things})),))
+        if not rows:
+            return {}
+        people, out = self.people.active(), {}
+        for iid, (things, cuts) in cards.items():
+            first: dict[str, float] = {}
+            for person, acted, received, thing in rows:
+                if (thing in things and received >= things[thing] and person in people
+                        and not (thing in cuts and acted > cuts[thing])):
+                    first[person] = min(acted, first.get(person, acted))
+            if first:
+                out[iid] = [{"person": people[p], "at": at} for p, at in sorted(first.items(), key=lambda x: (x[1], x[0]))]
+        return out
 
     # -- for a screen nobody is "me" on (the web console) ----------------------------------------------------------
 
