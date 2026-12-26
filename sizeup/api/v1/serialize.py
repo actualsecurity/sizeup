@@ -137,7 +137,12 @@ def with_rev(obj: dict) -> dict:
 def _assignment(a: dict) -> dict:
     return {"unit_id": sid(a.get("unit_id")), "name": a.get("name") or "", "status": a.get("status") or "",
             "dispatched_at": a.get("dispatched_at"), "enroute_at": a.get("enroute_at"),
-            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at")}
+            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at"), **_assumed(a)}
+
+
+def _assumed(row: dict) -> dict:
+    """`assumed: true` as the store says it (store.assumed(), the console's rule), else no key at all."""
+    return {"assumed": True} if row.get("assumed") else {}
 
 
 def incident_summary(i: dict) -> dict:
@@ -301,7 +306,7 @@ def unit(u: dict, lists) -> dict:
             "board": u.get("board") or "", "response": u.get("response") or "", "status": u.get("status") or "",
             "status_at": u.get("status_at"), "out_of_service": u.get("out_of_service") or "",
             "spare": bool(u.get("spare")), "mutual_aid": bool(u.get("mutual_aid")),
-            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"),
+            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"), **_assumed(u),
             "state": UNIT_STATES.get(lists.role(u.get("status") or ""), "other"),
             "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board"))}
 

@@ -33,6 +33,6 @@ properties:
     type: boolean
     description: >
       The unit is on its call only by the full department rule and nothing says it went: draw it lighter. Left out
-      otherwise. Not served yet.
+      otherwise.
   rev:
     $ref: ./Rev.yaml
