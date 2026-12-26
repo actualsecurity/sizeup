@@ -321,7 +321,8 @@ class Lists:
     def subtypes_named(self, typ: str, text: str) -> tuple[str, ...]:
         """The subtypes of one of our types a page's words name ("... for a sprinkler" -> SPRINK under a type that
         allows it): each allowed subtype's name, or its code when that is a word of 4 letters or more, as whole words
-        (a plural too). Never another type's."""
+        (a plural too). Never another type's. WATER beside another is dropped: "a water condition from a sprinkler" is
+        the sprinkler call."""
         t = " " + " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split()) + " "
         subs = self.subtypes_for(typ) if typ in self.type_codes else ()
         out = []
@@ -331,7 +332,7 @@ class Lists:
                 forms.add(s.lower())
             if any(f and re.search(rf" {re.escape(f)}(?:e?s)? ", t) for f in forms):
                 out.append(s)
-        return tuple(out)
+        return tuple(s for s in out if s != "WATER" or len(out) == 1)
 
     def map_gaps(self) -> list[str]:
         """What the type -> subtype map is missing: an active type with no entry (it takes no subtype

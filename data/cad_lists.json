@@ -166,7 +166,7 @@
     "NOTIF": ["CAD", "NOTIF-PD", "POLICE", "WATER"],
     "RECALL": [],
     "RESCUE": ["ANIMAL", "ELEVATOR", "LOST", "STRUCTURAL", "VEHICLE", "WATER"],
-    "SERVICE": ["APPLIANC", "HEAT", "LIFT", "MISC", "SPRINK", "WEATHER"],
+    "SERVICE": ["APPLIANC", "HEAT", "LIFT", "MISC", "SPRINK", "WATER", "WEATHER"],
     "STRU": ["COMM", "RESD"]
   },
   "dispositions": [

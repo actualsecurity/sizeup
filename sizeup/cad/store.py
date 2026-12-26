@@ -105,6 +105,9 @@ UPGRADE_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_upgrades (incident_id INTE
 # own type; the app's alerts treat it as an emergency from then, saying the page's type. Read by push alone.
 PAGE_EMERGENCY_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_page_emergencies (incident_id INTEGER PRIMARY KEY, "
                          "at REAL NOT NULL, type TEXT NOT NULL DEFAULT '', subtype TEXT NOT NULL DEFAULT '')")
+# An event a unit of ours was put on while it was a call (dispatched, or added responding / on location): its Until
+# never closes it, whatever it is made later (a unit attached to a notice writes no row).
+WORKED_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_worked (incident_id INTEGER PRIMARY KEY)"
 QUIET_OPEN = "t.emergency = 0 AND t.status IN ('queued', 'pending', 'active')"
 # what the alerts' look reads by time (sizeup/push/sources.py): indexed, it runs every second under the CAD's lock
 PUSH_INDEXES = ("CREATE INDEX IF NOT EXISTS incidents_created ON incidents(created_at)",
@@ -617,6 +620,7 @@ class Store:
         # when non-emergency calls began to alert phones: one typed in before that never does (push/sources.py)
         self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
@@ -2059,8 +2063,8 @@ class Store:
         or a sleep only makes it later, never forgotten (Sources' ticker runs it at its start and every TICK_S). A
         unit still on the event (anything attached: our rigs, agencies, keyholders) keeps it open (a clock never
         takes a unit off a call): one line "Until 13:37 passed: open while E60 is on it", and it closes on the sweep
-        after the last one clears. A call (emergency or not: Until is only a reminder there), one ever dispatched, or a
-        queued page: never. The leader only (may_write): a
+        after the last one clears. A call (emergency or not: Until is only a reminder there), one ever worked as a call
+        (was_worked), or a queued page: never. The leader only (may_write): a
         standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
         already said costs no commit, no rev). The lease lost part way (FencedWrite): what was committed before it
         is returned, the rest left to the next leader.
@@ -2090,7 +2094,7 @@ class Store:
         def due(inc) -> bool:
             return (inc is not None and inc["status"] in ("pending", "active") and not inc["emergency"]
                     and inc["until_at"] is not None and inc["until_at"] <= now
-                    and self.notice(inc["id"]) and not self.has_dispatch(inc["id"]))    # never a call, or one that was
+                    and self.notice(inc["id"]) and not self.was_worked(inc["id"]))      # never a call, or one that was
 
         def held_line(inc, on) -> str:
             if on and isinstance(on[-1], tuple):         # what else holds it (self.holds): "2 hydrants OOS"
@@ -2184,6 +2188,15 @@ class Store:
             if units and self.touch is not None:        # a note tagged with a unit is a row of the Radio page
                 self.touch("note-new", "")
 
+    def was_worked(self, iid: int) -> bool:
+        """Was it ever a call that was worked: a dispatch logged, a unit of ours put on it as a call (WORKED_SCHEMA),
+        or, for rows from before that table, one of ours with a dispatch time."""
+        if self.has_dispatch(iid) or self.one("SELECT 1 AS x FROM incident_worked WHERE incident_id = ?", (iid,)):
+            return True
+        sent = self.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? "
+                      "AND a.dispatched_at IS NOT NULL", (iid,))
+        return any(self.lists.response(r["name"]) != "agency" for r in sent)
+
     def has_dispatch(self, iid: int) -> bool:
         return self.one("SELECT 1 AS x FROM dispatches WHERE incident_id = ? LIMIT 1", (iid,)) is not None
 
@@ -2239,6 +2252,8 @@ class Store:
                     left.append(a["incident_id"])
                 cur = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, assigned_at) VALUES (?, ?, ?, ?)",
                                  (iid, uid, None if attach or status else now, now))
+                if self.lists.response(u["name"]) != "agency" and not self.notice(iid):
+                    db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (iid,))
                 if by == PERSON:
                     hand.append(cur.lastrowid)
                 if status and self.lists.placeholder(u["name"]):

@@ -203,3 +203,96 @@ def test_a_feeds_call_already_alerted_is_not_alerted_again_by_the_new_version(hu
     hub.svc = hub.make()
     hub.tick(30)
     assert len(levels(hub)) == 1 and levels(hub)[0] != "critical"
+
+
+# -- a service water call ----------------------------------------------------------------------------------------------
+
+
+def test_a_service_water_call_is_a_call_with_the_service_run_card(cad):
+    assert not cad.lists.is_emergency("SERVICE", "WATER") and not cad.lists.is_notice("SERVICE", "WATER")
+    iid = cad.create({"type": "SERVICE", "subtype": "WATER", "address": "40 Example Rd", "operator": "JD"})["id"]
+    assert not cad.store.incident(iid)["emergency"] and not cad.store.notice(iid)
+    r = cad.recommend(iid, {})
+    assert r["card"] == "SERVICE" and r["units"]
+    assert cad.lists.phrase("SERVICE", "WATER") == "a service call, water condition"
+    assert "a service call, water condition" in dispatch(cad, iid)["text"]
+
+
+def test_a_page_about_a_sprinklers_water_is_still_the_sprinkler_call(cad):
+    assert cad.lists.match_subtype("SERVICE", "WATER")[0] == "WATER"              # the county's own code
+    assert cad.lists.subtypes_named("SERVICE", "respond for a water condition") == ("WATER",)
+    assert cad.lists.subtypes_named("SERVICE", "a water condition from a sprinkler") == ("SPRINK",)
+    assert cad.lists.subtypes_named("SERVICE", "no heat and a sprinkler") == ("HEAT", "SPRINK")
+
+
+def test_a_hub_whose_service_subtypes_were_edited_ticks_water_itself(cad):
+    had = [s for s in cad.lists.type_subtypes["SERVICE"] if s != "WATER"]
+
+    def post(**body):
+        cad.settings_post("type_subtypes", dict(body, operator="JD", type="SERVICE"))
+
+    post(action="set", subtypes=had)                              # an override: the shipped list no longer reaches it
+    with pytest.raises(CadError):
+        cad.create({"type": "SERVICE", "subtype": "WATER", "address": "40 Example Rd", "operator": "JD"})
+    post(action="set", subtypes=[*had, "WATER"])
+    assert cad.create({"type": "SERVICE", "subtype": "WATER", "address": "40 Example Rd", "operator": "JD"})["id"]
+
+
+# -- an alert already given still follows its call --------------------------------------------------------------------
+
+
+def told(hub):
+    return [(p["aps"].get("alert", {}).get("title"), bool(p["aps"].get("sound"))) for _, p, _ in hub.sns.sent]
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+def test_a_call_made_a_notice_still_updates_and_closes_the_alert_it_gave(hub, emergency):
+    iid = hub.call(emergency=emergency)
+    hub.tick()
+    assert len(hub.sns.sent) == 1
+    hub.cad.update(iid, {"type": "NOTIF", "emergency": False, "operator": "JD"})
+    hub.tick(30)
+    assert len(hub.sns.sent) == 2
+    hub.cad.close(iid, {"disposition": hub.cad.lists.codes("dispositions")[0], "operator": "JD"})
+    hub.tick(30)
+    assert len(hub.sns.sent) == 3 and told(hub)[-1][0] == "Call closed"
+    assert len(levels(hub)) == 1                                  # only the first ever sounded
+
+
+def test_a_notice_typed_in_is_never_alerted_by_its_edits_or_close(hub):
+    iid = hub.call(emergency=False, type="NOTIF")
+    hub.tick()
+    hub.cad.update(iid, {"address": "14 Example St", "operator": "JD"})
+    hub.tick(30)
+    hub.cad.close(iid, {"disposition": hub.cad.lists.codes("dispositions")[0], "operator": "JD"})
+    hub.tick(30)
+    assert hub.sns.sent == [] and hub.svc.store.q("SELECT * FROM push_alerts") == []
+
+
+# -- Until: never one that was worked ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["responding", "dispatched before this version"])
+def test_until_never_closes_one_a_unit_of_ours_worked(cad, clock, how):
+    iid = make(cad, until_at=local(2026, 12, 7, 13, 0))
+    e60 = uid(cad, "E60")
+    if how == "responding":                                       # 60 Control: no dispatch of ours is logged
+        cad.attach(iid, {"unit_ids": [e60], "status": "RS", "operator": "JD"})
+    else:
+        cad.store.assign(iid, [e60], "County feed", by="auto")
+        cad.store.db.execute("DELETE FROM incident_worked")
+    cad.unit_status(e60, {"status": "AV", "operator": "JD"})
+    cad.update(iid, {"type": "NOTIF", "operator": "JD"})
+    clock.t = local(2026, 12, 7, 13, 5)
+    assert cad.store.notice(iid) and not cad.store.has_dispatch(iid)
+    assert cad.expire_until() == [] and status(cad, iid) != "closed"
+
+
+def test_until_still_closes_a_notice_a_unit_was_only_attached_to(cad, clock):
+    iid = make(cad, "NOTIF", until_at=local(2026, 12, 7, 13, 0))
+    e60 = uid(cad, "E60")
+    cad.attach(iid, {"unit_ids": [e60], "operator": "JD"})
+    cad.unit_status(e60, {"status": "OL", "operator": "JD"})
+    cad.unit_status(e60, {"status": "AV", "operator": "JD"})
+    clock.t = local(2026, 12, 7, 13, 5)
+    assert [d["closed"] for d in cad.expire_until()] == [True]
