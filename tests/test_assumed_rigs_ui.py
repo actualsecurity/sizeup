@@ -41,6 +41,15 @@ def test_an_assumed_rig_is_lighter_in_every_list_until_it_goes(site, browser):  
     for sel in ("#q-active .chip.st.asm", "#units li.urow.asm .ust .chip.st", "#d-units li.asm .chip.st"):
         assert pg.evaluate(look, sel) == ["dashed", "rgba(0, 0, 0, 0)"], sel
     shot(pg, "incident")
+    bg = "(n) => getComputedStyle(document.querySelector(`#units li.urow[data-rem-unit='${n}']`)).backgroundColor"
+    opened = []
+    for name in ("E60", "TL2"):                                    # an open tile is highlighted, assumed or not
+        pg.evaluate("(n) => { cad.openUnit = units().find((u) => u.name === n).id; renderUnits(); }", name)
+        pg.wait_for_function("(n) => document.querySelector(`#units li.urow[data-rem-unit='${n}']`).classList.contains('open')", arg=name)
+        pg.evaluate("Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => 0)))")
+        opened.append(pg.evaluate(bg, name))
+    assert opened[0] == opened[1] != "rgba(0, 0, 0, 0)", opened
+    pg.evaluate("cad.openUnit = null; renderUnits()")
     site.cad.unit_status(uid(site.cad, "TL2"), {"status": "RS", "operator": "JD"})          # it goes: like any other
     pg.wait_for_function("!document.querySelector('.asm')")
     assert pg.evaluate(LIGHT, "TL2") == {"queue": False, "assigned": False, "units": False}
