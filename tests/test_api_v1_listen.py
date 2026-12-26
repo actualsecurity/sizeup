@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 
 import pytest
@@ -234,3 +235,84 @@ def test_phones_streams_are_not_in_the_consoles_push_and_rank_below_it(monkeypat
     assert [s["channel"] for s in rig.relay.state()["streams"]] == ["FG1"]
     st = rig.relay.streams
     assert rig.relay._rank(b, "fm", 0.0) < rig.relay._rank(a, "fm", 0.0) and set(st) == {"s1", "s2"}
+
+
+def test_a_listen_opening_while_another_reads_the_alerts_waits_for_the_finished_read():
+    listens, reads = listen_mod.Listens(), NoAlerts()
+    reading, finish = threading.Event(), threading.Event()
+
+    def slow():
+        reading.set()
+        assert finish.wait(5)
+        return [((0, 1), {"id": "1", "status": "active", "created_at": 5.0})]
+    reads.incidents_all = slow
+    who, got = Principal("d1", "a@example.org"), {}
+
+    def ask(name, wait):
+        got[name] = listens._sounding(reads, who, {}, wait=wait)
+    first = threading.Thread(target=ask, args=("first", True))
+    first.start()
+    assert reading.wait(5)
+    ask("in the loop", False)                                   # never held up, and never told half a read
+    second = threading.Thread(target=ask, args=("second", True))
+    second.start()
+    second.join(0.2)
+    assert second.is_alive() and got == {"in the loop": []}
+    finish.set()
+    first.join(5)
+    second.join(5)
+    assert got["first"] == got["second"] == [("dispatch", "1", 5.0)]
+
+
+def test_a_long_backlog_is_written_in_pieces_of_at_most_64_kb(monkeypatch):
+    rig = Rig(monkeypatch)
+    channel = liveaudio.channel_of_source("fm:FG1")
+    rig.relay.want.phone("earlier", [channel])
+    for seq in range(240):                                      # a minute of one transmission
+        rig.ingest("s1", channel, seq=seq)
+    it = iter(rig.open()[1])
+    next(it)
+    pieces, got = [], []
+    while len([x for x in got if x["type"] == "audio"]) < 240:
+        pieces.append(next(it))
+        got += lines(pieces[-1])
+    assert len(pieces) > 5 and max(len(p) for p in pieces) <= listen_mod.PIECE_BYTES
+    assert [x["seq"] for x in got if x["type"] == "audio"] == list(range(240))
+
+
+class TreeCad(Cad):
+    """The CAD as far as what may be heard goes."""
+
+    def __init__(self, relay):
+        super().__init__(relay)
+        self.built, self.record = 0, {"FG1": True, "FG2": True}
+
+    def comms_sources(self, q):
+        self.built += 1
+        return {"sources": [{"key": f"fm:{n}", "name": n, "ours": True, "service": "fire"} for n in ("FG1", "FG2")]}
+
+    def source_rows(self):
+        return []
+
+    def channel_record(self, name):
+        return self.record.get(name, False)
+
+
+def test_listens_share_the_channel_tree_and_record_off_still_stops_at_once():
+    relay, t = liveaudio.Relay(liveaudio.Want()), [100.0]
+    relay.station_live = lambda: True
+    cad, listens = TreeCad(relay), listen_mod.Listens(memory=lambda: None, mono=lambda: t[0])
+    ids = []
+    for n in range(3):
+        who = Principal(f"d{n}", f"p{n}@example.org")
+        body = listens.open(NoAlerts(), cad, {"channel": ["fm:FG1", "fm:FG2"]}, who, lambda: True, {}, "GET")[1]
+        ids.append((next(iter(body)), who))
+    first = [(lines(chunk)[0]["listen_id"], who) for chunk, who in ids]
+    for lid, who in first:
+        assert listens.keep(cad, lid, who)[1]["channels"] == ["fm:FG1", "fm:FG2"]
+    assert cad.built == 1
+    cad.record["FG2"] = False                                   # within the tree's two seconds
+    assert listens.keep(cad, *first[0])[1]["channels"] == ["fm:FG1"] and cad.built == 1
+    t[0] += listen_mod.TREE_S
+    listens.keep(cad, *first[1])
+    assert cad.built == 2

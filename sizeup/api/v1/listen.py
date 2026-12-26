@@ -24,6 +24,8 @@ from .paging import BadRequest
 LEASE_S, KEEP_EVERY_S = liveaudio.PHONE_LEASE_S, 4.0
 PER_DEVICE, PER_PERSON, TOTAL = 1, 2, 60       # apart from the consoles' listeners (liveaudio.MAX_LISTENERS)
 MAX_S = 4 * 3600.0
+TREE_S = 2.0                                   # the channel tree (names, ours), built this often for every listen together
+PIECE_BYTES = 64 * 1024                        # the most written at once: a backlog goes in pieces, each with its own time
 QUIET_LINE_S = 5.0                             # an empty line when there is nothing to say
 CHECK_S = 3.0                                  # who it is, asked this often while it is open
 ALERTS_S = 2.0                                 # what sounds an alert, read this often for every listen together
@@ -49,6 +51,19 @@ def _line(obj: dict) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode() + b"\n"
 
 
+def _pieces(lines: list):
+    """Whole lines, at most PIECE_BYTES at once (a longer line by itself)."""
+    piece, size = [], 0
+    for line in lines:
+        if piece and size + len(line) > PIECE_BYTES:
+            yield b"".join(piece)
+            piece, size = [], 0
+        piece.append(line)
+        size += len(line)
+    if piece:
+        yield b"".join(piece)
+
+
 class Listen:
     def __init__(self, lid: str, principal, asked: list, codec: str, have: dict):
         self.id, self.device, self.email, self.principal = lid, principal.device, principal.email, principal
@@ -66,6 +81,9 @@ class Listens:
         self._lock = threading.Lock()
         self._open: dict[str, Listen] = {}
         self._alerts: tuple[float, list] = (-1e9, [])
+        self._reading = threading.Lock()       # held while the alerts are read
+        self._tree: tuple[float, dict] = (-1e9, {})
+        self._building = threading.Lock()      # held while the channel tree is built
         self._swept = -1e9
 
     def sweep(self, relay) -> None:
@@ -82,11 +100,22 @@ class Listens:
             return len(self._open)
 
     # -- what may be heard --------------------------------------------------------------------------------------------
+    def _channel_tree(self, cad, principal) -> dict:
+        """{key: its row} for a signed-in person (the same tree for each of them): only names and whose it is are taken
+        from here. What may be heard is asked afresh every time."""
+        with self._building:
+            at, tree = self._tree
+            if self.mono() - at >= TREE_S:
+                with sourcekeys.request_context(principal):
+                    tree = {s["key"]: s for s in cad.comms_sources(None)["sources"]}
+                self._tree = (self.mono(), tree)
+            return tree
+
     def _heard(self, cad, listen: Listen) -> dict:
         """The asked channels this person may hear now, as the channel list has them and the console's live rule."""
         relay = cad.live_relay
+        tree = self._channel_tree(cad, listen.principal)
         with sourcekeys.request_context(listen.principal):
-            tree = {s["key"]: s for s in cad.comms_sources(None)["sources"]}
             context_ok = sourcekeys.may_see_context()
         rules = audio.Heard(cad)
         out = {}
@@ -154,7 +183,7 @@ class Listens:
         for x in old:
             self._drop(cad, x)
         self._wake(cad)
-        seen = {(k, i) for k, i, _ in self._sounding(reads, principal, features)}
+        seen = {(k, i) for k, i, _ in self._sounding(reads, principal, features, wait=True)}
         refused = [k for k in asked if k not in {v["key"] for v in listen.channels.values()}]
         return 200, Body(self, reads, cad, listen, alive, features, refused, seen), NDJSON, headers
 
@@ -188,29 +217,34 @@ class Listens:
             self._open.pop(listen.id, None)
 
     # -- what sounds an alert -----------------------------------------------------------------------------------------
-    def _sounding(self, reads, principal, features: dict) -> list:
+    def _sounding(self, reads, principal, features: dict, wait: bool = False) -> list:
         """[(kind, id, at)]: the open calls, the emergencies standing and the incoming pages, read at most every
-        ALERTS_S for all the listens together. A part that can't be read is left out."""
-        now = self.mono()
-        with self._lock:
+        ALERTS_S for all the listens together. A part that can't be read is left out. Only a finished read is ever
+        answered: while another listen is reading, `wait` waits for it (what a new listen takes as already known), else
+        nothing is said this time."""
+        if not self._reading.acquire(blocking=wait):
+            return []
+        try:
             at, known = self._alerts
-            if now - at < ALERTS_S:
+            if self.mono() - at < ALERTS_S:
                 return known
-            self._alerts = (now, known)             # (one thread reads; the others take what was known)
-        out = []
-        for part in (
-                lambda: [("dispatch", s["id"], s["created_at"]) for _, s in reads.incidents_all() if s["status"] in OPEN_CALLS],
-                lambda: [("alarm", a["id"], a["at"]) for a in reads.alarms_all() if a["state"] == "open" and not a["quiet"]],
-                lambda: [("incoming_page", p["id"], p["at"])
-                         for p in reads.incoming_pages().listing(principal.email)["items"] if p["status"] == "open"]
-                if features.get("incoming_page") and reads.incoming_pages() is not None else []):
-            try:
-                out += part()
-            except Exception as e:  # noqa: BLE001 - the radio goes on; the push still sounds
-                reads.log(f"api v1: listen alerts not read: {type(e).__name__}")
-        with self._lock:
-            self._alerts = (now, out)
-        return out
+            out = []
+            for part in (
+                    lambda: [("dispatch", s["id"], s["created_at"]) for _, s in reads.incidents_all()
+                             if s["status"] in OPEN_CALLS],
+                    lambda: [("alarm", a["id"], a["at"]) for a in reads.alarms_all()
+                             if a["state"] == "open" and not a["quiet"]],
+                    lambda: [("incoming_page", p["id"], p["at"])
+                             for p in reads.incoming_pages().listing(principal.email)["items"] if p["status"] == "open"]
+                    if features.get("incoming_page") and reads.incoming_pages() is not None else []):
+                try:
+                    out += part()
+                except Exception as e:  # noqa: BLE001 - the radio goes on; the push still sounds
+                    reads.log(f"api v1: listen alerts not read: {type(e).__name__}")
+            self._alerts = (self.mono(), out)
+            return out
+        finally:
+            self._reading.release()
 
 
 class Body:
@@ -291,7 +325,7 @@ class Body:
                 out += self._lines(events, channels)
             if out:
                 wrote = mono()
-                yield b"".join(out)
+                yield from _pieces(out)
             elif mono() - wrote >= QUIET_LINE_S:
                 wrote = mono()
                 yield b"\n"
