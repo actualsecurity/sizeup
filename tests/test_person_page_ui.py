@@ -240,25 +240,30 @@ def test_add_opens_the_new_person(site, browser):  # noqa: F811
     pg.context.close()
 
 
-def test_a_save_while_the_settings_are_being_read_waits_for_the_newer_read(site, browser):  # noqa: F811
+def test_add_opens_the_new_person_while_the_settings_are_being_read(site, browser):  # noqa: F811
     people(site)
     pg = open_page(browser, site, "/cad#settings/app/users/people", PLATFORM, [])
+    pg.wait_for_selector("#s-users form.s-add")
+    pg.wait_for_function("!S.loading")
     held = []
 
-    def settings(route):
-        if held:
-            return route.continue_()
-        held.append((route, route.fetch()))             # the settings as they were before the add
-
-    pg.route(site.base + "/api/cad/settings", settings)
+    def hold(route):                        # the first read answers as things were before the save, and only after it
+        if route.request.method == "GET" and not held:
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+    pg.route("**/api/cad/settings", hold)
     pg.evaluate("void sLoad()")
-    pg.wait_for_timeout(200)
+    for _ in range(100):
+        if held:
+            break
+        pg.wait_for_timeout(50)
     pg.fill("#s-users form.s-add input[aria-label=Name]", "Robin Sample")
-    pg.click("#s-users form.s-add button")
-    pg.wait_for_timeout(500)                            # the add is answered; the older read is still out
-    route, before = held[0]
-    route.fulfill(response=before)
-    pg.wait_for_function("/#settings\\/app\\/users\\/\\d+$/.test(location.hash)")
+    with pg.expect_response("**/api/cad/settings/users"):
+        pg.click("#s-users form.s-add button")
+    pg.wait_for_timeout(200)
+    held[0][0].fulfill(response=held[0][1])
+    pg.wait_for_function("/#settings\\/app\\/users\\/\\d+$/.test(location.hash)", timeout=10000)
     assert pg.input_value("#s-users input[aria-label=Name]") == "Robin Sample"
     assert pg.errors == []
     pg.context.close()

@@ -13,7 +13,7 @@
 
 const S = {
   section: null, list: store("sizeup.cad.settings.list") || "event_types",
-  data: null, sig: "", sigLive: "", loading: false, again: null, waiting: [], deferred: false, pressDeferred: false, deferFresh: false, pressing: 0, msgT: null,
+  data: null, sig: "", sigLive: "", loading: false, again: null, deferred: false, pressDeferred: false, deferFresh: false, pressing: 0, msgT: null,
   boardsOpen: null, audit: "", auditRows: null, auditFor: "", admin: null, importing: null, common: null,
   previewT: null, previewSeq: 0, tsOpen: new Set(), ftDraft: null,
   saved: "", pressT: null, refreshDue: false,                            // the section a save of ours just changed; the press's time limit
@@ -418,9 +418,10 @@ function sSigs(d, sec) {           // [the section's settings, those and what mo
   return [quiet.join("\n"), live.join("\n")];
 }
 async function sLoad(opts = {}) {
-  if (S.loading) {
+  if (S.loading) {          // (what is on its way may be older than a save just made: done once it is read again)
     S.again = { must: !!((S.again && S.again.must) || opts.must), fresh: !!((S.again && S.again.fresh) || opts.fresh) };
-    return new Promise((done) => S.waiting.push(done));       // (read after the one in flight: a caller waits for it)
+    S.againRead = S.againRead || new Promise((done) => { S.againDone = done; });
+    return S.againRead;
   }
   S.loading = true;
   if (cad.state) S.seenSettingsRev = cad.state.settings_rev;       // (sHook: read again when it moves)
@@ -442,8 +443,11 @@ async function sLoad(opts = {}) {
     sMsg(`Load failed: ${e.message}`);
   } finally {
     S.loading = false;
-    if (S.again) { const again = S.again; S.again = null; sLoad(again); }
-    else S.waiting.splice(0).forEach((done) => done());
+    if (S.again) {
+      const again = S.again, done = S.againDone;
+      S.again = S.againRead = S.againDone = null;
+      sLoad(again).then(done, done);
+    }
   }
 }
 // No redraw (nothing in the section's settings changed, or it waits for a field): what is read apart from the settings
@@ -2592,7 +2596,7 @@ function sPeopleList(panel) {
     const n = name.value.trim();
     const r = await sPost("users", { action: "add", name: n, email: email.value.trim(), callsign: callsign.value.trim(),
       role: role.value }, `${n} added`);
-    const made = r && S.data.operators.find((o) => o.name === n);
+    const made = r && S.data.operators.find((o) => o.id === r.id);
     if (made) location.hash = `#settings/app/users/${made.id}`;
   });
   const signedIn = cad.who
