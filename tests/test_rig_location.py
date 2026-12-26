@@ -1097,7 +1097,7 @@ def test_an_added_rig_shares_once_the_county_names_it(tmp_path):
 def test_an_added_rig_taken_off_unmoved_has_no_way_back(tmp_path):
     r = _full_dept_rig(tmp_path)
     r.clock.t += 60
-    r.paged("p2", "Port Chester Fire Department, Engine 62, respond to a fire alarm, 412 Sample Road.")
+    r.paged("p1", "Port Chester Fire Department, Engine 62, respond to a fire alarm, 412 Sample Road.")
     assert not r.cad.store.unit(uid(r.cad, "E60"))["incident_id"]
     assert not r.cad.rigs.sharing("E60").on and r.cad.positions() == {}
 

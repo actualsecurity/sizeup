@@ -2924,6 +2924,8 @@ class Sources:
                     if radio:
                         self.cad.comms.rev += 1
                     self._move_units(db, old, iid, label, now)
+                    if (auto := getattr(self.cad, "auto", None)) is not None:
+                        auto.full.fold(db, old, iid, now)
                 if old and old != iid:
                     o, i = self.store.incident(old), self.store.incident(iid)
                     self.store._event(db, iid, "feed", f"{label}: merged {_ref(o)} into this", at=now)

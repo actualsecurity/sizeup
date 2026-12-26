@@ -172,7 +172,11 @@ def test_the_switch(rig):
     assert rig.rigs() == []
     rig.cad.settings_post("dispatch", {"action": "reset", "key": "full_department", "operator": "JD"})
     rig.tick()
-    assert rig.rigs() == sorted(PC)
+    assert rig.rigs() == []                                     # a call opened while it was off: never
+    second(rig, eid="B1", dt=60)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs("B1") == sorted(PC)
 
 
 def test_a_restart_between_the_county_and_the_page(rig):
@@ -271,16 +275,16 @@ def test_a_swap_undone_puts_it_back_for_good(rig):
 # -- a later page ----------------------------------------------------------------------------------------------------
 
 
-def test_a_page_correcting_itself(rig):
+def test_the_initial_page_read_again_corrects_it(rig):
     full(rig)
     rig.at(90)
-    rig.paged("p2", PAGE_UNITS)
+    rig.paged("p1", PAGE_UNITS)
     assert rig.rigs() == ["E60", "L31"]
     assert rig.status("E58") == "AV"
     rig.tick()
     assert rig.rigs() == ["E60", "L31"]
     rig.at(120)
-    rig.paged("p3", PAGE_SAID)
+    rig.paged("p3", PAGE_SAID)                                  # a later full department page adds the set
     assert set(rig.rigs()) >= {"E58", "E60", "E61", "L31", "R40"}
     assert "TL2" not in rig.rigs()                              # L31 is on it now
 
@@ -467,3 +471,294 @@ def test_a_rig_changed_in_settings_to_another_response_is_skipped(rig):
     rig.cad.settings_post("units", {"action": "edit", "code": "E60", "unit": {"response": "agency"}, "operator": "JD"})
     full(rig)
     assert rig.rigs() == sorted(set(PC) - {"E60"})
+
+
+# -- the independent review of 5d6705ca ------------------------------------------------------------------------------
+
+RB_PAGE = f"Rye Brook Fire Department, respond to a fire alarm, {ADDR}."
+CHIEFS = ("Port Chester · Fire · Chiefs",)
+
+
+HIGHWAY = "I-999 SB MM 12.6"
+
+
+def run(rig, eid, units, town, dt=0):
+    """Another town's run of one call (cross town: its own county event, the same highway marker)."""
+    rig.at(dt)
+    rig.county(eid=eid, units=units, location=f"{HIGHWAY} {town}")
+
+
+def sdept(rig, iid=None):
+    return sorted(a["name"] for a in rig.cad.full(iid or rig.iid())["assignments"]
+                  if not a["cleared_at"] and not a["name"].startswith("DPT"))
+
+
+def two_towns(rig, first, second, towns=("PORT CHESTER", "RYE BROOK"), dt=20):
+    run(rig, "C1", first, towns[0])
+    run(rig, "C2", second, towns[1], dt=dt)
+    assert rig.iid("C1") == rig.iid("C2")
+    return rig.iid("C1")
+
+
+def test_two_towns_a_named_run_first_and_a_full_page_for_the_other(rig):
+    iid = two_towns(rig, ("DPT266", "L30"), ("DPT239",), towns=("RYE BROOK", "PORT CHESTER"))
+    rig.at(40)
+    rig.paged(text=f"Port Chester Fire Department, respond to a fire alarm, I 999 southbound mile marker 12.6.")
+    assert sdept(rig, iid) == sorted([*PC, "L30"])
+
+
+def test_two_towns_placeholders_and_no_page_get_both_sets(rig):
+    iid = two_towns(rig, ("DPT239",), ("DPT266",))
+    rig.at(120)
+    rig.tick()
+    assert sdept(rig, iid) == sorted([*PC, "L30"])
+
+
+def test_two_towns_each_judged_by_its_own_run(rig):
+    iid = two_towns(rig, ("DPT266",), ("DPT239", "E60"), towns=("RYE BROOK", "PORT CHESTER"))
+    rig.at(100)
+    rig.tick()
+    assert sdept(rig, iid) == ["E60", "L30"]
+
+
+def test_a_run_joining_later_waits_its_own_90_s(rig):
+    iid = two_towns(rig, ("DPT239",), ("DPT266",), dt=200)
+    rig.at(260)
+    rig.tick()
+    assert "L30" not in sdept(rig, iid)
+    rig.at(295)
+    rig.tick()
+    assert "L30" in sdept(rig, iid)
+
+
+def test_a_later_page_naming_a_rig_adds_it_and_takes_nothing_off(rig):
+    full(rig)
+    rig.at(90)
+    rig.paged("p2", f"Port Chester Fire Department, Ladder 31, respond to a fire alarm, {ADDR}.")
+    rig.tick()
+    assert rig.rigs() == sorted([*PC, "L31"])
+    rig.heard("L31", "Ladder 31 responding", T0 + 120, "307-50-call_50-t0")
+    rig.tick()
+    assert "L31" in rig.rigs() and "TL2" not in rig.rigs()      # it moved: the pair's swap
+
+
+def test_the_first_page_after_the_90_s_set_narrows_it(rig):
+    rig.county()
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+    rig.at(110)
+    rig.paged("p1", PAGE_UNITS)
+    assert rig.rigs() == ["E60", "L31"]
+
+
+def test_a_merged_call_keeps_one_set_and_its_undo(rig):
+    full(rig)
+    old = rig.iid()
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue", units=("DPT239",))
+    kept = rig.iid("B1")
+    rig.at(70)
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("DPT239",), aliases=["A1"],
+                 times={"dispatched": T0 + 60})
+    rig.poll()
+    assert rig.cad.store.incident(old)["status"] == "closed"
+    rig.tick()
+    assert sdept(rig, kept) == sorted(PC)
+    step = next(s for s in rig.cad.full(kept)["auto"]["steps"] if s["kind"] == "full" and not s["undone"])
+    rig.cad.auto_undo(kept, {"step": step["id"], "operator": "Lt. Test"})
+    rig.tick()
+    assert sdept(rig, kept) == []
+
+
+def test_a_persons_undo_is_never_undone_by_a_fold(rig):
+    full(rig)
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue", units=("DPT239",))
+    kept = rig.iid("B1")
+    rig.at(160)
+    rig.tick()                                                   # the newer call takes them
+    step = next(s for s in rig.cad.full(kept)["auto"]["steps"] if s["kind"] == "full")
+    rig.cad.auto_undo(kept, {"step": step["id"], "operator": "Lt. Test"})
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("DPT239",), aliases=["A1"],
+                 times={"dispatched": T0 + 60})
+    rig.poll()
+    rig.tick()
+    assert sdept(rig, kept) == []
+
+
+def test_undo_takes_the_substitutes_and_the_spare_too(rig):
+    full(rig)
+    rig.at(60)
+    rig.person("TL2", "OS")
+    rig.person("E62", "OS")
+    assert {"L31", "E59"} <= set(rig.rigs())
+    rig.cad.auto_undo(rig.iid(), {"step": rig.step("full")["id"], "operator": "Lt. Test"})
+    rig.tick()
+    assert rig.rigs() == []
+
+
+@pytest.mark.parametrize("said", ["Engine 60 returning to quarters", "Engine 60 in service"])
+def test_a_rig_heard_going_back_evidently_went(rig, said):
+    from sizeup.cad import export
+    full(rig)
+    rig.heard("E60", said, T0 + 60, "307-51-call_51-t0")
+    assert "E60" not in rig.rigs()
+    assert "E60" in export.incidents_csv(rig.cad.store).decode("utf-8-sig")
+
+
+def test_a_person_setting_it_available_does_not_make_it_have_gone(rig):
+    from sizeup.cad import export
+    full(rig)
+    rig.person("E60", "AV")
+    assert "E60" not in export.incidents_csv(rig.cad.store).decode("utf-8-sig")
+
+
+def test_never_more_than_10_minutes_after_the_dispatch(rig):
+    rig.county()
+    rig.at(700)
+    rig.paged()
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_never_on_a_call_opened_while_the_switch_was_off(rig):
+    post = {"action": "set", "key": "full_department", "operator": "JD"}
+    rig.cad.settings_post("dispatch", {**post, "value": False})
+    rig.county()
+    rig.cad.settings_post("dispatch", {**post, "value": True})
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_never_when_a_person_put_a_rig_on_first(rig):
+    rig.county()
+    rig.put_on(rig.iid(), "E60")
+    rig.at(34)
+    rig.paged()
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+
+
+def test_a_newer_set_undone_gives_the_older_call_its_rigs_back(rig):
+    rig.person("R40", "OS")
+    full(rig)
+    rig.at(300)
+    rig.county(eid="B1", location="88 Invented Avenue")
+    rig.at(334)
+    rig.paged("p9", PAGE.replace(ADDR, "88 Invented Avenue"), new=True)
+    assert "E60" in rig.rigs("B1") and "E60" not in rig.rigs()
+    assert len([t for t in rig.lines() if "reassigned" in t]) == 1
+    step = next(s for s in rig.inc("B1")["auto"]["steps"] if s["kind"] == "full")
+    rig.cad.auto_undo(rig.iid("B1"), {"step": step["id"], "operator": "Lt. Test"})
+    rig.tick()
+    assert rig.rigs("B1") == []
+    assert rig.rigs() == sorted(set(PC) - {"R40"} | {"R41"})
+    assert rig.cad.store.unit(rig.uid("E60"))["assumed"] is True
+
+
+def test_mutual_aid_said_in_words_gets_nothing(rig):
+    rig.county(comments=((T0, "mutual aid to a neighbouring department"),))
+    rig.cad.update(rig.iid(), {"remarks": "Mutual aid requested", "operator": "JD"})
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_a_fault_between_the_rigs_and_the_step_is_made_good(rig, monkeypatch):
+    real = rig.cad.auto._step
+
+    def boom(iid, kind, *a, **kw):
+        if kind == "full":
+            raise RuntimeError("failover")
+        return real(iid, kind, *a, **kw)
+
+    monkeypatch.setattr(rig.cad.auto, "_step", boom)
+    full(rig)
+    assert rig.rigs() == sorted(PC) and not rig.full_lines()
+    assert all(rig.cad.store.unit(rig.uid(n))["assumed"] for n in PC)
+    monkeypatch.setattr(rig.cad.auto, "_step", real)
+    rig.tick()
+    rig.tick()
+    assert len(rig.full_lines()) == 1
+    rig.cad.auto_undo(rig.iid(), {"step": rig.step("full")["id"], "operator": "Lt. Test"})
+    assert rig.rigs() == []
+
+
+def test_a_drill_gets_nothing(rig):
+    rig.county(kind="DRILL")
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_a_roles_tones_alone_are_no_full_department_page(rig):
+    rig.county()
+    rig.at(34)
+    rig.monitor = IncidentStore({"Port Chester FD", "Port Chester · Fire"}, geocode=lambda d: None)
+    rig.cad.monitor_names |= {"Port Chester · Fire"}   # the role's tones are ours too
+    rig.paged(depts=CHIEFS)
+    assert rig.cad.store.one("SELECT 1 AS x FROM auto_full_pages WHERE incident_id = ?", (rig.iid(),))   # it got there
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_the_departments_tones_beside_a_roles_are(rig):
+    rig.county()
+    rig.paged(depts=("Port Chester FD", *CHIEFS))
+    assert rig.rigs() == sorted(PC)
+
+
+def test_a_sweep_before_the_pages_rigs_are_assigned_takes_nothing_off_them(rig, monkeypatch):
+    rig.county()
+    rig.at(100)
+    rig.tick()
+    real = rig.cad.auto.on_page
+
+    def late(*a, **kw):
+        rig.tick()                                               # the ticker, between the reading and the units
+        real(*a, **kw)
+
+    monkeypatch.setattr(rig.cad.auto, "on_page", late)
+    rig.at(110)
+    rig.paged("p1", PAGE_UNITS)
+    assert rig.rigs() == ["E60", "L31"]
+    assert not [t for t in rig.lines() if "taken off" in t and ("E60" in t.split(":")[-1])]
+
+
+def test_a_fold_into_a_call_that_names_its_own_rigs_takes_the_set_off(rig):
+    full(rig)
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue", units=("E64",))
+    kept = rig.iid("B1")
+    rig.at(70)
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("E64",), aliases=["A1"],
+                 times={"dispatched": T0 + 60})
+    rig.poll()
+    rig.tick()
+    assert sdept(rig, kept) == ["E64"]
+
+
+def test_a_substitute_for_a_set_already_on_has_no_age_limit(rig):
+    full(rig)
+    rig.at(3000)
+    rig.person("TL2", "OS")
+    rig.tick()
+    assert "L31" in rig.rigs()
+
+
+def test_a_rig_a_person_took_off_the_kept_call_is_not_brought_back_by_a_fold(rig):
+    full(rig)
+    rig.at(60)
+    rig.county(eid="B1", location="88 Invented Avenue", units=("DPT239",))
+    kept = rig.iid("B1")
+    rig.cad.auto.mark_units(kept, ["E60"], "Lt. Test")
+    rig.at(70)
+    rig.feed.put("B1", type="ALARM/COMM", location="88 Invented Avenue", units=("DPT239",), aliases=["A1"],
+                 times={"dispatched": T0 + 60})
+    rig.poll()
+    rig.tick()
+    assert sdept(rig, kept) == sorted(set(PC) - {"E60"}) and rig.status("E60") == "AV"

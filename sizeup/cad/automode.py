@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS auto_incidents (
   paged_at REAL,
   started_at REAL,                      -- automation first took it while pending / active (units listed before: new then)
   held TEXT NOT NULL DEFAULT '',        -- why it was left queued for a person (said once)
-  first_rigs TEXT                       -- the rigs of ours the first report listed (fulldept.py); NULL: from before
+  full_ok INTEGER                       -- 1: opened in 60 Control mode with the full department switch on (fulldept.py)
 );
 CREATE TABLE IF NOT EXISTS auto_steps (
   id INTEGER PRIMARY KEY,
@@ -183,8 +183,8 @@ class AutoDispatch:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN seen_src TEXT NOT NULL DEFAULT ''")
             if "open_srcs" not in have:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN open_srcs TEXT NOT NULL DEFAULT '[]'")
-            if "first_rigs" not in have:
-                self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN first_rigs TEXT")
+            if "full_ok" not in have:
+                self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN full_ok INTEGER")
         self.full = FullDept(self)
 
     # -- the mode --------------------------------------------------------------------------------------------------
@@ -285,6 +285,7 @@ class AutoDispatch:
         try:
             with self._lock:
                 first = self._on_feed(iid)
+                self.full.note_reports(iid)              # whom each report's first version named (fulldept.py)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
         self.sweep()                                     # full department rigs (fulldept.py)
@@ -314,10 +315,12 @@ class AutoDispatch:
                     db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src) "
                                "VALUES (?, NULL, ?, ?)", (iid, seen, src))
                 return True
-            rigs = json.dumps(self.full.first_rigs(data.get("units")))
+            since = self._row()
+            full = auto and getattr(self.cad, "full_dept_rigs", True) \
+                and not (since and self.store.incident(iid)["created_at"] < since["updated_at"])
             with self.store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src, first_rigs) "
-                           "VALUES (?, ?, '{}', ?, ?)", (iid, self.clock() if auto else None, src, rigs))
+                db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src, full_ok) "
+                           "VALUES (?, ?, '{}', ?, ?)", (iid, self.clock() if auto else None, src, 1 if full else None))
             row = self._tracking(iid)
         elif row["seen_src"] and row["seen_src"] != src:
             # another feed's report rules it now (a better-ranked one attached, or the old one merged away): its times
@@ -978,6 +981,12 @@ class AutoDispatch:
 
     # -- the radio's status hints -------------------------------------------------------------------------------------
 
+    def _own_rig(self, h: dict, u: dict) -> bool:
+        """The words came from that unit's own identified radio."""
+        t = self.store.one("SELECT rig, dispatcher FROM radio_traffic WHERE id = ?", (h["traffic_id"],))
+        rigs = {_key(x) for x in str((t or {}).get("rig") or "").split(",") if x.strip()}
+        return bool(t) and not t["dispatcher"] and rigs == {_key(u["name"])}
+
     def _just_opened(self) -> list[int]:
         """The open calls opened in the last ASSIGN_WINDOW_S."""
         return [r["id"] for r in self.store.q("SELECT id FROM incidents WHERE status IN ('pending', 'active') "
@@ -1019,9 +1028,7 @@ class AutoDispatch:
         else:                                            # on no call: placed only by its own "responding", one call open
             if h["intent"] != "enroute" or h["who"] not in ("talker", "named"):
                 return
-            t = self.store.one("SELECT rig, dispatcher FROM radio_traffic WHERE id = ?", (h["traffic_id"],))
-            rigs = {_key(x) for x in str((t or {}).get("rig") or "").split(",") if x.strip()}
-            if not t or t["dispatcher"] or rigs != {_key(u["name"])}:
+            if not self._own_rig(h, u):
                 return                                   # only that unit's own identified rig saying it: never 60 Control
                                                          # sending it, a radio nobody named, or another rig (#163, L1)
             cands = self._just_opened()
@@ -1045,6 +1052,8 @@ class AutoDispatch:
             db.execute("UPDATE status_hints SET incident_id = ? WHERE id = ?", (iid, h["id"]))
         if self._manual(iid, f"unit:{u['name']}"):
             return                                       # re-checked just before the write (L4)
+        if was_assumed and h["intent"] in ("free", "quarters") and self._own_rig(h, u):
+            self.store.full_firm(iid, u["id"])           # heard going back: it went, and the record keeps it
         try:
             self.cad.hints.accept(h["id"], "Radio · auto", by="radio")   # out of service: OosLocked, a notice
         except CadError:
