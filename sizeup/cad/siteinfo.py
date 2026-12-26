@@ -186,7 +186,7 @@ class SiteInfo:
             raise bad("lat, lon: a point in our area")
         return lat, lon
 
-    def _found(self, ref) -> dict:
+    def _found(self, ref, failed: list[str] | None = None) -> dict:
         """SiteRef's {place} | {lat, lon} -> the building there (buildings.find) and the spot it was asked at."""
         if not isinstance(ref, dict) or set(ref) - {"choice"} not in ({"place"}, {"lat", "lon"}):
             raise bad("site: a place, or lat and lon")
@@ -203,7 +203,16 @@ class SiteInfo:
             lat, lon = ref["lat"], ref["lon"]
         if row is None:
             lat, lon = self._here(lat, lon)
-        return {**buildings.find(self.cad, lat, lon, row), "lat": lat, "lon": lon}
+        try:
+            found = buildings.find(self.cad, lat, lon, row)
+        except Exception as e:  # noqa: BLE001
+            if failed is None:                       # (a write: never filed on a guess)
+                raise
+            self.log(f"api v1: site building: {type(e).__name__}")
+            failed.append("building")
+            found = {"match": "none", "outline": None, "ref": None, "bldg_key": row["bldg_key"] if row else "",
+                     "addr_key": row["addr_key"] if row else None, "label": row["addr_label"] if row else ""}
+        return {**found, "lat": lat, "lon": lon}
 
     @staticmethod
     def _choices(found: dict) -> list[dict]:
@@ -274,9 +283,9 @@ class SiteInfo:
                 raise bad("lat, lon: numbers") from None
         else:
             raise bad("place, or lat and lon")
-        who, at = self.person(principal), self._found(ref)
-        preplan, docs = self.cad.preplan, self.cad.preplan_docs
         failed: list[str] = []
+        who, at = self.person(principal), self._found(ref, failed)
+        preplan, docs = self.cad.preplan, self.cad.preplan_docs
         points = documents = None
         try:
             rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"]) if preplan.can_see(p, who["may"])])
@@ -334,7 +343,7 @@ class SiteInfo:
         fields = {k: v for k, v in body.items() if k != "site"}
         filed = None if ctx is None or ctx["spot"] else ctx
         out = self.cad.preplan.create(fields | {
-            "_ctx": filed, "link": "call" if filed and filed["bldg_key"] else "auto", "_may": who["may"],
+            "_ctx": filed, "link": "call" if filed else "auto", "_may": who["may"],
             "_inside": True, "_spot": bool(ctx and ctx["asked"]),
             "operator": who["operator"], "_author": who["email"], "_key": key, "_limit": POINTS_A_BUILDING,
             "_anchor": (ctx["lat"], ctx["lon"]) if ctx else (lat, lon)})

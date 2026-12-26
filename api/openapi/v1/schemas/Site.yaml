@@ -67,7 +67,7 @@ properties:
       admin_only: {type: boolean, description: "An admin: may mark a document admin-only."}
   failed:
     type: array
-    items: {type: string, description: "points | documents"}
+    items: {type: string, description: "building | points | documents. building: its outline could not be read (match none)."}
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

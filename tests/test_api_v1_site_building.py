@@ -110,3 +110,18 @@ def test_a_file_refused_for_its_place_counts_towards_the_days_refusals(v1, cad, 
     assert status == 400, got
     status, got = add_doc(v1)
     assert (status, got["error"]["code"]) == (429, "daily_limit")
+
+
+def test_a_point_of_a_building_with_no_address_stays_its_own_inside_the_neighbours_outline(v1, cad):
+    cad.gis = fake_gis(parcels=(102,))                       # 100 has no address, 102 has one
+    p = point(v1, cad, lat=lat_of(102), lon=LON, site=INSIDE)
+    assert filed(p) == ("", "buildings/7100")
+
+
+def test_an_outline_that_cannot_be_read_leaves_the_rest_of_the_site_read(v1, cad, monkeypatch):
+    def broken(*_a, **_k):
+        raise ValueError("bad outline")
+    monkeypatch.setattr(buildings, "find", broken)
+    status, got = get_site(v1, "jordan", INSIDE)
+    assert status == 200 and got["failed"] == ["building"] and got["points"] == [], got
+    assert (got["building"]["match"], got["building"]["outline"]) == ("none", None)
