@@ -233,6 +233,7 @@ class Lane:
         self._switch_gen = 0                 # bumped by switched(): a read begun before it is never written back
         self._switcher: threading.Thread | None = None
         self._stop = threading.Event()
+        self._ending = False                 # draining: every claim returns now (end_polls)
         self._thread: threading.Thread | None = None
         # what available() and submit() read without any lock: set under the lock (never any I/O there) whenever a
         # worker, a switch or a lease changes, and by the tick (time: READY_S, cooldowns; the leader, read outside it)
@@ -265,6 +266,12 @@ class Lane:
                        and any(self._ready(w, now) for w in self.workers.values()))
         self._nobody = "gaming" if any(w.had_llm and w.state == "gaming" and now - w.seen < OFFLINE_S
                                        for w in self.workers.values()) else "no_worker"
+
+    def end_polls(self) -> None:
+        """Draining: every claim returns now, and no job is leased from here on (sizeup/sttpool.py end_polls)."""
+        with self._cv:
+            self._ending = True
+            self._cv.notify_all()
 
     def stop(self) -> int:
         """Every job open now: None at once (no_worker). How many."""
@@ -495,7 +502,7 @@ class Lane:
                 with self._cv:
                     now = self.clock()
                     w.seen = now
-                    if self.workers.get(wid) is not w:     # revoked meanwhile
+                    if self.workers.get(wid) is not w or self._ending:     # revoked, or draining, meanwhile
                         return None
                     if self._ready(w, now) and not w.lease and self._queue and not busy:
                         job = self._best(now)
