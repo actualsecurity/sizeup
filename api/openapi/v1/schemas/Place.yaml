@@ -1,0 +1,22 @@
+type: object
+description: One thing the search found. The app shows `label`, with `detail` and `town` under it.
+required: [id, kind, label, detail, town, lat, lon, approximate]
+properties:
+  id:
+    type: string
+    description: >
+      Opaque. Give it to `/api/v1/places/size-up`. Not for building or reading apart, and not for keeping: one from
+      before a hub update may answer 404, and the app then searches again.
+  kind:
+    type: string
+    description: "address | place | intersection | milemarker | exit; clients must tolerate a value they do not know."
+  label: {type: string, description: "The address (\"100 Example Ave\"), the place's name, or the streets that cross."}
+  detail: {type: string, description: "A named place's street address; empty when none, and for the other kinds."}
+  town: {type: string, description: "Empty when not known."}
+  lat: {type: number}
+  lon: {type: number}
+  approximate:
+    type: boolean
+    description: >
+      True when the point is estimated from the neighbouring house numbers. The app says so: the hydrants' distances and
+      the building are then those around an estimate.

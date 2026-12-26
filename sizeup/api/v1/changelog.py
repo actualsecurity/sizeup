@@ -462,6 +462,9 @@ class Recorder:
             self.prepare()
             if self.prunes:
                 self.log.prune()                         # (hourly; before the gate: an idle board still ages out)
+            # a time that has come is looked at even when this was a commit's poke: commits that move nothing
+            # followed (radio), closer together than gap_s, would otherwise put it off for as long as they last
+            timed = timed or (self.again is not None and self.again() == 0)
             v = self.version() if self.version is not None else None     # (before the scan: a commit during it is next)
             if v is not None and v == self._seen_version and not timed:
                 return []
@@ -476,7 +479,11 @@ class Recorder:
                 self._written()
                 if out:
                     self.notify(out)
-            self._seen_version, self._failures, self._said_at = v, 0, None
+            if any(getattr(scan, "failed", False) for _, scan in self.follow):
+                self._seen_version = None                # (a follower could not look: again, though nothing moves)
+                self._failures += 1
+            else:
+                self._seen_version, self._failures, self._said_at = v, 0, None
             self._listed = any(seen.values())
             return out
         except FencedWrite:
@@ -579,21 +586,25 @@ def cad_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
 
 class _Timed:
     """A follower whose list also changes by time alone: `again` asks for a look when the next one is due. It never
-    raises (the feed is served only once every recorder has its baseline): a failure says so and leaves the heads."""
+    raises (the feed is served only once every recorder has its baseline): a failure says so, leaves the heads and
+    sets `failed`, so the recorder looks again."""
 
     def __init__(self, reads, on: Callable[[str], bool], report: Callable[[str], None] | None = None,
                  clock: Callable[[], float] = time.time):
         self.reads, self.on, self.report, self.clock = reads, on, report or (lambda m: None), clock
         self.due: float | None = None
         self._said = ""
+        self.failed = False
 
     def __call__(self, heads: dict) -> dict:
         try:
             due: list[float] = []
             out = self.look(heads, due)
             self.due, self._said = min((t for t in due if t > self.clock()), default=None), ""
+            self.failed = False
             return out
         except Exception as e:  # noqa: BLE001 - the class only
+            self.failed = True
             if type(e).__name__ != self._said:
                 self._said = type(e).__name__
                 self.report(f"api v1: {self.kind} changes could not be read ({self._said})")

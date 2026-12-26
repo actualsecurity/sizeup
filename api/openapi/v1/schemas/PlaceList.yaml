@@ -1,0 +1,14 @@
+type: object
+required: [items, number_needed, server_time]
+properties:
+  items:
+    type: array
+    description: Our district first, then the best match first. Empty when nothing matches.
+    items:
+      $ref: ./Place.yaml
+  number_needed:
+    type: boolean
+    description: >
+      True when `items` is empty because what was typed names only a street: a size-up needs a house number, a cross
+      street or a place's name. The app asks for one.
+  server_time: {type: number}
