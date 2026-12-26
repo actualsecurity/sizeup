@@ -1129,3 +1129,34 @@ def test_the_apps_places_keep_an_added_rig_in_quarters(tmp_path):
     assert m["place"] == "station" and m["line_to"] is None
     r.heard("E60", "Engine 60 responding", T0 + 60, "307-1-call_1-t0")
     assert next(m for m in r.cad.map_places() if m["unit"] == "E60")["line_to"]
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_taken_off_never_ends_the_way_home(tmp_path):
+    from tests.test_full_department import R
+    r = R(tmp_path)
+    add(r.cad, "Rig Tablet", RIG)
+    post(r.cad, action="tie", id=person(r.cad, RIG), unit="E60")
+    r.cad.rigs.choose_phone(RIG, TAB)
+    post(r.cad, action="set", key="on", value=True)
+    r.county(eid="Z1", units=("E60",), location="9 Earlier Lane")
+    r.clock.t += 600
+    r.person("E60", "AQ")                                               # released straight to AQ: still on the way
+    assert r.cad.rigs.sharing("E60").reason == "returning"
+    r.clock.t += 100
+    r.county()
+    r.clock.t += 34
+    r.paged()
+    assert r.cad.store.unit(uid(r.cad, "E60"))["assumed"] is True
+    r.clock.t += 6
+    r.paged("p1", "Port Chester Fire Department, Engine 62, respond to a fire alarm, 412 Sample Road.")
+    assert not r.cad.store.unit(uid(r.cad, "E60"))["incident_id"]
+    assert r.cad.rigs.sharing("E60").reason == "returning"
+
+
+@pytest.mark.hand_dispatch_gate
+def test_not_in_the_rig_while_only_added_does_not_cover_the_real_assignment(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.cad.rigs.not_in_rig(RIG, TAB)
+    r.heard("E60", "Engine 60 responding", T0 + 60, "307-1-call_1-t0")
+    assert r.cad.rigs.sharing("E60").reason == "on_call"

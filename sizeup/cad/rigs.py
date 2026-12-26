@@ -193,7 +193,7 @@ class Rigs:
         row = self._chosen(email, device)
         self._drop(row["email"])
         r = self.cad.store.one("SELECT MAX(a.id) AS id FROM assignments a JOIN units u ON u.id = a.unit_id "
-                               "WHERE u.name = ?", (row["rig_unit"],))
+                               f"WHERE u.name = ? AND NOT {assumed('a')}", (row["rig_unit"],))
         mark = str(r["id"] or 0)
         if row["rig_out"] != mark:
             self._write(row, "rig_out", mark, "rig sharing", "on", "not in the rig")
@@ -243,7 +243,10 @@ class Rigs:
         if got is None or got[0] != key:
             since = self.cad.clock() - mapview.RECENT_S
             back = {r["unit_id"]: r["at"] for r in store.q(
-                "SELECT unit_id, MAX(at) AS at FROM unit_history WHERE new_status = ? AND at >= ? GROUP BY unit_id",
+                "SELECT unit_id, MAX(at) AS at FROM unit_history h WHERE new_status = ? AND at >= ? AND NOT EXISTS "
+                # (not the full department rule taking an unmoved rig off: nobody reported it in quarters)
+                "(SELECT 1 FROM full_rigs f JOIN assignments a ON a.id = f.assignment_id WHERE f.taken_at = h.at AND "
+                "a.unit_id = h.unit_id) GROUP BY unit_id",
                 (q, since))} if q else {}
             got = (key, {u["name"]: u for u in store.units()},
                    {r["id"] for r in store.q("SELECT id FROM incidents WHERE status IN ('queued', 'pending', 'active')")},

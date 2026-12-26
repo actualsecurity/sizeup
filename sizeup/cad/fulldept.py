@@ -36,11 +36,10 @@ from __future__ import annotations
 import json
 import re
 
-from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, latest_units, said_full
 from sizeup.cad.sources import PAGING, is_placeholder
-from sizeup.cad.store import CadError, OosLocked, assumed
+from sizeup.cad.store import CadError, assumed
 from sizeup.radio.tones import base_name
 
 SILENT_S = 90.0                  # no page this long after the run's dispatch: its placeholder alone is enough
@@ -573,21 +572,12 @@ class FullDept:
         return u is not None and not self._holds(iid, u) and not self._closed(iid, u) and self._available(iid, u)
 
     def _put(self, iid: int, units: list[dict], t: dict, op: str, src: str) -> list[int]:
-        """Those units on, as dispatched at t[id], assumed, with no line each, in one write. -> their assignments."""
+        """Those units on, as dispatched at t[id], assumed, with no line each, in one write (one it may no longer take
+        is skipped: Store._full_may_take). -> their assignments."""
         if not units:
             return []
-        by = "page" if src == "radio" else "county"
-        rule = {"at": t}
-        cause = oos_cause(by, "full department", "dispatched", incident_id=iid)
         ids = [u["id"] for u in units]
-        try:
-            self.store.assign(iid, ids, op, by=by, rule=rule, cause=cause)
-        except OosLocked:                        # one went out of service meanwhile: the others
-            for uid in ids:
-                try:
-                    self.store.assign(iid, [uid], op, by=by, rule=rule, cause=cause)
-                except OosLocked:
-                    continue
+        self.store.assign(iid, ids, op, by="page" if src == "radio" else "county", rule={"at": t})
         got = {r["id"]: r["aid"] for r in self._assumed_q(iid)}
         return [got[i] for i in ids if i in got]
 
@@ -598,21 +588,28 @@ class FullDept:
 
     def _add(self, iid: int, depts: dict, src: str, data: dict, back: bool = False) -> None:
         """depts: department -> its dispatch time. back: put on again after being narrowed away (its line is now's)."""
-        units, sets = self._units(), self._sets()
-        pick: list[dict] = []
-        at: dict[int, float] = {}
-        for d, t in depts.items():
-            x = sets[d]
-            got = [units[c] for c in x["always"] if self._may(iid, units.get(c))]
-            if any(self._out(units.get(c)) for c in x["always"]):
-                spare = next((units[c] for c in x["spare_for_engines"] if self._may(iid, units.get(c))), None)
-                got += [spare] if spare else []
-            for pair in x["pairs"]:
-                got += self._choose(iid, [units.get(c) for c in pair])
-            pick += got
-            at.update({u["id"]: t for u in got})
+        sets = self._sets()
         op = f"{'Paging' if src == 'radio' else data.get('label') or 'County feed'} · auto"
-        ids = self._put(iid, pick, at, op, src)
+        ids: list[int] = []
+        at: dict[int, float] = {}
+        for _ in range(3):                       # one a person took meanwhile is skipped: its pair's other, the spare
+            units = self._units()
+            pick: list[dict] = []
+            for d, t in depts.items():
+                x = sets[d]
+                got = [units[c] for c in x["always"] if self._may(iid, units.get(c))]
+                if any(self._out(units.get(c)) for c in x["always"]) and \
+                        not any(c in units and self._holds(iid, units[c]) for c in x["spare_for_engines"]):
+                    spare = next((units[c] for c in x["spare_for_engines"] if self._may(iid, units.get(c))), None)
+                    got += [spare] if spare else []
+                for pair in x["pairs"]:
+                    got += self._choose(iid, [units.get(c) for c in pair])
+                pick += got
+                at.update({u["id"]: t for u in got})
+            put = self._put(iid, pick, at, op, src)
+            ids += put
+            if len(put) == len(pick):
+                break
         if not ids:
             return
         names = [r["name"] for r in self._assumed_q(iid) if r["aid"] in ids]
@@ -793,6 +790,7 @@ class FullDept:
                             "m.incident_id = a.incident_id AND m.field = 'unit:' || u.name WHERE a.incident_id = ? AND "
                             f"a.cleared_at IS NULL AND {assumed('a')}", (iid,)).fetchall():
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, r["aid"]))
+            db.execute("UPDATE full_rigs SET taken_at = ? WHERE assignment_id = ?", (now, r["aid"]))
             if self.store.lists.role(r["status"]) != "oos":
                 db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["prev"], now, r["unit_id"]))
                 self.store._history(db, r["unit_id"], r["status"], r["prev"], iid, AUTO_OP, now, "taken off by a person before")

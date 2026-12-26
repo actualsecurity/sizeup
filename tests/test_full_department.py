@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -1222,3 +1223,116 @@ def test_rye_with_only_rye_brooks_tones_is_rye_brook(rig, text):
     rig.paged("p1", toned_again, depts=RB)
     rig.tick()
     assert rig.rigs() == ["L30"]
+
+
+# -- a person's dispatch between the rule's pick and its write ------------------------------------------------------
+
+
+def _meanwhile(rig, monkeypatch, act, takes):
+    """act() runs once, after the rule has picked a rig named takes and before its write."""
+    real = rig.cad.store.assign
+    done = []
+
+    def assign(iid, unit_ids, *a, **kw):
+        if kw.get("rule") and not done and rig.uid(takes) in unit_ids:
+            done.append(True)
+            with monkeypatch.context() as m:           # (a person's thread waits for the lock: its sweep comes after)
+                m.setattr(rig.cad.auto, "sweep", lambda: None)
+                act()
+        return real(iid, unit_ids, *a, **kw)
+
+    monkeypatch.setattr(rig.cad.store, "assign", assign)
+    return done
+
+
+def _other_call(rig):
+    rig.county(eid="Z9", location="9 Other Lane", units=("U65",))
+    return rig.iid("Z9")
+
+
+@pytest.mark.parametrize("name,instead", [("E60", None), ("R40", "R41"), ("TL2", "L31")])
+def test_a_rig_a_person_just_dispatched_is_not_taken(rig, monkeypatch, name, instead):
+    other = _other_call(rig)
+    done = _meanwhile(rig, monkeypatch, lambda: rig.person(name, "DP", incident_id=other), name)
+    full(rig)
+    assert done and name in rig.on_call("Z9") and name not in rig.on_call()
+    assert not any("reassigned" in t for t in rig.lines("Z9"))
+    [line] = rig.full_lines()
+    assert name not in line.replace(",", " ").split()
+    if instead:
+        assert instead in rig.rigs() and instead in line
+
+
+@pytest.mark.parametrize("status", ["OS", "UNMANNED", "OL"])
+def test_a_rig_whose_status_changed_meanwhile_is_not_taken(rig, monkeypatch, status):
+    done = _meanwhile(rig, monkeypatch, lambda: rig.person("E60", status), "E60")
+    full(rig)
+    assert done and "E60" not in rig.rigs() and rig.status("E60") == status
+    assert not any("E60" in t for t in rig.full_lines())
+
+
+def test_a_rig_a_person_put_on_and_took_off_meanwhile_stays_off(rig, monkeypatch):
+    def act():
+        rig.person("E60", "DP", incident_id=rig.iid())
+        rig.person("E60", "AV")
+
+    done = _meanwhile(rig, monkeypatch, act, "E60")
+    full(rig)
+    assert done and "E60" not in rig.rigs()
+
+
+@pytest.mark.parametrize("out,sub", [("E58", "E59"), ("R40", "R41")])
+def test_the_spare_and_the_substitute_are_not_taken_from_a_person(rig, monkeypatch, out, sub):
+    full(rig)
+    other = _other_call(rig)
+    done = _meanwhile(rig, monkeypatch, lambda: rig.person(sub, "DP", incident_id=other), sub)
+    rig.person(out, "OS")
+    rig.tick()
+    rig.tick()
+    assert done and sub in rig.on_call("Z9") and sub not in rig.on_call()
+    assert not any(t.endswith(f"{sub} dispatched") for t in rig.lines())
+
+
+def test_a_removal_never_clears_a_rig_that_moved_meanwhile(rig, monkeypatch):
+    full(rig)
+    other = _other_call(rig)
+    real = rig.cad.store.full_off
+    done = []
+
+    def off(iid, uid, *a, **kw):
+        if uid == rig.uid("E62") and not done:
+            done.append(True)
+            with monkeypatch.context() as m:
+                m.setattr(rig.cad.auto, "sweep", lambda: None)
+                rig.person("E62", "DP", incident_id=other)
+        return real(iid, uid, *a, **kw)
+
+    monkeypatch.setattr(rig.cad.store, "full_off", off)
+    rig.at(40)
+    rig.paged(text=PAGE_ONE_UNIT)
+    assert done and "E62" in rig.on_call("Z9")
+    assert not any("E62" in t for t in rig.lines() if "taken off" in t)
+
+
+def test_an_unmoved_rig_taken_off_keeps_the_time_its_status_began(rig):
+    rig.person("E60", "AV")
+    since = rig.cad.store.unit(rig.uid("E60"))["status_at"]
+    rig.at(50)
+    rig.county()
+    rig.at(84)
+    rig.paged()
+    rig.at(90)
+    rig.paged(text=f"Port Chester Fire Department, Engine 62, respond to a fire alarm, {ADDR}.")
+    u = rig.cad.store.unit(rig.uid("E60"))
+    assert u["incident_id"] is None and u["status_at"] == since
+
+
+def test_reading_the_units_stays_flat_as_old_rows_pile_up(rig):
+    full(rig)
+    seen: list[str] = []
+    rig.cad.store.db.set_trace_callback(seen.append)
+    rig.cad.store.units()
+    rig.cad.store.db.set_trace_callback(None)
+    plans = [r[3] for q in seen if "full_rigs" in q
+             for r in rig.cad.store.db.execute("EXPLAIN QUERY PLAN " + q).fetchall()]
+    assert plans and not [p for p in plans if re.search(r"LIST SUBQUERY|SCAN (f|full_rigs)\b", p)], plans
