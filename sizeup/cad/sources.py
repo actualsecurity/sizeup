@@ -4648,10 +4648,21 @@ class Sources:
                     and not said:
                 card["merge_offer"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
             if self._shown_nested(card, r, t) or (
-                    card["status"] == "queued" and self.__dict__.get("_joins", {}).get(card["id"]) == t["id"]):
+                    card["status"] == "queued" and (self.__dict__.get("_joins", {}).get(card["id"]) == t["id"]
+                                                     or self._just_joined(card, r))):
                 card["nested_in"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
             elif card["status"] == "dismissed" and r["merged_at"] is not None and r["undone_at"] is None:
                 card["merged_into"] = {"into": t["id"], "ref": _ref(t)}
+
+    def _just_joined(self, card: dict, m: dict) -> bool:
+        """A state being made read this card as queued just before the merge that dismissed it was done: it is still
+        inside the call in that state, not for one push a card of its own."""
+        if m["separate_at"] is not None or not self._full(card["id"]):
+            return False
+        try:
+            return self.store.incident(card["id"])["status"] == "dismissed"
+        except CadError:
+            return False
 
     def _apart_state(self, incs: list[dict]) -> None:
         by = {i["id"]: i for i in incs
