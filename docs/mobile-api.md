@@ -1461,9 +1461,12 @@ assumed on it.
 `share` is true in every phase, since the phone's fixes are how the hub sees it leave, and iOS would not let an app in
 the background start again.
 
-**"In the rig".** By the person's own `in_rig: true`, offered in every phase. Or by the hub, only when **all** of: its
-fixes showed this phone at the firehouse (an `arrived` answer alone does not do); it is now away; and the rig went out
-within 3 minutes before or after it moved away (the assignment's en route time, else on scene).
+**"In the rig" only after the firehouse.** A phone gives a rig's place only if the hub has seen it at the firehouse on
+this call: two fixes in a row there. Neither an `arrived` answer nor a yes replaces that; a yes from a phone never seen
+there changes nothing. Such a person stays `on_way` (or `at_firehouse`, by their answer) until it ends, and is never
+asked. A phone that has been seen there is `in_rig` by the person's own `in_rig: true`, or by the hub, only when it is
+now away and the rig went out within 3 minutes before or after it moved away (the assignment's en route time, else on
+scene).
 
 **The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
 `reason` not `standby`, no tap of theirs), the app raises a notification of its own, "You're shown as <rig>", with a
@@ -1479,20 +1482,18 @@ within 3 minutes before or after it moved away (the assignment's en route time, 
   shares again (the status set right, or another call).
 
 A yes after that is the person's word: the same report is not held against them again.
-**"Are you in <rig>?"** (`ask: true`). The hub never guesses. It asks when:
+**"Are you in <rig>?"** (`ask: true`). The hub never guesses. Of a phone it has seen at the firehouse, it asks when:
 
 - the phone has left and no en route or on scene status came within 3 minutes, or the rig had been out longer than that
   already, or the rig is only assumed or dispatched;
-- the rig is out and the hub never saw this phone at the firehouse (others see the person as before);
 - a rig this phone is in is put on a call other than the one picked (until answered, this phone does not give its place).
 
 The question is on the screen only; the app may raise its own notification, the hub sends no push. A yes is `in_rig:
 true`. **A tap on "Not in the rig" always wins.** It is `in_rig: false`, after which the hub neither asks nor finds any
-phone of that person in that rig on that call, whatever they pick again (only their own yes undoes it): someone
-`on_way` goes on being `on_way`; otherwise sharing ends (`share` false, `reason` `not_in_rig`, and "I'm in the rig"
-stays offered as in 6.1). If `left`, a question nobody answers for 15 minutes ends the share. A yes about a rig on
-another call moves `incident_id` to that call. (6.1's app stops sending from a "not in the rig" until the hub says
-`share` false; here it goes on again when the answer to that tap is `share` true with `phase` `on_way`.)
+phone of that person in that rig on that call, whatever they pick again (only their own yes undoes it), and sharing
+ends (`share` false, `reason` `not_in_rig`, and "I'm in the rig" stays offered as in 6.1). The app offers both buttons
+`at_firehouse`, `left` and `in_rig`, not `on_way`. If `left`, a question nobody answers for 15 minutes ends the share.
+A yes about a rig on another call moves `incident_id` to that call.
 
 **The rig's place.** A phone `in_rig` is one more source in `Cad.positions`, under 6.1's rules for which fixes are
 taken and for when the unit shares (`on_call`, `returning`, ended by two fixes at its station, at most 6 h on a call and
@@ -1531,13 +1532,14 @@ and reaches no recommendation, unit status, route, arrival time or chronology. I
 
 **What is kept.** The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
 logs, activity, audit, the change log, pushes or machine feeds, and it is dropped when its phase ends. In `hub.sqlite`:
-the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the mark "in the rig": person, phone,
-rig, call and since when, never a place. The mark is kept while the phase lasts and dropped when it ends.
+the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the marks "seen at the firehouse" and
+"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends.
 
-**Handover.** Choices, taps and the "in the rig" mark survive, as the chosen phone does in 6.1; places and "was at the
-firehouse" do not. A deploy during a call does not ask the crew again: a phone with the mark is `in_rig` and gives the
-rig's place at its next fix, and the guards above apply as before. A standby answers writes with 503 and the app sends
-the next fix.
+**Handover.** Choices, taps and two marks survive, "seen at the firehouse" and "in the rig" (person, phone, rig, call,
+since when); places do not. A deploy during a call does not ask the crew again: a phone marked in the rig is `in_rig`
+and gives the rig's place at its next fix, and the guards above apply as before. One marked only as seen at the
+firehouse is `left` or `at_firehouse` again by its next fixes. A standby answers writes with 503 and the app sends the
+next fix.
 
 **Limits.** As 6.1: every 5 to 10 s moving, 30 s stopped, at most 10 fixes a request, nothing older than 300 s or less
 accurate than 100 m, at most one in 2 s for a phone, a jump refused once. The numbers of this section are **first

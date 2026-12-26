@@ -8,5 +8,6 @@ properties:
     description: >
       True: use this phone for my rig. It takes over from any other, and undoes "not in the rig". False: this phone is
       not in the rig; the hub forgets the place it gave at once and takes none until the unit is put on another call.
-      For a choice (#1380) both are about that rig on that call: true says "I'm in it"; false always wins: no phone of
-      the person is asked or found in it again there, and the sharing ends unless they are still on_way.
+      For a choice (#1380) both are about that rig on that call: true says "I'm in it", which counts only from a phone
+      the hub has seen at the firehouse on this call; false always wins: no phone of
+      the person is asked or found in it again there, and the sharing ends.
