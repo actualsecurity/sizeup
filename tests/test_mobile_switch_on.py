@@ -16,6 +16,7 @@ from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
 from sizeup.config import MOBILE_CRITICAL_ENV, MOBILE_ENV, ConfigError
 from tests.test_api_v1_auth import conf
+from tests.test_health import Rig
 
 HUB = '[cloud]\nrole = "hub"\n[mobile]\nenabled = false\n'
 LINK = "https://hub.example.org/app/signed-in"
@@ -125,14 +126,49 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 
 @pytest.mark.parametrize("bad", [
-    {"enabled": "yes"}, {"features": "stream"}, {"features": "push"}, {"features": "auth,pushes"},
-    {"features": "incoming_page"}, {"features": "responders"}, {"features": "auth,rig_choice"}, {"clients": "not json"},
+    {"enabled": "yes"}, {"clients": "not json"}, {"features": "auth,pushes", "clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):
     env(monkeypatch, **{"enabled": "true", **bad})
     cfg = conf(tmp_path, HUB)
     assert not cfg.mobile_enabled and re.match(r"off: a SIZEUP_MOBILE_ value", cfg.mobile_note)
+
+
+@pytest.mark.parametrize("named, on, said", [
+    ("auth,reads,push,a_later_one", ("auth", "reads", "push"), ["'a_later_one' is not known"]),
+    ("reads,a_later_one,push,auth", ("reads", "push", "auth"), ["'a_later_one' is not known"]),   # any order
+    ("auth,reads,pushes", ("auth", "reads"), ["'pushes' is not known"]),
+    ("auth,push,incoming_page", ("auth", "push"), ['"incoming_page" needs']),        # (no [prealert] here)
+    ("reads,push,stream,media", ("reads",), ["push needs auth", '"stream" needs "auth"', '"media"']),
+    ("reads,responders,rig_choice", ("reads",), ['"responders" needs "auth"', '"rig_choice" needs "responders"']),
+    ("auth,reads,rig_choice,rigs", ("auth", "reads", "rigs"), ['"rig_choice" needs "responders"']),
+    ("a_later_one", (), ["'a_later_one' is not known"])])
+def test_a_feature_that_cannot_run_is_left_out_by_itself_and_said(tmp_path, monkeypatch, named, on, said):
+    env(monkeypatch, enabled="true", features=named, clients=CLIENTS)
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == on and cfg.mobile_clients
+    assert cfg.mobile_note.startswith("left out of SIZEUP_MOBILE_FEATURES: ")
+    assert all(x in cfg.mobile_note for x in said) and cfg.mobile_note.count(";") == len(said) - 1, cfg.mobile_note
+
+
+def test_nothing_is_switched_on_that_was_not_named(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="rig_choice,incoming_page,a_later_one")
+    assert conf(tmp_path, HUB + 'features = ["auth", "reads", "push"]\n').mobile_features == ()
+
+
+def test_the_health_panel_says_what_was_left_out_and_nothing_is_pushed(tmp_path):
+    hub = Rig()
+    assert "mobile_config" not in {a["key"] for a in hub.h.alerts()}
+    hub.h.tick()
+    assert "mobile_config" not in hub.h.active
+    hub.h.mobile_note = "left out of SIZEUP_MOBILE_FEATURES: 'a_later_one' is not known to this version"
+    hub.h.tick()
+    said = next(a for a in hub.h.panel()["alerts"] if a["key"] == "mobile_config")
+    assert said["severity"] == "warning" and "a_later_one" in said["text"] and not said["pushed"]
+    hub.hub.now += 7 * 3600
+    hub.h.tick()
+    assert not [m for m in hub.n.msgs if "App settings" in m["title"]]
 
 
 def test_a_bad_value_in_the_file_still_stops_startup(tmp_path):
