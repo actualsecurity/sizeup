@@ -49,8 +49,8 @@ def test_only_the_dev_token_is_a_device():
         assert mobile_hub.resolver(h) is None, h
 
 
-def test_reads_the_sign_in_and_the_stream_are_the_only_features_on():
-    assert {k for k, v in mobile_hub.mobile().features().items() if v} == {"reads", "auth", "stream"}
+def test_reads_the_sign_in_the_stream_around_and_lookup_are_the_only_features_on():
+    assert {k for k, v in mobile_hub.mobile().features().items() if v} == {"reads", "auth", "stream", "around", "lookup"}
 
 
 def fake_server():

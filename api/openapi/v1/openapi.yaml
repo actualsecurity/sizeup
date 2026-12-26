@@ -22,6 +22,10 @@ paths:
     $ref: ./paths/incident.yaml
   /api/v1/incidents/{id}/size-up:
     $ref: ./paths/size-up.yaml
+  /api/v1/places:
+    $ref: ./paths/places.yaml
+  /api/v1/places/size-up:
+    $ref: ./paths/places-size-up.yaml
   /api/v1/units:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
@@ -40,6 +44,12 @@ paths:
     $ref: ./paths/changes.yaml
   /api/v1/stream:
     $ref: ./paths/stream.yaml
+  /api/v1/listen:
+    $ref: ./paths/listen.yaml
+  /api/v1/listen/{listen_id}/keep:
+    $ref: ./paths/listen-keep.yaml
+  /api/v1/listen/{listen_id}/end:
+    $ref: ./paths/listen-end.yaml
   /api/v1/me:
     $ref: ./paths/me.yaml
   /api/v1/me/push:
