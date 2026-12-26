@@ -356,7 +356,11 @@ CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   callsign TEXT NOT NULL DEFAULT '',
   last_seen REAL,                            -- signed in, last request (at most a minute stale: activity.py)
   last_ip TEXT NOT NULL DEFAULT '',
-  last_ua TEXT NOT NULL DEFAULT ''
+  last_ua TEXT NOT NULL DEFAULT '',
+  company TEXT NOT NULL DEFAULT '',          -- their profile (#1273, profiles.py): ids from the admins' lists
+  rank TEXT NOT NULL DEFAULT '',
+  quals TEXT NOT NULL DEFAULT '',            -- comma-joined
+  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (rbac.APP_ROLES, '' is firefighter): no website access
 );
 """
 
@@ -766,6 +770,9 @@ class Store:
                           ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
+        for col in ("company", "rank", "quals", "app_role"):   # profiles (#1273): old rows ''; not in migrated
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")
 
     def _v2_to_v3(self, db) -> None:

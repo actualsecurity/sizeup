@@ -363,7 +363,9 @@ class CadRigs:
     def may(self, person: str) -> bool:
         """Is this person asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or
         both. No permission role, of the website or the app, is looked at. A CAD from before profiles has no such
-        columns: nobody is."""
+        columns: nobody is. Profiles off: nobody either (what is stored stays, and counts again when they are on)."""
+        if not self.cad.profiles:
+            return False
         try:
             r = self.store.one("SELECT rank, quals FROM operators WHERE id = ? AND active = 1", (person,))
         except sqlite3.OperationalError as e:

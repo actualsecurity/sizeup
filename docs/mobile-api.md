@@ -1875,11 +1875,11 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 
 **Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
 says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
-permission role: any rank is an officer, a driving qualification (ECC, LCC, RCC, or one the list marks `driver`) a
+permission role: any rank is an officer, a driving qualification (ECC, LCC or RCC; one the admins add does not count) a
 driver, and someone can be both. For everyone else "to the station" stays one tap.
 
 - `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
-  feature off, an older hub, no profiles stored yet): the app asks nothing.
+  feature off, `profiles` off, an older hub, no profiles stored yet): the app asks nothing.
 - **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
   call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
   another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.

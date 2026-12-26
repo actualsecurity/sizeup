@@ -327,6 +327,7 @@ critical_alerts = false
 # features = ["auth", "reads"]   # what a config can switch on: "auth", "reads" (the app's read-only screens),
 #                                  # "stream" (live changes, only with "auth"), "responders" (below), "rigs" (below),
 #                                  # "incoming_page" and "media" (radio recordings, only with "auth"; off until proven)
+# "profiles" (#1273) switches on the website's part: companies, titles and app roles in Settings > Users, and My profile.
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]
