@@ -771,6 +771,17 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
 
+**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call, on the new alert and on
+each change (a change replaces the notification, and its buttons with it). It is absent on an ending, a drill, a test
+alert and every other kind, and on everything while the `responders` feature is off, so nobody gets a button the hub
+would refuse. Every account that can be sent a call may answer it (the `read` role).
+
+The app registers the category `call` with three actions, To station, To scene and Not coming, which work on the lock
+screen and on an Apple Watch. Each sends `PUT /api/v1/me/incidents/{sizeup.incident}/response` (section on responder
+status): no other write. So the app must be able to read its token while the phone is locked. A call that closed
+meanwhile answers `409 call_closed`; the app says the answer was not recorded. An answer that could not be sent is said
+so too, never dropped silently. An app without the category shows the alert as before.
+
 `content-available: 1` goes with every `dispatch`, `emergency` and `aircraft` push, changes and ends too: iOS then also
 wakes the app, which reads the call again for its lock screen card. iOS doesn't after a force-quit or with Background App
 Refresh off, and may hold it back. The push type stays `alert`.
