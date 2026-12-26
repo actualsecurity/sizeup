@@ -433,6 +433,10 @@ def test_a_link_thread_that_raises_starts_again_and_shows_on_the_hub_row_and_hea
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")   # (the death it stages)
 def test_the_watchdog_starts_a_dead_link_thread_again_and_never_one_not_started_yet(linked, monkeypatch):
     app, fake, said = linked
+    watchdog = app.link.watchdog
+    app.link.watchdog = lambda: []                  # the link's own (every STATUS_S) would now and then get there first
+    with app.link._watch_lock:                      # ... and one it began before this is over
+        pass
     a = app.link.aircraft
     first = a._thread
 
@@ -442,14 +446,14 @@ def test_the_watchdog_starts_a_dead_link_thread_again_and_never_one_not_started_
     first.join(5.0)
     assert not first.is_alive()
     monkeypatch.undo()
-    assert app.link.watchdog() == ["hub-aircraft"]
+    assert watchdog() == ["hub-aircraft"]
     assert a._thread is not first and a._thread.is_alive()
     assert sum(1 for t in threading.enumerate() if t.name == "hub-aircraft" and t.is_alive()) >= 1
     assert app.link.restarts["hub-aircraft"]["why"] == "RuntimeError"
-    assert app.link.watchdog() == []                 # nothing dead now
+    assert watchdog() == []                 # nothing dead now
     pending = threading.Thread(target=lambda: None, name="hub-logs")
     app.link.logs._thread = pending                  # made, not started yet (start() in progress): not dead
-    assert app.link.watchdog() == [] and app.link.logs._thread is pending
+    assert watchdog() == [] and app.link.logs._thread is pending
     # one of the link's own loops that ends while the link runs: started again
     jobs, answer = app.link._threads[2], fake.answers["/api/station/jobs"]
 
@@ -459,7 +463,7 @@ def test_the_watchdog_starts_a_dead_link_thread_again_and_never_one_not_started_
     jobs.join(JOBS_JOIN_S)
     fake.answers["/api/station/jobs"] = answer
     assert not jobs.is_alive() and all(t.is_alive() for i, t in enumerate(app.link._threads) if i != 2)
-    assert app.link.watchdog() == ["hub-jobs"] and app.link._threads[2].is_alive()
+    assert watchdog() == ["hub-jobs"] and app.link._threads[2].is_alive()
     assert posts_go_on(fake, "/api/station/jobs")
 
 
