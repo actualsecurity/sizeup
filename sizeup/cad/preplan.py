@@ -212,8 +212,12 @@ def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | Non
     for f in gis.features_in(LAYER, (c, a, d, b)):
         g = f.get("geometry") or {}
         if contains(g, lat, lon):
-            best = (0.0, f)
-            break
+            ours = str(f.get("id")).startswith("own-")     # (ours first, while the county's is shown beside it: #1181)
+            if ours or best is None or best[0]:
+                best = (0.0, f)
+            if ours:
+                break
+            continue
         m = edge_m(g, lat, lon)
         if m <= near_m and (best is None or m < best[0]):
             best = (m, f)
@@ -293,6 +297,8 @@ class Preplan:
             gen = self.gen
         rows = addrkey.building_rows(self.store.q, "preplan_points", bldg_key,     # (a range and each of its numbers)
                                      also=self.cad.own_buildings.keys(bldg_key))
+        have = {r["id"] for r in rows}
+        rows += [r | {"here": True} for r in self.cad.own_buildings.standing("preplan_points", bldg_key) if r["id"] not in have]
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             cs = cells(c, a, d, b)
@@ -318,7 +324,8 @@ class Preplan:
         out = []
         for p in self.order([p for p in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon")) if self.can_see(p, may)]):
             s = self.shown(p, now)
-            s["nearby"] = not (inc.get("bldg_key") and self.cad.own_buildings.same(inc["bldg_key"], p["bldg_key"]))
+            s["nearby"] = not (p.get("here") or inc.get("bldg_key")
+                               and self.cad.own_buildings.same(inc["bldg_key"], p["bldg_key"]))
             out.append(s)
         return out
 
@@ -407,13 +414,18 @@ class Preplan:
     # -- the building a point belongs to ----------------------------------------------------------------------------------
 
     def _parcel_key(self, fp: dict) -> addrkey.Key | None:
+        """The address a footprint is keyed by: its lot's, as without our buildings (so a call at the lot still shows
+        what is added; ours with other addresses read what stands in it: own_buildings.standing). No lot's: ours' own."""
+        k = self._lot_key(fp)
+        if k is None and (ours := self.cad.own_buildings.address_of(fp.get("ref"))) is not None:
+            k = addrkey.Key(ours["addr_key"], ours["bldg_key"], "", "gazetteer", ours["label"])
+        return k
+
+    def _lot_key(self, fp: dict) -> addrkey.Key | None:
         """The footprint's parcel's address, keyed as calls are (only when the gazetteer is sure of it). The parcel is the
         one most of the footprint is on (samples(): one answer per footprint, wherever it was tapped; a tie: the first
         address in order), never the one under the tap."""
         from sizeup.gis import contains, geometry_bbox
-        ours = self.cad.own_buildings.address_of(fp.get("ref"))     # one of ours: its own address (#1181)
-        if ours is not None:
-            return addrkey.Key(ours["addr_key"], ours["bldg_key"], "", "gazetteer", ours["label"])
         gis = getattr(self.cad, "gis", None)
         if gis is None or PARCELS not in getattr(gis, "layers", {}):
             return None
@@ -446,18 +458,38 @@ class Preplan:
         give, for the editor's picker."""
         gis = getattr(self.cad, "gis", None)
         fp = footprint(gis, lat, lon, near_m)
-        k = self._parcel_key(fp) if fp else None
+        spot = gone = None                              # (in no outline: a building of ours with none, as find() reads it)
+        if fp is None or fp["dist_m"]:
+            gone = self.cad.own_buildings.unmapped(lat, lon)
+            if gone is not None and gone["state"] == "retired":       # its site: never the neighbour's
+                fp = {"ref": f"{LAYER}/own-{gone['id']}", "how": "inside", "dist_m": 0.0, "geometry": gone["geometry"],
+                      "properties": {}}
+            elif gone is not None and fp is None and gone["addresses"]:
+                spot = gone["addresses"][0]
+        # keyed as without our buildings wherever the county has a building in reach: whatever a call showed before
+        # still shows, and ours with other addresses read what stands in them (own_buildings.standing)
+        county = self.cad.own_buildings.county_footprint(lat, lon, near_m)
+        if county and county["dist_m"] and fp and fp["ref"].startswith(f"{LAYER}/own-") \
+                and gone is not None and gone["state"] == "retired":
+            county = None                               # (on a retired building's site: never the neighbour's)
+        by = county or fp                               # (the footprint the key is of; fp: the one shown and named)
+        k = self._parcel_key(by) if by else None
+        if spot is not None:
+            k = addrkey.Key(spot["addr_key"], spot["bldg_key"], "", "gazetteer", spot["label"])
         ctx = ctx or {}
         ck = ctx.get("bldg_key") or ""
         same = elsewhere = False          # in the call's own footprint | in another one the call's pin is known to be in
-        if fp and ctx and (ck or ctx.get("lat") is not None):
-            if k is not None and ck and self.cad.own_buildings.same(ck, k.bldg_key):
+        if by and ctx and (ck or ctx.get("lat") is not None):
+            joins = addrkey.same_building if county else self.cad.own_buildings.same
+            if ck and (k is not None and joins(ck, k.bldg_key)
+                       or county is None and self.cad.own_buildings.lists(by["ref"], ck)):
                 same = True
             elif ctx.get("lat") is not None:
-                cf = footprint(gis, ctx["lat"], ctx["lon"])
-                same = cf is not None and cf["ref"] == fp["ref"]
+                cf = self.cad.own_buildings.county_footprint(ctx["lat"], ctx["lon"], NEAR_M) if county \
+                    else footprint(gis, ctx["lat"], ctx["lon"])
+                same = cf is not None and cf["ref"] == by["ref"]
                 elsewhere = cf is not None and not same       # no footprint of its own (no pin, or none near it): unknown
-        fp_how = fp["how"] if fp else "call"
+        fp_how = fp["how"] if fp else "inside" if spot is not None else "call"
         own = k is not None and (not same or not ck)          # the footprint's key: another building's, or the call has none
         choices = {}
         if own:

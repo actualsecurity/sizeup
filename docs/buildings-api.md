@@ -12,7 +12,7 @@ county: [ref], decision, created_by, created_at, updated_by, updated_at}`
 
 - `state`: `live` | `provisional` (no outline yet) | `retired`; history only: `merged`, `split`, `released`, `undone`.
 - `addresses`: the first is the building's address. `former`: removed from the list but still lead here.
-- `decision`: null, or `{was: [{ref, geometry, height_ft}], now: [...]}`: the county changed under it.
+- `decision`: null, or `{was: [{ref, geometry, height_ft}], now: [...], disappear: [label]}`: the county changed under it (`disappear`: see `decide`).
 
 ## Reading (GET /api/cad/buildings...)
 
@@ -38,7 +38,7 @@ here), `lat`, `lon`. `null` clears `height_ft` / `floors`.
 | `restore` | `{id, version}` of a retired one |
 | `merge` | `{sources: [target x 2..16], ...fields}`; no `geometry`: all their polygons |
 | `split` | `{source: target, parts: [fields with geometry x 2..10]}` |
-| `decide` | `{id, version, take: "ours" \| "theirs"}`; theirs: the county's is shown again |
+| `decide` | `{id, version, take: "ours" \| "theirs"}`; theirs: the county's is shown again. `ours` is refused when a `now` outline reaches well beyond ours (below) |
 | `undo` | `{change}` from the history; not an undo itself, and only the latest change still in force on those buildings |
 | `preview` | `{op, ...that op's body}` (not `undo`): nothing written |
 
@@ -54,14 +54,19 @@ address point inside exactly one part is that part's without saying. A lot's add
 400 `{error, assign: [label]}`; ask which part has each and send again with `addresses` on the parts. A part takes the
 source's name, notes, height and floors unless it gives its own (`""` or `null` clears).
 
+**Keeping ours.** Where the county now has an outline reaching well beyond ours (fused with neighbours, say), `ours`
+would hide that ground: the answer is 400 `{error, disappear: [label]}`. Offer a merge with it (`{ref}` of a `now`
+outline) or drawing our outline out (`edit` with `geometry`), or `theirs`.
+
 What follows a building: a pre-plan point or document is read with the building of ours it lies in (`building_ref`),
-else the county's it names; a retired one's read with none. Premise notes, earlier calls and address keys stay as
-written and are read from every address of the building, except an address that two buildings of ours list. A lot's
-address is not given to one building while another county building stands on the lot. A split re-keys a row standing in a
-part that does not list its address. An undo (and `take: "theirs"`) re-keys what was added since by where it lies.
+else the county's it names; a retired one's read with none. A call at any address of a live building of ours shows what
+stands in it, besides what is keyed to that address. A split changes no row. An undo (and `take: "theirs"`) re-keys what
+was added since, where it stands in a building without its address. A new point is keyed as without our buildings (the
+county's lot) wherever the county has a building in reach; `building.label` is ours all the same. Premise notes and earlier calls stay as
+written and are read from every address of a live building, except an address that two buildings of ours list.
 
 A county building is hidden only while it is the outline that was put under ours. One the county redraws much
-differently, fuses with its neighbours or adds there is shown as well, with a `decision`; `ours` hides what `now` lists.
+differently, fuses with its neighbours or adds there is shown as well, with a `decision`.
 
 ## Errors
 
@@ -69,6 +74,7 @@ differently, fuses with its neighbours or adds there is shown as well, with a `d
 |---|---|---|
 | 400 | `{error}` | bad field or geometry; the outline covers another building (merge instead); an undo where a newer building stands; more addresses or notes than the limit after a merge; county layer not loaded |
 | 400 | `{error, assign: [label]}` | a split that can't tell which part has an address |
+| 400 | `{error, disappear: [label]}` | `decide` `ours` would hide county ground beyond ours |
 | 403 | `{error}` | not an app admin |
 | 409 | `{error, conflict: true, id?, version?}` | changed since it was read (ours, or the county's ref): read it again |
 

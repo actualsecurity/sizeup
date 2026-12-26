@@ -283,11 +283,15 @@ class PreplanDocs:
         buildings never share."""
         rows = addrkey.building_rows(self.db.q, "preplan_docs", bldg_key,     # (a range and each of its numbers)
                                      also=self.cad.own_buildings.keys(bldg_key))
+        have = {r["id"] for r in rows}
+        rows += [r for r in self.cad.own_buildings.standing("preplan_docs", bldg_key) if r["id"] not in have]
         for r in rows:
             r["nearby"] = False
         if lat is not None and lon is not None:
             fp = footprint(getattr(self.cad, "gis", None), lat, lon)
             ref = fp["ref"] if fp else None
+            county = self.cad.own_buildings.county_footprint(lat, lon)     # (as matched with no building of ours)
+            county = county and county["ref"]
             a, b, c, d = addrkey.bbox(lat, lon)
             cs = cells(c, a, d, b)
             seen = {r["id"] for r in rows}
@@ -296,8 +300,9 @@ class PreplanDocs:
                     continue
                 # the footprint the pin is in (or nearest) when both have one; else by distance
                 mine = self.cad.own_buildings.ref_of(r)
-                if (mine == ref) if (ref and mine) else (
-                        r["lat"] is not None and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M):
+                if ((mine == ref) if (ref and mine) else (
+                        r["lat"] is not None and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M)) \
+                        or (county is not None and r["building_ref"] == county):
                     r["nearby"] = True
                     rows.append(r)
         return rows

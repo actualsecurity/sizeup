@@ -513,7 +513,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.cad import airport, profiles
 from sizeup.cad import hydrants as hydrants_mod
-from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict
+from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.service import Cad
 from sizeup import rbac
@@ -1889,7 +1889,7 @@ class CadApi:
             if signed:
                 self.refused(path, who, str(e), client)
             return _json(429, {"error": str(e)})
-        except BuildingAssign as e:            # a split that needs to be told whose an address is
+        except (BuildingAssign, BuildingHides) as e:     # the admin has to say more (the body says what)
             return _json(400, e.body())
         except BuildingConflict as e:          # a building changed under the editor (#1181): look again
             return _json(409, e.body())
