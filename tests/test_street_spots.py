@@ -90,13 +90,14 @@ def test_the_line_bends_with_the_road_and_runs_on_past_a_rename():
     assert len(ln["pts"]) >= 6
 
 
-def test_a_dead_end_and_a_short_street_stop_there():
+def test_at_the_end_of_a_street_the_line_goes_on_round_the_corner():
     w = Ways()
     w.add([at(0, 0), at(0.6, 0)], name="Short Court")
-    w.add([at(0.6, -1), at(0.6, 0), at(0.6, 1)], name="Cross Road")        # a right angle: not Short Court's continuation
+    w.add([at(0.6, -2), at(0.6, 0), at(0.6, 2)], name="Cross Road")
     ln = sp.find_lines(w.graph(), call("2 Short Ct", 0.3, 0.12))[0]
-    assert all(abs(south(p)) < 0.5 for p in ln["pts"])
-    assert sum(sp.metres(a, b) for a, b in zip(ln["pts"], ln["pts"][1:])) == pytest.approx(50, abs=2)
+    assert any(abs(south(p)) > 100 for p in ln["pts"])                     # Short Court is 50 m: on up Cross Road
+    assert sum(sp.metres(a, b) for a, b in zip(ln["pts"], ln["pts"][1:])) > 200
+    assert len(ln["gaps"]) == 1                                            # the corner, a junction of three
 
 
 def test_a_one_way_street_sets_the_heading():
@@ -149,30 +150,77 @@ def rig(unit, icon="engine", **kw):
 INC = call("12 Sample St", 2, 0.2)
 
 
-def take(parking, g, rigs, **kw):
+def times(*rows):
+    """history(): (unit, icon, on location at, cleared at)."""
+    return lambda ids: [{"incident_id": 7, "unit": u, "icon": i, "onscene_at": t, "cleared_at": c} for u, i, t, c in rows]
+
+
+def take(parking, g, rigs, inc=INC, **kw):
     out = {"markers": [dict(r) for r in rigs]}
-    parking.apply(out, [INC], g, **kw)
+    parking.apply(out, [inc], g, **kw)
     return out, {m["unit"]: m.get("park") for m in out["markers"]}
 
 
+def test_rigs_arriving_together_line_up_aerials_first_chiefs_last():
+    at_once = [(u, i, NOW, None) for u, i in (("2391", "suv"), ("R40", "rescue"), ("E60", "engine"), ("U65", "other"),
+                                              ("TL2", "tower"))]
+    got, slots = sp.places(times(*at_once)([7]))
+    assert sorted(got, key=got.get) == ["TL2", "E60", "R40", "U65", "2391"]
+    assert slots == ["tower", "engine", "rescue", "other", "suv"]
+    got, _ = sp.places(times(("2391", "suv", NOW, None), ("TL2", "tower", NOW + 60, None))([7]))
+    assert got == {"2391": 0, "TL2": 1}                                       # later: the place taken is kept
+
+
 def test_places_are_kept_as_rigs_arrive_and_leave():
-    g, p = town().graph(), sp.Parking()
-    a, b, c = rig("TL2", "tower"), rig("R40", "rescue"), rig("C2410", "suv")
-    assert take(p, g, [a, b, c])[1] == {"TL2": 0, "R40": 1, "C2410": 2}
-    out, got = take(p, g, [a, c])
-    assert got == {"TL2": 0, "C2410": 2}
-    assert out["parking"]["7"]["slots"] == ["tower", "rescue", "suv"]          # its place left empty, as long as it was
-    assert take(p, g, [a, c, rig("L31", "ladder")])[1]["L31"] == 3             # too long for it: at the end
-    out, got = take(p, g, [a, c, rig("E60")])
-    assert got == {"TL2": 0, "C2410": 2, "E60": 1}                             # short enough: the empty one
-    assert out["parking"]["7"]["slots"] == ["tower", "rescue", "suv"]          # (the empty end forgotten)
+    tl, r40, car = ("TL2", "tower", NOW, None), ("R40", "rescue", NOW + 10, None), ("C9", "suv", NOW + 20, None)
+    assert sp.places(times(tl, r40, car)([7])) == ({"TL2": 0, "R40": 1, "C9": 2}, ["tower", "rescue", "suv"])
+    gone = ("R40", "rescue", NOW + 10, NOW + 30)
+    assert sp.places(times(tl, gone, car)([7])) == ({"TL2": 0, "C9": 2}, ["tower", "rescue", "suv"])
+    # too long for the empty place: at the end; short enough: in it
+    assert sp.places(times(tl, gone, car, ("L31", "ladder", NOW + 40, None))([7]))[0]["L31"] == 3
+    assert sp.places(times(tl, gone, car, ("E60", "engine", NOW + 40, None))([7]))[0]["E60"] == 1
+    # the empty end is forgotten
+    assert sp.places(times(tl, r40, ("C9", "suv", NOW + 20, NOW + 30))([7]))[1] == ["tower", "rescue"]
+
+
+def test_a_restarted_hub_draws_a_call_the_same(tmp_path):
+    g = town().graph()
+    clock = Clock()
+
+    def cad():
+        c = Cad(Settings(db=str(tmp_path / "cad.sqlite")), log=lambda m: None, clock=clock)
+        c.routes = Routes(lambda: g, lambda: c.eta, lambda: [], lambda: c.firehouses, log=lambda m: None,
+                          spawn=lambda fn: fn(), clock=clock)
+        return c
+    c = cad()
+    iid = c.store.create_incident(type="STRU", address="12 Sample St", lat=INC["lat"], lon=INC["lon"])
+    ids = {u["name"]: u["id"] for u in c.store.units()}
+    op = {"operator": "Lt. Example"}
+    c.dispatch(iid, {"unit_ids": [ids[n] for n in ("2391", "R40", "E60", "TL2")], **op})
+    for name in ("2391", "R40"):                      # the car first, then the rest a minute apart
+        clock.t += 60
+        c.unit_status(ids[name], {"status": "OL", **op})
+    clock.t += 60
+    c.unit_status(ids["E60"], {"status": "OL", **op})
+    c.unit_status(ids["TL2"], {"status": "OL", **op})
+
+    def seen(c):
+        m = c.state()["map"]
+        return ({x["unit"]: x.get("park") for x in m["markers"] if x["place"] == "incident"}, m["parking"][str(iid)])
+    before = seen(c)
+    assert before[0] == {"2391": 0, "R40": 1, "TL2": 2, "E60": 3}
+    assert seen(cad()) == before
+    clock.t += 60
+    c.unit_status(ids["R40"], {"status": "AV", **op})
+    before = seen(c)
+    assert seen(cad()) == before and before[0] == {"2391": 0, "TL2": 2, "E60": 3}
 
 
 def test_a_real_position_wins_and_the_ring_stays_for_the_rest():
     g, p = town().graph(), sp.Parking()
     fix = rig("E61", place="position", lon=at(6, 2)[0], lat=at(6, 2)[1])
     waiting = rig("E62", ring=1)
-    out, got = take(p, g, [fix, waiting, rig("E60")])
+    out, got = take(p, g, [fix, waiting, rig("E60")], history=times(("E60", "engine", NOW, None)))
     assert got == {"E61": None, "E62": None, "E60": 0}
     m = out["markers"][0]
     assert (m["lon"], m["lat"]) == tuple(at(6, 2))
@@ -195,19 +243,13 @@ def test_the_way_it_came_comes_from_its_route():
     assert out["markers"][0]["park_dir"] == -1
     out, _ = take(p, g, [rig("E60")])                                      # the route gone: as it was
     assert out["markers"][0]["park_dir"] == -1
+    out, _ = take(sp.Parking(), g, [rig("E60")])                           # a restart: not known, the line's own
+    assert "park_dir" not in out["markers"][0]
 
 
 def test_a_pin_by_a_junction_gets_one_line_not_one_doubled_back():
     ln = sp.find_lines(town().graph(), call("5 Nowhere Rd", 3, 0.001))[0]      # snaps onto a node
     assert len({tuple(p) for p in ln["pts"]}) == len(ln["pts"])
-
-
-def test_a_moved_pin_keeps_the_places():
-    g, p = town().graph(), sp.Parking()
-    take(p, g, [rig("TL2", "tower"), rig("R40", "rescue")])
-    out = {"markers": [rig("R40", "rescue"), rig("TL2", "tower")]}
-    p.apply(out, [call("14 Sample St", 2.3, 0.2)], g)
-    assert {m["unit"]: m["park"] for m in out["markers"]} == {"TL2": 0, "R40": 1}
 
 
 def test_a_rig_that_drove_its_route_parks_facing_the_way_it_came():
@@ -271,9 +313,9 @@ def spots(tmp_path, M, runs):
     return json.loads(r.stdout)
 
 
-def built(g, inc, rigs):
+def built(g, inc, rigs, parking=None, **kw):
     out = {"markers": [dict(r) for r in rigs], "incidents": [{"id": inc["id"], "lat": inc["lat"], "lon": inc["lon"]}]}
-    sp.Parking().apply(out, [inc], g)
+    (parking or sp.Parking()).apply(out, [inc], g, **kw)
     return out
 
 
@@ -332,7 +374,7 @@ def test_a_line_of_many_rigs_never_overlaps_and_starts_in_front(tmp_path, ppm):
 
 
 @needs_node
-def test_a_short_street_leaves_the_rest_on_the_ring(tmp_path):
+def test_an_isolated_stub_leaves_the_rest_on_the_ring(tmp_path):
     w = Ways()
     w.add([at(0, 0), at(0.6, 0)], name="Short Court")
     inc = call("2 Short Ct", 0.3, 0.15)
@@ -363,17 +405,74 @@ def test_a_corner_and_a_bend(tmp_path):
 
 @needs_node
 def test_leaving_moves_nobody(tmp_path):
-    g, p = town().graph(), sp.Parking()
+    g = town().graph()
     rigs = [rig("TL2", "tower"), rig("R40", "rescue"), rig("C2410", "suv")]
-    runs = []
-    for here in (rigs, [rigs[0], rigs[2]], [rigs[0], rigs[2], rig("E60")]):
-        out = {"markers": [dict(r) for r in here], "incidents": []}
-        p.apply(out, [INC], g)
-        runs.append(out)
+    rows = [("TL2", "tower", NOW, None), ("R40", "rescue", NOW + 10, None), ("C2410", "suv", NOW + 20, None)]
+    gone = [rows[0], ("R40", "rescue", NOW + 10, NOW + 30), rows[2]]
+    runs = [built(g, INC, rigs, history=times(*rows)),
+            built(g, INC, [rigs[0], rigs[2]], history=times(*gone)),
+            built(g, INC, [rigs[0], rigs[2], rig("E60")], history=times(*gone, ("E60", "engine", NOW + 40, None)))]
     got = [spots(tmp_path, o, [[2.0, o["markers"]]])[0] for o in runs]
     where = [{m["unit"]: (m["lon"], m["lat"]) for m in o["markers"]} for o in got]
     assert where[0]["C2410"] == where[1]["C2410"] == where[2]["C2410"]
     assert where[0]["TL2"] == where[2]["TL2"]
+
+
+def along(m):
+    """Metres east of at(0, 0) of a drawn rig's two ends."""
+    xs = [x for x, _ in corners(m, 2.0)]
+    return min(xs), max(xs)
+
+
+@needs_node
+def test_an_address_at_the_tip_of_a_dead_end(tmp_path):
+    w = Ways()
+    w.add([at(0, 0), at(0.3, 0)], name="Short Court")
+    w.add([at(0.3, -2), at(0.3, 0), at(0.3, 2)], name="Cross Road")
+    inc = call("1 Short Ct", 0.0, 0.1)                                     # the very end of it
+    M = built(w.graph(), inc, [rig(f"E{60 + i}") for i in range(4)])
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    assert len(check(got, 2.0, at(0.0, 0.1))) == 4                         # round the corner onto Cross Road
+
+
+@needs_node
+def test_no_rig_across_an_intersection(tmp_path):
+    g = town().graph()
+    inc = call("12 Sample St", 3.9, 0.2)                                   # just short of the corner at i = 4
+    M = built(g, inc, [rig(f"E{60 + i}") for i in range(6)])
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    corner = 4 * 0.001 * 111_320 * math.cos(math.radians(at(0, 0)[1]))
+    parked = check(got, 2.0, at(3.9, 0.2))
+    assert len(parked) == 6
+    for m in parked:
+        lo, hi = along(m)
+        assert hi < corner - 4 or lo > corner + 4
+
+
+@needs_node
+def test_a_short_rig_never_slips_ahead_of_a_longer_one_that_cleared_the_junction(tmp_path):
+    g = town().graph()
+    M = built(g, INC, [rig(f"E{60 + i}", "tower" if i % 2 == 0 else "suv") for i in range(8)],   # the queue: eastward
+              history=times(*[(f"E{60 + i}", "tower" if i % 2 == 0 else "suv", NOW + 10 * i, None) for i in range(8)]))
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    lons = [m["lon"] for m in check(got, 2.0, at(2, 0.2))]
+    assert len(lons) == 8 and lons == sorted(lons)
+
+
+@needs_node
+def test_a_real_rig_standing_on_the_line_keeps_its_stretch(tmp_path):
+    g = town().graph()
+    M = built(g, INC, [rig("E60")])
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    spot = (got["markers"][0]["lon"], got["markers"][0]["lat"])            # where E60 would be
+    real = rig("E61", place="position", lon=spot[0], lat=spot[1], heading=270.0)
+    M = built(g, INC, [rig("E60"), real])
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    e60, e61 = got["markers"]
+    assert (e61["lon"], e61["lat"]) == spot and not e61.get("spot")        # never moved
+    assert apart(corners(e60, 2.0), corners(dict(e61, heading=270.0), 2.0))
+    [moving] = spots(tmp_path, M, [[2.0, [e60 | {"place": "incident"}, real | {"speed": 9.0}]]])
+    assert (moving["markers"][0]["lon"], moving["markers"][0]["lat"]) == pytest.approx(spot)     # driving by: no
 
 
 @needs_node

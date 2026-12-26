@@ -1209,6 +1209,13 @@ class Store:
         sizeup/cad/mapview.py locate()). A call it was cancelled from en route doesn't count."""
         return {k: r for k, r in self.last_clears(since).items() if r["onscene_at"] is not None}
 
+    def on_location(self, ids: list[int]) -> list[dict]:
+        """Every time a unit went on location at these calls, {incident_id, unit, kind, onscene_at, cleared_at} (the
+        maps' parking order: sizeup/cad/streetspot.py)."""
+        return self.q("SELECT a.incident_id, u.name AS unit, u.kind, a.onscene_at, a.cleared_at FROM assignments a "
+                      f"JOIN units u ON u.id = a.unit_id WHERE a.incident_id IN ({','.join('?' * len(ids))}) "
+                      "AND a.onscene_at IS NOT NULL ORDER BY a.onscene_at, a.id", tuple(ids))
+
     def unit(self, uid: int) -> dict:
         u = next((u for u in self.units() if u["id"] == uid), None)
         if u is None:

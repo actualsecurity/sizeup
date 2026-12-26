@@ -1027,6 +1027,11 @@ window.CadMap = (() => {
       for (const [name, rec] of this.chips) if (!seen.has(name)) { rec.marker.remove(); this.chips.delete(name); }
       this.estScan();
       this.placeLabels();
+      // a glide to a parking spot: the codes were placed where it started, so once more when it has landed
+      if ([...this.chips.values()].some((r) => r.settle && r.m.spot)) {
+        clearTimeout(this.landT);
+        this.landT = setTimeout(() => this.placeLabels(), SETTLE_MS + 100);
+      }
       this.drawBadges(sizes.badges, M, lists);
       if (this.stationOpen && !this.pop.hidden) {          // #384: the open list kept to the state (a status, a call)
         if (this.listSig(this.stationRigs(this.stationOpen)) !== this.stationSig) this.openStation(this.stationOpen, true);
@@ -1052,7 +1057,14 @@ window.CadMap = (() => {
         }
         const [L, W] = vehPx(rec.icon, ppm, far);
         const hx = (L * rec.as + W * rec.ac) / 2, hy = (L * rec.ac + W * rec.as) / 2;
-        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri });
+        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri,
+                     parts: rec.m.spot ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
+      }
+      if (items.some((i) => i.parts)) {                       // a line of parked rigs: the call's pin kept clear too
+        for (const p of (this.data && this.data.map && this.data.map.incidents) || []) {
+          const at = this.map.project([p.lon, p.lat]);
+          items.push({ box: [at.x - 9, at.y - 9, at.x + 9, at.y + 9] });
+        }
       }
       const meets = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
       const placed = [];
@@ -1060,7 +1072,8 @@ window.CadMap = (() => {
         const { x, y, hx, hy, w } = it;
         const at = { r: [x + hx + GAP, y - LH / 2, x + hx + GAP + w, y + LH / 2], l: [x - hx - GAP - w, y - LH / 2, x - hx - GAP, y + LH / 2],
                      b: [x - w / 2, y + hy + GAP, x + w / 2, y + hy + GAP + LH], t: [x - w / 2, y - hy - GAP - LH, x + w / 2, y - hy - GAP] };
-        let pick = Object.keys(at).find((k) => !items.some((o) => o !== it && meets(o.box, at[k])) && !placed.some((b) => meets(b, at[k])));
+        let pick = Object.keys(at).find((k) => !items.some((o) => o !== it && (o.parts || [o.box]).some((b) => meets(b, at[k])))
+                                               && !placed.some((b) => meets(b, at[k])));
         if (!pick && it.pri < 2) pick = "r";
         if (pick) placed.push(at[pick]);
         const want = pick || "none";

@@ -9,15 +9,20 @@ centre or edge) is for anything that has a point and wants the road by it. Nothi
 What the hub works out, once per call (cached: no road search on a refresh), is the LINES a call's rigs may park on
 and the ORDER they took their places in (Parking.apply):
 
-    state["map"]["parking"][incident id] = {lines: [{pts, at, step, dir, fixed}], slots: [icon, ...], on, estimated}
-    a marker on one:  park (its slot), park_dir (+1 along pts, -1 against)
+    state["map"]["parking"][incident id] = {lines: [{pts, at, step, dir, fixed, gaps}], slots: [icon, ...], on, estimated}
+    a marker on one:  park (its slot), park_dir (+1 along pts, -1 against; only while its route's way is known)
 
 pts: the road's centre line. at: metres along it at the address. step: which way the queue grows from there. dir: the
-way a rig faces that came by no known route (the building on its right; a one-way street's way). The page turns slots
-into spots, because a rig's drawn length depends on the zoom.
+way a rig faces that came by no known route (the building on its right; a one-way street's way). gaps: the stretches
+[from, to] (metres along) that are an intersection, left free. The page turns slots into spots, because a rig's drawn
+length depends on the zoom.
+
+The order comes from what is stored (places(): when each rig went on location and cleared), so a restarted hub draws a
+call as it did before. Only the way each rig came is remembered in memory.
 
 The street: the call's own (from its address) within NAMED_M, else the nearest road within NEAR_M; an intersection:
-both streets, out from the corner. No road near (or no graph): no lines, and the page keeps its ring round the pin.
+both streets, out from the corner. A line that reaches the end of its road goes on round the corner. No road near (or
+no graph): no lines, and the page keeps its ring round the pin.
 """
 
 from __future__ import annotations
@@ -36,7 +41,11 @@ CORNER_M = 90.0         # an intersection's corner, this near the pin
 REACH_M = 250.0         # the line each way from the address
 JUNCTION_M = 45.0       # a junction this close behind the address: the queue grows the other way, off the corner
 TURN_SAME = 100.0       # the line follows its street round a bend this sharp
-TURN_OTHER = 35.0       # ... and runs on to a road of another name only this straight
+TURN_OTHER = 35.0       # a road of another name this straight goes before any sharper turn
+TURN_END = 135.0        # ... and at the end of the road, the line goes on round a corner this sharp
+SAME_S = 2.0            # on location within this of one another: one update, placed by RANK
+# who is nearest the address among rigs that arrive together: aerials, engines, rescues, others, chiefs' cars
+RANK = {"tower": 0, "ladder": 0, "engine": 1, "rescue": 2, "arff": 3, "other": 3, "suv": 4}
 # how long each class is (static/cadmap.js V): a place left by a rig is taken by one no longer
 LENGTH_M = {"engine": 10.5, "ladder": 15.0, "tower": 14.2, "rescue": 11.5, "suv": 5.3, "arff": 12.2, "other": 5.5}
 _CROSS = re.compile(r"\s*(?:&|/|@|\band\b|\bat\b)\s*", re.I)
@@ -119,10 +128,11 @@ def _walk(g, e: int, forward: bool, pts: list, keys: set, reach: float, going: f
             q = g.ll(n) if fwd else g.ll(n)[::-1]
             turned = turn(came, bearing(q[0], q[1]))
             same = bool(keys & g.street_keys(n))
-            if turned > (TURN_SAME if same else TURN_OTHER) or (not same and g.ecls[n] == roadgraph.SERVICE):
+            if turned > (TURN_SAME if same else TURN_END) or (not same and g.ecls[n] == roadgraph.SERVICE):
                 continue
-            if best is None or (not same, turned, n) < best[0]:
-                best = ((not same, turned, n), n, fwd, q)
+            rank = (not same, turned > TURN_OTHER, turned, n)
+            if best is None or rank < best[0]:
+                best = (rank, n, fwd, q)
         if best is None:
             break
         _, e, forward, q = best
@@ -147,6 +157,31 @@ def _clean(pts: list) -> list[list[float]]:
         q = [round(p[0], 6), round(p[1], 6)]
         if not out or q != out[-1]:
             out.append(q)
+    return out
+
+
+def junctions(g, pts: list, limited: bool = False) -> list[list[float]]:
+    """The stretches of a line that are an intersection: [from, to] metres along, the crossing road's width."""
+    out, run, seen = [], 0.0, set()
+    for i, p in enumerate(pts):
+        if i:
+            run += metres(pts[i - 1], p)
+        x, y = g.to_xy(*p)
+        for n in sorted({n for e in g.near_edges(x, y, 1.0) for n in (g.ea[e], g.eb[e])}):
+            if n in seen or math.hypot(g.x[n] - x, g.y[n] - y) > 1.0:
+                continue
+            seen.add(n)
+            roads = [(c >> 1, c & 1) for c in g.adj[n]
+                     if g.ecls[c >> 1] != roadgraph.SERVICE and (limited or not g.ekind[c >> 1])]
+            if len(roads) < 3:
+                continue
+            along = bearing(p, pts[i + 1]) if i + 1 < len(pts) else bearing(pts[i - 1], p)
+            half = 4.0
+            for e, back in roads:
+                q = g.ll(e)[::-1] if back else g.ll(e)
+                if 25.0 < turn(along, bearing(q[0], q[1])) < 155.0:
+                    half = max(half, edge_offset_m(g, e))
+            out.append([round(run - half - 1.0, 1), round(run + half + 1.0, 1)])
     return out
 
 
@@ -176,7 +211,9 @@ def line_at(g, s: dict, pin, keys: set) -> dict:
         if d <= JUNCTION_M and min(metres(ll, q) for q in (back if which < 0 else front)) < 5.0:
             near[which] = min(near[which], d)
     step = 1 if near[-1] < near[1] else -1
-    return {"pts": back + front[1:], "at": round(at, 1), "step": step, "dir": 1, "fixed": bool(oneway)}
+    pts = back + front[1:]
+    return {"pts": pts, "at": round(at, 1), "step": step, "dir": 1, "fixed": bool(oneway),
+            "gaps": junctions(g, pts, bool(g.ekind[e]))}
 
 
 def _streets(address: str) -> list[str]:
@@ -213,7 +250,9 @@ def _leg(g, node: int, keys: set, pin) -> dict | None:
         rank = (-round(run / 25.0), turn(bearing(pts[0], pin), bearing(pts[0], pts[1])), e)
         if best is None or rank < best[0]:
             oneway = (1 if fwd else -1) if g.eow[e] else 0
-            best = (rank, {"pts": _clean(pts), "at": 0.0, "step": 1, "dir": oneway or -1, "fixed": bool(oneway)})
+            pts = _clean(pts)
+            best = (rank, {"pts": pts, "at": 0.0, "step": 1, "dir": oneway or -1, "fixed": bool(oneway),
+                           "gaps": junctions(g, pts)})
     return best[1] if best else None
 
 
@@ -272,16 +311,61 @@ def heading_on(line: dict, path: list | None) -> int:
     return line["dir"]
 
 
+def places(rows: list[dict], here: list[dict] = ()) -> tuple[dict[str, int], list[str]]:
+    """Who has which place: {unit: slot}, [each slot's icon], from the call's stored times alone (rows: {unit, icon,
+    onscene_at, cleared_at}, one a time on location). Rigs arriving together take places by RANK; a rig keeps its place
+    while it is there; one clearing leaves it empty for the next no longer than it: nobody else moves. here: markers on
+    location with no stored time, placed last."""
+    slots: list[list] = []                                  # [icon, unit or None]
+    leaving: list[tuple[float, str]] = []
+    rows = sorted(rows, key=lambda r: r["onscene_at"])       # (stable: a tie keeps the order stored)
+
+    def leave(t: float) -> None:
+        for gone in [x for x in leaving if x[0] < t]:
+            leaving.remove(gone)
+            for s in slots:
+                if s[1] == gone[1]:
+                    s[1] = None
+        while slots and slots[-1][1] is None:
+            slots.pop()
+
+    def arrive(rigs: list[dict]) -> None:
+        for r in sorted(rigs, key=lambda r: RANK.get(r["icon"], 3)):
+            unit, icon = r["unit"], r["icon"] if r["icon"] in LENGTH_M else "other"
+            if any(s[1] == unit for s in slots):
+                continue
+            free = next((s for s in slots if s[1] is None and LENGTH_M[s[0]] >= LENGTH_M[icon]), None)
+            if free is None:
+                slots.append([icon, unit])
+            else:
+                free[1] = unit
+
+    i = 0
+    while i < len(rows):
+        t = rows[i]["onscene_at"]
+        group = [r for r in rows[i:] if r["onscene_at"] - t <= SAME_S]
+        i += len(group)
+        leave(t)
+        arrive(group)
+        leaving += [(r["cleared_at"], r["unit"]) for r in group if r.get("cleared_at") is not None]
+    leave(math.inf)
+    known = {s[1] for s in slots}
+    arrive([{"unit": m["unit"], "icon": m.get("icon")} for m in here if m["unit"] not in known])
+    return {s[1]: i for i, s in enumerate(slots) if s[1] is not None}, [s[0] for s in slots]
+
+
 class Parking:
-    """Each call's lines (cached) and who has which place on them. A rig keeps its place while it is there; one
-    leaving leaves it empty, for the next no longer than it: nobody else moves."""
+    """Each call's lines (cached: a road search only when the call moves or is reworded) and the way each rig came."""
 
     def __init__(self):
         self._lock = threading.Lock()
-        self.calls: dict[int, dict] = {}       # incident id -> {key, lines, slots: [{unit, icon, dir}]}
+        self.calls: dict[int, dict] = {}              # incident id -> {key, lines}
+        self.came: dict[tuple[int, str], int] = {}    # (incident id, unit) -> heading_on its route
 
-    def apply(self, out: dict, incidents: list[dict], g, call_of=lambda inc: None, path_of=lambda unit, iid: None) -> None:
-        """state["map"] (mapview.map_slice's): adds "parking", and park / park_dir to the markers on a line."""
+    def apply(self, out: dict, incidents: list[dict], g, call_of=lambda inc: None, path_of=lambda unit, iid: None,
+              history=lambda ids: []) -> None:
+        """state["map"] (mapview.map_slice's): adds "parking", and park / park_dir to the markers on a line.
+        history(incident ids): the stored times on location (Store.on_location's rows, with their icon)."""
         there: dict[int, list[dict]] = {}
         for m in out.get("markers") or ():
             if m.get("place") == "incident" and not m.get("ring") and m.get("incident_id") is not None:
@@ -291,40 +375,32 @@ class Parking:
         with self._lock:
             for iid in [k for k in self.calls if k not in incs]:
                 del self.calls[iid]
+            for k in [k for k in self.came if k[0] not in incs]:
+                del self.came[k]
+            stored: dict[int, list] = {}
+            for r in history(sorted(there)) if there and g is not None else ():
+                stored.setdefault(r["incident_id"], []).append(r)
             for iid, rigs in there.items():
                 inc = incs.get(iid)
                 if inc is None or g is None:
                     continue
                 key = (id(g), inc.get("lat"), inc.get("lon"), inc.get("address"), call_of(inc))
                 c = self.calls.get(iid)
-                if c is None:
-                    c = self.calls[iid] = {"key": None, "lines": [], "slots": []}
-                if c["key"] != key:                       # moved or reworded: new lines, the same places in turn
-                    c.update(key=key, lines=find_lines(g, inc, key[4]))
-                    for i, s in enumerate(c["slots"] if c["lines"] else ()):
-                        s["dir"] = c["lines"][i % len(c["lines"])]["dir"]
+                if c is None or c["key"] != key:
+                    c = self.calls[iid] = {"key": key, "lines": find_lines(g, inc, key[4])}
                 if not c["lines"]:
                     continue
-                self._take(c, rigs, iid, path_of)
-                parking[str(iid)] = {"lines": c["lines"], "slots": [s["icon"] for s in c["slots"]],
-                                     "on": "street_centre", "estimated": True}
+                at, slots = places(stored.get(iid, []), rigs)
+                for m in rigs:
+                    i, k = at.get(m["unit"]), (iid, m["unit"])
+                    if i is None:                       # (cleared by the stored times, still shown there: the ring)
+                        continue
+                    m["park"] = i
+                    line = c["lines"][i % len(c["lines"])]
+                    path = None if k in self.came else path_of(m["unit"], iid)
+                    if path:
+                        self.came[k] = heading_on(line, path)
+                    if k in self.came:
+                        m["park_dir"] = self.came[k]
+                parking[str(iid)] = {"lines": c["lines"], "slots": slots, "on": "street_centre", "estimated": True}
         out["parking"] = parking
-
-    @staticmethod
-    def _take(c: dict, rigs: list[dict], iid: int, path_of) -> None:
-        slots, here = c["slots"], {m["unit"] for m in rigs}
-        for s in slots:
-            if s["unit"] not in here:
-                s["unit"] = None
-        for m in rigs:
-            i = next((i for i, s in enumerate(slots) if s["unit"] == m["unit"]), None)
-            if i is None:
-                icon = m.get("icon") if m.get("icon") in LENGTH_M else "other"
-                i = next((i for i, s in enumerate(slots) if s["unit"] is None and LENGTH_M[s["icon"]] >= LENGTH_M[icon]), None)
-                if i is None:
-                    i = len(slots)
-                    slots.append({"icon": icon})
-                slots[i].update(unit=m["unit"], dir=heading_on(c["lines"][i % len(c["lines"])], path_of(m["unit"], iid)))
-            m["park"], m["park_dir"] = i, slots[i]["dir"]
-        while slots and slots[-1]["unit"] is None:
-            slots.pop()
