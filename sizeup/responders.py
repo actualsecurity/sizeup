@@ -59,7 +59,6 @@ RESTART_S = 30.0                   # a stand-down tapped this long after the pho
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
-DRIVES = ("ecc", "lcc", "rcc")      # the qualifications (#1273) that make a driver, unless the list itself says (`driver`)
 WAITING = ("AK",)                  # beside the "dispatched" ones: told of the call, not left yet
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
@@ -378,8 +377,8 @@ class CadRigs:
             raise
         if r is None:
             return False
-        said = {q["id"]: q["driver"] is True for q in self.cad.settings.section("profiles").get("quals", []) if "driver" in q}
-        return bool(r["rank"]) or any(said.get(q, q in DRIVES) for q in (r["quals"] or "").split(","))
+        drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
+        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(",")))
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""

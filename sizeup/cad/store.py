@@ -360,7 +360,7 @@ CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   company TEXT NOT NULL DEFAULT '',          -- their profile (#1273, profiles.py): ids from the admins' lists
   rank TEXT NOT NULL DEFAULT '',
   quals TEXT NOT NULL DEFAULT '',            -- comma-joined
-  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (rbac.APP_ROLES, '' is firefighter): no website access
+  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
 );
 """
 
@@ -766,6 +766,7 @@ class Store:
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
                           ("can_page", "INTEGER NOT NULL DEFAULT 0"),      # "can send incoming page" (#1229)
+                          ("can_site", "INTEGER NOT NULL DEFAULT 0"),      # "add site information", from the app (#1327)
                           ("rig_unit", "TEXT NOT NULL DEFAULT ''"),        # whose rig their device is (#1285, cad/rigs.py)
                           ("rig_phone", "TEXT NOT NULL DEFAULT ''"),       # ... the one device chosen (its id)
                           ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on

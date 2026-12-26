@@ -48,7 +48,8 @@ GET|POST /auth/v1/..., GET /.well-known/{apple-app-site-association,assetlinks.j
                                 (sizeup/api/v1/auth.py, #558)
 GET  /api/v1/...                the mobile app's versioned API (sizeup/api/v1, spec in api/openapi/v1/, #557): the hub only
                                (409 on the station), errors always {"error": {"code", "message", "retry_after_s"?}}
-PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/)
+PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/); its
+                               adds to a building's points and documents, an upload read to a file (#1327)
 GET  /healthz                   {"ok": true, version, build, role}: cheap, for the container health check
 GET  /api/session               {"expires_at": unix s | null, "now": unix s}: when the console's Cloudflare Access sign-in
                                ends (the verified token's exp, nothing else from it; null without Access), for its
@@ -1448,6 +1449,40 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return None
             return self._read(n, total_s) if 0 <= n <= limit else None
 
+        def _body_into(self, f, n: int, read_s: float, total_s: float, pace: float = 0.0, grace_s: float = 0.0) -> bool:
+            """n bytes of the body into the file f as they arrive; False when the client stalls or stops short, or (after
+            grace_s) has sent fewer than pace bytes for each second since."""
+            before = self.connection.gettimeout()
+            start, got = time.monotonic(), 0
+            end = start + total_s
+            try:
+                while got < n:
+                    now = time.monotonic()
+                    if (left := end - now) <= 0 or got < pace * (now - start - grace_s):
+                        return False
+                    self.connection.settimeout(min(read_s, left))
+                    b = self.rfile.read1(min(65536, n - got))
+                    if not b:
+                        return False
+                    f.write(b)
+                    got += len(b)
+                    self.unread -= len(b)
+                return True
+            except (TimeoutError, OSError):
+                return False
+            finally:
+                try:
+                    self.connection.settimeout(before)
+                except OSError:
+                    pass
+
+        def _app_body(self):
+            """What /api/v1 reads a body with: read(limit) -> bytes, and read.into(file, n, ...) for a large one."""
+            def read(limit: int):
+                return self._body(limit, APP_BODY_S)
+            read.into = self._body_into
+            return read
+
         def _read(self, n: int, total_s: float | None = None) -> bytes:
             """n bytes of the body (n <= what the caller allows): all of them, or 408 {error: incomplete_body} and a
             line in the log (the path and the byte counts only), never a short body for a handler to call bad JSON (a
@@ -1519,7 +1554,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         def _other_v1(self, path: str, query: str) -> None:
             self.close_connection = True     # a refused request's body is left unread
             if self._admit(path):
-                self._v1(path, query, lambda limit: self._body(limit, APP_BODY_S))
+                self._v1(path, query, self._app_body())
 
         do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _other_method
 
@@ -1570,7 +1605,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return self._live_want()
             if v1.handles(path):
                 self.close_connection = True     # a refused POST's body is left unread (the sign-in reads its own)
-                return self._v1(path, urlsplit(self.path).query, lambda limit: self._body(limit, APP_BODY_S))
+                return self._v1(path, urlsplit(self.path).query, self._app_body())
             if cad_refused("POST", path):
                 self.close_connection = True     # the body is left unread
                 return self._send(409, station_says(), "application/json")

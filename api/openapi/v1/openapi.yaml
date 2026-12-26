@@ -22,6 +22,10 @@ paths:
     $ref: ./paths/incident.yaml
   /api/v1/incidents/{id}/size-up:
     $ref: ./paths/size-up.yaml
+  /api/v1/documents/{id}/file:
+    $ref: ./paths/document-file.yaml
+  /api/v1/documents/{id}/pages/{page}:
+    $ref: ./paths/document-page.yaml
   /api/v1/places:
     $ref: ./paths/places.yaml
   /api/v1/places/size-up:
@@ -82,6 +86,16 @@ paths:
     $ref: ./paths/me-rig-phone.yaml
   /api/v1/rigs:
     $ref: ./paths/rig-places.yaml
+  /api/v1/site:
+    $ref: ./paths/site.yaml
+  /api/v1/me/site-points/{key}:
+    $ref: ./paths/me-site-point.yaml
+  /api/v1/me/site/points/{id}:
+    $ref: ./paths/me-site-point-item.yaml
+  /api/v1/me/site-documents/{key}:
+    $ref: ./paths/me-site-document.yaml
+  /api/v1/me/site/documents/{id}:
+    $ref: ./paths/me-site-document-item.yaml
 components:
   securitySchemes:
     deviceToken:

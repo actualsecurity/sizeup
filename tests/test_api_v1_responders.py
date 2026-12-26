@@ -400,7 +400,7 @@ def test_who_is_asked_goes_by_the_profile(rigs):
         db.execute("INSERT INTO settings_overrides (section, key, value, updated_at, operator) VALUES ('profiles', 'quals', ?, 0, '')",
                    (json.dumps([{"id": "ecc", "short": "ECC", "name": "Engine", "driver": False},
                                 {"id": "boat", "short": "BOAT", "name": "Marine", "driver": True}]),))
-    assert asked(quals="boat") and not asked(quals="ecc") and asked(quals="lcc")      # (the list's word first)
+    assert asked(quals="boat") and not asked(quals="ecc") and not asked(quals="lcc")  # (the list's word: off it is nothing)
 
 
 def test_titles_count_for_nothing_while_profiles_are_off(rigs):

@@ -51,7 +51,9 @@ from sizeup.cad.store import TZ, CadError
 KINDS = {"knox_box": "Knox box", "fdc": "FDC", "standpipe_riser": "Standpipe riser", "sprinkler_valve": "Sprinkler valve",
          "alarm_panel": "Alarm panel", "gas_shutoff": "Gas shutoff", "electric_shutoff": "Electric shutoff",
          "water_shutoff": "Water shutoff", "elevator": "Elevator", "roof_access": "Roof access", "gate_access": "Gate access",
-         "hazmat_storage": "Hazmat storage", "solar_disconnect": "Solar disconnect", "other": "Other"}
+         "hazmat_storage": "Hazmat storage", "solar_disconnect": "Solar disconnect", "stairs": "Stairs",
+         "entrance": "Entrance", "electrical_room": "Electrical room", "utility_room": "Utility room",
+         "standpipe_connection": "Standpipe connection", "hazard": "Hazard", "other": "Other"}
 # The kinds an admin may keep to some roles (Settings > System > Address notes: the premise_visibility setting, beside
 # the note categories): where the keys are, and the gate codes.
 RESTRICTABLE = ("knox_box", "gate_access")
@@ -61,6 +63,7 @@ LINKS = ("inside", "nearest", "call", "point")
 LABEL_MAX, NOTE_MAX, LEVEL_MAX = 60, 300, 20
 NEAR_M = 30.0                        # outside every footprint: the nearest one this close is the building
 CELL_DEG = 0.002                     # the geo cell (about 220 m x 170 m here)
+MAX_CELLS = 5000                     # cells() of one box, at most (BBOX_MAX_DEG a side is under 700)
 BBOX_MAX_DEG = 0.05                  # the layer's viewport at most this a side (zoom 16 on a wide screen, padded)
 SECTION = "preplan"                  # the Settings audit log's section
 LAYER = "buildings"                  # the county's footprints (sizeup/gis.py DEFAULT_LAYERS)
@@ -88,11 +91,49 @@ CREATE TABLE IF NOT EXISTS preplan_points (
   created_at REAL NOT NULL,
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at REAL NOT NULL,
-  review_by REAL
+  review_by REAL,
+  version INTEGER NOT NULL DEFAULT 1,   -- up with every change, the website's and the app's (#1327)
+  author TEXT,                          -- the sign-in email of who added it from the app; NULL: added on the website
+  client_key TEXT                       -- the app's key for that add: a repeat finds this row
 );
 CREATE INDEX IF NOT EXISTS preplan_bldg ON preplan_points(bldg_key) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS preplan_cell ON preplan_points(cell) WHERE active = 1;
 """
+# columns since the table was first made (ALTER TABLE ... ADD COLUMN, once), and the index that needs them
+# (site_lat, site_lon: where the building of a point added in the app is, for how far it may be moved there)
+ADDED_COLUMNS = (("version", "INTEGER NOT NULL DEFAULT 1"), ("author", "TEXT"), ("client_key", "TEXT"), ("site_lat", "REAL"),
+                 ("site_lon", "REAL"))
+KEY_INDEX = ("CREATE UNIQUE INDEX IF NOT EXISTS preplan_key ON preplan_points(author, client_key) "
+             "WHERE client_key IS NOT NULL")
+
+
+class Conflict(CadError):
+    """The item changed since the version the writer was looking at; version: its version now."""
+
+    def __init__(self, version: int):
+        super().__init__("Someone else changed this: look again")
+        self.version = version
+
+
+def add_columns(db, table: str, columns) -> None:
+    have = {r[1] for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
+    for col, decl in columns:
+        if col not in have:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
+class Full(CadError):
+    """A building holds as many as it may (the app's adds)."""
+
+
+def version_of(body: dict) -> int | None:
+    """The version a change says it is of; None when it says none (the website's older pages)."""
+    v = body.get("version")
+    if v in (None, ""):
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise CadError("version: the item's version")
+    return v
 
 
 def cell_of(lat: float, lon: float) -> str:
@@ -100,9 +141,13 @@ def cell_of(lat: float, lon: float) -> str:
 
 
 def cells(w: float, s: float, e: float, n: float) -> list[str]:
-    """Every cell a box touches."""
+    """Every cell a box touches; none for a box of more than MAX_CELLS (far bigger than any a map or a building asks for)."""
+    if not all(map(math.isfinite, (w, s, e, n))):
+        return []
     y0, y1 = math.floor(s / CELL_DEG), math.floor(n / CELL_DEG)
     x0, x1 = math.floor(w / CELL_DEG), math.floor(e / CELL_DEG)
+    if (y1 - y0 + 1) * (x1 - x0 + 1) > MAX_CELLS:
+        return []
     return [f"{y}:{x}" for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
 
 
@@ -200,6 +245,8 @@ class Preplan:
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
                 self.store.db.executescript(SCHEMA)
+                add_columns(self.store.db, "preplan_points", ADDED_COLUMNS)
+                self.store.db.execute(KEY_INDEX)
 
     # -- who sees what ------------------------------------------------------------------------------------------------
 
@@ -219,7 +266,7 @@ class Preplan:
 
     def shown(self, p: dict, now: float) -> dict:
         out = {k: p[k] for k in ("id", "kind", "label", "note", "lat", "lon", "level", "priority", "bldg_key", "addr_label",
-                                 "building_ref", "link", "created_at", "updated_at", "review_by")}
+                                 "building_ref", "link", "created_at", "updated_at", "review_by", "version")}
         out["active"] = bool(p["active"])
         out["review_due"] = p["review_by"] is not None and p["review_by"] <= now
         out["by"] = who(p["updated_by"] or p["created_by"])
@@ -589,16 +636,25 @@ class Preplan:
         if not may_see(f["kind"], may, self.visible()):
             raise CadError(f"kind: one of {', '.join(k for k in KINDS if may_see(k, may, self.visible()))}")
         lat, lon = self._point(body)
-        a = self.associate(lat, lon, self._ctx(body), str(body.get("link") or "auto"))
+        a = self.associate(lat, lon, body["_ctx"] if "_ctx" in body else self._ctx(body), str(body.get("link") or "auto"))
         op = str(body.get("operator") or "")[:320]
         now = self.cad.clock()
+        author, key = body.get("_author") or None, body.get("_key") or None      # the app's (never a page's body)
         with self.store.tx() as db:
+            if key and (had := db.execute("SELECT * FROM preplan_points WHERE author = ? AND client_key = ?",
+                                          (author, key)).fetchone()):
+                return {"ok": True, "point": self.shown(dict(had), now), "repeat": True}
+            if body.get("_limit") and db.execute("SELECT COUNT(*) FROM preplan_points WHERE active = 1 AND bldg_key = ? "
+                                                 "AND (bldg_key != '' OR cell = ?)",
+                                                 (a["bldg_key"], cell_of(lat, lon))).fetchone()[0] >= body["_limit"]:
+                raise Full("This building has as many points as it may")
             cur = db.execute(
                 "INSERT INTO preplan_points (bldg_key, addr_key, building_ref, link, addr_label, kind, label, note, lat, lon, "
-                "cell, level, priority, active, created_by, created_at, updated_by, updated_at, review_by) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                "cell, level, priority, active, created_by, created_at, updated_by, updated_at, review_by, author, client_key, "
+                "site_lat, site_lon) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (a["bldg_key"], a["addr_key"], a["building_ref"], a["link"], a["addr_label"][:200], f["kind"], f["label"],
-                 f["note"], lat, lon, cell_of(lat, lon), f["level"], f["priority"], op, now, op, now, f["review_by"]))
+                 f["note"], lat, lon, cell_of(lat, lon), f["level"], f["priority"], op, now, op, now, f["review_by"],
+                 author, key, *(body.get("_anchor") or (None, None))))
             p = dict(db.execute("SELECT * FROM preplan_points WHERE id = ?", (cur.lastrowid,)).fetchone())
             self._audit(db, op, p, None, {k: p[k] for k in AUDITED})
         self._bump()
@@ -626,16 +682,35 @@ class Preplan:
             raise CadError("action: delete or restore")
         if "lat" in body or "lon" in body or "link" in body:
             lat, lon = self._point({"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])})
+            moved = (lat, lon) != (p["lat"], p["lon"])
+            if moved and body.get("_near"):
+                # near where it was first put (the app can't walk a point away from its building); the website's move is free
+                at = (p["site_lat"], p["site_lon"]) if p["site_lat"] is not None else (p["lat"], p["lon"])
+                if addrkey.meters(at[0], at[1], lat, lon) > body["_near"]:
+                    raise CadError(f"Within {body['_near']:.0f} m of the building")
+                f.update(site_lat=at[0], site_lon=at[1])
+            elif moved:
+                f.update(site_lat=None, site_lon=None)
             a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
             f.update(lat=lat, lon=lon, cell=cell_of(lat, lon), bldg_key=a["bldg_key"], addr_key=a["addr_key"],
                      building_ref=a["building_ref"], link=a["link"], addr_label=a["addr_label"][:200])
         changes = {k: v for k, v in f.items() if p[k] != v}
         now = self.cad.clock()
-        if not changes:
+        if not changes:                  # already so (a send repeated after a lost answer too): never a conflict
             return {"ok": True, "point": self.shown(p, now), "changed": []}
+        seen = version_of(body)
         with self.store.tx() as db:
-            db.execute(f"UPDATE preplan_points SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ? "
-                       f"WHERE id = ?", (*changes.values(), now, str(body.get("operator") or "")[:320], pid))
+            cur = db.execute("SELECT version FROM preplan_points WHERE id = ?", (pid,)).fetchone()[0]
+            if cur != p["version"] or (seen is not None and seen != cur):      # (p was read before this transaction)
+                raise Conflict(cur)
+            if body.get("_limit") and ("bldg_key" in changes or ("cell" in changes and not f.get("bldg_key", p["bldg_key"]))):
+                key, cell = f.get("bldg_key", p["bldg_key"]), f.get("cell", p["cell"])
+                if db.execute("SELECT COUNT(*) FROM preplan_points WHERE active = 1 AND id != ? AND bldg_key = ? AND "
+                              "(bldg_key != '' OR cell = ?)", (pid, key, cell)).fetchone()[0] >= body["_limit"]:
+                    raise Full("This building has as many points as it may")
+            db.execute(f"UPDATE preplan_points SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ?, "
+                       f"version = version + 1 WHERE id = ?",
+                       (*changes.values(), now, str(body.get("operator") or "")[:320], pid))
             aud = {k: v for k, v in changes.items() if k in AUDITED}
             self._audit(db, str(body.get("operator") or "")[:320], p, {k: p[k] for k in aud}, aud)
             p = dict(db.execute("SELECT * FROM preplan_points WHERE id = ?", (pid,)).fetchone())
