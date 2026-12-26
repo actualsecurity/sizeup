@@ -1344,7 +1344,7 @@ class Store:
         except sqlite3.Error as e:
             self.log(f"CAD: full department: {type(e).__name__}")
 
-    def _full_may_take(self, db, iid: int, u, a) -> bool:
+    def _full_may_take(self, db, iid: int, u, a, rule: dict) -> bool:
         """In assign's own transaction: may the rule still put this rig on? A person's dispatch never waits for the
         rule's lock, so what it picked from may be gone, or the call closed. a: its open assignment elsewhere."""
         inc = db.execute("SELECT status FROM incidents WHERE id = ?", (iid,)).fetchone()
@@ -1352,6 +1352,8 @@ class Store:
             return False
         role = self.lists.role(u["status"])
         if role == "oos" or (a is None and role != "free"):
+            return False
+        if a is not None and rule.get("free"):               # an engine asked for: from no open call
             return False
         if a is not None and db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}",
                                         (a["id"],)).fetchone() is None:
@@ -2231,7 +2233,7 @@ class Store:
                     if by == PERSON:
                         self._firm(db, a["id"], now)
                     continue
-                if rule is not None and not self._full_may_take(db, iid, u, a):
+                if rule is not None and not self._full_may_take(db, iid, u, a, rule):
                     continue
                 prev, was = u["status"], None             # (was: the call a set's rig is taken from)
                 prev_at = u["status_at"]

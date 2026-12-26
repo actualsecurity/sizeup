@@ -36,10 +36,39 @@ import json
 import re
 
 from sizeup.cad.fuzzy import skeleton
+from sizeup.dispatch import ASKED
 from sizeup.cad.sources import PAGING, dept_code, dispatch_lines, is_placeholder
 from sizeup.radio.tones import base_name
 
 FULL, UNITS = "full", "units"
+# a rig asked for by its kind (sizeup/dispatch.py by_kind) -> the unit kinds that answer it; "fast" none: no one rig.
+# "engine" is not here: every engine goes on, assumed (sizeup/cad/fulldept.py)
+KIND_UNITS = {"rescue": {"rescue"}, "ladder": {"ladder", "tower"}, "tower": {"ladder", "tower"},
+              "tower ladder": {"ladder", "tower"}}
+
+
+class Roster(list):
+    """The boards' unit codes, and which rig a department's "your Rescue" is now (resolve(department, kind), '' none)."""
+
+    def __init__(self, codes, resolve):
+        super().__init__(codes)
+        self.resolve = resolve
+
+
+def kind_asked(parsed, tone_departments, resolve=None) -> list[list[str]]:
+    """The page's by_kind, when it speaks for each of our departments whose own tones it has: else none (one of them
+    may be paged in full). Nor when no kind it asks for has an answer (resolve) and it names no other town: a FAST
+    narrows no full department of ours."""
+    if not parsed.by_kind:
+        return []
+    ours = {dept_key(d): d for d, _ in ASKED}
+    toned = {dept_key(base_name(d)) for d in all_call(tone_departments)} & set(ours)
+    asked = [[d or ours[next(iter(toned))], k] for d, k in parsed.by_kind if d or len(toned) == 1]   # (no name: the tones')
+    if not asked or not toned <= {dept_key(d) for d, _ in asked}:
+        return []
+    if resolve and not parsed.town and not any(k == "engine" or resolve(d, k) for d, k in asked):
+        return []
+    return asked
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dispatch_scope (
@@ -216,7 +245,14 @@ def latest_units(inc, known=()) -> list[str]:
     texts = list(getattr(inc, "page_text", None) or [])
     if texts:
         from sizeup.dispatch import parse, split_joined
-        return split_joined(parse(texts[-1], known or None).units, known) if known else list(parse(texts[-1]).units)
+        parsed = parse(texts[-1], known or None)
+        units = split_joined(parsed.units, known) if known else list(parsed.units)
+        resolve = getattr(known, "resolve", None)
+        for dept, kind in kind_asked(parsed, getattr(inc, "tone_departments", None), resolve):
+            rig = (resolve(dept, kind) if resolve else "") or (kind.upper() if kind == "fast" else kind.title())
+            if rig not in units:                      # no one rig: the kind alone (on no board: nothing is put on)
+                units.append(rig)
+        return units
     return list(getattr(inc, "units", None) or [])
 
 
@@ -302,7 +338,7 @@ def upgrade(inc, seen_tones) -> bool:
     last, prev = parse(texts[-1]), parse(texts[-2])
     if "Unknown" not in (last.incident_type, prev.incident_type) and last.incident_type != prev.incident_type:
         return True
-    return not last.units and not prev.units
+    return not (last.units or last.by_kind or prev.units or prev.by_kind)
 
 
 class Scope:
@@ -317,9 +353,30 @@ class Scope:
     def roster(self) -> list[str]:
         """The units on the boards (their codes): the configured apparatus a page's units are read against."""
         try:
-            return [u[0] for u in self.cad.lists.board_units()]
+            return Roster([u[0] for u in self.cad.lists.board_units()], self.kind_rig)
         except (AttributeError, TypeError):
             return []
+
+    def kind_rigs(self, inc) -> list[str]:
+        """The rigs the latest page asks for by kind, where the kind has one answer."""
+        texts = list(getattr(inc, "page_text", None) or [])
+        if not texts:
+            return []
+        from sizeup.dispatch import parse
+        asked = kind_asked(parse(texts[-1], self.roster()), getattr(inc, "tone_departments", None), self.kind_rig)
+        return [rig for rig in (self.kind_rig(d, k) for d, k in asked) if rig]
+
+    def kind_rig(self, department: str, kind: str) -> str:
+        """The department's primary rig of that kind, as spoken, from the data file's "full_department": the one pair
+        of that kind (its first unit's), that unit, else its second when the first is out of service or unmanned. ''
+        when there is no one such pair, or both are out (engines: every one, fulldept.py)."""
+        L = self.cad.lists
+        block, kinds = L.full_department.get(department) or {}, KIND_UNITS.get(kind, ())
+        pairs = [p for p in block.get("pairs", []) if L.unit(p[0])["kind"] in kinds]
+        if len(pairs) != 1:
+            return ""
+        status = {u["name"]: u["status"] for u in self.store.units() if u["board"]}
+        return next((L.unit(c)["spoken"] for c in pairs[0] if c in status and L.role(status[c]) != "oos"), "")
 
     def on_page(self, iid: int | None, inc, note: bool = True) -> tuple[str, bool]:
         """A page (the monitor's incident: its tones, the apparatus it named, its type) made or reached this incident.

@@ -56,6 +56,7 @@ from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, prop
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
+from sizeup.cad import pageplace
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
@@ -747,6 +748,7 @@ class Cad:
         self.auto.on_feed(iid)
         self.outside.sync(iid)                            # another department's units it lists (mutual aid)
         try:
+            self.opchan.after_outside(iid)                # ... and what their radios already said on a channel
             self.opchan.scan_feed(iid)                    # the feed names the talkgroup it is worked on (opchannel.py)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: operating channel: {type(e).__name__}")
@@ -1353,6 +1355,10 @@ class Cad:
         out = self.store.accept(iid, op)
         self.auto.accepted(iid)                               # #311: listed units dispatched, nothing replayed
         self.outside.sync(iid)                                # another department's units its feeds list
+        try:
+            self.opchan.after_outside(iid)
+        except Exception as e:  # noqa: BLE001 - the accept stands whatever this does
+            self.log(f"CAD: operating channel: {type(e).__name__}")
         return out
 
     def dismiss(self, iid: int, body: dict) -> dict:
@@ -3093,6 +3099,17 @@ class Cad:
         return any(base_name(d) in mine for d in getattr(inc, "tone_departments", []))
 
     def from_monitor(self, inc) -> dict | None:
+        """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
+        notes: list[str] = []
+        ev = self._from_monitor(inc, notes)
+        if ev and notes:
+            with self.store.tx() as db:
+                for x in notes:
+                    if not db.execute("SELECT 1 FROM events WHERE incident_id = ? AND text = ?", (ev["id"], x)).fetchone():
+                        self.store._event(db, ev["id"], "tones", x, "Paging", at=self.clock())
+        return ev
+
+    def _from_monitor(self, inc, notes: list[str]) -> dict | None:
         """A monitor incident (60 Control page) for one of our departments -> a queued CAD event,
         once per monitor incident. A repeat of the page fills in what the first reading missed
         while it is still queued; nothing changes once a person has accepted it."""
@@ -3101,6 +3118,18 @@ class Cad:
         ref = f"monitor:{inc.id}"
         geo = inc.geo or {}
         heard = (inc.location or "").title()
+        at = (inc.page_starts or [inc.opened])[0]
+        for rig in self.scope.kind_rigs(inc):          # "your Rescue": the department's rig of that kind
+            if rig not in inc.units:
+                inc.units.append(rig)
+        town = pageplace.said_town(inc, self.scope.roster())                # another town's call we are asked to: mutual aid
+        if town:
+            notes.append(f"Mutual aid: page names {town}")
+            if geo.get("town") and geo["town"] != town:
+                geo = dict(geo, confirmed=False)
+        theirs = pageplace.other_page(self, inc, heard, town, at)
+        if theirs is not None:
+            geo, heard = self._adopt_place(theirs, geo, heard, notes)
         # A location the page's own words don't confirm (#176: no cross street fits, another town, two readings, a
         # sound-alike) is never placed: the card says "location unconfirmed" and offers the readings to pick.
         sure = bool(geo.get("label")) and geo.get("confirmed", True) is not False
@@ -3112,10 +3141,16 @@ class Cad:
         alts = [] if sure else [{k: a.get(k) for k in ("label", "lat", "lon", "town", "confidence", "why")}
                                 for a in (geo.get("alts") or []) if a.get("label") and a.get("lat") is not None][:4]
         towns = self._page_towns(inc)
+        if town:
+            towns = (town, *towns)
         snap = self._snap_heard(heard, towns) if heard and not sure else None
         if snap is not None:                           # a misheard street: the map's spelling shown, its point a reading to
             if snap.get("alt") and not any(a["label"] == snap["alt"]["label"] for a in alts):   # pick; matched as heard
                 alts = [snap["alt"], *alts][:4]
+        if town and heard and town.lower() not in heard.lower():
+            heard = f"{heard}, {town}"                 # its own town, never ours
+            if not sure:
+                address = heard
         cross = (inc.cross_street or "").title()
         if sure and geo.get("checked") == "all" and len(geo.get("crosses") or []) >= 2:
             cross = " and ".join(geo["crosses"][:2])          # as the map names them: "Clinton St and W William St"
@@ -3152,10 +3187,14 @@ class Cad:
                 sub, note = "", note or f"subtype heard as {sub}, not one for {self.lists.type_label(typ)}: pick the subtype"
             except ValueError:                         # a data file without that code: leave it to the operator
                 typ, sub, note = "", "", note or f"type heard: {inc.incident_type}"
+        if town:                                       # a mark, not the type: the county's type is matched against it
+            note = f"mutual aid: {town}" + (f"; {note}" if note else "")
+            facts.append(f"mutual aid: {town}")
+            remarks = "\n".join(lines + ["; ".join(facts)])[:4000]
         if typ and not sub:                            # "... for a sprinkler": the one subtype of the type it names
             named = self.lists.subtypes_named(typ, self._page_words(inc, heard, cross, geo.get("label") or ""))
             if len(named) == 1:
-                sub, note = named[0], ""
+                sub, note = named[0], f"mutual aid: {town}" if town else ""
         raw = (address or "")[:200]                    # matched as it is (sources.match_address); stored normalised
         f = {"type": typ, "subtype": sub, "type_note": note, "address": self._page_address(raw, geo if sure else {}, towns),
              "address_raw": raw, "unit": addrunit.split_trailing(raw)[1],    # (an obvious one, beside the heard words: kept)
@@ -3181,7 +3220,6 @@ class Cad:
             # for it, else makes its own at once (never held), noted "possibly the same as" a near one it may not join.
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
                     "towns": list(towns), "lines": lines}
-            at = (inc.page_starts or [inc.opened])[0]
             how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):   # a finished call: its line and clip only
@@ -3200,7 +3238,6 @@ class Cad:
             self._page_scope(iid, inc)
             return self.store.incident(iid)
         self.comms.link_pages(old["id"], getattr(inc, "pages", []))  # a repeat of the page: on it too, accepted or not
-        at = (inc.page_starts or [inc.opened])[0]
         if old["source_ref"] == ref and old["status"] == "queued" and not self.sources._has_feed(old["id"]):
             # its own card, made from less than it says now (the tones half, a first reading): matched again (#365)
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
@@ -3463,6 +3500,27 @@ class Cad:
                 clause = re.split(r"[,.;:]|\d|\b(?:at|on|in|near|across|between|cross|time)\b", t[m.end():], maxsplit=1)[0]
                 words += re.findall(r"[a-z]+", clause)[:8]
         return " ".join(w for w in words if w not in drop)
+
+    def _adopt_place(self, theirs: dict, geo: dict, heard: str, notes: list[str]) -> tuple[dict, str]:
+        """Another town's page for the same place (pageplace.other_page): its number as ours, its map point when the
+        gazetteer is sure of that address in that town. (geo, heard)."""
+        address = f"{theirs['number']} {theirs['street'].title()}"
+        said = f"{theirs['town']} page" if theirs["town"] else "another town's page"
+        notes.append(f"Address {'agrees with' if theirs['agrees'] else 'from'} {said} "
+                     f"{datetime.fromtimestamp(theirs['at'], TZ):%H:%M}: {address}")
+        sure = bool(geo.get("label")) and geo.get("confirmed", True) is not False
+        if sure and geo["label"].startswith(f"{theirs['number']} "):
+            return geo, address
+        if theirs["town"]:
+            try:
+                m = next(iter(self._ranked(f"{address}, {theirs['town']}")), None)
+            except Exception:  # noqa: BLE001 - no reading: the address alone
+                m = None
+            if (m and m.get("lat") is not None and m.get("confidence", 0) >= 0.75 and m.get("town") == theirs["town"]
+                    and str(m.get("label") or "").startswith(f"{theirs['number']} ")):
+                return {"label": m["label"], "lat": m["lat"], "lon": m["lon"], "kind": "address", "town": m["town"],
+                        "confidence": m["confidence"], "confirmed": True}, address
+        return ({} if not theirs["agrees"] else geo), address
 
     def _create_from_page(self, data: dict) -> int:
         """A page's queued event (from_monitor's fields)."""
