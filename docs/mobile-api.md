@@ -34,7 +34,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
-  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273)), never their rank,
     qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
@@ -1475,7 +1475,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1824,11 +1824,15 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 
 ---
 
-**A call's pages (#1271, spec only).** The call detail gains an optional `pages` list (`schemas/IncidentDetail.yaml`):
+**A call's pages (#1271).** The call detail has an optional `pages` list (`schemas/IncidentDetail.yaml`):
 time, type, channel and words of each 60 Control page on the call, oldest first, which one made it, and which are only
 nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228)): what the console's call shows, no
-more. Serving it must put the list under the call's `rev`: nesting, Separate and Merge change it without touching the
-call's own row, and the change stream (#561) has to announce the call.
+more. The list is under the call's `rev`: nesting, Separate and Merge change it without touching the call's own row,
+and the change stream (#561) announces the call.
+A page clip on the call is listed however it was linked: one whose words named the call's address before the page was
+processed counts. A dismissed or merged card lists the page clips still linked to it, as any call does (`opened` only
+while the card still holds the report of the page that made it). If the hub cannot read the pages, `pages` is left out,
+not empty.
 
 **What a unit's status means (#1237).** A unit has an optional `state` (`available | dispatched |
 responding | on_scene | out_of_service | other`) and `status_name`, so the app keeps no list of codes of its own. The
@@ -2096,22 +2100,32 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 **Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
-firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
-**Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
-its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
+**Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival, is only in the area's overwritten object
+(10.4), as it is now. Nothing of it is in `hub.sqlite`: there is no history of when anyone came or went. Duty set by
+hand is kept 1 year as before. **What others see** of an automatic duty: that the person is on duty and where, with
+`until` null; when it ends is told to that person only (`mine`).
 
 **Live updates (#561).** Two change kinds, both visible to every signed-in person: `responders`
-(id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
+(id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items), the duty entry's with a key the hub keeps only in memory, so that the rev, which is logged, can't be worked back to who is listed; the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
 **Answers an automation sends (#1334).** The app can be told by an automation (Shortcuts) to answer a call.
 Behind `auto_answers`, off by default, which needs `responders`. The rule (decided 2026-12-25): **an automation never
-overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes; the hub
-checks that the call is open.
+overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes.
+
+The hub refuses an `auto` answer with 409 `auto_not_allowed`, changing nothing, when the call it counts on now (after a
+merge: the one the card went into) is a notice, is not ours (as the phones' alerts have it: the county feed's, a page's
+or an emergency) or was opened more than 30 minutes ago. The age does not stop an automatic `arrived` from a person
+whose automatic answer already says they are coming. A retry of one already taken is answered as before; answers by
+hand and `withdrawn` are never refused for this. Choosing between two open calls, or asking, is the app's.
+
+Known limit: on two joined cards with a hand answer on the other one, Undo is answered `superseded` and takes nothing
+back, so the automatic answer shows again on its card if the two are parted.
 
 `PUT /api/v1/me/incidents/{id}/response` takes `auto: true`, and the status `withdrawn`. The hub decides, over all the
 cards of one call, as they are read together:
@@ -2169,7 +2183,8 @@ stays, for a client built before this.
   150 m for a firehouse). With no area circle set, only the firehouses are watched.
 - **Confirming.** A phone with a newer finding sends it with a new `seq`, also when nothing changed.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
-  its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off.
+  its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off. A new
+  phone taking over the sharing ends an automatic duty until that phone reports a stay itself.
 - **Age and expiry.** A value expires 12 h after it was found. The phone confirms it whenever it can run; iOS
   does not promise when, so a working phone that stays put can still expire. A phone that is dead or has no signal keeps
   its last value, with its age, until then.
@@ -2177,7 +2192,8 @@ stays, for a client built before this.
   not sent, and the others may still see the old value until it arrives or expires.
 - **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it
   after a force-quit, or after a restart until the phone is unlocked and the app has run. Not verified on a phone.
-- **What others see:** only who is in. Out, paused, off and expired are the same: not listed.
+- **What others see:** only who is in. Out, paused, off and expired are the same: not listed. When a person was found
+  there (`reported_at`, `expires_at`) is told to that person only.
 - **Kept:** the current value only (in or out, the firehouse and since when), overwritten. No audit row, no change-log entry, and the value is never in
   `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, it is one S3 object
   overwritten in place, in a bucket with versioning off (the handler's PR must check it). The choice to
@@ -2187,10 +2203,16 @@ stays, for a client built before this.
 - **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
   refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
 - **Switch:** its own feature flag, `area`, apart from `responders`.
+- **Area circles.** The hub works them out: it takes the smallest municipal boundary (else fire district) around the
+  first firehouse of its list and covers it with what is left of the 20 after the firehouses, each circle reaching at
+  most about 80 m past the edge. With no such layer only the firehouses are watched. `boundary` is null.
+- **Storage setup.** `SIZEUP_AREA_BUCKET` names the bucket (versioning never enabled; the hub asks before first use and
+  refuses one that keeps versions), object `area/current.json`; the task needs get and put on it and
+  `s3:GetBucketVersioning`. Without it the three routes answer 503.
 
 ---
 
-### 10.5 Profiles and titles (#1273, spec only)
+### 10.5 Profiles and titles (#1273)
 
 Everyone who signs in has a profile: the person in Settings > Users, with four more things.
 
@@ -2231,8 +2253,6 @@ treats an id it does not know as a role with no powers beyond a member's, and sh
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
 going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
-
-The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
 
 ---
 

@@ -1300,6 +1300,26 @@ class Comms:
             self.fix(shown)
         return out
 
+    def page_rows(self, ids: list[int]) -> list[dict]:
+        """The page clips on these events, oldest first, each with its incident_id and the link's why, behind the same
+        context gate and with the words as the console shows them (the app's list of a call's pages, #1271). Whatever
+        the why: a page whose words name an open event's address is linked "mention" before it is processed, and stays
+        so (link_pages). Another department's page is here only as a page or a person put it on."""
+        if not ids:
+            return []
+        paging = sorted(self.paging)
+        rows = self.store.q(f"SELECT t.*, l.incident_id, l.why FROM radio_links l CROSS JOIN radio_traffic t "   # (from the
+                            f"ON t.id = l.traffic_id WHERE l.incident_id IN ({','.join('?' * len(ids))}) "     # links)
+                            f"AND (l.why = 'page' OR t.tones != '' OR t.channel IN ({','.join('?' * len(paging))})) "
+                            + ("" if self._sees_context() else f"AND t.system IN {sources.OURS_SQL} ")
+                            + "ORDER BY t.start, t.id", [*ids, *paging])
+        rows = [_tones(r, self.paging, self.names_ours) for r in rows]
+        rows = [r for r in rows if r["why"] in ("page", "manual") or r["page"] not in ("", "other")]
+        self._display(rows)
+        if self.fix is not None:
+            self.fix(rows)
+        return rows
+
     def row(self, tid: str) -> dict | None:
         """One row of the radio log: what says which channel a clip is (the app's clip download, #564)."""
         return self.store.one("SELECT id, source, system, talkgroup, channel FROM radio_traffic WHERE id = ?", (tid,))
