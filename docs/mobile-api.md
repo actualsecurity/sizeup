@@ -458,7 +458,7 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty` and `incoming_page` (the radio
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page` and `dispatching` (the radio
   log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so

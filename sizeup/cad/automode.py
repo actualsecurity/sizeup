@@ -102,6 +102,7 @@ from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, assumed
 
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
+SAID = {m: f"{who} is dispatching" for m, who in SHORT.items()}      # the app's words (#1398)
 DEFAULT = "60control"
 HAND_DISPATCH = "pcfd"            # the one mode a person dispatches in from this CAD
 NOT_HERE = "60 Control dispatching: switch to PCFD to dispatch"
@@ -195,7 +196,10 @@ class AutoDispatch:
                               (SECTION, KEY))
 
     def mode(self) -> str:
-        r = self._row()
+        return self._mode_of(self._row())
+
+    @staticmethod
+    def _mode_of(r: dict | None) -> str:
         try:
             m = json.loads(r["value"]) if r else DEFAULT
         except ValueError:
@@ -208,6 +212,16 @@ class AutoDispatch:
         return {"mode": m, "label": MODES[m], "short": SHORT[m], "modes": [{"mode": k, "label": v, "short": SHORT[k]}
                                                                           for k, v in MODES.items()],
                 "at": r["updated_at"] if r else None, "by": r["operator"] if r else ""}
+
+    def said(self) -> dict:
+        """Who is dispatching, as /api/v1 says it (#1398, schemas/Dispatching.yaml): never who switched it. `since`
+        is the stored mode's time, left out when no switch of it is on record."""
+        r = self._row()
+        m = self._mode_of(r)
+        out = {"mode": m, "label": SAID[m]}
+        if r and r["updated_at"] is not None and r["value"] == json.dumps(m):
+            out["since"] = r["updated_at"]
+        return out
 
     def set_mode(self, mode: str, operator: str = "") -> dict:
         """The header's switch: audited (Settings > Audit, section dispatch) and logged with who did it."""
