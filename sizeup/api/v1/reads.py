@@ -139,13 +139,13 @@ class Reads:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
         self._acknowledged(rows)
-        pages = self._pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
+        pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
         out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []))) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
 
-    def _pages(self, ids: list[int], principal) -> dict | None:
+    def _calls_pages(self, ids: list[int], principal) -> dict | None:
         """{id: the call's pages} (#1271), None when they could not be read: then `pages` is left out, and the calls
         and their change scan go on."""
         try:
@@ -335,7 +335,7 @@ class Reads:
         _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
-        said = self._pages([iid], principal)
+        said = self._calls_pages([iid], principal)
         pages = None if said is None else said.get(iid, [])
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
                                self.alarm_ids(iid), pages)
