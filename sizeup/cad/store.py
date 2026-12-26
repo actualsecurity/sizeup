@@ -571,6 +571,7 @@ class Store:
         # after a transaction is committed / rolled back (tx()); touch(id, system): a row of the radio log changed in
         # the open transaction (the Radio page's change notes: set by Comms, sizeup/cad/comms.py)
         self.after_commit = self.after_rollback = self.touch = None
+        self._nests = False                               # page_merges seen (page_emergencies)
         # fn() after each committed transaction (the mobile change log, #561); a list because `after_commit` above
         # is Comms' single slot. Each is told with the lock held: it must only set an Event (a raising one is ignored).
         self.commit_listeners: list = []
@@ -1879,6 +1880,35 @@ class Store:
         db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, ?, ? "
                    f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, iid))
 
+    def page_emergencies(self, ids: list[int]) -> dict[int, dict]:
+        """{event id: the emergency page on it} for those of `ids` that have one: recorded (page_emergency, an emergency
+        folded in), else a nested page card that is an emergency, the first of them. {at, type, subtype, nested}. With
+        the event's own `emergency` this is the whole of "an emergency" as the alerts take it (sizeup/push/sources.py)
+        and what keeps it from being a notice. One query for all of them."""
+        if not ids:
+            return {}
+        given = json.dumps(list(ids))
+        sql = ("SELECT incident_id AS id, at, type, subtype, 0 AS nested FROM incident_page_emergencies "
+               "WHERE incident_id IN (SELECT value FROM json_each(?))")
+        args = [given]
+        if self._nests or self.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'page_merges'"):
+            self._nests = True                               # (the table is Sources': a store alone has none)
+            sql += (" UNION ALL SELECT m.into_id, c.created_at, c.type, c.subtype, 1 FROM page_merges m JOIN incidents c "
+                    "ON c.id = m.card_id WHERE m.nested = 1 AND c.emergency AND m.into_id IN (SELECT value FROM json_each(?))")
+            args.append(given)
+        out: dict[int, dict] = {}
+        for r in self.q(sql + " ORDER BY nested, at", args):
+            out.setdefault(r.pop("id"), r)
+        return out
+
+    def _mark_notices(self, events: list[dict]) -> None:
+        """`notice` on each event (#1349): a type marked so, and no emergency by the event or by a page on it."""
+        for r in events:
+            r["notice"] = self.lists.is_notice(r["type"], r.get("subtype") or "", bool(r["emergency"]))
+        paged = self.page_emergencies([r["id"] for r in events if r["notice"]])
+        for r in events:
+            r["notice"] = r["notice"] and r["id"] not in paged
+
     def dismiss(self, iid: int, operator: str = "", reason: str = "", into: int | None = None) -> dict:
         inc = self.incident(iid)
         if inc["status"] != "queued":
@@ -2375,6 +2405,7 @@ class Store:
                 n += e["kind"] == "dispatch"
                 if e["kind"] in ("remarks", "tones") and 0 <= n < len(r["dispatches"]):
                     r["dispatches"][n][e["kind"]] = e["text"].split(": ", 1)[-1]
+        self._mark_notices(list(by.values()))
         for r in by.values():
             r["events"] = r["events"][-max_events:]
             r["town"] = self.lists.event_town(r)
@@ -2407,6 +2438,7 @@ class Store:
         ids = json.dumps([r["id"] for r in rows])
         by = {r["id"]: dict(r, emergency=bool(r["emergency"]), assignments=[], events=[], dispatches=[], radio_key=None)
               for r in rows}
+        self._mark_notices(list(by.values()))
         for a in self.q("SELECT a.incident_id, a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, "
                         f"u.name, u.status, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
                         "FROM assignments a JOIN units u ON u.id = a.unit_id "
