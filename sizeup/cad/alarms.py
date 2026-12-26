@@ -1716,7 +1716,7 @@ class Alarms:
             codes = {r["name"] for r in ctx["assigns"].get(iid, [])
                      if r["cleared_at"] is None} | self.cad.radiolog._units_on(ctx, iid, now)
             for code in codes:
-                m = re.fullmatch(r"DPT(\d{3,4})|(\d{3,4})_\w+", code)
+                m = re.fullmatch(r"DPT(\d{3,4})[A-Z]*|(\d{3,4})_\w+", code)
                 if not m:
                     continue
                 n = m.group(1) or m.group(2)
