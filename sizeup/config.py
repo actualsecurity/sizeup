@@ -260,7 +260,7 @@ class Config:
     mobile_apple_bundle_ids: tuple = ()
     mobile_android_package: str = ""
     mobile_android_sha256: tuple = ()
-    mobile_note: str = ""                              # why the app's API was left off (a bad SIZEUP_MOBILE_* value)
+    mobile_note: str = ""                              # what of the app was left off, and why (a bad SIZEUP_MOBILE_* value)
     # [prealert] (sizeup/prealert.py): Tapout's ntfy feed, read only, on the CAD of record (hub or
     # all-in-one; never a station forwarding to a hub). Off unless the section is in the config.
     prealert_enabled: bool = False
@@ -635,10 +635,14 @@ def _mobile(data: dict, role: str) -> dict:
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
     if "media" in features and "auth" not in features:
         raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
+    if "listen" in features and "media" not in features:
+        raise ConfigError('mobile.features: "listen" (live radio) needs "media"')
     if "push" in features and "auth" not in features:       # an alert goes only to a signed-in phone
         raise ConfigError("mobile.features: push needs auth")
     if "stream" in features and "auth" not in features:
         raise ConfigError('mobile.features: "stream" needs "auth" (who may be told of a change is asked of the sign-in)')
+    if "documents" in features and "auth" not in features:
+        raise ConfigError('mobile.features: "documents" (site documents) needs "auth", the app\'s sign-in')
     return dict(mobile_enabled=enabled, mobile_critical_alerts=critical,
                 mobile_features=tuple(features),
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
@@ -647,7 +651,9 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice", "profiles")
+MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice", "profiles",
+                   # (known together, each off and without effect until its own change is in)
+                   "around", "documents", "listen", "lookup")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -690,9 +696,32 @@ def _mobile_env() -> dict:
     return out
 
 
+def _runnable(named: list, check) -> tuple[list, list]:
+    """(the features of `named` that can run together, in its order; why each other one is left out). A name this version
+    doesn't know (a later version's, after going back one) or one whose needed partner is not on costs that feature
+    only: the rest of the app, its alerts included, stays on. Never adds one. check(features) raises ConfigError when
+    they cannot run; with none it raises only for some other bad value, which is the caller's."""
+    check([])
+    names = list(dict.fromkeys(x for x in named if x))
+    on: list = []
+
+    def why(name: str) -> str:
+        if name not in MOBILE_FEATURES:
+            return f"{name[:40]!r} is not known to this version"
+        try:
+            check([x for x in names if x in on or x == name])
+        except ConfigError as e:
+            return str(e)
+        return ""
+    while more := next((x for x in names if x not in on and not why(x)), None):     # (a partner may come later)
+        on.append(more)
+    return [x for x in names if x in on], [why(x) for x in names if x not in on]
+
+
 def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
     """[mobile] with the hub's environment over it. A bad value in the file stops startup, as any other; a bad one in the
-    environment must not stop the console, so the app's API is left off and mobile_note says why."""
+    environment must not stop the console, so the app's API is left off and mobile_note says why. A feature named in the
+    environment that cannot run is left out by itself (_runnable), and mobile_note says which."""
     def checked(d: dict) -> dict:
         mobile = _mobile(d, role)
         features = set(mobile.get("mobile_features", ()))
@@ -702,6 +731,8 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             raise ConfigError('mobile.features "responders" needs "auth" there')
         if "rigs" in features and "auth" not in features:
             raise ConfigError('mobile.features "rigs" needs "auth" there')
+        if "lookup" in features and "auth" not in features:
+            raise ConfigError('mobile.features "lookup" needs "auth" there')
         if "rig_choice" in features and "responders" not in features:
             raise ConfigError('mobile.features "rig_choice" needs "responders" there')
         return mobile
@@ -715,7 +746,18 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
         env = _mobile_env()
         if not env:
             return mobile
-        merged = checked({**data, "mobile": {**data.get("mobile", {}), **env}})
+
+        def with_env(features: list | None = None) -> dict:
+            over = env if features is None else {**env, "features": features}
+            return checked({**data, "mobile": {**data.get("mobile", {}), **over}})
+        left: list = []
+        if "features" in env:
+            on, left = _runnable(env["features"], with_env)
+            merged = with_env(on)
+        else:
+            merged = with_env()
+        if left:
+            merged["mobile_note"] = f"left out of SIZEUP_MOBILE_FEATURES: {'; '.join(left)}. The others are as set"
         return {**merged, "mobile_critical_alerts": mobile.get("mobile_critical_alerts", False)}
     except ConfigError as e:
         return {**mobile, "mobile_enabled": False, "mobile_note": f"off: a SIZEUP_MOBILE_ value is not valid ({e})"}

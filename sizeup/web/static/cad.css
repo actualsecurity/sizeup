@@ -649,6 +649,13 @@
   .resp-eta { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
   .resp-row.no .resp-who, .resp-row.no .resp-st { color: var(--dim); }
   .resp-stale { color: var(--warn); border-color: var(--warn); }
+  .coming-list { max-block-size: calc(9 * var(--ctl)); overflow-y: auto; font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  #coming { margin-block-end: var(--s-2); }
+  .coming-call { color: var(--dim); overflow-wrap: anywhere; }
+  .list + .coming-call { margin-block-start: var(--s-2); }
+  /* one place for who is coming: the right column beside the call; where the columns stack, the incident's own card */
+  @media (min-width: 1101px) { #d-resp { display: none; } }
+  @media (max-width: 1100px) { #coming { display: none; } }
   .duty-sec { flex: none; }
   .duty-sec.open .sec-toggle .caret { transform: rotate(90deg); }
   .duty-list { max-block-size: calc(7 * var(--ctl)); overflow-y: auto; font-size: var(--fs-sm); line-height: var(--lh-sm); }

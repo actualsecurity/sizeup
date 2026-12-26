@@ -32,5 +32,13 @@ def test_the_examples_with_titles_fit():
 def test_the_app_role_is_on_ones_own_me_only_and_optional():
     me = load("schemas/Me.yaml")
     assert "app_role" not in me["required"]
-    assert me["properties"]["app_role"]["enum"] == ["firefighter", "chauffeur", "officer"]
-    assert "app_role" not in load("schemas/Person.yaml")["properties"]
+    assert "app_role_name" not in me["required"]
+    assert not {"app_role", "app_role_name"} & set(load("schemas/Person.yaml")["properties"])
+
+
+def test_the_admins_app_roles_are_not_a_fixed_list():
+    me = load("schemas/Me.yaml")
+    assert "enum" not in me["properties"]["app_role"] and me["properties"]["app_role"]["type"] == "string"
+    mine = {"email": "casey@example.org", "name": "Casey Example", "role": "viewer", "tier": "read", "device_id": "dv1",
+            "app_role": "probationary", "app_role_name": "Probationary"}
+    assert not errors(me, mine)

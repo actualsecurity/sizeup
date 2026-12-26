@@ -12,6 +12,17 @@ properties:
   board: {type: string, description: "main | other | \"\" (no longer on a board)."}
   response: {type: string, description: "fire | mutual_aid | agency."}
   status: {type: string, description: "The status code now."}
+  state:
+    type: string
+    enum: [available, dispatched, responding, on_scene, out_of_service, other]
+    description: >
+      What that status means, by the hub's settings now: group units by this, never by the code. other: on a call or
+      tied up some other way (acknowledged, staging), or a code the hub does not know. Absent on an older hub.
+  status_name:
+    type: string
+    description: >
+      The status's current name as the console shows it for this unit (another agency's unit may have its own word).
+      Absent on an older hub.
   status_at: {type: [number, "null"]}
   out_of_service: {type: string, description: "Why, while out of service."}
   spare: {type: boolean}

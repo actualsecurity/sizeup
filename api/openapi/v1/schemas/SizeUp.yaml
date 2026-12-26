@@ -24,7 +24,16 @@ properties:
   failed:
     type: array
     description: The parts the hub could not read this time; ask again. Empty when all were read.
-    items: {type: string, description: "hydrants | building | history | around; clients must tolerate a value they do not know."}
+    items: {type: string, description: "hydrants | building | history | around | documents; clients must tolerate a value they do not know."}
+  documents:
+    type: [array, "null"]
+    description: >
+      The building's site documents, in the console's order (by kind, then floor, then title). Empty: there are none. Null:
+      the hub does not know (no document storage), or could not read them (then `documents` is in `failed`). Absent: the
+      hub does not send documents (the `documents` feature is off), and the app shows nothing about them. Unlike the rest
+      of the size-up it depends on the role: admin-only documents are sent to admins alone. The rev covers it.
+    items:
+      $ref: ./SiteDocument.yaml
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml
