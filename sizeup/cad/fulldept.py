@@ -117,10 +117,12 @@ def said_of(text: str, ours, others, toned: bool = True) -> tuple[set, bool]:
         rest = rest[re.match(_FOR_A + r"(?=full\b)|", rest).end():]
         if FULL_WORDS.match(rest) or (not outright and rest.startswith("full") and said_full(t[m.start():], [name])):
             full.add(name)
-    other = not full and (toned or bool(re.search(rf"\b(?:{mine})\b{_STREET}", t))) and not re.match(rf"{_OPENING}(?:{mine})\b", t) and any(
-        FULL_WORDS.match(t, m.end()) for m in re.finditer(
-            rf"(?:^|[.;!?]){_OPENING}(?:{theirs})\b{_STREET}{FILLER}[\s,:-]+{_FOR_A}", t))
-    return full, other
+    if full or re.match(rf"{_OPENING}(?:{mine})\b", t):
+        return full, False
+    if not toned and not re.search(rf"\b(?:{mine})\b{_STREET}", t):
+        return full, False
+    opens = rf"(?:^|[.;!?]){_OPENING}(?:{theirs})\b{_STREET}{FILLER}[\s,:-]+{_FOR_A}"
+    return full, any(FULL_WORDS.match(t, m.end()) for m in re.finditer(opens, t))
 
 
 class _Snap:
