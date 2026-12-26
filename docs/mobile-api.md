@@ -2064,25 +2064,31 @@ Everyone who signs in has a profile: the person in Settings > Users, with four m
   `person.company.id`). No company, no home, or `profiles` off: as with no home firehouse.
 - **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
 - **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
-- **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
+- **App role**, one, from a list the admins keep: Firefighter (the default: everyone's until an admin says otherwise),
+  Chauffeur and Officer to start with. Admins add, rename, reorder and remove them; the default stays, and removing
+  another puts its people on the default. An id stays when a role is renamed.
 
 **Two roles, apart.** `role` is website access (platform admin, app admin, dispatcher, viewer), unchanged. `app_role`
 is what someone is in the app, so that a member who also dispatches can be an officer, and more members can be added
-without handing out website roles. Every active member does in the app what is already decided: read calls, set their
+without handing out website roles. What a role may do is in the server's code, never in the list: a role gets nothing by
+its name or by being new. Every active member does in the app what is already decided: read calls, set their
 own status and duty. Chauffeur may do the same as firefighter for now, and so may officer, until it is decided what an
 officer may mark on a call. The server checks an app role in one place (`sizeup/rbac.py`, `app_allows`), deny by
 default. "Can send incoming page" stays its own permission.
 
-Only admins set ranks, qualifications and app roles, and edit the two title lists (short form and full name).
-**A title gives no permission.** When an admin gives one, the website suggests the app role that goes with it
-(a chauffeur qualification: chauffeur; Lieutenant and up: officer), and the admin confirms.
+Only admins set ranks, qualifications and app roles, and edit the lists (ranks and qualifications: short form and full
+name). Each qualification says whether it counts as a driver (ECC, LCC and RCC do to start with).
+**A title gives no permission.** A rank or a qualification may name the app role to suggest with it (to start with:
+a chauffeur qualification, Chauffeur; Lieutenant and up, Officer); the website suggests it when an admin gives the
+title, and only the admin changes the role.
 
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
 | `PUT /api/v1/me/profile` | my company, or none |
 
-`GET /api/v1/me` also says `app_role`.
+`GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
+treats an id it does not know as a role with no powers beyond a member's, and shows the name.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
