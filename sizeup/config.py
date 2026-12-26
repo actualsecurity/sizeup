@@ -702,6 +702,8 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             raise ConfigError('mobile.features "responders" needs "auth" there')
         if "rigs" in features and "auth" not in features:
             raise ConfigError('mobile.features "rigs" needs "auth" there')
+        if "auto_answers" in features and "responders" not in features:
+            raise ConfigError('mobile.features "auto_answers" needs "responders" there')
         if "rig_choice" in features and "responders" not in features:
             raise ConfigError('mobile.features "rig_choice" needs "responders" there')
         return mobile

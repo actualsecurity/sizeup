@@ -8,7 +8,7 @@ properties:
     description: >
       withdrawn takes back an automatic answer (Undo): by hand only, with no `auto`, `to`, `eta_s`, `place` or `rig`.
       It is not "not coming": the person is then not listed or counted. It and `auto` come with the `auto_answers`
-      feature (#1334, not served yet) and are refused (400) without it.
+      feature (#1334) and are refused (400) without it.
   auto:
     type: boolean
     description: >

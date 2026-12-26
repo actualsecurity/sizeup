@@ -2005,7 +2005,7 @@ and `ETag` also cover `mine` (never `server_time`), so as with an incident's det
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
-**Answers an automation sends (#1334, spec only).** The app can be told by an automation (Shortcuts) to answer a call.
+**Answers an automation sends (#1334).** The app can be told by an automation (Shortcuts) to answer a call.
 Behind `auto_answers`, off by default, which needs `responders`. The rule (decided 2026-12-25): **an automation never
 overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes; the hub
 checks that the call is open.
