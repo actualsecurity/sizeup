@@ -1,0 +1,53 @@
+delete:
+  operationId: deleteMyRigPhone
+  summary: Stop using a phone for my rig
+  description: >
+    Only on the person's own tap (#1392, docs/mobile-api.md section 6.1). Leaves my rig with no phone, at any time: from
+    the chosen phone or any other of the same person. The place it gave and what the hub noted of it at the firehouse go
+    at once; the tie to the unit stays. Sent again, or by a person tied to no unit, it changes nothing. No body. Served
+    with the `rigs` feature, once its handler is in; an older hub answers not_found.
+  responses:
+    "200":
+      description: My rig as it now is, with no phone chosen.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/RigPhoneResult.yaml
+          example:
+            $ref: ../examples/RigPhoneRemoved.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
