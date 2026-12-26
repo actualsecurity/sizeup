@@ -25,3 +25,8 @@ properties:
       and an officer). It says nothing of the unit's status.
     $ref: ./RigRef.yaml
   updated_at: {type: number, description: "When the person tapped, hub clock: show how old the answer is."}
+  auto:
+    type: boolean
+    description: >
+      True when this answer was sent by an automation. Only on the signed-in person's own `mine` and `current`, never on
+      `items`: to others an answer is an answer. Left out otherwise, and without the `auto_answers` feature.

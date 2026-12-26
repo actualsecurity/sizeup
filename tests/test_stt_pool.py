@@ -722,7 +722,7 @@ def test_a_worker_handing_back_goes_to_aws_at_once(tmp_path, monkeypatch):
     fake = FakeTranscribe(phrases={500: AWS_TEXT})
     hub = HubRun(hub_cfg(tmp_path, **aws_cfg(fake)))
     token = hub.app.hub.workers.add("gpu-1")
-    w = FakeWorker(hub.url, token, mode="release").start()
+    w = FakeWorker(hub.url, token, mode="release", wait_s=LONG_POLL_S).start()   # (in a claim: no gap between polls)
     try:
         auto(hub, "FG1")
         assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
@@ -733,8 +733,7 @@ def test_a_worker_handing_back_goes_to_aws_at_once(tmp_path, monkeypatch):
         assert w.answers[0][0] == 200 and fb["released"] == 1    # the hand-back is what sent it to AWS
         assert fb["unclaimed"] == 0 and fb["lease"] == 0
     finally:
-        w.close()
-        hub.close()
+        w.stop_after_hub(hub)
         fake.close()
 
 

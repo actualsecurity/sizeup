@@ -131,21 +131,17 @@ def held_first(got):
 # -- the reader is never held up --------------------------------------------------------------------------------------
 
 def test_a_long_transmissions_handling_never_holds_up_the_reader():
-    got, box = [], {}
+    got = []
     on_segment, held, release = held_first(got)
-
-    def handler(ch, seg):
-        box.setdefault("n0", len(box["fed"]))       # frames read when the first went into its handler (not when the
-        on_segment(ch, seg)                         # test thread got to look: under load the reader may be done by then)
-    r, _tap, fed, _events, _alarms = receiver("FG1", "traffic", handler, **TRAFFIC)
-    box["fed"] = fed
+    r, _tap, fed, _events, _alarms = receiver("FG1", "traffic", on_segment, **TRAFFIC)
     audio = np.concatenate([idle(3.0), unit(4.0), idle(1.5, 1), unit(2.0), idle(1.5, 2), unit(1.0), idle(2.0, 3)])
     t = pump(r, audio)
     try:
         assert held.wait(30)
-        # the first is still being handled, and the reader reads on to the end of the audio (3 s of it and more)
+        # the first is still being handled (until release), and the reader reads on to the end of the audio: every frame.
+        # (never how many were left when the handler began: on a busy machine its thread may start late)
         t.join(30)
-        assert not t.is_alive() and len(fed) - box["n0"] >= 60 and len(got) == 1
+        assert not t.is_alive() and len(fed) == len(audio) // FRAME and len(got) == 1 and not release.is_set()
         assert r.pending("FG1") and r.segments.pending("FG1") == 3      # (the one being handled, and two waiting)
     finally:
         release.set()
