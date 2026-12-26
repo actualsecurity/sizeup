@@ -29,7 +29,9 @@ FAILED_S = 60.0                                # a page that could not be drawn 
 CACHE = "private, no-store"                    # the app keeps nothing past the call
 LOG_OPENS = True                               # opening a document is a line in the person's activity: this one line decides
 OPENED_AGAIN_S = 600.0                         # ... once for a document and a phone in this long, however many pages
-DIFFERENT_A_DAY = 200                          # documents one person may open in 24 h; opening one again doesn't count
+DIFFERENT_A_DAY = 200                          # documents one person may open in 24 h with no call (opening one again doesn't
+#                                                count; an open call's documents and thumbnails never do)
+OPEN = ("queued", "pending", "active")        # a call's statuses while it is open
 DAY_S = 86400.0
 
 
@@ -57,13 +59,19 @@ class Pages:
             self._opened[key] = now
             return True
 
-    def within_day(self, person: str, doc: int) -> int:
-        """0: this person may open this document (and it is counted). Else the seconds until one falls out of the day."""
+    def within_day(self, person: str, doc: int, on_call) -> int:
+        """0: this person may open this document (and it is counted, unless on_call() says an open call lists it). Else the
+        seconds until one falls out of the day."""
         with self._lock:
             now = self.clock()
             seen = self._day.setdefault(person, {})
             for old in [d for d, at in seen.items() if now - at >= DAY_S]:
                 del seen[old]
+            if doc in seen:
+                return 0
+        if on_call():                                   # (asked outside the lock: it reads the CAD)
+            return 0
+        with self._lock:
             if doc not in seen:
                 if len(seen) >= DIFFERENT_A_DAY:
                     return max(1, int(min(seen.values()) + DAY_S - now))
@@ -104,6 +112,16 @@ def drawable(mime: str) -> bool:
 
 def _missing():
     return error(404, "not_found", "no such document")
+
+
+def _on_open_call(cad, doc: int, may: str, log) -> bool:
+    """Whether a call that is open now lists this document: those are never refused at a fire, nor counted."""
+    try:
+        calls = cad.store.q("SELECT bldg_key, lat, lon FROM incidents WHERE status IN (?, ?, ?)", OPEN)
+        return any(d["id"] == doc for inc in calls for d in cad.preplan_docs.for_incident(inc, may))
+    except Exception as e:  # noqa: BLE001 - not known: the document is given, not counted
+        log(f"api v1: open calls' documents not read ({type(e).__name__})")
+        return True
 
 
 def _busy(why: str):
@@ -194,7 +212,8 @@ def file(cad, pages: Pages, raw_id: str, principal, may, headers, limits, alive,
     h = _headers(etag, f"site-doc-{row['id']}.{docfiles.MIMES[row['mime']]}")
     if paging.matches(headers, etag.strip('"')):
         return 304, b"", row["mime"], h
-    if wait := pages.within_day(principal.email.lower(), row["id"]):
+    if wait := pages.within_day(principal.email.lower(), row["id"],
+                                lambda: _on_open_call(cad, row["id"], may(principal), log)):
         return _enough(wait)
     if not limits.open_document(principal.device):
         return _busy("too many downloads at once: try again")
@@ -263,7 +282,8 @@ def page(cad, pages: Pages, raw_id: str, raw_page: str, query: dict, principal, 
     h = _headers(etag, f"site-doc-{row['id']}-{number}.jpg")
     if paging.matches(headers, etag.strip('"')):
         return 304, b"", "image/jpeg", h
-    if wait := pages.within_day(principal.email.lower(), row["id"]):
+    if size == "screen" and (wait := pages.within_day(principal.email.lower(), row["id"],
+                                                      lambda: _on_open_call(cad, row["id"], may(principal), log))):
         return _enough(wait)
     if not limits.open_document(principal.device):
         return _busy("too many downloads at once: try again")

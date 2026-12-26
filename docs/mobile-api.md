@@ -1183,9 +1183,9 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
 - **A share of their own.** At most 4 documents (pages and files) being sent to a device, and 16 in all; the next is 503
   `busy`. They are counted apart from recordings, so a slow document never holds one up.
 - **No call is needed.** Any signed-in active person may open any document the console would show them, whether or not a
-  call is open there: site information is also read with no call. A person may open 200 different documents in 24 hours
-  (opening one again doesn't count; thumbnails do); the next is 429 `rate_limited` with `Retry-After`. The hub counts in
-  memory.
+  call is open there: site information is also read with no call. Looking around that way has a limit: a person may open
+  200 different documents in 24 hours; the next is 429 `rate_limited` with `Retry-After`. **A document an open call lists is
+  never refused by it and doesn't count**, nor do thumbnails or opening one again. The hub counts in memory.
 - **Pages are drawn when asked**, in the same confined child process as an upload's check (no secrets, niced, limits), one
   at a time, and kept in the hub's memory only (at most 32 MB), so a tone-out draws a page once. Nothing new is stored and
   the console's uploads do not change. While one is being drawn, a request for

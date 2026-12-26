@@ -237,11 +237,12 @@ def test_documents_and_recordings_never_take_each_others_slots():
     assert lim.open_document("d0")
 
 
-def test_one_person_opens_so_many_different_documents_a_day(cad, monkeypatch):
+def test_with_no_call_one_person_opens_so_many_different_documents_a_day(cad, monkeypatch):
     monkeypatch.setattr(documents, "DIFFERENT_A_DAY", 2)
     third = str(cad.preplan_docs.upload({"kind": "photo", "title": "Example yard", "incident_id": cad.ids[0]},
                                         png(40, 40))["doc"]["id"])
     api = v1(cad)
+    call_status(cad, "closed")
     now = [1000.0]
     api.reads._pages.clock = lambda: now[0]
     for doc in (cad.sheet, cad.photo, cad.sheet):                   # one opened again doesn't count
@@ -253,6 +254,26 @@ def test_one_person_opens_so_many_different_documents_a_day(cad, monkeypatch):
     assert fetch(api, FILE.format(id=cad.sheet), who="val")[0] == 200                             # each their own
     now[0] += documents.DAY_S
     assert fetch(api, FILE.format(id=third), who="jordan")[0] == 200
+
+
+def call_status(cad, status: str) -> None:
+    with cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = ?", (status,))
+
+
+def test_an_open_calls_documents_are_never_refused_or_counted(cad, monkeypatch):
+    monkeypatch.setattr(documents, "DIFFERENT_A_DAY", 1)
+    api = v1(cad)
+    for doc in (cad.sheet, cad.photo):                              # more than the day's limit, on the call: none counted
+        assert fetch(api, FILE.format(id=doc), who="jordan")[0] == 200
+        assert fetch(api, PAGE.format(id=doc, page=1), who="jordan")[0] == 200
+    call_status(cad, "closed")
+    assert fetch(api, FILE.format(id=cad.sheet), who="jordan")[0] == 200      # the first with no call
+    assert fetch(api, FILE.format(id=cad.photo), who="jordan")[0] == 429
+    assert fetch(api, PAGE.format(id=cad.photo, page=1), who="jordan", query="size=thumb")[0] == 200
+    call_status(cad, "active")                                      # a fire there: the limit is out of the way
+    assert fetch(api, FILE.format(id=cad.photo), who="jordan")[0] == 200
+    assert fetch(api, PAGE.format(id=cad.photo, page=1), who="jordan")[0] == 200
 
 
 @pytest.mark.parametrize("mime", ["image/png", "image/jpeg"])
