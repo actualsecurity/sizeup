@@ -30,22 +30,18 @@ TITLE = {"platform": "Platform admins only", "app": "App admins only", "dispatch
 
 
 # The phone app's role (#1273): apart from ROLES (website access), so someone who dispatches can also be an officer.
-# It gives nothing over the website, and ROLES give no app role. "member": what every active person may already do in
-# the app (read calls, their own status and duty). Chauffeur and officer may do nothing more yet; a power for one of
-# them is added here and checked with app_allows().
-APP_ROLES = ("firefighter", "chauffeur", "officer")      # the first: everyone's until an admin says otherwise
+# It gives nothing over the website, and ROLES give no app role. The roles are the admins' list (sizeup/cad/profiles.py);
+# what one MAY do is here, by id, and nowhere else: "member" is what every active person may already do in the app
+# (read calls, their own status and duty), and an id without an entry has that only, whatever its name. A power for a
+# role is added here and checked with app_allows(). The ids here are never given to a newly added role.
+APP_DEFAULT = "firefighter"           # everyone's until an admin says otherwise; its role can't be removed
 APP_MAY = {"firefighter": ("member",), "chauffeur": ("member",), "officer": ("member",)}
-
-
-def app_role_of(v) -> str:
-    """A stored app role as one of APP_ROLES; none or unknown: firefighter."""
-    return v if v in APP_ROLES else APP_ROLES[0]
 
 
 def app_allows(st: dict, need: str) -> bool:
     """Whether a person with {active, app_role} may do `need` in the app. Deny by default: a deactivated person, or a
-    need no app role lists."""
-    return bool(st.get("active")) and need in APP_MAY[app_role_of(st.get("app_role"))]
+    need their role's id is not listed with."""
+    return bool(st.get("active")) and need in APP_MAY.get(st.get("app_role") or APP_DEFAULT, ("member",))
 
 
 def role_of(v) -> str:
