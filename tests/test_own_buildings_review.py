@@ -161,7 +161,7 @@ def test_an_address_two_buildings_list_joins_nothing(town):
 def test_what_was_added_since_goes_where_it_lies(town, how):
     out = act(town, "edit", **county(100), geometry=big(100), addresses=["100 Example Ave", "104 Example Ave"])
     b = out["buildings"][0]
-    pid = point(town, 100, where="104 Example Ave")
+    pid = point(town, 100, where="104 Example Ave", link="call")      # (the person's choice: else the county's lot)
     bare = point(town, 100, "bare", link="point")
     assert linked(town, pid) == b["ref"] == linked(town, bare) and row(town, pid)["bldg_key"] == key(104)
     if how == "undo":

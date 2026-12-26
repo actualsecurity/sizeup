@@ -503,6 +503,12 @@ class Footprints:
         no nearest neighbour in its place, nor in a retired one's)."""
         ours, gone = self.cad.own_buildings.at_address(loc.number, loc.street, loc.town)
         near = got is not None and got["how"] in ("nearest", "point")
+        if got is not None and loc.pin is not None and not ours:
+            # the pin is on a retired building's site: never a neighbour lit in its place
+            from sizeup.gis import contains
+            r = self.cad.own_buildings.unmapped(*loc.pin)
+            if r is not None and r["state"] == "retired" and not any(contains(x["geometry"], *loc.pin) for x in got["footprints"]):
+                return None
         if not ours:
             return None if gone and near else got
         have = [] if got is None or near else got["footprints"]

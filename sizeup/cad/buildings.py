@@ -19,11 +19,15 @@ def find(cad, lat: float, lon: float, row: dict | None = None) -> dict:
     match = "none" if not ref else "inside" if a["dist_m"] == 0 else "nearest"
     got = {"match": match, "outline": a["geometry"], "ref": ref, "bldg_key": a["bldg_key"], "addr_key": a["addr_key"],
            "label": a["addr_label"]}
+    # one of ours is called by its own address (what is filed and read there keeps the county's key: nothing is lost)
+    if ours := cad.own_buildings.address_of(ref):
+        got["label"] = ours["label"]
     # in no outline: one of ours that has none to show (retired: it stood here; provisional: not drawn yet) is still the
     # building, so what is kept there is read and added to, never the neighbour's
-    if match != "inside" and (r := cad.own_buildings.unmapped(lat, lon)) is not None \
-            and (r["state"] == "retired" or match == "none"):      # (a spot never wins over an outline near by)
-        at = r["addresses"][0] if r["addresses"] else {"bldg_key": "", "addr_key": None, "label": r["name"]}
+    r = cad.own_buildings.unmapped(lat, lon)
+    if r is not None and (match == "none" or (r["state"] == "retired" and ref == f"buildings/own-{r['id']}")):
+        at = r["addresses"][0] if r["addresses"] else {
+            "bldg_key": a["bldg_key"], "addr_key": a["addr_key"], "label": a["addr_label"] or r["name"]}
         return {"match": "none", "outline": None, "ref": None, "bldg_key": at["bldg_key"], "addr_key": at["addr_key"],
                 "label": at["label"]}
     return got
