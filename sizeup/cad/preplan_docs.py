@@ -302,7 +302,9 @@ class PreplanDocs:
                 mine = self.cad.own_buildings.ref_of(r)
                 if ((mine == ref) if (ref and mine) else (
                         r["lat"] is not None and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M)) \
-                        or (county is not None and r["building_ref"] == county):
+                        or (county is not None and r["building_ref"] == county) \
+                        or (r["building_ref"] is None and r["lat"] is not None          # (no building named: by distance)
+                            and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M):
                     r["nearby"] = True
                     rows.append(r)
         return rows

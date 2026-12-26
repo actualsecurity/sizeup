@@ -385,6 +385,8 @@ class Preplan:
                 raise CadError("Not an address the map knows")
             rows = addrkey.building_rows(self.store.q, "preplan_points", k.bldg_key,     # (a range and its numbers)
                                          also=self.cad.own_buildings.keys(k.bldg_key))
+            have = {r["id"] for r in rows}
+            rows += [r for r in self.cad.own_buildings.standing("preplan_points", k.bldg_key) if r["id"] not in have]
             return {"points": [self.shown(r, now) for r in self.order(rows) if self.can_see(r, may)], "gen": self.gen,
                     "key": {"bldg_key": k.bldg_key, "label": k.label}, "point": self._point_of(one("where"))}
         if may != "admin":

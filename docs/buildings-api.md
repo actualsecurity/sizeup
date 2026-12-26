@@ -54,14 +54,16 @@ address point inside exactly one part is that part's without saying. A lot's add
 400 `{error, assign: [label]}`; ask which part has each and send again with `addresses` on the parts. A part takes the
 source's name, notes, height and floors unless it gives its own (`""` or `null` clears).
 
-**Keeping ours.** Where the county now has an outline reaching well beyond ours (fused with neighbours, say), `ours`
-would hide that ground: the answer is 400 `{error, disappear: [label]}`. Offer a merge with it (`{ref}` of a `now`
-outline) or drawing our outline out (`edit` with `geometry`), or `theirs`.
+**Keeping ours.** Where the county's outline would take ground, an address or an earlier county building that ours
+does not cover (fused with a neighbour, however small), `ours` would hide it: the answer is 400 `{error, disappear:
+[label]}` (`disappear` can be empty). Offer **Merge** (`merge` with our building and `{ref}` of the `now` outline) or
+**Draw out** (`edit` with a `geometry` that takes it in), or `theirs`. Either of the first two settles the decision; an
+outline drawn only part of the way leaves it listed, with the county's still shown.
 
 What follows a building: a pre-plan point or document is read with the building of ours it lies in (`building_ref`),
 else the county's it names; a retired one's read with none. A call at any address of a live building of ours shows what
 stands in it, besides what is keyed to that address. A split changes no row. An undo (and `take: "theirs"`) re-keys what
-was added since, where it stands in a building without its address. A new point is keyed as without our buildings (the
+was added since, where it stands in a building without its address (never what a person filed on a call). A new point is keyed as without our buildings (the
 county's lot) wherever the county has a building in reach; `building.label` is ours all the same. Premise notes and earlier calls stay as
 written and are read from every address of a live building, except an address that two buildings of ours list.
 

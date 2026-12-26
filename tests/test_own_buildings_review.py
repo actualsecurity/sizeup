@@ -169,7 +169,7 @@ def test_what_was_added_since_goes_where_it_lies(town, how):
     else:
         refresh(town, [bldg(square(lat_of(100), LON), 55, fid=7100), bldg(square(lat_of(102), LON), fid=7102)])
         act(town, "decide", id=b["id"], version=1, take="theirs")
-    assert (linked(town, pid), row(town, pid)["bldg_key"]) == ("buildings/7100", key(100))
+    assert (linked(town, pid), row(town, pid)["bldg_key"]) == ("buildings/7100", key(104))   # (filed on a call: kept)
     assert linked(town, bare) == "buildings/7100"
 
 
