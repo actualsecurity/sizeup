@@ -130,6 +130,7 @@ import json
 import math
 import re
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -589,7 +590,7 @@ def _has_title(row, list_name: str, item: str) -> bool:
     """Does this operators row have the item of a profiles list (#1273)?"""
     if list_name == "quals":
         return item in (row["quals"] or "").split(",")
-    return row["company" if list_name == "companies" else "rank"] == item
+    return row[{"companies": "company", "ranks": "rank", "app_roles": "app_role"}[list_name]] == item
 
 
 class TierRefused(CadError):
@@ -649,6 +650,9 @@ class Editor:
         self.unknown_log: Path | None = None
         self._heard_cache: tuple = ((), [])
         self._sections: dict[str, tuple] = {}        # section() -> (_written() then, its overrides)
+        # profiles (#1273): from reading the lists or a person's four columns to writing them back. Taken before
+        # store.lock, never while holding it.
+        self._profiles_lock = threading.RLock()
         self._usage_cache: dict[str, tuple] = {}     # _page_usage(): section -> (what it counts' marks, when, the counts)
 
     # -- overrides ------------------------------------------------------------------------------------
@@ -4564,6 +4568,7 @@ class Editor:
         got = profiles.person_fields(row, have)
         return {"company": got.get("company", {}).get("id", ""), "rank": got.get("rank"), "quals": got.get("quals", []),
                 "app_role": profiles.stored(row, have)["app_role"],
+                "app_role_name": profiles.role_name(profiles.stored(row, have)["app_role"], have),
                 "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"), "")}
                               for c in have["companies"]]}
 
@@ -4580,11 +4585,16 @@ class Editor:
         rows = self._profile_rows(" WHERE email = ?", (st["email"],))
         if not rows:
             raise CadError("not on the user list yet: try again")
-        self._assign(rows[0], {"company": body.get("company")}, str(body.get("operator") or "")[:OPERATOR_MAX])
+        self._assign(rows[0]["id"], {"company": body.get("company")}, str(body.get("operator") or "")[:OPERATOR_MAX])
         return self.my_profile(email)
 
-    def _assign(self, row: dict, want: dict, op: str) -> None:
+    def _assign(self, person_id: int, want: dict, op: str) -> None:
         """One person's company / rank / quals / app_role, those want names, checked; audited as Users."""
+        with self._profiles_lock:
+            self._assign_locked(person_id, want, op)
+
+    def _assign_locked(self, person_id: int, want: dict, op: str) -> None:
+        row = self._profile_rows(" WHERE id = ?", (person_id,))[0]
         have = self.profile_lists()
         cur = profiles.stored(row, have)
         new = dict(cur)
@@ -4600,8 +4610,8 @@ class Editor:
                 raise CadError("quals: not on the list")
             new["quals"] = [q["id"] for q in have["quals"] if q["id"] in v]
         if "app_role" in want:
-            if want["app_role"] not in rbac.APP_ROLES:
-                raise CadError(f"app_role: one of {', '.join(rbac.APP_ROLES)}")
+            if want["app_role"] not in [r["id"] for r in have["app_roles"]]:
+                raise CadError("app_role: not on the list")
             new["app_role"] = want["app_role"]
         diff = [k for k in new if new[k] != cur[k]]
         if not diff:
@@ -4614,8 +4624,14 @@ class Editor:
             self.store.rev += 1
 
     def _profiles_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        with self._profiles_lock:
+            return self._profiles_locked(action, body, op, actor)
+
+    def _profiles_locked(self, action: str, body: dict, op: str, actor: str | None) -> dict:
         """assign {id, company?, rank?, quals?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
-        | remove {list, id} (off everyone who had it) | move {list, id, up}: admins (app and platform). An app admin
+        | remove {list, id} (off everyone who had it; an app role's people get the default, which stays) | move
+        {list, id, up}. A rank or qualification also takes suggest (an app role's id or ""), a qualification driver
+        (bool). Admins (app and platform). An app admin
         assigns nothing to a platform admin, as with the rest of their row, and removes nothing a platform admin has."""
         by_app = actor is not None and rbac.role_of(actor) != "platform_admin"
         if action == "assign":
@@ -4625,12 +4641,13 @@ class Editor:
                 raise CadError("id: a person")
             if by_app and rbac.role_of(rows[0]["role"]) == "platform_admin":
                 raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
-            self._assign(rows[0], {k: body[k] for k in ("company", "rank", "quals", "app_role") if k in body}, op)
+            self._assign(oid, {k: body[k] for k in ("company", "rank", "quals", "app_role") if k in body}, op)
             return {"ok": True}
         name = body.get("list")
         if name not in profiles.LISTS:
             raise CadError(f"list: one of {', '.join(profiles.LISTS)}")
-        items = self.profile_lists()[name]
+        have = self.profile_lists()
+        items = have[name]
         i = next((n for n, x in enumerate(items) if x["id"] == body.get("id")), None)
         if action != "add" and i is None:
             raise CadError("id: not on the list")
@@ -4645,19 +4662,33 @@ class Editor:
                     if house and (not isinstance(house, str) or house not in {s["id"] for s in profiles.sites()}):
                         raise CadError("firehouse: not on the list")
                     item["firehouse"] = house
-            elif action == "add" or "short" in body:
-                item["short"] = _text(body.get("short"), "short", profiles.SHORT_MAX)
-            field = "name" if name == "companies" else "short"
+            elif name in ("ranks", "quals"):
+                if action == "add" or "short" in body:
+                    item["short"] = _text(body.get("short"), "short", profiles.SHORT_MAX)
+                if action == "add" or "suggest" in body:
+                    role = body.get("suggest") or ""
+                    if role and role not in [r["id"] for r in have["app_roles"]]:
+                        raise CadError("suggest: not on the list")
+                    item["suggest"] = role
+                if name == "quals" and (action == "add" or "driver" in body):
+                    driver = body.get("driver", False)
+                    if not isinstance(driver, bool):
+                        raise CadError("driver: true or false")
+                    item["driver"] = driver
+            field = "short" if name in ("ranks", "quals") else "name"
             if any(x[field].lower() == item[field].lower() for n, x in enumerate(items) if n != i):
                 raise CadError(f"{item[field]} is already on the list")
             if action == "add":
                 if len(items) >= profiles.MAX_ITEMS:
                     raise CadError(f"at most {profiles.MAX_ITEMS}")
-                item = {"id": profiles.new_id(item[field], {x["id"] for x in items}), **item}
+                new = profiles.role_id if name == "app_roles" else profiles.new_id
+                item = {"id": new(item[field], {x["id"] for x in items}), **item}
                 items.append(item)
             else:
                 items[i] = item
         elif action == "remove":
+            if name == "app_roles" and old["id"] == rbac.APP_DEFAULT:
+                raise CadError(f"{old['name']} is the default: it stays")
             if by_app and any(rbac.role_of(r["role"]) == "platform_admin" and _has_title(r, name, old["id"])
                               for r in self._profile_rows()):
                 raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin has to remove this one; you: {actor})",
@@ -4677,17 +4708,25 @@ class Editor:
             if action != "remove":
                 return
             now = self.store.clock()
-            col = {"companies": "company", "ranks": "rank", "quals": "quals"}[name]
-            for r in db.execute("SELECT id, name, company, rank, quals FROM operators").fetchall():
+            col = {"companies": "company", "ranks": "rank", "quals": "quals", "app_roles": "app_role"}[name]
+            for r in db.execute("SELECT id, name, company, rank, quals, app_role FROM operators").fetchall():
                 if not _has_title(r, name, old["id"]):
                     continue
                 was = r[col].split(",") if name == "quals" else r[col]
                 kept = [q for q in was if q != old["id"]] if name == "quals" else ""
                 db.execute(f"UPDATE operators SET {col} = ?, updated_at = ? WHERE id = ?",
                            (",".join(kept) if name == "quals" else kept, now, r["id"]))
-                self._audit(db, now, op, "users", r["name"], {col: was}, {col: kept})
+                self._audit(db, now, op, "users", r["name"], {col: was},
+                            {col: rbac.APP_DEFAULT if name == "app_roles" else kept})
 
-        return self._commit([(profiles.SECTION, name, items)], op,
+        changed = [(profiles.SECTION, name, items)]
+        if name == "app_roles" and action == "remove":       # (nothing keeps suggesting it, were its id used again)
+            for other in ("ranks", "quals"):
+                if any(x["suggest"] == old["id"] for x in have[other]):
+                    changed.append((profiles.SECTION, other,
+                                    [{**x, "suggest": "" if x["suggest"] == old["id"] else x["suggest"]}
+                                     for x in have[other]]))
+        return self._commit(changed, op,
                             [("users", f"{name}/{(item or old)['id']}", old, item)], extra_sql=clear)
 
     # -- export / import ------------------------------------------------------------------------------------

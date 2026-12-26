@@ -103,7 +103,7 @@ window.Profile = (() => {
     });
     const titles = [p.rank && p.rank.name, ...p.quals.map((q) => q.name)].filter(Boolean);
     body.append(label, house, ...(titles.length ? [node("p", "", titles.join(" · "))] : []),
-      node("p", "dim", `App role: ${p.app_role[0].toUpperCase()}${p.app_role.slice(1)}`), said);
+      node("p", "dim", `App role: ${p.app_role_name}`), said);
     const done = node("button", "primary", "Done");
     done.type = "button";
     done.addEventListener("click", () => UI.dialog.close(ov));

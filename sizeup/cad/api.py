@@ -126,7 +126,7 @@ GET  /api/cad/activity?email=&kind=&since=&limit=
 GET  /api/cad/export/activity.csv?email=&kind=&since=   the same as a spreadsheet: admins only
 GET  /api/cad/settings                    the Settings page: lists, units, dispatch, operators, system (sizeup/cad/settings.py)
 GET  /api/cad/profile                     my profile (#1273, [mobile] features "profiles"; 404 else; signed in only):
-                                          {company, rank, quals, app_role, companies: [{id, name, home}]}
+                                          {company, rank, quals, app_role, app_role_name, companies: [{id, name, home}]}
 POST /api/cad/profile                     {company: id | ""}: the signed-in person's own company, nothing else
 GET  /api/cad/settings/export             every setting as one JSON file (edits, run cards, operators)
 GET  /api/cad/settings/audit?section=     every Settings change (who, section, key, old -> new), newest first
