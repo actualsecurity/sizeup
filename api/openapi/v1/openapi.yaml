@@ -84,6 +84,16 @@ paths:
     $ref: ./paths/me-rig-phone.yaml
   /api/v1/rigs:
     $ref: ./paths/rig-places.yaml
+  /api/v1/site:
+    $ref: ./paths/site.yaml
+  /api/v1/me/site-points/{key}:
+    $ref: ./paths/me-site-point.yaml
+  /api/v1/me/site/points/{id}:
+    $ref: ./paths/me-site-point-item.yaml
+  /api/v1/me/site-documents/{key}:
+    $ref: ./paths/me-site-document.yaml
+  /api/v1/me/site/documents/{id}:
+    $ref: ./paths/me-site-document-item.yaml
 components:
   securitySchemes:
     deviceToken:

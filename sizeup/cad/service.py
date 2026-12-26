@@ -36,6 +36,7 @@ from sizeup.cad.comms import (COUNT_MINUTES, MAIN_LIMIT, MAX_ROWS, MUTE_MAX, OTH
 from sizeup.cad.history import AddressHistory
 from sizeup.cad.premise import Premise
 from sizeup.cad.sttfix import SttCorrections
+from sizeup.cad.siteinfo import SiteInfo
 from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
 from sizeup.cad.around import Around
@@ -500,6 +501,7 @@ class Cad:
         # Site documents (#459, sizeup/cad/preplan_docs.py): a building's floor plans (on the call's map) and other
         # documents; .store: where their bytes are (sizeup/docstore.py; the app sets it)
         self.preplan_docs = PreplanDocs(self)
+        self.siteinfo = SiteInfo(self)                  # the app's reading and adding of both (#1327)
         # Hydrants (#799, sizeup/cad/hydrants.py): the department's overlay on the county's hydrant layer (status, flow,
         # class ...): the gis serves the layer through it (the app sets gis.overlays), each open call gets its nearest
         self.hydrants = Hydrants(self)
