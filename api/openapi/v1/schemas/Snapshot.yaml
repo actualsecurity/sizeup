@@ -1,8 +1,8 @@
 type: object
 description: >
   The screens' first load: the open incidents (at most 200), the units, the alarms, the hub's clock and the change
-  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig` where there is
-  one): if it is unchanged, so is everything here but `server_time`.
+  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig` and
+  `dispatching` where there are any): if it is unchanged, so is everything here but `server_time`.
 required: [incidents, units, alarms, server_time, epoch, rev]
 properties:
   incidents:
@@ -24,6 +24,11 @@ properties:
     oneOf:
       - $ref: ./MyRig.yaml
       - type: "null"
+  dispatching:
+    description: >
+      Who is dispatching (#1398). Only with the `dispatching` feature on, and not required: a hub that doesn't say
+      leaves it out, and a client then shows nothing about it. `rev` and the ETag cover it.
+    $ref: ./Dispatching.yaml
   server_time: {type: number}
   epoch: {type: [string, "null"]}
   rev:
