@@ -6,7 +6,8 @@
 //   DispatchMode.pill(node, st)                the wall board's (/monitor) read-only pill: "60 Control dispatching"
 //   DispatchMode.eventChip(inc, e, deps)       a Timeline entry an automatic step made: its source, ✕ undoes it
 //   DispatchMode.unitChip(inc, a, deps)        a unit on the incident whose status automation set: the same
-//   DispatchMode.closeRow(inc, deps)           the queue card's "County in service · close?" (one click), while pending
+//   DispatchMode.closeRow(inc, deps)           the queue card's "County in service · close?" or "All units back · close?"
+//                                              (one click), while pending
 //   DispatchMode.releaseRow(inc, deps)         "Mutual aid returned: release R40?" (Release, ✕), while pending
 //   DispatchMode.sig(inc, key)                 what to redraw on (the step's undo state)
 "use strict";
@@ -67,12 +68,13 @@ window.DispatchMode = (() => {
   }
 
   const steps = (inc) => (inc && inc.auto && inc.auto.steps) || [];
+  const FROM = { county: "County feed", radio: "radio", units: "units back" };     // a step's source, on hover
 
   function chip(inc, s, deps) {
     if (s.ask_close) return askClose(inc, s, deps);
     if (s.ask_release) return askRelease(inc, s, deps);
     const c = el("span", `auto-src ${s.source}${s.undone ? " undone" : ""}`, s.source);
-    c.title = `${s.undone ? "Undone: " : "Automatic: "}${s.text} (${s.source === "county" ? "County feed" : "radio"}, ${deps.time(s.at)})`;
+    c.title = `${s.undone ? "Undone: " : "Automatic: "}${s.text} (${FROM[s.source] || s.source}, ${deps.time(s.at)})`;
     if (!s.undo || deps.readonly || !deps.canDo("dispatch")) return c;
     const x = el("button", "mini auto-undo", "✕");
     x.type = "button";
@@ -94,10 +96,10 @@ window.DispatchMode = (() => {
     return w;
   }
 
-  // "County in service: close?" (a unit still on it): one click closes it, Complete
+  // "County in service: close?" (a unit still on it), "All units back: close?": one click closes it, Complete
   function askClose(inc, s, deps) {
     const c = el("span", `auto-src ${s.source}`, s.source);
-    c.title = `${s.text} (County feed, ${deps.time(s.at)})`;
+    c.title = `${s.text} (${FROM[s.source] || s.source}, ${deps.time(s.at)})`;
     const open = inc.status === "pending" || inc.status === "active";
     if (!open || deps.readonly || !deps.canDo("dispatch")) return c;
     const b = el("button", "mini", "Close");
@@ -178,7 +180,7 @@ window.DispatchMode = (() => {
     const s = inc.auto && inc.auto.close_pending;
     if (!s) return null;
     const row = el("div", "qs warn auto-close");
-    row.append(el("span", "", "County in service · close?"));
+    row.append(el("span", "", s.source === "units" ? "All units back · close?" : "County in service · close?"));
     row.title = s.text;
     const w = askClose(inc, s, deps);
     const btn = w.querySelector && w.querySelector("button");

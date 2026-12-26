@@ -744,11 +744,14 @@ class Cad:
         return self.auto.undo(iid, sid, _text(body, "operator", OPERATOR_MAX))
 
     def ma_return(self, iid: int, body: dict) -> dict:
-        """POST /api/cad/incident/<id>/ma-return {step, release, operator}: "Mutual aid returned: release?" answered."""
-        sid = body.get("step")
+        """POST /api/cad/incident/<id>/ma-return {step, release: true | false, operator}: "Mutual aid returned:
+        release?" answered. release is required: without it nothing is dismissed."""
+        sid, release = body.get("step"), _bool(body, "release")
         if isinstance(sid, bool) or not isinstance(sid, int):
             raise CadError("step: a number")
-        return self.auto.ma_return(iid, sid, _bool(body, "release"), _text(body, "operator", OPERATOR_MAX))
+        if release is None:
+            raise CadError("release: true or false")
+        return self.auto.ma_return(iid, sid, release, _text(body, "operator", OPERATOR_MAX))
 
     def _recheck_from(self, iid: int, units: list[dict]) -> None:
         """Units moved here from other calls: a call of theirs waiting to close goes ahead once its last unit is off (#311)."""
@@ -1337,8 +1340,8 @@ class Cad:
             # with every accept: the same type and subtype back is not an edit, and the feed keeps its authority
             if any(before[k] != after[k] for k in ("type", "subtype")):
                 self.sources.mark_manual(iid, ["type"], op)
-        out = self.store.accept(iid, op)
-        self.auto.accepted(iid)                               # #311: listed units dispatched, nothing replayed
+        out = self.store.accept(iid, op, also=self.auto.note_early)   # (before the feed: tracked when it comes)
+        self.auto.accepted(iid)                              # #311: listed units dispatched, nothing replayed
         self.outside.sync(iid)                                # another department's units its feeds list
         return out
 

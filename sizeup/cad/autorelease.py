@@ -1,0 +1,416 @@
+"""Automatic release and close (#1385), beside automode.py: 60 Control mode, tracked calls, mutual aid and our own.
+
+RELEASE. Each one a step of its own on the timeline, with its source and its undo:
+    sent back  all mutual aid returned (the words: mareturn.py): our rigs still dispatched or responding, a placeholder
+               and rigs only assumed. One on location or staging: only by the two below, or a person's one click
+    radio      the unit's own "returning" / "in service" / "available", a rig of ours or 60 Control saying it of a unit
+               by name ("Rescue 40, you can go back in service"): statushints.py, taken by automode._hint. Also on the
+               operating channel of the unit's own call, for that call's units (channel_units)
+    county     its in-service time for the unit (automode._unit_step), or the unit taken off the list: the ruling feed
+               listed it before, now lists the call with other units and not this one, and still does CONFIRM_S later
+               (another report, or a good poll that still has the call: still_listed). An empty unit list says nothing;
+               a unit another live report lists stays on. Listed anew after such a release, it goes back on
+    a person   release news newer than the person's last action on the unit wins, so it frees a rig a person put on.
+               Older news, the same report again, an undone release: never. Any other status stays a person's
+
+CLOSE, COMPLETE, with one undo (_do_close), from stored times on the sources' ticker:
+    mutual aid the last of our units off (by the above or by hand) and none on for MA_CLOSE_S
+    our own    at the county's in service (automode._close). When the county never says it: OWN_CLOSE_S after the last
+               unit was freed by the radio or the feed and after the last transmission on the call, no outside unit on it
+    asked      "All units back: close?", one click, when not sure: a person took the last unit off our own call, the
+               county still lists a unit of ours that isn't here, no report was seen open, the county types a call ours
+               that a page made mutual aid
+    never      no unit of ours was ever on it (one only assumed was not); any unit on it; a page since the last one came
+               off; reopened, or its close undone, by a person; closed by automation before; possibly the same as an open
+               call; a notice, one with an Until or holding hydrants; a queued page; PCFD mode
+    late       nothing for SETTLE_S after a start, a takeover or a stall: what the station sent meanwhile goes first
+    sent again a call closed by its timer while the county's event runs on, and the event lists a unit of ours anew: the
+               call is reopened and the unit dispatched
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from sizeup.cad.oos import cause as oos_cause
+from sizeup.cad.sources import PAGING
+from sizeup.cad.store import CadError, OosLocked, assumed
+
+CONFIRM_S = 25.0                 # a unit off the county's list this long (polls are 30 s apart)
+MA_CLOSE_S = 120.0
+OWN_CLOSE_S = 600.0
+SETTLE_S = 30.0
+STALL_S = 60.0                   # no sweep for this long: a start, a takeover, a stall
+BACK = "All units back"
+OP = "Units back · auto"
+ASK = "ask:units:"               # a "close?" of ours (auto_steps.ref)
+TIMED = "units"                  # its step's source: neither the county nor the radio said it
+RETURNED, UNLISTED = "returned", "unlisted"       # a release step's ref
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS auto_listed (         -- units of ours each county report lists, or listed
+  source TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  unit_id INTEGER NOT NULL,
+  gone_at REAL,                                  -- first seen missing (the station's time for that report)
+  PRIMARY KEY (source, ref, unit_id)
+);
+CREATE TABLE IF NOT EXISTS auto_returned (       -- "all mutual aid returned", each time it was said, done with
+  incident_id INTEGER NOT NULL,
+  ref TEXT NOT NULL,                             -- the comment (feed:its time) or the transmission
+  at REAL NOT NULL,
+  PRIMARY KEY (incident_id, ref)
+);
+"""
+
+
+def unit_key(s: str) -> str:
+    """automode's: a unit code compared as written."""
+    return re.sub(r"[\s-]+", "", str(s or "")).upper()
+
+
+def _hm(t: float) -> str:
+    from sizeup.cad.automode import _hm
+    return _hm(t)
+
+
+class AutoRelease:
+    def __init__(self, auto):
+        self.auto, self.cad, self.store, self.clock = auto, auto.cad, auto.store, auto.clock
+        self._swept: float | None = None
+        self._since = 0.0                            # sweeping without a gap since
+        self._said = ""
+        with self.store.lock:
+            self.store.db.executescript(SCHEMA)
+
+    # -- whose units, and whose news -----------------------------------------------------------------------------------
+
+    def on_call(self, iid: int) -> list[tuple[dict, dict]]:
+        """Our rigs on the call now, with their assignment: never a placeholder, one out of service or only assumed."""
+        L, out = self.store.lists, []
+        for a in self.store.q(f"SELECT a.* FROM assignments a WHERE a.incident_id = ? AND a.cleared_at IS NULL AND NOT "
+                              f"{assumed('a')} ORDER BY a.id", (iid,)):
+            u = self.store.unit(a["unit_id"])
+            if u["response"] == "fire" and u["board"] and not L.placeholder(u["name"]) and L.role(u["status"]) != "oos":
+                out.append((u, a))
+        return out
+
+    def _here(self, iid: int, uid: int) -> tuple[dict, dict] | None:
+        return next(((u, a) for u, a in self.on_call(iid) if u["id"] == uid), None)
+
+    def after_person(self, iid: int, name: str, at: float) -> bool:
+        """News from after the last thing a person did with the unit on this call (True when nobody did). A time ahead
+        of the clock is no later than now."""
+        marked = self.auto._marked_at(iid, f"unit:{name}")
+        return marked is None or min(at, self.clock()) > marked
+
+    def newer(self, iid: int, u: dict, a: dict, at: float) -> bool:
+        """News about this unit's time on this call: it was on it then, no person touched it since, and it isn't from
+        before the last mode switch."""
+        since = self.auto._row()
+        if (since and at <= since["updated_at"]) or not self.after_person(iid, u["name"], at):
+            return False
+        on = a["assigned_at"] or a["dispatched_at"] or 0.0
+        for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''",
+                              (iid, PAGING)):                    # the county's own dispatch time for that unit
+            for code, times in (json.loads(r["data"] or "{}").get("unit_times") or {}).items():
+                if times.get("dispatched") and self.auto._ours().get(unit_key(code), {}).get("id") == u["id"]:
+                    on = min(on, times["dispatched"])
+        return at >= on
+
+    # -- release -------------------------------------------------------------------------------------------------------
+
+    def _free(self, iid: int, u: dict, a: dict, at: float, source: str, op: str, why: str, short: str, ref: str) -> int | None:
+        """One of ours back in service off this call: a step with its undo. None: out of service since."""
+        L = self.store.lists
+        code = L.free_for(u["name"], u["board"])
+        try:
+            self.store.set_unit_status(u["id"], code, op, why=why, by=source,
+                                       cause=oos_cause(source, why, "free", incident_id=iid))
+        except OosLocked:
+            return None
+        with self.store.tx() as db:
+            db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?",
+                       (max(at, a["enroute_at"] or 0.0, a["onscene_at"] or 0.0), a["id"]))
+        return self.auto._step(iid, "status", source, f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}: {short}",
+                               at, unit=u, prev=u["status"], status=code, col="cleared_at", ref=ref, event_kind="status")
+
+    def _after(self, iid: int) -> None:
+        self.auto.recheck_close([iid])                   # the last unit off a call the county has in service
+        self.cad.radiolog.units_soon(iid)
+
+    def said_before(self, iid: int, ref: str) -> bool:
+        return self.store.one("SELECT 1 AS x FROM auto_returned WHERE incident_id = ? AND ref = ?", (iid, ref)) is not None
+
+    def sent_back(self, iid: int) -> bool:
+        """All mutual aid was returned on this call: the full department rule sends no other rig (fulldept.py)."""
+        return self.store.one("SELECT 1 AS x FROM auto_returned WHERE incident_id = ?", (iid,)) is not None
+
+    def note_said(self, iid: int, ref: str, at: float) -> None:
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO auto_returned (incident_id, ref, at) VALUES (?, ?, ?)", (iid, ref, at))
+
+    def returned(self, iid: int, units: list[dict], source: str, who: str, said: str, at: float, whole: bool) -> None:
+        """All mutual aid sent back: these units, those still dispatched or responding. whole: no run of our own beside
+        it, so the placeholders and the rigs only assumed too."""
+        L, op = self.store.lists, f"{who} · auto"
+        staging = self.auto._code("staging")
+        n = 0
+        for u in units:
+            here = self._here(iid, u["id"])
+            if here is None or here[1]["onscene_at"] is not None or here[0]["status"] == staging \
+                    or L.role(here[0]["status"]) not in ("dispatched", "enroute"):
+                continue
+            if self._free(iid, *here, at, source, op, f"Mutual aid returned ({who} {_hm(at)}: “{said}”)",
+                          "mutual aid returned", f"{RETURNED}:{at}"):
+                n += 1
+        if whole:
+            for r in self.store.q("SELECT u.id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
+                                  "a.incident_id = ? AND a.cleared_at IS NULL AND a.assigned_at <= ? ORDER BY a.id", (iid, at)):
+                if L.placeholder(r["name"]) and self.after_person(iid, r["name"], at):
+                    u = self.store.unit(r["id"])
+                    if self.store.placeholder_off_call(iid, r["id"], op, "mutual aid returned"):
+                        self.auto._step(iid, "status", source, f"{r['name']} off this call: mutual aid returned", at, unit=u,
+                                        prev=L.status_for("dispatched"), status=self.store.unit(r["id"])["status"],
+                                        ref=f"{RETURNED}:{at}", event_kind="status")
+                        n += 1
+            n += len(self.auto.full.release(iid, at, op, who, said="Mutual aid returned"))
+        if n:
+            self._after(iid)
+
+    def on_feed(self, iid: int) -> None:
+        """A report reached the call: which of our units it lists, and one it took off the list. In either mode the list
+        is kept; only in 60 Control mode does one missing count."""
+        on = self.auto.mode() == "60control"
+        ours, L = self.auto._ours(), self.store.lists
+        for r in self.store.q("SELECT source, ref, label, data, COALESCE(seen_at, updated_at) AS at FROM source_reports "
+                              "WHERE incident_id = ? AND source != ? AND merged_into = '' ORDER BY rank, first_seen", (iid, PAGING)):
+            data = json.loads(r["data"] or "{}")
+            codes = data.get("units") or []
+            if self.auto._over(data) or not codes:       # (an empty list: the feed's trouble, nobody taken off)
+                continue
+            by = {ours[k]["id"]: (ours[k], n) for n in codes if (k := unit_key(n)) in ours
+                  and not L.placeholder(ours[k]["name"])}
+            had = {x["unit_id"]: x["gone_at"] for x in self.store.q(
+                "SELECT unit_id, gone_at FROM auto_listed WHERE source = ? AND ref = ?", (r["source"], r["ref"]))}
+            new = [by[i] for i in by if i not in had or had[i] is not None]
+            if new or any(i not in by for i in had):
+                with self.store.tx() as db:
+                    db.executemany("INSERT OR REPLACE INTO auto_listed (source, ref, unit_id) VALUES (?, ?, ?)",
+                                   [(r["source"], r["ref"], u["id"]) for u, _ in new])
+                    for i in had:
+                        if i not in by and not on:
+                            db.execute("DELETE FROM auto_listed WHERE source = ? AND ref = ? AND unit_id = ?",
+                                       (r["source"], r["ref"], i))
+                        elif i not in by and had[i] is None:
+                            db.execute("UPDATE auto_listed SET gone_at = ? WHERE source = ? AND ref = ? AND unit_id = ?",
+                                       (r["at"], r["source"], r["ref"], i))
+            if not on:
+                continue
+            if new:
+                self._again(iid, r["label"] or "County feed", data, new)
+            for i, gone in had.items():
+                if i not in by and gone is not None and r["at"] - gone >= CONFIRM_S:
+                    self._unlisted(iid, r, i, gone)
+
+    def still_listed(self, source: str, refs: list[str], at: float) -> None:
+        """A good poll at that time still had these calls, their reports unchanged (Sources.on_seen). Never raises."""
+        try:
+            with self.auto._lock:
+                if self.auto.mode() != "60control":
+                    return
+                rows = self.store.q("SELECT l.*, r.incident_id, r.label FROM auto_listed l JOIN source_reports r ON r.source "
+                                    "= l.source AND r.ref = l.ref AND r.merged_into = '' WHERE l.source = ? AND l.gone_at "
+                                    "IS NOT NULL AND l.gone_at <= ? AND r.incident_id IS NOT NULL", (source, at - CONFIRM_S))
+                for r in rows:
+                    if r["ref"] in refs:
+                        self._unlisted(r["incident_id"], r, r["unit_id"], r["gone_at"])
+        except Exception as e:  # noqa: BLE001 - the feed goes on whatever this does
+            self.auto.log(f"CAD: automatic release: {type(e).__name__}")
+        self.auto.sweep()
+
+    def _unlisted(self, iid: int, r: dict, uid: int, gone: float) -> None:
+        """The county took the unit off the list, and it is still off: decided now, once."""
+        label = r["label"] or "County feed"
+        if self.auto.tracked(iid) and self.store.incident(iid)["status"] in ("pending", "active") \
+                and self.auto._best(iid)[2] == r["source"] and self._seen_open(iid):
+            here = self._here(iid, uid)
+            if here is not None and self.newer(iid, *here, gone) and not self._listed(iid, uid):
+                if self._free(iid, *here, gone, "county", f"{label} · auto", f"{label} no longer lists it ({_hm(gone)})",
+                              "no longer listed", UNLISTED):
+                    self._after(iid)
+        with self.store.tx() as db:
+            db.execute("DELETE FROM auto_listed WHERE source = ? AND ref = ? AND unit_id = ?", (r["source"], r["ref"], uid))
+
+    def _seen_open(self, iid: int) -> bool:
+        t = self.auto._tracking(iid)
+        return bool(t) and str(t["open_srcs"] or "[]") != "[]"
+
+    def _listed(self, iid: int, uid: int) -> bool:
+        """A live report on the call lists the unit."""
+        ours = self.auto._ours()
+        for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = '' "
+                              "AND gone_at IS NULL", (iid, PAGING)):
+            data = json.loads(r["data"] or "{}")
+            if not self.auto._over(data) and any(ours.get(unit_key(n), {}).get("id") == uid for n in data.get("units") or []):
+                return True
+        return False
+
+    # -- sent again ----------------------------------------------------------------------------------------------------
+
+    def sent_again(self, iid: int, u: dict) -> bool:
+        """Newly listed after a release by this module, no person at it since: automode._assign puts it back on."""
+        s = self.store.one("SELECT * FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND kind = 'status' ORDER BY id "
+                           "DESC LIMIT 1", (iid, u["id"]))
+        return (s is not None and s["undone_at"] is None and (s["ref"] == UNLISTED or s["ref"].startswith(f"{RETURNED}:"))
+                and self.after_person(iid, u["name"], s["made_at"]))
+
+    def _again(self, iid: int, label: str, data: dict, new: list[tuple[dict, str]]) -> None:
+        """The county's event still runs and lists a unit of ours anew, on a call its timer closed: open again."""
+        if self.store.incident(iid)["status"] != "closed" or self.auto._manual(iid, "close") or not self.auto.tracked(iid):
+            return
+        s = self.store.one("SELECT id FROM auto_steps WHERE incident_id = ? AND kind = 'close' AND source = ? AND undone_at IS "
+                           "NULL", (iid, TIMED))
+        if s is None:
+            return
+        op = f"{label} · auto"
+        self.store.reopen(iid, op)
+        with self.store.tx() as db:                      # done with: the call may be closed by automation again
+            db.execute("UPDATE auto_steps SET kind = 'close-past', undone_at = ?, undone_by = ? WHERE id = ?",
+                       (self.clock(), op, s["id"]))
+        for u, code in new:
+            t = ((data.get("unit_times") or {}).get(code) or {}).get("dispatched")
+            self.auto._assign(iid, u, t, op, f"dispatched (county {_hm(t)})" if t else "dispatched (county)", again=True)
+
+    # -- the radio -----------------------------------------------------------------------------------------------------
+
+    def channel_units(self, t: dict) -> set[str]:
+        """The units of ours whose tracked call is worked on this transmission's talkgroup. Never raises."""
+        try:
+            if self.auto.mode() != "60control":
+                return set()
+            out: set[str] = set()
+            for w in self.cad.opchan.windows(t["start"], t["start"], int(t["talkgroup"])):
+                iid = w["incident_id"]
+                if w["until"] is None and self.auto.tracked(iid) and self.store.incident(iid)["status"] in ("pending", "active"):
+                    out |= {r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
+                                                            "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,))}
+            return out
+        except Exception as e:  # noqa: BLE001 - the transcript goes on
+            self.auto.log(f"CAD: automatic release: {type(e).__name__}")
+            return set()
+
+    # -- the timed close -----------------------------------------------------------------------------------------------
+
+    def judge(self, inc: dict) -> dict | None:
+        """What the timer has to do with an open tracked call: {due, off, ma, ask}, None: nothing (see the head)."""
+        iid = inc["id"]
+        L = self.store.lists
+        if inc["until_at"] is not None or self.auto._notif_held(iid) or self.auto._manual(iid, "close") \
+                or self.auto._possibly_open(iid) is not None:
+            return None
+        if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close'", (iid,)):
+            return None
+        notif = getattr(self.cad, "notif", None)
+        if notif is not None and notif.held(iid):
+            return None
+        rows = self.store.q(f"SELECT a.* FROM assignments a WHERE a.incident_id = ? AND NOT {assumed('a')} ORDER BY a.id",
+                            (iid,))
+        if any(r["cleared_at"] is None for r in rows):
+            return None
+        steps = self.store.q("SELECT * FROM auto_steps WHERE incident_id = ? AND unit_id IS NOT NULL ORDER BY id", (iid,))
+        never = {s["unit_id"] for s in steps if s["kind"] == "assign" and s["undone_at"] is not None}   # a dispatch undone
+        off, last = 0.0, None
+        for r in rows:
+            u = self.store.unit(r["unit_id"])
+            if u["response"] != "fire" or not u["board"] or L.placeholder(u["name"]) \
+                    or (u["id"] in never and r["enroute_at"] is None and r["onscene_at"] is None):
+                continue
+            freed = next((s for s in reversed(steps) if s["unit_id"] == r["unit_id"] and s["kind"] == "status"
+                          and s["undone_at"] is None and L.role(s["status"]) == "free"), None)
+            auto = freed is not None and self.after_person(iid, u["name"], freed["made_at"])
+            at = max(r["cleared_at"], freed["made_at"] if auto else 0.0)     # when it was known here
+            if last is None or at >= off:
+                off, last = at, auto
+        if last is None:
+            return None                                  # none of ours was ever on it
+        page = self.store.one("SELECT MAX(first_seen) AS t FROM source_reports WHERE incident_id = ? AND source = ?", (iid, PAGING))
+        heard = [json.loads(p["data"]).get("heard") or 0.0 for p in self.store.q(
+            "SELECT data FROM auto_full_pages WHERE incident_id = ?", (iid,))]
+        if max([page["t"] or 0.0, *heard]) > off:
+            return None                                  # paged again since: we may be going
+        waits = self._waits(iid)
+        if self.auto.ma.for_us(inc) and self.auto.ma.whole(inc):
+            return {"due": off + MA_CLOSE_S, "off": off, "ma": True, "ask": waits or not self.auto.ma.surely(inc)}
+        if self.store.one("SELECT 1 AS x FROM outside_assignments WHERE incident_id = ? AND cleared_at IS NULL AND "
+                          "removed_at IS NULL", (iid,)):
+            return None
+        said = self.store.one("SELECT MAX(t.start) AS t FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id WHERE "
+                              "l.incident_id = ?", (iid,))
+        return {"due": max(off, said["t"] or 0.0) + OWN_CLOSE_S, "off": off, "ma": False, "ask": waits or not last}
+
+    def _waits(self, iid: int) -> bool:
+        """Not sure it is over for us: no report was seen open, or the county lists a unit of ours never on this call."""
+        if not self._seen_open(iid):
+            return True
+        ours, L = self.auto._ours(), self.store.lists
+        for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''",
+                              (iid, PAGING)):
+            data = json.loads(r["data"] or "{}")
+            for n in data.get("units") or []:
+                u = ours.get(unit_key(n))
+                if u is None or L.placeholder(u["name"]) \
+                        or ((data.get("unit_times") or {}).get(n) or {}).get("in_service") is not None:
+                    continue
+                if not self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
+                    return True
+        return False
+
+    def closing(self, iid: int) -> bool:
+        """A mutual aid call its timer is about to close: it stays active meanwhile (automode.holds_active). Never raises."""
+        try:
+            j = self.judge(self.store.incident(iid))
+        except Exception as e:  # noqa: BLE001 - as before this module
+            self.auto.log(f"CAD: automatic close: {type(e).__name__}")
+            return False
+        return j is not None and j["ma"] and not j["ask"]
+
+    def still_asks(self, iid: int) -> bool:
+        """The question of a "close?" of this module still stands: no unit on the call."""
+        return not self.auto._blocking(iid, skip_assumed=True)
+
+    def sweep(self) -> None:
+        """Under AutoDispatch's lock, on the sources' ticker and after anything that may change a call."""
+        now = self.clock()
+        if self._swept is None or not 0 <= now - self._swept <= STALL_S:
+            self._since = now
+        self._swept = now
+        if now - self._since < SETTLE_S or self.auto.mode() != "60control":
+            return
+        said = ""
+        for r in self.store.q("SELECT i.id FROM incidents i JOIN auto_incidents t ON t.incident_id = i.id WHERE i.status IN "
+                              "('pending', 'active') AND t.tracked_at IS NOT NULL AND EXISTS (SELECT 1 FROM assignments a WHERE "
+                              "a.incident_id = i.id) AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.incident_id = i.id AND "
+                              f"a.cleared_at IS NULL AND NOT {assumed('a')}) ORDER BY i.id"):
+            try:
+                self._timed(r["id"], now)
+            except Exception as e:  # noqa: BLE001 - one call's fault never stops the others
+                said = type(e).__name__
+        if said and said != self._said:
+            self.auto.log(f"CAD: automatic close: {said}")
+        self._said = said
+
+    def _timed(self, iid: int, now: float) -> None:
+        j = self.judge(self.store.incident(iid))
+        if j is None or now < j["due"]:
+            return
+        if j["ask"]:
+            ref = f"{ASK}{j['off']}"
+            if not self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close?' AND ref = ?", (iid, ref)):
+                self.auto._step(iid, "close?", TIMED, f"{BACK} {_hm(j['off'])}: close?", now, ref=ref, own_event=True, operator=OP)
+            return
+        released = self.auto.full.release(iid, now, OP, BACK, said=BACK)      # rigs only assumed: off with it
+        if self.auto._blocking(iid):
+            raise CadError("a unit is still on it")
+        self.auto._do_close(iid, now, OP, BACK, released, source=TIMED, text=f"Closed: all units back {_hm(j['off'])}")

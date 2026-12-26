@@ -471,12 +471,12 @@ class FullDept:
             done = [d for d in done if d not in off]
         if off or gone != away:
             self._save(iid, "on" if done else "narrowed", done, gone)
-        county_ma = any(self.auto.ma.county_says(r["data"], r["data"].get("source") or "") == "MA"
-                        for r in s.reports.get(iid, []))     # whatever type a person picked (#1385)
-        if done and not county_ma:
-            self._pairs(iid, done)
-            self._spare(iid, done)
-        if away_from or county_ma or (pages and pages["mutual"]):
+        county_ma = self._county_ma(iid, runs)   # (the full set only: whatever type a person picked, #1385)
+        ours = [d for d in done if not county_ma(d)]
+        if ours and not self.auto.rel.sent_back(iid):
+            self._pairs(iid, ours)
+            self._spare(iid, ours)
+        if away_from or (pages and pages["mutual"]):
             return                               # mutual aid said on a page: we go with what is asked for
         want: dict[str, str] = {}
         if pages:
@@ -488,6 +488,7 @@ class FullDept:
                 want.setdefault(d, "county")
             else:
                 self._due = min(self._due, t + SILENT_S)
+        want = {d: src for d, src in want.items() if not county_ma(d)}
         sets = self._sets()
         first = min((r["at"] for r in runs if r["at"]), default=inc["created_at"])
         times = {}
@@ -506,6 +507,17 @@ class FullDept:
             src = "radio" if any(want[d] == "radio" for d in times) else "county"
             self._add(iid, times, src, reports[0], back=any(d in away for d in times))
             self._save(iid, "on", [*done, *times])
+
+    def _county_ma(self, iid: int, runs: list):
+        """department -> does the ruling feed type its run mutual aid: the run that lists it, else every run. Another
+        feed's type never counts, nor another town's run."""
+        rows = self.auto.ma.ruling(iid)
+        says = {(r["source"], r["ref"]): r["says"] == "MA" for r in rows}
+
+        def ma(d: str) -> bool:
+            r = self._mention(runs, d)
+            return says.get((r["source"], r["ref"]) if r else None, bool(says) and all(says.values()))
+        return ma
 
     def _silent(self, reports: list[dict]) -> list[tuple[str, float]]:
         """(department, that report's dispatch) for each a live report lists only a placeholder (or entry) for, no
@@ -725,23 +737,24 @@ class FullDept:
 
     # -- the end, and a person ----------------------------------------------------------------------------------
 
-    def release(self, iid: int, t: float, op: str, label: str) -> list[int]:
-        """The county has the call in service: the rigs still assumed come off (undoing the close puts them back).
-        -> their steps."""
+    def release(self, iid: int, t: float, op: str, label: str, said: str = "") -> list[int]:
+        """The county has the call in service (or said: what else ends it, autorelease.py): the rigs still assumed come
+        off (undoing the close puts them back). -> their steps."""
+        said = said or f"{label} in service"
         steps, names = [], []
         for r in self.store.q(f"SELECT u.id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
                               f"a.incident_id = ? AND a.cleared_at IS NULL AND {assumed('a')} ORDER BY a.id", (iid,)):
             if self.auto._manual(iid, f"unit:{r['name']}"):
                 continue
             prev = self.store.unit(r["id"])["status"]
-            if self.store.full_off(iid, r["id"], op, f"{label} in service", ""):
+            if self.store.full_off(iid, r["id"], op, said, ""):
                 u = self.store.unit(r["id"])
                 steps.append(self.auto._step(iid, "status", "county", f"{r['name']} released", t, unit=u, prev=prev,
                                              status=u["status"], ref="in_service"))
                 names.append(r["name"])
         if names:
             with self.store.tx() as db:
-                self.store._event(db, iid, "auto", f"{label} in service: {', '.join(names)} released", op, at=t)
+                self.store._event(db, iid, "auto", f"{said}: {', '.join(names)} released", op, at=t)
         return steps
 
     def undo(self, iid: int, s: dict, operator: str) -> None:

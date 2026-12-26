@@ -3240,6 +3240,9 @@ class Sources:
                     "gone_at IS NULL AND NOT json_extract(data, '$.closed') AND "
                     "json_extract(data, '$.times.in_service') IS NULL", (iid, PAGING)):
                 auto.on_gone(iid, now, label)                # no live run of it still listed: a person closes it
+        rel, at = getattr(auto, "rel", None), d.get("at")    # a unit these calls' unchanged reports still leave out
+        if rel is not None and isinstance(at, (int, float)) and not isinstance(at, bool):
+            rel.still_listed(src, sorted(listed), float(at))
         return n
 
     # -- the paging decoder -------------------------------------------------------------------------------------------

@@ -3,7 +3,8 @@
 (POST /api/cad/hint/<id>/accept); ✕ dismisses it (remembered: the same transmission never suggests it again).
 
     heard     a transcript arrives (Comms.on_text: a new transmission, or a re-run's new text) on one of our fire
-              channels (FG1, Fire/EMS 15, the Airport Incident talkgroup; the data file's "status_hints" changes them)
+              channels (FG1, Fire/EMS 15, the Airport Incident talkgroup; the data file's "status_hints" changes them),
+              or on a tracked call's operating channel (opchannel.py), there only for the units on that call
     phrase    PHRASES below: what is said -> what it means (responding, on location, staging, available, in quarters,
               out of service, incident command); a phrase is skipped when it is negated ("not on location yet"), a
               question ("is Engine 64 responding?"), a condition ("advise when on location"), an order ("go to
@@ -13,7 +14,11 @@
               first (sizeup/cad/statusrepair.py); the suggestion keeps the heard words ("en route (heard “is fine”)")
               and the whole transcript as heard
     addressee the radio format is "<addressee>, <who is talking> <status>": a sentence's leading "<callsign>," is the
-              one called, never one that gets the status ("23 91, responding." on Engine 61's radio: Engine 61)
+              one called, never one that gets the status ("23 91, responding." on Engine 61's radio: Engine 61).
+              "2393, Rescue 40 returning": both on 2393's radio; on any other but R40's or 60 Control's, R40, and 2393
+              only as a suggestion (who CALLED)
+    sent back 60 Control clearing units by name, nothing else in the sentence: "Rescue 40, you can go back in service"
+              (Phrases.cleared); "returning to <street>" and "available to respond" free nobody
     list      units named one after another, then one status ("23 91, Engine 61, Ladder 31 on location"): each of
               them only when the talker is one of them (an officer reporting his group) or it is 60 Control's readback
               (a time after it, or an acknowledgement); otherwise the units right before the status, else the talker.
@@ -55,6 +60,7 @@ import json
 import re
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -127,9 +133,11 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
     ("staging", r"\bstaging\b(?!\s+(?:area|officer|manager|sector|location|is|will|for)\b)"),
     ("quarters", r"\b(?:back\s+)?(?:in|at)\s+quarters\b"),
     ("free", r"\b(?:back\s+)?in[\s-]service\b"),
-    ("free", r"\bavailable\b(?!\s+(?:on|by|via)\s+(?:the\s+)?(?:radio|phone|cell|channel|landline)\b)"),
-    ("free", r"\breturning\b(?!\s+to\s+(?:the\s+)?(?:scene|location|call|incident|fire|address|job|box)\b)"
-             r"(?!\s+(?:your|the|a)\s+call\b)"),
+    ("free", r"\bavailable\b(?!\s+(?:on|by|via)\s+(?:the\s+)?(?:radio|phone|cell|channel|landline)\b)"
+             r"(?!\s+(?:to|for|if)\b)"),                      # "available to respond": not off its call
+    # "returning to 412 Sample Road" is going there: only "returning", or to its own quarters
+    ("free", r"\breturning\b(?!\s+to\b(?!\s+(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|"
+             r"headquarters|service|base)\b))(?!\s+(?:your|the|a)\s+call\b)"),
     ("free", r"\bclear(?:ing)?\b"),
     ("oos", r"\bout\s+of\s+service\b"),
     ("command", r"\b(?:establish(?:ing|ed)?|assum(?:e|ing|ed)|tak(?:e|ing)|took|(?:will|'ll|gonna)\s+(?:be|have)|"
@@ -137,6 +145,18 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
                 r"[\w'-]+\s+){0,3}?command\b(?!\s+(?:post|channel|frequency|vehicle|van|bus|unit|staff|board|officer|"
                 r"center|centre|level|structure|is|will)\b)"),
 )]
+# 60 Control sending units of ours back by name ("Rescue 40, you can go back in service"): the whole rest of the
+# sentence, nothing else in it ("... when you're ready", "... on scene": not this). THEY: said about the last named.
+_BACK = r"(?:(?:go|return|head|get|be)\s+(?:back\s+)?(?:in[\s-]+service|(?:in)?to\s+(?:your\s+)?(?:quarters|station|service)))"
+_CLEARED_END = (r"(?:[\s,]+(?:now|again|at\s+this\s+time|thank\s+you|thanks|(?:sixty|60)(?:\s+control)?(?:\s+out)?|"
+                r"(?:[01]\d|2[0-3]):?[0-5]\d))*[\s,]*")
+CLEARED_YOU = re.compile(rf"[\s,]*(?:(?:okay|ok|copy|received|roger|10-4)[\s,]+)?(?:you(?:\s+(?:guys|all|both))?\s+"
+                         rf"(?:can|may)\s+(?:all\s+|both\s+)?(?:{_BACK}|return)|(?:please\s+)?{_BACK}|"
+                         rf"(?:you\s+are|you're)\s+released){_CLEARED_END}", re.I)
+CLEARED_THEY = re.compile(rf"\s*(?:can|may)\s+(?:both\s+)?{_BACK}{_CLEARED_END}", re.I)
+SENTENCE = re.compile(r"[^.;!?\n]+[.;!?\n]?")
+CALLSIGNS = re.compile(r"(?:[\s,&]|\band\b|(?:(?:engine|ladder|tower|rescue|truck|tanker|squad|car|battalion)\s+)?\d{1,4}\b)*",
+                       re.I)                              # other units named before ours
 NEAR = re.compile(r"in\s+the\s+(?:area|vicinity)|on\s+the\s+block|pulling\s+up", re.I)
 FINE_WORD = re.compile(r"\bf(?:ine|un|unny|ind)\b", re.I)
 # "in the area" said of being free nearby, or offered: never an arrival
@@ -171,6 +191,7 @@ TO_BEFORE = re.compile(r"(?<![\w'])to\s*$", re.I)
 # staging < on location < command. Available, quarters and out of service end or pause a call: never "backwards".
 RANK = {"dispatched": 1, "": 1, "enroute": 2, "staging": 2, "onscene": 3, "command": 4}
 NEEDS_CALL = ("onscene", "staging", "command")     # off any call, with no call on the channel: not suggested
+CALLED = "called"          # who: only called before another unit's status: a suggestion, never taken by automation
 
 
 @dataclass
@@ -351,6 +372,41 @@ class Phrases:
                     last_end = e
         return out
 
+    def cleared(self, text: str) -> list[Found]:
+        """60 Control's words: the units of ours it sends back by name (CLEARED_YOU, CLEARED_THEY), read sentence by
+        sentence; "Rescue 40. You can go back in service." is one said in two."""
+        out: list[Found] = []
+        before: list[str] = []                           # a sentence that is only units of ours, just before
+        for m in SENTENCE.finditer(text or ""):
+            s = m.group(0).rstrip(".;!\n ")
+            named = self.named(s)
+            only = self._only_units(s, named)
+            if only is not None:
+                before = only
+                continue
+            units, before = before, []
+            if named:
+                units = []
+                tail = s[named[-1][1]:]
+                if not CALLSIGNS.fullmatch(s[:named[0][0]]):
+                    continue
+                if any(not CALLSIGNS.fullmatch(s[a[1]:b[0]]) for a, b in zip(named, named[1:])):
+                    continue
+                if CLEARED_YOU.fullmatch(tail):
+                    units = [c for _, _, c in named]
+                elif CLEARED_THEY.fullmatch(tail):       # the ones right before it: "Engine 61, Rescue 40 can go back"
+                    units = [named[-1][2]]
+                    for a, b in zip(reversed(named[:-1]), reversed(named[1:])):
+                        if not re.fullmatch(r"[\s,]*(?:and|&)\s*", s[a[1]:b[0]], re.I):
+                            break
+                        units.insert(0, a[2])
+            elif not CLEARED_YOU.fullmatch(s):
+                units = []
+            if units and not s.endswith("?"):
+                said = " ".join(s.split())[:SAID_MAX]
+                out.append(Found("free", "back in service", said, list(dict.fromkeys(units)), lead="unit", at=m.start()))
+        return out
+
     @staticmethod
     def _only_units(clause: str, named) -> list[str] | None:
         """The units of ours a clause is nothing but ("Engine 61", "23 91 and Ladder 31"), else None."""
@@ -425,6 +481,9 @@ class StatusHints:
         self._lists = lists if callable(lists) else (lambda: lists)
         self.default_channels, self.default_tgs = tuple(channels), tuple(talkgroups)
         self._for = None
+        # channel_units(transmission) -> the units of ours whose tracked call is worked on its talkgroup
+        # (AutoRelease.channel_units: sizeup/cad/autorelease.py)
+        self.channel_units: Callable[[dict], set[str]] | None = None
         self._lock = threading.Lock()
         with store.lock:
             store.db.executescript(SCHEMA)
@@ -512,9 +571,15 @@ class StatusHints:
         now = self.store.clock()
         ours_channel = t["channel"] in self.cfg.channels or (t["talkgroup"] is not None and t["talkgroup"] in self.cfg.talkgroups)
         ours_channel = ours_channel and not sourcekeys.is_context(t)      # never another P25 system's (#409)
+        only = None                                      # an incident's operating channel: that incident's units only
+        if not ours_channel and t["talkgroup"] is not None and not sourcekeys.is_context(t) and self.channel_units is not None:
+            only = self.channel_units(t)
+            ours_channel = bool(only)
         want: dict[str, tuple[Found, str]] = {}
         if ours_channel and now - t["start"] < self.cfg.expire_s and (t["text"] or "").strip():
             want = self._read(t, self.fine_ok)
+            if only is not None:
+                want = {u: x for u, x in want.items() if u in only}
         made = []
         with self._lock:
             old = {r["unit"]: r for r in self.store.q("SELECT * FROM status_hints WHERE traffic_id = ?", (tid,))}
@@ -574,6 +639,9 @@ class StatusHints:
             elif f.units:
                 for u in f.units:
                     out[u] = (f, "named")
+                if f.intent == "free" and talker not in f.units:   # "2393, Rescue 40 returning", not on 2393's radio:
+                    for u in f.addressee:                          # 2393 too, or called? asked, never taken by itself
+                        out.setdefault(u, (f, CALLED))
             elif f.lead == "number":               # its number alone: only the talker's own (its radio says who)
                 if talker and self.phrases.own_number(talker, f.number):
                     out[talker] = (f, "talker")
@@ -582,6 +650,10 @@ class StatusHints:
                     out[talker] = (f, "talker")
                 elif caller:
                     out[caller] = (f, "caller")
+        if disp:                                       # "Rescue 40, you can go back in service"
+            for f in self.phrases.cleared(text):
+                for u in f.units:
+                    out.setdefault(u, (f, "named"))
         return out
 
     def fine_ok(self, code: str) -> bool:
