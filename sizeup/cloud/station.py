@@ -211,7 +211,8 @@ POOL_CAP = "stt_pool"      # the hub takes clips handed to its pool (sizeup/clou
 # what this station takes from the hub (its status' "caps", station-state status.caps): the hub's pool withdrawing clips
 # from its whisper (the stt_withdraw call, App.stt_withdraw), and the hub asking which it still has (stt_held), #927
 STATION_CAPS = ("stt_withdraw", "stt_held",
-                "live_audio")      # (#986) it streams the channels the hub's live_want names (sizeup/cloud/livelane.py)
+                "live_audio",      # (#986) it streams the channels the hub's live_want names (sizeup/cloud/livelane.py)
+                "live_phone")      # (#1291) ... and ranks those only phones want (live_want.phone) under Normal
 # this process's own id (#927): a new one in the state post tells the hub sizeup started again (boot_id says only the
 # machine's boot), so it asks which clips still waiting for their text this process has (stt_held)
 PROC_ID = uuid.uuid4().hex

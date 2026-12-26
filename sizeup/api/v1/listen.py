@@ -2,8 +2,9 @@
 each transmission of the asked channels as the station streams it; `keep` renews the lease, `end` drops it. It is the
 console's live lane (#986, sizeup/cloud/liveaudio.py): the same relay and ring, nothing stored, nothing written.
 
-The listen's demand is kept apart from the consoles' (Want.phone): the station is asked for a channel only phones want
-only while there is room beside the consoles' (liveaudio.STATION_STREAMS); the rest are named in `waiting`. A listen
+The listen's demand is kept apart from the consoles' (Want.phone): a channel only phones want ranks under every
+console's at the station's cap on streams flowing (#1291; a station without "live_phone" is asked for one only while
+there is room beside the consoles'). Those that can't stream now are named in `waiting` (Relay.waiting). A listen
 holds no v1 request slot. It ends when its lease lapses, at once on `end` or a newer listen of the same phone, and
 within seconds of a sign-out or deactivation.
 
@@ -282,7 +283,7 @@ class Body:
 
     def _status(self) -> tuple[bool, list]:
         relay = self.cad.live_relay
-        waiting = relay.want.waiting(self.listen.channels) if relay is not None else []
+        waiting = relay.waiting(self.listen.channels) if relay is not None else []
         return self.listens._available(self.cad), self._keys(set(waiting))
 
     def _closing(self, began: float) -> str:

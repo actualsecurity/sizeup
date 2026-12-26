@@ -1503,9 +1503,12 @@ intel and the archive come from the complete recording posted at the close, exac
   resent for up to 10 s. Only a key the hub wants now is streamed. The cap is 8 streams with audio flowing (a `closed`
   one, its end pending, holds no slot; 8 x 128 kbit/s of 16-bit PCM, ~180 KB/s in the POSTs), ranked by the key's level
   (Priority in `live_want.priority`, else Normal; an emergency ranks as Priority, but only on a wanted key: an
-  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A higher rank cuts the
+  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A key only the app's listens
+  want (`live_want.phone`, ours also in `phone_first`, #1291) ranks under Normal, emergencies too; the hub sends these
+  only to a station with `live_phone` in its caps, and asks an older one for phones' keys only while the whole set stays
+  within 8. A higher rank cuts the
   lowest rank's newest stream (`lost`: the clip plays); at an equal rank the new one is refused. A POST over 1 s
-  pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
+  pauses new streams (a console's still takes a phones' one's place). It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
 - **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station

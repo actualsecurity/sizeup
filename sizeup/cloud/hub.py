@@ -386,6 +386,8 @@ class Hub:
         if liveaudio.enabled():
             self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+            # (#1291) by its last status, connected or not: a short gap must not move phones back to the reservation
+            self.relay.want.ranks_phones = lambda: liveaudio.PHONE_CAP in (_part(self.status, "caps", list) or ())
             self.relay.name_of = self._live_name
 
     def end_worker_polls(self) -> None:
