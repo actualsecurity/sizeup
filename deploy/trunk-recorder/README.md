@@ -214,14 +214,14 @@ Settings, kept as they are on purpose:
 
 **Live tap (#1036).** Live audio for P25: the patch sends each transmission of a wanted talkgroup as it is written,
 and the station feeds it to the same live lane as FM. Off by default. It is on when trunk-recorder runs with
-`SIZEUP_TR_LIVE=<run dir>` in its environment. sizeup's supervisor will set that per system, like `split` and
+`SIZEUP_TR_LIVE=<run dir>` in its environment. sizeup's supervisor sets that per system, like `split` and
 `per_tx`, from the system's `config.json`:
 
 ```json
 "sizeup": {"live": "on"}
 ```
 
-`live` is `off` (the default, and every shipped system's) or `on`. With `on` the supervisor (`trunkrecd.py
+`live` is `off` (the default) or `on` (the county and MRRS as shipped). With `on` the supervisor (`trunkrecd.py
 sizeup_env`) starts that system's trunk-recorder with `SIZEUP_TR_LIVE=/run/sizeup/p25-live` (`LIVE_DIR`): one run dir
 for every system, in sizeup-station's own RuntimeDirectory (kept across its restarts; both services run as `sizeup`).
 A change to it is a change to `config.json`, so it restarts trunk-recorder as `split` and `per_tx` do: MRRS's own
