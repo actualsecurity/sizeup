@@ -21,8 +21,8 @@ window.BldgEdit = (() => {
   const FIELDS = [["name", "Name"], ["height_ft", "Height ft"], ["floors", "Floors"], ["notes", "Notes"], ["addresses", "Addresses"]];
   const TABS = [["map", "Building"], ["provisional", "Not on map"], ["retired", "Retired"], ["decision", "County changed"], ["history", "History"]];
   const S = { active: false, paused: false, tab: "map", work: null, preview: null, done: null, conflict: null, err: "",
-              busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], hides: {}, corner: null,
-              view: null, seen: null, gen: null, restored: false };
+              busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], corner: null,
+              view: null, seen: null, gen: null, restored: false, pressed: false };
   const $ = (sel) => document.querySelector(sel);
 
   function h(tag, cls, text) {
@@ -149,6 +149,8 @@ window.BldgEdit = (() => {
     if (r.ok) { S.preview = { op: b.op, body: b, result: r.data }; S.conflict = null; return; }
     if (r.status === 409) return conflict(r);
     if (r.data.assign && b.op === "split") return ask(w, b, r.data.assign);
+    // "Keep ours" would hide what the county has beyond ours: the box says what to do instead
+    if (r.data.disappear && b.op === "decide") { w.refused = true; w.info.decision.disappear = r.data.disappear; return; }
     S.err = r.error;
   });
   // A split that can't tell whose an address is: ask. A second preview with those left out says what each part gets
@@ -477,28 +479,68 @@ window.BldgEdit = (() => {
       el.setAttribute("data-local", "");
       el.setAttribute("aria-pressed", String(on));
       const label = `Corner ${++n}`;
-      const marker = new maplibregl.Marker({ element: el, draggable: true }).setLngLat(ll).addTo(S.map);
+      const marker = new maplibregl.Marker({ element: el }).setLngLat(ll).addTo(S.map);
       el.setAttribute("aria-label", label);                                   // (after addTo, which names it itself)
-      const choose1 = () => {
-        S.corner = { poly: p, ring: r, i };
-        for (const m of S.markers) m.getElement().classList.toggle("sel", m === marker);
-        const del = $("#be-del");
-        if (del) del.disabled = ring.length <= 3;
-      };
-      el.addEventListener("click", (ev) => { ev.stopPropagation(); choose1(); });
-      el.addEventListener("focus", choose1);
-      marker.on("dragstart", () => { choose1(); step(w); });
-      marker.on("drag", () => {
-        const polys = G.polysOf(w.geom);
-        polys[p][r][i] = G.round(marker.getLngLat().toArray());
-        w.geom = G.geomOf(polys);
-        const src = S.map.getSource("be-draft");
-        if (src) src.setData(fc([feat(w.geom)]));
-      });
-      marker.on("dragend", () => render());
+      marker.corner = { poly: p, ring: r, i };
+      el.addEventListener("pointerdown", grab);
+      el.addEventListener("click", (ev) => { ev.stopPropagation(); if (!ev.detail) select(marker); });   // the keyboard
+      el.addEventListener("focus", () => { if (!S.pressed) select(marker); });
       S.markers.push(marker);
       if (on && focused) el.focus({ preventScroll: true });
     })));
+  }
+  function select(marker) {
+    S.corner = { ...marker.corner };
+    for (const m of S.markers) {
+      m.getElement().classList.toggle("sel", m === marker);
+      m.getElement().setAttribute("aria-pressed", String(m === marker));
+    }
+    const del = $("#be-del");
+    if (del) del.disabled = G.polysOf(S.work.geom)[marker.corner.poly][marker.corner.ring].length <= 3;
+  }
+  // Where corners stand closer than their targets the targets overlap, and whichever was drawn last is on top: the one
+  // taken is the one nearest the pointer. Zooming in sets them apart.
+  function grab(e) {
+    if (e.button > 0 || S.pressed || S.busy) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const map = S.map, w = S.work, box = map.getCanvasContainer().getBoundingClientRect();
+    const down = { x: e.clientX - box.left, y: e.clientY - box.top };
+    let at = 0, best = Infinity, from = null;
+    S.markers.forEach((m, k) => {
+      const p = map.project(m.getLngLat()), d = Math.hypot(p.x - down.x, p.y - down.y);
+      if (d < best) { best = d; at = k; from = p; }
+    });
+    S.pressed = true;
+    map.dragPan.disable();                              // (before the map hears of the touch)
+    select(S.markers[at]);
+    S.markers[at].getElement().focus({ preventScroll: true });
+    let moved = false;
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId || S.work !== w || !S.markers[at]) return;
+      const dx = ev.clientX - box.left - down.x, dy = ev.clientY - box.top - down.y;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      const { poly, ring, i } = S.markers[at].corner;
+      if (!moved) { step(w); moved = true; }
+      const polys = G.polysOf(w.geom);
+      polys[poly][ring][i] = G.round(map.unproject([from.x + dx, from.y + dy]).toArray());
+      w.geom = G.geomOf(polys);
+      S.markers[at].setLngLat(polys[poly][ring][i]);
+      const src = map.getSource("be-draft");
+      if (src) src.setData(fc([feat(w.geom)]));
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      S.pressed = false;
+      map.dragPan.enable();
+      if (moved) setTimeout(render, 0);                 // (after the click, which belongs to the corner pressed)
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   }
   function fly(ll, zoom = 18) {
     if (S.map) S.map.jumpTo({ center: ll, zoom: Math.max(S.map.getZoom(), zoom) });
@@ -868,21 +910,19 @@ window.BldgEdit = (() => {
     const box = h("div", "notice be-decision");
     const d = w.info.decision;
     box.append(h("div", "", `County changed: ${G.many(d.now.length, "outline")} now`));
-    const hides = h("div", "be-hides small", d.now.length ? "Keep ours hides: …" : "");
-    box.append(hides);
-    // the neighbours it would hide, by their addresses
-    const key = d.now.map((o) => o.ref).join(" ");
-    S.hides[key] = S.hides[key] || Promise.all(d.now.map((o) => call(`/at?ref=${encodeURIComponent(o.ref)}`)));
-    S.hides[key].then((got) => {
-      const names = got.map((r, i) => (r.ok && r.data.county && r.data.county.addresses.join(", ")) || d.now[i].ref.replace("buildings/", ""));
-      if (names.length) hides.textContent = `Keep ours hides: ${names.join(" · ")}`;
-    });
+    if (d.disappear.length) box.append(h("div", "be-hides small", `Keep ours would hide: ${d.disappear.join(" · ")}`));
     const row = h("div", "be-actions");
     for (const [take, label, tip] of [["ours", "Keep ours", "Ours stays; the county's outlines there are hidden"],
                                        ["theirs", "Take county's", "Ours is put away; the county's are shown"]]) {
       row.append(button(label, "sm", () => review({ op: "decide", ...w.target, take }), { local: false, off: S.busy, title: tip }));
     }
     box.append(row);
+    if (w.refused && !w.tool) {
+      const instead = h("div", "be-actions");
+      instead.append(button("Merge", "sm", () => tool("merge"), { key: "instead-merge", title: "Then click the county's outline", off: dirty(w) }),
+                     button("Draw out", "sm", () => tool("outline"), { title: "Take ours out to the county's edge" }));
+      box.append(h("div", "be-refused", "Not kept: merge or draw out first"), instead);
+    }
     return box;
   }
   function previewPanel(w) {

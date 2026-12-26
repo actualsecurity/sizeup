@@ -717,7 +717,7 @@
   .be-facts dd { overflow-wrap: anywhere; }
   .be-moves { padding-block-start: var(--s-2); border-block-start: var(--bw) solid var(--line); font-weight: 600; }
   .be-former { display: flex; flex-direction: column; border: var(--bw) solid var(--line); border-radius: var(--radius); padding: var(--s-1) var(--s-2); margin: 0; min-inline-size: 0; }
-  .be-hides { overflow-wrap: anywhere; font-weight: 400; color: var(--text); }
+  .be-hides, .be-refused { overflow-wrap: anywhere; font-weight: 400; color: var(--text); }
   .be-decision, .be-conflict { display: flex; flex-direction: column; gap: var(--s-1); }
   .be-tabs { min-inline-size: 0; }
   .be-entry { align-items: flex-start; }

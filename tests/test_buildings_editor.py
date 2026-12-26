@@ -3,6 +3,7 @@ page in a real browser against the hub's own API. Invented buildings on Example 
 SIZEUP_SHOTS=<dir> keeps the screenshots."""
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -375,27 +376,123 @@ def test_a_conflict_says_who_and_keeps_what_was_done(browser, site):
     pg.context.close()
 
 
-def test_the_county_changed_under_ours(browser, site):
-    site.act("edit", ref="buildings/7100", name="Sample Hall")
+def county_redraws(site, geometry, height=55, gone=None):
+    """The county's outline of number 100 changes under ours."""
     g = site.cad.gis
-    g.data["buildings"][0] = {**g.data["buildings"][0], "properties": {"ACTUAL_HEIGHT": 55},
-                              "geometry": square(lat_of(100), LON + 0.00002, 0.00004, 0.00012)}
-    g._boxes["buildings"][0] = [LON - 0.0001, lat_of(100) - 0.00004, LON + 0.00014, lat_of(100) + 0.00004]
+    g.data["buildings"][0] = {**g.data["buildings"][0], "properties": {"ACTUAL_HEIGHT": height}, "geometry": geometry}
+    pts = geometry["coordinates"][0]
+    g._boxes["buildings"][0] = [min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)]
+    if gone is not None:                                                    # the neighbour, fused into it
+        del g.data["buildings"][gone], g._boxes["buildings"][gone]
     g.status["buildings"]["at"] = 2.0
     g._changed("buildings")
     site.cad.own_buildings.settle()
+
+
+def county_changed(browser, site):
     pg = open_page(browser, site)
     enter(pg)
     press(pg, "County changed 1")
     pg.wait_for_selector("#be-side .be-row")
     pg.click("#be-side .be-pick")
-    pg.wait_for_function("document.querySelector('.be-hides')?.innerText.includes('Example Ave')")
-    shot(pg, "15-county-changed")
+    pg.wait_for_selector("#be-side .be-decision")
+    return pg
+
+
+def test_the_county_changed_under_ours(browser, site):
+    site.act("edit", ref="buildings/7100", name="Sample Hall")
+    county_redraws(site, square(lat_of(100), LON, 0.000038, 0.00005))       # drawn anew, inside ours
+    pg = county_changed(browser, site)
+    assert pg.locator(".be-hides").count() == 0
     press(pg, "Keep ours")
     pg.wait_for_selector("#be-side .be-moves")
     press(pg, "Save")
     saved(pg)
     assert site.ours("decision") == []
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_keep_ours_is_refused_where_the_county_reaches_beyond(browser, site):
+    site.act("edit", ref="buildings/7100", name="Sample Hall")
+    half = (lat_of(102) - lat_of(100)) / 2
+    county_redraws(site, square(lat_of(100) + half, LON, half + 0.000038, 0.00009), gone=1)     # fused with 102
+    lost = site.ours("decision")[0]["decision"]["disappear"]
+    assert any(a.startswith("102 Example Ave") for a in lost)
+    pg = county_changed(browser, site)
+    assert all(a in pg.inner_text(".be-hides") for a in lost)               # said before the click
+    assert pg.locator("#be-side .be-refused").count() == 0
+    press(pg, "Keep ours")
+    pg.wait_for_selector("#be-side .be-refused")
+    assert pg.locator("#be-side .error, #be-side .be-moves").count() == 0
+    shot(pg, "15-county-changed")
+    pg.click("#be-side [data-key='instead-merge']")
+    tap(pg, mid(101))                                                       # the county's, beyond ours
+    pg.wait_for_function("document.querySelector('#be-tools').innerText.includes('Merge 2')")
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    press(pg, "Save")
+    saved(pg)
+    assert len(site.ours()) == 1
+    # the server still lists a decision (the outline it was made from is gone), now one that "Keep ours" takes
+    assert [b["decision"]["disappear"] for b in site.ours("decision")] == [[]]
+    press(pg, "Keep ours")
+    pg.wait_for_selector("#be-side .be-moves")
+    press(pg, "Save")
+    saved(pg)
+    assert site.ours("decision") == [] and len(site.ours()) == 1
+    assert pg.errors == []
+    pg.context.close()
+
+
+def ring_of(n, corners=40, r_lat=0.00009, r_lon=0.00012):
+    pts = [[round(LON + r_lon * math.cos(2 * math.pi * k / corners), 7),
+            round(lat_of(n) + r_lat * math.sin(2 * math.pi * k / corners), 7)] for k in range(corners)]
+    return {"type": "Polygon", "coordinates": [[*pts, pts[0]]]}
+
+
+@pytest.mark.parametrize("touch", [False, True])
+def test_on_a_detailed_outline_the_nearest_corner_is_the_one_taken(browser, site, touch):
+    site.act("edit", ref="buildings/7100", geometry=ring_of(100))
+    pg = open_page(browser, site, **({"width": 820, "height": 1180, "has_touch": True} if touch else {}))
+    enter(pg)
+    tap(pg, mid(100), touch=touch)
+    pg.wait_for_selector("#be-side [data-key='Outline']")
+    press(pg, "Outline")
+    pg.wait_for_function("document.querySelectorAll('.be-corner').length === 40")
+    pg.wait_for_timeout(300)
+    ring = "BldgEdit.state.work.geom.coordinates[0]"
+    before = pg.evaluate(ring)
+    near = """() => { const m = BldgEdit.state.map, c = BldgEdit.state.work.geom.coordinates[0];
+        const a = m.project(c[5]), b = m.project(c[6]); return Math.hypot(a.x - b.x, a.y - b.y); }"""
+    size = pg.locator(".be-corner").first.bounding_box()["width"]
+    assert pg.evaluate(near) < size / 2                                     # targets on top of each other
+    x, y = px(pg, before[5])
+    top = pg.evaluate("([x, y]) => document.elementFromPoint(x, y).getAttribute('aria-label')", [x, y])
+    assert top != "Corner 6"                                                # a later corner lies over it
+    if touch:
+        cdp = pg.context.new_cdp_session(pg)
+        send = lambda kind, pts: cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})     # noqa: E731
+        send("touchStart", [{"x": x, "y": y}])
+        for k in range(1, 7):
+            send("touchMove", [{"x": x + 6 * k, "y": y}])
+        send("touchEnd", [])
+    else:
+        pg.mouse.move(x, y)
+        pg.mouse.down()
+        pg.mouse.move(x + 36, y, steps=6)
+        pg.mouse.up()
+    pg.wait_for_function("(b) => BldgEdit.state.work.geom.coordinates[0][5][0] > b", arg=before[5][0])
+    after = pg.evaluate(ring)
+    assert [k for k in range(40) if after[k] != before[k]] == [5]           # that one, and no other; none added
+    assert len(after) == len(before)
+    assert pg.evaluate("BldgEdit.state.corner.i") == 5
+    press(pg, "Undo step")
+    assert pg.evaluate(ring) == before
+    pg.evaluate("(c) => BldgEdit.state.map.jumpTo({ center: c, zoom: 22 })", before[5])
+    pg.wait_for_timeout(300)
+    assert pg.evaluate(near) > size                                         # zoomed in: apart
+    shot(pg, "18-dense-" + ("touch" if touch else "mouse"))
     assert pg.errors == []
     pg.context.close()
 
