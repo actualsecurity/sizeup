@@ -116,7 +116,7 @@ def test_everything_that_is_there(cad):
     assert got["weather"] == {"observed_at": NOW - 600, "station": "KHPN", "temp_f": 29, "temp_concern": "freezing",
                               "wind": {"mph": 14, "gust_mph": 27, "from_deg": 315, "from": "NW"},
                               "precipitation": "Light Snow"}
-    assert [a["event"] for a in got["alerts"]["items"]] == ["Winter Storm Warning"]          # not marine, not later
+    assert [a["event"] for a in got["alerts"]["items"]] == ["Winter Storm Warning", "Flood Watch"]     # not marine
     [road] = got["roads"]["items"]
     assert road["where"] == "near" and road["closure"] == "full" and road["text"].startswith("Road closed: Example Ave")
     assert got["roads"]["sources"] == ["511NY", "Thruway"] and got["roads"]["way_in_checked"]
@@ -166,7 +166,7 @@ def test_a_call_outside_the_county_is_told_no_none(cad):
 
 def test_an_alert_still_in_force_stands_when_the_reads_stop(cad):
     cad.w.status["alerts"]["at"] = NOW - 3600
-    assert [a["event"] for a in around(cad)["alerts"]["items"]] == ["Winter Storm Warning"]
+    assert [a["event"] for a in around(cad)["alerts"]["items"]] == ["Winter Storm Warning", "Flood Watch"]
 
 
 def test_the_drive_in(cad):
@@ -223,3 +223,39 @@ def test_items_kept_from_another_feed_still_say_how_old(cad):
     roads = around(cad)["roads"]
     assert roads["sources"] == [] and len(roads["items"]) == 1
     assert roads["checked_at"] == (NOW - 3000) // 900 * 900
+
+
+def test_an_alert_that_starts_within_six_hours_says_when(cad):
+    def alert(event, onset):
+        return {"id": event, "event": event, "level": "warning", "until": NOW + 90000, "onset": onset, "marine": False}
+    cad.w.alerts = [alert("Now Warning", NOW - 60), alert("Soon Warning", NOW + 1800),
+                    alert("Later Warning", NOW + 6 * 3600 + 60)]
+    assert [(a["event"], a["starts"]) for a in around(cad)["alerts"]["items"]] == \
+        [("Now Warning", None), ("Soon Warning", NOW + 1800)]
+
+
+@pytest.mark.parametrize("how", ["raises", "no route", "no gate"])
+def test_a_drive_that_missed_a_firehouse_is_not_checked_and_is_tried_again(cad, how):
+    events(cad, event(cad, "way", -500, 350, "Station Rd", along="east"))
+    second = dict(cad.firehouses[0], name="Station 2", short="Sta 2", address="2 Station Rd")
+    if how == "no gate":
+        second.pop("ll")
+    cad.firehouses.append(second)
+    real, calls = cad.graph.route, []
+
+    def route(*args, **kwargs):
+        calls.append(1)
+        if how != "no gate" and len(calls) == 2:
+            if how == "raises":
+                raise ValueError("x")
+            return None
+        return real(*args, **kwargs)
+    cad.graph.route = route
+    roads = around(cad)["roads"]
+    assert not roads["way_in_checked"] and [r["stations"] for r in roads["items"]] == [["Sta 1"]]     # what is known stays
+    assert not cad.spawned                                                              # not again at once
+    if how == "no gate":
+        second["ll"] = cad.firehouses[0]["ll"]
+    cad.around.clock = lambda: NOW + 61
+    roads = around(cad)["roads"]
+    assert roads["way_in_checked"] and [r["stations"] for r in roads["items"]] == [["Sta 1", "Sta 2"]]

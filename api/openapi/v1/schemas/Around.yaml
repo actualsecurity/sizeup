@@ -40,7 +40,8 @@ properties:
   alerts:
     type: [object, "null"]
     description: >
-      National Weather Service alerts in force for our county's zones, marine ones left out. Null when they have not been
+      National Weather Service alerts for our county's zones that are in force or start within 6 hours, marine ones left
+      out. Null when they have not been
       read for 15 minutes and none read before is still in force, and for a call outside the county.
     required: [checked_at, items]
     properties:
@@ -57,6 +58,7 @@ properties:
             event: {type: string, description: "As NWS words it (Flood Warning)."}
             level: {type: string, description: "warning | watch | advisory | statement; tolerate others."}
             until: {type: [number, "null"], description: "Unix seconds; null when NWS gives no end."}
+            starts: {type: [number, "null"], description: "Unix seconds it takes effect, when that is still ahead; else null."}
   roads:
     type: [object, "null"]
     description: >
@@ -79,8 +81,9 @@ properties:
       way_in_checked:
         type: boolean
         description: >
-          False when the drive from the firehouses could not be worked out (yet): ask again. Then only the address and
-          its street were looked at.
+          False when the drive from some firehouse could not be worked out (yet): ask again. Then what is on that drive is
+          not known, beside the address and
+          its street.
       items:
         type: array
         description: At most 3, full closures first, then the nearest.

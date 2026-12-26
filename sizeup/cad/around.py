@@ -31,6 +31,7 @@ FREEZING_F, HEAT_F = 32, 85
 PRECIP = re.compile(r"rain|drizzle|snow|sleet|ice|hail|thunder|fog|freezing|squall", re.I)
 ALERTS_STALE_S = 900.0                  # read every 2 min
 ALERTS_MAX = 3
+ALERTS_AHEAD_S = 6 * 3600.0             # one issued and not yet in effect is said when it starts within this
 TIME_STEP_S = 900.0                     # a last-read time is rounded down to this, so the answer's rev holds
 # roads
 EVENTS_STALE_S = 1800.0                 # roads.py reads 511NY every 5 min, the Thruway every 2
@@ -40,6 +41,7 @@ WAY_M = 3000.0                          # how far from the call a closure on the
 ROADS_MAX = 3
 WAY_CLOSURES = ("full", "ramp", "detour")       # what changes the way in (a lane closure on the way doesn't)
 FIRST = ("full", "ramp")
+DRIVE_RETRY_S = 60.0                    # a drive in that missed a firehouse is tried again after this
 # beside the address
 BESIDE_M = 100.0
 RAIL = "rail"
@@ -66,7 +68,7 @@ class Around:
         self._kept = Surroundings(cad)                  # its one-request-at-a-time cache, apart from the hydrants'
         self.spawn = spawn or (lambda fn: threading.Thread(target=fn, name="around-way-in", daemon=True).start())
         self._lock = threading.Lock()
-        self._ways: OrderedDict = OrderedDict()         # (point, the call's words, graph) -> {station: edges}
+        self._ways: OrderedDict = OrderedDict()         # (point, the call's words, graph) -> ({station: edges}, all, at)
         self._working: set = set()
         self._edges: dict = {}                          # (graph, a road item) -> the edges it closes
 
@@ -130,9 +132,10 @@ class Around:
         at = w.status["alerts"]["at"]
         if not at:
             return None
-        items = [{"event": a["event"], "level": a["level"], "until": a.get("until")}
+        items = [{"event": a["event"], "level": a["level"], "until": a.get("until"),
+                  "starts": a["onset"] if (a.get("onset") or 0) > now else None}     # null: in effect now
                  for a in wx.active(w.alerts, now)
-                 if not a.get("marine") and (a.get("onset") is None or a["onset"] <= now)][:ALERTS_MAX]
+                 if not a.get("marine") and (a.get("onset") or 0) <= now + ALERTS_AHEAD_S][:ALERTS_MAX]
         if not items and (county is None or now - at > ALERTS_STALE_S):
             return None
         return {"checked_at": _step(at), "items": items}
@@ -174,7 +177,7 @@ class Around:
         if not fresh:
             return None
         street = rp.street_of((inc.get("place_address") or inc.get("address") or "").split("@")[0])
-        ways, graph = self._ways_in(inc, lat, lon)
+        ways, all_ways, graph = self._ways_in(inc, lat, lon, now)
         found, unmatched = [], []
         for r in self._records(fresh, now):
             how = r.get("closure") or ""
@@ -210,7 +213,7 @@ class Around:
         # the age of what is said: the listed sources' oldest read, or (none of them read) the items' own feeds'
         read_at = [fresh[k] for k in sources] or [fresh[x[3].split(":", 1)[0]] for x in top]
         return {"checked_at": _step(min(read_at)) if read_at else None,
-                "sources": [names[k] for k in sources], "way_in_checked": bool(ways) and not unmatched,
+                "sources": [names[k] for k in sources], "way_in_checked": all_ways and not unmatched,
                 "items": items}
 
     @staticmethod
@@ -242,43 +245,54 @@ class Around:
                     self._working.discard("match")
         self.spawn(work)
 
-    def _ways_in(self, inc: dict, lat: float, lon: float) -> tuple[dict | None, object]:
-        """({firehouse: the edges of its usual drive to the call}, the graph); ({} or None: not worked out, yet)."""
+    def _ways_in(self, inc: dict, lat: float, lon: float, now: float) -> tuple[dict | None, bool, object]:
+        """({firehouse: the edges of its usual drive to the call}, is that every firehouse's, the graph); ({} or None:
+        none worked out, yet). One that missed a firehouse is kept for what it has, and tried again after a while."""
         routes = self._cad.routes
         graph = routes.graph() if routes is not None else None
         if graph is None:
-            return None, None
+            return None, False, None
         call = routes.call_of(inc)
         key = (lat, lon, call, id(graph))
         with self._lock:
             got = self._ways.get(key)
-            if got is not None:
-                return got, graph
+            if got is not None and (got[1] or now - got[2] < DRIVE_RETRY_S):
+                return got[0], got[1], graph
             if "drive" in self._working:                    # one at a time: a tone-out storm queues nothing
-                return None, graph
+                return (got[0] if got else None), False, graph
             self._working.add("drive")
 
         def work():
-            found = {}
+            found, missed, houses = {}, False, ()
             try:
-                for f in self._cad.firehouses or ():
-                    gate = routes.gate(f)
-                    r = gate and graph.route(gate[0], [lon, lat], self._cad.eta, call=call, a_gate=gate[1])
-                    if r:                                   # (route's way leaves out the two blocks it starts and ends on)
-                        ends = (graph._from(gate[0], gate[1]), graph.target(lon, lat, call)[0])
-                        found[f.get("short") or f.get("name") or ""] = \
-                            {e for e, _ in r["way"]} | {s["edge"] for s in ends if s}
+                houses = list(self._cad.firehouses or ())
+                for f in houses:
+                    try:
+                        gate = routes.gate(f)
+                        r = gate and graph.route(gate[0], [lon, lat], self._cad.eta, call=call, a_gate=gate[1])
+                        if r:                               # (route's way leaves out the two blocks it starts and ends on)
+                            ends = (graph._from(gate[0], gate[1]), graph.target(lon, lat, call)[0])
+                            found[f.get("short") or f.get("name") or ""] = \
+                                {e for e, _ in r["way"]} | {s["edge"] for s in ends if s}
+                        else:
+                            missed = True
+                    except Exception as e:  # noqa: BLE001 - that firehouse's drive isn't known; the others' still are
+                        missed = True
+                        self._cad.log(f"CAD: around a call, the drive in: {errkind(e)}")
                     time.sleep(0)                           # a request thread in between
             except Exception as e:  # noqa: BLE001 - no drive in: the address and its street only
+                missed = True
                 self._cad.log(f"CAD: around a call, the drive in: {errkind(e)}")
             with self._lock:
-                self._ways[key] = found
+                self._ways[key] = found, bool(houses) and not missed, now
+                self._ways.move_to_end(key)
                 while len(self._ways) > 64:
                     self._ways.popitem(last=False)
                 self._working.discard("drive")
         self.spawn(work)
         with self._lock:
-            return self._ways.get(key), graph
+            got = self._ways.get(key)
+        return (got[0], got[1], graph) if got else (None, False, graph)
 
     # -- beside the address -----------------------------------------------------------------------------------------
 

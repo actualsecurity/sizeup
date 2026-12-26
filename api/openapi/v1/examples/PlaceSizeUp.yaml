@@ -1,0 +1,24 @@
+place: {id: eyJ2IjoxfQ, kind: address, label: 100 Example Ave, detail: "", town: Exampleton, lat: 41.5, lon: -73.5, approximate: false}
+premise:
+  - {id: "7", category: hazard, priority: 1, text: Invented hazard for the example., label: "100 Example Ave, Exampleton", review_due: false, expires_at: null, updated_at: 1764547200.0, nearby: false}
+preplan:
+  - {id: "3", kind: knox_box, label: Knox box, note: Left of the front door., lat: 41.5, lon: -73.5, level: null, priority: 2, review_due: false, nearby: false}
+hydrants:
+  near:
+    - {id: h1, number: EX-1, status: in_service, tested_class: A, assumed_class: null, flow_gpm: 1250, lay: {length_ft: 210, path: [[-73.5004, 41.4998], [-73.5003, 41.4999], [-73.5000, 41.5000]]}, straight_ft: 154, lat: 41.4998, lon: -73.5004}
+    - {id: h2, number: EX-2, status: oos, tested_class: null, assumed_class: C, flow_gpm: null, lay: null, straight_ft: 187, lat: 41.5004, lon: -73.4995}
+  out_of_service:
+    - {id: h2, number: EX-2, status: oos, tested_class: null, assumed_class: C, flow_gpm: null, lay: null, straight_ft: 187, lat: 41.5004, lon: -73.4995}
+building: {at_point: true, height_ft: 31.5, height_as_of: "2023-04-02", year_built: 1927, living_area_sqft: 2140, style: Old style, use_code: "220", heat: Hot water, fuel: Gas, record_as_of: "2025 roll, May 2026"}
+history:
+  total: 2
+  recent:
+    - {incident_id: "977", number: "26-000101", created_at: 1764547200.0, type: ALARM, subtype: COMM, disposition: "FALSE", status: closed, units: [E61]}
+  past_year:
+    total: 1
+    false_alarms: 1
+    by_type:
+      - {type: ALARM, total: 1}
+failed: []
+server_time: 1767225800.0
+rev: 0f1e2d3c4b5a6978

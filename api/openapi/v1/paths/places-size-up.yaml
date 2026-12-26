@@ -1,0 +1,64 @@
+get:
+  operationId: getPlaceSizeUp
+  summary: The size-up of a place, with no call
+  description: >
+    For a result of `/api/v1/places`: see the schema. Earlier calls are sensitive, so two things differ from an incident's
+    size-up. A person may open at most 30 different places in 10 minutes and 150 in a day, over all their devices; opening
+    one again within that day does not count, so refreshing is free. Past the limit: 429 with Retry-After (incidents are
+    never affected). And each place opened is a line in that person's activity, as a console search is: who, when, the
+    place. It is readable by that person and the platform admins, and kept 90 days. The hub's log says only that a place
+    was looked up. Needs the `lookup` feature.
+  parameters:
+    - name: id
+      in: query
+      required: true
+      description: A search result's id (in the query, so that it is not in the hub's request log).
+      schema: {type: string, maxLength: 600}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The size-up.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PlaceSizeUp.yaml
+          example:
+            $ref: ../examples/PlaceSizeUp.yaml
+    "304":
+      description: Not modified (the `If-None-Match` rev is current). No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "401":
+      description: Not signed in.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: Not a result the hub can read (`not_found`). Search again.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: The limit on places (or on requests) is reached (`rate_limited`), with Retry-After.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "The CAD could not answer (`unavailable`), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: An error.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
