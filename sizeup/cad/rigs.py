@@ -2,7 +2,12 @@
 
 An admin ties one signed-in person to one unit (Settings > Users; the master switch there is off by default). That
 person picks ONE of their devices to stand in for the rig, by a tap on it; only its fixes count, and nothing moves the
-choice by being quiet. That device sends fixes; this module takes one only while the unit is on a call or on its way back, keeps the latest
+choice by being quiet. It stands for the rig only once it has ridden out from the firehouse with it (#1384): seen
+there (FOLLOW_FIXES fixes in a row within FOLLOW_AT_M of the unit's station, any of ours for a unit with none, taken in
+this share), then away (as many beyond FOLLOW_AWAY_M), having left within FOLLOW_WENT_OUT_S either side of the rig
+going en route. One that got there after the rig left, or stays, never counts by itself; the person's
+own tap, made after being seen and once the rig is out, counts once the phone is away. Until then its fixes are
+answered and kept nowhere. That device sends fixes; this module takes one only while the unit is on a call or on its way back, keeps the latest
 per unit and source IN MEMORY (no track; no coordinates in the database, logs, audit or exports), and drops it the
 moment any of that stops being true: every read checks the switch, the tie and sharing() again. A restart or a
 handover forgets every fix, and the rigs are placed by status again (mapview.locate).
@@ -20,12 +25,15 @@ handover forgets every fix, and the rigs are placed by status again (mapview.loc
 
 The database keeps only: the device's id and the assignment "not in the rig" was said at (operators.rig_phone /
 rig_out), which trips home a device ended (meta: unit id -> the clear's time) and when each person last tapped
-and the switch was last turned on (TAP_KEY). Never where anything is. A fix
-never moves a unit's status.
+and the switch was last turned on (TAP_KEY), and that a device was seen at its firehouse and whether it now counts
+(AT_KEY: who, device, unit, call, since when, when it left, the tap, whether it counts; kept across a handover,
+dropped with the share). Never where anything is.
+A fix never moves a unit's status.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import threading
 from typing import NamedTuple
@@ -53,6 +61,16 @@ TAP_KEY = "rigs.tap"              # the CAD's meta: operator id -> when their la
 SWITCHED = "switch"               # switch was last turned on (times, never a place), so that a hub taking over refuses
                                   # what was taken before them too
 HOME_KEY = "rigs.home"            # the CAD's meta: the trips home devices have ended, kept across a restart
+AT_KEY = "rigs.at"                # the CAD's meta: unit id -> {who, device, unit, call, at, counts, seen, left, tap},
+                                  # never a place
+# The firehouse rule (#1384, and #1380's): first guesses, to be set after real calls.
+FOLLOW_AT_M = 150.0               # at the firehouse
+FOLLOW_AWAY_M = 250.0             # away from it
+FOLLOW_FIXES = 2                  # fixes in a row that settle either
+FOLLOW_BETWEEN_S = 5.0            # ... their times at least this far apart
+FOLLOW_WENT_OUT_S = 180.0         # it left this long before or after the rig went out, at most
+FOLLOW_GAP_S = 120.0              # ... and was last seen near at most this long before the first fix away: else when
+                                  # it left can't be told
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
 
@@ -64,7 +82,8 @@ class Sharing(NamedTuple):
 
 class FixRefused(Exception):
     """A fix (or a device's say) not taken. code: not_tied | no_phone | other_phone | wrong_unit | not_sharing |
-    bad_fix | too_old | from_the_future | inaccurate | too_often. The message never carries a coordinate."""
+    bad_fix | too_old | from_the_future | inaccurate | too_often | not_at_station. The message never carries a
+    coordinate."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -76,6 +95,16 @@ def _jumped(a: dict, b: dict) -> bool:
     metres = eta.haversine_km([a["lon"], a["lat"]], [b["lon"], b["lat"]]) * 1000.0
     slack = JUMP_SLACK_M + (a.get("accuracy") or 0.0) + (b.get("accuracy") or 0.0)
     return metres > slack + JUMP_MS * max(0.0, b["at"] - a["at"])
+
+
+def _alone(method):
+    """One at a time with the others that hold _home: a tap or a revoke waits for a fix being looked at, so the fix
+    can't write back what they drop."""
+    @functools.wraps(method)
+    def held(self, *a):
+        with self._home:
+            return method(self, *a)
+    return held
 
 
 class Rigs:
@@ -91,6 +120,11 @@ class Rigs:
         self._jump: dict[str, dict] = {}                    # unit -> a refused jump, waiting for a second to agree
         self._forgot: dict[str, int] = {}                   # email -> how often dropped (a take() under way sees it)
         self._near: dict[str, tuple] = {}                   # unit -> (the clear's time, email, fixes in a row at its station)
+        # unit -> (email, device, time): the first of a run of fixes at its firehouse, the latest one near it, and the
+        # first of a run away from it. In memory only: a departure this hub didn't see is none.
+        self._first: dict[str, tuple] = {}
+        self._last_near: dict[str, tuple] = {}
+        self._away: dict[str, tuple] = {}
         self._done: tuple | None = None                     # (state_rev, {unit id: the clear's time}) as read from meta
         self._epoch = 0                                     # moves with every Settings change (prune): see keep()
         self._rows: tuple | None = None                     # (key, units by name, open incidents, clears, quarters)
@@ -127,7 +161,8 @@ class Rigs:
         at: only if the fix of that time is still the one held (a choice changed since it was read: None)."""
         epoch, dropped = self._epoch, dict(self._forgot)          # read first: a change after this shows next time
         t = self._tied().get(unit)
-        if t is None or not t[1] or not self.cad.may_write() or not self.sharing(unit).on:
+        if (t is None or not t[1] or not self.cad.may_write() or not self.sharing(unit).on
+                or not self._counting(unit, t[0], t[1])):
             return None
         if at is not None:
             with self._lock:
@@ -168,6 +203,7 @@ class Rigs:
             raise FixRefused("other_phone", f"another phone stands in for {row['rig_unit']}")
         return row
 
+    @_alone
     def choose_phone(self, email: str, device: str) -> None:
         if not isinstance(device, str) or not 0 < len(device) <= MAX_DEVICE_ID:
             raise ValueError("device: the device's id")
@@ -177,21 +213,27 @@ class Rigs:
         self._tapped(row["id"])                                 # first: no fix gets in between the tap and its time
         if row["rig_phone"] != device:
             self._drop(row["email"])                            # the other phone's place goes first
+            self._unmark(row["id"])                             # ... and it must be seen at the firehouse itself
             self._write(row, "rig_phone", device, "rig phone", "chosen" if row["rig_phone"] else "",
                         "another phone" if row["rig_phone"] else "chosen")
         if row["rig_out"]:
             self._write(row, "rig_out", "", "rig sharing", "not in the rig", "on")
+        self._said({**row, "rig_phone": device})
 
+    @_alone
     def free_phone(self, email: str, device: str) -> None:
         row = self._row(email)
         if row is None or not device or row["rig_phone"] != device:
             return                                              # another of their devices: the rig's stays
         self._drop(row["email"])
+        self._unmark(row["id"])
         self._write(row, "rig_phone", "", "rig phone", "chosen", "", was=device)
 
+    @_alone
     def not_in_rig(self, email: str, device: str) -> None:
         row = self._chosen(email, device)
         self._drop(row["email"])
+        self._unmark(row["id"])
         r = self.cad.store.one("SELECT MAX(a.id) AS id FROM assignments a JOIN units u ON u.id = a.unit_id "
                                f"WHERE u.name = ? AND NOT {assumed('a')}", (row["rig_unit"],))
         mark = str(r["id"] or 0)
@@ -324,6 +366,165 @@ class Rigs:
             return RETURN_MAX_S
         return min(eta.return_window_s([clear["lon"], clear["lat"]], home, self.cad.eta), RETURN_MAX_S)
 
+    # -- seen at the firehouse (#1384) --------------------------------------------------------------------------
+
+    def _marks(self) -> dict:
+        try:
+            doc = json.loads(self.cad.store.meta_get(AT_KEY) or "{}")
+            return doc if isinstance(doc, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def _mark_put(self, unit_id: int, mark: dict | None) -> None:
+        if not self.cad.may_write():
+            return
+        with self._home:
+            doc = self._marks()
+            if mark is None and str(unit_id) not in doc:
+                return
+            doc.pop(str(unit_id), None)
+            if mark is not None:
+                doc[str(unit_id)] = mark
+            self.cad.store.meta_put(AT_KEY, json.dumps(doc))
+
+    def _unmark(self, operator_id: int) -> None:
+        for unit_id, mark in self._marks().items():
+            if isinstance(mark, dict) and mark.get("who") == operator_id:
+                self._mark_put(int(unit_id), None)
+
+    def _mark(self, unit: str, operator_id: int, device: str) -> dict | None:
+        """This device's mark for the unit, while the share it was made in goes on; else None (anything that can't be
+        told: None)."""
+        u = self._board(self.cad.clock())[0].get(unit)
+        mark = self._marks().get(str(u["id"])) if u else None
+        try:
+            if (mark["who"], mark["device"], mark["unit"]) != (operator_id, device, unit):
+                return None
+            if mark["at"] < self._taps().get(SWITCHED, 0.0) or not self._unbroken(u, float(mark["at"])):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        return mark
+
+    def _unbroken(self, u: dict, since: float) -> bool:
+        """Has the unit's share gone on without a break since then? Read from the CAD, so that an end nobody was
+        looking at (no fix in between, a handover) is still one. Whether it is on now is sharing()'s."""
+        rows = self.cad.store.q(
+            "SELECT a.assigned_at, a.enroute_at, a.onscene_at, a.cleared_at, i.lat, i.lon FROM assignments a "
+            "JOIN incidents i ON i.id = a.incident_id WHERE a.unit_id = ? AND (a.cleared_at IS NULL OR a.cleared_at >= ?) "
+            f"AND NOT {assumed('a')} ORDER BY a.assigned_at, a.id", (u["id"], since - RETURN_MAX_S))
+        if not rows or rows[0]["assigned_at"] > since:
+            return False
+        clears = [r["cleared_at"] for r in rows if r["cleared_at"] is not None]
+        for a, b in zip(rows, rows[1:] + [None]):
+            end = a["cleared_at"]
+            if (end if end is not None else self.cad.clock()) - a["assigned_at"] >= ON_CALL_MAX_S:
+                return False
+            if b is None or b["assigned_at"] <= since or end is None or b["assigned_at"] <= end:
+                continue
+            unmoved = (a["enroute_at"] is None and a["onscene_at"] is None and end - a["assigned_at"] <= TAKEN_BACK_S)
+            if unmoved or b["assigned_at"] - end >= self._way_home_s(u, a):
+                return False                                    # it was home (or never left) before the next call
+        q = self.cad.eta.quarters_status
+        for r in self.cad.store.q(
+                "SELECT new_status, at FROM unit_history h WHERE unit_id = ? AND at > ? AND NOT EXISTS (SELECT 1 FROM "
+                "full_rigs f JOIN assignments a ON a.id = f.assignment_id WHERE f.taken_at = h.at AND "
+                "a.unit_id = h.unit_id)", (u["id"], since)):
+            if self.cad.lists.role(r["new_status"]) == "oos":
+                return False
+            if q and r["new_status"] == q and not any(abs(r["at"] - c) <= mapview.QUARTERS_GRACE_S for c in clears):
+                return False                                    # reported back in quarters
+        return True
+
+    def _counting(self, unit: str, email: str, device: str) -> bool:
+        row = self._row(email)
+        mark = self._mark(unit, row["id"], device) if row else None
+        return bool(mark and mark.get("counts") is True)
+
+    def _assignment(self, unit_id: int) -> dict | None:
+        """The one it is on, else the one it is coming back from; `out`: when it went en route, else on scene."""
+        r = self.cad.store.one(
+            "SELECT a.incident_id, a.assigned_at, a.enroute_at, a.onscene_at FROM assignments a WHERE a.unit_id = ? "
+            f"AND NOT {assumed('a')} ORDER BY a.cleared_at IS NULL DESC, a.assigned_at DESC, a.id DESC LIMIT 1",
+            (unit_id,))
+        if r is None:
+            return None
+        return {**r, "out": r["enroute_at"] if r["enroute_at"] is not None else r["onscene_at"]}
+
+    def _run(self, runs: dict, unit: str, who: tuple, at: float, not_before: float) -> float | None:
+        """One more fix of a run: the run's first time once there are FOLLOW_FIXES (2) of them, else None."""
+        first = runs.get(unit)
+        if (first is None or first[:2] != who or first[2] < not_before
+                or at - first[2] > mapview.POSITION_MAX_AGE_S):
+            runs[unit] = (*who, at)
+            return None
+        # (the same fix sent again, its age worked out anew, is not a second one)
+        return first[2] if at - first[2] >= FOLLOW_BETWEEN_S else None
+
+    def _arrive(self, unit: str, row: dict, pos: dict, not_before: float, now: float) -> bool:
+        """Does the chosen device stand for the unit with this fix? Follows it from the firehouse until it does."""
+        u = self._board(now)[0][unit]
+        mark = self._mark(unit, row["id"], row["rig_phone"])
+        if mark and mark.get("counts") is True:
+            return True
+        a = self._assignment(u["id"])
+        if a is None:
+            return False
+        if mark and mark.get("call") != a["assigned_at"]:       # another call before it ever counted
+            mark = None
+        who, at, out = (row["email"], row["rig_phone"]), pos["at"], a["out"]
+        houses = [f["ll"] for f in self.cad.firehouses if not u.get("station") or f["name"] == u["station"]]
+        if not houses:
+            return False
+        metres = min(eta.haversine_km([pos["lon"], pos["lat"]], ll) for ll in houses) * 1000.0
+        if mark is None:
+            self._mark_put(u["id"], None)                       # (an ended share's, or an earlier call's)
+            self._last_near.pop(unit, None)
+            self._away.pop(unit, None)
+            if metres > FOLLOW_AT_M:
+                self._first.pop(unit, None)
+                return False
+            first = self._run(self._first, unit, who, at, not_before)
+            if first is not None:
+                self._first.pop(unit, None)
+                self._last_near[unit] = (*who, at)
+                self._mark_put(u["id"], {"who": row["id"], "device": row["rig_phone"], "unit": unit,
+                                         "call": a["assigned_at"], "at": now, "counts": False, "seen": first})
+            return False
+        if metres <= FOLLOW_AWAY_M:
+            gone = "left" in mark or unit in self._away
+            self._last_near[unit] = (*who, at)
+            self._away.pop(unit, None)
+            if metres <= FOLLOW_AT_M and gone:                  # back: it has not left
+                self._mark_put(u["id"], {**{k: v for k, v in mark.items() if k != "left"}, "seen": at})
+            return False
+        left = self._run(self._away, unit, who, at, not_before)
+        if left is None:
+            return False
+        near = self._last_near.get(unit)
+        if "left" not in mark and near and near[:2] == who and 0 <= left - near[2] <= FOLLOW_GAP_S:
+            mark = {**mark, "left": left}
+            self._mark_put(u["id"], mark)
+        # by itself only with an en route time: on scene alone doesn't say when it left. Read afresh each time, so one
+        # entered later, and earlier than the phone got there, makes it late.
+        went = a["enroute_at"]
+        with_it = (went is not None and "left" in mark and mark.get("seen", went + 1) <= went
+                   and abs(mark["left"] - went) <= FOLLOW_WENT_OUT_S)
+        if out is None or not (with_it or mark.get("tap")):
+            return False
+        self._mark_put(u["id"], {**mark, "counts": True})
+        return True
+
+    def _said(self, row: dict) -> None:
+        """The person's tap on their chosen phone: their word, when the phone was seen at the firehouse and the rig is
+        out. (At any other time it says nothing.)"""
+        unit = row["rig_unit"]
+        u = self._board(self.cad.clock())[0].get(unit)
+        mark = self._mark(unit, row["id"], row["rig_phone"]) if u else None
+        a = self._assignment(u["id"]) if mark else None
+        if a and a["out"] is not None and mark.get("call") == a["assigned_at"]:
+            self._mark_put(u["id"], {**mark, "tap": True})
+
     # -- fixes in -----------------------------------------------------------------------------------------------
 
     def take(self, fix: dict, by: str, device: str) -> dict:
@@ -342,8 +543,18 @@ class Rigs:
         if not share.on or not self.cad.may_write():        # a fenced (standby) task takes nothing
             raise FixRefused("not_sharing", f"{unit} is not sharing its location ({share.reason})")
         pos = self._clean(fix, unit, now)
-        if pos["at"] < self._not_before(row["id"], unit, share.reason, now):
+        not_before = self._not_before(row["id"], unit, share.reason, now)
+        if pos["at"] < not_before:
             raise FixRefused("too_old", "taken before this sharing began")
+        with self._home:                                        # (_alone: from the look to the mark's write)
+            if self._forgot.get(email, 0) != forgot:
+                raise FixRefused("not_sharing", f"{unit} is not sharing its location")
+            row = self._chosen(email, device)                   # as they are now: a tap may have just gone by
+            if not self.sharing(unit, now).on:
+                raise FixRefused("not_sharing", f"{unit} is not sharing its location")
+            counts = self._arrive(unit, row, pos, not_before, now)
+        if not counts:                                          # nothing but the mark changes: it ends no trip either
+            raise FixRefused("not_at_station", f"{unit}: this phone has not been at the firehouse on this call yet")
         with self._lock:
             if self._forgot.get(email, 0) != forgot:        # its device was revoked while this was being checked
                 raise FixRefused("not_sharing", f"{unit} is not sharing its location")
@@ -393,6 +604,7 @@ class Rigs:
         with self._lock:
             self._held.pop((unit, SOURCE), None)
             self._near.pop(unit, None)
+        self._mark_put(u["id"], None)
         raise FixRefused("not_sharing", f"{unit} is not sharing its location (in_quarters)")
 
     def _clean(self, fix: dict, unit: str, now: float) -> dict:
@@ -446,7 +658,8 @@ class Rigs:
         for key, value in held:
             (unit, source), (pos, email, device) = key, value
             if now - pos["at"] > mapview.POSITION_MAX_AGE_S or (source == SOURCE and not (
-                    leader and ties.get(unit, ("", ""))[:2] == (email, device) and self._sharing(unit, now, on, ties).on)):
+                    leader and ties.get(unit, ("", ""))[:2] == (email, device) and self._sharing(unit, now, on, ties).on
+                    and self._counting(unit, email, device))):
                 gone.append((key, value))
                 continue
             order = (not mapview.stale_position(pos, now), RANK.get(source, FEED_RANK), pos["at"])
@@ -467,8 +680,13 @@ class Rigs:
         self._epoch += 1
         self.positions()
 
+    @_alone
     def forget(self, email: str) -> None:
-        self._drop((email or "").strip().lower())
+        email = (email or "").strip().lower()
+        self._drop(email)
+        r = self.cad.store.one("SELECT id FROM operators WHERE email = ?", (email,)) if email else None
+        if r:
+            self._unmark(r["id"])
 
     def _drop(self, email: str) -> None:
         if not email:
@@ -479,3 +697,6 @@ class Rigs:
                 del self._held[key]
                 self._jump.pop(key[0], None)
                 self._near.pop(key[0], None)
+            for runs in (self._first, self._last_near, self._away):
+                for unit in [u for u, v in runs.items() if v[0] == email]:
+                    del runs[unit]

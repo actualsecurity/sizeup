@@ -6,7 +6,7 @@ properties:
     description: "False: stop sending and stop the phone's location updates."
   unit_id:
     type: [string, "null"]
-    description: "The unit the person is tied to; null when to none."
+    description: "The unit the person is tied to, or for a choice (#1380) the rig picked; null when neither."
   kept:
     type: boolean
     description: >
@@ -16,9 +16,17 @@ properties:
     type: string
     description: >
       Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig |
-      no_phone | other_phone (false). A client goes by `share` and reads an unknown reason as none.
+      no_phone | other_phone (false); with response_location also standby (true), no_firehouse | getting_other | too_long
+      (false). A client goes by `share` and reads an unknown reason as none.
   every_s:
     type: number
     exclusiveMinimum: 0
     description: "With share true, not required: send no oftener than this while moving (5 when left out)."
+  phase:
+    type: string
+    enum: [on_way, at_firehouse, left, in_rig]
+    description: "Only for a choice (#1380): as MyRig's."
+  ask:
+    type: boolean
+    description: "Only for a choice: as MyRig's."
   server_time: {type: number}

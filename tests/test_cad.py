@@ -483,14 +483,14 @@ def test_accepting_a_queued_page_routes_by_class():
     assert texts(cad, q["id"])[-1].startswith("Accepted as") and "(non-emergency): Notification" in texts(cad, q["id"])[-1]
 
 
-def test_non_emergency_events_get_no_dispatch_but_can_have_units():
+def test_notices_get_no_dispatch_but_can_have_units():
     cad = make_cad()
     iid = cad.create({"type": "NOTIF", "subtype": "WATER", "address": "10 Grove St", "remarks": "hydrant OOS"})["id"]
     r = cad.recommend(iid, {})
-    assert r["units"] == [] and r["note"].startswith("Non-emergency:")
+    assert r["units"] == [] and r["note"].startswith("Notice:")
     e60 = uid(cad, "E60")
     for fn in (cad.dispatch, cad.preview):
-        with pytest.raises(CadError, match="Non-emergency"):
+        with pytest.raises(CadError, match="Notice"):
             fn(iid, {"unit_ids": [e60], "operator": "JD"})
     cad.attach(iid, {"unit_ids": [e60], "operator": "JD"})
     inc = cad.store.full(iid)

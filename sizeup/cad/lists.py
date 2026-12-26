@@ -88,7 +88,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_PATH = ROOT / "data" / "cad_lists.json"
 ROLES = ("free", "oos", "dispatched", "enroute", "onscene")
-EVENT_STATUSES = ("queued", "pending", "open", "active", "closed", "dismissed")   # open: non-emergency, no units
+EVENT_STATUSES = ("queued", "pending", "open", "active", "closed", "dismissed")   # open: a notice with no units (a label)
 CLASSES = ("emergency", "non-emergency")
 NOTICE_CLASSES = ("notice", "call")          # event_notice: shown apart as a Notice, or among the calls (#1349)
 CODE = re.compile(r"[A-Z0-9][A-Z0-9_\-]{0,23}")                  # types, subtypes, new unit codes
@@ -321,7 +321,8 @@ class Lists:
     def subtypes_named(self, typ: str, text: str) -> tuple[str, ...]:
         """The subtypes of one of our types a page's words name ("... for a sprinkler" -> SPRINK under a type that
         allows it): each allowed subtype's name, or its code when that is a word of 4 letters or more, as whole words
-        (a plural too). Never another type's."""
+        (a plural too). Never another type's. WATER beside another is dropped: "a water condition from a sprinkler" is
+        the sprinkler call."""
         t = " " + " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split()) + " "
         subs = self.subtypes_for(typ) if typ in self.type_codes else ()
         out = []
@@ -331,7 +332,7 @@ class Lists:
                 forms.add(s.lower())
             if any(f and re.search(rf" {re.escape(f)}(?:e?s)? ", t) for f in forms):
                 out.append(s)
-        return tuple(out)
+        return tuple(s for s in out if s != "WATER" or len(out) == 1)
 
     def map_gaps(self) -> list[str]:
         """What the type -> subtype map is missing: an active type with no entry (it takes no subtype
@@ -396,11 +397,14 @@ class Lists:
         return True
 
     def is_notice(self, typ: str, subtype: str = "", emergency: bool = False) -> bool:
-        """An event nobody responds to, shown apart from the calls (#1349): TYPE/SUBTYPE, then */SUBTYPE, then TYPE in
+        """The three kinds of event, decided here: an emergency; a notice (True: nobody responds to it, shown apart from
+        the calls, attach only, #1349); else a non-emergency call, which is dispatched and worked like any call (only its
+        phone alerts are never critical and the full department rule is off). Ask Store.notice for an event: it also
+        counts an emergency page on it. TYPE/SUBTYPE, then */SUBTYPE, then TYPE in
         event_notice; not listed = a call. Never an emergency event, whatever its type says, and never a type that is
         itself an emergency now (event_class): Settings shows the tick off for those, so a rule stored earlier waits,
-        unused, until the type is non-emergency again. Only where it is shown:
-        nothing about dispatching or alerting reads this (is_notification is another thing)."""
+        unused, until the type is non-emergency again. (is_notification is another thing:
+        what automation puts units on.)"""
         if emergency or self.is_emergency(typ, subtype):
             return False
         for k in ([key(typ, subtype), f"*/{subtype}"] if subtype else []) + [typ]:

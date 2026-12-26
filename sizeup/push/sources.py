@@ -54,6 +54,7 @@ class Alert:
     raised: float = 0.0                 # when the escalation happened, 0: not known
     tell: bool = False                  # still told though ended: a cleared alarm heard, a page matched to its call
     newest: float = 0.0                 # a pre-alert's newest source (a second one restarts its window)
+    told_only: bool = False             # never a new alert: only what follows one already given (updates, the close)
     first_until: float = 0.0            # a radio alarm: no first alert starts after this (as ntfy's), 0: no limit
     heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
 
@@ -164,6 +165,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 def _dispatches(cad, now: float, since: float) -> list[Alert]:
     rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
+    calls_from = float(cad.store.meta_get("quiet_calls_from") or 0)
     pages = cad.store.page_emergencies([r["id"] for r in rows if not r["emergency"]])   # (the rule notices go by too)
     for r in rows:
         page = pages.get(r["id"])
@@ -174,12 +176,15 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             r = dict(r, paged=None, page_type="", page_subtype="")
         paged = bool(r["paged"])                                 # an emergency page on a non-emergency event
         emergency = bool(r["emergency"]) or paged
-        if not (r["source"] in CALL_SOURCES or emergency):
-            continue
+        # New alerts: the feed's and a page's events, emergencies, and a non-emergency call typed in (never a notice).
+        # Any other row still follows an alert it once gave (a call made a notice, an emergency unticked).
+        told_only = not (r["source"] in CALL_SOURCES or emergency
+                         or (r["created_at"] >= calls_from and not cad.store.notice(r["id"])))
         aid, born = f"dispatch:{r['id']}", float(r["created_at"])
         survivor = _survivor(cad, r["id"]) or _nested_in(cad, r, now)
         if survivor:
-            out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}"))
+            out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}",
+                             told_only=told_only))
             continue
         # it counts from when it happened
         upgraded = float((r["paged"] if paged else r["upgraded"]) or 0) if emergency else 0.0
@@ -197,7 +202,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
-                         quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded))
+                         quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded,
+                         told_only=told_only))
     return out
 
 
