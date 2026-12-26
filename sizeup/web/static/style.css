@@ -434,6 +434,8 @@
     background: color-mix(in srgb, var(--c) 16%, transparent);
   }
   :where(.chip.dashed) { border-style: dashed; }
+  /* a rig only assumed on its call (the full department rule, cad.js lighter()): an outline, no fill */
+  :where(.chip.st.asm) { color: var(--text-2); font-weight: 400; background: transparent; border-style: dashed; }
   /* pill: a state (connection, transmit, a radio): outlined in the state's color */
   :where(.pill) { color: var(--warn); border-color: currentColor; background: transparent; }
   :where(.pill.ok) { color: var(--ok); }

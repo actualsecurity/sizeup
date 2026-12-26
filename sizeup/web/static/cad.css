@@ -616,6 +616,7 @@
   .ugroup.folded > ol { display: none; }
   .ulist > li.urow { padding: var(--s-1) var(--s-2); border-radius: var(--radius-s); }
   .ulist > li.urow.open { background: var(--hover); }
+  .ulist > li.urow.asm .un, .on-units > li.ou.asm .ouh > b { color: var(--text-2); font-weight: 400; }
   .ulist > li.urow.oos .un { color: var(--dim); text-decoration: line-through; }
   .uh { display: flex; align-items: center; gap: var(--s-2); min-inline-size: 0; min-block-size: var(--ctl-sm); }
   /* Follow on the map (#358): a unit-board row's and an incident's unit row's; on a pointer, shown on hover or focus */
@@ -714,6 +715,7 @@
     background: color-mix(in srgb, var(--st) 12%, var(--raised)); border: var(--bw) solid color-mix(in srgb, var(--st) 40%, var(--line));
     border-inline-start: calc(2 * var(--bw-mark)) solid var(--st); border-radius: var(--radius);
   }
+  body[data-view="dispatch"] .units .ulist > li.urow.asm { background: var(--raised); border-style: dashed; }
   body[data-view="dispatch"] .units .ulist > li.urow.open { grid-column: 1 / -1; background: var(--hover); }
   body[data-view="dispatch"] .units .ulist > li.urow.oos { background: var(--raised); }
   body[data-view="dispatch"] .units .ulist > li.urow.talking { background: color-mix(in srgb, var(--ok) 14%, var(--raised)); }
@@ -725,6 +727,7 @@
     flex: none; white-space: nowrap; block-size: auto; padding: var(--s-0) var(--s-2);
     font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--fg, var(--text)); background: var(--c); border-color: var(--c);
   }
+  body[data-view="dispatch"] .units .ust > .chip.st.asm { color: var(--text-2); background: transparent; }
   body[data-view="dispatch"] .units .ut {
     flex: none; margin-inline-start: auto; min-inline-size: 0; color: var(--text-2);
     font-size: var(--fs-sm); line-height: var(--lh-sm); font-family: var(--mono); font-variant-numeric: tabular-nums;

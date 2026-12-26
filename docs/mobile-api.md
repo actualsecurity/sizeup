@@ -1801,7 +1801,7 @@ hub works `state` out from the status's role in Settings > Lists as it is now: f
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
 unit's `rev`.
 
-**Rigs assumed to be going (spec only).** A full department call puts its department's rigs on as dispatched, before
+**Rigs assumed to be going.** A full department call puts its department's rigs on as dispatched, before
 anything says which went. While nothing does (no en route or on location time, and no status, person, county listing or
 page naming the rig since), the rig is assumed: the console and the app draw it lighter. A unit of a call
 (`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
