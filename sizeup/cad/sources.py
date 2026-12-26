@@ -198,6 +198,7 @@ from pathlib import Path
 from datetime import datetime
 from collections import OrderedDict
 from statistics import median
+from types import SimpleNamespace
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
@@ -207,11 +208,13 @@ from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, s
 from sizeup.cad.store import OPEN, TZ, CadError, assumed
 from sizeup.dispatch import _norm, addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
+from sizeup.incidents import SPLIT_PAGE_S
 from sizeup import addrunit
 from sizeup.geo import houserange
 from sizeup.sources import EXTRA_SHOWN, HEALTH_STATES, SOURCE_ID, TIME_KEYS, FeedEvent, SourceError
 
 PAGING, PAGING_RANK, PAGING_LABEL = "paging", 1000, "Paging"
+PAGE_REPORT_S = 3600.0      # a paging report's clips aired this close to its first_seen (incidents.REPEAT_S, with room)
 FEED_SOURCE = "CAD feed"               # incidents.source of one an external feed made
 DUPLICATE = "DUPLICATE"                # the disposition an incident a feed merged away closes with (_merge)
 PAGE_SOURCE = "60 Control page"
@@ -291,6 +294,7 @@ CREATE TABLE IF NOT EXISTS source_reports (
   PRIMARY KEY (source, ref)
 );
 CREATE INDEX IF NOT EXISTS source_reports_incident ON source_reports(incident_id);
+CREATE INDEX IF NOT EXISTS source_reports_paged ON source_reports(first_seen) WHERE source = 'paging';  -- (call_pages)
 CREATE TABLE IF NOT EXISTS manual_edits (     -- a person set this field: a feed only notes its own (#297)
   incident_id INTEGER NOT NULL,
   field TEXT NOT NULL,                  -- type | location | pin
@@ -3759,7 +3763,11 @@ class Sources:
         r = self._best_feed(inc["id"])
         if r is None:
             return False
-        e = self._evidence(inc, json.loads(r["data"] or "{}"), location, rec, cross=False)
+        return self._says_another(self._evidence(inc, json.loads(r["data"] or "{}"), location, rec, cross=False))
+
+    @staticmethod
+    def _says_another(e: pagematch.Evidence) -> bool:
+        """_vetoed's rules on the evidence already weighed."""
         if e.emergency:
             return True                                      # units alone, and another emergency said
         # mutual aid: never over our own number, nor when the county lists a unit the page names (it may keep the
@@ -4783,10 +4791,14 @@ class Sources:
         for r in self.store.q(f"SELECT DISTINCT card_id FROM page_merges WHERE nested = 1 AND into_id IN ({marks})",
                               list(ids)):
             try:
-                cards.append(self.store.incident(r["card_id"]))
+                card = self.store.incident(r["card_id"])
+                self.merge_state([card])                     # (one at a time: a report that can't be read, its alone)
             except CadError:
                 continue
-        self.merge_state(cards)
+            except Exception as e:  # noqa: BLE001 - that card only
+                self.log(f"incident sources: call pages: {errkind(e)}")
+                continue
+            cards.append(card)
         for c in cards:
             into = (c.get("nested_in") or {}).get("into")
             if into in ids:
@@ -4803,9 +4815,13 @@ class Sources:
             f"SELECT id, source_ref FROM incidents WHERE source = ? AND id IN ({marks})", (PAGE_SOURCE, *holders))}
         for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE +source = ? AND incident_id IN "
                               f"({marks}) ORDER BY first_seen", (PAGING, *holders)):
-            d = json.loads(r["data"] or "{}")
-            said = str((d.get("f") or {}).get("type") or "") if d.get("type_heard") not in ("", None, "Unknown") else ""
-            clips = [str(x) for x in d.get("pages") or ()]
+            try:
+                d = json.loads(r["data"] or "{}")
+                said = str((d.get("f") or {}).get("type") or "") if d.get("type_heard") not in ("", None, "Unknown") else ""
+                clips = [str(x) for x in d.get("pages") or ()]
+            except (ValueError, TypeError, AttributeError) as e:     # that report only: its clips by their links
+                self.log(f"incident sources: call pages: report: {errkind(e)}")
+                continue
             for x in clips:
                 heard[x] = said or heard.get(x, "")
             reported.setdefault(r["incident_id"], set()).update(clips)
@@ -4815,17 +4831,32 @@ class Sources:
         def its_own(r) -> bool:                              # put on it as a page, or by a person, or in its report
             return r["why"] in ("page", "manual") or r["id"] in reported.get(r["incident_id"], ())
 
-        # linked some other way only (the words named its address): not listed where the clip is another event's page
-        loose = sorted({r["id"] for r in rows if r["incident_id"] not in inside and not its_own(r)})
+        # linked some other way only (the words named its address), on the call or on a card inside it: listed only
+        # when it can be told to be this call's page (_loose_page_fits), never when it is another event's page
+        loose = {r["id"]: r["start"] for r in rows if not its_own(r)}
         elsewhere: dict[str, set] = {}
         if loose:
-            given = json.dumps(loose)
-            for r in self.store.q(
+            given, timed = json.dumps(list(loose)), json.dumps(list(loose.items()))
+            for r in self.store.q(                           # (only the reports of that clip's own time, by index)
                     "SELECT traffic_id AS clip, incident_id FROM radio_links WHERE why = 'page' AND traffic_id IN "
-                    "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM source_reports s, "
-                    "json_each(s.data, '$.pages') j WHERE s.source = ? AND s.incident_id IS NOT NULL AND j.value IN "
-                    "(SELECT value FROM json_each(?))", (given, PAGING, given)):
+                    "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM json_each(?) c CROSS "
+                    "JOIN source_reports s INDEXED BY source_reports_paged ON s.source = 'paging' AND s.first_seen BETWEEN "
+                    "json_extract(c.value, '$[1]') - ? AND json_extract(c.value, '$[1]') + ? CROSS JOIN "
+                    "json_each(CASE WHEN json_valid(s.data) THEN s.data ELSE '{}' END, '$.pages') j WHERE "
+                    "s.incident_id IS NOT NULL AND j.value = json_extract(c.value, '$[0]')",
+                    (given, timed, PAGE_REPORT_S, PAGE_REPORT_S)):
                 elsewhere.setdefault(str(r["clip"]), set()).add(r["incident_id"])
+
+        def listed(r, call: int) -> bool:
+            if its_own(r):
+                return True
+            if elsewhere.get(r["id"], set()) - {call, r["incident_id"]}:
+                return False
+            try:
+                return self._loose_page_fits(r, rows)
+            except Exception as e:  # noqa: BLE001 - it can't be told: left out, the others listed
+                self.log(f"incident sources: call pages: {errkind(e)}")
+                return False
 
         def rank(r) -> int:                                  # which of two links of one clip is told
             return 1 if r["incident_id"] in inside else 0 if its_own(r) else 2
@@ -4835,7 +4866,7 @@ class Sources:
         for r in sorted(rows, key=lambda r: (rank(r), r["start"], r["id"])):
             card = r["incident_id"] if r["incident_id"] in inside else None
             call = inside.get(r["incident_id"], r["incident_id"])
-            if (call, r["id"]) in seen or (rank(r) == 2 and elsewhere.get(r["id"], set()) - {call}):
+            if (call, r["id"]) in seen or not listed(r, call):
                 continue
             seen.add((call, r["id"]))
             out.setdefault(call, []).append({
@@ -4850,6 +4881,42 @@ class Sources:
             for p in pages:
                 del p["clip"]
         return out
+
+    def _loose_page_fits(self, r: dict, rows: list[dict]) -> bool:
+        """A page row (comms.page_rows) on an incident by its words alone: is it that incident's page? As paging
+        decides it: ours is by the tones only (#80), and another town is another call (_vetoed; the tones' towns:
+        _nest_different). Our tones: unless its words say another call. Tones nobody named: only when its words put
+        it in the call's own town. No tones: talk, not a page. The voice half of our tones-only page on the incident
+        (app.py SPLIT_PAGE_S) is our page."""
+        iid = r["incident_id"]
+        ours = r["page"] == "ours"
+        tones = r["tones"]
+        if not ours:
+            half = next((h for h in rows if h["incident_id"] == iid and h["why"] == "page" and h["page"] == "ours"
+                         and h["status"] == "no_voice" and h["channel"] == r["channel"]
+                         and 0 <= r["start"] - h["end"] < SPLIT_PAGE_S), None)
+            if half is not None:
+                ours, tones = True, half["tones"]
+            elif r["page"] != "unknown":
+                return False
+        self._towns()
+        inc = self.store.incident(iid)
+        best = self._best_feed(iid)
+        d = json.loads(best["data"] or "{}") if best else {}
+        text = r.get("fixed_text") or r.get("text") or ""
+        location = parse(text).location or ""
+        names = [n for t in tones if ours and t.get("ours") and not t.get("other_page") for n in t.get("names") or ()]
+        towns = self.cad._page_towns(SimpleNamespace(tone_departments=names)) if names else ()
+        rec = {"lines": [text], "towns": list(towns), "units": [], "f": {}}
+        if self._says_another(self._evidence(inc, d, location, rec, cross=False)):
+            return False
+        ft = _town(str(d.get("location") or "")) or _town(match_address(inc)) or _town(inc["address"] or "")
+        said = {*self._said_towns(text, [*towns, *([ft] if ft else [])])[0],
+                *([_town(location)] if _town(location) else [])}
+        if not ours:
+            return bool(ft) and said == {ft}
+        mine = {str(t).lower() for t in towns}
+        return not (ft and mine and ft not in mine and ft not in said)   # a town our tones aren't for, unsaid
 
     def merge_state(self, incs: list[dict]) -> None:
         """Each page card's merge (decorate): merge_offer {into, ref, address, why} on a queued one the score offered

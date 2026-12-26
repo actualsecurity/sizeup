@@ -30,6 +30,7 @@ from typing import Callable
 from sizeup.dispatch import Dispatch
 from sizeup.radio.tones import base_name
 
+SPLIT_PAGE_S = 30.0      # voice this soon after a tones-only page for us = that page's voice
 REPEAT_S = 300          # same location paged again within 5 min = the repeat
 QUIET_CLOSE_S = 3600    # an hour with no page or traffic -> closed
 HISTORY = 50
