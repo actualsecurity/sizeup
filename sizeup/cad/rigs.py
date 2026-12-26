@@ -76,6 +76,7 @@ FOLLOW_PICK_S = 3600.0            # a pick that never reached "in the rig"
 FOLLOW_ASK_S = 900.0              # an unanswered question after leaving
 FOLLOW_APART_M = 300.0            # two phones in one rig too far apart
 FOLLOW_SCENE_M = 500.0            # from the call with the rig on scene
+FOLLOW_YES_M = 1000.0             # a yes given before the rig was out: from both its station and the call
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
 
@@ -202,7 +203,7 @@ class Rigs:
         self._arrived: dict[str, float] = {}                # unit -> when its last fix arrived (our clock)
         self._jump: dict[str, dict] = {}                    # unit -> a refused jump, waiting for a second to agree
         self._forgot: dict[str, int] = {}                   # email -> how often dropped (a take() under way sees it)
-        self._near: dict[str, tuple] = {}                   # unit -> (the clear's time, email, fixes in a row at its station)
+        self._near: dict[tuple, tuple] = {}                 # (unit, email) -> (the clear's time, fixes in a row at its station)
         self._runs = Departures()                           # by unit, who: (email, device)
         self.choice = None                                  # follow.Follow, with `response_location`
         self._done: tuple | None = None                     # (state_rev, {unit id: the clear's time}) as read from meta
@@ -628,8 +629,12 @@ class Rigs:
         if share.reason == "returning":
             self._at_home(unit, email, pos, now)
         else:
-            self._near.pop(unit, None)
+            self._left_station(unit)
         return dict(pos)
+
+    def _left_station(self, unit: str) -> None:
+        for key in [k for k in self._near if k[0] == unit]:
+            del self._near[key]
 
     def _at_home(self, unit: str, email: str, pos: dict, now: float) -> None:
         """A device at its own station is in quarters, whatever the status says: on the way back, HOME_FIXES in a row
@@ -639,11 +644,11 @@ class Rigs:
         clear = clears.get(u["id"])
         home = next((f["ll"] for f in self.cad.firehouses if f["name"] == u.get("station")), None)
         if not clear or home is None or eta.haversine_km([pos["lon"], pos["lat"]], home) > mapview.AT_HOME_KM:
-            self._near.pop(unit, None)
+            self._near.pop((unit, email), None)
             return
-        was = self._near.get(unit)
-        n = was[2] + 1 if was and was[:2] == (clear["cleared_at"], email) else 1
-        self._near[unit] = (clear["cleared_at"], email, n)
+        was = self._near.get((unit, email))                 # per phone: two in one rig may take turns
+        n = was[1] + 1 if was and was[0] == clear["cleared_at"] else 1
+        self._near[unit, email] = (clear["cleared_at"], n)
         if n < HOME_FIXES:
             return
         with self._home:                                    # two rigs home at once: neither's mark is lost
@@ -654,7 +659,7 @@ class Rigs:
             self._done = None
         with self._lock:
             self._held.pop((unit, SOURCE), None)
-            self._near.pop(unit, None)
+            self._left_station(unit)
         self._mark_put(u["id"], None)
         raise FixRefused("not_sharing", f"{unit} is not sharing its location (in_quarters)")
 
@@ -748,5 +753,5 @@ class Rigs:
             for key in [k for k, v in self._held.items() if v[1] == email]:
                 del self._held[key]
                 self._jump.pop(key[0], None)
-                self._near.pop(key[0], None)
+                self._near.pop((key[0], email), None)
             self._runs.drop(lambda who: who[0] == email)

@@ -100,8 +100,11 @@ class Follow:
                          (*key, json.dumps(mark))))
 
     def _said_no(self, person: str, unit: int, incident: int) -> bool:
-        return self._one("SELECT 1 FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",
-                         (person, str(unit), incident)) is not None
+        """"Not in the rig" for this call, whichever of its cards it was said on."""
+        cards = self._family(incident)
+        marks = ",".join("?" * len(cards))
+        return self._one(f"SELECT 1 FROM responder_follow_no WHERE person = ? AND unit = ? AND incident IN ({marks})",
+                         (person, str(unit), *cards)) is not None
 
     # -- who and what ---------------------------------------------------------------------------------------------
 
@@ -144,6 +147,11 @@ class Follow:
 
     def _family(self, iid: int) -> set[int]:
         return {iid, *self.responders.calls.family(iid)[1]}
+
+    def _same_call(self, mark: dict, incident: int) -> bool:
+        """Is this call the mark's (picked for it, or moved to it by a yes), cards joined or parted since included."""
+        cards = self._family(incident)
+        return any(mark[k] in cards or incident in self._family(mark[k]) for k in ("pick", "call"))
 
     def _assignment(self, unit_id: int) -> dict | None:
         return self.rigs._assignment(unit_id)
@@ -213,12 +221,16 @@ class Follow:
         pick = self.picks().get(person)
         if pick and pick["device"] != device:
             pick = None
-        if mark and "ended" in mark:                     # over: only an answer given since starts again
-            if pick is None or pick["acted_at"] <= mark["ended"]:
+        if mark and "ended" in mark:        # over: only an answer given since, or one about another call, starts again
+            if pick is None or (pick["rig"] == str(mark["unit"]) and pick["acted_at"] <= mark["ended"]
+                                and self._same_call(mark, pick["incident"])):
                 return None
             mark = None
         if mark and mark.get("rode"):
-            other = pick and pick["rig"] != str(mark["unit"]) and pick["acted_at"] > mark["picked"]
+            # (a no was for its own call: the same rig picked for another one starts over)
+            other = pick and pick["acted_at"] > mark["picked"] and (
+                pick["rig"] != str(mark["unit"]) or not self._same_call(mark, pick["incident"])
+                and self._said_no(person, mark["unit"], mark["call"]))
             if not other:
                 return self._ridden(key, mark, now)
         if pick is None:
@@ -226,7 +238,7 @@ class Follow:
         unit = self._unit(pick["rig"])
         if unit is None:
             return None
-        if mark and (mark.get("rode") or (mark["pick"], mark["unit"]) != (pick["incident"], unit["id"])):
+        if mark and (mark.get("rode") or mark["unit"] != unit["id"] or not self._same_call(mark, pick["incident"])):
             mark = None
         place, house = self._house(pick["place"], unit)
         picked = mark["picked"] if mark else pick["acted_at"]
@@ -321,7 +333,7 @@ class Follow:
             return None
         return {"unit_id": str(st.unit["id"]), "name": st.unit["name"], "share": st.share, "this_phone": True,
                 "reason": self._reason(st, (person, device)), "by": "choice", "phase": st.phase,
-                **({"ask": True} if st.ask or st.unit["name"] in self._clash and st.phase == "in_rig" else {}),
+                **({"ask": True} if st.ask or st.phase == "in_rig" and self._clashing(st.unit["name"]) else {}),
                 **({"place": st.place} if st.place else {}), "incident_id": str(st.incident)}
 
     def _reason(self, st: Stand, key) -> str:
@@ -382,7 +394,7 @@ class Follow:
         if st.ask and st.mark is not None and "asked" not in st.mark:
             self._save(key, {**st.mark, "asked": now})
         return {"share": st.share, "unit": st.unit["name"], "kept": True, "reason": self._reason(st, key),
-                "phase": st.phase, "ask": st.ask or (st.unit["name"] in self._clash and st.phase == "in_rig")}
+                "phase": st.phase, "ask": st.ask or (st.phase == "in_rig" and self._clashing(st.unit["name"]))}
 
     def _advance(self, key, st: Stand, pos: dict, not_before: float) -> None:
         """What this fix settles."""
@@ -407,6 +419,10 @@ class Follow:
             elif self._scene_far(key, new, unit, pos, not_before):
                 new.update(in_rig=False, asked=now)
                 new.pop("tap", None)
+            elif share.on and not new.get("fed") and self._astray(unit, pos, st.house):
+                a = self._assignment(unit["id"])
+                new.update(in_rig=False, disputed=f"far:{a['assigned_at'] if a else 0}", asked=now)
+                new.pop("tap", None)
             elif share.on:
                 new["fed"] = True
                 if share.reason == "returning":
@@ -430,6 +446,16 @@ class Follow:
                         new["fed"] = True
         if new != mark:
             self._save(key, new)
+
+    def _astray(self, unit: dict, pos: dict, house: list | None) -> bool:
+        """A yes given before the rig was out, looked at once the unit shares: is this phone far from its station and
+        from the call both? Then it isn't the rig's place (#1384), and they are asked again."""
+        r = self.cad.store.one(
+            "SELECT i.lat, i.lon FROM assignments a JOIN incidents i ON i.id = a.incident_id WHERE a.unit_id = ? AND "
+            f"a.cleared_at IS NULL AND NOT {assumed('a')} ORDER BY a.assigned_at DESC", (unit["id"],))
+        near = [ll for ll in (house, [r["lon"], r["lat"]] if r and r["lat"] is not None and r["lon"] is not None else None)
+                if ll is not None]
+        return bool(near) and rig._metres(pos, near) > rig.FOLLOW_YES_M
 
     def _scene_far(self, key, new: dict, unit: dict, pos: dict, not_before: float) -> bool:
         """The rig is on scene and two fixes in a row are far from the call. Notes the dispute in `new`."""
@@ -468,7 +494,8 @@ class Follow:
                 self._write(*writes)
                 self._drop(lambda who: who[0] == person)
                 return
-            self._write(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?", said))
+            self._write(*(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",
+                           (*said[:2], card)) for card in self._family(st.incident)))
             if mark is None:                               # never seen at the firehouse: it says nothing (a second way
                                                            # in, for a crew already out, would start a mark here)
                 return
@@ -486,6 +513,10 @@ class Follow:
                         new["fed"] = False
                 new.update(tap=True, yes=now)
                 _into_rig(new, "their_word", now)
+                if a is not None and a["out"] is not None and self._unit_share(st.unit).on:
+                    new["fed"] = True                  # said with the rig out: their word is enough
+                elif self._open(st.unit["id"]) or not self._unit_share(st.unit).on:
+                    new["fed"] = False                 # said before it: looked at again when it is (_advance)
             elif a is not None and a["out"] is not None:
                 new["tap"] = True
             if new != mark:
@@ -516,15 +547,17 @@ class Follow:
         """unit -> [(since, yes, key, fix)] of the phones that may give its place."""
         units: dict[str, list] = {}
         for key, pos, st in self._current():
-            if st.phase == "in_rig" and self._unit_share(st.unit).on:
+            if st.phase == "in_rig" and st.mark.get("fed") and self._unit_share(st.unit).on:
                 units.setdefault(st.unit["name"], []).append((st.mark.get("since", 0.0), st.mark.get("yes", 0.0), key, pos))
         return units
 
     def _choose(self) -> dict[str, tuple]:
         """unit -> (key, fix) of the phone that gives its place: the first in the rig, or the next while that one is
         quiet. Two fresh ones too far apart: neither, until one says no or says yes."""
-        now, out = self.cad.clock(), {}
-        for unit, got in self._feeding().items():
+        now, out, feeding = self.cad.clock(), {}, self._feeding()
+        for unit in [u for u in self._clash if u not in feeding]:
+            del self._clash[unit]                       # its phones have gone: a later difference is a new one
+        for unit, got in feeding.items():
             got.sort(key=lambda x: (x[0], x[2]))
             fresh = [x for x in got if not mapview.stale_position(x[3], now)]
             apart = any(eta.haversine_km([a[3]["lon"], a[3]["lat"]], [b[3]["lon"], b[3]["lat"]]) * 1000.0
@@ -545,7 +578,15 @@ class Follow:
     def _holders(self) -> dict[str, tuple]:
         return {unit: key for unit, (key, _) in self._choose().items()}
 
+    def _clashing(self, unit: str) -> bool:
+        if unit not in self._clash:
+            return False
+        self._choose()
+        return unit in self._clash
+
     def positions(self) -> dict[str, dict]:
+        if not self._here:
+            self._clash.clear()
         if not self._here or not self.cad.may_write():
             return {}
         return {unit: {k: v for k, v in pos.items() if k != "accuracy"} for unit, (_, pos) in self._choose().items()}

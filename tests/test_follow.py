@@ -13,10 +13,11 @@ from sizeup.api.v1.switches import Switches
 from sizeup.cloud.hubstore import MonitorDb
 from sizeup.follow import Follow
 from tests.test_api_v1_rigs import fits
-from tests.test_rig_location import CALL, T0, Clock, add, call, make, person, status_of, uid
+from tests.test_rig_location import CALL, T0, Clock, add, call, clear_call, make, person, status_of, uid
 
 AVA, BEN, CY = "ava@example.org", "ben@example.org", "cy@example.org"
 P1, P2 = "phone-ava", "phone-ben"
+DONE = "COMPLETE"
 
 
 class Hub:
@@ -475,3 +476,138 @@ def test_a_mark_is_dropped_when_the_share_ends(hub):
     hub.mdb.may_write = was
     hub.f.turn()
     assert '"seen"' not in hub.mdb.db.execute("SELECT doc FROM responder_follow").fetchone()[0]
+
+
+# -- the review of #1404 -----------------------------------------------------------------------------------------------
+
+
+def close(hub, inc, unit="E60"):
+    clear_call(hub.cad, hub.clock, inc, unit, after=60)
+    hub.cad.close(inc["id"], {"disposition": DONE, "operator": "x"})
+
+
+def test_not_in_the_rig_is_for_that_call_only(hub):
+    inc = started(hub)
+    hub.house()
+    hub.ride()
+    hub.f.say(hub.ava, P1, False)
+    close(hub, inc)
+    again = call(hub.cad, "E60")                          # still on the way back
+    hub.clock.t += 5
+    hub.pick(again)
+    mine = hub.mine()
+    assert (mine["share"], mine["incident_id"]) == (True, str(again["id"]))
+    assert hub.house()["kept"] is True
+
+
+def test_an_old_share_ending_late_does_not_swallow_the_next_pick(hub):
+    inc = started(hub)
+    hub.house()
+    hub.ride()
+    again = call(hub.cad, "E61")
+    hub.clock.t += 5
+    hub.pick(again, unit="E60")                           # picked before the old share is seen to end
+    hub.clock.t += 5
+    hub.f._end((hub.ava, P1))
+    assert hub.mine() is not None and hub.mine()["incident_id"] == str(again["id"])
+
+
+def joined(hub, inc):
+    """The call's card joined into another, as a pre-alert's card into the county's (the hub's reading of a page merge,
+    stood in for: which card is whose)."""
+    other = call(hub.cad, "E61")
+    calls = hub.r.calls
+    calls._parent = lambda card: other["id"] if card == inc["id"] else None
+    calls._children = lambda card: [inc["id"]] if card == other["id"] else []
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'dismissed' WHERE id = ?", (inc["id"],))
+        db.execute("UPDATE assignments SET incident_id = ? WHERE incident_id = ?", (other["id"], inc["id"]))
+    return other
+
+
+def test_a_joined_card_keeps_the_mark_of_the_firehouse(hub):
+    inc = started(hub)
+    hub.house()
+    joined(hub, inc)
+    assert hub.mine()["phase"] == "at_firehouse"
+    assert all(p["lat"] is None for p in hub.f.people())
+
+
+def test_a_no_survives_the_cards_being_joined(hub):
+    inc = started(hub)
+    hub.house()
+    hub.f.say(hub.ava, P1, False)
+    other = joined(hub, inc)
+    got = hub.mine()
+    assert got["incident_id"] == str(other["id"]) and (got["share"], got["reason"]) == (False, "not_in_rig")
+    assert hub.at(FAR, after=60)["share"] is False and places(hub) == ({}, [])
+
+
+def test_two_phones_at_the_station_end_the_trip_home(hub):
+    inc = started(hub)
+    hub.yes(who=hub.ben, phone=P2)
+    hub.pick(inc, who=hub.ben, phone=P2)
+    hub.house()
+    hub.house(who=hub.ben, phone=P2)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for north in (400, 700):
+        hub.at(north)
+        hub.at(north, who=hub.ben, phone=P2, after=2)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OL"})
+    hub.clock.t += 60
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "AV"})
+    assert hub.cad.rigs.sharing("E60").reason != "in_quarters" and hub.f._unit_share(hub.f._unit(str(uid(hub.cad, "E60")))).on
+    for _ in range(3):                                    # turn about, never two of one phone in a row
+        hub.at(5, after=60)
+        hub.at(5, who=hub.ben, phone=P2, after=5)
+    assert not hub.f._unit_share(hub.f._unit(str(uid(hub.cad, "E60")))).on
+
+
+def test_an_old_clash_is_forgotten_with_the_phones(hub):
+    inc = started(hub)
+    hub.yes(who=hub.ben, phone=P2)
+    hub.pick(inc, who=hub.ben, phone=P2)
+    hub.house()
+    hub.house(who=hub.ben, phone=P2)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for north in (400, 700):
+        hub.at(north)
+        hub.at(north, who=hub.ben, phone=P2, after=2)
+    hub.at(1500, who=hub.ben, phone=P2, after=20)
+    assert hub.f.positions() == {} and hub.mine()["ask"] is True
+    hub.clock.t += 600                                    # both stop
+    hub.f.turn()
+    assert "ask" not in hub.mine() and not hub.f._clash
+
+
+def dispatched_later(hub):
+    """A pick, the firehouse, away in their own car and "I'm in the rig" before the rig is even dispatched."""
+    inc = call(hub.cad, "E61")
+    hub.clock.t += 5
+    hub.yes()
+    hub.pick(inc, unit="E60")
+    hub.house()
+    hub.at(400)
+    hub.at(700)
+    hub.f.say(hub.ava, P1, True)
+    hub.at(3000, after=200)
+    hub.cad.dispatch(inc["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
+    return inc
+
+
+def test_a_yes_given_away_places_no_rig_from_far_off(hub):
+    dispatched_later(hub)
+    assert hub.f.positions() == {}                        # nothing before a fix is looked at
+    got = hub.at(3000)
+    assert (got["phase"], got["ask"]) == ("left", True) and hub.f.positions() == {}
+    hub.f.say(hub.ava, P1, True)                          # the rig still isn't out: asked again
+    assert hub.at(3000)["ask"] is True and hub.f.positions() == {}
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.f.say(hub.ava, P1, True)
+    assert hub.at(3000)["phase"] == "in_rig" and list(hub.f.positions()) == ["E60"]
+
+
+def test_a_yes_given_away_counts_when_the_phone_is_by_the_station(hub):
+    dispatched_later(hub)
+    got = hub.at(600, after=300)
+    assert got["phase"] == "in_rig" and list(hub.f.positions()) == ["E60"]

@@ -1582,6 +1582,9 @@ asked. A phone that has been seen there is `in_rig` only once it is away from it
   shares again (the status set right, or another call).
 
 A yes after that is the person's word: the same report is not held against them again.
+
+**A yes given before the rig is out** is looked at again when the unit is dispatched: a phone then more than 1 km from
+both its station and the call is not used and is asked again. A yes given with the rig out is taken as said.
 **"Are you in <rig>?"** (`ask: true`). The hub never guesses. Of a phone it has seen at the firehouse, it asks when:
 
 - the phone has left and no en route or on scene status came within 3 minutes, or the rig had been out longer than that
@@ -1661,6 +1664,7 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_ASK_S` | 15 min | an unanswered question after leaving |
 | `FOLLOW_APART_M` | 300 m | two phones in one rig too far apart |
 | `FOLLOW_SCENE_M` | 500 m | from the call with the rig on scene |
+| `FOLLOW_YES_M` | 1 km | a yes given before the rig was out: from both its station and the call |
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
