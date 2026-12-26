@@ -21,7 +21,8 @@ SPOKEN = {"R40": "Rescue 40", "E60": "Engine 60", "TL2": "Tower Ladder 2", "2393
 WORDS = ["{} returning", "{} in service", "{} available", "{} back in service, 1412", "{} returning to quarters",
          "{} returning for more hose", "{} in service at the hydrant", "{} in service shortly", "{} will be in service",
          "{} returning to the scene", "{} responding", "{} on location", "{} in surface", "{} returning. With the saw.",
-         "{} is fine", "{} stand by", "Copy, {}"]
+         "{} is fine", "{} stand by", "Copy, {}", "{} returning 10-4", "{} in service, stretching a line",
+         "{} available in the area", "{} returning now with the extinguisher"]
 TOLD = ["{}, you can go back in service.", "{}, you can go back in service when you're clear.", SENT_BACK,
         "All mutual aid companies are in service.", "{} respond to 412 Sample Road", "{}, are you in service?"]
 

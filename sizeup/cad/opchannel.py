@@ -8,9 +8,12 @@ moved to another Fire/EMS talkgroup: "all units operate on Fire/EMS 31", the uni
                                     the feed's own event for the same call, or units of two calls moved together, each
                                     get it) says to operate on it:
                                     "operate on Fire/EMS 31", "switching to fire 31", "switch to 31", "go to tac 31"; read against
-                                    the talkgroups' own names (Cad.source_rows: the county's Fire/EMS talkgroups)
+                                    the talkgroups' own names (Cad.source_rows: the county's Fire/EMS talkgroups).
+                                    A page also ends with it: "all units Fire 31 31, 10:20" (paged())
                           feed      its external CAD feed's comments or extra "channel" name it ("FIRE/EMS 31")
-                          units     UNITS_MIN of its own units (their radio IDs: the unit rule) heard on it while open
+                          units     UNITS_MIN of its units (their radio IDs: the unit rule) heard on it while open: our
+                                    own, and another department's on it (outside.py: their rig or talker alias, never
+                                    words), those from BEFORE_S before it opened; never a rig on another open incident
                           manual    a person ("+ channel" on the incident's radio card)
                         A dismissed incident never has one; a talkgroup of ours (Fire/EMS 15, the feed's and the status
                         hints' talkgroups) is never one.
@@ -51,13 +54,21 @@ CREATE TABLE IF NOT EXISTS incident_channels (
   PRIMARY KEY (incident_id, talkgroup)
 );
 CREATE INDEX IF NOT EXISTS incident_channels_tg ON incident_channels(talkgroup);
+-- the open calls, for the outside units' reads alone (OPEN_CALLS): "id > 0" is in no other query, so none is steered
+CREATE INDEX IF NOT EXISTS incidents_open_outside ON incidents(id)
+  WHERE status IN ('queued', 'pending', 'active') AND id > 0;
 """
+# FROM these rows first, by their own index: incidents and outside_assignments only ever grow
+OPEN_CALLS = ("incidents i INDEXED BY incidents_open_outside CROSS JOIN outside_assignments a ON a.incident_id = i.id "
+              "AND i.status IN ('queued', 'pending', 'active') AND i.id > 0")
 LEAD_S = 60.0               # its traffic counts from this long before what said it
 TAIL_S = 600.0              # promoted this long after the incident closed
 QUIET_S = 1800.0            # ... and while it was put on, or traffic on it went on the incident, this recently
 MAX_INCIDENTS = 3           # a move said on more of our incidents than this (by their links) isn't about one call
 UNITS_MIN = 2               # this many of the incident's own units heard on a talkgroup (their radios): its channel
 BACKFILL_MAX = 300
+BEFORE_S = 300.0            # outside units' radios count from this long before the incident opened
+SCAN_MAX = 500              # a talkgroup's rows read for them (newest)
 NAMES_TTL_S = 60.0
 SOURCES = ("dispatch", "feed", "units", "manual")
 OPEN = ("queued", "pending", "active")
@@ -196,6 +207,21 @@ def parse(text: str, channels: dict[int, str], strict: bool = True) -> list[int]
                 if toks[j:j + len(nt)] == nt and (toks[j + len(nt)] if j + len(nt) < len(toks) else END) in AFTER:
                     take(tg)
     return out
+
+
+# A page's last words: the channel said twice, then only the time ("all units Fire 31 31, 10:20"), with the mishearings of
+# "Fire" ("finding 3131"). Two digits: the channel's number, doubled.
+PAGED = re.compile(r"\ball\s+units?[\s,.]+(?:fire(?:\s*/?\s*ems)?|finding|find|fine|fires)[\s,.]*(\d{2})[\s,.]*\1"
+                   r"(?:[\s,.]*(?:time(?:\s+out)?\s*)?\d{1,2}[:\s]?\d{2})?[\s.]*$", re.I)
+
+
+def paged(text: str, channels: dict[int, str]) -> list[int]:
+    """The talkgroup a page's last words say to work on (PAGED), when that number is a listed Fire/EMS one."""
+    m = PAGED.search(text or "")
+    if m is None:
+        return []
+    return [tg for tg, name in channels.items()
+            if (n := FIRE_NAME.match(name or "")) and int(n.group(1)) == int(m.group(1))][:1]
 
 
 def _key(s: str) -> str:
@@ -382,7 +408,11 @@ class OpChannels:
         on = rl._units_on(ctx, iid, start)
         if rigs:                                         # a radio we know: its unit's call (as the unit rule), or not this one
             mine = sorted(set(rigs) & on)
-            return ({iid: ("unit", mine[0])}, set()) if mine else ({}, {iid})
+            if mine:
+                return {iid: ("unit", mine[0])}, set()
+            if {_key(x) for x in rigs} & set(self._outside(iid, start)):     # another department's unit on this call
+                return {iid: (WHY, self.name(int(tg)))}, set()
+            return {}, {iid}
         add: dict[int, tuple[str, str]] = {}
         from sizeup.cad.radios import is_dispatcher
         for name in [x.strip() for x in (t.get("unit") or "").split(",") if x.strip()]:
@@ -466,6 +496,8 @@ class OpChannels:
             return []
         names = self.names()
         said = parse(t["text"], names) if names else []
+        if not said and names and t["talkgroup"] is None and t["channel"] in set(self.cad.s.paging):
+            said = paged(t["text"], names)
         if len(said) != 1:
             return []                                    # none, or more than one: not a clear move
         tgs, _fm = self.cad.radiolog._channels()
@@ -479,22 +511,102 @@ class OpChannels:
         return [i["id"] for i in incs if self.assign(i["id"], said[0], "dispatch", float(t["start"]) - LEAD_S, evidence=tid)]
 
     def after_record(self, t: dict, iids: list[int]) -> None:
-        """Comms.record just logged it (linked to iids): our units' radios heard on another talkgroup while on one of
-        ours (UNITS_MIN units: that talkgroup is its channel). A transcript that moves the call: on_text (heard)."""
+        """Comms.record just logged it (linked to iids): units' radios heard on another talkgroup while on one of ours
+        (UNITS_MIN units: that talkgroup is its channel). A transcript that moves the call: on_text (heard)."""
         tid = str(t["id"])
         tg = t.get("talkgroup")
-        if tg is None or not iids or (t.get("system") or sources.COUNTY) != sources.COUNTY or int(tg) in self.ours() \
+        if tg is None or (t.get("system") or sources.COUNTY) != sources.COUNTY or int(tg) in self.ours() \
                 or int(tg) not in self.names():
             return
-        for iid in iids:
-            r = self.store.one("SELECT COUNT(DISTINCT l.unit) AS n, MIN(t.start) AS first FROM radio_links l JOIN radio_traffic t "
-                               "ON t.id = l.traffic_id JOIN incidents i ON i.id = l.incident_id WHERE l.incident_id = ? AND "
-                               f"l.why = 'unit' AND t.talkgroup = ? AND t.system IN ('', ?) AND i.status IN ({','.join('?' * len(OPEN))})",
-                               (iid, int(tg), sources.COUNTY, *OPEN))
-            if r and r["n"] >= UNITS_MIN:
-                have = self.store.one("SELECT 1 FROM incident_channels WHERE incident_id = ? AND talkgroup = ?", (iid, int(tg)))
-                if have is None:
-                    self.assign(iid, int(tg), "units", float(r["first"]) - LEAD_S, evidence=tid)
+        heard = self._radio_keys(t.get("rig"), t.get("unit"))
+        others = self.store.q(f"SELECT DISTINCT a.incident_id, o.code, o.unit FROM {OPEN_CALLS} JOIN outside_units o "
+                              "ON o.id = a.outside_id WHERE a.removed_at IS NULL") if heard else []
+        theirs = [r["incident_id"] for r in others if heard & self._unit_keys(r["code"], r["unit"])]
+        for iid in dict.fromkeys([*iids, *theirs]):
+            self._units_rule(iid, int(tg), tid)
+
+    def after_outside(self, iid: int | None) -> None:
+        """Another department's units were just put on the incident (outside.sync): what they already said counts."""
+        if not iid or not self.names():
+            return
+        inc = self.store.one("SELECT status, created_at FROM incidents WHERE id = ?", (iid,))
+        if inc is None or inc["status"] not in OPEN or not (theirs := self._outside(iid)):
+            return
+        since = min(float(inc["created_at"]), self.cad.radiolog.dispatched_at(iid)) - BEFORE_S
+        tgs = [tg for tg in self.names() if tg not in self.ours()]
+        rows = self.store.q(f"SELECT talkgroup, rig, talker FROM radio_traffic WHERE talkgroup IN ({','.join('?' * len(tgs))}) "
+                            "AND start >= ? AND (rig != '' OR talker != '') ORDER BY start DESC LIMIT ?",
+                            (*tgs, since, SCAN_MAX)) if tgs else []
+        for tg in dict.fromkeys(r["talkgroup"] for r in rows if self._radio_keys(r["rig"], r["talker"]) & set(theirs)):
+            self._units_rule(iid, tg, "")                # only where one of them was heard
+
+    @staticmethod
+    def _unit_keys(code: str, unit: str) -> set[str]:
+        from sizeup.cad.outside import _abbrev
+        return {_key(x) for x in (code, unit, _abbrev(code), _abbrev(unit))} - {""}
+
+    @staticmethod
+    def _radio_keys(rig, talker) -> set[str]:
+        """What a transmission's radio says it is: its rig codes and talker alias ("Engine 9901" also as "E9901")."""
+        from sizeup.cad.outside import _abbrev
+        names = [x.strip() for v in (rig, talker) for x in str(v or "").split(",") if x.strip()]
+        return {_key(k) for x in names for k in (x, _abbrev(x))} - {""}
+
+    def _outside(self, iid: int, at: float | None = None) -> dict[str, tuple[int, float | None]]:
+        """{a radio's key: (outside unit, when cleared)} for another department's units on the incident (and, at: not
+        cleared by then), never one that is on another open incident too."""
+        rows = self.store.q("SELECT a.outside_id, a.cleared_at, o.code, o.unit FROM outside_assignments a JOIN outside_units "
+                            "o ON o.id = a.outside_id WHERE a.incident_id = ? AND a.removed_at IS NULL", (iid,))
+        if not rows:
+            return {}
+        marks = ",".join("?" * len(OPEN))
+        elsewhere: set[str] = set()
+        for r in self.store.q(f"SELECT o.code, o.unit FROM {OPEN_CALLS} JOIN outside_units o ON o.id = a.outside_id "
+                              "WHERE a.incident_id != ? AND a.cleared_at IS NULL AND a.removed_at IS NULL", (iid,)):
+            elsewhere |= self._unit_keys(r["code"], r["unit"])
+        for r in self.store.q("SELECT u.name, u.spoken FROM assignments a JOIN units u ON u.id = a.unit_id JOIN incidents i "
+                              "ON i.id = a.incident_id WHERE a.incident_id != ? AND a.cleared_at IS NULL AND "
+                              f"i.status IN ({marks})", (iid, *OPEN)):
+            elsewhere |= self._unit_keys(r["name"], r["spoken"])
+        out = {}
+        for r in rows:
+            keys = self._unit_keys(r["code"], r["unit"])
+            if at is not None and r["cleared_at"] is not None and at > r["cleared_at"]:
+                continue
+            if not keys & elsewhere:
+                out.update({k: (r["outside_id"], r["cleared_at"]) for k in keys})
+        return out
+
+    def _units_rule(self, iid: int, tg: int, evidence: str) -> None:
+        """UNITS_MIN of the open incident's units heard on the talkgroup: its channel from LEAD_S before the first."""
+        if self.store.one("SELECT 1 FROM incident_channels WHERE incident_id = ? AND talkgroup = ?", (iid, tg)) is not None:
+            return                                       # on already, or a person took it off
+        inc = self.store.one("SELECT status, created_at FROM incidents WHERE id = ?", (iid,))
+        if inc is None or inc["status"] not in OPEN:
+            return
+        rows = self.store.q("SELECT l.unit, MIN(t.start) AS first FROM radio_links l JOIN radio_traffic t ON t.id = "
+                            "l.traffic_id WHERE l.incident_id = ? AND l.why = 'unit' AND t.talkgroup = ? AND t.system IN "
+                            "('', ?) GROUP BY l.unit", (iid, tg, sources.COUNTY))
+        units = {_key(r["unit"]) for r in rows}
+        firsts = [r["first"] for r in rows]
+        outside = self._outside(iid)
+        theirs: dict[int, float] = {}
+        if outside:
+            opened = min(float(inc["created_at"]), self.cad.radiolog.dispatched_at(iid))
+            for r in self.store.q("SELECT start, rig, talker FROM radio_traffic WHERE talkgroup = ? AND start >= ? AND "
+                                  "system IN ('', ?) AND (rig != '' OR talker != '') ORDER BY start DESC LIMIT ?",
+                                  (tg, opened - BEFORE_S, sources.COUNTY, SCAN_MAX)):
+                for k in self._radio_keys(r["rig"], r["talker"]):
+                    who = outside.get(k)
+                    if who is not None and k not in units and (who[1] is None or r["start"] <= who[1]):
+                        theirs[who[0]] = min(theirs.get(who[0], r["start"]), r["start"])
+        if len(units) + len(theirs) < UNITS_MIN:
+            return
+        if len(units) < UNITS_MIN and self.store.one("SELECT 1 FROM incident_channels c JOIN incidents i ON i.id = c.incident_id WHERE "
+                                     "c.talkgroup = ? AND c.incident_id != ? AND c.removed_at IS NULL AND i.status IN "
+                                     f"({','.join('?' * len(OPEN))})", (tg, iid, *OPEN)) is not None:
+            return                                       # another open call's channel: never shared out by these
+        self.assign(iid, tg, "units", float(min([*firsts, *theirs.values()])) - LEAD_S, evidence=evidence)
 
     def scan_feed(self, iid: int | None) -> list[int]:
         """The incident's external CAD feed (its comments, extra "channel") names one talkgroup to work on: its channel

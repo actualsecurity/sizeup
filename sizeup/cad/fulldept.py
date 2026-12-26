@@ -22,6 +22,10 @@ gets, so automation puts them on, as dispatched.
             (the county lists it, a page names it, it is heard responding there, a person, a newer full department); a
             pair's other rig on the call or moving takes it off; the county's in service releases it; alerts, radio
             links, rig sharing and reports leave it out
+    engines a page asking one of ours for its engine(s) ("your engine", "one engine"): every engine of its "always"
+            (none there: the engines it lists at all), the spare by its own rule, no ladder or rescue. Put on once,
+            assumed like the set, and on mutual aid and out of town too: which one goes is the chiefs' call. A reading
+            in the initial window naming rigs instead, or a county report naming an engine at creation, narrows it
     person  a rig a person took off, put on or changed (manual_edits) is never touched again on that call
     steps   one "full" step for the set, one "swap" line per swap. One undo takes off every rig the rule put there that
             has not moved
@@ -38,9 +42,10 @@ import json
 import re
 
 from sizeup.cad.pagematch import mutual_aid
-from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, latest_units, said_full
+from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, kind_asked, latest_units, said_full
 from sizeup.cad.sources import PAGING, is_placeholder
 from sizeup.cad.store import CadError, assumed
+from sizeup.dispatch import WHOLE, YOUR_RIG, _norm, parse
 from sizeup.radio.tones import base_name
 
 SILENT_S = 90.0                  # no page this long after the run's dispatch: its placeholder alone is enough
@@ -59,6 +64,9 @@ CREATE TABLE IF NOT EXISTS auto_full (
   depts TEXT NOT NULL DEFAULT '[]',     -- the departments whose set is on (dept_key)
   away TEXT NOT NULL DEFAULT '[]',      -- departments a page naming rigs narrowed away: only a later page asks again
   at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auto_engines (      -- departments whose engines a page asked for and were put on
+  incident_id INTEGER PRIMARY KEY, depts TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS auto_full_runs (   -- each report's FIRST version: who it named, who only held a place
   incident_id INTEGER NOT NULL, source TEXT NOT NULL, ref TEXT NOT NULL,
@@ -152,6 +160,8 @@ class _Snap:
                         "h.assignment_id AS hand FROM assignments a "
                         "LEFT JOIN full_rigs f ON f.assignment_id = a.id LEFT JOIN hand_rigs h ON h.assignment_id = a.id "
                         "WHERE a.incident_id IN ({}) ORDER BY a.id")
+        self.engines = {k: json.loads(v[0]["depts"])
+                        for k, v in per("SELECT * FROM auto_engines WHERE incident_id IN ({})").items()}
         self.state = {k: (v[0]["state"], json.loads(v[0]["depts"]), json.loads(v[0]["away"]))
                       for k, v in per("SELECT * FROM auto_full WHERE incident_id IN ({})").items()}
         self.runs = {k: [dict(r, rigs=json.loads(r["rigs"]), holders=json.loads(r["holders"])) for r in v]
@@ -270,6 +280,12 @@ class FullDept:
         sets = self._sets()
         by_name, other = said_of(text, set(sets), self._other_towns(), toned=bool(own - set(sets)))
         said = kind == FULL and said_full(text, [*depts, *tones])
+        whole = bool(WHOLE.search(_norm(text)))          # the whole department in words
+        roster = self.cad.scope.roster()
+        parsed = parse(text, roster)
+        asked = kind_asked(parsed, tones, self.cad.scope.kind_rig) if kind == UNITS else []
+        by_kind = bool(asked)                                      # "your Rescue"
+        engines = sorted({dept_key(d) for d, k in asked if k == "engine"})
         if by_name and kind != UNITS:            # named in the words with "full department": whatever the tones
             kind, said = FULL, True
             full = sorted({*full, *by_name})
@@ -282,20 +298,49 @@ class FullDept:
         new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named, "other": other,
                "covered": sorted({dept_key(d) for d in depts} | toned | by_name),
                "role": sorted(toned - own - by_name),
-               "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock()}
+               "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock(),
+               "by_kind": by_kind, "engines": engines,
+               "your": bool(YOUR_RIG.search(_norm(text))), "town": bool(by_kind and parsed.town),
+               "lent": []}                                        # the rigs asked for by kind alone (lent())
+        for n in self.cad.scope.kind_rigs(inc):
+            if (u := ours.get(self._key(n))) is not None:
+                new["lent"].append(u["name"])
         r = self.store.one("SELECT data FROM auto_full_pages WHERE incident_id = ? AND page = ?", (iid, page))
         if r is not None:                        # read again: the new reading, where it has one
             old = json.loads(r["data"])
-            if not kind and not other:
-                new.update({k: old[k] for k in ("kind", "full", "said", "named")})
-                new.update(other=old.get("other", False), read=old.get("read", old["heard"]))
+            lost = old.get("by_kind") and kind == FULL and not whole   # silence about the rig widens nothing
+            if lost or (not kind and not other):
+                new.update({k: old[k] for k in ("kind", "full", "said", "named")}, by_kind=old.get("by_kind", False),
+                           engines=old.get("engines", []))
+                new.update(other=old.get("other", False), read=old.get("read", old["heard"]), lent=old.get("lent", []))
             elif kind == UNITS and not named:
                 new["named"] = old["named"]
-            new.update(heard=old["heard"], covered=sorted({*old["covered"], *new["covered"]}),
+            new.update(heard=old["heard"], town=old.get("town", False) or new["town"],
+                       covered=sorted({*old["covered"], *new["covered"]}),
                        mutual=old["mutual"] or new["mutual"])
+        elif kind == FULL and not whole and self._repeat_of_kind(iid, page):
+            new.update(kind="", full=[], said=False)
         with self.store.tx() as db:
             db.execute("INSERT OR REPLACE INTO auto_full_pages (incident_id, page, data) VALUES (?, ?, ?)",
                        (iid, page, json.dumps(new)))
+
+    def lent(self, iid: int, name: str) -> bool:
+        """A rig a page asked for by its kind, for another town or on a mutual aid call: it comes from no open call."""
+        pages = [json.loads(r["data"]) for r in self.store.q("SELECT data FROM auto_full_pages WHERE incident_id = ?", (iid,))]
+        if not any(name in p.get("lent", []) for p in pages):
+            return False
+        inc = self.store.incident(iid)
+        words = " ".join(str(inc.get(k) or "") for k in ("subtype", "type_note", "remarks", "address"))
+        return any(p.get("town") or p.get("other") or p.get("mutual") for p in pages) or self._out_of_town(inc) \
+            or inc["type"] in NOT_TYPES or mutual_aid(words, inc["type"])
+
+    def _repeat_of_kind(self, iid: int, page: str) -> bool:
+        """A repeat heard without tones of its own on a call a page asked for rigs by kind (the tones going out again
+        are a new page: read as any)."""
+        row = self.store.one("SELECT tones FROM radio_traffic WHERE id = ?", (page,))
+        return row is not None and not row["tones"] and any(
+            json.loads(r["data"]).get("by_kind")
+            for r in self.store.q("SELECT data FROM auto_full_pages WHERE incident_id = ?", (iid,)))
 
     def _other_towns(self) -> set[str]:
         """Departments and towns that are not ours, as a page may name them."""
@@ -337,6 +382,9 @@ class FullDept:
                 if x["kind"] or x.get("other"):
                     window = x
                     for d in {*x["covered"], *(self._dept(c) for c in x["named"])}:
+                        had = decides.get(d)
+                        if (x.get("by_kind") or x.get("your")) and had and had["kind"] == FULL and d in had["full"]:
+                            continue                   # our tones asked for all of it: "your <rig>" takes nothing off
                         decides[d] = x
             else:
                 other = other or x.get("other", False)
@@ -347,7 +395,9 @@ class FullDept:
         full = {d: x["said"] for d, x in decides.items() if x["kind"] == FULL and d in x["full"]}
         own = {d for x in pages for d in x["covered"] if d not in x["role"]}
         covered = {d for x in pages for d in x["covered"]}
-        return {"at": start, "units": units, "full": full, "later": later, "later_named": later_named,
+        engines = {d for d, x in decides.items() if d in x.get("engines", [])}
+        engines |= {d for x in pages if x["heard"] - start > REPEAT_S for d in x.get("engines", [])}
+        return {"at": start, "engines": engines, "units": units, "full": full, "later": later, "later_named": later_named,
                 "kind": UNITS if units else FULL if full else "",
                 "other": other or bool(window and window.get("other")),
                 "lift": {d for d in full if decides[d].get("read", start) - start <= REPEAT_S} | {d for d, v in later.items() if v},
@@ -419,7 +469,9 @@ class FullDept:
         self.auto._step(iid, "full", "county", f"{LINE}{', '.join(r['name'] for r in lost)} dispatched", self.clock(),
                         ref=json.dumps([r["aid"] for r in lost]), own_event=True, operator=AUTO_OP)
         if state != "undone":
-            self._save(iid, "on", sorted({*done, *(self._dept(r["name"]) for r in lost)}))
+            asked = (self._agg(self.snap().pages.get(iid, [])) or {}).get("engines", set())
+            whole = {self._dept(r["name"]) for r in lost} - (asked - set(done))
+            self._save(iid, "on" if done or whole else "narrowed", sorted({*done, *whole}))
 
     def _drop_undone(self, iid: int) -> None:
         """An assumed rig on a call whose set a person took off (only a merge of calls brings one): off."""
@@ -440,8 +492,11 @@ class FullDept:
         s = self.snap()
         inc = s.calls[iid]
         words = " ".join(str(inc.get(k) or "") for k in ("subtype", "type_note", "remarks", "address"))
-        if not inc["type"] or inc["type"] in NOT_TYPES or mutual_aid(words, inc["type"]) or not inc["emergency"]:
-            return                               # (a non-emergency event, a notification among them: not the full department)
+        if not inc["type"] or inc["type"] == "DRILL" or not inc["emergency"]:
+            return                               # (a non-emergency event, a call or a notice: no engine set, no full department)
+        mutual = inc["type"] in NOT_TYPES or mutual_aid(words, inc["type"])
+        if mutual and not (iid in s.engines or any(x.get("engines") for x in s.pages.get(iid, []))):
+            return                               # mutual aid: only an engine asked for goes on
         kinds = {x["kind"] for x in s.steps.get(iid, [])}
         if (iid, "close") in s.manual or kinds & {"close", "close?"}:
             return
@@ -452,6 +507,11 @@ class FullDept:
         s = self.snap()
         runs, pages = s.runs.get(iid, []), self._agg(s.pages.get(iid, []))
         now = self.clock()
+        self._engines(iid, inc, pages, runs, reports)                  # apart from the full set: mutual aid too
+        if mutual:
+            return
+        s = self.snap()
+        done = s.state.get(iid, ("", [], []))[1]
 
         def named(d):
             r = self._mention(runs, d)
@@ -519,6 +579,47 @@ class FullDept:
             return says.get((r["source"], r["ref"]) if r else None, bool(says) and all(says.values()))
         return ma
 
+    def _engines(self, iid: int, inc: dict, pages: dict | None, runs: list, reports: list[dict]) -> None:
+        """Every engine of a department a page asked for its engine(s): put on once, assumed as the full set is. Nothing
+        once all mutual aid was sent back (autorelease.py): a late reading of the page sends nobody."""
+        if self.auto.rel.sent_back(iid):
+            return
+        had = self.snap().engines.get(iid, [])
+        asked = (pages or {}).get("engines", set())
+        if not had and not asked:
+            return
+        units = self._units()
+        theirs = {self._dept(c) for d in reports for c in self.first_rigs(d.get("units"))
+                  if (units.get(c) or {}).get("kind") == "engine"}
+        county = {d for d in theirs if (r := self._mention(runs, d)) is not None and d in r["rigs"]}
+        off = [d for d in had if d in county or (d in pages["units"] and d not in asked)] if pages else []
+        if off:                                  # one engine named: that one
+            self._narrow(iid, off, pages, "County units" if set(off) & county else "")
+            had = [d for d in had if d not in off]
+            self._save_engines(iid, had)
+        if had:
+            self._spare(iid, had, free=True)
+        sets, times = self._sets(), {}
+        first = min((r["at"] for r in runs if r["at"]), default=inc["created_at"])
+        for d in sorted(asked - county - set(had)):
+            r = self._mention(runs, d)
+            t = (r and r["at"]) or first
+            if d in sets and self.clock() - t <= MAX_AGE_S:
+                times[d] = t
+        if not times or (not had and self._by_hand(iid)):
+            return
+        try:
+            opened = json.loads(inc["open_srcs"] or "[]")
+        except ValueError:
+            opened = []
+        if opened:
+            self._add(iid, times, "radio", reports[0], engines=True)
+            self._save_engines(iid, [*had, *times])
+
+    def _save_engines(self, iid: int, depts: list) -> None:
+        with self.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO auto_engines (incident_id, depts) VALUES (?, ?)", (iid, json.dumps(depts)))
+
     def _silent(self, reports: list[dict]) -> list[tuple[str, float]]:
         """(department, that report's dispatch) for each a live report lists only a placeholder (or entry) for, no
         report listing a rig of theirs."""
@@ -583,16 +684,19 @@ class FullDept:
         mine, other = self.snap().calls.get(iid), self.snap().calls.get(u["incident_id"])
         return bool(mine and other) and (other["created_at"], other["id"]) < (mine["created_at"], mine["id"])
 
-    def _may(self, iid: int, u: dict | None) -> bool:
+    def _may(self, iid: int, u: dict | None, free: bool = False) -> bool:
+        """free: only a rig on no open call (an engine asked for never takes one, assumed or not)."""
+        if free and u is not None and u["incident_id"] not in (None, iid):
+            return False
         return u is not None and not self._holds(iid, u) and not self._closed(iid, u) and self._available(iid, u)
 
-    def _put(self, iid: int, units: list[dict], t: dict, op: str, src: str) -> list[int]:
+    def _put(self, iid: int, units: list[dict], t: dict, op: str, src: str, free: bool = False) -> list[int]:
         """Those units on, as dispatched at t[id], assumed, with no line each, in one write (one it may no longer take
         is skipped: Store._full_may_take). -> their assignments."""
         if not units:
             return []
         ids = [u["id"] for u in units]
-        self.store.assign(iid, ids, op, by="page" if src == "radio" else "county", rule={"at": t})
+        self.store.assign(iid, ids, op, by="page" if src == "radio" else "county", rule={"at": t, "free": free})
         got = {r["id"]: r["aid"] for r in self._assumed_q(iid)}
         return [got[i] for i in ids if i in got]
 
@@ -601,8 +705,9 @@ class FullDept:
     def _out(self, u: dict | None) -> bool:
         return u is not None and self.store.lists.role(u["status"]) == "oos" and u["status"] != UNMANNED
 
-    def _add(self, iid: int, depts: dict, src: str, data: dict, back: bool = False) -> None:
-        """depts: department -> its dispatch time. back: put on again after being narrowed away (its line is now's)."""
+    def _add(self, iid: int, depts: dict, src: str, data: dict, back: bool = False, engines: bool = False) -> None:
+        """depts: department -> its dispatch time. back: put on again after being narrowed away (its line is now's).
+        engines: their engines only."""
         sets = self._sets()
         op = f"{'Paging' if src == 'radio' else data.get('label') or 'County feed'} · auto"
         ids: list[int] = []
@@ -612,25 +717,35 @@ class FullDept:
             pick: list[dict] = []
             for d, t in depts.items():
                 x = sets[d]
-                got = [units[c] for c in x["always"] if self._may(iid, units.get(c))]
+                if engines:
+                    x = dict(x, always=self._engine_codes(x), pairs=[])
+                got = [units[c] for c in x["always"] if self._may(iid, units.get(c), engines)]
                 if any(self._out(units.get(c)) for c in x["always"]) and \
                         not any(c in units and self._holds(iid, units[c]) for c in x["spare_for_engines"]):
-                    spare = next((units[c] for c in x["spare_for_engines"] if self._may(iid, units.get(c))), None)
+                    spare = next((units[c] for c in x["spare_for_engines"] if self._may(iid, units.get(c), engines)), None)
                     got += [spare] if spare else []
                 for pair in x["pairs"]:
                     got += self._choose(iid, [units.get(c) for c in pair])
                 pick += got
                 at.update({u["id"]: t for u in got})
-            put = self._put(iid, pick, at, op, src)
+            put = self._put(iid, pick, at, op, src, engines)
             ids += put
             if len(put) == len(pick):
                 break
         if not ids:
             return
         names = [r["name"] for r in self._assumed_q(iid) if r["aid"] in ids]
-        self.auto._step(iid, "full", src, f"{LINE}{', '.join(names)} dispatched",
+        line = f"Engines (chiefs pick): {', '.join(names)} dispatched" if engines else f"{LINE}{', '.join(names)} dispatched"
+        self.auto._step(iid, "full", src, line,
                         self.clock() if back else min(at.values()), ref=json.dumps(ids),
                         own_event=True, operator=op)
+
+    def _engine_codes(self, x: dict) -> list[str]:
+        """A department's engines: those of "always", else every engine it lists (a pair's, a spare)."""
+        L = self.store.lists
+        listed = [*x["always"], *x["spare_for_engines"], *(c for p in x["pairs"] for c in p)]
+        return [c for c in x["always"] if L.unit(c)["kind"] == "engine"] or \
+            list(dict.fromkeys(c for c in listed if L.unit(c)["kind"] == "engine"))
 
     def _choose(self, iid: int, pair: list) -> list[dict]:
         """The one of a pair to put on: none while either is on the call (or went), or a person took one off."""
@@ -679,7 +794,7 @@ class FullDept:
             return False
         return not any(u["name"] in self.first_rigs(r["data"].get("units")) for r in self.snap().reports.get(iid, []))
 
-    def _spare(self, iid: int, done: list) -> None:
+    def _spare(self, iid: int, done: list, free: bool = False) -> None:
         """An engine put on here gone out of service before moving: the spare."""
         sets = self._sets()
         for d in done:
@@ -691,7 +806,7 @@ class FullDept:
                 continue
             if any(c in units and self._rows(iid, units[c]["id"]) for c in x["spare_for_engines"]):
                 continue
-            spare = next((units[c] for c in x["spare_for_engines"] if self._may(iid, units.get(c))), None)
+            spare = next((units[c] for c in x["spare_for_engines"] if self._may(iid, units.get(c), free)), None)
             if spare:
                 self._instead(iid, spare, f"{lost['name']} out of service")
 
@@ -724,9 +839,13 @@ class FullDept:
         put it there yet: it is really on it)."""
         keep = {*(pages or {}).get("named", ()), *(pages or {}).get("later_named", ())}
         off = []
+        engines = (pages or {}).get("engines", set())
         for r in self._assumed_here(iid):
             if r["name"] in keep:
                 self.store.full_firm(iid, r["id"])
+            elif self._dept(r["name"]) in engines and (self._units().get(r["name"]) or {}).get("kind") == "engine" \
+                    and reason != "County units":
+                continue
             elif self._dept(r["name"]) in depts and not self._manual(iid, r["name"]) \
                     and self.store.full_off(iid, r["id"], "Paging · auto", "specific units", "scope"):
                 off.append(r["name"])
@@ -793,6 +912,12 @@ class FullDept:
             away = sorted({d for x in (a, b) if x is not None for d in json.loads(x["away"])})
             db.execute("INSERT OR REPLACE INTO auto_full (incident_id, state, depts, away, at) VALUES (?, ?, ?, ?, ?)",
                        (iid, state, json.dumps(depts if state == "on" else []), json.dumps(away), now))
+            db.execute("UPDATE auto_incidents SET full_ok = 1 WHERE incident_id = ?", (iid,))
+        e = {r["incident_id"]: json.loads(r["depts"]) for r in
+             db.execute("SELECT * FROM auto_engines WHERE incident_id IN (?, ?)", (old, iid))}
+        if old in e:
+            db.execute("INSERT OR REPLACE INTO auto_engines (incident_id, depts) VALUES (?, ?)",
+                       (iid, json.dumps(list(dict.fromkeys([*e.get(iid, []), *e[old]])))))
             db.execute("UPDATE auto_incidents SET full_ok = 1 WHERE incident_id = ?", (iid,))
         db.execute("UPDATE auto_steps SET incident_id = ? WHERE incident_id = ? AND kind IN ('full', 'swap', 'assign', 'release?')",
                    (iid, old))

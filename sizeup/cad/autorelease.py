@@ -17,7 +17,7 @@ RELEASE. Each one a step of its own on the timeline, with its source and its und
 
 CLOSE, COMPLETE, with one undo (_do_close), from stored times on the sources' ticker. Only when every rig that was on the
 call is accounted for and nothing contradicts it; else asked, or nothing:
-    mutual aid the last of our units off (by the above or by hand) and none on for MA_CLOSE_S
+    mutual aid the last of our units off (by the above or by hand) and none on, assumed ones too, for MA_CLOSE_S
     our own    at the county's in service (automode._close). When the county never says it: OWN_CLOSE_S after the last
                unit was freed by the radio or the feed and after the last transmission on the call, no outside unit on it
     asked      "close?", one click, after the same quiet time, when not sure: an open county report still lists a unit of
@@ -425,7 +425,9 @@ class AutoRelease:
         if reopened is not None or start is None or off <= start or (switched and off <= switched["updated_at"]):
             ask = True
         ask = ask or self._waits(iid, board[1])
-        base = max(off, reopened or 0.0, (switched or {}).get("updated_at") or 0.0, self._gone(iid))
+        clear = max([r["cleared_at"] or 0.0 for r in rows] + [s["made_at"] for s in steps if s["kind"] == "status"
+                                                              and s["undone_at"] is None and L.role(s["status"]) == "free"])
+        base = max(off, clear, reopened or 0.0, (switched or {}).get("updated_at") or 0.0, self._gone(iid))
         if self.auto.ma.for_us(inc) and self.auto.ma.whole(inc):
             return {"due": base + MA_CLOSE_S, "off": off, "ma": True, "left": bool(left),
                     "ask": ask or not self.auto.ma.surely(inc)}

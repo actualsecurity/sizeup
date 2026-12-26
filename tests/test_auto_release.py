@@ -11,6 +11,7 @@ from tests.test_dispatch_modes_review import _two_feeds
 from tests.test_early_accept import OURS, accept_first, county, on_call, release, restart
 from tests.test_full_department import R, two_towns
 from tests.test_incident_sources import T0
+from tests.test_mutual_aid_page import ASK, ENGINES, LOST, our_page
 from tests.test_opchannel import ROWS, TG31, TG32
 
 pytestmark = pytest.mark.hand_dispatch_gate
@@ -848,3 +849,48 @@ def test_no_such_line_once_the_county_has_it_back(rig):
     rig.change_(unit_times={"R40": {"in_service": T0 + 305}})
     wait(rig, 1200)
     assert still(rig, iid) == []
+
+
+# -- with the engines a mutual aid page asks for (fulldept._engines) ----------------------------------------------------
+
+
+def aid_page(rig, *readings) -> int:
+    """The county lists the department alone on another town's fire; the page's readings, as speech-to-text gave them."""
+    rig.county(units=("DPT239",), location="3000 Sample Avenue", kind="MA/FIRE")
+    rig.at(34)
+    for text in readings:
+        our_page(rig, text)
+    return rig.iid()
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+def test_one_engine_asked_for_goes_and_all_come_off_when_mutual_aid_is_returned(rig, restarts):
+    iid = aid_page(rig, ASK.format("one engine"))
+    assert sorted(rig.rigs()) == ENGINES
+    says(rig, "307-1-call_1-t0", 90, "Engine 60 responding", rig_="E60")
+    says(rig, "307-2-call_2-t0", 900, "Engine 60 returning", rig_="E60")
+    assert sorted(rig.rigs()) == [e for e in ENGINES if e != "E60"]
+    wait(rig, 60)
+    assert status(rig, iid) == "active"
+    rig.change_(comments=((rig.clock.t - 5, MA),))
+    assert on_call(rig, iid) == [] and all(rig.status(e) == "AV" for e in ENGINES)
+    if restarts:
+        restart(rig)
+    wait(rig, 100)
+    assert status(rig, iid) == "active"
+    wait(rig, 60)
+    assert status(rig, iid) == "closed" and [x["source"] for x in steps(rig, iid, "close")] == ["units"]
+
+
+@pytest.mark.parametrize("first", [LOST, ASK.format("one engine")])
+def test_no_engine_goes_on_from_a_late_reading_after_mutual_aid_was_returned(rig, first):
+    iid = aid_page(rig, first)
+    rig.at(50)
+    rig.change_(comments=((T0 + 45, MA),))
+    assert rig.rigs() == []
+    rig.at(60)
+    our_page(rig, ASK.format("one engine"))
+    rig.tick()
+    restart(rig)
+    wait(rig, 60)
+    assert rig.rigs() == [] and on_call(rig, iid) == []

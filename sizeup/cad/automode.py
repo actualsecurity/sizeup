@@ -909,13 +909,14 @@ class AutoDispatch:
             if not (ph and again) and not sent and not self.store.full_dropped(iid, u["id"]):
                 # (a placeholder re-listed: dept_signed_on checked above; a rig the full department rule took off)
                 return False                             # was on it and cleared: never put back by automation (H1)
-        if u["incident_id"] and not u.get("assumed"):    # (a rig only assumed there moves to where it is wanted)
+        page = op.startswith("Paging")
+        # (a rig only assumed there moves to where it is wanted; never one a page asked for by kind for another town)
+        if u["incident_id"] and (not u.get("assumed") or page and self.full.lent(iid, u["name"])):
             other = self.store.incident(u["incident_id"])
             if other["status"] in OPEN:
                 with self.store.tx() as db:
                     self.store._event(db, iid, "auto", f"{u['name']} on {other['number'] or '#' + str(other['id'])}: not moved", op)
                 return False
-        page = op.startswith("Paging")
         try:                                             # out of service: refused, a notice instead (sizeup/cad/oos.py)
             self.store.assign(iid, [u["id"]], op, verb=verb, by="page" if page else "county",
                               cause=oos_cause("page" if page else "county",
