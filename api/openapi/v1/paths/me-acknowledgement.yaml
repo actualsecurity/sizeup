@@ -2,8 +2,8 @@ put:
   operationId: putMyAcknowledgement
   summary: Acknowledge a notice
   description: >
-    The signed-in person has seen a notice (#1349). It is kept the first time and never taken back; sending it again, from
-    any phone, changes nothing. A kind of its own: it is not an answer, is never listed or counted among the responders,
+    The signed-in person has seen a notice (#1349). Never taken back; sending it again, from any phone, changes nothing
+    but the time, which is the earliest tap's. A kind of its own: it is not an answer, is never listed or counted among the responders,
     and changes nothing of the incident's status or its units. Served behind the `responders` feature.
   parameters:
     - name: id

@@ -45,6 +45,22 @@ def test_it_is_kept_once_with_the_first_tap(api):
     assert [n for n, _ in who_has(api, iid)] == ["Val", "Jordan"]
 
 
+def test_the_earliest_tap_counts_and_one_over_a_day_old_is_refused(api):
+    iid = make(api)
+    first = ack(api, iid, age=10)[1]["at"]
+    earlier = ack(api, iid, seq=2, age=500)[1]                            # another phone's earlier press, arriving later
+    assert earlier["result"] == "unchanged" and earlier["at"] < first and who_has(api, iid)[0][1] == earlier["at"]
+    assert ack(api, make(api), seq=3, age=86401)[0] == 400
+
+
+def test_an_ordinary_answer_on_a_notice_is_still_taken_and_acknowledges_nothing(api):
+    iid = make(api)
+    status = api.call("PUT", f"/api/v1/me/incidents/{iid}/response",
+                      body={"status": "responding", "to": "station", "seq": 1, "age_s": 0})[0]
+    assert status == 200 and who_has(api, iid) == []
+    assert api.call("GET", f"/api/v1/incidents/{iid}/responders")[1]["counts"]["to_station"] == 1
+
+
 def test_it_is_never_an_answer(api):
     iid = make(api)
     ack(api, iid)
