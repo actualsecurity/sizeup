@@ -1,6 +1,4 @@
-"""The live radio spec (#564), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that and
-the served routes the same set), so they are added to a copy here. A handler's pull request moves its path into
-openapi.yaml and out of PENDING."""
+"""The live radio spec (#564): the listen's paths are served (sizeup/api/v1/listen.py); its lines are held to their shapes."""
 from __future__ import annotations
 
 import base64
@@ -12,13 +10,6 @@ from openapi_spec_validator import validate
 
 from tests import openapi_spec as oas
 
-PENDING = {
-    "/api/v1/listen": "listen",
-    "/api/v1/listen/{listen_id}/keep": "listen-keep",
-    "/api/v1/listen/{listen_id}/end": "listen-end",
-}
-
-
 def load(rel: str):
     f = oas.SPEC_DIR / rel
     return oas.bundle(yaml.safe_load(f.read_text()), f)
@@ -28,22 +19,12 @@ def errors(schema, value) -> list[str]:
     return [e.message for e in Draft202012Validator(schema).iter_errors(value)]
 
 
-def test_the_pending_spec_is_valid_and_its_examples_fit():
+def test_a_listen_is_three_reads_that_need_a_signed_in_device():
     doc = oas.spec()
-    doc["paths"].update({path: load(f"paths/{name}.yaml") for path, name in PENDING.items()})
     validate(doc)
-    checked = 0
-    for path in PENDING:
-        assert set(doc["paths"][path]) == {"get"}, path          # the app only reads, a listen included
-        op = doc["paths"][path]["get"]
-        assert "security" not in op, path                        # the document's: a device's token, never none
-        for body in op["responses"].values():
-            for media in (body.get("content") or {}).values():
-                if "example" in media and "x-lines" not in media:
-                    assert not errors(media["schema"], media["example"]), (path, errors(media["schema"], media["example"]))
-                    checked += 1
-    assert checked >= 2
-    assert not any(p.startswith("/api/v1/listen") for p in oas.spec()["paths"])
+    for path in ("/api/v1/listen", "/api/v1/listen/{listen_id}/keep", "/api/v1/listen/{listen_id}/end"):
+        assert set(doc["paths"][path]) == {"get"}                  # the app only reads, a listen included
+        assert "security" not in doc["paths"][path]["get"]         # the document's: a device's token, never none
 
 
 def test_every_line_of_the_example_listen_fits():

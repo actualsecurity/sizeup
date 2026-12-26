@@ -635,6 +635,8 @@ def _mobile(data: dict, role: str) -> dict:
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
     if "media" in features and "auth" not in features:
         raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
+    if "listen" in features and "media" not in features:
+        raise ConfigError('mobile.features: "listen" (live radio) needs "media"')
     if "push" in features and "auth" not in features:       # an alert goes only to a signed-in phone
         raise ConfigError("mobile.features: push needs auth")
     if "stream" in features and "auth" not in features:

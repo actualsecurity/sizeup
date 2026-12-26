@@ -977,10 +977,10 @@ offline maps, or self-host PMTiles of the response area); the camera sources' te
 ### 5.1 Radio audio: live and recorded (#564)
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
-the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
-the rows' new fields), behind the `media` feature. **Live listening is not yet**: its paths are not in
-`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them). It has its own feature, `listen`, which needs `media`
-and stays off until it has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
+the recording is the truth. **Both halves are built, each behind its own feature:** the recordings (the list, a
+channel's newest transmissions, a clip's audio and the rows' new fields) behind `media`, and live listening
+(`sizeup/api/v1/listen.py`, over the console's live lane) behind `listen`, which needs `media`. `listen` is off until it
+has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -1028,6 +1028,14 @@ servers for progressive media, and we found no Apple document of a live use of i
 
 **Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
 listening, so the app ends the listen whenever nothing can be heard.
+
+**What the app does.** It reads `listen` from `meta`; off, it offers no live listening. It opens one listen for all
+its channels and reads the answer line by line as it arrives (`URLSession`, the bearer header), ignoring a line type it
+does not know. It plays `audio` (mu-law 8 kHz, base64) through `AVAudioEngine`, one transmission at a time, Priority
+first then in air-time order; calls `keep` every `keep_every_s` while the person can hear, and `end` or closes when they
+cannot; on 12 s without a line or a new network path it opens again with `have=sid@seq`; says "Not live right now" for a
+channel in `waiting` and when `live_available` is false; lowers live audio for an `alert` line; after an `end` with every
+chunk heard, does not play that clip again. It needs the `audio` background mode.
 
 **The spike that decides it, before `listen` is switched on.** On a real iPhone, locked, on cellular and in CarPlay, for
 an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
@@ -1134,9 +1142,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 
 #### Hub work
 
-The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
-listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
-request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
+The station does not change. On the hub: a reader that follows the streams of several channels, a lease per
+listener, a streaming answer that holds no request slot, and `alert` lines. Both use device sign-in (#558):
 `[mobile] features` takes `"media"` only together with `"auth"`, and `"listen"` only together with `"media"`, and the
 hub refuses to start otherwise.
 
@@ -1439,7 +1446,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

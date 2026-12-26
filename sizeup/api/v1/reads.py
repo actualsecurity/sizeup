@@ -29,7 +29,7 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, paging, rigs
+from . import audio, listen, paging, rigs
 from .errors import error
 from .limits import Lookups
 from .paging import BadRequest
@@ -103,6 +103,7 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self.listens = listen.Listens()                      # the app's live listens (listen.py)
         self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
         self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
@@ -431,10 +432,20 @@ class Reads:
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
 
+    # -- live listening (listen.py) --------------------------------------------------------------------------------
+    def listen_open(self, query: dict, principal, alive, features: dict, method: str) -> tuple:
+        return self.listens.open(self, self._cad, query, principal, alive, features, method)
+
+    def listen_keep(self, listen_id: str, principal) -> tuple:
+        return self.listens.keep(self._cad, listen_id, principal)
+
+    def listen_end(self, listen_id: str, principal) -> tuple:
+        return self.listens.end(self._cad, listen_id, principal)
+
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
-    def channels(self, principal, headers) -> tuple:
-        return audio.channels(self._cad, principal, headers, self.clock)
+    def channels(self, principal, headers, listening: bool = False) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock, listening)
 
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
@@ -522,8 +533,20 @@ def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
 
 
+def listen_open(ctx):
+    return _serve(ctx, lambda r: r.listen_open(ctx.query, ctx.principal, ctx.alive, ctx.features or {}, ctx.method))
+
+
+def listen_keep(ctx):
+    return _serve(ctx, lambda r: r.listen_keep(ctx.params["listen_id"], ctx.principal))
+
+
+def listen_end(ctx):
+    return _serve(ctx, lambda r: r.listen_end(ctx.params["listen_id"], ctx.principal))
+
+
 def channels(ctx):
-    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers))
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool((ctx.features or {}).get("listen"))))
 
 
 def recordings_of(ctx):
