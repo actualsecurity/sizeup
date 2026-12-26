@@ -4560,22 +4560,23 @@ class Editor:
     def app_set_company(self, email: str, company: str) -> bool | None:
         """The person's own company ("": none), nothing else of theirs. False: no such company; None: not on the list,
         or deactivated. Neither changes anything."""
-        with self.store.lock:                      # (the list and the row as they are when it is written)
-            row = self._app_row(email)
-            if row is None:
-                return None
-            try:
-                self._assign(row, {"company": company}, row["name"][:OPERATOR_MAX])
-            except CadError:
-                return False
+        row = self._app_row(email)
+        if row is None:
+            return None
+        try:        # (the website's write, with its checks and its locking: no lock of ours around it)
+            self.set_my_company(email, {"company": company, "operator": row["name"][:OPERATOR_MAX]})
+        except CadError:
+            return False
         return True
 
     def app_role_fields(self, email: str) -> dict:
         """{app_role, app_role_name} of the person ("firefighter" until an admin says otherwise), for them alone."""
         row = self.known_person(email)
         rows = self._profile_rows(" WHERE id = ?", (row["id"],)) if row else []
-        role = rbac.app_role_of(rows[0]["app_role"] if rows else "")
-        return {"app_role": role, "app_role_name": profiles.APP_ROLE_NAMES[role]}
+        have = self.profile_lists()
+        role = profiles.stored(rows[0] if rows else {}, have)["app_role"]
+        name = next((r["name"] for r in have.get("app_roles", ()) if r["id"] == role), None)    # (the admins' list, #1337)
+        return {"app_role": role, "app_role_name": name or profiles.APP_ROLE_NAMES.get(role, role)}
 
     def _app_row(self, email: str) -> dict | None:
         who = self.known_person(email)                               # (never adds anyone: not person())
