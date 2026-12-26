@@ -48,6 +48,8 @@ paths:
     $ref: ./paths/incoming-page.yaml
   /api/v1/me/incoming-pages/{key}:
     $ref: ./paths/me-incoming-page.yaml
+  /api/v1/me/incoming-pages/{key}/details:
+    $ref: ./paths/me-incoming-page-details.yaml
   /api/v1/me/incoming-pages/{key}/cancellation:
     $ref: ./paths/me-incoming-page-cancellation.yaml
   /api/v1/incidents/{id}/responders:

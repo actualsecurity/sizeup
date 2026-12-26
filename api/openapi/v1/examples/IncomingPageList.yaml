@@ -10,7 +10,12 @@ items:
     incident_number: null
     my_key: 00000000-0000-4000-8000-000000000001
     delivery: {state: queued, phones: 24}
+    details: {type: STRU, type_name: Structure fire, note: Smoke on the second floor}
 can_raise: true
 cooldown_until: null
+types:
+  - {code: ALARM, name: Alarm}
+  - {code: STRU, name: Structure fire}
+  - {code: MVA, name: MVA}
 server_time: 1767225621.0
 rev: 3a4b5c6d7e8f9012

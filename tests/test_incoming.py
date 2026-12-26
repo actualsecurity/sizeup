@@ -733,3 +733,102 @@ def test_with_the_real_sign_in(signed_in):
         status, code = _app(url, allowed, p, "PUT", body)
         assert (status, code) == (401, "device_revoked"), p
     assert [r["status"] for r in cad.store.q("SELECT status FROM prealerts ORDER BY id")] == ["cancelled", "open"]
+
+
+# -- what the sender says it may be ----------------------------------------------------------------------------------
+
+def _lines(hub):
+    return [x for x in hub.lines() if "ncoming page" in x]
+
+
+def test_a_press_with_a_type_and_a_note(hub):
+    page = hub.svc.raise_page(JORDAN, str(uuid.uuid4()), 0.0, False, "STRU", " Smoke on the\n second floor\x00 ")["page"]
+    assert page["details"] == {"type": "STRU", "type_name": "Structure fire", "note": "Smoke on the second floor"}
+    assert hub.svc.listing(AMY)["items"][0]["details"] == page["details"]           # every member sees it
+    assert hub.pa.state()["open"][0]["page"]["said"] == "Structure fire, Smoke on the second floor"
+    assert _lines(hub) == ["Incoming page sent by Jordan: Structure fire, Smoke on the second floor"]
+    assert b"incoming page: Jordan: Structure fire, Smoke on the second floor" in hub.pa.csv()
+
+
+def test_nothing_said_is_as_it_was(hub):
+    assert hub.press()["page"]["details"] is None
+    assert "said" not in hub.pa.state()["open"][0]["page"] and _lines(hub) == ["Incoming page sent by Jordan"]
+
+
+def test_details_never_hold_up_a_press(hub):
+    page = hub.svc.raise_page(JORDAN, str(uuid.uuid4()), 0.0, False, "GONE", "x" * 5000)["page"]
+    assert page["status"] == "open"
+    assert page["details"] == {"type": None, "type_name": None, "note": "x" * incoming.NOTE_MAX}
+
+
+def test_details_after_the_press(hub):
+    key = str(uuid.uuid4())
+    hub.press(key=key)
+    pushed = []
+    hub.pa.on_change = lambda: pushed.append(1)
+    res = hub.svc.describe(JORDAN, key, "MVA", "")
+    assert res["result"] == "saved" and res["page"]["details"] == {"type": "MVA", "type_name": "MVA", "note": ""}
+    assert hub.svc.describe(JORDAN, key, "MVA", "")["result"] == "saved" and pushed == [1]      # the same again: nothing new
+    res = hub.svc.describe(JORDAN, key, "", "")
+    assert res["page"]["details"] is None and _lines(hub)[1:] == ["Incoming page details from Jordan: MVA",
+                                                                  "Incoming page details from Jordan: taken back"]
+
+
+def test_only_the_sender_and_only_while_it_is_open(hub):
+    key = str(uuid.uuid4())
+    hub.press(key=key)
+    assert hub.svc.describe(VAL, key, "MVA", "") == {"result": "not_raised", "page": None}
+    assert hub.svc.describe(JORDAN, str(uuid.uuid4()), "MVA", "")["result"] == "not_raised"
+    hub.allow("Jordan", value=False)
+    with pytest.raises(incoming.IncomingError) as e:
+        hub.svc.describe(JORDAN, key, "MVA", "")
+    assert e.value.code == "forbidden"
+    hub.allow("Jordan")
+    hub.svc.cancel(JORDAN, key)
+    assert hub.svc.describe(JORDAN, key, "MVA", "")["result"] == "already_ended"
+    assert hub.svc.listing(JORDAN)["items"][0]["details"] is None
+
+
+def test_what_was_said_goes_with_the_press_when_the_phone_rang_too(hub):
+    key = str(uuid.uuid4())
+    hub.svc.raise_page(JORDAN, key, 0.0, False, "STRU", "Smoke")
+    hub.ring()
+    assert hub.svc.listing(VAL)["items"][0]["details"]["type"] == "STRU"
+    hub.svc.cancel(JORDAN, key)
+    assert hub.svc.describe(JORDAN, key, "MVA", "")["result"] == "already_ended"
+    assert hub.svc.listing(VAL)["items"][0]["details"] is None
+    assert hub.press(VAL)["page"]["details"] is None                     # the next press starts empty
+
+
+def test_the_types_offered(hub):
+    types = hub.svc.listing(JORDAN)["types"]
+    codes = [t["code"] for t in types]
+    assert codes[:6] == list(incoming.TYPES_FIRST) and "BRUSH" in codes and not set(codes) & set(incoming.TYPES_NEVER)
+    assert types[1] == {"code": "STRU", "name": "Structure fire"}
+
+
+def test_the_details_routes(hub):
+    path = f"/api/v1/me/incoming-pages/{uuid.uuid4()}"
+    for body in ({"age_s": 0, "type": 3}, {"age_s": 0, "note": ["x"]}):
+        assert hub.req("PUT", path, JORDAN, body)[0] == 400, body
+    code, got = hub.req("PUT", path, JORDAN, {"age_s": 0, "type": "ALARM", "note": None})
+    assert code == 200 and got["page"]["details"]["type_name"] == "Alarm"
+    fits("IncomingPageResult", got)
+    code, got = hub.req("PUT", path + "/details", JORDAN, {"type": "STRU", "note": "Smoke showing"})
+    assert code == 200
+    fits("IncomingPageDetailsResult", got)
+    fits("IncomingPageList", hub.req("GET", "/api/v1/incoming-page", VAL)[1])
+    assert hub.req("PUT", path + "/details", AMY, {})[1]["error"]["code"] == "forbidden"
+    for body in ([], {"age_s": 0}, {"type": 1}):
+        assert hub.req("PUT", path + "/details", JORDAN, body)[0] == 400, body
+    assert hub.req("PUT", "/api/v1/me/incoming-pages/no-key/details", JORDAN, {})[0] == 400
+
+
+def test_a_table_from_before_the_details(hub):
+    hub.press()
+    for col in ("type", "note"):
+        hub.cad.store.db.execute(f"ALTER TABLE incoming_pages DROP COLUMN {col}")
+    pid = hub.rows()[0]["id"]
+    assert incoming.words(hub.cad.store, pid, lambda c: c) == ("Incoming page", T0)       # the feature off since
+    svc = IncomingPages(hub.pa)
+    assert svc.listing(JORDAN)["items"][0]["details"] is None
