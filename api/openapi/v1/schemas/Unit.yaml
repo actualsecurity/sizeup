@@ -29,5 +29,11 @@ properties:
   mutual_aid: {type: boolean}
   incident_ids: {type: array, items: {type: string}, description: "The open calls it is on."}
   incident_number: {type: [string, "null"]}
+  assumed:
+    type: boolean
+    enum: [true]
+    description: >
+      The unit is on its call only by the full department rule and nothing says it went: draw it lighter. Left out
+      otherwise. Not served yet.
   rev:
     $ref: ./Rev.yaml

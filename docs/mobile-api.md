@@ -1800,6 +1800,15 @@ hub works `state` out from the status's role in Settings > Lists as it is now: f
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
 unit's `rev`.
 
+**Rigs assumed to be going (spec only).** A full department call puts its department's rigs on as dispatched, before
+anything says which went. While nothing does (no en route or on location time, and no status, person, county listing or
+page naming the rig since), the rig is assumed: the console and the app draw it lighter. A unit of a call
+(`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
+(`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
+rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
+words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the

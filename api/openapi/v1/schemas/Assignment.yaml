@@ -9,3 +9,9 @@ properties:
   enroute_at: {type: [number, "null"]}
   onscene_at: {type: [number, "null"]}
   cleared_at: {type: [number, "null"]}
+  assumed:
+    type: boolean
+    enum: [true]
+    description: >
+      The rig is on the call only by the full department rule and nothing says it went: draw it lighter. Left out
+      otherwise, and never on a cleared row. Not to be worked out from the times or the status. Not served yet.
