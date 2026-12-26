@@ -287,15 +287,23 @@ def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
             "failed": failed}
 
 
-def unit(u: dict) -> dict:
-    """A unit (no rev yet). `notes` and the console's status sets stay out."""
+# what a status's role (Settings > Lists) means to the app; no role, or a code the lists don't have: "other"
+UNIT_STATES = {"free": "available", "dispatched": "dispatched", "enroute": "responding", "onscene": "on_scene",
+               "oos": "out_of_service"}
+
+
+def unit(u: dict, lists) -> dict:
+    """A unit (no rev yet). `notes` and the console's status sets stay out. lists: the CAD's lists as they are now
+    (what the status means, and its name)."""
     ids = u.get("incident_ids") or ([u["incident_id"]] if u.get("incident_id") else [])
     return {"id": sid(u["id"]), "name": u.get("name") or "", "kind": u.get("kind") or "",
             "title": u.get("title") or "", "station": u.get("station") or "", "department": u.get("department") or "",
             "board": u.get("board") or "", "response": u.get("response") or "", "status": u.get("status") or "",
             "status_at": u.get("status_at"), "out_of_service": u.get("out_of_service") or "",
             "spare": bool(u.get("spare")), "mutual_aid": bool(u.get("mutual_aid")),
-            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number")}
+            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"),
+            "state": UNIT_STATES.get(lists.role(u.get("status") or ""), "other"),
+            "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board"))}
 
 
 def alarm(a: dict, state: str) -> dict:
