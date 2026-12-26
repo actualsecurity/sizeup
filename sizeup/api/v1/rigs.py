@@ -132,5 +132,14 @@ def put_phone(ctx, reads, rigs):
 
 
 @_handler
+def delete_phone(ctx, reads, rigs):
+    """Stop using a phone for my rig (#1392): whichever of the person's phones is chosen, from any of them."""
+    if not reads.leads():
+        return _handover()
+    rigs.remove_phone(ctx.principal.email)
+    return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
+
+
+@_handler
 def get_places(ctx, reads, rigs):
     return reads.rig_places(ctx.headers)

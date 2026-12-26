@@ -16,6 +16,7 @@ handover forgets every fix, and the rigs are placed by status again (mapview.loc
     phone_of(unit)         the chosen device's id, or None
     choose_phone(email, device)   this device stands in for the rig (on another one it takes over; undoes not_in_rig)
     free_phone(email, device)     that device signed out or was revoked: if it was the chosen one, none is, fix dropped
+    remove_phone(email)           the person's own "stop using this phone" (#1392): free_phone of whichever is chosen
     not_in_rig(email, device)     the chosen device says it isn't in the rig: off until the unit is on ANOTHER call
     sharing(unit, now)     Sharing(on, reason, until): a pure read; from being put on a call until back in quarters
     take(fix, by, device)  one fix from that device signed in as `by` -> the position kept, or FixRefused(code, message)
@@ -228,6 +229,12 @@ class Rigs:
         self._drop(row["email"])
         self._unmark(row["id"])
         self._write(row, "rig_phone", "", "rig phone", "chosen", "", was=device)
+
+    @_alone
+    def remove_phone(self, email: str) -> None:
+        row = self._row(email)
+        if row and row["rig_phone"]:
+            self.free_phone(row["email"], row["rig_phone"])
 
     @_alone
     def not_in_rig(self, email: str, device: str) -> None:

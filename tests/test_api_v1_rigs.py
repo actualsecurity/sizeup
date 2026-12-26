@@ -9,11 +9,11 @@ from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
-from sizeup.cad.rigs import Rigs
+from sizeup.cad.rigs import AT_KEY, Rigs
 from sizeup.config import ConfigError, load
 from sizeup.fence import FencedWrite
 from tests.test_api_v1_responders_spec import load as spec_of
-from tests.test_rig_location import PHONE, RIG, RIG2, TAB, call, make, seen_at_the_firehouse  # noqa: F401 (autouse)
+from tests.test_rig_location import PHONE, RIG, RIG2, TAB, call, make, person, seen_at_the_firehouse, uid  # noqa: F401 (autouse)
 
 ARRIVE, COUNTING = Rigs._arrive, Rigs._counting        # as they are, before the fixture above stands in
 POSITION, PHONE_TAP = "/api/v1/me/rig/position", "/api/v1/me/rig/phone"
@@ -196,3 +196,36 @@ def test_a_phone_not_yet_at_the_firehouse_is_told_to_go_on(api, monkeypatch):
     assert status == 200 and got["share"] and not got["kept"] and got["reason"] == "on_call" and got["every_s"] == 5
     fits("RigFixResult", got)
     assert api.cad.rigs.positions() == {}
+
+
+@pytest.mark.parametrize("who", ["tab", "phone"])
+def test_a_phone_is_taken_off_its_rig_from_any_of_the_persons_phones(api, who):
+    """#1392: the place goes at once, the tie stays, and saying it again changes nothing."""
+    call(api.cad, "E60")
+    api.send()
+    for _ in range(2):
+        status, got, _ = api.call("DELETE", PHONE_TAP, who)
+        assert status == 200 and got["my_rig"]["this_phone"] is None and got["my_rig"]["share"] is True
+        fits("RigPhoneResult", got)
+        assert api.cad.rigs.positions() == {} and api.cad.rigs.phone_of("E60") is None
+    assert api.cad.rigs.unit_of(RIG) == "E60"
+    assert (api.send()[1]["reason"], api.cad.rigs.positions()) == ("no_phone", {})
+
+
+def test_someone_elses_removal_touches_nothing_and_a_standby_says_try_again(api):
+    call(api.cad, "E60")
+    status, got, _ = api.call("DELETE", PHONE_TAP, "other")
+    assert status == 200 and got["my_rig"] is None and api.cad.rigs.phone_of("E60") == TAB
+    api.cad.may_write = lambda: False
+    status, got, extra = api.call("DELETE", PHONE_TAP)
+    assert status == 503 and got["error"]["code"] == "updating" and extra["Retry-After"]
+    assert api.cad.rigs.phone_of("E60") == TAB
+
+
+def test_taken_off_and_put_back_it_must_be_seen_at_the_firehouse_again(api, monkeypatch):
+    monkeypatch.setattr(Rigs, "_arrive", ARRIVE)
+    monkeypatch.setattr(Rigs, "_counting", COUNTING)
+    call(api.cad, "E60")
+    api.cad.store.meta_put(AT_KEY, json.dumps({str(uid(api.cad, "E60")): {"who": person(api.cad, RIG), "device": TAB}}))
+    api.call("DELETE", PHONE_TAP)
+    assert api.cad.store.meta_get(AT_KEY) == "{}"
