@@ -37,6 +37,8 @@ and reason every MISS_LOG_S, the rest counted into the next). Counted in stats()
 
 One stream per carrier: key-up cuts inside it (radio/fm.py keyups) and a paging continuation (back within continue_s,
 the same page or the next page's tones: PageHold) stay in the same stream, each piece a clip of its own in the end.
+But a stream refused or cut as a phones' channel's (or refused for the phones: a slow uplink) is offered again once a
+console asks for the channel (#1291): a cut one as a new stream (`.2`), from that frame on.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.cloud.livelane import NORMAL
 from sizeup.logerr import kind as errkind
 from sizeup.radio.fm import FRAME, RATE
 from sizeup.radio.livenotch import LineMemory, LineNotch
@@ -60,6 +63,7 @@ OUT_RATE = 8000
 CODEC = "mulaw8k"           # the old hub's (and the default): 8-bit G.711
 CODEC_PCM16 = "pcm16_8k"    # the clip's format: 16-bit little-endian PCM, mono, 8 kHz (sent only to a hub with live_pcm16)
 CHUNK_FRAMES = 5            # 250 ms
+AGAIN_S = 0.25              # a stream refused for a phone's standing is offered again this often (#1291)
 PRE_FRAMES = 4              # 0.2 s before the open (the FM pre-roll: the start of a key-up)
 HOLD_FRAMES = 20            # opened, not keyed yet: at most this much kept (a squelch keys within min_open_s or closes)
 SETTLE_MAX_S = 30.0         # closed, a transmission still not handled this long after: ended "lost"
@@ -647,6 +651,9 @@ class _Stream:
     codec: str = CODEC              # fixed at the stream's start (a hub's caps changing never mixes codecs in one stream)
     ab: bool = False                # sampled for the live-vs-clip A/B (radio/liveab.py): its chunks held till its end
     why: str = ""                   # refused: the lane's reason (LiveLane.last_refusal), for the "no stream" line
+    phones: bool = False            # (#1291) its key was wanted by phones alone when the lane last took or refused it
+    again: bool = False             # refused or cut as a phone's, or for the phones: a console's want offers it again
+    tried: float = 0.0              # ... when last refused
 
 
 @dataclass
@@ -865,6 +872,12 @@ class LiveAudio:
         want = not why
         st = c.stream
         is_open = bool(sq.open)
+        if st is not None and st.refused and st.again and is_open and want and self._console_now(st):
+            if st.started:                              # (cut: the hub takes no more under that sid)
+                self._end(c, st, "lost")
+                st, c.was_open = None, True             # (joined mid-transmission: from this frame)
+            else:
+                st.refused = False
         if st is not None and seg is not None and st.started and not st.refused and not st.ended:
             seg.live_sid = st.sid                       # a transmission this carrier made: its end waits for it
             st.waiting.add(id(seg))
@@ -956,6 +969,7 @@ class LiveAudio:
                 "system": "airband" if st.kind == "airband" else "fm", "channel": st.label, "start": round(st.start, 3),
                 "provisional": st.kind != "airband"}
         st.why = ""
+        st.phones = self._is_phones(meta["key"])
         if self.sink is not None and self.sink.admit(meta):
             st.started = True
             self._by_sid[st.sid] = st
@@ -964,6 +978,23 @@ class LiveAudio:
         else:
             st.refused, st.frames = True, []
             st.why = "no hub link" if self.sink is None else self._lane_why_admit(self.sink)
+            st.again = st.again or st.phones or bool(getattr(self.sink, "blames_phones", lambda: False)())
+            st.tried = self.clock()
+
+    def _standing(self, key: str) -> float | None:
+        got = getattr(self.sink, "standing", None)
+        return None if got is None else got(key)
+
+    def _gave_way(self, sid: str) -> bool:
+        return bool(getattr(self.sink, "gave_way", lambda _s: False)(sid))
+
+    def _is_phones(self, key: str) -> bool:
+        level = self._standing(key)
+        return level is not None and 0 < level < NORMAL
+
+    def _console_now(self, st: _Stream) -> bool:
+        level = self._standing(want_key(st.kind, st.label))
+        return level is not None and level >= NORMAL and self.clock() - st.tried >= AGAIN_S
 
     @staticmethod
     def _lane_why_admit(s) -> str:
@@ -987,9 +1018,14 @@ class LiveAudio:
         doc = {"seq": st.seq, "t0": round(t0, 3), "ms": int(round(len(frames) * FRAME * 1000 / RATE)), "codec": st.codec,
                "data": data}
         st.seq += 1
+        key = want_key(st.kind, st.label)
+        phones = self._is_phones(key)
         if self.sink is None or not self.sink.chunk(st.sid, doc):
             st.refused, st.frames = True, []            # (the lane cut it: its end is the lane's "lost")
-        elif st.ab and self.ab is not None:
+            st.again, st.tried = st.phones or self._gave_way(st.sid), self.clock()
+            return
+        st.phones = phones
+        if st.ab and self.ab is not None:
             self.ab.add(st.sid, t0, data, doc["codec"])  # (what the listener got, held for the A/B: a bytes append)
 
     # -- the worker's side ---------------------------------------------------------------------------------------------

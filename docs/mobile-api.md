@@ -1143,16 +1143,23 @@ task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`
 **Dispatch first on the station.** The station streams only so many transmissions at once (`sizeup/cloud/livelane.py`
 `MAX_STREAMS`: a cap on streams with audio flowing, not on channels). So the hub asks it for every channel its listeners
 want, and names those only phones want in `live_want.phone` (our fire and EMS dispatch and fireground among them in
-`phone_first` as well). The station ranks them under every console's, Priority or Normal, emergencies too: phones use
-any idle slot and always lose to a console (#1291). Channels a console hears are never changed by phones, and count no
-phone's Priority. A phones' transmission that gets no slot, or loses it, comes as its recording.
+`phone_first` as well). The station ranks them under every console's, Priority or Normal, emergencies too (an emergency
+on one ranks above the rest of the phones'): phones use any idle slot and always lose to a console (#1291). Channels a
+console hears are never changed by phones, and count no phone's Priority. A console that asks for a channel while its
+transmission was refused or cut as a phones' gets it from that moment. A phones' transmission that gets no slot, or
+loses it, comes as its recording.
+
+**A slow uplink is the phones' first.** After a post that failed or took over 1 s the station cuts every phones' stream,
+admits none for 10 s, then one, and one more every 3 s. A phone hears nothing live meanwhile (the recordings come as
+usual) and `waiting` does not say so: the hub does not see it.
 
 **`waiting`.** The station refuses such a transmission before it sends anything, so the hub judges by the streams it
 has. A channel is named only once, for 8 s without a break, all the station's slots have had audio flowing, none of them
 this channel's and none ranked under it. It stays named until a slot could be had for it for 5 s without a break. So a
 name never comes or goes with one transmission, and one transmission lost in a short burst is never named. A channel
 named may be quiet at that moment: a transmission on it would find no slot. The app says "Not live right now", and its
-recordings come as usual.
+recordings come as usual. Nothing is named before the station's first status to this hub process (what it can do is not
+known), nor an FM channel whose kind (traffic or paging) the hub has not got: paging outranks the rest.
 
 **A station from before #1291** (no `live_phone` in its status' caps) cannot tell a phone's channel from a console's.
 For it the hub asks for a channel that only phones want only while the whole set stays within `MAX_STREAMS`, and drops

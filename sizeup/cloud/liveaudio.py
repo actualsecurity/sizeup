@@ -105,7 +105,8 @@ MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for 
 MAX_WANT_SOURCES = 400
 MAX_WANT_CHANNELS = 256              # the union in live_want, at most (Priority ones first: Want.channels)
 PRIORITY, NORMAL = 2, 1                 # a channel's demand: the highest level any listener holds it at
-PHONE_ONLY, PHONE_FIRST = 0.5, 0.75  # at the stream cap, a channel only phones want (ours first): under every console's
+# at the stream cap, a channel only phones want: under every console's (ours first, an emergency before that)
+PHONE_ONLY, PHONE_FIRST, PHONE_EMERGENCY = 0.5, 0.75, 0.9
 PHONE_CAP = "live_phone"             # (the station's caps) it ranks live_want.phone under Normal (#1291)
 # `waiting` for a station that ranks them: a channel is named once no slot could be had for it for this long without a
 # break, and stays named until one could for this long. Never per transmission (the app sounds tones off this list)
@@ -649,6 +650,8 @@ class Relay:
         self.listening: dict[str, int] = {}          # person -> GETs open
         self._fetched: dict[str, dict] = {}         # person -> {sid: None}: the streams their GETs opened (qos)
         self.station_live = lambda: False            # the station advertises live_audio (HubApp sets it)
+        self.status_known = lambda: True             # the station has said what it is (HubApp sets it)
+        self.kind_of: Callable[[str], str | None] = lambda c: None      # an FM channel's configured kind (HubApp's)
         self.service_of: Callable[[Stream], str] = lambda s: "air" if s.kind == "airband" else "fire" if s.kind in ("fm", "paging") else ""
         self.ours_of: Callable[[dict], bool] = lambda row: False
         self.on_change: Callable[[], None] = lambda: None
@@ -673,7 +676,10 @@ class Relay:
     # -- what a phone is told is not live (#1291) -----------------------------------------------------------------------
     def waiting(self, channels) -> list[str]:
         """Those of a listen's `channels` that can't be streamed now: not asked of the station (Want.waiting), or, with
-        a station that ranks phone-only channels, shut out of its slots for WAIT_ON_S (_look)."""
+        a station that ranks phone-only channels, shut out of its slots for WAIT_ON_S (_look). Nothing before the
+        station's first status: what it can't do is not known yet."""
+        if not self.status_known():
+            return []
         self._look()
         with self.cond:
             shut = {c for c, v in self._shut.items() if v[2]}
@@ -700,9 +706,13 @@ class Relay:
             for c in [c for c in self._shut if c not in phones]:
                 del self._shut[c]
             for c in phones:
-                kind = self._kinds.get(c) or ("airband" if c.startswith("airband:") else c.split(":", 1)[0])
+                if not c.startswith("fm:"):
+                    kind = c.split(":", 1)[0]
+                else:                       # (traffic or paging: paging outranks, and a guess could name it wrongly)
+                    kind = self.kind_of(c) if floors else None
+                    kind = "fm" if kind == "traffic" else kind or self._kinds.get(c)
                 mine = (PHONE_FIRST if c in ours else PHONE_ONLY, KIND_RANK.get(kind, 0))
-                out = any(c not in on and mine <= floor for on, floor in floors)
+                out = kind is not None and any(c not in on and mine <= floor for on, floor in floors)
                 v = self._shut.setdefault(c, [False, now, False])
                 if out != v[0]:
                     v[0], v[1] = out, now
@@ -1156,9 +1166,10 @@ class Relay:
         self._count("trimmed")
 
     def _trim_total(self) -> None:
-        """(cond held) Past TOTAL_BYTES the oldest audio goes: an ended stream's first, then a closed one's, an active
-        one's last (closed streams never push out an active one)."""
-        tier = lambda s: 0 if s.end is not None else 1 if s.closed else 2   # noqa: E731
+        """(cond held) Past TOTAL_BYTES the oldest audio goes: phones' before any console's; of each, an ended stream's
+        first, then a closed one's, an active one's last (closed streams never push out an active one)."""
+        phones = self.want.phone_only()
+        tier = lambda s: (s.channel not in phones, 0 if s.end is not None else 1 if s.closed else 2)   # noqa: E731
         while self.total > TOTAL_BYTES:
             oldest = min((s for s in self.streams.values() if s.chunks), key=lambda s: (tier(s), s.start), default=None)
             if oldest is None:
@@ -1208,7 +1219,8 @@ class Relay:
         talkgroup freq or channel we are listening to"); nobody wanting it, it is never taken at all (ingest)."""
         level = self.want.level(channel) if levels is None else levels.get(channel, 0)
         if level and channel in self.want.phone_only():
-            return (PHONE_FIRST if channel in self.want.phone_first() else PHONE_ONLY, KIND_RANK.get(kind, 0), -start)
+            low = PHONE_EMERGENCY if emergency else PHONE_FIRST if channel in self.want.phone_first() else PHONE_ONLY
+            return (low, KIND_RANK.get(kind, 0), -start)
         return (PRIORITY if emergency and level else level, KIND_RANK.get(kind, 0), -start)
 
     def _end_closed(self, st: Stream, now: float, why: str, reason: str = "cap") -> None:
@@ -1218,22 +1230,25 @@ class Relay:
         self._say("closed_lost", f"closed stream never ended sid={st.sid} kind={st.kind} ({why}: lost)")
 
     def _cap_closed(self, now: float) -> None:
-        """At most MAX_CLOSED closed streams held: past it the oldest closed one ends lost."""
+        """At most MAX_CLOSED closed streams held: past it the oldest closed one ends lost, phones' first."""
         with self.cond:
-            held = sorted((x for x in self.streams.values() if x.closed and x.end is None), key=lambda x: x.closed_at)
+            phones = self.want.phone_only()
+            held = sorted((x for x in self.streams.values() if x.closed and x.end is None),
+                          key=lambda x: (x.channel not in phones, x.closed_at))
             for x in held[:max(0, len(held) - MAX_CLOSED)]:
                 self._end_closed(x, now, f"more than {MAX_CLOSED} closed")
 
     def _make_room(self, now: float) -> bool:
         """(cond held) MAX_HELD reached: the oldest ended stream goes (past or within its END_KEEP_S), else the oldest
-        closed one ends lost and goes. Never an active one: False then."""
+        closed one ends lost and goes (phones' first). Never an active one: False then."""
         ended = [x for x in self.streams.values() if x.end is not None]
         if ended:
             self._forget(min(ended, key=lambda x: x.ended_at).sid)
             return True
         shut = [x for x in self.streams.values() if x.closed]
         if shut:
-            x = min(shut, key=lambda x: x.closed_at)
+            phones = self.want.phone_only()
+            x = min(shut, key=lambda x: (x.channel not in phones, x.closed_at))
             self._end_closed(x, now, "the held streams full")
             self._forget(x.sid)
             return True

@@ -173,7 +173,7 @@ def test_the_hub_ranks_phones_streams_as_the_station_does():
     hub.phone(*PHONES, first=PHONES[:1])
     hub.console(MINE[:1])
     rank = lambda k, e=False: hub.relay._rank(k, "p25", 0.0, e)         # noqa: E731
-    assert rank(PHONES[1], True) == rank(PHONES[1]) < rank(PHONES[0]) < rank(MINE[0])
+    assert rank(PHONES[1]) < rank(PHONES[0]) < rank(PHONES[1], True) < rank(MINE[0])
 
 
 def test_a_slow_uplink_still_lets_a_console_take_a_phones_place():
@@ -183,10 +183,10 @@ def test_a_slow_uplink_still_lets_a_console_take_a_phones_place():
     hub.tell()
     assert hub.key_up(PHONES[0])
     hub.lane._slow = True
-    assert hub.key_up(PHONES[1]) is None                        # (paused: no new phones' stream)
-    assert hub.key_up(MINE[0])
+    assert hub.key_up(MINE[0])                                  # (the phones' one gives way)
     assert hub.lane.counts["cut"] == 1
     assert hub.key_up(MINE[1]) is None                          # (no phones' one left to give way)
+    assert hub.key_up(PHONES[1]) is None
 
 
 def fill(hub, keys):
