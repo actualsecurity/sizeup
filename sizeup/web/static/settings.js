@@ -2778,8 +2778,8 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     box.value = q.id;
     box.setAttribute("aria-label", q.name);
     keyed(box, `qual-${q.id}`);
-    // (all the ticked boxes: a second tick before the first is saved keeps both)
-    box.addEventListener("change", () => give({ quals: [...quals.querySelectorAll("input:checked")].map((x) => x.value) },
+    // (this one only, never the list: a box drawn before another tick was saved, here or by another admin, takes nothing off)
+    box.addEventListener("change", () => give(box.checked ? { add_qual: q.id } : { remove_qual: q.id },
       `${who}: ${q.short} ${box.checked ? "added" : "removed"}`, () => { box.checked = now().quals.includes(q.id); },
       { qual: box.checked ? q.id : "" }));
     quals.append(label);
