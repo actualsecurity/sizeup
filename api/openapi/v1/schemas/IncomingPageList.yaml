@@ -9,7 +9,17 @@ properties:
   can_raise: {type: boolean, description: "The person holds \"can send incoming page\" (the hub checks again on the press)."}
   cooldown_until:
     type: [number, "null"]
-    description: Set for the 30 s after a cancel, when a press raises nothing.
+    description: "Always null: there is no wait after a cancel. Kept for apps that read it."
+  types:
+    type: array
+    description: >
+      The event types a sender may pick, the usual ones first. Absent from a hub that takes no details: send none.
+    items:
+      type: object
+      required: [code, name]
+      properties:
+        code: {type: string}
+        name: {type: string}
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

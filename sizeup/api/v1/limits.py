@@ -12,7 +12,9 @@ so v1 load cannot starve the console on the hub's one small task (#446).
   that has expired. The sign-in's POSTs also have a small pool of slots of their own, and wait briefly for one; how
   many of their bodies are being read at once is capped too, per address and in all (a read holds a thread);
 - `meta` is what every phone asks for as it opens, so it counts an address the same generous way;
-- a cap on v1's concurrent requests, and on its open streams (none yet), apart from the console's;
+- a cap on v1's concurrent requests, and on its open streams, apart from the console's. A signed-in request that finds
+  every slot taken waits up to WAIT_S for one before the 503 (every phone reads at once after a change); at most
+  MAX_WAITING wait, so a flood cannot pile up threads, and a request with no sign-in never waits;
 - at most 2 concurrent streams per device.
 
 The address is Cf-Connecting-Ip, which is only trustworthy when the origin is reachable only through Cloudflare (the
@@ -34,12 +36,20 @@ WRITE_RATE, WRITE_BURST = 2.0, 10.0
 ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no principal
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
+DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
+STORE_READS = 3                               # clips being fetched from the store at once, each holding a request slot;
+                                              # the next is told 503 at once: a slow store can't take all 8
 META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
 SIGNIN_RATE, SIGNIN_BURST = 50.0, 600.0       # anonymous sign-in requests, every address together: their own
 SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (IPv6: one /64)
 SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, once its token is known
 READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
 SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
+DEVICE_BODIES, DEVICE_BODIES_TOTAL = 2, 200               # signed-in PUT bodies being read at once: per device, in all
+# An alert goes out and every phone opens the app in the same second or two, each asking four or five things at once
+# (tools/mobile_burst.py): the waiting line holds all of that. Each waiter is a thread its connection already has.
+WAIT_S = 2.0                                  # a signed-in request waits this long for one of the request slots
+MAX_WAITING = 512                             # ... and at most this many at once (100 phones, five reads each)
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
 
@@ -72,11 +82,16 @@ class Limits:
         self._signin_ips: dict[str, Bucket] = {}
         self._meta_ips: dict[str, Bucket] = {}
         self._reads: dict[str, int] = {}
+        self._bodies: dict[str, int] = {}
         self._signin_slots = threading.BoundedSemaphore(SIGNIN_SLOTS)
         self._shared = {"anon": Bucket(ALL_ANON_BURST, clock()), "meta": Bucket(META_BURST, clock()),
                         "signin": Bucket(SIGNIN_BURST, clock())}
         self._busy = 0
+        self._slot = threading.Condition(self._lock)     # a request left: one waiter may go on
+        self._waiting = 0
         self._streams: dict[str, int] = {}
+        self._downloads: dict[str, int] = {}
+        self._store_reads = threading.BoundedSemaphore(STORE_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
         """0: taken. Else the seconds until a token is back. Caller holds the lock."""
@@ -131,6 +146,26 @@ class Limits:
             else:
                 self._reads.pop(key, None)
 
+    def start_body(self, device: str) -> int:
+        """A signed-in PUT's body is about to be read: 0 (end_body when it is done), else 429 (this device has its share
+        going) or 503 (all devices have). Counted apart from the sign-in's reads, so neither holds up the other, and by
+        device, so the phones of one network share nothing here."""
+        with self._lock:
+            n = self._bodies.get(device, 0)
+            if n >= DEVICE_BODIES:
+                return 429
+            if sum(self._bodies.values()) >= DEVICE_BODIES_TOTAL:
+                return 503
+            self._bodies[device] = n + 1
+            return 0
+
+    def end_body(self, device: str) -> None:
+        with self._lock:
+            if self._bodies.get(device, 0) > 1:
+                self._bodies[device] -= 1
+            else:
+                self._bodies.pop(device, None)
+
     def enter_signin(self) -> bool:
         """A sign-in POST (its body already read) takes a slot, waiting up to SIGNIN_WAIT_S for one."""
         return self._signin_slots.acquire(timeout=SIGNIN_WAIT_S)
@@ -159,17 +194,30 @@ class Limits:
             wait = self._take(self._ips, peer or "-", ANON_RATE, ANON_BURST, now)     # its own address first
             return wait or self._take(self._shared, "anon", ALL_ANON_RATE, ALL_ANON_BURST, now)
 
-    def enter(self) -> bool:
-        """A request starts: False when v1 already has its share of concurrent requests."""
-        with self._lock:
+    def enter(self, wait: bool = True) -> bool:
+        """A request starts: False when v1 has its share of concurrent requests and none ends within WAIT_S (at once
+        if not `wait`, or if MAX_WAITING already wait)."""
+        with self._slot:
             if self._busy >= self.max_requests:
-                return False
+                if not wait or self._waiting >= MAX_WAITING:
+                    return False
+                self._waiting += 1
+                try:
+                    if not self._slot.wait_for(lambda: self._busy < self.max_requests, WAIT_S):
+                        return False
+                finally:
+                    self._waiting -= 1
             self._busy += 1
             return True
 
     def leave(self) -> None:
-        with self._lock:
+        with self._slot:
             self._busy = max(0, self._busy - 1)
+            self._slot.notify()
+
+    def waiting(self) -> int:
+        with self._lock:
+            return self._waiting
 
     def open_stream(self, device: str) -> bool:
         """A stream opens for `device`: False at 2 for that device or at the global cap. close_stream when it ends."""
@@ -190,3 +238,33 @@ class Limits:
     def streams(self) -> int:
         with self._lock:
             return sum(self._streams.values())
+
+    def open_download(self, device: str) -> bool:
+        """A clip download starts: apart from the request slots, so a slow phone holds none of those. close_download
+        when its last byte is sent or the phone is gone."""
+        with self._lock:
+            if (self._downloads.get(device, 0) >= DOWNLOADS_PER_DEVICE
+                    or sum(self._downloads.values()) >= DOWNLOADS):
+                return False
+            self._downloads[device] = self._downloads.get(device, 0) + 1
+            return True
+
+    def close_download(self, device: str) -> None:
+        with self._lock:
+            n = self._downloads.get(device, 0) - 1
+            if n > 0:
+                self._downloads[device] = n
+            else:
+                self._downloads.pop(device, None)
+
+    def downloads(self) -> int:
+        with self._lock:
+            return sum(self._downloads.values())
+
+    def open_store_read(self) -> bool:
+        """A clip is about to be fetched from the store: False, without waiting, when STORE_READS are already.
+        close_store_read after."""
+        return self._store_reads.acquire(blocking=False)
+
+    def close_store_read(self) -> None:
+        self._store_reads.release()

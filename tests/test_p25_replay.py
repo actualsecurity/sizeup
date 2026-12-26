@@ -34,6 +34,12 @@ def put(d, name, age=0.0, tg=307, emergency=False, radio=RADIO):
         os.utime(d / f"{name}{ext}", (t, t))
 
 
+def ours(cad, radio, unit="E64"):
+    """The radio is on one of our rigs, so its alarm is one that is pushed (alarms.push_decision): these tests are
+    about lateness and dedupe."""
+    cad.save_radio({"system": "p25", "radio_id": str(radio), "unit": unit, "operator": "Casey"})
+
+
 def run(base, mark, got, logs, on_call=None):
     """One run of sizeup's ingest, started as the app starts it (resume), polled by hand instead of by its thread."""
     ing = CallIngest(base, LABELS, on_call=on_call or got.append, on_event=logs.append, mark_path=mark)
@@ -307,6 +313,7 @@ def test_a_late_emergency_call_alarms_once_labelled_late_and_raises_no_pre_alert
         app.stt.client = Says("mayday mayday mayday, invented unit trapped")
         app.stt.start()
         push = app.cad.alarms.notifier = Push()
+        ours(app.cad, RADIO)
         got = spies(app, monkeypatch)
         d = day_dir(tmp_path / "p25")
         mark = tmp_path / "state" / "p25_ingest_mark.json"
@@ -392,6 +399,8 @@ def test_a_late_emergency_already_alarmed_live_before_the_restart_alarms_once(tm
     clock = Clock()
     c = cad(tmp_path, clock)
     push = c.alarms.notifier = Push()
+    ours(c, RADIO)
+    ours(c, OTHER, "L31")
     t0 = clock.t
 
     def em(tid, at, radio=str(RADIO), late=False):
@@ -440,6 +449,7 @@ def test_the_hub_alarms_a_late_emergency_from_its_station_once_and_nothing_else(
     try:
         app, now = hub.app, time.time()
         push = app.cad.alarms.notifier = Push()
+        ours(app.cad, OTHER)
         heard = {"text": [], "late": []}
         app.cad.comms.on_text = heard["text"].append
         app.cad.comms.on_late_text = heard["late"].append

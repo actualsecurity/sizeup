@@ -1,19 +1,12 @@
-"""The device push spec (#563), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that
-and the served routes the same set), so they are added to a copy here. The handler's pull request moves them into
-openapi.yaml and out of PENDING."""
+"""The device push payload and choices (#563): the examples are what the schema says."""
 from __future__ import annotations
 
 import yaml
 from jsonschema import Draft202012Validator
-from openapi_spec_validator import validate
 
+from sizeup.push import payload
 from tests import openapi_spec as oas
 
-PENDING = {
-    "/api/v1/me/push": "me-push",
-    "/api/v1/me/push-choices": "me-push-choices",
-    "/api/v1/me/push-tests/{key}": "me-push-test",
-}
 PAYLOADS = sorted((oas.SPEC_DIR / "examples").glob("PushPayload*.yaml"))
 
 
@@ -26,20 +19,6 @@ def errors(schema, value) -> list[str]:
     return [e.message for e in Draft202012Validator(schema).iter_errors(value)]
 
 
-def test_the_pending_spec_is_valid_and_its_examples_fit():
-    doc = oas.spec()
-    doc["paths"].update({path: load(f"paths/{name}.yaml") for path, name in PENDING.items()})
-    validate(doc)
-    for path in PENDING:
-        assert path.startswith("/api/v1/me/")
-        for op in doc["paths"][path].values():
-            assert "security" not in op, path                     # the document's: a device's token
-            for body in [op.get("requestBody", {}), *op["responses"].values()]:
-                for media in (body.get("content") or {}).values():
-                    if "example" in media:
-                        assert not errors(media["schema"], media["example"]), (path, errors(media["schema"], media["example"]))
-
-
 def test_every_payload_example_fits_and_only_a_critical_one_has_the_critical_sound():
     schema = load("schemas/PushPayload.yaml")
     assert len(PAYLOADS) >= 9
@@ -49,6 +28,7 @@ def test_every_payload_example_fits_and_only_a_critical_one_has_the_critical_sou
         aps, info = p["aps"], p["sizeup"]
         assert isinstance(aps.get("sound"), dict) == (aps["interruption-level"] == "critical"), f.name
         assert ("sound" in aps) == (info["phase"] == "new"), f.name          # updates and endings are silent
+        assert ("content-available" in aps) == (info["kind"] in payload.WAKES), f.name
         assert len(info["id"].encode()) <= 64                                # APNs' collapse id limit
 
 

@@ -60,21 +60,27 @@ window.PreAlert = (() => {
     }
     const items = open(pa);
     list.hidden = !items.length;
-    const sig = JSON.stringify(items.map((p) => [p.id, p.test, st.busy.has(p.id)]));
+    const sig = JSON.stringify(items.map((p) => [p.id, p.test, st.busy.has(p.id), ...(p.page ? [p.page] : [])]));
     if (list._sig === sig) return;
     list._sig = sig;
     list.replaceChildren(...items.map((p) => row(p, deps)));
   }
+
+  // p.page: the app's incoming-page button is on it (sizeup/incoming.py): {by, at, rang, cancelled, said?}
+  const pressed = (p) => p.page && !p.page.cancelled;
+  // (a row the button made says so in its source, also when the feature has been switched off since)
+  const what = (p) => p.test ? "Test ring" : !pressed(p) ? (p.source === "Incoming page" ? p.source : "Phone ringing") : p.page.rang ? "Phone ringing + incoming page" : "Incoming page";
 
   function row(p, deps) {
     const li = el("li", "pa" + (p.test ? " test" : ""));
     li.dataset.key = String(p.id);
     li.title = [p.title, p.message, `ntfy ${p.ntfy_id}`].filter(Boolean).join("\n");
     if (window.Icon) li.append(Icon("bell"));
-    const what = el("span", "pa-what");
-    what.append(el("b", "pa-t", p.test ? "Test ring" : "Phone ringing"),
-                el("span", "pa-src", `${p.source} · ${deps.time(p.at)}`));
-    li.append(what, ticking(el("span", "pa-age"), p.at));
+    const text = el("span", "pa-what");
+    const src = !pressed(p) ? p.source : p.page.rang ? `${p.source} · ${p.page.by}` : p.page.by;
+    text.append(el("b", "pa-t", what(p)), el("span", "pa-src", `${src} · ${deps.time(p.at)}`));
+    if (pressed(p) && p.page.said) text.append(el("span", "pa-said", p.page.said));    // the sender's own words
+    li.append(text, ticking(el("span", "pa-age"), p.at));
     if (deps.readonly) return li;
     // the × as on the other pre-alert cards (icons.js Icon.button: named, its hover says what it does)
     const DIS = "not a call, off the list (logged)";
@@ -104,12 +110,13 @@ window.PreAlert = (() => {
     clock(pa);
     const items = open(pa).filter((p) => !p.test);
     node.hidden = !items.length;
-    const sig = JSON.stringify(items.map((p) => p.id));
+    const sig = JSON.stringify(items.map((p) => p.page ? [p.id, p.page] : p.id));
     if (node._sig === sig) return;
     node._sig = sig;
     if (!items.length) { node.replaceChildren(); return; }
     const first = items[items.length - 1];                 // the oldest open one
-    node.replaceChildren(el("b", "", items.length > 1 ? `Phone ringing ×${items.length}` : "Phone ringing"), " ",
+    const word = items.every((p) => what(p) === what(first)) ? what(first) : "Pre-alert";
+    node.replaceChildren(el("b", "", items.length > 1 ? `${word} ×${items.length}` : word), " ",
                          ticking(el("span", "pa-age"), first.at));
     node.title = `${first.source}: ${first.message || first.title}`;
   }
@@ -121,7 +128,9 @@ window.PreAlert = (() => {
     for (const p of items) {
       if (st.seen.has(p.id)) continue;
       st.seen.add(p.id);
-      if (!first && !p.test && window.Radio && Radio.prealert) Radio.prealert("Phone ringing", `${p.source}: possible incoming call`);
+      if (!first && !p.test && window.Radio && Radio.prealert) {
+        Radio.prealert(what(p), `${pressed(p) && !p.page.rang ? p.page.by : p.source}: possible incoming call`);
+      }
     }
     if (st.seen.size > 200) st.seen = new Set(items.map((p) => p.id));
   }

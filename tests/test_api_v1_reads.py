@@ -119,7 +119,7 @@ def test_no_principal_is_a_401_and_a_flag_off_is_a_404(cad, path):
 
 def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     from sizeup.api.v1.routes import ROUTES
-    mine = [r for r in ROUTES if r.path not in ("/api/v1/meta", "/api/v1/me")]     # (/me: the sign-in's)
+    mine = [r for r in ROUTES if r.flag == "reads"]      # (other pull requests' routes carry their own flag)
     assert {r.path for r in mine} == {"/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}",
                                       "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms"}
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
@@ -146,7 +146,8 @@ def test_each_object_carries_the_hash_of_the_rest_of_it(cad):
     for kind in ("incidents", "units", "alarms"):
         for o in snap[kind]:
             body = {k: v for k, v in o.items() if k != "rev"}
-            assert o["rev"] == rev_of(body)
+            # an incident item's also covers what only its detail shows (serialize.incident_revs): opaque to a client
+            assert (o["rev"] == rev_of(body)) == (kind != "incidents")
     inc, unit = snap["incidents"][0], snap["units"][0]
     assert unit["rev"] == get(v1, "/api/v1/units", "limit=1")[1]["items"][0]["rev"]
     assert inc["rev"] != unit["rev"]
@@ -465,12 +466,15 @@ def test_an_operators_email_is_in_no_line_whatever_the_operator_string_was(tmp_p
         assert "all clear from" in text and "acknowledged by" in text and "Reopened by" in text    # not seeded here)
 
 
-def _acked_mayday(cad, minutes=11, linked=True):
-    """A mayday on the first call (or on none), acknowledged that long ago."""
+def _acked_mayday(cad, minutes=11, linked=True, heard=True):
+    """A mayday on the first call (or on none), acknowledged that long ago. heard=False: one not held until All clear
+    (as a button's with no words), so the time limits apply."""
     a = cad.alarms.on_traffic(tx("FG1-3", "Engine 60 mayday mayday", rig="E60", unit="E60 P1", radio_id="6401",
                                  at=cad.clock() - 1))
     with cad.store.tx() as db:
         db.execute("UPDATE alarms SET incident_id = ? WHERE id = ?", (cad.ids[0] if linked else None, a["id"]))
+        if not heard:
+            db.execute("UPDATE alarms SET held = 0 WHERE id = ?", (a["id"],))
     cad.alarm_ack(a["id"], {"operator": "Casey"})
     cad.clock.t += minutes * 60
     return a
@@ -490,7 +494,7 @@ def test_an_acknowledged_mayday_is_listed_until_the_all_clear(cad):
 
 
 def test_an_acknowledged_mayday_is_listed_once_and_goes_with_its_call(cad):
-    a = _acked_mayday(cad, minutes=5)
+    a = _acked_mayday(cad, minutes=5, heard=False)
     assert _listed(cad) == [(str(a["id"]), "recent")]                                # (still in the console's: once)
     cad.clock.t += 3600
     assert len(_listed(cad)) == 1
@@ -512,13 +516,13 @@ def test_more_alarms_than_the_console_lists_leave_no_mayday_out(cad):
 
 
 def test_a_call_reopened_days_later_does_not_bring_its_mayday_back(cad):
-    _acked_mayday(cad)
+    _acked_mayday(cad, heard=False)
     cad.clock.t += 2 * 86400
     assert _listed(cad) == []
 
 
 def test_an_acknowledged_mayday_on_no_call_is_listed_for_two_hours(cad):
-    a = _acked_mayday(cad, minutes=119, linked=False)
+    a = _acked_mayday(cad, minutes=119, linked=False, heard=False)
     assert _listed(cad) == [(str(a["id"]), "recent")]
     cad.clock.t += 120
     assert _listed(cad) == []
@@ -526,9 +530,22 @@ def test_an_acknowledged_mayday_on_no_call_is_listed_for_two_hours(cad):
 
 @pytest.mark.parametrize("change", ["drill = 1", "source = 'adsb'", "level = 'notice'"])
 def test_a_drill_an_aircraft_and_a_notice_are_let_go_as_before(cad, change):
-    a = _acked_mayday(cad)
+    a = _acked_mayday(cad, heard=False)
     with cad.store.tx() as db:
         db.execute(f"UPDATE alarms SET {change} WHERE id = ?", (a["id"],))
+    assert _listed(cad) == []
+
+
+@pytest.mark.parametrize("change", ["status = 'closed'", "drill = 1"])
+def test_a_heard_mayday_stays_until_all_clear_as_on_the_console(cad, change):
+    a = _acked_mayday(cad)
+    with cad.store.tx() as db:
+        db.execute(f"UPDATE {'incidents' if change.startswith('status') else 'alarms'} SET {change} WHERE id = ?",
+                   (cad.ids[0] if change.startswith("status") else a["id"],))
+    cad.clock.t += 2 * 86400
+    assert [x["id"] for x in cad.state()["alarms"]["held"]] == [a["id"]]
+    assert _listed(cad) == [(str(a["id"]), "recent")]
+    cad.alarm_clear(a["id"], {"operator": "Casey"})
     assert _listed(cad) == []
 
 
@@ -647,12 +664,13 @@ def test_alarms_open_then_recent_and_a_cad_fault_is_a_503(cad):
 def counted_builds(c):
     built = {"incidents": 0, "units": 0}
     for name in built:
-        real = getattr(c.store, name)
+        method = {"incidents": "incidents_lean"}.get(name, name)          # (what the list is built from)
+        real = getattr(c.store, method)
 
         def counted(*a, _real=real, _k=name, **kw):
             built[_k] += 1
             return _real(*a, **kw)
-        setattr(c.store, name, counted)
+        setattr(c.store, method, counted)
     return built
 
 
@@ -757,7 +775,8 @@ def test_every_read_answers_in_the_specs_shape_over_http_and_a_304_has_no_body(c
 # -- the spec and the served shapes agree both ways -----------------------------------------------------------
 
 EXAMPLES = {"Incident": "Incident", "Unit": "Unit", "Alarm": "Alarm", "IncidentDetail": "IncidentDetail",
-            "SizeUp": "SizeUp"}
+            "SizeUp": "SizeUp",
+            "ChannelList": "ChannelList", "RecordingList": "RecordingList"}
 
 
 def test_every_example_file_validates_against_its_schema():
@@ -769,6 +788,20 @@ def test_every_example_file_validates_against_its_schema():
         errs = list(Draft202012Validator(schema).iter_errors(example))
         assert not errs, (name, [e.message for e in errs][:3])
         assert "Port Chester" not in json.dumps(example)  # fictional
+
+
+def test_a_calls_pages_are_optional_and_a_nested_one_names_its_own_card():
+    """#1271, spec only: an older hub sends no `pages`; a listed page has every field."""
+    import yaml
+    rel = oas.SPEC_DIR / "schemas" / "IncidentDetail.yaml"
+    schema = oas.bundle(yaml.safe_load(rel.read_text()), rel)
+    example = yaml.safe_load((oas.SPEC_DIR / "examples" / "IncidentDetail.yaml").read_text())
+    ok = lambda body: not list(Draft202012Validator(schema).iter_errors(body))
+    assert [(p["opened"], p["nested"], p["incident_id"]) for p in example["pages"]] == [(True, False, None),
+                                                                                       (False, True, "1043")]
+    assert [p["at"] for p in example["pages"]] == sorted(p["at"] for p in example["pages"])
+    assert ok({k: v for k, v in example.items() if k != "pages"}) and ok({**example, "pages": []})
+    assert not ok({**example, "pages": [{"at": 1.0}]})
 
 
 def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_required(cad):

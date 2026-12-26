@@ -305,11 +305,17 @@ channels = ["FG1", "PC repeater"]  # labels on the dispatch log only (FG1, or th
 # [mobile]: the app's API, /api/v1 (docs/mobile-api.md "Sharing the production hub"). The hub's own section: never
 # a station's (a station's config refuses it). Off: /api/v1 answers 404 beside `GET /api/v1/meta`, and nothing
 # reads a token key, creates a table or sends a push. Read once at start: a change needs a restart (no app release).
-# max_requests: v1's share of concurrent requests (1 to 64); max_streams: of open streams, 2 a device (0 to 64).
+# max_requests: v1's share of concurrent requests (1 to 64); max_streams: of open streams, 2 a device (0 to 128).
+# critical_alerts: Apple has approved the app's Critical Alerts entitlement. Off: time-sensitive instead.
 [mobile]
 enabled = false
+critical_alerts = false
+# features: what is switched on. "auth": the app's sign-in. "push": alerts to the app; needs "auth". "incoming_page":
+# the app's button that warns a call is coming (docs/mobile-api.md section 4.1); needs "auth" and "push" here too, and
+# [prealert]: phones must get alerts. Who may press it: Settings > Users.
+# features = []
 # max_requests = 8
-# max_streams = 16
+# max_streams = 128
 # The app's sign-in (#558, docs/mobile-api.md section 3.3): needs `enabled = true`, `features = ["auth"]` and a token key,
 # which is NOT in this file: SIZEUP_MOBILE_TOKEN_KEYS (`kid:secret`, a second entry during a rotation) from an SSM secret,
 # set by a person. Unset, the sign-in stays off. Needs Cloudflare Access ([cloud] access_team, access_aud). Bounds
@@ -318,12 +324,19 @@ enabled = false
 # wildcard); apple_team_id 10 characters A-Z 0-9; at most 8
 # apple_bundle_ids; android_sha256 at most 8 certificates, UPPERCASE hex pairs joined by colons (32 pairs).
 # apple_* and android_* fill the /.well-known/ association files (public values).
-# features = ["auth"]   # the only feature a config can switch on yet
+# features = ["auth", "reads"]   # what a config can switch on: "auth", "reads" (the app's read-only screens),
+#                                  # "stream" (live changes, only with "auth"), "responders" (below), "rigs" (below),
+#                                  # "incoming_page" and "media" (radio recordings, only with "auth"; off until proven)
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]
 # android_package = "org.example.sizeup"
 # android_sha256 = ["AA:BB:...:FF"]   # the signing certificate's SHA-256: 32 uppercase hex pairs, colon-separated
+# "responders" in `features` (with "auth"): who is coming to a call and who is on duty, from the app (#567,
+# docs/mobile-api.md section 10.3). Kept in hub.sqlite; nothing of the CAD changes.
+# "rigs" in `features` (with "auth"): a phone says where its rig is while it is on a call, and the app's map draws the
+# rigs (#1285, docs/mobile-api.md section 6.1). Also needs the switch and a tie in Settings.
+# "rig_choice" (with "responders"): drivers and officers going to the station say which firehouse and which rig.
 
 # [prealert]: the phone pre-alert. Tapout (an ESP32 on the PCFD headquarters phone line, repo
 # firehouse-ring-alerter) posts to ntfy.sh when the station's phone rings; the CAD shows each ring

@@ -5,6 +5,7 @@ aps:
   interruption-level: active
   thread-id: dispatch
   category: call
+  content-available: 1
 sizeup:
   v: 1
   kind: dispatch

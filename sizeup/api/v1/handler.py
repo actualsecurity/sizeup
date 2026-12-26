@@ -13,6 +13,8 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
     (a sign-in POST instead has its body read first, then its own limit and its own slots: _signin_post)
+    (a PUT's body is read just before this, under a cap of its own on the bodies being read: a slow one holds no slot;
+     who is asking is then looked up again, as it is now)
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
     rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
     (no CAD): 403 too;
@@ -22,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 from typing import Callable
 from urllib.parse import parse_qs
 
@@ -29,10 +32,12 @@ from sizeup import rbac
 from sizeup.fence import FencedWrite
 
 from . import reads
+from .changelog import ChangeLogClosed
 from .errors import JSON, error
-from .limits import Limits
+from .limits import STREAMS_PER_DEVICE, Limits
 from .principal import Refusal, Resolver, none_yet, person
 from .routes import ROUTES, Ctx, Raw, Route
+from .stream import Body, StreamPlan
 from .switches import Switches
 
 PREFIX = "/api/v1/"
@@ -54,7 +59,8 @@ def _stderr(msg: str) -> None:
 
 class V1:
     def __init__(self, routes: list[Route] | None = None, switches: Switches | None = None,
-                 resolver: Resolver | None = None, limits: Limits | None = None, log=None, cad=None, auth=None):
+                 resolver: Resolver | None = None, limits: Limits | None = None, log=None, cad=None, auth=None,
+                 changes=None):
         """auth: the sign-in service (sizeup/api/v1/auth.py), or None (not built: mobile or its `auth` feature off, no
         token key, no hub database): then /auth/v1 and /.well-known are not v1's at all (handles), and the resolver is
         the one given."""
@@ -69,6 +75,9 @@ class V1:
         self.log = log or _stderr
         # the read resources' data (#560): a read-only facade over the hub's Cad; a handler gets this, never the Cad
         self.reads = reads.Reads(cad, log=self.log) if cad is not None else None
+        self._streams: dict[str, list] = {}        # device -> its open streams, oldest first (newest wins, #561)
+        self._streams_mu = threading.RLock()
+        self.changes = changes            # the change log's Feed (#561): /changes and /stream; None: not on this host
 
     def handles(self, path: str) -> bool:
         if path.startswith(PREFIX):
@@ -84,6 +93,8 @@ class V1:
             return self._respond(method, path, query, headers, peer, read)
         except FencedWrite:
             raise                             # the handover signal: the server answers it as a 503
+        except ChangeLogClosed:               # a drain closed the log under a request still waiting for its slot
+            return error(503, "busy", "the hub is busy: try again", 1)
         except Exception as e:                # a v1 failure is v1's: the class only, never a token, header or body
             try:
                 self.log(f"api v1: {method} {self._where(path)} failed: {type(e).__name__}")
@@ -127,11 +138,7 @@ class V1:
         principal, refusal = None, None
         public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
         if not public:
-            principal = self.resolver(headers)
-            if isinstance(principal, Refusal):     # a reasoned 401 (token_expired, device_revoked, user_inactive)
-                principal, refusal = None, principal
-            elif not person(principal):           # fail closed: not a device of a person, whatever the resolver said
-                principal = None
+            principal, refusal = self._who(headers)
         # a flood of bad tokens is limited per address too
         wait = self.limits.admit(principal.device if principal else None, write=route.method != "GET", peer=peer,
                                  public=public, shared=route.bucket or "meta",
@@ -139,26 +146,87 @@ class V1:
         if wait:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
-            return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
-        if not self.limits.enter():
+            return self._unauthorized(refusal)
+        if read is not None and route.method == "PUT" and principal:    # a body, read before a slot is taken
+            device = principal.device
+            if busy := self.limits.start_body(device):
+                return error(busy, "busy" if busy == 503 else "rate_limited", "the hub is busy: try again", 1)
+            try:
+                body = read(BODY_MAX)
+            finally:
+                self.limits.end_body(device)
+            read = lambda limit: body if body is None or len(body) <= limit else None  # noqa: E731
+            principal, refusal = self._who(headers)     # as it is now that the body is in, not as it was before
+            if principal is None:
+                return self._unauthorized(refusal)
+        if not self.limits.enter(wait=not public):
             return error(503, "busy", "the hub is busy: try again", 1)
+        replaced: list[Body] = []                      # a stream this one took the slot of
         try:
             if not public and (refused := self._forbidden(route, principal)):
                 return refused
-            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads,
-                      method, peer, read)
+            ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
+                      limits=self.limits, method=method, peer=peer, read=read,
+                      changes=self.changes, alive=lambda: self._still(route, principal))
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
             if len(res) == 2 and isinstance(res[1], Raw):       # the sign-in's redirect, pages and OAuth answers
                 return self._raw(res)
+            if len(res) == 2 and isinstance(res[1], StreamPlan):   # SSE (#561): its own slot; checked before len(res)
+                if method == "HEAD":                            # asks only what a GET would say: no slot taken
+                    return 200, b"", "text/event-stream", {"Cache-Control": "no-store, no-transform"}
+                return self._stream(res[1], route, principal, replaced)
             if len(res) == 4:
                 return res
             status, obj, extra = (*res, {})[:3]
             body = b"" if obj is None else json.dumps(obj, separators=(",", ":")).encode()
-            return status, body, JSON, {"Cache-Control": "no-store", **extra}
+            out = {"Cache-Control": "no-store", **extra}
+            wait = obj.get("error", {}).get("retry_after_s") if isinstance(obj, dict) and status >= 400 else None
+            if wait is not None:                       # a handler's error: the header says what the body says
+                out["Retry-After"] = str(wait)
+            return status, body, JSON, out
         finally:
             self.limits.leave()
+            for old in replaced:
+                old.end()                              # its thread is gone before this one goes on; no slot held
+
+    def _stream(self, plan: StreamPlan, route: Route, principal, replaced: list) -> tuple[int, Body, str, dict]:
+        """2 streams per device and the global cap (limits.open_stream). A device over its two gets the NEWEST: its
+        oldest stream is closed (reason `superseded`) and the new one accepted (a phone that changed networks leaves a
+        stale stream open until the hub notices it, and would otherwise be refused); at the global cap too, if the
+        device has a stream of its own. Only the global cap with none is a 429. The
+        body ends itself when mobile or the `stream` flag goes off (read as it runs), and gives its slot back when it
+        ends. The person is asked again as it runs, by the rule that let the request in (_forbidden); a demotion ends it
+        too (every role may read, so the app just opens it again, as the person they are now)."""
+        was = (self.reads.standing(principal) or {}).get("may") if self.reads is not None else None
+
+        def allowed() -> bool:
+            if self._forbidden(route, principal) is not None:
+                return False
+            st = self.reads.standing(principal)
+            return st is not None and not any(rbac.reaches(was, n) and not rbac.reaches(st["may"], n) for n in rbac.LEVELS)
+        plan.allowed = allowed
+        device = principal.device
+        with self._streams_mu:
+            if not self.limits.open_stream(device):
+                mine = self._streams.get(device, [])
+                if not mine:                                             # the global cap, and nothing of its own
+                    return error(429, "too_many_streams", "too many open streams: try again", 10)
+                old = mine.pop(0)
+                old.evict()                                              # (gives its slot back, and drops itself)
+                replaced.append(old)
+                if not self.limits.open_stream(device):
+                    return error(429, "too_many_streams", "too many open streams: try again", 10)
+
+            def done() -> None:
+                with self._streams_mu:
+                    self.limits.close_stream(device)
+                    if body in self._streams.get(device, []):
+                        self._streams[device].remove(body)
+            body = Body(plan, done, lambda: not (self.switches.enabled() and self.switches.allows("stream")))
+            self._streams.setdefault(device, []).append(body)
+        return 200, body, "text/event-stream", {"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"}
 
     @staticmethod
     def _raw(res) -> tuple[int, bytes, str, dict]:
@@ -182,11 +250,28 @@ class V1:
         if not self.limits.enter_signin():
             return self._raw(self.auth.slow_down(route.path, 503, 1))
         try:
-            ctx = Ctx(parse_qs(query), headers, params, None, self.switches.features(), self.reads, method, peer,
-                      lambda limit: body if body is None or len(body) <= limit else None)
+            ctx = Ctx(parse_qs(query), headers, params, None, features=self.switches.features(), reads=self.reads,
+                      limits=self.limits, method=method, peer=peer,
+                      read=lambda limit: body if body is None or len(body) <= limit else None)
             return self._raw(route.handler(ctx))
         finally:
             self.limits.leave_signin()
+
+    def _still(self, route: Route, principal) -> bool:
+        """Whether an answer still being sent may go on: the switches and the sign-in, as they are now."""
+        return (self.switches.enabled() and self.switches.allows(route.flag) and principal is not None
+                and (self.auth is None or self.auth.valid(principal)))
+
+    def _who(self, headers) -> tuple:
+        """(principal, None) for a signed-in person's device, else (None, the reasoned Refusal or None)."""
+        principal = self.resolver(headers)
+        if isinstance(principal, Refusal):     # a reasoned 401 (token_expired, device_revoked, user_inactive)
+            return None, principal
+        return (principal if person(principal) else None), None     # fail closed: whatever the resolver said
+
+    @staticmethod
+    def _unauthorized(refusal) -> tuple[int, bytes, str, dict]:
+        return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
 
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
         """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified

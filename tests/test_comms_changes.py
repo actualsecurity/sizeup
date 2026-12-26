@@ -145,7 +145,7 @@ def writers(c):
 WRITERS = {"record", "retext", "set_alt", "set_stt", "set_route", "rerun_done", "link", "unlink", "link_pages", "relink", "rerig", "retag_pages", "fix_air",
            "retag", "prune"}
 # Public methods of Comms that write nothing a row of the Radio page shows (activity: the per-minute counts)
-READERS = {"activity", "activity_rows", "audio_per_day", "context_clips", "corrections_kept", "noted_kept", "emergencies", "events_of", "facets", "for_incidents",
+READERS = {"activity", "activity_rows", "audio_per_day", "context_clips", "corrections_kept", "noted_kept", "emergencies", "events_of", "facets", "for_incidents", "row", "on_source",
            "id_stats", "kept_for_events", "kept_for_tier", "minute_counts", "page", "policies", "query", "cursor", "source_names",
            "rev_for", "sources_seen", "split", "talkgroups",
            "shed_clips", "catchup_tries", "catchup_tries_of", "caught_up", "radio_tg_counts"}         # (the speech-to-text catch-up's, sizeup/sttcatchup.py)
@@ -314,10 +314,12 @@ def test_an_earlier_builds_triggers_are_taken_off_at_the_start(tmp_path):
     assert dump(cad(tmp_path, c.clockref, airband=("Tower",)).store.db) == before       # a start writes nothing
 
 
-def test_another_process_holding_the_write_lock_never_holds_a_writer_for_the_change_log(tmp_path):
+def test_another_process_holding_the_write_lock_never_holds_a_writer_for_the_change_log(tmp_path, monkeypatch):
     """A real second connection takes the database's write lock just as each write has committed (so only the change
     log's own statement meets it): the log gives up at once, the writer is not kept waiting, its data is stored."""
     import time as clock_
+    from sizeup.cad import comms as comms_mod
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 60.0)     # (its timer must not write them before the check)
     c = make(tmp_path)
     assert c.store.db.execute("PRAGMA busy_timeout").fetchone()[0] >= 1000        # the connection's own: seconds
     holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0)
@@ -350,6 +352,7 @@ def test_another_process_holding_the_write_lock_never_holds_a_writer_for_the_cha
 
 def test_a_lock_held_for_longer_than_the_defer_window_turns_the_change_log_off(tmp_path, monkeypatch):
     from sizeup.cad import comms as comms_mod
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 60.0)     # (as above)
     c = make(tmp_path)
     holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0)
     flush, ok = c.store.after_commit, []

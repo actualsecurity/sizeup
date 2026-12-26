@@ -1,0 +1,17 @@
+type: object
+description: One place of the phone's rig. Any other field is refused, a unit above all.
+required: [lat, lon, age_s]
+additionalProperties: false
+properties:
+  lat: {type: number, minimum: -90, maximum: 90}
+  lon: {type: number, minimum: -180, maximum: 180}
+  age_s:
+    type: number
+    minimum: 0
+    maximum: 3600
+    description: >
+      Seconds from when this was true to this send, worked out again for every retry. No phone time is sent. A fix
+      older than 300 s is dropped.
+  heading: {type: number, maximum: 360, description: "Degrees true. A negative one (iOS: unknown) is dropped, not the fix."}
+  speed: {type: number, maximum: 100, description: "Metres per second over the ground. A negative one is dropped, not the fix."}
+  accuracy: {type: number, minimum: 0, description: "Metres. A fix worse than 100 is not kept."}

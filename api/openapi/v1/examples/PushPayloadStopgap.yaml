@@ -6,6 +6,7 @@ aps:
   interruption-level: time-sensitive
   thread-id: dispatch
   category: call
+  content-available: 1
 sizeup:
   v: 1
   kind: dispatch

@@ -89,6 +89,7 @@ import json
 import threading
 import time
 from datetime import datetime
+from string import ascii_uppercase
 
 import re
 
@@ -461,6 +462,11 @@ class AutoDispatch:
             if code in by:
                 out[k] = by[code]
         L = self.store.lists
+        for u in units:                                  # a placeholder with a letter after it: the same department's
+            if L.placeholder(u["name"]):
+                for a in ascii_uppercase:
+                    if L.placeholder_unit(u["name"] + a) == u["name"]:
+                        out.setdefault(_key(u["name"] + a), u)
         for k in self._depts():
             if k in out and not L.placeholder(out[k]["name"]):   # a placeholder on the board is assigned (_assign)
                 out.pop(k, None)
@@ -539,6 +545,8 @@ class AutoDispatch:
         held = {_key(n) for n in kept}                   # (a co-run's: never released while another run lists it)
         for name in [n for n in (old.get("units") or []) if n not in units and n not in kept]:   # a placeholder unlisted
             u = ours.get(_key(name))
+            if u is not None and any(ours.get(_key(n)) is u for n in [*units, *kept]):
+                continue                                 # listed still, with another letter
             if u is not None and L.placeholder(u["name"]) and not self._manual(iid, f"unit:{u['name']}"):
                 self.store.placeholder_off_call(iid, u["id"], op, f"{label} no longer lists it")
         first = sorted(fresh, key=lambda n: not (_key(n) in ours and L.placeholder(ours[_key(n)]["name"])))

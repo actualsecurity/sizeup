@@ -17,12 +17,21 @@ def test_the_area_spec_is_valid_beside_the_responder_spec_and_its_examples_fit()
     check({**PENDING, **AREA})
 
 
-@pytest.mark.parametrize("name, fields", [("AreaReport", {"inside", "seq", "age_s"}),
-                                          ("AreaSharingWrite", {"sharing", "seq", "age_s"})])
-def test_a_phone_can_send_nothing_but_these(name, fields):
+@pytest.mark.parametrize("name, required, optional", [
+    ("AreaReport", {"inside", "seq", "age_s"}, {"at", "for_s"}),
+    ("AreaSharingWrite", {"sharing", "seq", "age_s"}, set())])
+def test_a_phone_can_send_nothing_but_these(name, required, optional):
     schema = load(f"schemas/{name}.yaml")
-    assert schema["additionalProperties"] is False and set(schema["properties"]) == set(schema["required"]) == fields
+    assert schema["additionalProperties"] is False and set(schema["required"]) == required
+    assert set(schema["properties"]) == required | optional
     assert errors(schema, {**load(f"examples/{name}.yaml"), "lat": 0.0})
+
+
+def test_an_older_report_still_fits_and_a_firehouse_comes_with_its_time():
+    schema = load("schemas/AreaReport.yaml")
+    old = {"inside": True, "seq": 1, "age_s": 0}
+    assert not errors(schema, old) and not errors(schema, {**old, "at": "", "for_s": 5})
+    assert errors(schema, {**old, "at": ""}) and errors(schema, {**old, "for_s": 5})
 
 
 def test_a_report_cannot_turn_sharing_on():

@@ -356,6 +356,11 @@ window.Alarm = (() => {
     } else {
       c.append(mk("div", "alarm-meta", "Not on an open event"));
     }
+    if (a.push_why) {                                     // the console is the same; only the phones weren't told
+      const r = mk("div", "alarm-meta alarm-nopush", "No push: not ours");
+      r.title = a.push_why;
+      c.append(r);
+    }
     const row = mk("div", "alarm-btns");
     if (a.has_clip) row.append(btn(st.playing === a.id ? "Stop" : "Replay", "lg", (b) => replay(a, b)));
     if (dispatcher()) {
@@ -592,9 +597,14 @@ window.Alarm = (() => {
       ...(window.Help ? [Help.button("The P25 emergency button and the words below on our fire channels raise a full-screen "
         + "alarm with sound on every console and wall board until a dispatcher acknowledges it (who and when go on the "
         + "event's chronology). The button on another agency's talkgroup, by a radio not ours, is a notice. "
+        + "A button with no alarm words is pushed only when it is ours: our unit; a unit or radio on an open call; "
+        + "an unidentified radio on our own fireground channel, or on a shared channel an open call is using. "
+        + "Aircraft, drills and maydays heard on our own channels are always pushed; a mayday on a shared channel as "
+        + "set below. "
         + "\"...\" in a phrase: up to " + d.gap_words + " words in between that don't say no.")] : []),
       Object.assign(mk("span", "dim small", d.push ? "Push: alerts topic" : "No push topic"),
-        { title: d.push ? "ntfy alerts topic" : "[alerts] ntfy_topic / status_topic" }));
+        { title: d.push ? "ntfy alerts topic. A button alone is pushed only when ours (the card says No push)"
+        : "[alerts] ntfy_topic / status_topic" }));
     // drill
     const drill = mk("label", "check");
     const dIn = mk("input");
@@ -605,6 +615,17 @@ window.Alarm = (() => {
     const drillWhat = "Alarms say DRILL (training); pushes at normal priority";
     drill.title = drillWhat;
     if (window.Help && Help.info) drill.append(" ", Help.info(drillWhat, "Drill mode"));
+    // another department's mayday on a shared channel
+    const shared = mk("label", "check");
+    const sIn = mk("input");
+    sIn.type = "checkbox";
+    sIn.checked = d.shared_mayday_ours_only !== false;
+    sIn.addEventListener("change", () => save("shared_mayday_ours_only", sIn.checked));
+    shared.append(sIn, mk("span", "", "Shared-channel maydays: push only ours"));
+    const sharedWhat = "Pushed when our unit or a unit on our call, when the words name us, or with an open emergency call "
+      + "of ours. Off: every heard mayday. Our own channels and the screens: always all";
+    shared.title = sharedWhat;
+    if (window.Help && Help.info) shared.append(" ", Help.info(sharedWhat, "Shared-channel maydays"));
     // other talkgroups
     const other = mk("select", "field");
     other.setAttribute("aria-label", "Emergency button on other talkgroups");
@@ -617,7 +638,8 @@ window.Alarm = (() => {
     other.addEventListener("change", () => save("other", other.value));
     const oRow = mk("div", "row");
     oRow.append(Object.assign(mk("span", "", "Other agency's button:"),
-      { title: "The emergency button on another agency's talkgroup, by a radio not ours" }), other);
+      { title: "The emergency button on another agency's talkgroup, by a radio not ours. On screen only: "
+        + "pushed only if it turns out ours" }), other);
     // channels
     const ch = mk("input", "field alarm-chans");
     ch.type = "text";
@@ -637,7 +659,7 @@ window.Alarm = (() => {
     kRow.append(btn("Save words", "sm", () => save("keywords", kw.value.split("\n").map((x) => x.trim()).filter(Boolean))),
       ...(edited("keywords") ? [btn("Default", "sm quiet", () => reset("keywords"))] : []),
       Object.assign(mk("span", "dim small", "One phrase a line"), { title: "Whole words, any case" }));
-    card.replaceChildren(head, drill, oRow, chRow, kw, kRow);
+    card.replaceChildren(head, drill, shared, oRow, chRow, kw, kRow);
   }
 
   return { mountSettings, update, confirmClear };

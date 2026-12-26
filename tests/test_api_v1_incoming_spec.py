@@ -1,6 +1,4 @@
-"""The incoming-page spec (#1229), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that
-and the served routes the same set), so they are added to a copy here. A handler's pull request moves its path into
-openapi.yaml and out of PENDING."""
+"""The incoming-page spec (#1229): its paths are served (tests/test_incoming.py), and hold to these rules."""
 from __future__ import annotations
 
 import yaml
@@ -9,11 +7,8 @@ from openapi_spec_validator import validate
 
 from tests import openapi_spec as oas
 
-PENDING = {
-    "/api/v1/incoming-page": "incoming-page",
-    "/api/v1/me/incoming-pages/{key}": "me-incoming-page",
-    "/api/v1/me/incoming-pages/{key}/cancellation": "me-incoming-page-cancellation",
-}
+PATHS = ("/api/v1/incoming-page", "/api/v1/me/incoming-pages/{key}", "/api/v1/me/incoming-pages/{key}/cancellation",
+         "/api/v1/me/incoming-pages/{key}/details")
 
 
 def load(rel: str):
@@ -25,11 +20,10 @@ def errors(schema, value) -> list[str]:
     return [e.message for e in Draft202012Validator(schema).iter_errors(value)]
 
 
-def test_the_pending_spec_is_valid_and_its_examples_fit():
+def test_the_spec_is_valid_and_its_examples_fit():
     doc = oas.spec()
-    doc["paths"].update({path: load(f"paths/{name}.yaml") for path, name in PENDING.items()})
     validate(doc)
-    for path in PENDING:
+    for path in PATHS:
         for method, op in doc["paths"][path].items():
             assert "security" not in op, path                     # the document's: a device's token
             assert method == "get" or (method == "put" and path.startswith("/api/v1/me/")), (method, path)
@@ -46,7 +40,7 @@ def test_no_answer_can_claim_delivery():
 
 def test_a_press_names_nobody_and_cannot_go_without_its_age():
     schema = load("schemas/IncomingPageRaise.yaml")
-    assert set(schema["properties"]) == {"age_s", "another_call"} and schema["required"] == ["age_s"]
+    assert set(schema["properties"]) == {"age_s", "another_call", "type", "note"} and schema["required"] == ["age_s"]
     assert errors(schema, {}) and errors(schema, {"age_s": -1})
 
 

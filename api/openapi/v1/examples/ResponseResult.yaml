@@ -4,6 +4,8 @@ current:
   status: responding
   to: station
   eta_at: 1767226080.0
+  place: {id: example-engine-1, name: Example Engine Co. 1}
+  rig: {id: "3", name: E99}
   updated_at: 1767225660.0
 last_seq: 58
 server_time: 1767225662.5

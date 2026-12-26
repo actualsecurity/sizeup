@@ -48,6 +48,9 @@ properties:
           The app's notification category with the answers To station, To scene and Not coming (#1268). Only on a
           dispatch of an open call (new or changed; not a drill or a test) while the hub serves responses (the
           `responders` feature). The answer is PUT /api/v1/me/incidents/{sizeup.incident}/response.
+      content-available:
+        description: "iOS also wakes the app, to bring the call on the lock screen up to date. Only `dispatch`, `emergency` and `aircraft`."
+        const: 1
   sizeup:
     type: object
     required: [v, kind, id, rev, phase, at, expires_at, drill, test]

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from sizeup.api.v1 import auth as auth_mod
+from sizeup.api.v1 import devadmin
 from sizeup.api.v1.auth import AuthConfig, AuthService, Client
 from sizeup.api.v1.devices import ABSOLUTE_S, IDLE_S, MAX_DEVICES, DeviceDb
 from sizeup.api.v1.handler import V1
@@ -223,9 +224,9 @@ class Rig:
         assert status == 200, tok
         return tok
 
-    def api(self, path="/api/v1/me", token=None, headers=None):
+    def api(self, path="/api/v1/me", token=None, headers=None, method="GET"):
         h = {**({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
-        s, raw, ctype, out = self.call("GET", path, headers=h)
+        s, raw, ctype, out = self.call(method, path, headers=h)
         return s, json.loads(raw)
 
 
@@ -423,11 +424,11 @@ def bad_credentials(rig: Rig, device_token: str) -> dict:
 
 
 def device_routes(rig=None):
-    """Every route that needs a person, from the table. With a rig: serve them all (both flags on, handlers that only
+    """Every route that needs a person, from the table. With a rig: serve them all (their flags on, handlers that only
     answer), so what is tested is who gets in."""
     routes = [r for r in ROUTES if r.need != "public"]
     if rig is not None:
-        rig.flags["reads"] = True
+        rig.flags.update({r.flag: True for r in routes})
         rig.v1 = V1([r._replace(handler=lambda ctx: (200, {})) for r in routes] + rig.svc.routes(),
                     switches=rig.switches, resolver=rig.svc.resolve, limits=Limits(8, 16, rig.pace),
                     cad=SettingsOf(rig.dir))
@@ -452,12 +453,12 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
     tok = rig.sign_in(CASEY)
     cases = bad_credentials(rig, tok["access_token"])
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x")
         for name, (headers, want) in cases.items():
-            s, body = rig.api(path, headers=headers)
+            s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
-        s, body = rig.api(path, tok["access_token"])
-        assert s == 200, route.path  # and the good one still works
+        s, body = rig.api(path, tok["access_token"], method=route.method)
+        assert s == (403 if route.role == "app" else 200), route.path  # and the good one still works (CASEY: no admin)
 
 
 def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route(rig):
@@ -466,11 +467,13 @@ def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route
     rig.dir.set(OTIS, active=0)
     first = True
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x")
-        assert rig.api(path, revoked["access_token"])[1]["error"]["code"] == "device_revoked"
+        path = route.path.replace("{id}", "x").replace("{key}", "x")
+        was = rig.api(path, revoked["access_token"], method=route.method)
+        assert was[1]["error"]["code"] == "device_revoked"
         # the first call after the deactivation says why, and revokes the device; from then on it is a revoked one
-        assert rig.api(path, gone["access_token"])[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
-        assert rig.api(path, revoked["access_token"])[0] == rig.api(path, gone["access_token"])[0] == 401
+        got = rig.api(path, gone["access_token"], method=route.method)
+        assert got[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
+        assert was[0] == got[0] == 401
         first = False
 
 
@@ -940,7 +943,13 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         if (r.method, r.path) == ("GET", "/api/v1/meta"):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
-        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "reads"), (r.method, r.path)
+        media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/"))     # the recordings (#564)
+        live = r.path in ("/api/v1/changes", "/api/v1/stream")
+        flag = ("auth" if r in served or r.path == "/api/v1/me" else "media" if media
+                else "incoming_page" if "incoming-page" in r.path else "stream" if live
+                else "responders" if r.path.endswith(("/responders", "/response", "/duty"))
+                else "rigs" if "/rig" in r.path else "push" if r.path.startswith("/api/v1/me/") else "reads")
+        assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
         ("POST", "/auth/v1/authorize")}
@@ -1594,7 +1603,7 @@ def test_a_viewers_revoke_stays_enabled_because_settings_keeps_ro_ok():
     keep = [ln for ln in (static / "cad.js").read_text().splitlines() if ln.startswith("const RO_SETTINGS_KEEP")]
     assert keep and ".ro-ok" in keep[0] and ".ro-ok *" in keep[0]
     js = (static / "settings.js").read_text()
-    assert 'sBtn("Revoke", "Signs this device out of the app"' in js and '}, "Revoke"), "ro-ok")' in js
+    assert 'sBtn("Revoke", "Signs this phone out of the app"' in js and '}, "Revoke"), "ro-ok")' in js
 
 
 # -- mid-session, restarts, clocks and a deploy's hand-off, on the real console's Settings and a real CAD ------------
@@ -1810,8 +1819,9 @@ def test_the_default_and_shipped_configs_build_no_sign_in(tmp_path):
     for f in ("config.example.toml", "deploy/hub/config.hub.toml"):
         cfg = load(root / f)
         assert not cfg.mobile_enabled and cfg.mobile_features == () and cfg.mobile_clients == ()
-    with pytest.raises(Exception, match="mobile.features"):
-        conf(tmp_path, '[mobile]\nfeatures = ["reads"]\n')
+    with pytest.raises(Exception, match='"stream" needs "auth"'):       # who may be told is asked of the sign-in
+        conf(tmp_path, '[mobile]\nfeatures = ["stream"]\n')
+    assert conf(tmp_path, '[mobile]\nfeatures = ["auth", "stream"]\n').mobile_features == ("auth", "stream")
 
 
 # -- a device does not outlive its person's row ------------------------------------------------------------------------
@@ -2296,4 +2306,314 @@ def test_the_hub_built_with_the_sign_in_gives_its_janitor_the_prune(hub):
     cfg, app, _ = hub
     svc = make_auth(cfg, app, FakeAccess(), Switches(lambda: True, lambda: {"auth": True}), lambda m: None,
                     {ENV: f"k1:{SECRET}"})
-    assert app.mobile_prune == svc.db.prune
+    assert app.mobile_prune == svc.tidy
+
+
+# -- how long a session lasts (#1252) -----------------------------------------------------------------------------
+
+DAY = 86400
+
+
+def alerting(rig):
+    """The injected registration check, over a set of device ids the test changes."""
+    on = set()
+    rig.svc.has_alerts = lambda did: did in on
+    return on
+
+
+def signed_in(rig):
+    t = rig.sign_in()
+    return t, t["device_id"], rig.clock.t
+
+
+def test_every_token_answer_says_when_the_session_ends_and_a_refresh_does_not_move_it(rig):
+    t, did, t0 = signed_in(rig)
+    assert t["session_expires_at"] == t0 + 180 * DAY
+    rig.clock.t += 20 * DAY
+    assert rig.refresh(t["refresh_token"])[1]["session_expires_at"] == t0 + 180 * DAY
+
+
+def janitor(rig, until):
+    """The hub's janitor, run daily up to `until` (it runs far oftener; the date it moves is written at most daily)."""
+    while rig.clock.t + DAY < until:
+        rig.clock.t += DAY
+        rig.svc.tidy()
+    rig.clock.t = until
+    rig.svc.tidy()
+
+
+def test_a_working_registration_waives_the_idle_limit_but_not_the_180_days(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 100 * DAY)
+    t1 = rig.refresh(t["refresh_token"])[1]
+    assert t1["session_expires_at"] == t0 + 180 * DAY
+    janitor(rig, t0 + 180 * DAY - 60)
+    assert rig.svc.session_live(did) and rig.svc.device_active(did)
+    rig.clock.t = t0 + 180 * DAY + 1
+    assert not rig.svc.session_live(did) and not rig.svc.device_active(did)
+    assert rig.refresh(t1["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_an_access_token_does_not_outlive_the_session(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 180 * DAY - 60)
+    t1 = rig.refresh(t["refresh_token"])[1]
+    bearer_ = {"Authorization": "Bearer " + t1["access_token"]}
+    assert rig.svc.resolve(bearer_).device == did
+    rig.clock.t += 120
+    assert rig.svc.resolve(bearer_).code == "token_expired"
+
+
+def test_the_push_check_and_the_admins_list_follow_the_moved_limit(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 60 * DAY)
+    assert rig.svc.session_live(did)
+    row = devadmin.listing(rig.svc, "", True)["devices"][0]
+    assert row["ends_at"] == t0 + 180 * DAY and row["ended"] is False
+
+
+def test_without_a_registration_the_list_shows_the_idle_date_and_then_ended(rig):
+    t, did, t0 = signed_in(rig)
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
+    janitor(rig, t0 + 31 * DAY)
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ended"] is True
+    assert not rig.svc.session_live(did)
+
+
+def test_every_phone_refused_at_once_signs_nobody_out_for_seven_days_after_it_was_last_seen_working(rig):
+    """A bad push key can mark every registration refused at the same moment."""
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 90 * DAY)  # the app was never opened
+    on.clear()
+    janitor(rig, t0 + 97 * DAY - 60)
+    assert rig.svc.session_live(did)
+    assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+
+
+def test_after_the_grace_the_idle_rule_applies_again(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 90 * DAY)
+    on.clear()
+    janitor(rig, t0 + 98 * DAY + 60)  # written daily: 7 to 8 days
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_losing_alerts_soon_after_a_use_leaves_the_30_days_from_that_use(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 2 * DAY)
+    on.clear()
+    janitor(rig, t0 + 29 * DAY)
+    assert rig.svc.session_live(did)
+    janitor(rig, t0 + 30 * DAY + 60)
+    assert not rig.svc.session_live(did)
+
+
+def test_a_session_that_has_gone_idle_stays_ended_if_alerts_come_back(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    janitor(rig, t0 + 31 * DAY)
+    on.add(did)
+    janitor(rig, t0 + 33 * DAY)
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_the_date_is_written_at_most_daily(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 40 * DAY)
+    dates = set()
+    for _ in range(48):
+        rig.clock.t += 3600
+        rig.svc.tidy()
+        dates.add(rig.svc.db.session_until(did))
+        assert 7 * DAY <= rig.svc.db.session_until(did) - rig.clock.t <= 8 * DAY
+    assert len(dates) <= 3
+
+
+def test_a_failing_registration_check_is_a_no_and_breaks_nothing(rig):
+    def broken(did):
+        raise RuntimeError("invented")
+
+    rig.svc.has_alerts = broken
+    t, did, t0 = signed_in(rig)
+    rig.clock.t = t0 + DAY
+    rig.svc.tidy()
+    assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+    assert any("registration check failed" in line for line in rig.logs)
+
+
+def test_a_registration_check_that_raises_counts_as_no(rig):
+    def broken(did):
+        raise RuntimeError("invented")
+
+    rig.svc.has_alerts = broken
+    t, did, t0 = signed_in(rig)
+    janitor(rig, t0 + 25 * DAY)
+    assert rig.svc.db.session_until(did) == t0 + 30 * DAY  # nothing moved
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
+    janitor(rig, t0 + 31 * DAY)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_only_the_phone_with_working_alerts_is_kept_alive(rig):
+    on = alerting(rig)
+    with_alerts, without = rig.sign_in(CASEY), rig.sign_in(RIVA)
+    t0 = rig.clock.t
+    on.add(with_alerts["device_id"])
+    janitor(rig, t0 + 40 * DAY)
+    assert rig.svc.session_live(with_alerts["device_id"])
+    assert not rig.svc.session_live(without["device_id"])
+    assert rig.refresh(without["refresh_token"])[1]["error"] == "invalid_grant"
+    assert "refresh_token" in rig.refresh(with_alerts["refresh_token"])[1]
+
+
+def test_the_hourly_check_still_runs_after_the_clock_is_set_back(rig):
+    asked = []
+    rig.svc.has_alerts = lambda did: asked.append(did) or False
+    signed_in(rig)
+    rig.clock.t += DAY
+    rig.svc.tidy()
+    rig.svc.tidy()
+    assert len(asked) == 1  # hourly
+    rig.clock.t -= 7200
+    rig.svc.tidy()
+    assert len(asked) == 2
+
+
+# -- the live stream (#561) with the real sign-in --------------------------------------------------------------
+
+
+@pytest.fixture
+def live_hub(tmp_path):
+    """A real hub and WebServer with the real sign-in and `stream` on: real devices, real Settings, a real change log."""
+    from sizeup.app import make_app
+    from sizeup.cad.api import CadApi
+    from tests.test_cloud import hub_cfg
+
+    cfg = hub_cfg(tmp_path, mobile_enabled=True, mobile_features=("auth", "stream"),
+                  mobile_clients=((CLIENT, "ios", (LINK,)),))
+    app = make_app(cfg).start()
+    sw = Switches(lambda: True, lambda: {"auth": True, "stream": True})
+    svc = make_auth(cfg, app, FakeAccess(), sw, lambda m: None, {ENV: f"k1:{SECRET}"})
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, access=FakeAccess(), role="hub",
+                    mobile=sw, mobile_auth=svc, cad=CadApi(app.cad))
+    v1 = srv.httpd.RequestHandlerClass.v1
+    v1.changes.heartbeat_s, v1.changes.tick_s, v1.changes.recorder.batch_s = 0.3, 0.05, 0.02
+    v1.changes.prepare()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield SimpleNamespace(app=app, svc=svc, v1=v1, port=srv.httpd.server_address[1])
+    srv.shutdown()
+    v1.changes.close()
+    app.stop()
+
+
+def enroll(v1, email, name="phone") -> dict:
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    q = urllib.parse.urlencode({"response_type": "code", "client_id": CLIENT, "redirect_uri": LINK, "state": "s",
+                                "code_challenge": challenge, "code_challenge_method": "S256", "device_name": name})
+    s, raw, _, out = confirmed(v1, q, {"X-Test-User": email, "User-Agent": UA})
+    assert s == 302, raw
+    c = urllib.parse.parse_qs(urllib.parse.urlsplit(out["Location"]).query)["code"][0]
+    body = urllib.parse.urlencode({"grant_type": "authorization_code", "code": c, "code_verifier": verifier,
+                                   "client_id": CLIENT, "redirect_uri": LINK}).encode()
+    s, raw, _, _ = v1.respond("POST", "/auth/v1/token", "", {"User-Agent": UA}, "198.51.100.7", lambda n: body)
+    assert s == 200, raw
+    return json.loads(raw)
+
+
+def test_a_signed_in_stream_hears_changes_and_closes_when_the_sign_in_no_longer_holds(live_hub):
+    from tests.test_api_v1_changes import Sse
+
+    h = live_hub
+    settings = h.app.cad.settings
+    people = (("Riva Stone", RIVA, "admin"), ("Casey Rivera", CASEY, "dispatcher"), ("Otis Lane", OTIS, "viewer"),
+              ("Eve Park", EVE, "dispatcher"))
+    for name, email, role in people:
+        settings.post("users", {"action": "add", "name": name, "email": email, "role": role})
+    tokens = {"revoke": enroll(h.v1, CASEY, "a"), "sign out": enroll(h.v1, CASEY, "b"),
+              "demote": enroll(h.v1, EVE), "deactivate": enroll(h.v1, OTIS), "stays": enroll(h.v1, RIVA)}
+
+    for headers in ({}, {"Authorization": "Bearer nonsense"}):
+        for path in ("/api/v1/stream", "/api/v1/changes"):
+            s = Sse(h.port, path, headers)
+            assert s.status == 401 and json.loads(s.resp.read())["error"]["code"] == "unauthorized"
+            s.close()
+
+    streams = {}
+    for what, tok in tokens.items():
+        streams[what] = Sse(h.port, headers={"Authorization": f"Bearer {tok['access_token']}"})
+        assert streams[what].status == 200 and streams[what].until("hello")
+    h.app.cad.auto.set_mode("pcfd", "Lt. Ruiz")
+    h.app.cad.create({"type": "STRU", "address": "5 Sample Way", "operator": "Lt. Ruiz"})
+    for what, s in streams.items():
+        assert s.until("change")[2]["kind"] == "incident", what
+
+    def user(email):
+        return settings.store.one("SELECT id FROM operators WHERE email = ?", (email,))
+
+    began = time.time()
+    h.svc.revoke_device(tokens["revoke"]["device_id"], RIVA)
+    body = urllib.parse.urlencode({"token": tokens["sign out"]["refresh_token"]}).encode()
+    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{h.port}/auth/v1/revoke", data=body), timeout=5)
+    settings.post("users", {"action": "edit", "id": user(EVE)["id"], "role": "viewer"})
+    settings.post("users", {"action": "deactivate", "id": user(OTIS)["id"]})
+    for what in ("revoke", "sign out", "demote", "deactivate"):
+        e = streams[what].until("close", timeout=8)
+        assert e and e[2]["reason"] == "revoked", (what, e)
+        assert streams[what].event() is None
+    assert time.time() - began < 7                                              # (asked again every 5 s)
+
+    h.app.cad.create({"type": "ALARM", "address": "8 Example Rd", "operator": "Lt. Ruiz"})
+    assert streams["stays"].until("change")                                     # the others' going changed nothing here
+    for what, tok in tokens.items():
+        s = Sse(h.port, headers={"Authorization": f"Bearer {tok['access_token']}"})
+        assert s.status == (200 if what in ("demote", "stays") else 401), what      # a viewer may read: it reopens
+        s.close()
+    for s in streams.values():
+        s.close()
+
+
+def test_the_stream_ignores_an_access_jwt_of_another_application(live_hub, monkeypatch):
+    """Behind an Access application that admits the app's service token, every request arrives with that application's
+    JWT: the stream asks neither it nor the console's Access, only the device token."""
+    from tests.test_api_v1_changes import Sse
+
+    h = live_hub
+    h.app.cad.settings.post("users", {"action": "add", "name": "Casey Rivera", "email": CASEY, "role": "dispatcher"})
+    token = enroll(h.v1, CASEY)["access_token"]
+    asked = []
+    monkeypatch.setattr(FakeAccess, "identify", lambda self, headers: asked.append(1))       # (enrolled: not again)
+    jwt = "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJhbm90aGVyLWFwcCJ9.c2ln"                            # invented, and not ours
+    access = {"Cf-Access-Jwt-Assertion": jwt, "Cookie": f"CF_Authorization={jwt}", "X-Test-User": CASEY}
+    s = Sse(h.port, headers=access)                                          # no device token: nobody
+    assert s.status == 401
+    s.close()
+    s = Sse(h.port, headers={**access, "Authorization": f"Bearer {token}"})
+    assert s.status == 200 and s.until("hello")
+    s.close()
+    assert not asked
+
+
+def test_a_stream_stays_valid_past_the_access_token_and_not_past_the_sign_in(rig):
+    tok = rig.sign_in(CASEY)
+    me = Principal(tok["device_id"], CASEY)
+    rig.clock.t += ACCESS_TTL_S + 3600                                          # the token is dead, the sign-in is not
+    assert rig.api(token=tok["access_token"])[0] == 401 and rig.svc.valid(me)
+    rig.clock.t += IDLE_S                                                       # nobody refreshed it for 30 days
+    assert not rig.svc.valid(me)
