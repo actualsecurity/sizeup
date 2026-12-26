@@ -2254,6 +2254,9 @@ treats an id it does not know as a role with no powers beyond a member's, and sh
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
 going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
 
+The web console's On duty and Responding lists show the same (`GET /api/cad/responders`, #1342): the short forms after
+the name, rank first, the full names and the company on hover. The wall board has neither list.
+
 ---
 
 ## 11. Decisions
