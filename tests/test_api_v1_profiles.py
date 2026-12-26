@@ -89,7 +89,8 @@ def test_a_deactivated_account_and_one_not_on_the_list(api):
 
 def test_the_app_role_is_said_to_the_person_alone(api):
     assign(api, "val", app_role="chauffeur")
-    assert api.call("GET", "/api/v1/me")[1]["app_role"] == "chauffeur"
+    mine = api.call("GET", "/api/v1/me")[1]
+    assert (mine["app_role"], mine["app_role_name"]) == ("chauffeur", "Chauffeur")
     assert api.call("GET", "/api/v1/me", JORDAN)[1]["app_role"] == "firefighter"
     fits("Me", api.call("GET", "/api/v1/me")[1])
     iid = api.hub.call()

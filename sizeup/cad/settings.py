@@ -4570,11 +4570,12 @@ class Editor:
                 return False
         return True
 
-    def app_role_of(self, email: str) -> str:
-        """The person's app role ("firefighter" until an admin says otherwise), for them alone."""
+    def app_role_fields(self, email: str) -> dict:
+        """{app_role, app_role_name} of the person ("firefighter" until an admin says otherwise), for them alone."""
         row = self.known_person(email)
         rows = self._profile_rows(" WHERE id = ?", (row["id"],)) if row else []
-        return rbac.app_role_of(rows[0]["app_role"] if rows else "")
+        role = rbac.app_role_of(rows[0]["app_role"] if rows else "")
+        return {"app_role": role, "app_role_name": profiles.APP_ROLE_NAMES[role]}
 
     def _app_row(self, email: str) -> dict | None:
         who = self.known_person(email)                               # (never adds anyone: not person())

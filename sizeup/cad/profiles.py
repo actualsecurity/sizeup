@@ -14,6 +14,7 @@ from sizeup import rbac
 from sizeup.cad import mapview
 
 SECTION = "profiles"
+APP_ROLE_NAMES = {"firefighter": "Firefighter", "chauffeur": "Chauffeur", "officer": "Officer"}     # rbac.APP_ROLES
 LISTS = ("companies", "ranks", "quals")
 MAX_ITEMS, NAME_MAX, SHORT_MAX = 40, 60, 8
 # until the admins save their own (ranks: most senior first). Companies start empty.

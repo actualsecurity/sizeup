@@ -86,7 +86,7 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
     settings = ctx.reads.profiles() if ctx.reads is not None and (ctx.features or {}).get("profiles") else None
     return 200, {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
-                 "device_id": p.device, **({"app_role": settings.app_role_of(p.email)} if settings else {})}
+                 "device_id": p.device, **(settings.app_role_fields(p.email) if settings else {})}
 
 
 ROUTES: list[Route] = [
