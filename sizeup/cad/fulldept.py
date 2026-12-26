@@ -94,11 +94,12 @@ _READ = 2000                     # characters of a page's words read by name
 _OPENING = r"\s*(?:(?:\d+|60[\s-]*control|control|attention|all|uh|um|okay|ok)\b[\s,:.-]*)*"
 
 
-def said_of(text: str, ours, others) -> tuple[set, bool]:
+def said_of(text: str, ours, others, toned: bool = True) -> tuple[set, bool]:
     """What a page's words say by name: (ours paged in full: "Port Chester, full department response", whatever the
     tones; another town's fire). Another town's: its name STARTS the page or a sentence with the full wording right
     after ("0 Rye a full response. ..."), and neither of ours is said in full or named at the page's start. In doubt
-    it is ours (the set goes on). ours / others: department keys ("port chester")."""
+    it is ours (the set goes on): without another department's own tones (toned) one of ours must be named too, as
+    "Rye, full response" alone may be Rye Brook's page with "Brook" lost. ours / others: department keys ("port chester")."""
     from sizeup.dispatch import _norm
     t = _norm(str(text or "")[:_READ])
     for name, heard in _MISHEARD:
@@ -116,7 +117,7 @@ def said_of(text: str, ours, others) -> tuple[set, bool]:
         rest = rest[re.match(_FOR_A + r"(?=full\b)|", rest).end():]
         if FULL_WORDS.match(rest) or (not outright and rest.startswith("full") and said_full(t[m.start():], [name])):
             full.add(name)
-    other = not full and not re.match(rf"{_OPENING}(?:{mine})\b", t) and any(
+    other = not full and (toned or bool(re.search(rf"\b(?:{mine})\b{_STREET}", t))) and not re.match(rf"{_OPENING}(?:{mine})\b", t) and any(
         FULL_WORDS.match(t, m.end()) for m in re.finditer(
             rf"(?:^|[.;!?]){_OPENING}(?:{theirs})\b{_STREET}{FILLER}[\s,:-]+{_FOR_A}", t))
     return full, other
@@ -265,7 +266,7 @@ class FullDept:
         full = [dept_key(d) for d in depts if dept_key(d) in own] if kind == FULL else []
         text = (list(getattr(inc, "page_text", None) or []) or [""])[-1]
         sets = self._sets()
-        by_name, other = said_of(text, set(sets), self._other_towns())
+        by_name, other = said_of(text, set(sets), self._other_towns(), toned=bool(own - set(sets)))
         said = kind == FULL and said_full(text, [*depts, *tones])
         if by_name and kind != UNITS:            # named in the words with "full department": whatever the tones
             kind, said = FULL, True
@@ -276,7 +277,8 @@ class FullDept:
                 if (u := ours.get(self._key(n))) is not None:
                     named.append(u["name"])
         toned = {dept_key(base_name(t)) for t in tones}
-        new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named, "other": other, "covered": sorted({dept_key(d) for d in depts} | toned | by_name),
+        new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named, "other": other,
+               "covered": sorted({dept_key(d) for d in depts} | toned | by_name),
                "role": sorted(toned - own - by_name),
                "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock()}
         r = self.store.one("SELECT data FROM auto_full_pages WHERE incident_id = ? AND page = ?", (iid, page))
@@ -301,7 +303,7 @@ class FullDept:
 
     def _out_of_town(self, inc: dict) -> bool:
         """The call's town is known and neither of ours: its map point's, else one the location ends with (a street
-        named for a town is no town, nor is a cross street or place after "@", "&", "and", "/" or in brackets; the
+        named for a town is no town, nor is a cross street or place after "@", "&", "/", ":", "-", "and", "at", "near", "x" or in brackets; the
         "Town of Rye" holds our villages)."""
         L = self.store.lists
         if inc.get("lat") is not None and "," in (inc.get("geo_label") or ""):
@@ -312,7 +314,7 @@ class FullDept:
             alias = next((a for a in sorted(L.geo_town_aliases, key=len, reverse=True) if where.endswith(f" {a}")), None)
             town = "" if alias is None or where.endswith(" town of rye") else L.geo_town_aliases[alias]
             if town and (raw.endswith((")", "]")) or re.search(
-                    rf"(?:[@&/(\[]|\band\b)\s*(?:the\s+)?{alias.replace(' ', r'[^a-z0-9]+')}[^a-z0-9]*$", raw)):
+                    rf"(?:[@&/(\[:-]|\b(?:and|near|at|x)\b)\s*(?:the\s+)?{alias.replace(' ', r'[^a-z0-9]+')}[^a-z0-9]*$", raw)):
                 town = ""
         return town in L.geo_town_aliases.values() and dept_key(town) not in self._sets()
 

@@ -1161,6 +1161,8 @@ def test_a_place_before_the_full_wording_is_not_another_town(rig, words):
 
 @pytest.mark.parametrize("location", ["412 Sample Road @ RIVERSIDE", "412 Sample Road & Purchase",
                                       "412 Sample Road and Purchase", "412 Sample Road / Byram",
+                                      "412 Sample Road : PURCHASE", "412 Sample Road near Purchase",
+                                      "412 Sample Road x Purchase", "412 Sample Road - Purchase",
                                       "412 Sample Rd (Riverside)"])
 def test_a_cross_street_or_bracketed_place_is_not_the_town(rig, location):
     toned(rig, f"Port Chester Fire Department, respond to a fire alarm, {location}.", depts=("Port Chester FD",),
@@ -1208,3 +1210,15 @@ def test_ordinary_full_department_pages_get_their_set(rig, dept, words, street):
     rig.paged(text=f"{words}, {street}.", depts=(f"{dept} FD",))
     rig.tick()
     assert (set(PC) <= set(rig.rigs())) if pc else rig.rigs() == ["L30"], (rig.rigs(), rig.lines())
+
+
+@pytest.mark.parametrize("text", [f"Rye, full department response, respond to a fire alarm, {ADDR}.",
+                                  f"Fire Department. Rye, full response, {ADDR}."])
+def test_rye_with_only_rye_brooks_tones_is_rye_brook(rig, text):
+    toned(rig, text)                                              # "Brook" lost: Rye's own tones were not heard
+    assert rig.rigs() == ["L30"]
+    toned_again = f"Rye, full response, {ADDR}."
+    rig.at(60)
+    rig.paged("p1", toned_again, depts=RB)
+    rig.tick()
+    assert rig.rigs() == ["L30"]
