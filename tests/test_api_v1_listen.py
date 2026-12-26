@@ -3,6 +3,7 @@ consoles leave on the station and never change what a console hears or asks for.
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import threading
 import time
@@ -316,3 +317,64 @@ def test_listens_share_the_channel_tree_and_record_off_still_stops_at_once():
     t[0] += listen_mod.TREE_S
     listens.keep(cad, *first[1])
     assert cad.built == 2
+
+
+def backlog(monkeypatch, **kw):
+    """A listen about to send a minute of one transmission on FG1, in several pieces; its first piece taken."""
+    rig = Rig(monkeypatch)
+    channel = liveaudio.channel_of_source("fm:FG1")
+    rig.relay.want.phone("earlier", [channel, liveaudio.channel_of_source("fm:FG2")])
+    for seq in range(240):
+        rig.ingest("s1", channel, seq=seq)
+    body = rig.open(**kw)[1]
+    it = iter(body)
+    lid = lines(next(it))[0]["listen_id"]
+    assert [x["type"] for x in lines(next(it))][:2] == ["stream", "audio"]
+    return rig, body, it, lid
+
+
+def sign_out(rig, body, lid):
+    rig.good = False
+
+
+def end_it(rig, body, lid):
+    rig.listens.end(rig.cad, lid, Principal("d1", "a@example.org"))
+
+
+def open_again(rig, body, lid):
+    rig.open()
+
+
+def drain(rig, body, lid):
+    body.stop = lambda: True
+
+
+def lapse(rig, body, lid):
+    rig.t += listen_mod.LEASE_S + 1
+
+
+@pytest.mark.parametrize("stop,reason", [(sign_out, "revoked"), (end_it, "ended"), (open_again, "superseded"),
+                                         (drain, "handover"), (lapse, "lapsed")])
+def test_a_stop_part_way_through_a_backlog_sends_only_the_closing_line(monkeypatch, stop, reason):
+    rig, body, it, lid = backlog(monkeypatch)
+    stop(rig, body, lid)
+    assert [lines(chunk) for chunk in itertools.islice(it, 3)] == [[{"type": "close", "reason": reason}]]
+    if reason == "revoked":
+        assert lid not in rig.relay.want._phones
+
+
+def test_record_turned_off_part_way_through_a_backlog_sends_no_more_of_that_channel(monkeypatch):
+    rig, body, it, lid = backlog(monkeypatch, keys=("fm:FG1", "fm:FG2"))
+    monkeypatch.setattr(rig.relay.want, "record_ok", lambda key: key != "FG1")
+    rig.t += listen_mod.QUIET_LINE_S + 0.5                               # nothing left to send: a quiet line
+    rest = lines(next(it))
+    assert not [x for x in rest if x.get("type") in ("audio", "stream", "end")], rest[:3]
+
+
+def test_a_channel_taken_off_the_listen_part_way_through_a_backlog_sends_no_more_of_it(monkeypatch):
+    rig, body, it, lid = backlog(monkeypatch, keys=("fm:FG1", "fm:FG2"))
+    del rig.allowed["fm:FG1"]
+    assert rig.listens.keep(rig.cad, lid, Principal("d1", "a@example.org"))[0] == 200
+    rig.t += listen_mod.QUIET_LINE_S + 0.5
+    rest = lines(next(it))
+    assert not [x for x in rest if x.get("type") == "audio"], rest[:3]
