@@ -355,6 +355,30 @@ def test_it_is_offered_to_the_phone_app_and_the_recommendation(rig):
     assert rig.cad.store.unit(rig.uid("TL2"))["assumed"] is True
 
 
+def test_the_calls_own_rows_say_which_rigs_are_only_assumed(rig):
+    """What the console and the app draw lighter: one flag, the same on every list, gone once the rig is really on it."""
+    from sizeup.cad import mapview
+    full(rig)
+
+    def said():
+        store, iid = rig.cad.store, rig.iid("A1")
+        rows = {"call": rig.cad.full(iid)["assignments"],
+                "list": next(i for i in store.incidents() if i["id"] == iid)["assignments"],
+                "lean": next(i for i in store.incidents_lean() if i["id"] == iid)["assignments"],
+                "card": next(o for o in mapview.overview(store.incidents()) if o["id"] == iid)["units"]}
+        got = {k: sorted(a["name"] for a in v if a.get("assumed") is True) for k, v in rows.items()}
+        assert all(a.get("assumed", True) is True for v in rows.values() for a in v)          # (true or not there)
+        got["units"] = sorted(u["name"] for u in store.units() if u["assumed"])
+        assert all(v == got["units"] for v in got.values()), got
+        return got["units"]
+    assert said() == sorted(PC)
+    rig.person("E60", "RS")                                       # it goes
+    assert said() == sorted(set(PC) - {"E60"})
+    rig.at(40)
+    rig.change_(units=("DPT239", "E61"))                          # the county names it
+    assert said() == sorted(set(PC) - {"E60", "E61"})
+
+
 # -- the end, undo, people ------------------------------------------------------------------------------------------
 
 
