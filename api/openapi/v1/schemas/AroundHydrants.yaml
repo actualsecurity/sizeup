@@ -1,0 +1,17 @@
+type: object
+description: Around the map point (the call's, or the looked-up place's), removed ones never.
+required: [near, out_of_service]
+properties:
+  near:
+    type: array
+    description: >
+      At most 5, whatever their status, the shortest hose lay first; those with no known lay come after every one that
+      has one, by straight line. Only those within 300 m in a straight line are looked at. Empty: none that close, and
+      the data does have hydrants in the call's town.
+    items:
+      $ref: ./Hydrant.yaml
+  out_of_service:
+    type: array
+    description: Every one within 300 m that gives no water (out of service or dry), in the same order; some are in `near` too.
+    items:
+      $ref: ./Hydrant.yaml
