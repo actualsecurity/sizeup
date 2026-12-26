@@ -50,7 +50,7 @@ properties:
         description: When the hub last read them, rounded down to 15 minutes so that an unchanged answer stays a 304.
       items:
         type: array
-        description: At most 3, the most serious first.
+        description: At most 3, those in effect first, then the most serious.
         items:
           type: object
           required: [event, level, until]

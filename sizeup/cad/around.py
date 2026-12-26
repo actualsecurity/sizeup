@@ -134,7 +134,7 @@ class Around:
             return None
         items = [{"event": a["event"], "level": a["level"], "until": a.get("until"),
                   "starts": a["onset"] if (a.get("onset") or 0) > now else None}     # null: in effect now
-                 for a in wx.active(w.alerts, now)
+                 for a in sorted(wx.active(w.alerts, now), key=lambda a: (a.get("onset") or 0) > now)     # in effect first
                  if not a.get("marine") and (a.get("onset") or 0) <= now + ALERTS_AHEAD_S][:ALERTS_MAX]
         if not items and (county is None or now - at > ALERTS_STALE_S):
             return None

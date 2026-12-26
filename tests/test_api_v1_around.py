@@ -259,3 +259,10 @@ def test_a_drive_that_missed_a_firehouse_is_not_checked_and_is_tried_again(cad, 
     cad.around.clock = lambda: NOW + 61
     roads = around(cad)["roads"]
     assert roads["way_in_checked"] and [r["stations"] for r in roads["items"]] == [["Sta 1", "Sta 2"]]
+
+
+def test_an_alert_in_effect_is_never_pushed_out_by_ones_still_ahead(cad):
+    def alert(event, level, onset):
+        return {"id": event, "event": event, "level": level, "until": NOW + 90000, "onset": onset, "marine": False}
+    cad.w.alerts = [alert(f"Warning {n}", "warning", NOW + 1800) for n in range(3)] + [alert("Now Advisory", "advisory", NOW - 60)]
+    assert [a["event"] for a in around(cad)["alerts"]["items"]] == ["Now Advisory", "Warning 0", "Warning 1"]
