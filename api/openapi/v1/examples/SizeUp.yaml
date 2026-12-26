@@ -26,7 +26,7 @@ around:
   alerts:
     checked_at: 1767225600.0
     items:
-      - {event: Winter Storm Warning, level: warning, until: 1767250800.0}
+      - {event: Winter Storm Warning, level: warning, until: 1767250800.0, starts: null}
   roads:
     checked_at: 1767225600.0
     sources: [511NY, Thruway]
