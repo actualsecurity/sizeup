@@ -1117,7 +1117,7 @@ encode each clip for each listener, and hold live audio behind it.
   stream may never get. A listen remembers the span of air time it sent of each stream (a bounded number, at least the
   last 60 s' worth; where one had to be forgotten early, nothing as old as it is sent). A row inside a span, within
   1 s, gets no line. One partly sent gets `from_s`, where live stopped. While a stream still sending covers a row, the
-  row waits. One id is sent once. The app holds the same rule over its reconnects, where a new listen remembers
+  row waits. One id is sent once. A gap at a stream's start or middle is not refilled (#1406): the line could only say from where to the end. The app holds the same rule over its reconnects, where a new listen remembers
   nothing: it keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps it.
 - **A late clip not heard live** is sent only if its transmission ended at most 60 s ago (by the station's clock, set
   right by the skew the hub already keeps), and after the listen opened (or after `since`). Later than that it is not

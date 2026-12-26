@@ -274,6 +274,24 @@ def test_heard_live_is_never_named_however_late_its_clip(cad):
     assert rig.recordings(it) == []
 
 
+def test_what_lands_while_the_listen_waits_is_not_named_and_sent_too(cad, monkeypatch):
+    rig = Rig(cad)
+    it = rig.open()
+    rig.next(it)
+    start, relay, landed = cad.clock() - 4.2, cad.live_relay, []
+    said(cad, FM, "c1", start=start, end=start + 4.2)          # the row is read before the wait ...
+
+    def wait(timeout=None):                                    # ... and its stream lands during it
+        if not landed:
+            landed.append(True)
+            rig.ingest("s1", "Example Fire", start, 4.0, closed=True)
+        return True
+    monkeypatch.setattr(relay.cond, "wait", wait)
+    got = rig.next(it) + rig.next(it)
+    assert landed and "audio" in [x["type"] for x in got]
+    assert not [x for x in got if x["type"] == "recording"]
+
+
 def test_a_lost_stream_is_named_from_where_it_stopped(cad):
     rig = Rig(cad)
     it = rig.open()

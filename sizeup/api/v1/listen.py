@@ -365,23 +365,23 @@ class Body:
                 named = mono()
                 rows = self.listens.fresh.rows(self.cad, self.reads.log)
             if relay is None:
+                if rows:
+                    out += self._recordings(relay, rows)
                 if not out:
                     time.sleep(1.0)
             else:
                 self.listens.sweep(relay)
                 channels = listen.channels
                 with relay.cond:
-                    events = relay.follow(channels, marks, told, listen.have)
-                    if listen.sent is not None:               # (#1394) what of the air time it now has
-                        for sid, st, *_ in events:
-                            if st is not None:
-                                listen.sent.stream(sid, st.channel, st.start, st.until)
+                    events = self._follow(relay, channels, marks, told)
                     if not events and not out and not opening:
+                        # (rows to decide: what lands during a wait is followed first, else it would be named and sent)
                         relay.cond.wait(1.0)
+                        if rows:
+                            events = self._follow(relay, channels, marks, told)
+                    recorded = self._recordings(relay, rows) if rows else []
                 opening = False
-                out += self._lines(events, channels)
-            if rows:
-                out += self._recordings(relay, rows)
+                out += self._lines(events, channels) + recorded
             if out:
                 wrote = mono()
                 if (yield from self._send(out, began)):
@@ -389,6 +389,15 @@ class Body:
             elif mono() - wrote >= QUIET_LINE_S:
                 wrote = mono()
                 yield b"\n"
+
+    def _follow(self, relay, channels: dict, marks: dict, told: set) -> list:
+        """(relay.cond held) The streams' news for this listen, noted as air time it now has (#1394)."""
+        events = relay.follow(channels, marks, told, self.listen.have)
+        if self.listen.sent is not None:
+            for sid, st, *_ in events:
+                if st is not None:
+                    self.listen.sent.stream(sid, st.channel, st.start, st.until)
+        return events
 
     def _lines(self, events: list, channels: dict) -> list:
         out = []
