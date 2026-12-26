@@ -187,7 +187,7 @@ def incident_revs(i: dict, radio: str, pages: list | None = None) -> tuple[dict,
     (call_pages): nesting, Separate and Merge change them without touching the call's own row."""
     out = incident_summary(i)
     rest = rev_of({**out, **detail_facts(i), "_dispatches": [_dispatch(d) for d in (i.get("dispatches") or [])[-DISPATCH_MAX:]],
-                   **({"_pages": pages} if pages else {})})
+                   **({"_pages": call_pages(pages)} if pages else {})})
     return {**out, "rev": rev_of([rest, radio])}, rest, radio
 
 
@@ -266,7 +266,7 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
         "events": [_event(e, units, radio_ids) for e in (full.get("events") or [])[-EVENT_MAX:]],
         "dispatches": [_dispatch(d) for d in (full.get("dispatches") or [])[-DISPATCH_MAX:]],
         "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio,
-        "pages": list(pages)})
+        "pages": call_pages(list(pages))})
     return out
 
 
