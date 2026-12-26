@@ -74,9 +74,6 @@ CREATE TABLE IF NOT EXISTS auto_full_pages (  -- each page that reached the call
 """
 
 
-# A number of rigs asked of a department ("one engine", "an engine and a rescue"): it is mutual aid
-_RIG = r"(?:tower ladder|engine|ladder|truck|rescue|tower|tanker)(?: company| companies|s)?\b"
-_ASKED = r"(?:one|two|three|four|a|an|[1-4]) " + _RIG
 _BETWEEN = r"[\s,:-]+(?:(?:respond|send|with|requesting|we need)\b[\s,]*(?:with )?)?"
 _STREET = (r"(?!\s+(?:road|rd|street|st|avenue|ave|av|lane|ln|drive|dr|place|pl|boulevard|blvd|turnpike|parkway|pkwy|"
            r"ridge|court|way|hill|terrace|circle|park)\b)")
@@ -92,39 +89,37 @@ _MISHEARD = (
 _FOR_A = r"(?:(?:for )?(?:just )?a )?"       # "Rye a full response", "for just a full department"
 
 
-def said_of(text: str, ours, others) -> tuple[set, set, bool]:
-    """What a page's words say of each department, by name: (ours paged in full: "Port Chester, full department
-    response", whatever the tones; ours asked for a number of rigs; another town's department paged for its own full
-    response). ours / others: department keys ("port chester"). Only a name said right before counts."""
+_READ = 2000                     # characters of a page's words read by name
+# what may stand before the name that opens a page or a sentence: "0 Rye ...", "60 Control, Rye ..."
+_OPENING = r"\s*(?:(?:\d+|60[\s-]*control|control|attention|all|uh|um|okay|ok)\b[\s,:.-]*)*"
+
+
+def said_of(text: str, ours, others) -> tuple[set, bool]:
+    """What a page's words say by name: (ours paged in full: "Port Chester, full department response", whatever the
+    tones; another town's fire). Another town's: its name STARTS the page or a sentence with the full wording right
+    after ("0 Rye a full response. ..."), and neither of ours is said in full or named at the page's start. In doubt
+    it is ours (the set goes on). ours / others: department keys ("port chester")."""
     from sizeup.dispatch import _norm
-    t = _norm(str(text or ""))
+    t = _norm(str(text or "")[:_READ])
     for name, heard in _MISHEARD:
         t = re.sub(rf"\b(?:{heard})\b", name, t)
-    names = sorted({*ours, *others}, key=len, reverse=True)
-    found = list(re.finditer(rf"\b({'|'.join(map(re.escape, names))})\b{_STREET}", t))
-    full, asked, other = set(), set(), False
-    for m in found:
+    mine = "|".join(map(re.escape, sorted(ours, key=len, reverse=True)))
+    theirs = "|".join(map(re.escape, sorted(others, key=len, reverse=True)))
+    outright = bool(FULL_WORDS.search(t))
+    full = set()
+    for m in re.finditer(rf"\b({mine})\b{_STREET}", t):
         name, rest = m.group(1), t[m.end():]
         lead = re.match(FILLER + _BETWEEN, rest)
         if lead is None:
             continue
         rest = rest[lead.end():]
-        asks = rest
         rest = rest[re.match(_FOR_A + r"(?=full\b)|", rest).end():]
-        hit = FULL_WORDS.match(rest)
-        if hit or (name in ours and re.match(r"full\b", rest) and said_full(t[m.start():], [name])
-                   and not FULL_WORDS.search(t)):
-            if name in ours:
-                full.add(name)
-            else:
-                other = True
-        elif name in ours and re.match(_ASKED, asks):
-            asked.add(name)
-    for m in re.finditer(rf"\b{_ASKED}(?: and {_ASKED})* (?:from|out of) ", t):
-        hit = re.match(rf"(?:the )?({'|'.join(map(re.escape, names))})\b{_STREET}", t[m.end():])
-        if hit and hit.group(1) in ours:
-            asked.add(hit.group(1))
-    return full, asked - full, other and not full
+        if FULL_WORDS.match(rest) or (not outright and rest.startswith("full") and said_full(t[m.start():], [name])):
+            full.add(name)
+    other = not full and not re.match(rf"{_OPENING}(?:{mine})\b", t) and any(
+        FULL_WORDS.match(t, m.end()) for m in re.finditer(
+            rf"(?:^|[.;!?]){_OPENING}(?:{theirs})\b{_STREET}{FILLER}[\s,:-]+{_FOR_A}", t))
+    return full, other
 
 
 class _Snap:
@@ -270,7 +265,7 @@ class FullDept:
         full = [dept_key(d) for d in depts if dept_key(d) in own] if kind == FULL else []
         text = (list(getattr(inc, "page_text", None) or []) or [""])[-1]
         sets = self._sets()
-        by_name, asked, other = said_of(text, set(sets), self._other_towns())
+        by_name, other = said_of(text, set(sets), self._other_towns())
         said = kind == FULL and said_full(text, [*depts, *tones])
         if by_name and kind != UNITS:            # named in the words with "full department": whatever the tones
             kind, said = FULL, True
@@ -281,15 +276,15 @@ class FullDept:
                 if (u := ours.get(self._key(n))) is not None:
                     named.append(u["name"])
         toned = {dept_key(base_name(t)) for t in tones}
-        new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named, "asked": sorted(asked),
-               "other": other, "covered": sorted({dept_key(d) for d in depts} | toned | by_name),
+        new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named, "other": other, "covered": sorted({dept_key(d) for d in depts} | toned | by_name),
                "role": sorted(toned - own - by_name),
                "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock()}
         r = self.store.one("SELECT data FROM auto_full_pages WHERE incident_id = ? AND page = ?", (iid, page))
         if r is not None:                        # read again: the new reading, where it has one
             old = json.loads(r["data"])
-            if not kind and not asked and not other:
-                new.update({k: old[k] for k in ("kind", "full", "said", "named", "asked", "other", "read")})
+            if not kind and not other:
+                new.update({k: old[k] for k in ("kind", "full", "said", "named")})
+                new.update(other=old.get("other", False), read=old.get("read", old["heard"]))
             elif kind == UNITS and not named:
                 new["named"] = old["named"]
             new.update(heard=old["heard"], covered=sorted({*old["covered"], *new["covered"]}),
@@ -306,14 +301,19 @@ class FullDept:
 
     def _out_of_town(self, inc: dict) -> bool:
         """The call's town is known and neither of ours: its map point's, else one the location ends with (a street
-        named for a town is no town; the "Town of Rye" holds our villages)."""
+        named for a town is no town, nor is a cross street or place after "@", "&", "and", "/" or in brackets; the
+        "Town of Rye" holds our villages)."""
         L = self.store.lists
         if inc.get("lat") is not None and "," in (inc.get("geo_label") or ""):
             town = L.town_of(inc["geo_label"].rsplit(",", 1)[1])
         else:
-            where = " " + re.sub(r"[^a-z0-9]+", " ", str(inc.get("address_raw") or inc.get("address") or "").lower()).strip()
+            raw = str(inc.get("address_raw") or inc.get("address") or "").lower().strip()
+            where = " " + re.sub(r"[^a-z0-9]+", " ", raw).strip()
             alias = next((a for a in sorted(L.geo_town_aliases, key=len, reverse=True) if where.endswith(f" {a}")), None)
             town = "" if alias is None or where.endswith(" town of rye") else L.geo_town_aliases[alias]
+            if town and (raw.endswith((")", "]")) or re.search(
+                    rf"(?:[@&/(\[]|\band\b)\s*(?:the\s+)?{alias.replace(' ', r'[^a-z0-9]+')}[^a-z0-9]*$", raw)):
+                town = ""
         return town in L.geo_town_aliases.values() and dept_key(town) not in self._sets()
 
     def _agg(self, pages: list) -> dict | None:
@@ -327,17 +327,15 @@ class FullDept:
         decides: dict[str, dict] = {}
         later: dict[str, bool] = {}
         later_named: set = set()
-        later_asked: set = set()
         window, other = None, False
-        for x in sorted(pages, key=lambda x: x["read"]):      # (stable: a tie goes by the order written)
+        for x in sorted(pages, key=lambda x: x.get("read", x["heard"])):    # (stable: a tie goes by the order written)
             if x["heard"] - start <= REPEAT_S:
-                if x["kind"] or x["asked"] or x["other"]:
+                if x["kind"] or x.get("other"):
                     window = x
-                    for d in {*x["covered"], *x["asked"], *(self._dept(c) for c in x["named"])}:
+                    for d in {*x["covered"], *(self._dept(c) for c in x["named"])}:
                         decides[d] = x
             else:
-                later_asked |= set(x["asked"])
-                other = other or x["other"]
+                other = other or x.get("other", False)
                 for d in x["full"]:
                     later[d] = bool(later.get(d) or x["said"])
                 later_named |= set(x["named"])
@@ -347,9 +345,8 @@ class FullDept:
         covered = {d for x in pages for d in x["covered"]}
         return {"at": start, "units": units, "full": full, "later": later, "later_named": later_named,
                 "kind": UNITS if units else FULL if full else "",
-                "asked": {d for d, x in decides.items() if d in x["asked"]} | {d for d in later_asked if not later.get(d)},
-                "other": other or bool(window and window["other"]),
-                "lift": {d for d in full if decides[d]["read"] - start <= REPEAT_S} | {d for d, v in later.items() if v},
+                "other": other or bool(window and window.get("other")),
+                "lift": {d for d in full if decides[d].get("read", start) - start <= REPEAT_S} | {d for d, v in later.items() if v},
                 "named": {c for d, x in decides.items() if d in units for c in x["named"]},
                 "covered": covered, "role": covered - own, "mutual": any(x["mutual"] for x in pages)}
 
@@ -460,9 +457,7 @@ class FullDept:
             return bool(pages and (pages["full"].get(d) or pages["later"].get(d)))
 
         # narrowed away: the initial window's reading names rigs, or did; only "lift" puts one back
-        aid = set()                              # another town's fire, or asked for a number of rigs: mutual aid
-        if pages:
-            aid = set(self._sets()) if pages["other"] else pages["asked"]
+        aid = set(self._sets()) if pages and pages["other"] else set()      # another town's fire: we are mutual aid
         gone = sorted({*away, *(pages["units"] if pages else ())} - (pages["lift"] if pages else set()) | aid)
         away_from = self._out_of_town(inc)
         off = [d for d in done if away_from or d in gone or (named(d) and not said(d))]

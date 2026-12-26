@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from sizeup.cad import lists as lists_mod
@@ -1037,15 +1039,7 @@ def test_another_towns_fire_gets_no_set_and_no_fallback(rig):
     assert rig.rigs() == []
 
 
-@pytest.mark.parametrize("asked", ["one engine", "a ladder", "an engine and a rescue"])
-def test_asked_for_a_number_of_rigs_we_are_mutual_aid(rig, asked):
-    toned(rig, f"Port Chester, {asked}, {ADDR}.", depts=("Port Chester FD",))
-    rig.at(200)
-    rig.tick()
-    assert rig.rigs() == []
-
-
-def test_the_set_already_on_comes_off_when_the_page_asks_for_one_engine(rig):
+def test_the_set_already_on_comes_off_when_the_page_is_another_towns_fire(rig):
     rig.county()
     rig.at(100)
     rig.tick()
@@ -1107,9 +1101,9 @@ def test_4_chester_right_before_full_is_port_chester(rig):
 def test_a_house_number_before_chester_is_no_department():
     from sizeup.cad.fulldept import said_of
     ours = {"port chester", "rye brook"}
-    assert said_of("respond to 4 Chester Road, full department", ours, {"rye"}) == (set(), set(), False)
-    assert said_of("Ryebrook a full response", ours, {"rye"}) == ({"rye brook"}, set(), False)
-    assert said_of("Rye Brook, just a full response", ours, {"rye"}) == ({"rye brook"}, set(), False)
+    assert said_of("respond to 4 Chester Road, full department", ours, {"rye"}) == (set(), False)
+    assert said_of("Ryebrook a full response", ours, {"rye"}) == ({"rye brook"}, False)
+    assert said_of("Rye Brook, just a full response", ours, {"rye"}) == ({"rye brook"}, False)
 
 
 @pytest.mark.parametrize("units", [("DPT9999",), ("DPT9999B",)])
@@ -1118,3 +1112,99 @@ def test_a_placeholder_of_a_department_we_dont_list_is_not_ours(rig, units):
     rig.at(200)
     rig.tick()
     assert rig.rigs() == []
+
+
+# -- in doubt the set goes on ----------------------------------------------------------------------------------------
+
+FIRES = ["a truck fire", "a truck accident", "an engine fire in a vehicle"]
+
+
+@pytest.mark.parametrize("what", FIRES)
+@pytest.mark.parametrize("tail", ["", ", full department response"])
+def test_a_truck_or_an_engine_on_fire_asks_no_one_for_a_rig(rig, what, tail):
+    toned(rig, f"Port Chester Fire Department, respond, {what}, {ADDR}{tail}.", depts=("Port Chester FD",))
+    assert set(PC) <= set(rig.rigs())
+
+
+@pytest.mark.parametrize("when", [("p1", 20), ("p2", 20), ("p2", 146), ("p2", 300)])
+@pytest.mark.parametrize("what", FIRES)
+def test_a_truck_fire_said_again_takes_no_set_off(rig, when, what):
+    full(rig)
+    pid, dt = when
+    rig.at(34 + dt)
+    rig.paged(pid, f"Port Chester, {what}, {ADDR}.")
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+
+
+@pytest.mark.parametrize("what", FIRES)
+def test_a_truck_fire_paged_after_the_fallback_keeps_the_set(rig, what):
+    rig.county()
+    rig.at(100)
+    rig.tick()
+    rig.paged(text=f"Port Chester, {what}, {ADDR}.")
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+
+
+@pytest.mark.parametrize("words", [
+    f"{ADDR} Riverside, full department response", f"{ADDR} at the Byram, full department response",
+    f"{ADDR}, in Rye, full department response", f"{ADDR}. Riverside, full department response",
+    f"{ADDR}, respond to the Harrison, full department"])
+def test_a_place_before_the_full_wording_is_not_another_town(rig, words):
+    toned(rig, f"Port Chester Fire Department, respond to a fire alarm, {words}.", depts=("Port Chester FD",))
+    for card in [i["id"] for i in rig.incidents() if i["status"] == "queued"]:
+        rig.cad.sources.merge_page(card, rig.iid(), "Lt. Test")      # (matching puts a town's name on its own card)
+        rig.tick()
+    assert set(PC) <= set(rig.rigs()), rig.lines()
+
+
+@pytest.mark.parametrize("location", ["412 Sample Road @ RIVERSIDE", "412 Sample Road & Purchase",
+                                      "412 Sample Road and Purchase", "412 Sample Road / Byram",
+                                      "412 Sample Rd (Riverside)"])
+def test_a_cross_street_or_bracketed_place_is_not_the_town(rig, location):
+    toned(rig, f"Port Chester Fire Department, respond to a fire alarm, {location}.", depts=("Port Chester FD",),
+          location=location)
+    rig.at(200)
+    rig.tick()
+    assert set(PC) <= set(rig.rigs())
+
+
+def test_the_words_of_a_long_page_are_read_in_bounded_time():
+    from sizeup.cad.fulldept import said_of
+    ours, others = {"port chester", "rye brook"}, {"rye", "larchmont", "harrison"}
+    for shape in ("rye full ", "port chester ", "port chester full ", "1 . ", "rye, "):
+        text = (shape * 16000)[:16000]
+        start = time.perf_counter()
+        said_of(text, ours, others)
+        assert time.perf_counter() - start < 0.5, shape
+
+
+def test_page_rows_from_an_earlier_commit_are_read(rig):
+    full(rig)
+    old = {"heard": T0, "kind": "full", "full": ["port chester"], "said": False, "named": [],
+           "covered": ["port chester"], "role": [], "mutual": False}
+    got = rig.cad.auto.full._agg([old, {**old, "heard": T0 + 500}])
+    assert got["full"] == {"port chester": False} and got["other"] is False
+
+
+_PC = ["a fire alarm", "a smoke alarm", "a commercial fire alarm", "a gas leak", "an odor of gas", "a carbon monoxide alarm",
+       "a CO alarm", "a water condition", "a water rescue", "an elevator rescue", "a technical rescue", "a brush fire",
+       "a mulch fire", "a vehicle fire", "a car fire", "a truck fire", "an engine fire in a vehicle", "a truck accident",
+       "a structure fire", "a chimney fire"]
+_STREETS = ["12 Rye Road", "40 Purchase Street", "5 Harrison Avenue", "20 Greenwich Avenue", "8 Larchmont Place",
+            "30 Riverside Avenue", "15 Byram Road", "22 Mamaroneck Avenue", "412 Sample Road", "9 Glenville Street"]
+_SWEEP = [(dept, f"{lead}{what}{tail}", _STREETS[n % len(_STREETS)])
+          for dept, lead, tail in (("Port Chester", "Port Chester Fire Department, respond to ", ""),
+                                   ("Rye Brook", "Rye Brook Fire Department, full department, respond to ", ""))
+          for n, what in enumerate(_PC)]
+
+
+@pytest.mark.parametrize("dept,words,street", _SWEEP)
+def test_ordinary_full_department_pages_get_their_set(rig, dept, words, street):
+    pc = dept == "Port Chester"
+    rig.county(location=street, units=("DPT239",) if pc else ("DPT266",))
+    rig.at(34)
+    rig.paged(text=f"{words}, {street}.", depts=(f"{dept} FD",))
+    rig.tick()
+    assert (set(PC) <= set(rig.rigs())) if pc else rig.rigs() == ["L30"], (rig.rigs(), rig.lines())
