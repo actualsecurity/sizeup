@@ -137,12 +137,17 @@ def with_rev(obj: dict) -> dict:
 def _assignment(a: dict) -> dict:
     return {"unit_id": sid(a.get("unit_id")), "name": a.get("name") or "", "status": a.get("status") or "",
             "dispatched_at": a.get("dispatched_at"), "enroute_at": a.get("enroute_at"),
-            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at")}
+            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at"), **_assumed(a)}
+
+
+def _assumed(row: dict) -> dict:
+    """`assumed: true` as the store says it (store.assumed(), the console's rule), else no key at all."""
+    return {"assumed": True} if row.get("assumed") else {}
 
 
 def incident_summary(i: dict) -> dict:
-    """What a list or the snapshot shows of an incident (no rev yet)."""
-    return {"id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
+    """What a list or the snapshot shows of an incident (no rev yet). notice (#1349): the store's, left out when false."""
+    return {**({"notice": True} if i.get("notice") else {}), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
             "subtype": i.get("subtype") or "", "emergency": bool(i.get("emergency")),
             "received_via": i.get("received_via") or "", "priority": i.get("priority"),
             "address": scrub(i.get("address")), "unit": scrub(i.get("unit")), "cross_street": scrub(i.get("cross_street")),
@@ -273,14 +278,17 @@ BUILDING = ("at_point", "height_ft", "height_as_of", "year_built", "living_area_
             "record_as_of")
 
 
-def site_document(d: dict, page_images: bool) -> dict:
+def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
     """A site document of the console's list (preplan_docs.for_incident). Its title and floor as typed; never who
-    uploaded or aligned it, its building's keys or its corners."""
+    uploaded or aligned it, its building's keys or its corners. placed (`site_info`): where someone put it on the map, the way
+    it faces and its note."""
     pdf = d.get("mime") == "application/pdf"
     return {"id": sid(d["id"]), "kind": d.get("kind") or "other", "title": d.get("title") or "", "floor": d.get("floor"),
             "content_type": d.get("mime") or "", "bytes": d.get("bytes") or 0, "pages": d.get("pages") or 1,
             "page_images": page_images, "plan_page": d.get("page") if pdf else None,
-            "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at")}
+            "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at"),
+            **({"lat": d.get("at_lat"), "lon": d.get("at_lon"), "heading": d.get("heading"), "note": d.get("note") or ""}
+               if placed else {})}
 
 
 def _around(parts: dict) -> dict:
@@ -328,7 +336,7 @@ def unit(u: dict, lists) -> dict:
             "board": u.get("board") or "", "response": u.get("response") or "", "status": u.get("status") or "",
             "status_at": u.get("status_at"), "out_of_service": u.get("out_of_service") or "",
             "spare": bool(u.get("spare")), "mutual_aid": bool(u.get("mutual_aid")),
-            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"),
+            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"), **_assumed(u),
             "state": UNIT_STATES.get(lists.role(u.get("status") or ""), "other"),
             "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board"))}
 

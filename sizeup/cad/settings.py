@@ -11,6 +11,7 @@ Reset to default = drop the override (one item, or a whole section).
     unit_statuses,                 key "_order" -> [codes]: the list's order
     location_qualifiers            (a qualifier: {"name", "short", "spoken"}: "In front of", "IFO", "in front of")
     event_class                    key TYPE | TYPE/SUBTYPE | */SUBTYPE -> emergency | non-emergency | null (a default rule removed)
+    event_notice                   key TYPE | TYPE/SUBTYPE | */SUBTYPE -> notice | call | null (a default rule removed)
     type_subtypes                  key TYPE -> [the subtypes it allows] ([]: no subtype)
     status_flow                    key STATUS | "*" -> [next statuses] (the incident's unit buttons) | null (removed)
     geo_town_order                 key "_list" -> [towns]
@@ -144,7 +145,7 @@ from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, profil
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import notif as notif_mod
 from sizeup import rbac
-from sizeup.cad.lists import CLASSES, CODE, COLOR, LIST_SECTIONS, LONG_CODE, RESPONSES, ROLES, ListsError
+from sizeup.cad.lists import CLASSES, NOTICE_CLASSES, CODE, COLOR, LIST_SECTIONS, LONG_CODE, RESPONSES, ROLES, ListsError
 from sizeup.cad.store import OPERATOR_MAX, SCHEMA_VERSION, TZ, CadError
 from sizeup import audiostore, errwatch, polly, sourcekeys
 from sizeup.cloud import cwlogs, metricsinsight
@@ -161,7 +162,7 @@ REMOVE = object()
 EMAIL = re.compile(r"[^@\s<>]{1,64}@[^@\s<>]{1,190}\.[^@\s<>]{1,63}")
 
 # Where each stored section shows in Settings (the audit log's section).
-PAGE_SECTION = {**{s: "lists" for s in LIST_SECTIONS}, "event_class": "lists", "geo_town_order": "lists", "status_flow": "lists",
+PAGE_SECTION = {**{s: "lists" for s in LIST_SECTIONS}, "event_class": "lists", "event_notice": "lists", "geo_town_order": "lists", "status_flow": "lists",
                 "type_subtypes": "lists",
                 "units": "units", "dispatch_wording": "dispatch", "dispatch_tones": "dispatch", "dispatch": "dispatch",
                 "channels": "radios", "stt": "radios", "places": "lists", "tones": "radios", "alarms": "system",
@@ -485,19 +486,20 @@ def overlay(d: dict, ov: dict) -> dict:
         def dead(k: str) -> bool:
             t, _, s = k.partition("/")
             return (t in gt) or (s in gs) or (t == "*" and s in gs)
-        for m in ("event_class", "spoken"):
+        for m in ("event_class", "event_notice", "spoken"):
             d[m] = {k: v for k, v in (d.get(m) or {}).items() if not dead(k)}
         d["type_subtypes"] = {t: [s for s in v if s not in gs] for t, v in (d.get("type_subtypes") or {}).items() if t not in gt}
         d["run_cards"] = [c for c in d.get("run_cards") or [] if not dead(str(c.get("type", "")))]
-    o = ov.get("event_class") or {}
-    if o:
-        ec = dict(d.get("event_class") or {})
-        for k, v in o.items():
-            if v is None:
-                ec.pop(k, None)
-            else:
-                ec[k] = v
-        d["event_class"] = ec
+    for sec in ("event_class", "event_notice"):
+        o = ov.get(sec) or {}
+        if o:
+            ec = dict(d.get(sec) or {})
+            for k, v in o.items():
+                if v is None:
+                    ec.pop(k, None)
+                else:
+                    ec[k] = v
+            d[sec] = ec
     o = ov.get("status_flow") or {}
     gone_st = gone.get("unit_statuses", set())
     if o or gone_st:
@@ -929,12 +931,13 @@ class Editor:
             now_in[u["status"]] = now_in.get(u["status"], 0) + 1
         for r in out["lists"]["unit_statuses"]["items"]:
             r["now"] = now_in.get(r["code"], 0)
-        o = ov.get("event_class", {})
-        out["event_class"] = {"rules": [{"key": k, "value": v, "state": "edited" if k in o else "default",
-                                         "default": self.base.event_class.get(k)} for k, v in L.event_class.items()]
-                              + [{"key": k, "value": None, "state": "deleted", "default": self.base.event_class.get(k)}
-                                 for k, v in o.items() if v is None and k in self.base.event_class],
-                              "edited": bool(o)}
+        for sec in ("event_class", "event_notice"):
+            o, base = ov.get(sec, {}), getattr(self.base, sec)
+            out[sec] = {"rules": [{"key": k, "value": v, "state": "edited" if k in o else "default",
+                                   "default": base.get(k)} for k, v in getattr(L, sec).items()]
+                        + [{"key": k, "value": None, "state": "deleted", "default": base.get(k)}
+                           for k, v in o.items() if v is None and k in base],
+                        "edited": bool(o)}
         o = ov.get("status_flow", {})
         out["status_flow"] = {"rows": [{"key": k, "next": list(v), "state": "edited" if k in o else "default",
                                         "default": list(self.base.status_flow.get(k, ())) or None}
@@ -960,6 +963,11 @@ class Editor:
             held = {r["id"] for r in self.store.q("SELECT id FROM operators WHERE can_page = 1")}
             for o in out["operators"]:
                 o["can_page"] = o["id"] in held
+        if self.site_button():
+            out["site_info"] = True
+            held = {r["id"] for r in self.store.q("SELECT id FROM operators WHERE can_site = 1")}
+            for o in out["operators"]:
+                o["can_site"] = o["id"] in held
         if self.cad.profiles:            # each person's company, titles and app role, with the lists they are from
             have = self.profile_lists()
             mine = {r["id"]: profiles.stored(r, have) for r in self._profile_rows()}
@@ -1886,7 +1894,7 @@ class Editor:
     def ops(self) -> dict:
         """Every settings section that is not a list: its op (post() below). tests/test_roles.py checks each has a tier
         in rbac.SECTION_TIER."""
-        return {"event_class": self._class_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
+        return {"event_class": self._class_op, "event_notice": self._notice_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
               "dispatch": self._dispatch_op, "users": self._users_op, profiles.SECTION: self._profiles_op, "runcards": self._cards_op,
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
@@ -2025,26 +2033,33 @@ class Editor:
         raise CadError(f"action: add, edit, move, retire, restore, delete, reset or reset_section")
 
     def _class_op(self, action: str, body: dict, op: str) -> dict:
-        o = self.overrides().get("event_class", {})
-        cur, base = self.cad.lists.event_class, self.base.event_class
+        return self._rule_op("event_class", CLASSES, action, body, op)
+
+    def _notice_op(self, action: str, body: dict, op: str) -> dict:
+        return self._rule_op("event_notice", NOTICE_CLASSES, action, body, op)
+
+    def _rule_op(self, sec: str, values: tuple, action: str, body: dict, op: str) -> dict:
+        """A rule per TYPE, TYPE/SUBTYPE or */SUBTYPE: event_class, event_notice."""
+        o = self.overrides().get(sec, {})
+        cur, base = getattr(self.cad.lists, sec), getattr(self.base, sec)
         if action == "reset_section":
-            return self._commit([("event_class", k, REMOVE) for k in o], op, [("lists", "event_class", f"{len(o)} edits", "reset")])
+            return self._commit([(sec, k, REMOVE) for k in o], op, [("lists", sec, f"{len(o)} edits", "reset")])
         key = _text(body.get("key"), "key", 60).upper()
         if action == "set":
             v = body.get("value")
-            if v not in CLASSES:
-                raise CadError("value: emergency or non-emergency")
-            return self._commit([("event_class", key, REMOVE if base.get(key) == v else v)], op,
-                                [("lists", f"event_class/{key}", cur.get(key), v)])
+            if v not in values:
+                raise CadError(f"value: {values[0]} or {values[1]}")
+            return self._commit([(sec, key, REMOVE if base.get(key) == v else v)], op,
+                                [("lists", f"{sec}/{key}", cur.get(key), v)])
         if action == "remove":
             if key not in cur:
                 raise CadError(f"no rule for {key}")
-            return self._commit([("event_class", key, None if key in base else REMOVE)], op,
-                                [("lists", f"event_class/{key}", cur[key], None)])
+            return self._commit([(sec, key, None if key in base else REMOVE)], op,
+                                [("lists", f"{sec}/{key}", cur[key], None)])
         if action == "reset":
             if key not in o:
                 raise CadError(f"{key} is already the default")
-            return self._commit([("event_class", key, REMOVE)], op, [("lists", f"event_class/{key}", cur.get(key), base.get(key))])
+            return self._commit([(sec, key, REMOVE)], op, [("lists", f"{sec}/{key}", cur.get(key), base.get(key))])
         raise CadError("action: set, remove, reset or reset_section")
 
     def _flow_op(self, action: str, body: dict, op: str) -> dict:
@@ -4274,6 +4289,20 @@ class Editor:
         r = self.store.one("SELECT can_page FROM operators WHERE id = ?", (who["id"],))
         return who if r and r["can_page"] == 1 else None
 
+    # "Add site information" (#1327, sizeup/api/v1/site.py): a permission of a person who is not a dispatcher or admin, to
+    # add points, photos and documents from the app. Off until an admin turns it on; only shown where the app's
+    # `site_info` feature is on.
+
+    def site_button(self) -> bool:
+        return bool(getattr(self.cad, "site_info", False))
+
+    def may_add_site(self, email: str) -> bool:
+        """The person holds "Add site information" now. Writes nothing."""
+        who = self.known_member(email)
+        if who is None or not self.admins():
+            return False
+        return bool(self.store.one("SELECT 1 AS x FROM operators WHERE id = ? AND can_site = 1", (who["id"],)))
+
     def operator_names(self) -> list[str]:
         return [r["name"] for r in self.store.q("SELECT name FROM operators WHERE active = 1 ORDER BY name COLLATE NOCASE")]
 
@@ -4469,12 +4498,26 @@ class Editor:
                     raise CadError("Make someone an admin first: nobody can give this until there is one")
                 if not (new["active"] and new["email"]):
                     raise CadError("can_page: for an active person with a sign-in email")
+        site_held = bool(self.store.one("SELECT can_site FROM operators WHERE id = ?", (oid,))["can_site"])
+        site = site_held
+        if action == "edit" and "can_site" in body:
+            if not self.site_button():
+                raise CadError("can_site: adding site information from the app is off here")
+            if not isinstance(body["can_site"], bool):
+                raise CadError("can_site: true or false")
+            site = body["can_site"]
+            if site and not site_held:
+                if not self.admins():
+                    raise CadError("Make someone an admin first: nobody can give this until there is one")
+                if not (new["active"] and new["email"]):
+                    raise CadError("can_site: for an active person with a sign-in email")
         rig = self.store.one("SELECT rig_unit FROM operators WHERE id = ?", (oid,))["rig_unit"]
         unrig = bool(rig) and (not new["active"] or new["email"] != cur["email"])
         if not new["active"] or new["email"] != cur["email"]:
             page = False            # deactivated or another sign-in: off, and not restored by itself
+            site = False
         diff = {k: (cur[k], new[k]) for k in ("name", "role", "active", "email", "callsign") if cur[k] != new[k]}
-        if not diff and page == held:
+        if not diff and page == held and site == site_held:
             return cur
         if guard and _is_admin(cur) and not _is_admin(new):
             self._keep_an_admin([new if o["id"] == oid else o for o in self.operators()],
@@ -4482,8 +4525,9 @@ class Editor:
                                 "(nobody could change Settings after that)")
         with self.store.tx() as db:
             db.execute("UPDATE operators SET name = ?, role = ?, active = ?, email = ?, callsign = ?, can_page = ?, "
-                       "updated_at = ? WHERE id = ?",
-                       (new["name"], new["role"], int(new["active"]), new["email"], new["callsign"], int(page), now, oid))
+                       "can_site = ?, updated_at = ? WHERE id = ?",
+                       (new["name"], new["role"], int(new["active"]), new["email"], new["callsign"], int(page), int(site),
+                        now, oid))
             if diff:
                 self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()},
                             {k: b for k, (_, b) in diff.items()})
@@ -4492,6 +4536,8 @@ class Editor:
                 self._audit(db, now, op, "users", f"{cur['name']} (rig location)", rig, None)
             if page != held:                                       # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (can send incoming page)", held, page)
+            if site != site_held:
+                self._audit(db, now, op, "users", f"{cur['name']} (add site information)", site_held, site)
             if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (platform_admin)", cur["role"], new["role"])
         if "active" in diff and not new["active"] or "email" in diff:
@@ -5034,7 +5080,7 @@ class Editor:
             if ops is not None:
                 for o in ops:      # an email the file gives someone else moves to them (the file wins)
                     if o["email"]:
-                        db.execute("UPDATE operators SET email = '', can_page = 0, rig_unit = '', rig_phone = '', rig_out = '' WHERE email = ? AND name != ?",
+                        db.execute("UPDATE operators SET email = '', can_page = 0, can_site = 0, rig_unit = '', rig_phone = '', rig_out = '' WHERE email = ? AND name != ?",
                                    (o["email"], o["name"]))
                 for o in ops:
                     row = db.execute("SELECT id FROM operators WHERE name = ?", (o["name"],)).fetchone()
@@ -5043,6 +5089,7 @@ class Editor:
                         # person loses it, as by hand: email on the right of CASE is the row's before this)
                         db.execute("UPDATE operators SET name = ?, role = ?, active = ?, "
                                    "can_page = CASE WHEN email = ? AND ? THEN can_page ELSE 0 END, "
+                                   "can_site = CASE WHEN email = ? AND ? THEN can_site ELSE 0 END, "
                                    "rig_unit = CASE WHEN email = ? AND ? THEN rig_unit ELSE '' END, "
                                    "rig_phone = CASE WHEN email = ? AND ? THEN rig_phone ELSE '' END, "
                                    "rig_out = CASE WHEN email = ? AND ? THEN rig_out ELSE '' END, email = ?, "
@@ -5050,6 +5097,7 @@ class Editor:
                                    (o["name"], o.get("role", "dispatcher"), int(o.get("active", True)), o["email"],
                                     int(o.get("active", True)), o["email"], int(o.get("active", True)),
                                     o["email"], int(o.get("active", True)), o["email"], int(o.get("active", True)),
+                                    o["email"], int(o.get("active", True)),
                                     o["email"], o["callsign"], now, row[0]))
                     else:
                         db.execute("INSERT INTO operators (name, role, active, created_at, updated_at, email, callsign) "
