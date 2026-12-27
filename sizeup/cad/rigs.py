@@ -78,6 +78,10 @@ FOLLOW_ASK_S = 900.0              # an unanswered question after leaving
 FOLLOW_APART_M = 300.0            # two phones in one rig too far apart
 FOLLOW_SCENE_M = 500.0            # from the call with the rig on scene
 FOLLOW_YES_M = 1000.0             # a yes given before the rig was out: from both its station and the call
+FOLLOW_NEAR_M = 15_000.0           # "Responding with the rig" (#1401): this near the call or the district, no farther
+FOLLOW_ANSWER_S = 120.0            # ... and the phone's first place reaches the hub this soon after the tap
+FOLLOW_STAYED_S = 180.0            # sent to another call, en route this long and the phone hasn't moved
+FOLLOW_MOVED_M = 100.0             # ... this far
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
 

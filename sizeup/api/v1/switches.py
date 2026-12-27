@@ -15,7 +15,7 @@ DEFAULT_MAX_REQUESTS, DEFAULT_MAX_STREAMS = 8, 128     # v1's share of concurren
 FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "around", "lookup",
             "listen", "documents", "site_info", "auto_answers",
             "profiles", "area", "dispatching", "listen_clips",
-            "response_location")
+            "response_location", "rig_follow")
 
 
 class Switches:

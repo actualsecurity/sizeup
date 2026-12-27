@@ -97,6 +97,8 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
     cad.responders = service
     if answers and switches.allows("response_location"):        # location from the rig choice (#1380)
         follow = cad.follow = cad.rigs.choice = Follow(responders, cad)
+        follow.following = responders.scene = switches.allows("rig_follow")      # in a rig until you aren't (#1401)
+        follow.district = district
         if auth is not None:
             auth.add_revoke_hook(lambda d: follow.device_revoked(d["id"]))
     if auth is not None and area:
