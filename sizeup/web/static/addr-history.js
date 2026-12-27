@@ -9,7 +9,7 @@
 //                the last 5 calls at the same building (date · type · disposition · units, each opens the call), the
 //                last 12 months by type, the repeat false alarms. Folded or open as last left (localStorage, try/catch).
 //   Note form    noteForm(host, {note | incident_id | where, text}, done): add or edit a note; also the comment box's
-//                "Save as address note" (what is typed there) and the Search page's Address notes.
+//                "Save as site note" (what is typed there) and Search's Site information.
 //   Peek         a History here entry opens that past call read-only over the current view (#peek-overlay): its
 //                summary, location, units, comments and timeline; Close / Esc / the scrim back to the same entry, the
 //                main view's call never changes ("Open" switches to it, by choice). ⌘ / Ctrl / middle click: a new
@@ -145,7 +145,7 @@ window.AddrHistory = (() => {
   async function expire(n, done) {
     try {
       await api("POST", `/api/cad/premise/${n.id}`, { action: "expire", operator: operator() });
-      UI.toast("Address note expired");
+      UI.toast("Site note expired");
       if (done) done();
     } catch (e) { UI.toast(e.message, "err"); }
   }
@@ -223,7 +223,7 @@ window.AddrHistory = (() => {
     const f = el("form", "pn-form card");
     f.autocomplete = "off";
     const head = el("div", "pn-form-head");
-    head.append(el("b", "", n ? "Edit address note" : "Address note"), el("span", "dim small", n ? n.label : opts.label || ""));
+    head.append(el("b", "", n ? "Edit site note" : "Site note"), el("span", "dim small", n ? n.label : opts.label || ""));
     f.append(head);
     let where = null;
     if (!n && opts.incident_id == null) {
@@ -265,7 +265,7 @@ window.AddrHistory = (() => {
         if (n) await api("POST", `/api/cad/premise/${n.id}`, body);
         else await api("POST", "/api/cad/premise", { ...body, ...(where ? { where: where.value } : { incident_id: opts.incident_id }) });
         closeForm(host);
-        UI.toast(n ? "Address note saved" : "Address note added");
+        UI.toast(n ? "Site note saved" : "Site note added");
         if (done) done();
       } catch (ex) { setText(err, ex.message); }
     });

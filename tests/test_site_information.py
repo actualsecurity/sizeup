@@ -88,7 +88,7 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
     heads = [t.split("\n")[0].strip() for t in pg.locator("#be-side .si-head h3, #si-more h3, #sv-pp-docs .pp-title").all_inner_texts()]
     assert [h.split(" (")[0].upper() for h in heads] == ["BUILDING", "NOTES", "PRE-PLAN", "DOCUMENTS"], heads
     assert "Hazard" in pg.inner_text("#si-note-rows") and "Site note" in pg.inner_text("#si-note-rows")
-    add = [pg.is_visible(s) for s in ("#si-note-add", "#sv-pp-add", "#sv-pp-docs >> text=+ Doc", "#be-side [data-key='edit']")]
+    add = [pg.is_visible(s) for s in ("#si-note-add", "#sv-pp-add", "#sv-pp-docs >> text=+ Document", "#be-side [data-key='edit']")]
     assert add == {"viewer": [False] * 4, "dispatcher": [True, True, True, False], "admin": [True] * 4}[role]
     assert pg.locator("#si-more .menu-btn, #si-more [aria-haspopup]").count() == 0 if role == "viewer" else True
     shot(pg, f"40-page-{role}")

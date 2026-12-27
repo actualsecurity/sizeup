@@ -36,7 +36,7 @@ window.BldgEdit = (() => {
   const FORMS = ["#sv-pp-form", "#sv-pp-docs-form", "#si-note-form"];
   // active: opened or restored; paused: not on the screen. panel: "b" a building's page (place, work) or its editor,
   // "list" the list (work kept).
-  const S = { active: false, paused: true, news: false, panel: "list", filter: "notes", place: "", editing: false, opened: "", q: "", qseq: 0, found: null, flown: "",
+  const S = { active: false, paused: true, news: false, panel: "list", filter: "notes", place: "", editing: false, opened: "", asked: false, q: "", qseq: 0, found: null, flown: "",
               work: null, preview: null, done: null, conflict: null, err: "",
               busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], corner: null,
               view: null, seen: null, gen: null, restored: false, admin: false, pressed: false,
@@ -268,6 +268,7 @@ window.BldgEdit = (() => {
     if (r.data.repeat && made.length === 1) return adopt(w, made[0], { change: r.data.change });
     S.preview = null;
     S.work = made.length === 1 ? ofBuilding(made[0]) : null;
+    if (!S.work) S.place = "";                          // (retired, split: the list, with what was saved)
     const moved = G.counts(r.data.moved || {});
     S.done = { change: r.data.change, text: moved ? `Saved · ${moved} moved` : "Saved" };
     S.focus = "done";                                   // (the words "Saved", not the Undo beside them)
@@ -278,6 +279,7 @@ window.BldgEdit = (() => {
     if (!r.ok) { S.err = r.error; reload(); return; }
     S.preview = null;
     S.work = dirty() ? S.work : null;
+    if (!S.work) S.place = "";
     S.done = { text: r.data.left ? `Undone · ${r.data.left} left as changed since` : "Undone" };
     reload();
   });
@@ -420,6 +422,7 @@ window.BldgEdit = (() => {
     S.found = null;
     S.corner = null;
     S.err = "";
+    SiteInfo.stale();
     render();
     reload();
   }
@@ -591,6 +594,7 @@ window.BldgEdit = (() => {
       S.ready = true;
       tiles();
       draw();
+      SiteInfo.remap();
     });
     map.on("click", mapClick);
     map.on("moveend", () => tiles());
@@ -781,6 +785,7 @@ window.BldgEdit = (() => {
     S.picking++;
     S.paused = true;
     SiteInfo.page(null);
+    SiteInfo.stale();
     render();
   }
   // a call, a page or an alarm: the editor is put aside, and the console is what was under Search
@@ -830,6 +835,7 @@ window.BldgEdit = (() => {
     let saved = null;
     try { saved = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (_) { /* none */ }
     if (!saved || !saved.work || !saved.work.fields) return;
+    S.picking++;
     S.work = saved.work;
     S.panel = "b";
     S.editing = true;
@@ -855,7 +861,6 @@ window.BldgEdit = (() => {
   function renderHead() {
     const sel = $("#be-filter"), adm = admin();
     for (const o of [...sel.options]) o.hidden = o.disabled = !adm && !SHARED.includes(o.value);
-    sel.hidden = onPage();
     $("#be-add").hidden = !adm || onPage() || SiteInfo.KINDS.includes(S.filter);
     $("#be-add").disabled = S.busy;
     renderCounts();
@@ -870,6 +875,7 @@ window.BldgEdit = (() => {
     if (!admin() && !SHARED.includes(S.filter)) S.filter = "ours";
     renderHead();
     const root = $("#be-root"), side = $("#be-side"), tools = $("#be-tools"), col = side.parentNode;
+    if (editing()) S.place = placeOf(cur()) || S.place;        // (its address may have been saved anew)
     const page = onPage(), edits = editing();
     root.classList.toggle("be-editing", edits);
     const a = document.activeElement;
@@ -880,8 +886,8 @@ window.BldgEdit = (() => {
     const kids = [];
     if (page) kids.push(button("‹ List", "sm quiet be-back", back, { key: "back" }));
     if (S.err) { const e = h("div", "error", S.err); e.setAttribute("role", "alert"); kids.push(e); }
-    if (S.conflict && (edits || !page)) kids.push(conflictBox());
-    if (S.done && (edits || !page)) kids.push(doneBox());
+    if (S.conflict) kids.push(conflictBox());
+    if (S.done) kids.push(doneBox());
     kids.push(...(!page ? listPanel() : edits ? buildingPanel() : sitePanel()));
     if (page) setText($("#sv-count"), "");
     side.replaceChildren(...kids);
@@ -1280,7 +1286,9 @@ window.BldgEdit = (() => {
     if (wants) S.opened = q;
     const mine = ++S.qseq;
     if (changed && !S.busy) back();                // what was asked for is the list's
-    if (wants) await openPlace(q);
+    const asked = S.asked;
+    S.asked = false;
+    if (wants && (asked || !unsaved())) await openPlace(q);
     else if (address && changed) {                 // (the buildings there, for the list)
       const r = await call(`/at?where=${encodeURIComponent(q)}`);
       if (mine !== S.qseq) return;
@@ -1288,7 +1296,7 @@ window.BldgEdit = (() => {
       if (!onPage()) render();
     }
   }
-  function forget() { S.opened = ""; }             // Search pressed: the same address opens again
+  function forget() { S.opened = ""; S.asked = true; }   // Search pressed: the same address opens again
   // a building's page by address: what a call there would light; ll: where, for a row with no address
   async function openPlace(address, ll = null) {
     const mine = ++S.picking;

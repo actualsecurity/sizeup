@@ -2,7 +2,7 @@
 // there, and its other documents (pre-plan and inspection sheets, hazmat / Tier II, contacts, photos), opened in the app.
 //
 //   The call     GET /api/cad/preplan/docs?incident=<id>, again only when the call's building or the write generation
-//                (state preplan_docs.gen) moves. Beside the call's map (#d-docs): "Site docs (3)", a title per row
+//                (state preplan_docs.gen) moves. Beside the call's map (#d-docs): "Documents (3)", a title per row
 //                (and its floor); a click opens it in the viewer. A floor or site plan that has been aligned is drawn
 //                on the map at once: floor 1 (or ground) first; the floor chips switch it, or Off; the opacity slider
 //                is the viewer's (localStorage OPACITY_KEY, in a try).
@@ -15,7 +15,7 @@
 //                rectangle around the county footprint; "N" its north-up box), the image's long side along the
 //                box's, its top as near north as the box allows; then drag the middle to move, the round handle to
 //                rotate, the square one to scale, a corner on its own; Save sends the four corners.
-//   Uploads      dispatchers and admins: "+ Doc": a file (PDF, PNG, JPEG, at most 25 MB), a title, a type, a floor, a
+//   Uploads      dispatchers and admins: "+ Document": a file (PDF, PNG, JPEG, at most 25 MB), a title, a type, a floor, a
 //                PDF plan's page, Admin only (admins). The file goes as the request's body, its details in the
 //                X-Sizeup-Doc header. Edit, Align, Delete from the row's menu.
 //   Search       Site information's Documents section (preplan.js search(); the list, and all=1: site-info.js).
@@ -149,7 +149,7 @@ window.PreplanDocs = (() => {
     const d = floors.find((x) => floorKey(x.floor)[0] === 1) || floors[0] || ds.find((x) => x.kind === "site_plan");
     return d ? d.id : null;
   }
-  const countText = (n) => `Site docs (${n})`;
+  const countText = (n) => `Documents (${n})`;
   const beforeId = (ids) => ids.find((id) => ABOVE.includes(id)) || null;
 
   const api_ = { KINDS, OVERLAY, ABOVE, obb, snap, move, rotate, scale, setCorner, valid, sizeM, floorKey, floorOrder,
@@ -220,7 +220,7 @@ window.PreplanDocs = (() => {
     return e;
   }
 
-  // ---- the call's box: "Site docs (3)", the plan's floors and opacity, a row per document --------------------------------
+  // ---- the call's box: "Documents (3)", the plan's floors and opacity, a row per document --------------------------------
   function card(inc, opts = {}) {
     if (!st.inc || st.inc.id !== inc.id) { if (st.align && st.align.ctx.inc) cancelAlign(); st.docs = null; st.key = ""; }
     st.inc = inc;
@@ -238,9 +238,9 @@ window.PreplanDocs = (() => {
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     const head = el("div", "pp-head");
-    head.append(el("span", "pp-title", docs.length ? countText(docs.length) : "Site docs"), el("span", "spacer"));
+    head.append(el("span", "pp-title", docs.length ? countText(docs.length) : "Documents"), el("span", "spacer"));
     if (!readonly && located) {
-      const add = el("button", "sm quiet", "+ Doc");
+      const add = el("button", "sm quiet", "+ Document");
       add.type = "button";
       add.title = `Upload a floor plan or document (PDF, PNG, JPEG, at most ${MAX_MB} MB)`;
       add.addEventListener("click", () => form({ ctx, host }));
@@ -289,7 +289,7 @@ window.PreplanDocs = (() => {
     if (d.heading != null) li.append(el("span", "dim small", facing(d.heading)));
     if (OVERLAY.includes(d.kind) && !d.corners && !readonly) li.append(el("span", "chip warn", "Align"));
     if (d.admin_only) li.append(el("span", "chip", "Admin"));
-    if (!readonly && window.UI && UI.menu) li.append(UI.menu.button(`Site doc: ${d.title}`, () => [
+    if (!readonly && window.UI && UI.menu) li.append(UI.menu.button(`Document: ${d.title}`, () => [
       { label: "Open", run: () => view(d) },
       ...(OVERLAY.includes(d.kind) ? [{ label: "Align", hint: "on the map", run: () => align(d, ctx, host) }] : []),
       { label: "Edit", run: () => form({ ctx, host, doc: d }) },
@@ -385,7 +385,7 @@ window.PreplanDocs = (() => {
     const f = el("form", "pp-form card");
     f.autocomplete = "off";
     const head = el("div", "pp-form-head");
-    head.append(el("b", "", d ? "Edit site doc" : "Site doc"));
+    head.append(el("b", "", d ? "Edit document" : "Document"));
     const file = el("input");
     file.type = "file";
     file.accept = "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg";
@@ -794,6 +794,6 @@ window.PreplanDocs = (() => {
 
   if (window.MapLayers && MapLayers.addGroup) MapLayers.addGroup({ attach: (control) => new PlanMap(control) });
   if (window.cad && cad.hooks) cad.hooks.push(() => { if (st.inc) load(false); });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.align && !ev.defaultPrevented) cancelAlign(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.align && !ev.defaultPrevented) { ev.preventDefault(); cancelAlign(); } });
   return { ...api_, card, search, closeSearch, view };
 })();

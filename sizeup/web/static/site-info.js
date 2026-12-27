@@ -138,6 +138,14 @@ window.SiteInfo = (() => {
     for (const kind of KINDS) S.asked[kind] = null;
     if (window.BldgEdit) BldgEdit.redraw();
   }
+  // the lists are read again when next shown (left, or something may have changed)
+  function stale() {
+    for (const kind of KINDS) S.asked[kind] = null;
+  }
+  // the map was made after the page: its points and documents go on it
+  function remap() {
+    if (S.place && window.Preplan) Preplan.search(S.place);
+  }
   // the row over the list and the page: what goes with the filter
   function head(filter, onPage) {
     show($("#sv-notes-all").closest("label"), onPage || filter === "notes");
@@ -151,5 +159,5 @@ window.SiteInfo = (() => {
     $("#sv-note-add").addEventListener("click", () => AddrHistory.noteForm($("#sv-note-form"), { where: $("#sv-where").value.trim() }, refresh));
     $("#si-note-add").addEventListener("click", () => AddrHistory.noteForm($("#si-note-form"), { where: S.place }, refresh));
   }
-  return { KINDS, page, list, refresh, head };
+  return { KINDS, page, list, refresh, stale, remap, head };
 })();

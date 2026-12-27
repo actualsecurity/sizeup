@@ -769,7 +769,7 @@ def test_the_overlay_math_in_node(tmp_path):
     assert out["corner"][1:] == out["snapWide"][1:] and out["corner"][0] != out["snapWide"][0]
     assert out["floors"] == ["B2", "B1", "G", "1", "Mezz", "2", "Roof", ""]
     assert out["pick"] == 2 and out["pickNone"] is None                     # floor 1 first; an unaligned plan: none
-    assert out["count"] == "Site docs (3)"
+    assert out["count"] == "Documents (3)"
     assert out["before"] == "pp-edit-fp" and out["beforeNoPP"] == "cm-trail"
     py = sorted(["2", "Roof", "1", "B1", "", "Mezz", "B2", "G"], key=ppd.floor_key)
     assert py == out["floors"]                                              # the hub's order and the page's agree

@@ -671,7 +671,7 @@ window.Preplan = (() => {
 
   if (window.MapLayers && MapLayers.addGroup) MapLayers.addGroup({ attach: (control) => new PPMap(control) });
   if (window.cad && cad.hooks) cad.hooks.push(() => { for (const m of maps) if (m.box && m.box.gen !== pstate().gen) m.viewport(); });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) cancelEdit(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) { ev.preventDefault(); cancelEdit(); } });
   if ($("#sv-pp-add")) $("#sv-pp-add").addEventListener("click", searchAdd);
   const editing = () => !!st.edit;                      // placing or moving a point: the map is the editor's
   return { ...api_, card, search, closeSearch, edit, cancelEdit, editing };

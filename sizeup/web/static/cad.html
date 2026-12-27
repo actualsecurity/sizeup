@@ -28,7 +28,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
     <!-- the Incident view (#216: it was "Dispatch"; the id and the view's key, "dispatch", are unchanged) -->
     <button id="dispatch-open" class="tab" type="button" title="The open incident"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-dispatch"/></svg><span class="lbl">Incident</span></button>
     <a id="radio-open" class="tab" href="#radio" title="All transmissions"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-radio"/></svg><span class="lbl">Radio</span></a>
-    <a id="search-open" class="tab" href="#search" title="Past calls: address, type, unit, words; address notes"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg><span class="lbl">Search</span></a>
+    <a id="search-open" class="tab" href="#search" title="Past calls: address, type, unit, words; site information; hydrants"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg><span class="lbl">Search</span></a>
     <!-- every radio intel event, pushed or not, and why (intel-page.js): signed-in viewers (cad.js shows it with the state's intel) -->
     <a id="intel-open" class="tab" href="#intel" title="Radio intel events: every level, pushed or not, and why" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-intel"/></svg><span class="lbl">Intel</span></a>
     <a id="settings-open" class="tab" href="#settings" title="Settings"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg><span class="lbl">Settings</span></a>
@@ -486,7 +486,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
         <!-- premise notes at this building (#403, addr-history.js): ranked, each to acknowledge; open calls get them in the
              state push, so they show as soon as the address is set or changed -->
-        <div id="d-premise" class="premise" hidden aria-label="Address notes" aria-live="polite"></div>
+        <div id="d-premise" class="premise" hidden aria-label="Site notes" aria-live="polite"></div>
         <div id="d-premise-form" hidden></div>
 
         <form id="close-form" class="closebox" hidden autocomplete="off">
@@ -563,7 +563,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
                   <ol id="note-sugg" class="sugg note-sugg" role="listbox" hidden></ol>
                 </div>
                 <button id="note-add" type="submit">Add</button>
-                <button id="note-premise" type="button" class="sm quiet" title="Save what is typed as a note on this address: shown on every call here">Save as address note</button>
+                <button id="note-premise" type="button" class="sm quiet" title="Save what is typed as a note on this address: shown on every call here">Save as site note</button>
                 <div id="note-tags" class="note-tags" hidden></div>
               </form>
             </section>
@@ -579,9 +579,9 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <!-- pre-plan points at this building (#456, preplan.js): "Knox box · Front door left", on the map too; + Point -->
           <div id="d-preplan-form" class="pp-formhost" hidden></div>
           <div id="d-preplan" class="pp-box" hidden aria-label="Pre-plan points"></div>
-          <!-- site documents at this building (#459, preplan-docs.js): "Site docs (3)", the plan's floors, opacity; + Doc -->
+          <!-- site documents at this building (#459, preplan-docs.js): "Documents (3)", the plan's floors, opacity; + Document -->
           <div id="d-docs-form" class="pp-formhost" hidden></div>
-          <div id="d-docs" class="pp-box" hidden aria-label="Site documents"></div>
+          <div id="d-docs" class="pp-box" hidden aria-label="Documents"></div>
           <!-- the nearest hydrants (#799, hydrants.js): "9001 · A 1200 gpm · 40 m", out-of-service ones called out -->
           <div id="d-hydrants" class="pp-box" hidden aria-label="Nearest hydrants"></div>
           <div id="d-cams" class="ml-cams" hidden aria-label="Cameras"></div>
