@@ -694,6 +694,11 @@ def test_manual_gaming_and_pause_from_the_cli(tmp_path, hub, whisper, capsys):
         more_rounds(3)
         wait_for(lambda: len(hub.calls("/state")) > beats, what="the heartbeat goes on")
         assert len(hub.calls("/claim")) == claims
+
+        def written() -> bool:                               # the status file: the worker's next write, not the hub's
+            st = W.read_json(cfg.status_path)
+            return (st.get("state"), st.get("reason")) == ("paused", "manual")
+        wait_for(written, what="the status file says paused")
         capsys.readouterr()
         assert cli("status") == 0
         out = capsys.readouterr().out

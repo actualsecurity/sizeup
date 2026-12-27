@@ -141,6 +141,8 @@
   .q > li.qi.nonemerg { border-color: color-mix(in srgb, var(--info) 40%, transparent); }
   .q > li.qi:is(.dismissed, .closed) { opacity: 0.7; }
   @keyframes pendingblink { 50% { border-color: var(--line-strong); } }
+  .q > li.qi.worse { border-color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--raised)); animation: pendingblink 1.2s steps(1) infinite; }
+  .qs.q-worse, .ov-worse { color: var(--err); font-weight: 700; }
   /* a card's head (#231): the number and the time on the top row (a long number wraps in its own room, the time
      stays whole at the end); the type on its own line, the card's width, the town's chip after it (wrapping with
      it, never over it) */

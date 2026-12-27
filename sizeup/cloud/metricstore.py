@@ -366,8 +366,10 @@ class MetricStore:
             return 0
         lim = float("inf") if before is None else float(before)
         when = {"raw": ("at < ?", lim), "events": ("at < ?", lim), "hourly": ("hour * 3600.0 < ?", lim)}
+        # the series too: they are moved after the last chunk, so a move cut off in between has only them left
+        when["series"] = ("first < ?", lim)
         if not any(self._read(f"SELECT 1 FROM {t} WHERE station = ? AND {when[t][0]} LIMIT 1", (old, lim))
-                   for t in ("raw", "events", "hourly")):
+                   for t in ("raw", "events", "hourly", "series")):
             return 0                               # (an index lookup each: cheap at every janitor turn)
         if not self.may_write():
             fence_mod.refuse("station metrics")
