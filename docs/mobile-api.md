@@ -2441,6 +2441,13 @@ the county, the radio or the console, the county listing or a page naming the un
 back. Also by the person's own word that they are in that rig and out (`in_rig`). The app's own first write, the car's
 Responding and the rig's Dispatched, does not set it.
 
+The radio's "returning" takes a chief's car, and any app-put unit, off like any other; the app's own Responding is only
+never the evidence for the quarters and way-back rules.
+
+While 60 Control is dispatching, a call closed in CAD Times closes here and releases every unit on it, whoever put it
+there; with PCFD dispatching CAD Times never closes ours. So the mark matters only for calls the county doesn't have or
+hasn't closed.
+
 **While app-only:**
 
 - **The automatic close does not count it.** To the close it is as if the unit were not on the call: no waiting, no
