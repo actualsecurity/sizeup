@@ -23,7 +23,7 @@ from tests.test_api_v1_push_signin import Hub as SignIns
 from tests.test_cloud import hub_cfg
 from tests.test_settings import post
 
-KINDS = ("responders", "duty", "incoming_page")
+KINDS = ("responders", "duty", "incoming_page", "dispatching")
 
 
 class Real(SignIns):
