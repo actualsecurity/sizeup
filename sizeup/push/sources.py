@@ -371,9 +371,8 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
     return out
 
 
-# How a pre-alert or a squawk ended: a code and its fixed words. The same as #1462's (ENDED and ended() there, which are to
-# take the place of these two once merged): a phone and the pre-alert's page say one thing.
-ENDED = {"event": "Event", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
+# How one ended, code -> words. Goes once the same table, ENDED in sizeup/context_bundle.py (#1462), is on main.
+ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
          "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
          "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
 _LANDED = re.compile(r"\blanded (?:without|safe)|\b(?:is|has|s|aircraft|airplane|plane|jet) (?:now )?(?:landed|on the ground)\b|"
