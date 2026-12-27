@@ -1701,7 +1701,7 @@ class CadApi:
                     return _json(403, {"error": "Sign in"})
                 return _json(200, self.cad.settings.my_profile(who.email))
             if path == "/api/cad/settings":
-                out = self.cad.settings_get()
+                out = self.cad.settings_get("users" if parse_qs(query).get("part") == ["users"] else None)
                 mine = self._app_roles_of(who)
                 if mine is not None:           # app roles (#1273): the admins see everyone's, anyone else their own
                     for o in out["operators"]:

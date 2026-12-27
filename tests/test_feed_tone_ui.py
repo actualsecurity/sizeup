@@ -365,3 +365,13 @@ def test_speech_never_says_free_text_but_the_console_still_shows_it(site, browse
     assert all(x not in w.lower() for w in said for x in ("caller", "smoke", "barn", "says"))
     pg.wait_for_function("(t) => document.body.innerText.includes(t)", arg=free.title(), timeout=15000)
     assert pg.errors == []
+
+
+def test_a_call_turned_worse_shows_its_banner_with_the_tone_off(site, browser):
+    iid = feed(site, "12 Example Street")
+    pg = open_console(browser, site, "localStorage.setItem('sizeup.alerts', JSON.stringify({ feedTone: false }));")
+    push(pg)
+    site.cad.store.update_incident(iid, {"type": "STRU", "subtype": ""}, "County feed", by="county", log=False)
+    pg.wait_for_selector(".toast.alert")
+    assert "Now: Structure fire" in pg.inner_text(".toasts")
+    assert tones(pg) == 0 and pg.errors == []

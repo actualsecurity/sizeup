@@ -544,6 +544,7 @@ def overview(incidents: list[dict], tactical=("FG1",)) -> list[dict]:
         out.append({
             "id": i["id"], "number": i.get("number") or "", "status": i["status"], "emergency": bool(i.get("emergency")),
             **({"notice": True} if i.get("notice") else {}),                             # (not a call: listed apart)
+            **({"worse": i["worse"]} if i.get("worse") else {}),                        # "Now: ..." (cad/worse.py)
             "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
             "created_at": i["created_at"], "joint_call": i.get("joint_call") or "", "lat": i.get("lat"), "lon": i.get("lon"),
             "units": [{"name": a["name"], "status": a["status"], "kind": a.get("kind", ""),
