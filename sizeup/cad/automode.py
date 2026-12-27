@@ -73,13 +73,20 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                Each county close counts once, when it is applied (auto_incidents.ended): one applied in PCFD mode, or
                while the mode can't be read, never closes it later; only a newer in-service time does. After a
                person reopened the call, only a close newer than that. After the county's close, the county showing
-               the event open again with a unit of ours opens the call again, once (_shown_open).
+               the event open again opens the call again, once, with everything that close released back on it (none
+               of it marked a person's) and a newly listed unit of ours dispatched (_shown_open); a close after that
+               counts whatever its time. An older close sent again after that is ignored (sources.py over_at). A close
+               stored but not applied (the hub died between) is applied once after a restart (_unapplied).
                Never by this rule: PCFD mode (nothing closed, released or asked: the dispatcher does it), a call that is
-               not tracked (begun in PCFD mode: a person's for good), a failed or empty read, a source backing off.
+               not tracked, a failed or empty read, a source backing off.
+               Never, in either mode, for good (the admin, 2026-12-27; auto_pcfd): a call that began under PCFD
+               dispatching (the event here, or the county's dispatched time, by the switch on record then, _pcfd_at),
+               or that has a card folded into it which did. No close, release or "close?" from the county or a timer.
                Held open (_hold_reason says why; one timeline line, "<feed> in service 14:32:10: kept open until
                18:00", no "close?"): a notification holding hydrants out of service (the units listed are released),
                and a notice whose Until is still ahead (every unit comes off; the Until closes it, Store.expire_until,
-               even one a unit was sent to). An Until past or none, or a regular call's: closed.
+               even one a unit was sent to; not when the hold was only seen as a drop off the list). An Until past or
+               none, or a regular call's: closed.
                Only a source whose report was seen OPEN here (open_srcs: this very report: not closed, not first seen
                over ASSIGN_WINDOW_S after its dispatch, by when the station first had it, never when the hub applied it)
                closes; one first seen closed or late records its times and asks "close?" (it may be matched to the wrong
@@ -128,7 +135,7 @@ from sizeup.cad.mareturn import MaReturn
 from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.statushints import CALLED
-from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
+from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
 from sizeup.cad import worse as worse_mod
 
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
@@ -152,7 +159,7 @@ COLS = {"dispatched": "dispatched_at", "enroute": "enroute_at", "onscene": "onsc
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS auto_incidents (
   incident_id INTEGER PRIMARY KEY,
-  tracked_at REAL,                      -- NULL: manual for good (first reported in PCFD mode, or already accepted then)
+  tracked_at REAL,                      -- NULL: manual for good (begun in PCFD mode, or already accepted when first seen)
   seen TEXT NOT NULL DEFAULT '{}',      -- the feed's report as last processed (FeedEvent.as_dict)
   seen_src TEXT NOT NULL DEFAULT '',    -- whose report that was (source_reports.source): another feed's re-baselines
   open_srcs TEXT NOT NULL DEFAULT '[]', -- the sources whose report was seen OPEN here (not closed, not late): only
@@ -198,6 +205,8 @@ CREATE TABLE IF NOT EXISTS auto_possibly (     -- incidents sources.py noted "po
   at REAL NOT NULL,
   PRIMARY KEY (incident_id, other_id)
 );
+-- a call that began under PCFD dispatching, or has a part that did: never the county's or a timer's
+CREATE TABLE IF NOT EXISTS auto_pcfd (incident_id INTEGER PRIMARY KEY);
 """
 
 
@@ -217,6 +226,7 @@ class AutoDispatch:
         self.cad, self.store, self.clock, self.log = cad, cad.store, clock, log
         self._lock = threading.RLock()
         with self.store.lock:
+            fresh = not self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'auto_pcfd'").fetchone()
             self.store.db.executescript(SCHEMA)
             have = {r[1] for r in self.store.db.execute("PRAGMA table_info(auto_incidents)")}
             if "seen_src" not in have:
@@ -225,8 +235,12 @@ class AutoDispatch:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN open_srcs TEXT NOT NULL DEFAULT '[]'")
             if "full_ok" not in have:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN full_ok INTEGER")
+            if "county_held" not in have:
+                self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN county_held INTEGER")
             if "ended" not in have:
                 self._add_ended()
+            if fresh:
+                self._add_pcfd()
         self.full = FullDept(self)
         self.ma = MaReturn(self)
         self.rel = AutoRelease(self)
@@ -234,6 +248,7 @@ class AutoDispatch:
         if hints is not None:                            # a call's operating channel, for that call's units
             hints.channel_units = self.rel.channel_units
         self.store.county_held = self._county_held       # an Until closes what the county's close left up
+        self.store.on_merged = self._joined              # a part begun under PCFD makes the call a person's
 
     def _add_ended(self) -> None:
         """The column, and the closes applied before it: an open call's report already over counts as applied."""
@@ -245,6 +260,57 @@ class AutoDispatch:
                 if self._ended(d):
                     db.execute("UPDATE auto_incidents SET ended = ? WHERE incident_id = ?",
                                ((d.get("times") or {}).get("in_service") or 0.0, r["incident_id"]))
+
+    def _add_pcfd(self) -> None:
+        """The table, and the open calls tracked before it that began under PCFD dispatching: a person's from now."""
+        for r in self.store.q("SELECT a.incident_id AS id, a.seen FROM auto_incidents a JOIN incidents i ON i.id = "
+                              "a.incident_id WHERE a.tracked_at IS NOT NULL AND i.status IN ('queued', 'pending', 'active')"):
+            merged = [x["incident_id"] for x in self.store.q(
+                "SELECT incident_id FROM incident_merges WHERE into_id = ?", (r["id"],))]
+            if self._began_pcfd(r["id"], json.loads(r["seen"] or "{}")) or any(self._began_pcfd(x) for x in merged):
+                with self.store.tx() as db:
+                    self._persons(db, r["id"])
+
+    # -- begun under PCFD dispatching: never the county's ------------------------------------------------------------
+
+    def _pcfd_at(self, t: float | None) -> bool:
+        """Was it PCFD dispatching at t? By the switch on record then (settings audit); before the first one, by what it
+        switched from; with none on record, anything before the stored mode was set counts as PCFD (not known: the side
+        that closes nothing). So does anything that can't be read."""
+        if t is None:
+            return False
+        on_record = "FROM settings_audit WHERE section = 'dispatch' AND key = ?"
+        try:
+            r = self.store.one(f"SELECT new AS m {on_record} AND at <= ? ORDER BY at DESC, id DESC LIMIT 1", (SECTION, t)) \
+                or self.store.one(f"SELECT old AS m {on_record} ORDER BY at, id LIMIT 1", (SECTION,))
+            if r is not None:
+                return json.loads(r["m"]) != MODES["60control"]
+            r = self._row()
+            return r is not None and (t < r["updated_at"] or json.loads(r["value"]) != "60control")
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _began_pcfd(self, iid: int, data: dict | None = None) -> bool:
+        """The call, or the county's dispatch of it (data), began under PCFD dispatching, or a part of it did."""
+        if self.store.one("SELECT 1 AS x FROM auto_pcfd WHERE incident_id = ?", (iid,)):
+            return True
+        times = (data or {}).get("times") or {}
+        disp = times.get("dispatched") or (min(times.values()) if times else None)
+        return self._pcfd_at(self.store.incident(iid)["created_at"]) or self._pcfd_at(disp)
+
+    def _persons(self, db, iid: int) -> None:
+        """A person's call for good, as to the county and every timer: never tracked."""
+        db.execute("INSERT OR IGNORE INTO auto_pcfd (incident_id) VALUES (?)", (iid,))
+        db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen) VALUES (?, NULL, '{}')", (iid,))
+        db.execute("UPDATE auto_incidents SET tracked_at = NULL WHERE incident_id = ?", (iid,))
+
+    def _joined(self, db, card: int, into: int) -> None:
+        """A card folded into a call (Store._merged, in its transaction). Never raises (the merge stands)."""
+        try:
+            if self._began_pcfd(card):
+                self._persons(db, into)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: dispatch mode: {type(e).__name__}")
 
     # -- the mode --------------------------------------------------------------------------------------------------
 
@@ -400,6 +466,11 @@ class AutoDispatch:
         seen = json.dumps(data, separators=(",", ":"))
         if first:
             inc = self.store.incident(iid)
+            if self._began_pcfd(iid, data):
+                with self.store.tx() as db:
+                    self._persons(db, iid)
+                    db.execute("UPDATE auto_incidents SET seen = ?, seen_src = ? WHERE incident_id = ?", (seen, src, iid))
+                return True
             if inc["status"] != "queued" and not (auto and self._early(inc, data)):
                 # already accepted when the feed's first report reached automation, and not a page a person just took
                 # in under this code (_early): manual for good, what the feed says now is only the baseline, nothing
@@ -503,7 +574,7 @@ class AutoDispatch:
         return cls._over(d) and ((d.get("times") or {}).get("in_service") is not None
                                  or not (d.get("extra") or {}).get("gone"))
 
-    def _applied(self, iid: int, reports: list[dict]) -> None:
+    def _applied(self, iid: int, reports: list[dict], had_only: bool = False) -> None:
         """The county's close of the call (every run over) has had its turn, whatever the mode did with it: never again.
         Not while it is held open (_hold_reason: it closes by a later report once nothing holds it), nor queued."""
         if not all(self._ended(d) for d in reports):
@@ -511,7 +582,8 @@ class AutoDispatch:
                 with self.store.tx() as db:
                     db.execute("UPDATE auto_incidents SET ended = NULL WHERE incident_id = ? AND ended = 0", (iid,))
             return
-        if self.store.incident(iid)["status"] == "queued" or (self._sure_60() and self._hold_reason(iid)[0]):
+        if not had_only and (self.store.incident(iid)["status"] == "queued"
+                             or (self._sure_60() and self._hold_reason(iid)[0])):
             return
         t = max((d.get("times") or {}).get("in_service") or 0.0 for d in reports)
         with self.store.tx() as db:
@@ -853,9 +925,36 @@ class AutoDispatch:
             with self._lock:
                 self.rel.sweep()
                 if self.rel.settled():                   # (what the station sent meanwhile goes first)
+                    self._unapplied()
                     self._asked_before()
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: automatic close: {type(e).__name__}")
+
+    def _unapplied(self) -> None:
+        """A close the hub stored and died before applying (an unchanged report isn't sent again): applied now, once,
+        as it would have been. One stored under PCFD dispatching only counts as had."""
+        if not self._sure_60():
+            return                                       # PCFD now, or not known: looked at again
+        for r in self.store.q("SELECT a.incident_id AS id, a.seen, a.seen_src FROM auto_incidents a JOIN incidents i ON "
+                              "i.id = a.incident_id WHERE a.tracked_at IS NOT NULL AND i.status IN ('pending', 'active')"):
+            iid = r["id"]
+            src = self._best(iid)[2]
+            rows = self.store.q("SELECT ref, data, updated_at FROM source_reports WHERE incident_id = ? AND source = ? "
+                                "AND merged_into = ''", (iid, src))
+            had = {x["ref"]: x["seen"] for x in self.store.q("SELECT ref, seen FROM auto_runs WHERE incident_id = ?", (iid,))}
+            late = []
+            for x in rows:
+                d = json.loads(x["data"] or "{}")
+                done = had.get(x["ref"]) if len(rows) > 1 else r["seen"]
+                if self._ended(d) and json.loads(done or "{}") != d \
+                        and self._new_end(iid, (d.get("times") or {}).get("in_service")):
+                    late.append((x, d))
+            if not late:
+                continue
+            if any(self._pcfd_at(x["updated_at"]) for x, _ in late):
+                self._applied(iid, [json.loads(x["data"] or "{}") for x in rows], had_only=True)
+                continue
+            self._on_feed(iid)
 
     def _ruler_changed(self, iid: int, data: dict, label: str, live: bool) -> None:
         """A new feed rules a tracked incident: queued, it is taken as any first report; pending or active, its listed
@@ -1113,6 +1212,8 @@ class AutoDispatch:
         released = [*alone, *released, *self._release_listed(iid, at, op, label, listed)]
         if self._held_open(iid, at, op, label):          # the call stays open
             if everyone:
+                with self.store.tx() as db:              # its Until closes it (_county_held)
+                    db.execute("UPDATE auto_incidents SET county_held = 1 WHERE incident_id = ?", (iid,))
                 self._release_rest(iid, at, op, label)
             return
         said = f"Closed: {label} in service {_hm(t)}" if t else f"Closed: {label} shows it closed"
@@ -1192,8 +1293,9 @@ class AutoDispatch:
                    ref=json.dumps({"left": left, "released": list(released), "on": on}))
 
     def _shown_open(self, iid: int, old: dict, new: dict, label: str) -> None:
-        """The county shows the event open again after its close, with a unit of ours that can go on: the call opens
-        again and it goes on, once per call (as after a timer's close: autorelease._again)."""
+        """The county shows the event open again after its close, once per call: the call opens again with all that the
+        close released back on it (as its undo would, none of it marked a person's), and a unit of ours it newly lists
+        goes on (as after a timer's close: autorelease._again)."""
         if not (self._ended(old) and not self._over(new)) or not self._sure_60() or self._manual(iid, "close") \
                 or self.store.incident(iid)["status"] != "closed":
             return
@@ -1205,24 +1307,30 @@ class AutoDispatch:
         took = {r["unit_id"] for r in ref.get("on") or []} | {r["unit_id"] for r in self.store.q(
             "SELECT unit_id FROM auto_steps WHERE id IN (%s)" % ",".join(str(int(x)) for x in ref.get("released") or [0]))}
         ours, L, uts = self._ours(), self.store.lists, new.get("unit_times") or {}
-        go = []
+        go, left = [], set()                             # left: the county still has it in service
         for name in new.get("units") or []:
             u = ours.get(_key(name))
-            if u is None or (uts.get(name) or {}).get("in_service") is not None:
+            if u is None:
+                continue
+            if (uts.get(name) or {}).get("in_service") is not None:
+                left.add(u["id"])
                 continue
             u = self.store.unit(u["id"])
             if L.role(u["status"]) == "oos" or (u["incident_id"] not in (None, iid) and not L.placeholder(u["name"])):
                 continue
-            if u["id"] in took or not (self._manual(iid, f"unit:{u['name']}") or self.store.one(
+            if u["id"] not in took and not (self._manual(iid, f"unit:{u['name']}") or self.store.one(
                     "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"]))):
                 go.append((name, u))
-        if not go:
+        if not go and not took:
             return
         op = f"{label} · auto"
         self.store.reopen(iid, op)
-        with self.store.tx() as db:                      # done with: the county may close it again
+        with self.store.tx() as db:                      # done with: the county may close it again, at any time
             db.execute("UPDATE auto_steps SET kind = 'close-past', undone_at = ?, undone_by = ? WHERE id = ?",
                        (self.clock(), op, s["id"]))
+            db.execute("UPDATE auto_incidents SET ended = NULL, county_held = NULL WHERE incident_id = ?", (iid,))
+        self._restore(iid, s, op, person=False, skip=left)
+        self.store.staffed(iid, op)
         for name, u in go:
             t = (uts.get(name) or {}).get("dispatched")
             self._assign(iid, u, t, op, f"dispatched (county {_hm(t)})" if t else "dispatched (county)", again=True,
@@ -1284,10 +1392,9 @@ class AutoDispatch:
         return True
 
     def _county_held(self, iid: int) -> bool:
-        """The county's close found it held until its time: the Until closes it though a unit was once sent
-        (Store.expire_until)."""
-        return self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text LIKE "
-                              "'%: kept open until %' LIMIT 1", (iid,)) is not None
+        """The county's close (never a drop off its list) found it held until its time: the Until closes it though a
+        unit was once sent (Store.expire_until)."""
+        return bool((self._tracking(iid) or {}).get("county_held"))
 
     def close_pending(self, iid: int) -> dict | None:
         """The latest "close?" on an open incident not closed by automation since: the step, else None."""
@@ -1548,10 +1655,12 @@ class AutoDispatch:
                 self.store._event(db, iid, "auto", f"Undone: {s['text']}", operator, at=now)
             return {"ok": True, "step": sid, "incident_id": iid}
 
-    def _restore(self, iid: int, s: dict, operator: str) -> None:
+    def _restore(self, iid: int, s: dict, operator: str, person: bool = True, skip=()) -> None:
         """An automatic close undone: the units its in service released back on the call at the status they had (their
         assignment reopened, its times kept; each release step undone too), and those the close itself released back
-        as they were, each when still free and on no other call."""
+        as they were, each when still free and on no other call. person False (the county shows it open again,
+        _shown_open): nothing is marked a person's, an assumed rig stays assumed, and a unit a person has changed since
+        the close, or in skip, stays off."""
         try:
             ref = json.loads(s["ref"] or "[]")
         except ValueError:
@@ -1561,20 +1670,36 @@ class AutoDispatch:
         on = [] if isinstance(ref, list) else ref.get("on") or []
         L = self.store.lists
         now = self.clock()
+        why = "automatic close undone" if person else "the county shows it open again"
+
+        def stays(u) -> bool:
+            return not person and (u["id"] in skip or (self._marked_at(iid, f"unit:{u['name']}") or 0) > s["made_at"])
+
+        def kept(db, aid: int) -> None:
+            if person:
+                self.store._firm(db, aid, now)           # put back by a person: really on it
+            else:
+                db.execute("UPDATE full_rigs SET taken_at = NULL WHERE assignment_id = ?", (aid,))
+
+        def marks(name: str) -> None:
+            if person:
+                self.mark_units(iid, [name], operator)
         for sid in released:
             r = self.store.one("SELECT * FROM auto_steps WHERE id = ? AND incident_id = ? AND undone_at IS NULL", (sid, iid))
             if r is None:
                 continue
             u = self.store.unit(r["unit_id"])
+            if stays(u):
+                continue
             if L.placeholder(u["name"]):                 # a placeholder: back on this call, Dispatched (other calls kept)
                 if not self._on_here(iid, u["id"]):
                     try:
-                        self.store.return_to_incident(iid, u["id"], L.status_for("dispatched"), operator, by=PERSON)
+                        self.store.return_to_incident(iid, u["id"], L.status_for("dispatched"), operator, by=PERSON if person else AUTO)
                     except CadError:
                         continue
                 with self.store.tx() as db:
                     db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?", (now, operator, sid))
-                self.mark_units(iid, [u["name"]], operator)
+                marks(u["name"])
                 continue
             a = self.store.one("SELECT id FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NOT NULL "
                                "ORDER BY cleared_at DESC, id DESC LIMIT 1", (iid, u["id"]))
@@ -1582,36 +1707,36 @@ class AutoDispatch:
                 continue
             with self.store.tx() as db:
                 db.execute("UPDATE assignments SET cleared_at = NULL WHERE id = ?", (a["id"],))
-                self.store._firm(db, a["id"], now)       # put back by a person: really on it
+                kept(db, a["id"])
                 db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = '' WHERE id = ?", (r["prev"], now, u["id"]))
-                self.store._history(db, u["id"], u["status"], r["prev"], iid, operator, now, "automatic close undone")
+                self.store._history(db, u["id"], u["status"], r["prev"], iid, operator, now, why)
                 self.store._event(db, iid, "status", f"{u['name']} back on this call ({L.status_phrase(r['prev'], u['name'], u['board'])})",
                                   operator, u["id"], now)
                 db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?", (now, operator, sid))
-            self.mark_units(iid, [u["name"]], operator)
+            marks(u["name"])
         for r in on:                                     # what was on it at the close, back as it was
             u = self.store.unit(int(r["unit_id"]))
             a = self.store.one("SELECT id FROM assignments WHERE id = ? AND cleared_at IS NOT NULL", (r["aid"],))
             ph = L.placeholder(u["name"])
-            if a is None or r.get("status") not in L.status_ids or (ph and self._on_here(iid, u["id"])) \
+            if a is None or stays(u) or r.get("status") not in L.status_ids or (ph and self._on_here(iid, u["id"])) \
                     or (not ph and (u["incident_id"] is not None
                                     or not (L.role(u["status"]) == "free" or u["status"] == r["status"]))):
                 continue                                 # on another call, or moved since
             with self.store.tx() as db:
                 db.execute("UPDATE assignments SET cleared_at = NULL WHERE id = ?", (a["id"],))
-                self.store._firm(db, a["id"], now)
+                kept(db, a["id"])
                 if u["status"] != r["status"] and not (ph and u["incident_id"] is not None):
                     db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["status"], now, u["id"]))
-                    self.store._history(db, u["id"], u["status"], r["status"], iid, operator, now, "automatic close undone")
+                    self.store._history(db, u["id"], u["status"], r["status"], iid, operator, now, why)
                 self.store._event(db, iid, "status", f"{u['name']} back on this call "
                                   f"({L.status_phrase(r['status'], u['name'], u['board'])})", operator, u["id"], now)
-            self.mark_units(iid, [u["name"]], operator)
+            marks(u["name"])
         for r in left if isinstance(left, list) else []:
             u = self.store.unit(int(r["unit_id"]))
-            if u["incident_id"] is None and L.role(u["status"]) == "free" and r.get("status") in L.status_ids:
+            if not stays(u) and u["incident_id"] is None and L.role(u["status"]) == "free" and r.get("status") in L.status_ids:
                 with self.store.tx() as db:
                     db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["status"], now, u["id"]))
-                    self.store._history(db, u["id"], u["status"], r["status"], iid, operator, now, "automatic close undone")
+                    self.store._history(db, u["id"], u["status"], r["status"], iid, operator, now, why)
 
     # -- shown -------------------------------------------------------------------------------------------------------
 

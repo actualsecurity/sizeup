@@ -12,7 +12,7 @@ import pytest
 from sizeup.cad.autorelease import OP, TIMED
 from tests.test_auto_release import MA, SENT_BACK, WHO, control, says, status, wait
 from tests.test_early_accept import restart
-from tests.test_full_department import R
+from tests.test_full_department import R, two_towns
 from tests.test_incident_sources import T0
 from tests.test_opchannel import ROWS
 
@@ -32,7 +32,6 @@ class Run:
     def __init__(self, tmp_path, seed):
         self.r, self.rig, self.log, self.t, self.n = random.Random(seed), R(tmp_path), [], 0.0, 0
         self.closed, self.wrong = [], []
-        self.county = {"closed": 0, "pcfd": 0}
         self.rig.cad.source_rows = lambda: ROWS
         self.guard()
 
@@ -219,80 +218,199 @@ def on_it(rig, iid):
                                                      "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,)))
 
 
-def county_step(run, iid, what):
-    """The county's side of the close, and a person's and the mode's around it. After a real close applied in 60
-    Control mode nothing is on the call and it is closed; in PCFD mode it changes nothing."""
-    rig, auto = run.rig, run.rig.cad.auto
-    ev = rig.feed.events.get("A1")
-    if ev is None:
-        return
-    run.log.append((round(run.t), what))
-    if what == "switch":
-        rig.mode("pcfd" if auto.mode() == "60control" else "60control")
-    elif what == "reopen":
-        try:
-            rig.cad.reopen(iid, WHO)
-        except Exception as e:  # noqa: BLE001 - not closed
-            run.log.append(str(e))
-    elif what == "opens":
-        ev.times.pop("in_service", None)
-        rig.change_(closed=False, extra={})
-    elif what == "gone":
-        before = (status(rig, iid), on_it(rig, iid))
-        if not ev.closed and "in_service" not in ev.times:
-            rig.change_(closed=True, extra={"gone": True})
-            after = (status(rig, iid), on_it(rig, iid))
-            assert after[0] == before[0] or after[0] != "closed", run.log
-    elif what == "close":
-        run.to(2)                                       # a time of its own
-        ev.times.pop("in_service", None)
-        rig.change_(closed=False, extra={})             # open, so what follows is a new close
-        before = (status(rig, iid), on_it(rig, iid))
-        run.to(3)
-        t = T0 + run.t - 1
-        row = auto._tracking(iid)
-        marked = auto._marked_at(iid, "close")
-        new = before[0] in ("pending", "active") and (row["ended"] is None or t > row["ended"]) \
-            and (marked is None or t > marked)
-        sixty = auto.mode() == "60control"
-        rig.change_(closed=True, times={"in_service": t})
-        run.county["closed" if sixty and new else "pcfd"] += not sixty or new
-        if not sixty:
-            assert (status(rig, iid), on_it(rig, iid)) == before, run.log
-        elif new:
-            assert status(rig, iid) == "closed" and on_it(rig, iid) == [], (on_it(rig, iid), run.log)
-    assert not run.wrong, (run.wrong, run.log)
+# -- the county's close (automode "close"): what may and may not happen after each thing the county says ----------------
+
+SCENARIOS = ("one", "one", "two", "two", "notice", "hydrant", "late", "pcfd-dispatched", "pcfd-card", "pcfd-merged")
+EXTRA = ("E62", "E64", "E61")
 
 
-def county_run(tmp_path, seed):
-    run = Run(tmp_path, seed)
-    rig, r = run.rig, run.r
-    rig.county(units=r.choice([("DPT239",), ("DPT239", "R40"), ("R40", "2393", "E9901"), ("E60", "R40", "L31")]),
-               kind=r.choice(["ALARM/COMM", "MA/FIRE"]))
-    if r.random() < 0.7:
-        run.to(34)
-        rig.paged()
-    iid = rig.iid()
-    if status(rig, iid) == "queued":
-        rig.cad.accept(iid, {"type": "STRU", **WHO})
-    for _ in range(30):
-        if r.random() < 0.3:
-            county_step(run, iid, r.choice(["close", "close", "switch", "reopen", "opens", "gone"]))
+class County:
+    """One call, its county event (two for two towns), and what the rules say the county's close may do to it, kept
+    here from what was sent and done, never read back from the code under test."""
+
+    def __init__(self, tmp_path, seed):
+        self.r, self.rig, self.log, self.t = random.Random(seed), R(tmp_path), [], 0
+        self.kind = self.r.choice(SCENARIOS)
+        self.pcfd_begun = self.kind.startswith("pcfd")
+        self.had = None            # the latest county time a close of the whole call has had its turn
+        self.person_at = None      # a person reopened it
+        self.held_said = set()     # the closes a held notice has been told of
+        self.at_close: set = set() # what was on it when the county closed it
+        self.county_reopened = 0
+        self.hydrants = 0
+        self.ids = ("C1", "C2") if self.kind == "two" else ("A1",)
+        self.state = dict.fromkeys(self.ids, ("open", None))
+        self.n = 0
+        self.seen = {"closed": 0, "kept": 0, "gone": 0, "reopened": 0}
+        self.iid = self.begin()
+
+    def begin(self) -> int:
+        rig, kind = self.rig, self.kind
+        rig.cad.notif.held = lambda iid: self.hydrants
+        if kind == "two":
+            iid = two_towns(rig, ("R40",), ("E60",))
+            self.t = round(rig.clock.t - T0)
+        elif kind == "notice":
+            rig.county(units=("E60",), kind="NOTIF")
+            iid = rig.iid()
+        elif kind == "late":
+            self.t = 5000
+            rig.at(self.t)
+            rig.county(units=("R40",), times={"dispatched": T0})
+            iid = rig.iid()
+        elif kind == "pcfd-dispatched":
+            rig.mode("pcfd")
+            self.t = 100
+            rig.at(self.t)
+            rig.mode("60control")
+            rig.county(units=("R40",), times={"dispatched": T0 + 50})
+            iid = rig.iid()
+        elif kind == "pcfd-card":
+            rig.mode("pcfd")
+            rig.paged()
+            self.t = 40
+            rig.at(self.t)
+            rig.mode("60control")
+            rig.county(units=("R40",))
+            iid = rig.iid()
+        elif kind == "pcfd-merged":
+            rig.county(units=("E60", "R40"))
+            iid = rig.iid()
+            self.t = 100
+            rig.at(self.t)
+            rig.mode("pcfd")
+            rig.paged(pid="p9", text="Port Chester Fire Department, respond to a fire alarm, 7 Made Up Lane.")
+            [card] = [i["id"] for i in rig.incidents() if i["id"] != iid]
+            rig.cad.sources.merge_page(card, iid, "Lt. Test")
+            rig.mode("60control")
         else:
-            run.step(iid)
-        assert not run.wrong, (run.wrong, run.log)
+            rig.county(units=("R40", "E60"))
+            iid = rig.iid()
+        if status(rig, iid) == "queued":
+            rig.cad.accept(iid, {"type": "STRU", **WHO})
+        return iid
+
+    # -- what is sent --
+
+    def now(self) -> tuple:
+        return status(self.rig, self.iid), on_it(self.rig, self.iid)
+
+    def send(self, eids, how, t=None):
+        """The county's next list: how each of eids reads now ("closed" at t, "gone" off the list, "open", "same")."""
+        for eid in eids:
+            ev = self.rig.feed.events[eid]
+            if how != "same":
+                self.state[eid] = (how, t)
+            is_, when = self.state[eid]
+            ev.times.pop("in_service", None)
+            times = dict(ev.times, **({"in_service": T0 + when} if is_ == "closed" else {}))
+            self.n += 1
+            self.rig.change_(eid, closed=is_ != "open", times=times, extra={"gone": True} if is_ == "gone" else {},
+                             comments=((T0 + self.t, f"note {self.n}"),))
+
+    def report(self, eids, how, t=None):
+        before, sixty = self.now(), self.rig.cad.auto.mode() == "60control"
+        # two towns: a run already over and given another time is no new close of the call
+        turned = self.kind != "two" or (how == "closed" and any(self.state[e][0] != "closed" for e in eids))
+        self.send(eids, how, t)
+        after, states = self.now(), [self.state[e] for e in self.ids]
+        ended = all(s == "closed" for s, _ in states)
+        when = max(w for _, w in states) if ended else None
+        notice = self.kind == "notice" and (self.rig.cad.store.incident(self.iid)["until_at"] or 0) > self.rig.clock.t
+        held = notice or bool(self.hydrants)
+        new = ended and turned and (self.had is None or when > self.had)
+        close = (new and sixty and not held and not self.pcfd_begun and self.kind != "late" and before[0] != "closed"
+                 and (self.person_at is None or when > self.person_at))
+        note = (self.log, self.kind, before, after)
+        if before[0] == "closed" and after[0] != "closed":           # the county shows it open: once, all of it back
+            assert any(s == "open" for s, _ in states) and sixty and self.person_at is None and not self.pcfd_begun, note
+            assert self.at_close <= set(after[1]), note
+            self.county_reopened += 1
+            assert self.county_reopened == 1, note
+            self.had = None
+            self.seen["reopened"] += 1
+        elif close:
+            assert after[0] == "closed" and after[1] == [], note
+            self.at_close = set(before[1])
+            self.seen["closed"] += 1
+        else:
+            assert (after[0] == "closed") == (before[0] == "closed"), note
+            if not turned:          # (another time on a run already over: its own single rig's time may move it)
+                before = after
+            released_by_hold = held and sixty and ended and before[0] != "closed"
+            one_of_two = self.kind == "two" and not ended        # a run in service releases what it alone lists
+            if how == "gone" or self.pcfd_begun or not sixty or (ended and not new and not held):
+                assert after == before, note
+                self.seen["gone" if how == "gone" else "kept"] += 1
+            elif released_by_hold and notice and when not in self.held_said:
+                assert after[1] == [], note                     # a notice held until its time: its units still come off
+            elif not one_of_two and not released_by_hold:
+                assert set(before[1]) <= set(after[1]), note
+        if ended and not (sixty and held):
+            self.had = when if self.had is None else max(self.had, when)
+        if notice and sixty and ended:
+            self.held_said.add(when)
+        assert not self.pcfd_begun or not self.rig.cad.store.q(
+            "SELECT 1 FROM auto_steps WHERE incident_id = ? AND kind IN ('close', 'close?')", (self.iid,)), note
+
+    # -- one thing happens --
+
+    def step(self):
+        r, rig = self.r, self.rig
+        self.t += r.choice([3, 10, 45])
+        rig.at(self.t)
+        what = r.choices(["close", "gone", "open", "same", "mode", "reopen", "put", "restart", "hydrant", "until"],
+                         [6, 2, 3, 4, 2, 3, 2, 1, 2 if self.kind == "hydrant" else 0, 2 if self.kind == "notice" else 0])[0]
+        eids = self.ids if len(self.ids) == 1 or r.random() < 0.2 else (r.choice(self.ids),)
+        self.log.append((self.t, what, *eids))
+        if what in ("close", "gone", "open", "same"):
+            t = self.t - r.choice([1, 1, 20, 90]) if what == "close" else None
+            for eid in eids:                                        # a list at a time, each looked at
+                self.report((eid,), "closed" if what == "close" else what, t)
+        elif what == "mode":
+            rig.mode("pcfd" if rig.cad.auto.mode() == "60control" else "60control")
+        elif what == "reopen" and self.now()[0] == "closed":
+            rig.cad.reopen(self.iid, WHO)
+            self.person_at = self.t
+        elif what == "put" and self.now()[0] != "closed":
+            try:
+                rig.put_on(self.iid, r.choice(EXTRA))
+            except Exception as e:  # noqa: BLE001 - on it already: nothing done
+                self.log.append(str(e))
+        elif what == "restart":
+            before = self.now()
+            restart(rig)
+            rig.poll()
+            rig.tick()
+            assert self.now() == before, (self.log, before)
+        elif what == "hydrant":
+            self.hydrants = r.choice([0, 1, 3])
+        elif what == "until" and self.now()[0] != "closed":
+            rig.cad.update(self.iid, {"until_at": r.choice([None, T0 + 40_000]), **WHO})
+
+
+def county_run(tmp_path, seed) -> County:
+    run = County(tmp_path, seed)
+    if run.kind == "notice":
+        run.rig.cad.update(run.iid, {"until_at": T0 + 40_000, **WHO})
+    if run.kind == "hydrant":
+        run.hydrants = 2
+    for _ in range(25):
+        run.step()
     return run
 
 
-@pytest.mark.parametrize("seed", range(80))
+@pytest.mark.parametrize("seed", range(120))
 def test_the_countys_close_is_the_last_word_only_under_60_control(tmp_path, seed):
     county_run(tmp_path, 4000 + seed)
 
 
-def test_the_random_orders_reach_both_modes_closes(tmp_path):
-    reached = {"closed": 0, "pcfd": 0}
-    for seed in range(20):
+def test_the_random_orders_reach_every_scenario_and_outcome(tmp_path):
+    kinds, seen = set(), {}
+    for seed in range(40):
         (tmp_path / str(seed)).mkdir()
-        for k, n in county_run(tmp_path / str(seed), 4000 + seed).county.items():
-            reached[k] += n
-    assert reached["closed"] >= 10 and reached["pcfd"] >= 10, reached
+        run = county_run(tmp_path / str(seed), 4000 + seed)
+        kinds.add(run.kind)
+        for k, n in run.seen.items():
+            seen[k] = seen.get(k, 0) + n
+    assert kinds == set(SCENARIOS) and all(seen[k] >= (3 if k == "reopened" else 15) for k in seen), (kinds, seen)

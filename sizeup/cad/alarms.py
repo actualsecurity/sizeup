@@ -1123,11 +1123,31 @@ class Alarms:
                        "ORDER BY i.created_at DESC LIMIT 1", (rig, at, at))
             if r:
                 return r["id"]
+        if a["emergency"]:                      # a button just after the county closed the call: still which call it was
+            for rig in [x.strip() for x in (a["rig"] or "").split(",") if x.strip()]:
+                iid = self._just_closed(rig, at)
+                if iid is not None:
+                    return iid
         if not a["rig"] and a["channel"] in set(self.cad.comms.tactical):
             rows = Comms.active_calls(st, at, open_only=True)
             if len(rows) == 1:                  # FG1 with one call on it: the alarm is that call's (a mayday can't
                 return rows[0]["id"]            # wait for an ID; the transmission itself isn't put on it, #163)
         return None
+
+    JUST_CLOSED_S = 600.0
+
+    def _just_closed(self, rig: str, at: float) -> int | None:
+        """The unit's latest call, when the county closed it (automode "close") within JUST_CLOSED_S before at."""
+        if not self.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'auto_steps'"):
+            return None
+        r = self.store.one("SELECT s.incident_id AS id FROM assignments s JOIN units u ON u.id = s.unit_id WHERE "
+                           "u.name = ? ORDER BY s.assigned_at DESC, s.id DESC LIMIT 1", (rig,))
+        if r is None:
+            return None
+        r = self.store.one("SELECT i.id FROM incidents i JOIN auto_steps c ON c.incident_id = i.id AND c.kind = 'close' "
+                           "AND c.source = 'county' AND c.undone_at IS NULL WHERE i.id = ? AND i.status = 'closed' AND "
+                           "i.closed_at >= ?", (r["id"], at - self.JUST_CLOSED_S))
+        return r["id"] if r else None
 
     def _link(self, a: dict, acked: bool = False) -> dict:
         iid = self._incident_for(a)

@@ -303,6 +303,7 @@ CREATE TABLE IF NOT EXISTS source_reports (
   merged_into TEXT NOT NULL DEFAULT '', -- the feed merged this event into that one (its aliases): retired, ignored after
   gone_at REAL,                         -- the feed's snapshot stopped listing it while it was open here (source_seen)
   seen_at REAL,                         -- the station's seen_at of the snapshot applied last: an older one is ignored
+  over_at REAL,                         -- the newest seen_at of a snapshot applied that had the event over (closed)
   PRIMARY KEY (source, ref)
 );
 CREATE INDEX IF NOT EXISTS source_reports_incident ON source_reports(incident_id);
@@ -1797,6 +1798,11 @@ def cross_town_place(a: str, b: str, town_a: str = "", town_b: str = "") -> str:
     return "same" if town_a and town_b and len(one) == 1 else "near"
 
 
+def _is_over(data: dict) -> bool:
+    """A report of an event not live in its feed any more: closed, or with an in-service time."""
+    return bool(data.get("closed")) or (data.get("times") or {}).get("in_service") is not None
+
+
 def _runs(extra: dict) -> list[str]:
     """'GROUP run' for each run number a report's extra names."""
     r = extra.get("run_numbers") if isinstance(extra, dict) else None
@@ -1836,6 +1842,7 @@ class Sources:
             self.store.db.executescript(feedtypes.SCHEMA)
             for table, col in (("source_health", "received REAL"), ("source_reports", "gone_at REAL"),
                                ("source_reports", "seen_at REAL"),
+                               ("source_reports", "over_at REAL"),
                                ("source_health", "bad_since REAL"), ("source_health", "ok_since REAL"),
                                ("source_health", "held_state TEXT"), ("source_health", "held_reason TEXT"),
                                ("source_health", "ok_at REAL"), ("source_health", "stopped INTEGER"),
@@ -2141,14 +2148,19 @@ class Sources:
                 self._put(source, ref, rank, label, first_seen, data, incident_id, seen_at, db)
             return
         now = self.clock()
+        if seen_at is not None and _is_over(data):
+            over_at = seen_at
+        else:
+            over_at = None
         db.execute("INSERT INTO source_reports (source, ref, rank, label, incident_id, first_seen, updated_at, data, "
-                   "seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
+                   "seen_at, over_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
                    "rank = excluded.rank, label = excluded.label, "
                    "incident_id = COALESCE(source_reports.incident_id, excluded.incident_id), "
                    "first_seen = MIN(source_reports.first_seen, excluded.first_seen), updated_at = excluded.updated_at, "
-                   "data = excluded.data, seen_at = COALESCE(excluded.seen_at, source_reports.seen_at)",
+                   "data = excluded.data, seen_at = COALESCE(excluded.seen_at, source_reports.seen_at), "
+                   "over_at = COALESCE(MAX(excluded.over_at, source_reports.over_at), excluded.over_at, source_reports.over_at)",
                    (source, ref, rank, label, incident_id, first_seen, now,
-                    json.dumps(data, separators=(",", ":"), default=str), seen_at))
+                    json.dumps(data, separators=(",", ":"), default=str), seen_at, over_at))
 
     def _units_of(self, iid: int) -> list[str]:
         """The units on an incident now: assignments not cleared, and the units its reports name."""
@@ -2689,6 +2701,11 @@ class Sources:
                 self.log(f"incident sources: {label}: an older report of an event ignored (a newer one is applied)")
                 return rep["incident_id"]
             prev = json.loads(rep["data"]) if rep else None
+            if rep and snap is not None and _is_over(data) and not _is_over(prev) and rep.get("over_at") is not None \
+                    and snap <= rep["over_at"] and snap < rep["seen_at"]:
+                # a close already had, sent again after the event was shown open: the newest report decides
+                self.log(f"incident sources: {label}: an older close of an event ignored (it has been open since)")
+                return rep["incident_id"]
             if rep and rep["incident_id"]:
                 closing = data["closed"] and not (prev or {}).get("closed")
                 cards = self._sweepable(rep["incident_id"]) if closing else []   # while the call is still open here

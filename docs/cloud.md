@@ -2481,8 +2481,11 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
       report that was attached while open and whose end arrives late, after an outage, closes.
     - **PCFD dispatching: the county's close never closes, releases or asks.** The dispatcher does it. The mode is the
       one when the close is applied: a close applied in PCFD mode (or while the mode can't be read) never closes the
-      call later, only a newer one does. A call begun in PCFD mode is not tracked: it stays a person's, also once 60
-      Control takes over.
+      call later, only a newer one does.
+    - **A call that began under PCFD dispatching is never closed or released by the county or a timer, and never asked
+      about, in either mode, also once 60 Control takes over.** It began under PCFD when the event here or the county's
+      dispatched time falls under it (by the dispatch mode's audit record; before any record, unknown counts as PCFD),
+      or when a card which did is merged into it. Its units are dispatched and moved only as on any untracked call.
     - Held open, with one line "<feed> in service 14:32:10: kept open until 18:00" and no "close?": a notification
       holding hydrants out of service (the units listed are released), and a notice whose Until is still ahead (every
       unit comes off; the Until closes it). An Until past or none, or a regular call's: it closes. The reasons are in
@@ -2490,7 +2493,11 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     - One call run in two of our towns closes only when every run is over; a run that ends alone releases what it alone
       lists. A run that dropped off the list releases nothing, and the call is asked about.
     - Reopened by a person: only a close with a later in-service time closes it again. If the county shows the event
-      open again with a unit of ours after its close, the call reopens and the unit is dispatched, once.
+      open again after its close, the call reopens once with everything the close released back on it, as its undo
+      would, and a unit of ours it newly lists is dispatched. An older close sent again after that is ignored.
+    - A close the hub stored and died before applying is applied once after the restart, under the same rules.
+    - An emergency button within 10 minutes of the county's close, from a unit that was on the call, is shown on that
+      call; the alarm itself is handled as before.
     - An emergency button or mayday on the call is not touched: its banner stays until a person acknowledges it (a
       heard mayday until All clear), and the app keeps listing one with no All clear on a call the county closed.
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
