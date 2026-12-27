@@ -69,9 +69,13 @@ def one(cad, pid, who="val"):
     return body
 
 
+def parts_of(schema) -> list[dict]:
+    return [schema, *schema.get("allOf", [])]
+
+
 def fields(schema) -> tuple[set, set]:
     """(every field of a schema, the required ones), its allOf included."""
-    parts = [schema, *schema.get("allOf", [])]
+    parts = parts_of(schema)
     return ({k for p in parts for k in p.get("properties", {})}, {k for p in parts for k in p.get("required", [])})
 
 
@@ -88,24 +92,23 @@ def test_the_spec_is_valid_and_its_examples_fit():
 
 def test_no_new_word_is_an_enum_and_the_aircrafts_position_can_come_later():
     for name in ("Prealert", "PrealertDetail", "PrealertPlace", "PrealertAircraft"):
-        assert "enum" not in json.dumps(load(f"schemas/{name}.yaml")["properties"]).replace("RadioRow", ""), name
+        assert "enum" not in json.dumps([x.get("properties") for x in parts_of(load(f"schemas/{name}.yaml"))]), name
     schema = load("schemas/PrealertDetail.yaml")
-    assert "aircraft" not in schema["properties"]
+    assert "aircraft" not in fields(schema)[0]
     assert not errors(schema, {**load("examples/PrealertDetail.yaml"), "aircraft": {"lat": 41.0, "lon": -73.7, "at": 1.0}})
 
 
-@pytest.mark.parametrize("status, note, code", [
-    ("ended", "ADS-B: landed at HPN", "landed"), ("ended", "ADS-B: left the area (12 NM out)", "left"),
-    ("ended", "ADS-B: no longer reported", "lost"), ("ended", "ADS-B: squawk ended (now 1200)", "cleared"),
-    ("ended", "re-heard: no alert level in it", "misheard"), ("ended", "60 Control: they are safely on the ground", "landed"),
-    ("ended", "60 Control: alert level one is canceled, aircraft landed without incident", "canceled"),
-    ("ended", "60 Control: alert canceled, units on the ground can return", "canceled"), ("ended", "?", "ended"),
-    ("accepted", "", "event"), ("dismissed", "a reason", "dismissed"), ("expired", "", "expired")])
-def test_how_an_airport_one_ended_is_a_code_with_fixed_words(status, note, code):
-    assert prealerts.airport_end(status, note) == code and code in prealerts.ENDS
-    if hasattr(context_bundle, "ended"):              # the console's own (#1462): the same code, the same words
-        said = context_bundle.ended({"status": status, "note": note, "outcome_at": 1.0})
-        assert (said["code"], said["words"]) == (code, prealerts.ENDS[code])
+def test_how_an_airport_one_ended_is_the_consoles_own_code_and_words(monkeypatch):
+    """context_bundle.ended (#1462) reads the note, not this module; a hub without it says what the status says."""
+    asked = []
+    monkeypatch.setattr(context_bundle, "ended", lambda a: (asked.append(a), {"code": "landed", "words": "x", "at": 1.0})[1],
+                        raising=False)
+    assert prealerts.airport_end("ended", "ADS-B: landed at HPN") == "landed"
+    assert (asked[0]["status"], asked[0]["note"]) == ("ended", "ADS-B: landed at HPN")
+    monkeypatch.delattr(context_bundle, "ended")
+    assert [prealerts.airport_end(x, "") for x in ("accepted", "dismissed", "expired", "ended")] \
+        == ["event", "dismissed", "expired", "ended"]
+    assert {**prealerts.ENDS, **getattr(context_bundle, "ENDED", {})} == prealerts.ENDS
 
 
 def test_how_a_radio_one_ended():
@@ -134,10 +137,11 @@ def test_an_alert_level_is_listed_with_what_it_is_about_and_how_it_ended(level):
     assert {f["label"] for f in d["facts"]} == {"Alert"}
     w.radio(600, "60 Control, car 9901, the aircraft from the alert level one is safely on the ground")
     [row] = listed(w.cad)
+    code = prealerts.airport_end("ended", w.alerts.get(a["id"])["note"])
     assert (row["status"], row["end_code"], row["end_text"], row["ended_at"]) \
-        == ("ended", "landed", "Aircraft landed", w.clock())
+        == ("ended", code, prealerts.ENDS[code], w.clock())
     d = one(w.cad, row["id"])
-    assert d["end_text"] == "Aircraft landed"
+    assert d["end_text"] == row["end_text"]
     assert [t["evidence"] for t in d["transmissions"]] == [True, False, True]
 
 
@@ -218,8 +222,8 @@ def test_the_radio_after_it_and_the_channel_it_moved_to(tower, monkeypatch):
              {"id": "e0", "at": 99.0, "channel": "HPN Tower", "channel_name": "HPN Tower", "words": "say again", "evidence": True,
               "has_audio": True, "audio_gone": False, "phase": "a later one"}]
     bundle_radio(cad, monkeypatch, {
-        "items": items, "following": {"channel": "Example 9", "since": 150.0}, "ended": None, "open": True, "capped": True,
-        "moved": {"channel": "Example 9", "at": 150.0, "how": "said"}, "empty": ""})
+        "items": items, "following": {"channel": "Example 9", "source": "p25:westchester:900", "since": 150.0}, "ended": None, "open": True, "capped": True,
+        "moved": {"channel": "Example 9", "source": "p25:westchester:900", "at": 150.0, "how": "said"}, "empty": ""})
     d = one(cad, f"aircraft:{a['id']}")
     assert [(t["id"], t["channel"], t["text"], t["evidence"], t["phase"], t["has_audio"]) for t in d["transmissions"]] == [
         ("e1", "Tower", "smoke off the end", True, "heard", True),
@@ -227,9 +231,22 @@ def test_the_radio_after_it_and_the_channel_it_moved_to(tower, monkeypatch):
         ("e0", "HPN Tower", "say again", True, "a later one", False)]              # (gone from the log: no clip to ask for)
     assert d["transmissions"][1]["duration_s"] == 3.5 and d["transmissions"][1]["unit"] == "Car 9"
     assert d["following"] == {"channel": "Example 9", "channel_key": "p25:westchester:900", "since": 150.0}
-    assert d["moved"] == {"channel": "Example 9", "at": 150.0, "how": "said"}
+    assert d["moved"] == {"channel": "Example 9", "channel_key": "p25:westchester:900", "at": 150.0, "how": "said"}
     assert d["radio_open"] is True and d["radio_capped"] is True
     assert "not for the app" not in json.dumps(d) and "41228" not in json.dumps(d)
+
+
+def test_a_channel_not_known_or_not_recorded_has_a_name_and_no_key(tower, monkeypatch):
+    cad, say, clock, kept = tower
+    a = say(3, SMOKE, 5)
+    cad.source_rows = lambda: []                                          # (no station report: no talkgroup is played)
+    bundle_radio(cad, monkeypatch, {
+        "items": [{"id": "e1", "at": 1.0, "channel": "Tower", "channel_name": "Tower", "words": "smoke", "evidence": True}],
+        "following": {"channel": "Example 9", "source": "p25:westchester:900", "since": 2.0},
+        "moved": {"channel": "Example 9", "source": "", "at": 2.0, "how": "event"}, "open": True, "capped": False})
+    d = one(cad, f"aircraft:{a['id']}")
+    assert d["following"] == {"channel": "Example 9", "since": 2.0}
+    assert d["moved"] == {"channel": "Example 9", "at": 2.0, "how": "event"}
 
 
 @pytest.mark.parametrize("radio", (None, {}, {"items": [], "following": None, "moved": None, "ended": None, "open": False,
@@ -292,7 +309,7 @@ def test_every_field_served_is_in_the_schema(level, intel):  # noqa: F811
         d = one(c, pid, who)
         has, needs = fields(schema)
         assert needs <= set(d) <= has
-        parts = schema["properties"]
+        parts = {k: v for x in parts_of(schema) for k, v in x.get("properties", {}).items()}
         for name, item in (("transmissions", parts["transmissions"]["items"]), ("aircraft_words", parts["aircraft_words"]["items"]),
                            ("facts", parts["facts"]["items"])):
             has, needs = fields(item)

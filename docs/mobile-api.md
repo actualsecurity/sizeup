@@ -1034,7 +1034,7 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   hours, open first, 50 at most. 24 hours because the closed calls are listed that long, and so is the console's airport
   list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
   so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
-  `ended_at`, `end_code` with fixed `end_text`, `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
+  `ended_at`, `end_code` with fixed `end_text` (an airport one's are `context_bundle.ended`'s, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
 - **Above the calls**: `status` is `open` and `incident_id` is null.
 - **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
   facts, the place, the aircraft in words as last known, and its radio, oldest first: `evidence` (what raised it) or what

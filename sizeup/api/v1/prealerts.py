@@ -42,33 +42,22 @@ LIVE_EVENT = ("queued", "pending", "active")
 # the facts of an airport pre-alert the app shows, by the console's own label (sizeup/airport_watch.py,
 # sizeup/cad/airport_alerts.py). A label not listed is not sent (Operator, Source, Event ...)
 FACTS = ("Alert", "Status", "Emergency", "Heard", "ADS-B", "Track", "Where", "Altitude", "Position", "Phase")
-# how one ended: a fixed code and fixed words, the console's (context_bundle.ENDED, #1462) and one of radio intel's
-ENDS = {"event": "Event", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
-        "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area", "cleared": "Emergency cleared",
-        "lost": "Signal lost", "ended": "Ended", "called_off": "Called off on the radio"}
+# how one ended: a fixed code and fixed words. The words are the console's (context_bundle.ENDED, #1462; those here stand
+# in for a hub without it), and one of radio intel's own
+ENDS = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired",
+        "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended",
+        **getattr(context_bundle, "ENDED", {}), "called_off": "Called off on the radio"}
 STATUS_ENDS = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}
 
 
 # -- how it ended: a code and fixed words ----------------------------------------------------------------------------
 
 def airport_end(status: str, note: str) -> str:
-    """The ENDS code of an airport pre-alert, by the rules of context_bundle.ended (#1462). The note's own words (a
-    transmission's, a person's reason) go nowhere."""
-    if status in STATUS_ENDS:
-        return STATUS_ENDS[status]
-    said = (note or "").lower()
-    if said.startswith("60 control:"):                   # (what was heard: a cancel said, else a safe landing)
-        off = re.search(r"cancel|called off|terminated", said)
-        return "landed" if not off and re.search(r"land|ground|down safe", said) else "canceled"
-    if said.startswith("re-heard"):
-        return "misheard"
-    if "left the area" in said:
-        return "left"
-    if "squawk ended" in said or "emergency ended" in said:
-        return "cleared"
-    if "no longer reported" in said:
-        return "lost"
-    return "landed" if "landed" in said else "ended"
+    """The ENDS code of an airport pre-alert: context_bundle.ended's (#1462), the one reading of its note. Without that,
+    what the status alone says."""
+    said = getattr(context_bundle, "ended", None)
+    got = said({"status": status, "note": note, "outcome_at": None}) if said is not None else None
+    return got["code"] if got else STATUS_ENDS.get(status, "ended")
 
 
 def intel_end(status: str, note: str) -> str:
@@ -194,25 +183,23 @@ def _transmission(x: dict, heard) -> dict:
     return {**row, "evidence": x["evidence"], "phase": x["phase"]}
 
 
-def _followed(b: dict, row: dict, said: list[dict]) -> dict:
-    """{following, moved, radio_open, radio_capped}, each only when there is something to say. The channel's key is what a
-    live listen is opened with: the newest transmission's on that channel."""
+def _followed(b: dict, row: dict, said: list[dict], heard) -> dict:
+    """{following, moved, radio_open, radio_capped}, each only when there is something to say. `channel_key` is what a live
+    listen is opened with: the bundle's source key, left out when not known or not this reader's to hear."""
     r = b.get("radio") or {}
-    key = lambda name: next((t["channel_key"] for t in reversed(said) if t["channel"] == name and t["channel_key"]), None)  # noqa: E731
-    out: dict = {}
-    if r.get("items"):
-        now, moved = r.get("following"), r.get("moved")
-        if r.get("capped"):
-            out["radio_capped"] = True
-    else:
+    if not r.get("items"):
         last = next((t for t in reversed(said) if t["evidence"]), None)
-        now, moved = {"channel": last["channel"], "since": row["at"]} if last and row["status"] == "open" else None, None
-    if now:
-        out["following"] = {"channel": now["channel"], "since": now["since"],
-                            **({"channel_key": k} if (k := key(now["channel"])) else {})}
-    if moved:
-        out["moved"] = {"channel": moved["channel"], "at": moved["at"], "how": str(moved.get("how") or "")}
-    return {**out, "radio_open": bool(r["open"]) if "open" in r and r.get("items") else row["status"] == "open"}
+        now = {"channel": last["channel"], "source": last["channel_key"], "since": row["at"]} if last else None
+        is_open = row["status"] == "open"
+        r = {"following": now if is_open else None, "open": is_open}
+    out: dict = {"radio_open": bool(r.get("open"))}
+    if r.get("capped"):
+        out["radio_capped"] = True
+    for name, keys in (("following", ("channel", "since")), ("moved", ("channel", "at", "how"))):
+        if x := r.get(name):
+            source = x.get("source")
+            out[name] = {**{k: x[k] for k in keys}, **({"channel_key": source} if source and heard.may(source) else {})}
+    return out
 
 
 def _place(b: dict) -> dict | None:
@@ -234,7 +221,7 @@ def detail(row: dict, b: dict, planes: list[dict], heard) -> dict:
         facts.append({"label": "Fire department", "text": scrub(b["outcome"]["fd"])})
     return {**{k: v for k, v in row.items() if k != "rev"}, "facts": facts, "place": _place(b),
             "aircraft_words": [w for w in (_aircraft(x) for x in planes) if w["callsign"] or w["type"]],
-            "transmissions": said, **_followed(b, row, said)}
+            "transmissions": said, **_followed(b, row, said, heard)}
 
 
 class Prealerts:
