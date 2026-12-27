@@ -2297,6 +2297,22 @@ test, or offline with no end given. The county closes its event at once; the hub
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
 
+**Names beside codes (#1440).** The lists are edited in Settings, so the app takes names from the hub, not from a list
+of its own: `type_name`, `subtype_name`, `disposition_name` and `received_via_name` on an incident (list, snapshot,
+detail), the first three on an earlier call and `type_name` in its by-type counts, and `status_name` and `status_role`
+on a unit and on a unit on a call. A retired item keeps its name. A code with no name has no field: the app then shows
+the code (or a built-in name, for an older hub). `status_role` "" is a status with no role, not an unknown one.
+
+A rename or a new item needs no restart and no app update: the next read says it. Because the names are in the revs, an
+edit also reaches open screens as ordinary `change` entries for the listed calls and the units whose answer it changed
+(none for an edit nothing listed uses). The app only rings on these and reads once; a rename of a status that most of the
+board is in can exceed one stream's queue (256), which ends that stream, and the app reconnects and reads once, as after
+a deploy.
+
+Sent by name already: ranks, qualifications, companies and app roles (10.5), an incoming page's `type_name`, channel
+names. Left as codes because no one edits them in Settings: an incident's `status` and `source`, unit, rig and point
+kinds, document kinds, premise categories, boards, `response`, radio `service`.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
