@@ -2288,12 +2288,29 @@ test, or offline with no end given. The county closes its event at once; the hub
   epoch seconds on the hub's clock, as the other times, or null with `open_ended` true. Show `title` as the event's
   title. It is absent on a notice that says nothing of this kind, and is dropped when the notice ends or becomes a call.
 - **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
-  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. A notice whose address is only
-  a street or a crossing is on no other event, and neither is one about the department (another's rigs covering).
+  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. One whose address is only a street
+  or a crossing is a street notice (below); one about the department (another's rigs covering) is on no other event.
 - **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
   notice and of each event at that building, and the change stream announces them.
 - **The same in every answer** that carries an incident: the list, the snapshot, the detail.
 - **No alert changes.** A notice's alerts stay quiet, a changed time sends none, and the county's comment is in no push.
+
+**A street notice** (#1437): a road closed, a water main, work in the road; its address is a street or a crossing.
+
+- **On the same street**: in `place_notices` of each open event on that street, with `why: street` (`building`, or left
+  out, for one at the same building). A crossing counts for both its streets.
+- **On the way**: `route_notices` (`schemas/RouteNotice.yaml`) of an open event has each street notice on the likely
+  route of a rig going to it, with `units`, those rigs. One already in `place_notices` is not repeated.
+- **Who sees which.** Everyone sees `place_notices`. One in `route_notices` is shown only when the rig the person picked,
+  or with none picked the rig or car they are tied to, is in its `units`. So with no rig there is none, and a pick shows
+  it without a new read. Nobody has one for the way in their own car.
+- **A chief's "to the scene"** is their car responding: its route counts as any rig's. It starts from where the car or
+  the chief's shared location is; with neither there is no route, and only the notices of the street show.
+- **`place`**: where it is, in a few words, as "Road closed until 18:00" alone says too little on a call elsewhere. Left
+  out when it is not known. A notice that can't be put on the map is on no route.
+- **Changes.** A rig's notice goes when it has passed it, is on location or is off the call, and does not come back by
+  itself on the same trip. Only a changed list moves the event's `rev`, never a rig's movement alone.
+- **It informs only**: no route, recommendation or alert changes by it.
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
 
@@ -2539,7 +2556,8 @@ dispatch, keys no transmitter and raises no push.
   (`too_late`, `call_over`). An automatic answer (`auto`) puts nothing on. An answer from the lock screen is by hand and
   does.
 - **Not moved.** A unit on another open call stays there (`busy`); this call's chronology says the person answered and
-  the unit is still on the other. A rig only assumed by the full department rule may be taken, as by anyone.
+  the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
+  may be taken, as by anyone.
 - **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
   status until that phone is `in_rig`. A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
@@ -2547,14 +2565,18 @@ dispatch, keys no transmitter and raises no push.
   puts it back on this call (`removed`).
 
 **The mark.** An assignment the app made has a row in `cad.sqlite`: `app_units (assignment_id INTEGER PRIMARY KEY,
-person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null:
-`app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
+person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null and
+the assignment has no en route or on location time: `app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
 already on the call gets none.
 
 `confirmed_at` is set once, never cleared, by exactly what makes an assumed rig firm (`Store._firm`): a status from
 the county, the radio or the console, the county listing or a page naming the unit, a person adding it or sending it
 back. Also by the person's own word that they are in that rig and out (`in_rig`). The app's own first write, the car's
 Responding and the rig's Dispatched, does not set it.
+
+The mark goes with the unit's assignment when that gets a new row: an undo of an automatic close or release that puts
+the unit back, and two events merged (where the unit was on both and anything but the app had said so of either, the one
+kept is confirmed). The row stays after the unit is released, so `app_only()` answers for cleared assignments too.
 
 The radio's "returning" takes a chief's car, and any app-put unit, off like any other; the app's own Responding is only
 never the evidence for the quarters and way-back rules.
@@ -2567,9 +2589,12 @@ hasn't closed.
 
 - **The automatic close does not count it.** To the close it is as if the unit were not on the call: no waiting, no
   "close?". Closing the call, by hand or by itself, releases it like any unit.
-- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), as Cancelled enroute,
-  source "app answer". A confirmed one is never taken off by an answer, nor is a unit that was on the call before the
-  answer. "Arrived" changes no status.
+- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), source "app answer":
+  a unit that was Responding as Cancelled enroute; a rig that never left (still Dispatched as the app put it on, with no
+  time) goes back to the status it had before. Not while somebody else's standing answer asks for that unit. The
+  department's placeholder that only the app's Responding released goes back on the call with it. A confirmed one is
+  never taken off by an answer, nor is a unit that was on the call before the answer. "Arrived" changes no status and
+  takes nothing off, whatever destination it names.
 - **For the rest of the CAD it is a unit on the call:** busy to recommendations, on for the full department rule (which
   neither adds it twice nor removes it) and for a pair's swap.
 
