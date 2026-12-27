@@ -568,7 +568,6 @@ class Store:
         # what else keeps a non-emergency event open past its Until (sizeup/cad/notif.py: hydrants out of service linked
         # to a notification): fn(db, iid) -> "2 hydrants OOS" | '' (in the caller's transaction); None: nothing
         self.holds = None
-        self.on_merged = None        # (db, card, into): a card folded into a call (automode)
         self.county_held = None      # (iid) -> the county's close left this notice up until its time (automode)
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
@@ -1922,8 +1921,6 @@ class Store:
         return self.incident(iid)
 
     def _merged(self, db, iid: int, into: int, now: float) -> None:
-        if self.on_merged is not None:
-            self.on_merged(db, iid, into)
         db.execute("INSERT OR REPLACE INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, into, now))
         # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now
         db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "

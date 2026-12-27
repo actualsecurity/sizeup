@@ -284,7 +284,7 @@ class AutoRelease:
     def _unlisted(self, iid: int, r: dict, uid: int, gone: float) -> None:
         """The county took the unit off the list, and it is still off: decided now, once."""
         label = r["label"] or "County feed"
-        if self.auto.tracked(iid) and self.store.incident(iid)["status"] in ("pending", "active") \
+        if self.auto.tracked(iid) and not self.auto.county_never(iid) and self.store.incident(iid)["status"] in ("pending", "active") \
                 and self.auto._best(iid)[2] == r["source"] and self._seen_open(iid):
             here = self._here(iid, uid)
             if here is not None and self.newer(iid, *here, gone) and not self._listed(iid, uid) and not self.store.one(
@@ -521,6 +521,8 @@ class AutoRelease:
     def judge(self, inc: dict, board: tuple | None = None) -> dict | None:
         """What the timer has to do with an open tracked call: {due, off, ma, ask, left}, None: nothing (see the head).
         left: rigs only assumed, or a placeholder, still on it. board: _board() when it was read already."""
+        if self.auto.county_never(inc["id"]):
+            return None
         iid = inc["id"]
         L = self.store.lists
         rows = self.store.q(f"SELECT a.*, {assumed('a')} AS maybe FROM assignments a WHERE a.incident_id = ? ORDER BY a.id", (iid,))

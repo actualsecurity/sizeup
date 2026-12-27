@@ -79,9 +79,10 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                stored but not applied (the hub died between) is applied once after a restart (_unapplied).
                Never by this rule: PCFD mode (nothing closed, released or asked: the dispatcher does it), a call that is
                not tracked, a failed or empty read, a source backing off.
-               Never, in either mode, for good (the admin, 2026-12-27; auto_pcfd): a call that began under PCFD
+               Never, in either mode, for good (the admin, 2026-12-27; county_never): a call that began under PCFD
                dispatching (the event here, or the county's dispatched time, by the switch on record then, _pcfd_at),
-               or that has a card folded into it which did. No close, release or "close?" from the county or a timer.
+               or that has a card folded into it which did (until unmerged). No close, release or "close?" from the county
+               or a timer; units it adds, their other statuses and the rest go on as for any call.
                A queued card begun so, or whose county event is over while PCFD dispatches, stays queued for a person
                (keep_card; sources.py _keep_card); in 60 Control mode, cards that came in then are dismissed as before.
                Held open (_hold_reason says why; one timeline line, "<feed> in service 14:32:10: kept open until
@@ -251,7 +252,6 @@ class AutoDispatch:
         if hints is not None:                            # a call's operating channel, for that call's units
             hints.channel_units = self.rel.channel_units
         self.store.county_held = self._county_held       # an Until closes what the county's close left up
-        self.store.on_merged = self._joined              # a part begun under PCFD makes the call a person's
         cad.sources.keeps_card = self.keep_card
 
     def _add_ended(self) -> None:
@@ -266,14 +266,12 @@ class AutoDispatch:
                                ((d.get("times") or {}).get("in_service") or 0.0, r["incident_id"]))
 
     def _add_pcfd(self) -> None:
-        """The table, and the open calls tracked before it that began under PCFD dispatching: a person's from now."""
+        """The table, and the calls tracked before it that began under PCFD dispatching, marked."""
         for r in self.store.q("SELECT a.incident_id AS id, a.seen FROM auto_incidents a JOIN incidents i ON i.id = "
                               "a.incident_id WHERE a.tracked_at IS NOT NULL"):     # (closed ones too: _shown_open reopens)
-            merged = [x["incident_id"] for x in self.store.q(
-                "SELECT incident_id FROM incident_merges WHERE into_id = ?", (r["id"],))]
-            if self._began_pcfd(r["id"], json.loads(r["seen"] or "{}")) or any(self._began_pcfd(x) for x in merged):
+            if self._began_pcfd(r["id"], json.loads(r["seen"] or "{}")):
                 with self.store.tx() as db:
-                    self._persons(db, r["id"])
+                    self._mark_pcfd(db, r["id"])
 
     # -- begun under PCFD dispatching: never the county's ------------------------------------------------------------
 
@@ -307,29 +305,33 @@ class AutoDispatch:
         return any(json.loads(r["new"]) != MODES["60control"] for r in self.store.q(
             "SELECT new FROM settings_audit WHERE section = 'dispatch' AND key = ? AND at >= ?", (SECTION, t)))
 
-    def _persons(self, db, iid: int) -> None:
-        """A person's call for good, as to the county and every timer: never tracked."""
+    def _mark_pcfd(self, db, iid: int) -> None:
         db.execute("INSERT OR IGNORE INTO auto_pcfd (incident_id) VALUES (?)", (iid,))
-        db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen) VALUES (?, NULL, '{}')", (iid,))
-        db.execute("UPDATE auto_incidents SET tracked_at = NULL WHERE incident_id = ?", (iid,))
+
+    def county_never(self, iid: int, data: dict | None = None) -> bool:
+        """Never closed, released or asked about by the county or a timer: the call began under PCFD dispatching, or a
+        card folded into it did (read from the merges there are now, so unmerging takes it back)."""
+        if self._began_pcfd(iid, data):
+            return True
+        seen, todo = {iid}, [iid]
+        while todo:
+            for r in self.store.q("SELECT incident_id FROM incident_merges WHERE into_id = ?", (todo.pop(),)):
+                if r["incident_id"] not in seen:
+                    if self._began_pcfd(r["incident_id"]):
+                        return True
+                    seen.add(r["incident_id"])
+                    todo.append(r["incident_id"])
+        return False
 
     def keep_card(self, iid: int, data: dict) -> bool:
         """A queued card whose county event is over (Sources._keep_card): kept for a person when PCFD dispatches now,
         or it began under it. Kept, it is a person's for good: accepted later, nothing automatic happens on it."""
-        if self._sure_60() and not self._began_pcfd(iid, data):
+        if self._sure_60() and not self.county_never(iid, data):
             return False
         with self.store.tx() as db:
             db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen) VALUES (?, NULL, '{}')", (iid,))
             db.execute("UPDATE auto_incidents SET tracked_at = NULL WHERE incident_id = ?", (iid,))
         return True
-
-    def _joined(self, db, card: int, into: int) -> None:
-        """A card folded into a call (Store._merged, in its transaction). Never raises (the merge stands)."""
-        try:
-            if self._began_pcfd(card):
-                self._persons(db, into)
-        except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: dispatch mode: {type(e).__name__}")
 
     # -- the mode --------------------------------------------------------------------------------------------------
 
@@ -485,11 +487,9 @@ class AutoDispatch:
         seen = json.dumps(data, separators=(",", ":"))
         if first:
             inc = self.store.incident(iid)
-            if self._began_pcfd(iid, data):
+            if self._began_pcfd(iid, data):              # marked, then taken as any other (county_never)
                 with self.store.tx() as db:
-                    self._persons(db, iid)
-                    db.execute("UPDATE auto_incidents SET seen = ?, seen_src = ? WHERE incident_id = ?", (seen, src, iid))
-                return True
+                    self._mark_pcfd(db, iid)
             if inc["status"] != "queued" and not (auto and self._early(inc, data)):
                 # already accepted when the feed's first report reached automation, and not a page a person just took
                 # in under this code (_early): manual for good, what the feed says now is only the baseline, nothing
@@ -614,6 +614,8 @@ class AutoDispatch:
     def _county_end(self, iid: int, reports: list[dict], op: str, label: str, live: bool, listed, alone=()) -> None:
         """Every run of the call is over in this report: closed (the county's close), asked (never seen open here), or,
         one that only dropped off the list, asked "no longer lists it". alone: see _close."""
+        if self.county_never(iid):
+            return
         if not all(self._ended(d) for d in reports):
             self.on_gone(iid, self.clock(), label)
             return
@@ -629,7 +631,7 @@ class AutoDispatch:
     def _run_over(self, iid: int, t: float, op: str, label: str, listed, others) -> None:
         """A co-run in service while another run of the call is still live: the units it alone lists released (in
         service, undoable; a placeholder off this call), the call left open for the other run."""
-        if not self._sure_60():
+        if not self._sure_60() or self.county_never(iid):
             return
         ours = self._ours()
         keys = {_key(n) for n in listed or []}
@@ -819,7 +821,8 @@ class AutoDispatch:
             u = ours.get(_key(name))
             if u is not None and any(ours.get(_key(n)) is u for n in [*units, *kept]):
                 continue                                 # listed still, with another letter
-            if u is not None and L.placeholder(u["name"]) and not self._manual(iid, f"unit:{u['name']}"):
+            if u is not None and L.placeholder(u["name"]) and not self._manual(iid, f"unit:{u['name']}") \
+                    and not self.county_never(iid):
                 self.store.placeholder_off_call(iid, u["id"], op, f"{label} no longer lists it")
         first = sorted(fresh, key=lambda n: not (_key(n) in ours and L.placeholder(ours[_key(n)]["name"])))
         self._quiet(iid, first, op)                      # a non-emergency event: listed, never dispatched
@@ -1010,7 +1013,8 @@ class AutoDispatch:
         Never raises."""
         try:
             with self._lock:
-                if self.mode() != "60control" or not self.tracked(iid) or self._manual(iid, "close"):
+                if self.mode() != "60control" or not self.tracked(iid) or self._manual(iid, "close") \
+                        or self.county_never(iid):
                     return
                 if self.store.incident(iid)["status"] not in ("pending", "active") or self.close_pending(iid) is not None:
                     return                           # (a close already waiting for its units: it goes ahead as it was)
@@ -1175,7 +1179,7 @@ class AutoDispatch:
 
         def person():                                    # a person's, but for its release after what they did
             return not self.rel.after_person(iid, u["name"], t) if intent == "free" else self._manual(iid, f"unit:{u['name']}")
-        if person():
+        if person() or (intent == "free" and source == "county" and self.county_never(iid)):
             return
         code = self._code(intent)
         if not code:
@@ -1212,7 +1216,7 @@ class AutoDispatch:
         it lists are released first, each its own step (they are, too, when hydrants keep the call open), then the rest
         with the call. t: its in-service time (None: it gave none). alone: this report's steps that already released a
         unit by the call's own in service: undone with the close."""
-        if not self._sure_60():
+        if not self._sure_60() or self.county_never(iid):
             return
         inc = self.store.incident(iid)
         if inc["status"] not in ("pending", "active"):
@@ -1288,7 +1292,7 @@ class AutoDispatch:
 
     def _do_close(self, iid: int, t: float, op: str, label: str, released=(), source: str = "county", text: str = "") -> None:
         """A close that waited, or a timer's (autorelease.py; source, text): never one a person reopened."""
-        if self._manual(iid, "close") or self._held_open(iid, t, op, label):
+        if self._manual(iid, "close") or self.county_never(iid) or self._held_open(iid, t, op, label):
             return
         self._end_call(iid, t, op, source, text or f"Closed: {label} in service {_hm(t)}", released)
 

@@ -847,3 +847,50 @@ def test_one_call_that_fails_does_not_stop_the_other_stored_closes(rig):
     rig.cad.auto._on_feed = failing
     wait(rig, 100)
     assert status(rig, second_) == "closed" and status(rig, first) == "active"
+
+
+# -- begun under PCFD: never closed or released, everything else as before ------------------------------------------------
+
+
+def test_a_call_begun_in_pcfd_and_first_seen_after_the_switch_still_gets_units_and_statuses(rig):
+    rig.mode("pcfd")
+    rig.at(100)
+    rig.mode("60control")
+    rig.county(units=("R40",), times={"dispatched": T0 + 50})
+    iid = rig.iid()
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["R40"]       # accepted and dispatched as before
+    rig.at(200)
+    rig.change_(units=("R40", "E62"), unit_times={"E62": {"dispatched": T0 + 190, "responding": T0 + 200}})
+    assert on_call(rig, iid) == ["E62", "R40"] and rig.status("E62") == "RS"
+    rig.at(300)
+    rig.change_(unit_times={"E62": {"dispatched": T0 + 190, "responding": T0 + 200, "in_service": T0 + 290}})
+    assert on_call(rig, iid) == ["E62", "R40"]                                 # no release by the county
+    left_alone(rig, iid, ["E62", "R40"])
+
+
+def merged_pcfd_card(rig) -> tuple[int, int]:
+    iid = own_call(rig)
+    rig.at(100)
+    rig.mode("pcfd")
+    rig.paged(pid="p9", text="Port Chester Fire Department, respond to a fire alarm, 7 Made Up Lane.")
+    [card] = [i["id"] for i in rig.incidents() if i["id"] != iid]
+    rig.cad.sources.merge_page(card, iid, "Lt. Test")
+    rig.at(200)
+    rig.mode("60control")
+    return iid, card
+
+
+def test_after_a_merged_pcfd_card_the_county_still_adds_units_and_statuses(rig):
+    iid, _ = merged_pcfd_card(rig)
+    rig.at(300)
+    rig.change_(units=("R40", "E60", "E62"), unit_times={"E62": {"dispatched": T0 + 290, "responding": T0 + 300}})
+    assert "E62" in on_call(rig, iid) and rig.status("E62") == "RS"
+    left_alone(rig, iid, ["E60", "E62", "R40"])
+
+
+def test_unmerging_the_pcfd_card_gives_the_county_its_close_back(rig):
+    iid, card = merged_pcfd_card(rig)
+    rig.cad.store.reopen(card, "Lt. Test")
+    rig.at(300)
+    county_close(rig, 600)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
