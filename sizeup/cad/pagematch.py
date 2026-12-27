@@ -61,7 +61,8 @@ anything weaker is only a button for a person.
                 pagerequests.py: "<town>, one engine", "<town>, your tower ladder", "<town> full response" against the
                 event's requirement codes and units): REQUESTS_MIN at least of a rig's kind ("full response" is on
                 nearly every page of our own, and never counts), every request listed, no place stated or one that agrees in part with the
-                call's (a street like it, with no other house number or suffix: Sources._same_place), the only open
+                call's (a street like it, with no other house number or suffix: Sources._same_place; or a street's
+                name misheard as none: Sources._misheard_street, then within MISHEARD_S), the only open
                 county call dispatched within STRONG_S of the page, itself within REQUESTS_S (heard about as the county
                 dispatches; a later page may be the next call, whose event is not listed yet), no page on it, the feed
                 fresh, and nothing that says another call (Sources._asked: another address on the map, another town or
@@ -90,6 +91,7 @@ STRONG_S = 5 * 60.0           # joined only this close (sources.SAME_CALL_S: "th
 UNITS_MIN = 2                 # apparatus a page and the feed's incident share for a join on the units (corroborated)
 UNITS_OTHER = 3               # ... with another house number (or none): and every one the page names
 REQUESTS_S = 90.0             # "asked": the page heard at most this long before or after the feed's dispatch
+MISHEARD_S = 120.0            # ... or this long, where the address agrees in all but a street's name on no list
 REQUESTS_MIN = 2              # ... and this many requests of a rig's kind on the event at least ("full response" never)
 FITS = ("exact", "doubled", "range", "misread", "near")   # a house number close enough beside the units (a digit
                                                          # garbled)
@@ -246,6 +248,7 @@ class Evidence:
     taken: bool = False                               # a page is on it already
     lag_s: float = 0.0                                # the page's time - the feed's dispatch
     asked: list = field(default_factory=list)         # the page's requests the event lists ("asked")
+    window: float = 0.0                               # ... heard this long about its dispatch (0: REQUESTS_S)
     unlisted: list = field(default_factory=list)      # ... and those it doesn't
     decision: str = "none"
     why: list[str] = field(default_factory=list)      # "matched by" / "not joined: ..." as the timeline says it
@@ -422,7 +425,7 @@ def by_requests(e: Evidence) -> Evidence | None:
     """The verdict on the one open county call a page's requests are compared with (module doc "asked")."""
     if e.taken or not e.asked or len(e.unlisted) > len(e.asked):
         return None
-    timely = -REQUESTS_S <= e.lag_s <= REQUESTS_S
+    timely = abs(e.lag_s) <= (e.window or REQUESTS_S)
     rigs = [x for x in e.asked if not x.endswith("full response")]
     short = ([] if len(rigs) >= REQUESTS_MIN else ["fewer than two rigs asked"]) + \
         [f"{x} not listed" for x in e.unlisted] + ([] if timely else ["not at the county's dispatch"]) + \

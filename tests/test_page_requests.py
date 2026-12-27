@@ -410,3 +410,96 @@ def test_a_place_said_before_response_is_still_read(text, has):
 
 def test_a_buildings_landing_is_no_address():
     assert not addresses("3 story building landing")
+
+
+# -- a street's name misheard: everything else must say it is the same place --------------------------------------------
+
+
+COURT = "58 PATTERNWOOD CT, Port Chester"
+HEARD = "58 Wattlewick Court."                           # a street on no list, the county's number and suffix
+LISTS = {**MAP, "port chester": ["Sampleford Ave", "Patternwood Ct", "Nowhere Ct"], "rye brook": ["Specimen Pl"]}
+
+
+def on_court(n, where=HEARD, asked=ASKED, fed=COURT, dt=4.0, lag=0.0, lists=LISTS, first="call"):
+    """(the county's card, the page's card), the call at dt and the page lag later; or the page first."""
+    src.set_streets(lists)
+    if first == "call":
+        a = county(n.rig, location=fed, dt=dt)
+        n.look()
+        p = paged(n.rig, say(asked, where), dt=dt + lag)
+    else:
+        p = paged(n.rig, say(asked, where))
+        n.look()
+        n.rig.at(dt)
+        a = county(n.rig, location=fed, dt=dt)
+    n.look()
+    return a, p
+
+
+@pytest.mark.parametrize("first", ["call", "page"])
+def test_a_misheard_street_joins_when_all_else_agrees(tmp_path, first):
+    n = Phones(tmp_path)
+    a, p = on_court(n, dt=4 if first == "call" else 10, first=first)
+    assert paging_on(n.rig) == a and any(" matched by: asked for " in x for x in feed_lines(n.rig, a))
+    assert sounds(n.hub).count(True) == 1, titles(n.hub)
+
+
+def test_a_misheard_street_joins_up_to_two_minutes_after(tmp_path):
+    n = Phones(tmp_path)
+    a, p = on_court(n, lag=110)
+    assert p == a and paging_on(n.rig) == a
+
+
+@pytest.mark.parametrize("first", ["call", "page"])
+@pytest.mark.parametrize("case", [
+    dict(where="58 Nowhere Court."),                                     # a real street, listed
+    dict(where="58 Specimen Place.", fed="58 PATTERNWOOD PL, Port Chester",
+         lists={**LISTS, "port chester": ["Patternwood Pl", "Specimen Pl"]}),
+    dict(where="60 Wattlewick Court."),                                  # another number
+    dict(where="58 Wattlewick Place."),                                  # another suffix
+    dict(where="58 Wattlewick Court.", fed="58 PATTERNWOOD, Port Chester"),  # the county states none
+    dict(lists={"port chester": LISTS["port chester"]}, fed="58 PATTERNWOOD CT, Rye Brook"),  # no list: not known
+    dict(fed="58 PATTERNWOOD CT"),                                       # the call's town not known
+    dict(asked="Sampletin, one engine."),                                # one rig
+    dict(asked=ASKED + " Exampleridge, one engine."),                    # one not on the call
+    dict(asked="Sampletin, one engine. Modelville, your rescue."),       # not that kind
+])
+def test_a_misheard_street_stays_apart_on_anything_less(tmp_path, case, first):
+    n = Phones(tmp_path)
+    a, p = on_court(n, dt=4 if first == "call" else 10, first=first, **case)
+    assert p != a and not joined(n.rig, a) and paging_on(n.rig) == p       # (the house number may still nest it)
+
+
+def test_a_misheard_street_heard_too_late_stays_apart(tmp_path):
+    n = Phones(tmp_path)
+    a, p = on_court(n, lag=130)
+    assert p != a and not joined(n.rig, a) and paging_on(n.rig) == p
+
+
+@pytest.mark.parametrize("first", ["call", "page"])
+def test_a_listed_street_keeps_its_own_card_and_sound(tmp_path, first):
+    n = Phones(tmp_path)
+    a, p = on_court(n, where="58 Nowhere Court.", dt=4 if first == "call" else 10, first=first)
+    n.own_alert(a, p)
+
+
+def test_a_misheard_street_stays_apart_when_another_card_fits(tmp_path):
+    n = Phones(tmp_path)
+    src.set_streets(LISTS)
+    feed_event(n.rig, "B1", "58 MODELTON CT, Port Chester", ("E9904",), typ="ALARM/RESD", dt=-600)
+    a = county(n.rig, location=COURT, dt=4)
+    n.look()
+    p = paged(n.rig, say(ASKED, HEARD), dt=10)
+    assert p != a and not joined(n.rig, a) and paging_on(n.rig) == p
+
+
+@pytest.mark.parametrize("lists", [MAP, {}])
+@pytest.mark.parametrize("where", ["Patternwood Avenue.", "On Patternwood Avenue."])
+def test_another_suffix_is_no_street_tie(tmp_path, where, lists):
+    n = Phones(tmp_path)
+    src.set_streets(lists)
+    a = county(n.rig)
+    n.look()
+    p = paged(n.rig, say("", where), dt=60)
+    n.look()
+    n.own_alert(a, p)
