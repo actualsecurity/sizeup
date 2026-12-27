@@ -52,7 +52,8 @@ SCHEMA = (
   device_id TEXT NOT NULL, push_id TEXT NOT NULL, rev INTEGER NOT NULL, sent_at REAL NOT NULL, kind TEXT NOT NULL,
   level TEXT NOT NULL, drill INTEGER NOT NULL, test INTEGER NOT NULL, kept INTEGER,
   PRIMARY KEY (device_id, push_id, rev, sent_at))""",
-    # NOTHING here may name, or be matched to, a person, a phone or a call: only the UTC day of the send (its midnight),
+    # Nothing here names a person, a phone or a call, and no column is one to match them by: only the UTC day of the send
+    # (its midnight; on a quiet day, or with a rare app version, who or which call can still be inferred, section 4.3),
     # and an id of chance, so that rows don't even lie in the order they came. received_s, delivered_s: seconds after the
     # send, null: not told
     """CREATE TABLE IF NOT EXISTS push_times (

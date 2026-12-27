@@ -580,7 +580,10 @@ class PushService:
                     self.store.run_briefly(f"DELETE FROM {table} WHERE {column} < ?", (now - keep,))
             self._times_pruned = now
         except Exception as e:  # noqa: BLE001
-            self._fail(f"prune: {type(e).__name__}")
+            try:                        # (logged only: a prune tried again is no fault of the alerts' Health row)
+                self.log(f"push: prune: {type(e).__name__}")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _prune(self, now: float) -> None:
         self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - GAP_MAX_S - 86400,))
@@ -1149,13 +1152,14 @@ class PushService:
                 for k in ("received", "delivered"):
                     if r[f"{k}_s"] is not None:
                         mine[k].append(r[f"{k}_s"])
-            return [{"key": f"push_times_{kind}", "label": f"Alert time: {kind}", "at": None, "state": "ok",
-                     "title": TIMES_HINT,
+            return [{"key": f"push_times_{kind}", "label": f"Alert time: {kind}", "at": None, "untimed": True,
+                     "state": "ok", "title": TIMES_HINT,
                      "why": " · ".join(f"{k} {statistics.median(v):.1f} / {max(v):.1f} s ({len(v)})"
                                        for k in ("received", "delivered") if (v := got[kind][k]))}
                     for kind in KINDS if kind in got]
         except Exception as e:  # noqa: BLE001
-            return [{"key": "push_times", "label": "Alert times", "at": None, "state": "error", "why": type(e).__name__}]
+            return [{"key": "push_times", "label": "Alert times", "at": None, "untimed": True, "state": "error",
+                     "why": type(e).__name__}]
 
     def _retry(self, key, error: str) -> None:
         row = self._row(key)

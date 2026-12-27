@@ -166,6 +166,20 @@ def test_a_prune_that_fails_stops_no_send_and_is_tried_again(hub, monkeypatch):
     assert len(hub.sends()) == 1
 
 
+def test_a_prune_that_finds_the_file_locked_leaves_the_alerts_health_row_ok(hub):
+    hub.report(hub.send())
+    hub.clock.t += 31 * DAY
+    assert hub.svc.health_row()["state"] == "ok"
+    other = sqlite3.connect(hub.path / "hub.sqlite", isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        hub.svc._prune_times()
+    finally:
+        other.close()
+    assert any("push: prune: OperationalError" in m for m in hub.logs)
+    assert hub.svc.health_row()["state"] == "ok" and len(hub.sends()) == 1
+
+
 def test_old_rows_go_with_push_switched_off_and_only_where_the_hub_may_write(hub):
     hub.report(hub.send())
     hub.svc.active = lambda: False
@@ -418,7 +432,7 @@ def test_health_says_median_and_slowest_per_kind_for_seven_days(hub):
     [row] = hub.svc.time_rows()
     assert row["label"] == "Alert time: dispatch" and row["state"] == "ok" and row["title"]
     assert row["why"] == "received 2.0 / 9.0 s (3) · delivered 4.0 / 4.0 s (1)"
-    assert row["at"] is None
+    assert row["at"] is None and row["untimed"] is True
     hub.clock.t += 6 * DAY
     assert len(hub.svc.time_rows()) == 1
     hub.clock.t += DAY

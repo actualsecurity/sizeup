@@ -956,7 +956,8 @@ no sense is dropped whole, and what was kept stays.
 **Kept, 30 days:** the alert's kind, the seconds taken, its level, the app's version (of the sign-in, at the first
 report) and the UTC day it was sent. While the send is in the 2-day log, the log ties the kept times to the phone and the
 alert; after that (or once the phone is unregistered) a kept row has only the kind, level, app version, the day and the
-seconds taken: not the person, the device, the title, the address or the incident. Admins read it on Health: median and
+seconds taken: not the person, the device, the title, the address or the incident. On a day with one alert of a kind, or
+when one person has that app version, who or which call it was can be inferred. Admins read it on Health: median and
 slowest per kind over the last 7 days, `received_at` and `delivered_at` apart, as they do not mean the same.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
