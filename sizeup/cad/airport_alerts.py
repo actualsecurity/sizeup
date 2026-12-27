@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS airport_alerts (
   note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS airport_alerts_at ON airport_alerts(at);
+CREATE INDEX IF NOT EXISTS airport_alerts_status ON airport_alerts(status, outcome_at);   -- recent(): the app's list
 """
 
 
@@ -640,6 +641,32 @@ class AirportAlerts:
             r["source_name"] = SOURCES.get(r["source"], r["source"])
             r["group"] = r.pop("grp", "")
         return rows
+
+    def recent(self, since: float, limit: int, pid: int | None = None) -> list[dict]:
+        """The open pre-alerts and those ended since then, newest first (the app's list, sizeup/api/v1/prealerts.py), or
+        pre-alert pid alone. Reads only, through an index, and leaves `data` out: details() reads that. `event`: the
+        status of the incident it is tied to; `source_name`: SOURCES'."""
+        cols = ("SELECT a.id, a.source, a.kind, a.at, a.updated_at, a.title, a.count, a.status, a.outcome_at, "
+                "a.incident_id, a.note, i.status AS event FROM airport_alerts a LEFT JOIN incidents i ON i.id = a.incident_id ")
+        if pid is not None:
+            rows = self.store.q(cols + "WHERE a.id = ?", (int(pid),))
+        else:
+            rows = self.store.q(cols + "WHERE a.status = 'open' OR (a.status IN ('accepted', 'dismissed', 'expired', 'ended') "
+                                "AND a.outcome_at >= ?) ORDER BY (a.status = 'open') DESC, a.at DESC, a.id DESC LIMIT ?",
+                                (since, limit))
+        for r in rows:
+            r["source_name"] = SOURCES.get(r["source"], r["source"])
+        return rows
+
+    def details(self, ids: list[int]) -> dict[int, dict]:
+        """{id: its data} (the module doc) of these pre-alerts."""
+        out = {}
+        for r in self.store.q(f"SELECT id, data FROM airport_alerts WHERE id IN ({','.join('?' * len(ids))})", ids) if ids else []:
+            try:
+                out[r["id"]] = json.loads(r["data"] or "{}")
+            except ValueError:
+                out[r["id"]] = {}
+        return out
 
     def state(self, now: float | None = None) -> dict:
         """{items: the last 24 h and every open one, open, expire_s}."""

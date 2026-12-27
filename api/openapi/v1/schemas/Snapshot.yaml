@@ -1,8 +1,8 @@
 type: object
 description: >
   The screens' first load: the open incidents (at most 200), the units, the alarms, the hub's clock and the change
-  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig` and
-  `dispatching` where there are any): if it is unchanged, so is everything here but `server_time`.
+  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig`, `dispatching`
+  and `prealerts` where there are any): if it is unchanged, so is everything here but `server_time`.
 required: [incidents, units, alarms, server_time, epoch, rev]
 properties:
   incidents:
@@ -38,6 +38,15 @@ properties:
       Who is dispatching (#1398). Only with the `dispatching` feature on, and not required: a hub that doesn't say
       leaves it out, and a client then shows nothing about it. `rev` and the ETag cover it.
     $ref: ./Dispatching.yaml
+  prealerts:
+    type: array
+    maxItems: 50
+    description: >
+      The pre-alerts open now and those ended in the last 24 hours (#1461), the open ones first, each the newest first.
+      The person's own: radio intel only for whom may have the app's `radio` alerts. `rev` and the ETag cover it. Not
+      required: an older hub has none, and a hub that could not read them leaves it out, so keep what was shown.
+    items:
+      $ref: ./Prealert.yaml
   server_time: {type: number}
   epoch: {type: [string, "null"]}
   rev:

@@ -14,10 +14,11 @@ properties:
     description: The log's epoch. A different one means start over from a snapshot.
   kind:
     type: string
-    enum: [incident, unit, alarm, dispatching]
+    enum: [incident, unit, alarm, dispatching, prealert]
     description: >
       An unknown kind is read as other and ignored. `dispatching` (id `current`, with the `dispatching` feature): who
-      is dispatching changed; read the snapshot again.
+      is dispatching changed; read the snapshot again. `prealert` (its id, #1461): one was
+      raised, changed or ended; read the snapshot again.
   id:
     type: string
   rev:

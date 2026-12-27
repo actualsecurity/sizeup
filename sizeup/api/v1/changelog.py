@@ -69,6 +69,7 @@ from typing import Callable, NamedTuple
 from sizeup import rbac
 from sizeup.fence import FencedWrite, GuardedConnection
 
+from .prealerts import AIRPORT
 from .responding import RESPONDING_S
 from .rev import rev_of
 from .serialize import unit
@@ -97,10 +98,11 @@ VALID_EVERY_S = 5.0            # a stream asks whether its device is still valid
 MAX_AGE_S = 1800.0             # a stream is ended this long after it opened, at most ...
 MAX_AGE_SPREAD = 0.1           # ... each up to this share sooner, so they don't all reconnect at once
 
-CREW_BATCH_S = 0.1             # responders, duty, incoming pages: the first change goes at once ...
+CREW_BATCH_S = 0.1             # responders, duty, incoming pages, pre-alerts: the first change goes at once ...
 CREW_GAP_S = 1.0               # ... and what comes within this long after it goes out as one
 
-MOBILE_KINDS = frozenset({"incident", "unit", "alarm", "responders", "duty", "incoming_page", "dispatching"})
+MOBILE_KINDS = frozenset({"incident", "unit", "alarm", "responders", "duty", "incoming_page", "dispatching",
+                          "prealert"})
 PAGES_SEEN = 20                # the newest pre-alerts the incoming_page rev covers
 
 SCHEMA = """
@@ -694,20 +696,43 @@ class DispatchingFollow(_Timed):
         return {} if said is None else {"current": rev_of(said)}
 
 
+class PrealertsFollow(_Timed):
+    """The pre-alerts the snapshot lists (prealerts.py), each by its id with the rev its row has there: raised, another
+    title, tied to a call, ended, run out. Its radio is not in the rev: the screen of one reads that again itself. An
+    intel one is told only to whom may see it (reads_visible)."""
+    kind = "prealert"
+
+    def look(self, heads: dict, due: list) -> dict:
+        if not self.on("reads"):
+            return {}
+        rows, ends = self.reads.prealerts.build()
+        if ends is not None:
+            due.append(ends)
+        out: dict = {r["id"]: r["rev"] for r in rows}
+        if out != heads:
+            self.reads.prealerts_changed()               # (a phone that reads on the change gets the new list)
+        for i in heads:
+            out.setdefault(i, None)                      # ended a day ago: not a deletion
+        return out
+
+
 def crew_follow(reads, on: Callable[[str], bool], report=None) -> list[tuple[str, Callable[[dict], dict]]]:
-    """Responders, duty, incoming pages and who is dispatching; `on(feature)`: a feature that is off is never
+    """Responders, duty, incoming pages, who is dispatching and the pre-alerts; `on(feature)`: a feature that is off is never
     announced."""
     return [(c.kind, c(reads, on, report))
-            for c in (RespondersFollow, DutyFollow, IncomingPageFollow, DispatchingFollow)]
+            for c in (RespondersFollow, DutyFollow, IncomingPageFollow, DispatchingFollow, PrealertsFollow)]
 
 
 def reads_visible(reads) -> Callable[[object, Change], bool]:
     """Feed.visible for a signed-in device: the reads' own rule. Its person is active and may "read" (rbac), asked of
     Settings now; incidents, units and alarms are the same for every such role (the detail's notes, which differ by
-    role, are not in the log). A kind the app's API does not serve is never told."""
+    role, are not in the log). A radio intel pre-alert's only to whom may see it. A kind the app's API does not serve is
+    never told."""
     def visible(principal, change: Change) -> bool:
         st = reads.standing(principal)
-        return change.kind in (*MOBILE_KINDS, AREA_PING) and st is not None and st["active"] and rbac.allows(st, "read")
+        if change.kind not in (*MOBILE_KINDS, AREA_PING) or st is None or not (st["active"] and rbac.allows(st, "read")):
+            return False
+        return change.kind != "prealert" or change.id.startswith(f"{AIRPORT}:") or reads.prealerts.allowed(st)
     return visible
 
 

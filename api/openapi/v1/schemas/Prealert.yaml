@@ -1,0 +1,23 @@
+type: object
+description: >
+  A pre-alert (#1461, docs/mobile-api.md section 4.5): something heard or seen that may become a call. Airport
+  pre-alerts and radio intel have this one shape; `source` says which. It stands above the calls while `status` is open
+  and `incident_id` is null. Radio intel is there only for a person who may have the app's `radio` alerts.
+required: [id, source, kind, source_name, title, about, at, status, incident_id, rev]
+properties:
+  id: {type: string, description: "The id of its alert (PushPayload `id`): aircraft:12, radio:45. GET /api/v1/prealerts/{id} has the rest."}
+  source: {type: string, description: "airport or intel. Clients must tolerate a value they do not know."}
+  kind: {type: string, description: "What it is, as a code of the hub's (alert_level, squawk, emergency, crash ...): for a symbol, never for words. Clients must tolerate a value they do not know."}
+  source_name: {type: string, description: "Who it is from, to show: 60 Control, HPN ATC, ADS-B, the radio group's name."}
+  title: {type: string, description: "To show: HPN Alert 1 · standby."}
+  about: {type: string, description: "One line of what it is about, to show; empty when nothing more is known."}
+  at: {type: number, description: "Since when, hub clock."}
+  status: {type: string, description: "open, accepted (made into a call), dismissed, expired or ended. Read any other value as ended."}
+  ended_at: {type: number, description: "When it ended. Left out while open."}
+  end_code: {type: string, description: "How it ended: event (a call was made of it), landed, left, lost, cleared, canceled, called_off, misheard, dismissed, expired or ended. Left out while open. Clients must tolerate a value they do not know."}
+  end_text: {type: string, description: "The same in fixed words, to show: Aircraft landed. Left out while open."}
+  incident_id: {type: [string, "null"], description: "The call it is tied to; null: none yet."}
+  alarm_id: {type: string, description: "The emergency alarm about the same aircraft, so a screen can show the two as one. Left out when there is none."}
+  drill: {type: boolean, description: "true: a drill. Left out otherwise."}
+  rev:
+    $ref: ./Rev.yaml

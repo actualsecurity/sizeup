@@ -1,0 +1,10 @@
+type: object
+description: An aircraft in words, as last known. Each part but the first two is left out when it is not known.
+required: [callsign, type]
+properties:
+  callsign: {type: string, description: "As heard or as ADS-B has it; may be empty."}
+  type: {type: string, description: "May be empty."}
+  distance: {type: string, description: "4.2 NM from HPN."}
+  altitude: {type: string, description: "1,400 ft, or On the ground."}
+  match: {type: string, description: "How sure it is that this is the aircraft: ADS-B match 92%; Heard, not on ADS-B."}
+  as_of: {type: number, description: "When the distance and altitude were so, hub clock."}

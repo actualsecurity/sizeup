@@ -461,8 +461,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page` and `dispatching` (the radio
-  log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page`, `dispatching` and `prealert`
+  (section 4.5; the radio log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
   EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
@@ -1023,6 +1023,38 @@ Known limits:
   neither), and the wording of its "already exists" error for a token it knows.
 
 ---
+
+### 4.5 Pre-alerts in the app (#1461)
+
+An open pre-alert stands above the calls until a call comes in, it ends or it runs out; closing its screen doesn't take it
+away. Airport pre-alerts (60 Control's alert levels, HPN ATC, ADS-B) and radio intel are one kind of thing: one list, one
+detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts.py`.
+
+- **The list** is `prealerts` in `GET /api/v1/snapshot` (`Prealert.yaml`): the open ones and those ended in the last 24
+  hours, open first, 50 at most. 24 hours because the closed calls are listed that long, and so is the console's airport
+  list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
+  so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
+  `ended_at`, `end_code` with fixed `end_text`, `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
+- **Above the calls**: `status` is `open` and `incident_id` is null.
+- **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
+  facts, the place, the aircraft in words as last known, and its radio, oldest first: `evidence` (what raised it) or what
+  came after, `phase`, and the clip's id where there is audio (`/api/v1/clips/{id}/audio`). `following` is the channel to
+  open a live listen on, `moved` where its radio went, `radio_open` whether more may come.
+- **Made field by field** from `context_bundle.build`, never passed through. Not sent: comments, callers, who dismissed or
+  accepted it, reasons and notes as typed, rules and votes, radio IDs, an aircraft's operator, a site's history. The radio
+  is the bundle's `radio` (#1462); where that is missing, what raised it and the bundle's radio after it.
+- **Who sees which**: airport for everyone who may read calls. Intel for whom the app's `radio` alerts are allowed
+  (Settings, `notify` > `devices` > `radio` > `min_role`: admins unless changed): the row, the detail and the stream's
+  change. To anyone else it is a 404. An intel event nobody was told of (log only, shadow, held) is not here.
+- **Live**: a `prealert` change says a row changed; read the snapshot again. Its radio is not announced: the open screen
+  reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a `prealert` change.
+- **Old apps** ignore the field and the kind. **Later**: an `aircraft` object with a position and its time can be added
+  to the detail; clients must ignore fields they don't know.
+- **No switch of its own**: on with `reads`.
+- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
+  queries without the JSON, and a third for the rows that changed. A detail is shared for up to 5 s. Measured
+  with 50 rows on a Mac, a small database in memory: the list 1.3 ms and 3 queries the first time, 0.24 ms and 2 when
+  nothing in it changed, none from the cache; a detail with 31 transmissions 2.3 ms and 16 queries.
 
 ## 5. Audio, video and maps
 

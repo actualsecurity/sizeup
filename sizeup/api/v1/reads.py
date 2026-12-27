@@ -29,7 +29,7 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, documents, listen, paging, rigs
+from . import audio, documents, listen, paging, prealerts, rigs
 from .errors import error
 from .limits import Lookups
 from .paging import BadRequest
@@ -109,6 +109,8 @@ class Reads:
         self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
         self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
+        self.prealerts = prealerts.Prealerts(cad, self.clock, self.log)          # pre-alerts (#1461)
+        self._prealert_rows = _Cached(lambda: self.prealerts.build()[0], prealerts.LIST_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     def responders(self):
@@ -265,6 +267,14 @@ class Reads:
         before it."""
         self._alarms.invalidate()
 
+    def prealerts_changed(self) -> None:
+        """As alarms_changed, for the pre-alerts."""
+        self._prealert_rows.invalidate()
+
+    def prealert_rows(self, principal) -> list[dict]:
+        """The pre-alerts this person may see (prealerts.py)."""
+        return self.prealerts.rows_for(self._prealert_rows.get(self.prealerts.rev()), lambda: self.standing(principal))
+
     def incidents_all(self):
         return self._incidents.get((self._cad.store.rev, self._ack_rev()))
 
@@ -313,7 +323,8 @@ class Reads:
     # -- the reads ------------------------------------------------------------------------------------------------
 
     def snapshot(self, headers, mine=None) -> tuple:
-        """mine: the optional parts (`my_rig`, the person's own; `dispatching`), added to the body and to its rev."""
+        """mine: the optional parts (`my_rig` and `prealerts`, the person's own; `dispatching`), added to the body and to
+        its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         alarms = self.alarms_all()
@@ -323,6 +334,12 @@ class Reads:
         body = {"incidents": incs, "units": units, "alarms": alarms, "server_time": self.clock(), "epoch": None,
                 "rev": rev, **(mine or {})}
         return paging.answer(headers, body, rev)
+
+    def prealert(self, raw_id: str, principal, headers) -> tuple:
+        body = self.prealerts.one(raw_id, lambda: self.standing(principal))
+        if body is None:
+            return error(404, "not_found", "no such pre-alert")
+        return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
     def incidents(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query)
@@ -587,8 +604,16 @@ def snapshot(ctx):
                     mine["dispatching"] = said
             except Exception as e:  # noqa: BLE001 - nor does this
                 r.log(f"api v1: dispatching: {type(e).__name__}")
+        try:
+            mine["prealerts"] = r.prealert_rows(ctx.principal)
+        except Exception as e:  # noqa: BLE001 - left out, never an empty list the app would trust
+            r.log(f"api v1: pre-alerts: {type(e).__name__}")
         return r.snapshot(ctx.headers, mine)
     return _serve(ctx, read)
+
+
+def prealert(ctx):
+    return _serve(ctx, lambda r: r.prealert(ctx.params["id"], ctx.principal, ctx.headers))
 
 
 def incidents(ctx):
