@@ -771,6 +771,10 @@ def test_words_that_end_the_alert_whatever_else_they_say(text):
     "the tower thinks the aircraft landed safely",
     "they were going to cancel the alert but the aircraft lost an engine",
     "alert level one canceled, correction, alert level one is still on",
+    "the airport alert was canceled in error",
+    "alert canceled by mistake, the aircraft is on final",
+    "if all goes well the aircraft lands and the alert is canceled",
+    "if the aircraft is down safely the alert is canceled",
 ])
 def test_more_that_leaves_an_open_alert_as_it_is(text):
     w = World()
@@ -830,6 +834,9 @@ def test_a_higher_level_beside_the_cancel_of_the_lower_is_raised_not_ended(text,
     ("the aircraft has not landed safely", False),
     ("alert is no longer needed, N1EX is down safely", True),
     ("november one echo xray is down safely", True),
+    ("November one echo x-ray is down safely", True),
+    ("they're on the ground, alert is canceled", True),
+    ("the aircraft landed, the airport alert was canceled in error", False),
     ("N2EX is down safely", False),
     ("the aircraft landed, alert canceled", True),                       # a plain landing, with a real cancel
     ("the aircraft is on the ground, cancel the alert", True),
