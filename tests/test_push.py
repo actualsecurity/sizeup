@@ -1065,15 +1065,15 @@ def test_a_restart_says_nothing_again_before_the_street_list_is_there(tmp_path, 
     first.tick()
     if closed:
         first.cad.store.close(iid, first.cad.store.lists.disposition_codes[0], operator="x")
-        first.tick()
+        first.tick(5)                                 # (past the hold after a sound: QUIET_AFTER_LOUD_S)
     before = [p["aps"]["alert"]["body"] for _, p, _ in sent.sent]
     assert len(before) == 1 + closed and all("1 Sample Lndg" in b for b in before)
     first.svc.store.close()
     cad_sources.set_streets({})                       # a new process: the list is not there yet
     again = Hub(tmp_path, clock=clock, sns=sent)
     again.cad.street_source = lambda: LANDING         # (given after the CAD is made, as the app does)
-    again.tick()
-    again.tick()
+    again.tick(5)
+    again.tick(5)
     assert len(sent.sent) == len(before)
     again.svc.store.close()
 
