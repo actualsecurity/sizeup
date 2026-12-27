@@ -46,7 +46,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
 
   Its bookkeeping also takes how long an alert took to reach the phone
-  ([§4.3](#how-fast-alerts-reach-the-phone-1431), #1431), with nothing kept that names a person or a call.
+  ([§4.3](#how-fast-alerts-reach-the-phone-1431), #1431), and the times it keeps name no person, phone or call.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
@@ -932,9 +932,12 @@ and `items`, 1 to 20 of:
 an answer or duty. One item holds all the phone has for a `push_id` and `rev`. What could not be sent is tried again
 later, and dropped after a day.
 
-**The hub** answers 204, whatever it did with the items. It drops an item it doesn't know, one of a drill or a test, and
-one that makes no sense once `clock_offset` is taken off: a time before `sent_at` or over an hour after it, or neither
-time. The same `push_id` and `rev` from the same phone counts once; what that takes is held in memory only.
+**The hub** answers 204, whatever it did with the items. It finds an item by the phone, `push_id`, `rev` and `sent_at` in
+its own log of sends (one row per send, with the kind and the level as sent, kept 2 days), as a retry keeps the `rev`
+and has a new `sent_at`. It drops an item it doesn't find, one of a drill or a test, and one with neither time or a time
+that makes no sense once `clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time
+up to 2 s before counts as `sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each
+send counts once, also across a restart.
 
 **Kept, 30 days:** the alert's kind, the times, its level and the app's version (of the sign-in). Not the person,
 the device, the title, the address or the incident. Admins read it on Health: median and slowest per kind, `received_at`
