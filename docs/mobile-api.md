@@ -1732,6 +1732,8 @@ assumed by the full department rule does not count) while redirected, on scene, 
 - On the call they leave, if it is still open: where they had arrived, or the rig was on scene, their answer is
   `arrived`; otherwise it is withdrawn, so they are not listed. A closed call is left as it was.
 - The app raises one quiet notification, "Responding with <rig>", with **Not in the rig**. No push.
+- **How the phone learns of it:** each position answer says which call the rig is on (`incident_id`, null for none);
+  when that changes the app reads the board once.
 
 **How long, and the location between calls.** As long as the rig's share goes on, which is no longer than today: on the
 call, then back until the in-quarters status, two fixes at its station, the estimated drive home or 60 minutes after

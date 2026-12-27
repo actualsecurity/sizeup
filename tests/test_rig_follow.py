@@ -2,7 +2,8 @@
 import pytest
 
 from sizeup import responders as R
-from tests.test_follow import AVA, BEN, P1, P2, Hub, call
+from tests.test_api_v1_rigs import fits
+from tests.test_follow import AVA, BEN, P1, P2, Api, Hub, call
 from tests.test_rig_location import CALL, uid
 
 FAR_AWAY = 40_000.0                      # metres north of the firehouse, and of the call
@@ -184,3 +185,26 @@ def test_a_duty_and_the_feature_off_follow_nobody(hub):
     new = hub.redirect()
     hub.f.turn()
     assert hub.listed(new) is None
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_position_answer_says_which_call_the_rig_is_on(tmp_path, on):
+    """The field the app watches for a move; left out without the feature."""
+    api = Api(tmp_path)
+    hub = api.hub
+    hub.f.following = on
+    inc = call(hub.cad, "E60")
+    hub.clock.t += 5
+    hub.yes()
+    hub.pick(inc)
+
+    def put():
+        hub.clock.t += 10
+        got = api.call("PUT", "/api/v1/me/rig/position", body={"fixes": [{"lat": 41.0050, "lon": -73.67, "age_s": 0}]})
+        fits("RigFixResult", got)
+        return got
+
+    assert put().get("incident_id", "left out") == (str(inc["id"]) if on else "left out")
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.store.lists.status_for("free")})
+    new = other(hub, "E60")
+    assert put().get("incident_id", "left out") == (str(new["id"]) if on else "left out")

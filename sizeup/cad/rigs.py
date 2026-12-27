@@ -535,6 +535,13 @@ class Rigs:
         mark = self._mark(unit, row["id"], device) if row else None
         return bool(mark and mark.get("counts") is True)
 
+    def on_call(self, unit: str) -> str | None:
+        """The call a unit is on now, for its phone's position answer (#1401); one only assumed doesn't count."""
+        r = self.cad.store.one(
+            "SELECT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ? AND "
+            f"a.cleared_at IS NULL AND NOT {assumed('a')} ORDER BY a.assigned_at DESC, a.id DESC LIMIT 1", (unit,))
+        return None if r is None else str(r["incident_id"])
+
     def _assignment(self, unit_id: int) -> dict | None:
         """The one it is on, else the one it is coming back from; `out`: when it went en route, else on scene."""
         r = self.cad.store.one(

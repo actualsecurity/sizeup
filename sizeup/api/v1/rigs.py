@@ -82,6 +82,14 @@ def _result(reads, unit: str | None, share: bool, kept: bool, reason: str) -> tu
     return 200, out
 
 
+def _on_call(reads, rigs, email: str, unit: str | None) -> dict:
+    """{incident_id} with `rig_follow` (#1401): which call the unit is on now; {} otherwise."""
+    chosen = reads.follow(email)
+    if unit is None or chosen is None or not chosen[0].following:
+        return {}
+    return {"incident_id": rigs.on_call(unit)}
+
+
 def _handover():
     return error(503, "updating", "the hub is handing over: try again", 2)
 
@@ -111,7 +119,8 @@ def put_position(ctx, reads, rigs):
             return _result(reads, None, False, False, "not_tied")
         got = chosen[0].take(chosen[1], device, fix)
         status, out = _result(reads, got["unit"], got["share"], got["kept"], got["reason"])
-        return status, {**out, **({"phase": got["phase"]} if "phase" in got else {}),
+        return status, {**out, **_on_call(reads, rigs, email, got["unit"]),
+                        **({"phase": got["phase"]} if "phase" in got else {}),
                         **({"ask": True} if got.get("ask") else {})}
     try:
         rigs.take(fix, email, device)
@@ -123,7 +132,8 @@ def put_position(ctx, reads, rigs):
             return _handover()
         kept = False
     share = rigs.sharing(unit)
-    return _result(reads, unit, share.on, kept, share.reason)
+    status, out = _result(reads, unit, share.on, kept, share.reason)
+    return status, {**out, **_on_call(reads, rigs, email, unit)}
 
 
 @_handler
