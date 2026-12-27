@@ -1,0 +1,7 @@
+{
+  "base": "station-events/valid/page-text.json",
+  "patch": [
+    {"op": "remove", "path": "/events/0/data/dispatch/by_kind"},
+    {"op": "remove", "path": "/events/0/data/dispatch/town"}
+  ]
+}
