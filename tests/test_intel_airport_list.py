@@ -10,7 +10,7 @@ from sizeup import context_bundle
 from sizeup.cad.airport_alerts import AirportAlert
 from tests.test_cad import make_cad
 from tests.test_intel import Clock
-from tests.test_intel_page import save
+from tests.test_intel_page import VAL, CadApi, get, save
 
 T0 = 1_800_000_000.0
 WORDS = "Alert level one at Westchester County Airport, a King Air with a gear problem"
@@ -136,3 +136,18 @@ def test_a_broken_prealert_table_leaves_the_events_listed(site):
         cad.store.db.execute("ALTER TABLE airport_alerts RENAME TO sample_gone")
     assert [r["id"] for r in listing(cad)["events"]] == [e.id]
     assert [r["id"] for r in cad.intel_admin.search({})["events"]] == [e.id]
+
+
+def test_who_sees_the_airport_rows_and_the_mark_they_keep(site):
+    """The console has one rule for both kinds: a verified sign-in (of any role) reads the whole Intel page; nobody
+    else reads any of it. Airport rows say so (kind), for the app's narrower rule on radio intel."""
+    cad, clock = site
+    alert_level(cad, clock)
+    atc(cad, clock)
+    api = CadApi(cad)
+    code, _ = get(api, "/api/cad/intel/list", None)
+    assert code == 403
+    code, d = get(api, "/api/cad/intel/list", VAL)
+    assert code == 200 and {e.get("kind") for e in d["events"]} == {"airport"}
+    code, info = get(api, f"/api/cad/prealerts/airport/{-d['events'][0]['id']}", VAL)
+    assert code == 200 and info["event"]["kind"] == "airport"

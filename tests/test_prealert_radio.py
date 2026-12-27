@@ -8,6 +8,7 @@ import pytest
 from sizeup import context_bundle as cb
 from tests.test_cad import make_cad
 from tests.test_intel import Clock
+from tests.test_intel_page import save
 
 T0 = 1_800_000_000.0
 WORDS = "Alert level one at Westchester County Airport, a King Air with a gear problem"
@@ -93,6 +94,7 @@ def test_a_spoken_switch_moves_it_only_with_the_airport_in_it(site, monkeypatch)
                       "text": "Sample units on the new channel"})
     clock.t = T0 + 200
     r = radio(cad, a)
+    assert r["moved"].pop("source").startswith("p25:westchester:")
     assert r["moved"] == {"channel": "Fire/EMS 31", "at": T0 + 60, "how": "said"}
     assert [(t["id"], t["phase"]) for t in r["items"]] == [("a1", "heard"), ("s0", "heard"), ("s1", "heard"), ("t1", "moved")]
 
@@ -106,16 +108,25 @@ def test_a_fault_leaves_the_bundle_without_it(site, monkeypatch):
 
 
 @pytest.mark.parametrize("status,note,code", [
-    ("ended", "ADS-B: landed at HPN", "landed"), ("ended", "60 Control: the aircraft is down safely", "landed"),
-    ("ended", "60 Control: the King Air landed, cancel the alert", "landed"),
-    ("ended", "60 Control: alert canceled, aircraft is on the ground", "landed"),
-    ("ended", "60 Control: alert canceled, the aircraft has not landed", "canceled"),
-    ("ended", "60 Control: alert canceled, it hasn't landed", "canceled"),
-    ("ended", "60 Control: cancel the alert, the aircraft will be landing shortly", "canceled"),
-    ("ended", "60 Control: alert canceled, he will be on the ground in ten", "canceled"),
-    ("ended", "60 Control: cancel the alert, another aircraft landed", "canceled"),
+    ("ended", "ADS-B: landed at HPN", "landed"), ("ended", "60 Control: the aircraft is down safely", "canceled"),
     ("ended", "60 Control: cancel the alert", "canceled"), ("ended", "ADS-B: squawk ended (now 1200)", "cleared"),
     ("ended", "ADS-B: left the area (no longer received)", "left"), ("dismissed", "Sample words", "dismissed"),
     ("expired", "", "expired"), ("accepted", "", "event")])
 def test_how_it_ended_is_fixed_words(status, note, code):
     assert cb.ended({"status": status, "note": note, "outcome_at": T0}) == {"code": code, "words": cb.ENDED[code], "at": T0}
+
+
+def test_an_intel_prealert_has_the_same_shape(site):
+    cad, clock = site
+    cad.comms.context_broadcast = True
+    say(cad, "p1", "Sample report of a thing", T0, channel="Sample Police")
+    say(cad, "p2", "Sample units on scene", T0 + 40, channel="Sample Police")
+    say(cad, "q1", "Elsewhere", T0 + 50, channel="Sample Channel")
+    e = save(cad, source_key=cad.store.one("SELECT source FROM radio_traffic WHERE id = 'p1'")["source"],
+             traffic_ids=["p1"], first_at=T0, last_at=T0, until=T0 + 3600)
+    clock.t = T0 + 100
+    r = cb.build(cad, "intel", e.id)["radio"]
+    assert [(t["id"], t["evidence"]) for t in r["items"]] == [("p1", True), ("p2", False)]
+    assert r["open"] and r["ended"] is None and r["following"]["since"] == T0
+    assert set(r["following"]) == {"channel", "source", "since"} and r["following"]["source"]
+    assert set(r) == set(cb.radio_after(cad, raise_alert(cad, clock, "a9")))

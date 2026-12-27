@@ -53,8 +53,9 @@ window.PrealertInfo = (() => {
   function stopFollow() { if (st.follow) { clearTimeout(st.follow); st.follow = 0; } }
   function follow(d) {
     stopFollow();
-    if (!(d.radio && d.radio.open)) return;
+    if (!(st.key && d.radio && d.radio.open)) return;           // (only the page opened on one: reload() reads it)
     st.follow = setTimeout(() => { if (document.hidden || $("#prealert-view").hidden) follow(d); else reload(); }, FOLLOW_MS);
+    if (st.follow && st.follow.unref) st.follow.unref();      // (under node: never what keeps it running)
   }
   function reload() { if (st.key) open(st.key); }
 
@@ -422,13 +423,13 @@ window.PrealertInfo = (() => {
     if (window.IntelNotes && d.event.kind === "airport") IntelNotes.mount($("#pi-notes"), d.intel_id || null);
     const s = d.summary;
     setTextIf($("#pi-title"), s.title || "");
-    const csig = JSON.stringify([s.level, s.source_name, s.at, d.outcome.status, s.drill]);
+    const csig = JSON.stringify([s.level, s.source_name, s.at, d.outcome.status, s.drill, d.radio && d.radio.ended]);
     const cbox = $("#pi-chips");
     if (cbox._sig !== csig) {
       cbox._sig = csig;
       const lv = el("span", `chip pi-level ${s.level || ""}`, s.level || "");
       lv.title = "The pre-alert's level";
-      cbox.replaceChildren(...[s.drill ? el("span", "chip", "DRILL") : null, lv, el("span", "chip", STATUS[d.outcome.status] || d.outcome.status),
+      cbox.replaceChildren(...[s.drill ? el("span", "chip", "DRILL") : null, d.event.kind === "airport" ? el("span", "chip", "airport") : null, lv, el("span", "chip", (d.radio && d.radio.ended && d.radio.ended.words) || STATUS[d.outcome.status] || d.outcome.status),
         el("span", "dim small", `${s.source_name || ""} · ${tm(s.at)}${s.count > 1 ? ` · ${s.count} tx` : ""}`)].filter(Boolean));
     }
     const gen = $("#pi-gen");

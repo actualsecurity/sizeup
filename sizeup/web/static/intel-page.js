@@ -347,6 +347,7 @@ window.IntelPage = (() => {
     // category
     const c = cell("il-cat", e.label || e.category);
     c.title = `${e.pack_label} · ${e.category}`;
+    if (e.kind === "airport") c.append(" ", el("span", "chip", "airport"));
     // level, and the one it would have had
     const lv = el("span", `chip il-lv il-lv-${e.level}`, e.level);
     lv.title = (LEVELS[e.level] || e.level) + (e.pushed_at ? ` ${when(e.pushed_at)}` : "");
