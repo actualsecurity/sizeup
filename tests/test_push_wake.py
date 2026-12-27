@@ -159,10 +159,25 @@ def test_wakes_during_a_look_are_one_more_look_and_none_is_lost(hub):
 
 
 def test_the_commits_of_one_step_are_read_as_one(hub, timing):
-    timing(settle=2.0, at_most=30.0)
+    """The test says when the quiet has passed, so it does not matter how long the machine takes between the commits."""
+    timing(settle=1234.5, at_most=7200.0)
+    settling, quiet = threading.Event(), threading.Event()
+
+    class Held(threading.Event):
+        def wait(self, timeout=None):
+            if timeout != 1234.5:                  # not the wait for quiet
+                return super().wait(timeout)
+            settling.set()
+            quiet.wait(WAIT)
+            return self.is_set()                   # a commit meanwhile: quiet starts over
+    hub.svc._wake = Held()
     hub.svc.start()
-    iid = hub.call()
-    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
+    try:
+        iid = hub.call()
+        assert settling.wait(WAIT), "the watcher did not wait for quiet"
+        hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
+    finally:
+        quiet.set()
     assert hub.sent()[0]["aps"]["alert"]["body"] == "14 Example St"
     hub.looked()
     assert len(hub.sns.sent) == 1 and hub.passes == 1
@@ -262,6 +277,54 @@ def test_the_connection_tells_only_of_a_committed_change_to_a_watched_table():
     with pytest.raises(FencedWrite):
         db.execute("INSERT INTO incidents VALUES (9)")
     assert len(told) == n
+
+
+def _watched_db():
+    db = sqlite3.connect(":memory:", isolation_level=None, factory=GuardedConnection)
+    db.execute("CREATE TABLE incidents (a)")
+    told: list[bool] = []
+    db.watch = (frozenset({"incidents"}), lambda: told.append(db.in_transaction))
+    return db, told
+
+
+def _rolled_back(db):
+    db.execute("BEGIN")
+    db.execute("INSERT INTO incidents VALUES (1)")
+    db.rollback()
+
+
+def _failed_with(db):
+    with pytest.raises(RuntimeError), db:
+        db.execute("BEGIN")
+        db.execute("INSERT INTO incidents VALUES (1)")
+        raise RuntimeError("no")
+
+
+def _fenced_commit(db):
+    db.execute("BEGIN")
+    db.execute("INSERT INTO incidents VALUES (1)")
+    db.may_write = lambda: False
+    with pytest.raises(FencedWrite):
+        db.execute("COMMIT")
+    db.may_write = lambda: True
+
+
+@pytest.mark.parametrize("undone", [_rolled_back, _failed_with, _fenced_commit])
+def test_a_write_undone_is_not_told_at_a_later_statement_either(undone):
+    db, told = _watched_db()
+    undone(db)
+    db.execute("SELECT * FROM incidents")
+    db.execute("BEGIN")
+    db.execute("COMMIT")
+    assert told == [] and db.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 0
+
+
+def test_a_write_on_a_cursor_alone_is_told():
+    db, told = _watched_db()
+    db.cursor().execute("INSERT INTO incidents VALUES (1)")
+    assert told == [False]
+    db.cursor().executemany("INSERT INTO incidents VALUES (?)", [(2,)])
+    assert told == [False, False]
 
 
 # -- sent_at -------------------------------------------------------------------------------------------------------
