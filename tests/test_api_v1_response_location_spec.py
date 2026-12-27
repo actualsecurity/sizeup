@@ -23,7 +23,7 @@ def test_the_consent_is_a_yes_or_no_and_nothing_else():
 
 def test_one_position_request_and_answers_older_apps_still_read():
     assert set(load("schemas/RigFixes.yaml")["properties"]) == {"fixes"}
-    assert set(load("schemas/RigPhoneWrite.yaml")["properties"]) == {"in_rig"}
+    assert load("schemas/RigPhoneWrite.yaml")["required"] == ["in_rig"]
     for name, new in (("MyRig", {"by", "phase", "ask", "place", "incident_id"}), ("RigFixResult", {"phase", "ask"}),
                       ("Snapshot", {"rig_sharing"}), ("ResponseResult", {"my_rig"}), ("RigPlaces", {"people"})):
         schema = load(f"schemas/{name}.yaml")
@@ -53,3 +53,14 @@ def test_no_place_is_served_of_someone_at_the_firehouse():
     assert not errors(schema, person)
     for field in ("lat", "lon", "at"):
         assert errors(schema, {**person, field: 0.001}), field
+
+
+def test_already_out_is_a_yes_of_its_own_and_only_a_yes():
+    """#1401: the new field is optional, goes only with in_rig true, and the offer is no new phase."""
+    write = load("schemas/RigPhoneWrite.yaml")
+    assert not errors(write, {"in_rig": True}) and not errors(write, {"in_rig": True, "already_out": True})
+    assert errors(write, {"in_rig": False, "already_out": True}) and errors(write, {"already_out": True})
+    for name in ("MyRig", "RigFixResult"):
+        schema = load(f"schemas/{name}.yaml")
+        assert schema["properties"]["in_rig_offer"]["enum"] == ["ask", "open", "too_far"]
+        assert "in_rig_offer" not in schema["required"]

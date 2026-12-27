@@ -11,3 +11,13 @@ properties:
       For a choice (#1380) both are about that rig on that call: true says "I'm in it", which counts only from a phone
       the hub has seen at the firehouse on this call; false always wins: no phone of
       the person is asked or found in it again there, and the sharing ends.
+  already_out:
+    type: boolean
+    description: >
+      #1401. True, with in_rig true: the person's yes to "Are you in <rig> now?", offered by in_rig_offer. It counts
+      without the phone having been seen at the firehouse, within FOLLOW_NEAR_M of the call or the district. Sent only
+      then: a hub without the `rig_already_out` feature refuses the field. Left out: false.
+dependentSchemas:
+  already_out:
+    properties:
+      in_rig: {const: true}
