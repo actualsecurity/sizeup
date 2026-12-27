@@ -280,6 +280,7 @@ window.CadMap = (() => {
   const nowS = () => Date.now() / 1000 + skew();
   const agoS = (s) => (window.MapFollow ? MapFollow.ago(s * 1000) : `${Math.round(s)} s`);
   function redrawRigs() { for (const l of rigLayers) l.draw(); }
+  if (window.OnWay) OnWay.listen(redrawRigs, () => [...rigLayers].some((l) => l.shown() && l.peopleOn()));
   const avlOf = (M) => ({ stale_s: (M && M.avl && M.avl.stale_s) || STALE_S, max_age_s: (M && M.avl && M.avl.max_age_s) || MAX_AGE_S,
                           horizon_s: (M && M.avl && M.avl.horizon_s) || HORIZON_S });
   // a live fix: how old (s), stale, and how faded (full until stale, down to 0.35 by the time the hub drops it)
@@ -350,11 +351,12 @@ window.CadMap = (() => {
     if (fixesShown() && !ageTimer) ageTimer = setInterval(ageTick, AGE_MS);
     else if (!fixesShown() && ageTimer) { clearInterval(ageTimer); ageTimer = 0; }
   }
-  const fixesShown = () => visible() && [...rigLayers].some((l) => l.hasFix && l.shown());
+  const aged = (l) => (l.hasFix || l.people.size > 0) && l.shown();     // something here whose age is told
+  const fixesShown = () => visible() && [...rigLayers].some(aged);
   // the ages, once a second; no live fix on a map on screen any more (the Radio or Settings view): the timer stops itself
   function ageTick() {
     if (!fixesShown()) { clearInterval(ageTimer); ageTimer = 0; return; }
-    for (const l of rigLayers) if (l.hasFix && l.shown()) l.draw();
+    for (const l of rigLayers) if (aged(l)) l.draw();
   }
   function wake() {
     if (sleepT) { clearTimeout(sleepT); sleepT = 0; }
@@ -539,6 +541,17 @@ window.CadMap = (() => {
     return [[w, s], [e, n]];
   }
 
+  // ---- people on their way to the firehouse in their own cars (#1405, onway.js) ----------------------------------
+  // A person, never a unit: a small figure of its own, the rig they said beside it. No line, no distance, never framed.
+  const MOVE_MS = 4000;                // a new place is moved to over about the time between two asks
+  const JUMP_M = 556;                  // farther than this is not a drive between two asks: put there (glide.js SNAP_M)
+  const SAME_PX = 10;                  // figures this close on screen: one label and one box for them all
+  const PERSON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.2" r="3.2"/>'
+    + '<path d="M2.2 15c0-4.2 2.4-6.6 5.8-6.6s5.8 2.4 5.8 6.6z"/></svg>';
+  const personName = (p) => p.person.name || p.person.callsign || "Unnamed";
+  const rigsOf = (ps) => [...new Set(ps.map((p) => p.rig.name))]
+    .map((r) => { const n = ps.filter((p) => p.rig.name === r).length; return n > 1 ? `${r} ×${n}` : r; }).join(" ");
+
   // ---- RigLayer: pins, rig chips, lines and the station box on a MapLibre map -------------------
 
   class RigLayer {
@@ -557,6 +570,8 @@ window.CadMap = (() => {
       this.routeSig = "";
       this.far = false;
       this.unsetOpen = false;
+      this.people = new Map();         // person id -> their figure (#1405): {marker, el, lbl, p, from, to, t0}
+      this.peopleOn = () => true;      // RigMap: the map's "People to the firehouse" layer
       this.fol = null;                 // the map's follower (RigMap: mapfollow.js), none on a manual map
       this.onFollow = null;            // RigMap: follow a rig (the picker's or the box's Follow)
       rigLayers.add(this);
@@ -668,11 +683,110 @@ window.CadMap = (() => {
       const M = this.data.map, lists = this.data.lists;
       if (this.opts.pins) this.drawPins(M.incidents || [], lists);
       const ms = this.parked(withEst(drawable(M), M), M);   // #453: the rigs moved by the estimate; on location: parked
+      this.drawPeople(M);              // before the rigs: their labels are placed with the rigs'
       this.drawChips(ms, lists);
       this.drawLines(ms, lists);
       if (this.unsetBox) this.drawUnset(M.unset || []);
       this.followTick(true);
       animate();
+    }
+
+    drawPeople(M) {
+      const on = !!window.OnWay && this.peopleOn();
+      if (on && this.shown()) OnWay.want();
+      const now = Date.now(), seen = new Set();
+      for (const p of on ? OnWay.places() : []) {
+        const fx = fixAge({ place: "position", at: p.at }, M);
+        if (fx && fx.age > avlOf(M).max_age_s) continue;
+        const id = p.person.id;
+        let rec = this.people.get(id);
+        if (!rec) {
+          const e = h("button", "cm-onway"), fig = h("span", "fig"), lbl = h("span", "lbl");
+          e.type = "button";
+          fig.innerHTML = PERSON;
+          e.append(fig, lbl);
+          e.addEventListener("click", (ev) => { ev.stopPropagation(); this.openPerson(id); });
+          rec = { el: e, lbl, lblAt: "", to: [p.lon, p.lat], at: [p.lon, p.lat], t0: 0,
+                  marker: new maplibregl.Marker({ element: e, anchor: "center" }).setLngLat([p.lon, p.lat]).addTo(this.map) };
+          this.people.set(id, rec);
+        } else if (rec.to[0] !== p.lon || rec.to[1] !== p.lat) {
+          rec.from = rec.at;
+          rec.to = [p.lon, p.lat];
+          rec.t0 = km(rec.from, rec.to) * 1000 > JUMP_M ? now - MOVE_MS : now;
+        }
+        seen.add(id);
+        rec.p = p;
+        this.move(rec, now);
+        const stale = p.stale || !!(fx && fx.stale);
+        const cls = [...rec.el.classList].filter((c) => c.startsWith("maplibregl-")).join(" ");
+        rec.el.className = `${cls} cm-onway` + (stale ? " stale" : "")
+          + (this.focus && String(this.focus.id) !== p.incident_id ? " other" : "");
+        rec.el.style.opacity = stale && fx ? String(Math.round(fx.fade * 100) / 100) : "";
+      }
+      for (const [id, rec] of this.people) if (!seen.has(id)) { rec.marker.remove(); this.people.delete(id); }
+      this.peopleWords();
+    }
+    // where a figure is now, on the way from where it was to its newest place
+    move(rec, now) {
+      if (!rec.t0) return;
+      const k = Math.min(1, (now - rec.t0) / MOVE_MS);
+      rec.at = k < 1 ? [0, 1].map((i) => rec.from[i] + (rec.to[i] - rec.from[i]) * k) : rec.to;
+      if (k >= 1) rec.t0 = 0;
+      rec.marker.setLngLat(rec.at);
+    }
+    walking() { return [...this.people.values()].some((r) => r.t0); }
+    // those whose figures are on top of this one (itself too)
+    together(rec) {
+      let at;
+      try { at = this.map.project(rec.at); } catch (_) { return [rec]; }
+      return [...this.people.values()].filter((r) => {
+        const q = this.map.project(r.at);
+        return r === rec || Math.hypot(q.x - at.x, q.y - at.y) < SAME_PX;
+      });
+    }
+    personLines(p) {
+      const fx = fixAge({ place: "position", at: p.at }, this.data && this.data.map);
+      return [personName(p), p.rig.name, "To the firehouse", fx ? `${agoS(fx.age)} ago` : ""].filter(Boolean);
+    }
+    // each figure's hover and label: figures on top of one another share one label, on the first of them
+    peopleWords() {
+      const told = new Set();
+      for (const rec of this.people.values()) {
+        const near = this.together(rec);
+        rec.el.title = near.map((r) => this.personLines(r.p).join(", ")).join("\n");
+        rec.el.setAttribute("aria-label", rec.el.title);
+        rec.text = told.has(rec) ? "" : rigsOf(near.map((r) => r.p));
+        rec.lbl.textContent = rec.text;
+        rec.lbl.hidden = !rec.text;
+        for (const r of near) told.add(r);
+      }
+      if (this.box && this.pop.contains(this.box.body) && !this.pop.hidden) {      // the open box kept to the list
+        if (this.people.has(this.box.id)) this.fillPerson(); else this.closePicker();
+      }
+    }
+    openPerson(id) {
+      if (!this.people.has(id)) return;
+      this.stationOpen = null;                         // the box is theirs now
+      this.box = { id, body: h("div", "cm-who") };
+      const close = h("button", "mini quiet", "Close");
+      close.type = "button";
+      close.setAttribute("data-local", "");
+      close.addEventListener("click", (e) => { e.stopPropagation(); this.closePicker(); });
+      const row = h("div", "row");
+      row.append(close);
+      this.pop.replaceChildren(this.box.body, row);
+      this.pop.hidden = false;
+      this.fillPerson();
+    }
+    fillPerson() {
+      const blocks = this.together(this.people.get(this.box.id)).map((r) => {
+        const [name, rig, to, age] = this.personLines(r.p), b = h("div");
+        const head = h("div", "cm-pop-head");
+        head.append(h("b", "", name));
+        b.append(head, h("div", "small", `${rig} · ${to}`), h("div", "dim small", age || ""));
+        return b;
+      });
+      this.box.body.replaceChildren(...blocks);
     }
 
     // the rigs on location parked on the street (streetpark.js), sized as drawn here
@@ -734,7 +848,7 @@ window.CadMap = (() => {
     // anything to animate here: a live fix moving or catching up (not a parked or a stale one: they settle), a rig
     // followed, or the frames owed after a new state
     moving() {
-      return !!(this.ready && this.shown() && ((this.fol && this.fol.id) || this.estBusy
+      return !!(this.ready && this.shown() && ((this.fol && this.fol.id) || this.estBusy || this.walking()
                                                || (this.hasFix && (fresh > 0 || (glide && glide.busy())))));
     }
     fixMoving() { return !!(this.hasFix && (fresh > 0 || (glide && glide.busy()))); }
@@ -749,6 +863,7 @@ window.CadMap = (() => {
     // how often to tick this map: each time the fastest rig has moved STEP_PX on it at its zoom (aircraft.js frameMs)
     // #453: rigs moved only by the estimate: at most every EST_MS (FRAME_MS while one glides to a new place)
     frameMs() {
+      if (this.walking()) return FRAME_MS;
       const fix = this.fixMoving(), v = Math.max(fix ? fastest : 0, this.estBusy ? this.estV || 0 : 0);
       let ms;
       try {
@@ -774,6 +889,7 @@ window.CadMap = (() => {
     // a frame: the live fixes moved on, their lines to the call with them, the follow kept centred
     tick() {
       let moved = false;
+      for (const rec of this.people.values()) this.move(rec, Date.now());
       for (const rec of this.chips.values()) {
         if (rec.m.place === "position") {                    // a live fix (handed over from an estimate: glided)
           if (rec.settle) this.put(rec); else rec.marker.setLngLat(this.where(rec.m));
@@ -1047,7 +1163,7 @@ window.CadMap = (() => {
     // placed before it: lit and active rigs first; an idle or out-of-service rig's code with nowhere to go left out (on
     // its tooltip), never a lit or active one's (on the right). On each draw and once a move or zoom ends, never per frame.
     placeLabels() {
-      if (!this.chips.size) return;
+      if (!this.chips.size && !this.people.size) return;
       const ppm = this.ppm || 0, far = this.far, CH = far ? 5.6 : 6.6, LH = far ? 12 : 15, GAP = 2;
       const items = [];
       for (const rec of this.chips.values()) {
@@ -1064,6 +1180,12 @@ window.CadMap = (() => {
         const hx = (L * rec.as + W * rec.ac) / 2, hy = (L * rec.ac + W * rec.as) / 2;
         items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri,
                      parts: rec.m.spot ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
+      }
+      for (const rec of this.people.values()) {           // #1405: after the lit and active rigs, before the idle ones
+        let p;
+        try { p = this.map.project(rec.marker.getLngLat()); } catch (_) { continue; }
+        const box = [p.x - 8, p.y - 8, p.x + 8, p.y + 8];
+        items.push(rec.text ? { rec, x: p.x, y: p.y, hx: 8, hy: 8, box, w: rec.text.length * CH + 8, pri: 1.5 } : { box });
       }
       if (items.some((i) => i.parts)) {                       // a line of parked rigs: the call's pin kept clear too
         for (const p of (this.data && this.data.map && this.data.map.incidents) || []) {
@@ -1511,6 +1633,7 @@ window.CadMap = (() => {
       this.map.on("sizeup:follow", () => { this.userMoved = true; });   // following an aircraft: no refit until Recenter
       this.layer = new RigLayer(this.map, { ...opts, host });
       this.layer.auto = () => !this.userMoved;        // #376: on the automatic frame, every active rig a full chip
+      this.layer.peopleOn = () => !this.roads || this.roads.on("onway");       // #1405: its layer switch
       // following a rig (#358, mapfollow.js): not on the new call's map (its owner moves it), nor the wall board's
       this.fol = !opts.manual && opts.follow !== false && window.MapFollow
         ? new MapFollow.Follower(this.map, host, { cls: "ac-follow cm-follow", textCls: "ac-follow-t", icon: "locate",

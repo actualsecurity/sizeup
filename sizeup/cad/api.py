@@ -52,6 +52,10 @@ GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on
                                           (and `call`, a closed one) with an answer; signed in, active; ETag (304). With
                                           profiles on, a person in either also has company {id, name}, rank {id, short,
                                           name} and quals [the same], each only where there is one
+GET  /api/cad/rigs/people                 only on a hub with location from the rig choice on (else 404; whoami says
+                                          "rig_people"): {people: [...]}, who is on the way to a firehouse or at one, as
+                                          GET /api/v1/rigs gives them (#1405, sizeup/follow.py); signed in, active; never
+                                          stored (no-store) and never in the state
 GET  /api/cad/runcards                    run cards
 GET  /api/cad/airport                     the Airport map layer (#87): data/khpn_airport.geojson, with "airport" (where the
                                           field is) and "sources"; {} when the file isn't there
@@ -1454,6 +1458,18 @@ class CadApi:
         except CadError:
             return False
 
+    def _rig_people(self, follow, who) -> tuple:
+        """GET /api/cad/rigs/people: the app's `people` (follow.Follow.people: its rules are all there), for whoever the
+        app would give it to: a person signed in and active. Its own request, not the state, which everyone shares."""
+        try:          # (the app's own test, handler.py: a deactivated account never, a hub with no admin yet included)
+            ok = who is not None and bool(who.email) and self.cad.settings.standing_readonly(who.email)["active"]
+        except CadError:
+            ok = False
+        if not ok:
+            return _json(403, {"error": f"{rbac.TITLE['active']}: who is on the way"})
+        body = json.dumps({"people": follow.people()}, separators=(",", ":")).encode()
+        return 200, body, JSON, {"Cache-Control": "no-store"}
+
     def _responders(self, service, query: str, who) -> tuple:
         """GET /api/cad/responders[?call=<id>]: who is coming to the open calls (and to `call`, one that is closed) and
         who is on duty (ResponderService.console), for any signed-in person whose account is active: the levels of
@@ -1683,10 +1699,14 @@ class CadApi:
                 return self._notify(who)
             if path == "/api/cad/responders" and getattr(getattr(self.cad, "responders", None), "consoled", False):
                 return self._responders(self.cad.responders, query, who)
+            if path == "/api/cad/rigs/people" and getattr(self.cad, "follow", None) is not None:
+                return self._rig_people(self.cad.follow, who)
             if path == "/api/cad/whoami":
                 out = self.cad.settings.whoami(who.email if who is not None else "")
                 if getattr(self.cad, "devices", None) is not None:      # the app's sign-in is on: its devices card
                     out["app_signin"] = True
+                if getattr(self.cad, "follow", None) is not None:      # the maps ask who is on the way (#1405)
+                    out["rig_people"] = True
                 if self.cad.profiles and out["source"] == "access":
                     out["profile"] = True            # the profile menu's "My profile"
                 if getattr(getattr(self.cad, "responders", None), "consoled", False):   # responder status is on: the page asks for it
