@@ -319,9 +319,14 @@ class PreplanDocs:
         return out
 
     def get(self, q: dict, may: str) -> dict:
-        """GET /api/cad/preplan/docs?incident=<id> | where=<address> (one building)."""
+        """GET /api/cad/preplan/docs?incident=<id> | where=<address> (one building) | all=1 (every one: admins)."""
         def one(k: str, n: int = 200) -> str:
             return ((q.get(k) or [""])[0] or "").strip()[:n]
+        if one("all") == "1":
+            if may != "admin":
+                raise PermissionError("every document at once is for admins")
+            rows = self.db.q("SELECT * FROM preplan_docs WHERE active = 1 ORDER BY addr_label, id LIMIT 1000")
+            return {"docs": [self.shown(d) for d in rows], "gen": self.gen}
         if one("incident"):
             try:
                 inc = self.db.incident(int(one("incident")))

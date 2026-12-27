@@ -18,7 +18,7 @@
 //   Uploads      dispatchers and admins: "+ Doc": a file (PDF, PNG, JPEG, at most 25 MB), a title, a type, a floor, a
 //                PDF plan's page, Admin only (admins). The file goes as the request's body, its details in the
 //                X-Sizeup-Doc header. Edit, Align, Delete from the row's menu.
-//   Search       the Search page's Pre-plan tab: the building's documents under its points (preplan.js search()).
+//   Search       Site information's Documents section (preplan.js search(); the list, and all=1: site-info.js).
 // Uses cad.js's helpers (el, $, show, setText, api, operator, canDo, UI, cad), after preplan.js and maplayers.js.
 "use strict";
 
@@ -551,7 +551,7 @@ window.PreplanDocs = (() => {
   // ---- the plan on a map ----------------------------------------------------------------------------------------------
   const maps = new Set();
   class PlanMap {
-    // control: maplayers.js's box for a console map, or {map, profile: "search"} for the Search page's building map
+    // control: maplayers.js's box for a console map, or {map, profile: "search"} for Site information's map
     constructor(control) {
       this.control = control;
       this.map = control.map;
@@ -782,6 +782,14 @@ window.PreplanDocs = (() => {
     if (!st.search) return;
     st.search.seq++;
     if (st.align && st.align.ctx.where !== undefined) cancelAlign();
+    st.search.docs = [];
+    st.search.where = "";
+    cancelSpot();
+    for (const id of ["#sv-pp-docs-form", "#sv-pp-docs"]) {
+      const n = $(id);
+      if (n) { n.replaceChildren(); n.dataset.sig = ""; show(n, false); }
+    }
+    if (st.search.plan) st.search.plan.sync();
   }
 
   if (window.MapLayers && MapLayers.addGroup) MapLayers.addGroup({ attach: (control) => new PlanMap(control) });

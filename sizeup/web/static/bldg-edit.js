@@ -1,12 +1,14 @@
-// Search's Buildings tab (#1181, #1448): the county's buildings and ours over them. Everyone signed in looks (name,
-// height, floors, notes, addresses); app admins also add, outline, merge, split, retire and undo. Its markup is in
-// cad.html (#sv-buildings), search-view.js opens and closes it; the API: docs/buildings-api.md; the geometry and the
-// words: bldg-geom.js.
+// Search's Site information tab (#1181, #1448): a building's page, or the list, on one map. Here: the tab, its map, the
+// list's filter, the Building section and the editor of the county's buildings and ours over them; site-info.js has the
+// page's Notes, Pre-plan and Documents. Everyone signed in looks; app admins add, outline, merge, split, retire and
+// undo. Its markup is in cad.html (#sv-site), search-view.js opens and closes it; the API: docs/buildings-api.md; the
+// geometry and the words: bldg-geom.js.
 //
-//   Open      Search, Buildings (/cad#search?tab=buildings). A row, or a building on its map, opens it. The one place.
-//   Looking   the list is our own, by address, name or notes (the Search page's box); an address also shows the
-//             building a call there would light, ours or the county's. Admins' lists (the filter): Not on map, Retired,
-//             County changed, History.
+//   Open      Search, Site information (/cad#search?tab=site). The one place.
+//   Page      an address searched, a row, or a building on the map: Building, Notes, Pre-plan, Documents. Edit (admins)
+//             opens the editor in the page's place.
+//   List      nothing picked: the filter's (Notes, Pre-plan, Documents, Buildings; admins also Not on map, Retired,
+//             County changed, History), by the Search page's box.
 //   Never in  nothing modal. A new call, a new alarm or a page on an open one, with a building open for editing,
 //   the way   leaves Search for the view that was under it: the console is as it always is, with a bar to Resume. What
 //             is unsaved is kept (also over a reload: sessionStorage) and asked about before it is dropped, and the
@@ -28,16 +30,25 @@ window.BldgEdit = (() => {
   const OPEN = ["queued", "pending", "active"];
   const TIMEOUT_MS = 20000;
   const FIELDS = [["name", "Name"], ["height_ft", "Height ft"], ["floors", "Floors"], ["notes", "Notes"], ["addresses", "Addresses"]];
-  // the list's filter ("ours" for everyone; the rest admins')
-  const FILTERS = [["ours", "Ours"], ["provisional", "Not on map"], ["retired", "Retired"], ["decision", "County changed"], ["history", "History"]];
-  // active: opened or restored; paused: not on the screen. panel: "b" the building (work), "list" the list (work kept).
-  const S = { active: false, paused: true, news: false, panel: "list", filter: "ours", q: "", qseq: 0, found: null, flown: "",
+  // the list's filter (the first four everyone's; the rest admins')
+  const FILTERS = [["notes", "Notes"], ["preplan", "Pre-plan"], ["docs", "Documents"], ["ours", "Buildings"], ["provisional", "Not on map"], ["retired", "Retired"], ["decision", "County changed"], ["history", "History"]];
+  const SHARED = ["notes", "preplan", "docs", "ours"];
+  const FORMS = ["#sv-pp-form", "#sv-pp-docs-form", "#si-note-form"];
+  // active: opened or restored; paused: not on the screen. panel: "b" a building's page (place, work) or its editor,
+  // "list" the list (work kept).
+  const S = { active: false, paused: true, news: false, panel: "list", filter: "notes", place: "", editing: false, opened: "", q: "", qseq: 0, found: null, flown: "",
               work: null, preview: null, done: null, conflict: null, err: "",
               busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], corner: null,
               view: null, seen: null, gen: null, restored: false, admin: false, pressed: false,
               ask: null, drop: null, focus: "", picking: 0, loads: {} };
   // the building on the screen
   const cur = () => (S.panel === "b" ? S.work : null);
+  const onPage = () => S.panel === "b" && !!(S.work || S.place);
+  // the editor is in the page's place
+  const editing = () => { const w = cur(); return !!w && w.type !== "empty" && (S.editing || w.type === "add") && admin(); };
+  const placeOf = (w) => (w && w.info && (w.info.addresses || [])[0]) || "";
+  // a form of the page's (a point, a document, a note): the map's clicks and Escape are its own
+  const formOpen = () => FORMS.some((f) => { const n = $(f); return !!n && !n.hidden; });
   const $ = (sel) => document.querySelector(sel);
 
   function h(tag, cls, text) {
@@ -364,17 +375,21 @@ window.BldgEdit = (() => {
     if (!unsaved()) return true;
     return ask(text, { ok: "Discard", cancel: "Keep editing" });
   }
-  async function choose(w, mine = ++S.picking) {
+  async function choose(w, mine = ++S.picking, edit = editing()) {
     if (S.busy || !(await letGo()) || S.busy || mine !== S.picking) return false;
     S.work = w;
     S.preview = S.conflict = S.done = null;
     S.err = "";
     S.corner = null;
     S.panel = w ? "b" : "list";
+    S.editing = !!w && edit;
+    S.place = placeOf(w);
+    S.found = null;
     render();
     return true;
   }
   async function pick(ll) {
+    if (formOpen()) return;
     const mine = ++S.picking;                          // a later click's answer wins, however they arrive
     const r = await at(ll);
     if (mine !== S.picking || S.busy || !S.active || S.paused) return;
@@ -391,7 +406,7 @@ window.BldgEdit = (() => {
       return;
     }
     const got = fromAnswer(r.data, ll);
-    if (got.type === "empty" && !admin() && !got.info.id) return choose(null, mine);
+    if (got.type === "empty" && !admin()) return choose(null, mine);
     await choose(got, mine);
   }
   // back to the list: what is unsaved stays, and is the list's first row
@@ -400,10 +415,19 @@ window.BldgEdit = (() => {
     S.picking++;
     if (!unsaved() && !(S.work && S.work.tool)) S.work = S.preview = S.conflict = null;
     S.panel = "list";
+    S.editing = false;
+    S.place = "";
+    S.found = null;
     S.corner = null;
     S.err = "";
     render();
     reload();
+  }
+  function edit() {
+    S.editing = true;
+    S.done = null;
+    render();
+    toMap();
   }
 
   // ---- the tools ----------------------------------------------------------------------------------------------------
@@ -494,7 +518,8 @@ window.BldgEdit = (() => {
     render();
   }
   function mapClick(e) {
-    if (S.busy) return;
+    if (S.busy || formOpen()) return;
+    if (e.point && S.map.getLayer("pp-icons") && S.map.queryRenderedFeatures(e.point, { layers: ["pp-icons"] }).length) return;
     const t = e.originalEvent && e.originalEvent.target;
     if (t && t.closest && t.closest(".be-corner")) return;
     const ll = G.round([e.lngLat.lng, e.lngLat.lat]);
@@ -730,8 +755,14 @@ window.BldgEdit = (() => {
   // ---- the page -----------------------------------------------------------------------------------------------------
   const narrow = () => window.matchMedia("(max-width: 1100px)").matches;
   // the tab is on the screen (search-view.js)
-  function show() {
+  function show(filter) {
     if (!S.active || S.paused) S.picking++;
+    if (FILTERS.some((f) => f[0] === filter)) {                  // an old tab's link: its list
+      if (!unsaved()) S.work = null;
+      S.filter = filter;
+      S.panel = "list";
+      S.place = "";
+    }
     S.active = true;
     S.paused = S.news = false;
     ensureMap();
@@ -749,20 +780,25 @@ window.BldgEdit = (() => {
     if (S.drop) S.drop();
     S.picking++;
     S.paused = true;
+    SiteInfo.page(null);
     render();
   }
   // a call, a page or an alarm: the editor is put aside, and the console is what was under Search
   function aside() {
     closeAsk();
-    if (S.paused || !S.work || !admin()) return;        // (the console may be in use: it stays where it is)
+    // (no editor open: nothing to put aside, the console stays where it is)
+    if (S.paused || !S.work || !admin() || !(editing() || unsaved())) return;
     if (narrow()) window.scrollTo(0, 0);               // on a stacked page: up to the queue
     S.news = true;
     leaveView();
     hide();                                            // (leaveView has, by way of search-view.js)
   }
-  const tabHash = () => "#search?" + new URLSearchParams(S.q ? { where: S.q, tab: "buildings" } : { tab: "buildings" });
+  const tabHash = () => "#search?" + new URLSearchParams(S.q ? { where: S.q, tab: "site" } : { tab: "site" });
   function resume() {
     S.panel = "b";
+    S.editing = true;
+    S.place = placeOf(S.work);
+    S.opened = S.q;
     S.focus = "back";
     if (location.hash === tabHash()) window.dispatchEvent(new HashChangeEvent("hashchange"));
     else location.hash = tabHash();                    // cad.js route() -> search-view.js -> show()
@@ -774,6 +810,8 @@ window.BldgEdit = (() => {
     S.work = S.preview = S.conflict = S.done = null;
     S.err = "";
     S.panel = "list";
+    S.place = "";
+    S.editing = false;
     S.news = false;
     persist();
     render();
@@ -794,6 +832,8 @@ window.BldgEdit = (() => {
     if (!saved || !saved.work || !saved.work.fields) return;
     S.work = saved.work;
     S.panel = "b";
+    S.editing = true;
+    S.place = placeOf(S.work);
     S.conflict = saved.conflict || null;
     S.view = saved.view;
     S.active = true;
@@ -814,37 +854,41 @@ window.BldgEdit = (() => {
   }
   function renderHead() {
     const sel = $("#be-filter"), adm = admin();
-    sel.hidden = !adm;
-    $("#be-add").hidden = !adm;
+    for (const o of [...sel.options]) o.hidden = o.disabled = !adm && !SHARED.includes(o.value);
+    sel.hidden = onPage();
+    $("#be-add").hidden = !adm || onPage() || SiteInfo.KINDS.includes(S.filter);
     $("#be-add").disabled = S.busy;
     renderCounts();
     sel.value = S.filter;
+    SiteInfo.head(S.filter, onPage() && !editing());
   }
   function render() {
     if (!S.active) return;
     persist();
     renderBar();
     if (S.paused) return;
-    if (!admin()) S.filter = "ours";
+    if (!admin() && !SHARED.includes(S.filter)) S.filter = "ours";
     renderHead();
-    const root = $("#be-root"), side = $("#be-side"), tools = $("#be-tools");
-    const w = cur();
-    root.classList.toggle("be-editing", !!w && admin());
+    const root = $("#be-root"), side = $("#be-side"), tools = $("#be-tools"), col = side.parentNode;
+    const page = onPage(), edits = editing();
+    root.classList.toggle("be-editing", edits);
     const a = document.activeElement;
-    const inside = a && root.contains(a) && !a.classList.contains("be-corner");
+    const inside = a && (side.contains(a) || tools.contains(a));
     const key = inside ? a.dataset.key || "" : "";
     const caret = key && typeof a.selectionStart === "number" ? [a.selectionStart, a.selectionEnd] : null;
-    const scroll = side.scrollTop;
+    const scroll = col.scrollTop;
     const kids = [];
-    if (w) kids.push(button("‹ List", "sm quiet be-back", back, { key: "back" }));
+    if (page) kids.push(button("‹ List", "sm quiet be-back", back, { key: "back" }));
     if (S.err) { const e = h("div", "error", S.err); e.setAttribute("role", "alert"); kids.push(e); }
-    if (S.conflict) kids.push(conflictBox());
-    if (S.done) kids.push(doneBox());
-    kids.push(...(w ? buildingPanel() : listPanel()));
+    if (S.conflict && (edits || !page)) kids.push(conflictBox());
+    if (S.done && (edits || !page)) kids.push(doneBox());
+    kids.push(...(!page ? listPanel() : edits ? buildingPanel() : sitePanel()));
+    if (page) setText($("#sv-count"), "");
     side.replaceChildren(...kids);
+    SiteInfo.page(page && !edits ? S.place : null);
     tools.replaceChildren(...toolbar());
     if (S.busy) for (const n of [...side.querySelectorAll("button, input, select, textarea"), ...tools.querySelectorAll("button")]) n.disabled = true;
-    side.scrollTop = scroll;
+    col.scrollTop = scroll;
     // where a finished request puts the focus (the button that comes next); else where it was
     const free = !a || a === document.body || root.contains(a);
     const want = !S.busy && S.focus && free ? S.focus : key;
@@ -887,7 +931,7 @@ window.BldgEdit = (() => {
 
   function toolbar() {
     const w = cur();
-    if (!w || !w.tool || S.preview) return [];
+    if (!editing() || !w.tool || S.preview) return [];
     const step1 = () => button("Undo step", "sm", undoStep, { off: !w.undo.length, title: "Ctrl / ⌘ Z" });
     if (w.tool === "outline") {
       const c = S.corner, polys = G.polysOf(w.geom);
@@ -956,22 +1000,35 @@ window.BldgEdit = (() => {
     return row;
   }
 
-  // what anyone sees of a building
-  function lookPanel(w) {
+  // the page's Building section: what anyone sees, and for an admin the way into the editor
+  function sitePanel() {
+    const w = S.work;
+    const head = h("div", "si-head");
+    head.append(h("h3", "", "Building"), h("span", "spacer"));
+    if (!w) {                                           // an address with no one building
+      const list = h("ul", "be-list");
+      const found = S.found;
+      if (found) {
+        for (const b of found.buildings) list.append(row(`b-${b.id}`, label(b), "Ours", () => open(b, false)));
+        for (const c of found.county) list.append(row(`county-${c.ref}`, c.addresses[0] || S.place, "County", () => openCounty(c)));
+      }
+      const out = [h("div", "be-title", S.place), head, list.children.length ? list : h("div", "empty", "No building")];
+      if (admin() && !list.children.length) out.push(button("Add building", "sm", addNew));
+      return out;
+    }
+    if (w.type === "empty") return [headRow(w), ...(admin() ? [button("Add building", "primary", addHere)] : [])];
     const b = w.info;
+    if (admin()) head.append(button("Edit", "sm", edit, { key: "edit", title: "Name, height, floors, notes, addresses, outline" }));
     const rows = [["Addresses", (b.addresses || []).join(" · ") || "none"]];
     if (b.name) rows.unshift(["Name", b.name]);
     if (b.height_ft != null) rows.push(["Height", `${b.height_ft} ft`]);
     if (b.floors != null) rows.push(["Floors", String(b.floors)]);
     if (b.notes) rows.push(["Notes", b.notes]);
-    return w.type === "empty" ? [headRow(w)] : [headRow(w), facts(rows)];
+    if (!b.geometry) rows.push(["Outline", "none"]);
+    return [headRow(w), head, facts(rows)];
   }
   function buildingPanel() {
     const w = S.work;
-    if (!admin()) return lookPanel(w);
-    if (w.type === "empty") {
-      return [headRow(w), button("Add building", "primary", addHere)];
-    }
     if (S.preview) return previewPanel(w);
     const out = [headRow(w)];
     const b = w.info;
@@ -1169,6 +1226,8 @@ window.BldgEdit = (() => {
     S.picking++;
     const ll = S.work.at;
     S.work = work("add", {}, { at: ll, key: newKey(), tool: "draw" });
+    S.editing = true;
+    S.place = "";
     S.done = null;
     render();
     toMap();
@@ -1209,23 +1268,53 @@ window.BldgEdit = (() => {
   }
   const textOf = (b) => [b.name, b.notes, ...(b.addresses || []), ...(b.former || [])].join(" ");
   const label = (b) => b.name || (b.addresses || [])[0] || `Building ${b.id}`;
-  async function search(q) {
+  // the box's words. open: a link or Search (not typing): an address opens its building's page
+  async function search(q, open = false) {
     q = (q || "").trim();
-    if (q === S.q) return;
+    const address = /^\d+\S*\s+\S{2}/.test(q);
+    const wants = open && address && q !== S.opened;
+    if (q === S.q && !wants) return;
+    const changed = q !== S.q;
     S.q = q;
-    S.found = null;
     S.flown = "";
+    if (wants) S.opened = q;
     const mine = ++S.qseq;
-    if (q && !S.busy) {                           // what was asked for is the list's
-      S.filter = "ours";
-      back();
-    } else render();
-    if (/^\d+\S*\s+\S{2}/.test(q)) {             // an address: the building a call there would light
+    if (changed && !S.busy) back();                // what was asked for is the list's
+    if (wants) await openPlace(q);
+    else if (address && changed) {                 // (the buildings there, for the list)
       const r = await call(`/at?where=${encodeURIComponent(q)}`);
       if (mine !== S.qseq) return;
       S.found = r.ok ? r.data : null;
-      if (!cur()) render();
+      if (!onPage()) render();
     }
+  }
+  function forget() { S.opened = ""; }             // Search pressed: the same address opens again
+  // a building's page by address: what a call there would light; ll: where, for a row with no address
+  async function openPlace(address, ll = null) {
+    const mine = ++S.picking;
+    const r = address ? await call(`/at?where=${encodeURIComponent(address)}`) : ll ? await at(ll) : null;
+    if (!r || !r.ok || mine !== S.picking || S.busy) return;
+    if (!address) {
+      if (await choose(fromAnswer(r.data, ll), mine, false)) fly(ll);
+      return;
+    }
+    if (!r.data.label) return;                     // not an address the map knows: the list has it
+    const ours = r.data.buildings.filter((b) => b.state === "live" || b.state === "provisional");
+    const one = ours.length + r.data.county.length === 1;
+    const w = !one ? null : ours.length ? ofBuilding(ours[0]) : ofCounty(r.data.county[0]);
+    if (!(await letGo()) || mine !== S.picking) return;
+    const to = w && w.info.geometry ? G.within(w.info.geometry) : r.data.point || ll;
+    if (w) w.at = to;
+    S.work = w;
+    S.preview = S.conflict = S.done = null;
+    S.err = "";
+    S.panel = "b";
+    S.editing = false;
+    S.place = address;
+    S.found = one ? null : r.data;
+    S.flown = S.q;
+    render();
+    if (to) fly(to);
   }
   // once for each search, the map goes to the first it found
   function flyFound(ours) {
@@ -1245,22 +1334,31 @@ window.BldgEdit = (() => {
     if (extra) li.append(extra);
     return li;
   }
-  async function open(b) {
-    if (!(await choose(ofBuilding(b)))) return;
+  async function open(b, editor = S.filter !== "ours") {       // (the admins' lists are the editor's)
+    if (!(await choose(ofBuilding(b), undefined, editor))) return;
     fly([b.lon, b.lat]);
     if (S.work) S.work.at = [b.lon, b.lat];
   }
   async function openCounty(c) {
     const ll = G.within(c.geometry);
-    if (await choose({ ...ofCounty(c), at: ll })) fly(ll);
+    if (await choose({ ...ofCounty(c), at: ll }, undefined, false)) fly(ll);
+  }
+  function unsavedRow() {
+    return row("open", title(S.work), "Unsaved", () => { S.panel = "b"; S.editing = true; S.place = placeOf(S.work); render(); });
   }
   function listPanel() {
     const filter = S.filter, d = S.lists[filter];
+    if (SiteInfo.KINDS.includes(filter)) {
+      const got = SiteInfo.list(filter, S.q, openPlace);
+      setText($("#sv-count"), got.count);
+      if (!(S.work && unsaved())) return got.nodes;
+      const kept = h("ul", "be-list");
+      kept.append(unsavedRow());
+      return [kept, ...got.nodes];
+    }
     const count = (n) => setText($("#sv-count"), `${n} ${filter === "history" ? "change" : "building"}${n === 1 ? "" : "s"}`);
     const list = h("ul", "be-list");
-    if (S.work && unsaved()) {
-      list.append(row("open", title(S.work), "Unsaved", () => { S.panel = "b"; render(); }));
-    }
+    if (S.work && unsaved()) list.append(unsavedRow());
     const kept = list.children.length;
     if (d === null) { setText($("#sv-count"), ""); return [list, h("div", "empty", "Not loaded"), button("Try again", "sm", reload, { local: false })]; }
     if (!d) { setText($("#sv-count"), ""); return [list, h("div", "loading", "Loading")]; }
@@ -1296,7 +1394,7 @@ window.BldgEdit = (() => {
         const ll = [s.lon, s.lat];
         if (S.q) continue;
         list.append(row(`spot-${i}`, "Added in the app", G.counts({ points: s.points, documents: s.documents }), async () => {
-          if (await choose(work("empty", {}, { at: ll }))) fly(ll);
+          if (await choose(work("empty", {}, { at: ll }), undefined, false)) fly(ll);
         }));
       }
       count(list.children.length - kept);
@@ -1311,7 +1409,7 @@ window.BldgEdit = (() => {
     if (w && w.type === "empty") return addHere();
     const c = S.map ? S.map.getCenter() : null;
     const at = c ? G.round([c.lng, c.lat]) : G.round(cad.scene.home.center);
-    if (await choose(work("add", {}, { at, key: newKey(), tool: "draw" }))) toMap();
+    if (await choose(work("add", {}, { at, key: newKey(), tool: "draw" }), undefined, true)) toMap();
   }
 
   // ---- with the console ---------------------------------------------------------------------------------------------
@@ -1359,10 +1457,10 @@ window.BldgEdit = (() => {
     if (t !== document.body && !$("#be-root").contains(t)) return;
     const w = cur();
     if (e.key === "Escape") {
-      if (typing) return;
+      if (typing || formOpen()) return;
       if (S.preview) { S.preview = null; render(); } else if (w && w.tool === "outline") { w.tool = ""; S.corner = null; render(); }
       else if (w && w.tool) endTool();
-      else if (w) back();
+      else if (onPage()) back();
       else return;
       e.preventDefault();
     } else if (!typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
@@ -1374,7 +1472,7 @@ window.BldgEdit = (() => {
     }
   }
 
-  if (typeof cad !== "undefined" && cad.hooks && $("#sv-buildings")) {
+  if (typeof cad !== "undefined" && cad.hooks && $("#sv-site")) {
     $("#be-add").addEventListener("click", addNew);
     $("#be-filter").append(...FILTERS.map(([v, t]) => new Option(t, v)));
     $("#be-filter").addEventListener("change", () => { S.filter = $("#be-filter").value; back(); });
@@ -1384,5 +1482,5 @@ window.BldgEdit = (() => {
     if (window.StaleTab) StaleTab.editing("buildings", () => S.active && unsaved());
   }
 
-  return { show, hide, search, exit, state: S };
+  return { show, hide, search, forget, exit, redraw: render, state: S };
 })();

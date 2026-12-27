@@ -883,13 +883,15 @@ class OwnBuildings:
                 "county": {**_outline(_base_of(f)), "addresses": [a["label"] for a in self._derived(f["geometry"])]}}
 
     def find(self, where: str) -> dict:
-        """?where=<address>: the buildings a call there would light ({buildings: ours, county: [...], how}); none for an
-        address the map doesn't know."""
-        out: dict = {"buildings": [], "county": [], "how": "", "gen": self.gen}
+        """?where=<address>: the buildings a call there would light ({buildings: ours, county: [...], how, point:
+        [lon, lat], label}; label "" for an address the map doesn't know."""
+        out: dict = {"buildings": [], "county": [], "how": "", "label": "", "point": None, "gen": self.gen}
         try:
             w = self.cad.premise._where({"where": where})
         except CadError:
             return out
+        out["label"] = w["label"]
+        out["point"] = None if w["lat"] is None else [w["lon"], w["lat"]]
         got = self.cad.footprints.for_incident({"address": where, "bldg_key": w["bldg_key"], "addr_key": w["addr_key"],
                                                 "lat": w["lat"], "lon": w["lon"]})
         s = self.snap()

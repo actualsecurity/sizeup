@@ -1,5 +1,5 @@
-"""The console's "Edit buildings" (#1181: static/bldg-edit.js, bldg-geom.js): the geometry and words in node, then the
-page in a real browser against the hub's own API. Invented buildings on Example Ave (tests/test_preplan.py's).
+"""Search's Buildings tab and its editor (#1181, #1448: static/bldg-edit.js, bldg-geom.js): the geometry and words in
+node, then the page in a real browser against the hub's own API. Invented buildings on Example Ave (tests/test_preplan.py's).
 SIZEUP_SHOTS=<dir> keeps the screenshots."""
 
 import json
@@ -143,9 +143,15 @@ def layers(pg):
     pg.wait_for_selector("#ov-map .ml-panel:visible")
 
 
+def tab(pg):
+    pg.click("#search-open")
+    pg.click("#sv-tabs [data-tab='site']")
+    pg.wait_for_selector("#be-root", state="visible")
+    pg.select_option("#be-filter", "ours")                               # Buildings
+
+
 def enter(pg):
-    layers(pg)
-    pg.click("text=Edit buildings")
+    tab(pg)
     pg.wait_for_function("BldgEdit.state.ready && BldgEdit.state.map.getSource('be-bldg')._data && BldgEdit.state.box")
     pg.wait_for_timeout(300)
 
@@ -169,14 +175,32 @@ def side(pg):
     return pg.inner_text("#be-side")
 
 
+FILTERS = {"Buildings": "ours", "Not on map": "provisional", "Retired": "retired", "County changed": "decision", "History": "history"}
+
+
 def press(pg, name):
-    root = pg.locator("#be-root")
-    root.get_by_role("button", name=name, exact=True).or_(root.get_by_role("tab", name=name, exact=True)).click()
+    """A button of the tab (or its bar), or a list of its filter ("Not on map 1")."""
+    kind = next((v for k, v in FILTERS.items() if name == k or name.startswith(f"{k} ") and name[len(k) + 1:].isdigit()), None)
+    if kind:
+        pg.wait_for_function("([v, t]) => document.querySelector(`#be-filter option[value=${v}]`)?.textContent === t", arg=[kind, name])
+        pg.select_option("#be-filter", kind)
+    else:
+        pg.locator("#sv-buildings").get_by_role("button", name=name, exact=True).click()
 
 
-def pick(pg, ll, expect):
+def pick(pg, ll, expect, edit=True):
+    """A building on the map: its page; edit: on into the editor (already in it: nothing to press)."""
     tap(pg, ll)
     pg.wait_for_function("(t) => document.querySelector('#be-side').innerText.includes(t)", arg=expect)
+    if edit:
+        open_editor(pg)
+
+
+def open_editor(pg):
+    button = pg.locator("#be-side [data-key='edit']")
+    if button.count():
+        button.click()
+        pg.wait_for_selector("#be-side [data-key='f-name']")
 
 
 def saved(pg):
@@ -184,21 +208,120 @@ def saved(pg):
     return pg.inner_text("#be-side .be-done")
 
 
-def test_only_an_app_admin_sees_anything(browser, site):
-    who = {"source": "access", "enforced": True, "email": "val@example.org", "name": "Val", "callsign": "",
-           "role": "dispatcher", "may": "dispatcher", "active": True, "admins": []}
-    pg = open_page(browser, site, who=who)
+VIEWER = {"source": "access", "enforced": True, "email": "val@example.org", "name": "Val", "callsign": "",
+          "role": "dispatcher", "may": "dispatcher", "active": True, "admins": []}
+
+
+def test_the_layers_box_has_no_way_in(browser, site):
+    pg = open_page(browser, site)
     layers(pg)
-    assert pg.locator("text=Edit buildings").count() == 0 and pg.locator("#be-root, #be-bar").count() == 0
+    assert pg.locator("text=Edit buildings").count() == 0 and pg.locator("#ov-map .be-entry").count() == 0
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_anyone_signed_in_looks_and_only_an_admin_edits(browser, site):
+    site.act("edit", ref="buildings/7102", name="Sample Hall", height_ft=44, floors=2, notes="Standpipe in the rear")
+    pg = open_page(browser, site, who=VIEWER)
+    enter(pg)
+    pg.wait_for_selector("#be-side .be-row")
+    assert "Sample Hall" in side(pg) and "Lt. Example" not in side(pg)          # not who changed it
+    assert not pg.is_visible("#be-filter") and not pg.is_visible("#be-add")
+    pg.fill("#sv-where", "standpipe")                                    # by its notes
+    pg.wait_for_function("document.querySelector('#sv-count').textContent === '1 building'")
+    pg.click("#be-side .be-pick >> nth=0")
+    pg.wait_for_selector("#be-side .be-facts")
+    text = side(pg)
+    for want in ("Sample Hall", "102 Example Ave", "44 ft", "Floors", "Standpipe in the rear"):
+        assert want in text, (want, text)
+    assert pg.locator("#be-side input, #be-side textarea, #be-tools button, .be-corner").count() == 0
+    assert pg.locator("#be-side button").all_inner_texts() == ["‹ List"]
+    shot(pg, "30-viewer")
+    pg.evaluate("(c) => BldgEdit.state.map.jumpTo({ center: c })", mid(101))
+    pg.wait_for_timeout(300)
+    tap(pg, mid(100))                                                    # a county one on the map
+    pg.wait_for_function("document.querySelector('#be-side').innerText.includes('100 Example Ave')")
+    assert pg.locator("#be-side input").count() == 0 and not pg.is_visible("#be-bar")
+    call_comes_in(site)                                                  # nothing of theirs to put aside
+    pg.wait_for_selector("#q-pending li")
+    pg.wait_for_timeout(500)
+    assert pg.is_visible("#be-root") and not pg.is_visible("#be-bar") and pg.errors == []
+    pg.context.close()
+
+
+def test_the_hub_lets_anyone_read_and_only_admins_change(site):
+    """The reads ask for no standing; every write and the preview do (sizeup/cad/api.py's table)."""
+    from sizeup.cad.api import BUILDING, BUILDINGS
+    for path in ("/api/cad/buildings", "/api/cad/buildings/at", "/api/cad/buildings/12", "/api/cad/buildings/history"):
+        assert BUILDING.fullmatch(path) and not BUILDINGS.fullmatch(path), path
+    for op in ("add", "edit", "retire", "restore", "merge", "split", "decide", "undo", "preview"):
+        assert BUILDINGS.fullmatch(f"/api/cad/buildings/{op}"), op
+    found = site.cad.own_buildings.at({"where": ["100 Example Ave"]})
+    assert found["buildings"] == [] and "100 Example Ave" in found["county"][0]["addresses"][0]
+    bid = site.act("edit", ref="buildings/7100", name="Sample Hall")["buildings"][0]["id"]
+    found = site.cad.own_buildings.at({"where": ["100  Example Avenue"]})
+    assert [b["id"] for b in found["buildings"]] == [bid] and found["county"] == []
+    nothing = site.cad.own_buildings.at({"where": ["7 Nowhere Qzx"]})
+    assert (nothing["buildings"], nothing["county"]) == ([], [])
+
+
+def test_an_address_of_none_of_ours_shows_the_countys_building(browser, site):
+    site.act("edit", ref="buildings/7102", name="Sample Hall")
+    pg = open_page(browser, site)
+    enter(pg)
+    pg.wait_for_selector("#be-side .be-row")
+    shot(pg, "31-list")
+    pg.fill("#sv-where", "106 Example Ave")                              # typed: the list's row
+    pg.wait_for_function("document.querySelector('#be-side').innerText.includes('County')")
+    assert "Sample Hall" not in side(pg) and pg.inner_text("#sv-count") == "1 building"
+    pg.wait_for_function("location.hash === '#search?where=106+Example+Ave&tab=site'")
+    pg.press("#sv-where", "Enter")                                       # searched: its page
+    pg.wait_for_selector("#be-side [data-key='edit']")
+    pg.wait_for_selector("#si-more", state="visible")
+    pg.wait_for_timeout(500)
+    shot(pg, "32-county-at-address")
+    open_editor(pg)
+    assert not pg.is_visible("#si-more")                                 # the editor in the page's place
+    pg.fill("[data-key='f-name']", "Sample Annex")
+    press(pg, "‹ List")                                                  # what is unsaved stays
+    assert "Unsaved" in side(pg)
+    pg.click("#be-side [data-key='open']")
+    assert pg.input_value("[data-key='f-name']") == "Sample Annex"
+    press(pg, "Review")
+    pg.wait_for_selector("#be-side .be-moves")
+    press(pg, "Save")
+    saved(pg)
+    assert sorted(b["name"] for b in site.ours()) == ["Sample Annex", "Sample Hall"]
+    press(pg, "‹ List")
+    pg.fill("#sv-where", "sample annex")                                 # ours, by name
+    pg.wait_for_function("document.querySelector('#sv-count').textContent === '1 building'")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_tabs_own_link_add_and_leaving_it(browser, site):
+    pg = open_page(browser, site)
+    pg.goto(site.url + "/cad#search?tab=site")
+    pg.wait_for_function("BldgEdit.state.ready && BldgEdit.state.box")
+    pg.select_option("#be-filter", "ours")
+    pg.wait_for_selector("#be-add:visible")
+    press(pg, "Add building")
+    for dlon, dlat in ((-1, -1), (1, -1), (1, 1)):
+        tap(pg, mid(103, dlon * 0.00005, dlat * 0.00002))
+    pg.click("#sv-tabs [data-tab='hydrants']")                           # left by hand, unsaved: the bar, on any view
+    pg.wait_for_selector("#be-bar:visible")
+    assert not pg.is_visible("#be-root") and "tab=site" not in pg.evaluate("location.hash")
+    pg.click("#overview-open")
+    assert pg.is_visible("#be-bar") and pg.is_visible("#ov-map")
+    pg.click("#be-bar >> text=Resume")
+    pg.wait_for_selector("#be-root", state="visible")
+    assert work(pg, "draw.length") == 3 and not pg.is_visible("#be-bar")
     assert pg.errors == []
     pg.context.close()
 
 
 def test_outline_review_save_undo(browser, site):
     pg = open_page(browser, site)
-    layers(pg)
-    shot(pg, "00-layers-entry")
-    pg.click("#ov-map .cm-ctrls button[title='Map layers']")
     enter(pg)
     shot(pg, "01-edit-mode")
     pick(pg, mid(100), "100 Example Ave")
@@ -325,7 +448,7 @@ def test_add_retire_restore_and_the_unmapped(browser, site):
     pg.click("#be-side .be-pick")
     pg.wait_for_function("document.querySelector('#be-side').innerText.includes('Draw outline')")
 
-    press(pg, "Building")
+    press(pg, "‹ List")
     pg.evaluate("BldgEdit.state.map.jumpTo({ center: [%s, %s] })" % (LON, lat_of(103)))
     pick(pg, mid(103), "No building here")
     press(pg, "Add building")
@@ -494,7 +617,8 @@ def test_on_a_detailed_outline_the_nearest_corner_is_the_one_taken(browser, site
     pg = open_page(browser, site, **({"width": 820, "height": 1180, "has_touch": True} if touch else {}))
     enter(pg)
     tap(pg, mid(100), touch=touch)
-    pg.wait_for_selector("#be-side [data-key='Outline']")
+    pg.wait_for_selector("#be-side [data-key='edit']")
+    open_editor(pg)
     press(pg, "Outline")
     pg.wait_for_function("document.querySelectorAll('.be-corner').length === 40")
     pg.wait_for_timeout(300)
@@ -539,27 +663,78 @@ def test_a_new_call_takes_the_screen_and_the_work_is_kept(browser, site):
     enter(pg)
     pick(pg, mid(100), "100 Example Ave")
     pg.fill("[data-key='f-name']", "Sample Hall")
+    shot(pg, "33-editing")
     site.cad.store.create_incident(type="STRU", address="106 Example Ave", lat=lat_of(106), lon=LON)
     pg.wait_for_selector("#be-bar:visible")
-    assert not pg.is_visible("#be-root") and pg.is_visible("#ov-map")
+    assert not pg.is_visible("#be-root") and not pg.is_visible("#search-view") and pg.is_visible("#ov-map")
     assert "unsaved" in pg.inner_text("#be-bar")
+    bar, queue = pg.locator("#be-bar").bounding_box(), pg.locator("#q-pending li").first.bounding_box()
+    head = pg.locator("#search-open").bounding_box()
+    assert bar["x"] >= queue["x"] + queue["width"] and bar["y"] >= head["y"] + head["height"]     # over neither
     shot(pg, "16-new-call-paused")
     pg.click("#be-bar >> text=Resume")
     assert pg.input_value("[data-key='f-name']") == "Sample Hall"
-    pg.click("#q-pending li, #q-active li >> nth=0")                     # to the call, and back
+    assert pg.evaluate("location.hash") == "#search?tab=site"
+    pg.click("#q-pending li, #q-active li >> nth=0")                     # to the call: the bar with it
     pg.wait_for_selector("#be-root", state="hidden")
-    pg.reload()                                                          # (accepts the "leave?" prompt)
-    pg.wait_for_selector("#be-bar", state="attached")
+    pg.wait_for_selector("#be-bar:visible")
+    pg.click("#be-bar >> text=Resume")
+    pg.wait_for_selector("#be-root", state="visible")
+    pg.reload()                                                          # (on the tab: the draft is just there)
+    pg.wait_for_selector("[data-key='f-name']")
+    assert pg.input_value("[data-key='f-name']") == "Sample Hall"
     pg.click("#overview-open")
+    pg.reload()                                                          # elsewhere: the bar
+    pg.wait_for_selector("#be-bar:visible")
     pg.click("#be-bar >> text=Resume")
     assert pg.input_value("[data-key='f-name']") == "Sample Hall"
-    press(pg, "Exit")
+    pg.click("#overview-open")
+    pg.click("#be-bar >> text=Exit")
     pg.get_by_role("button", name="Keep editing").click()
-    assert pg.is_visible("#be-root")
-    press(pg, "Exit")
+    assert pg.is_visible("#be-bar")
+    pg.click("#be-bar >> text=Exit")
     pg.get_by_role("alertdialog").get_by_role("button", name="Discard", exact=True).click()
-    pg.wait_for_selector("#be-root", state="detached")
+    pg.wait_for_selector("#be-bar", state="hidden")
+    assert pg.evaluate("sessionStorage.getItem('sizeup.bldgEdit')") is None
     assert pg.is_visible("#ov-map") and pg.errors == []
+    pg.context.close()
+
+
+def test_a_draft_saved_before_the_update_is_resumed_in_the_tab(browser, site):
+    """What the Layers box's editor kept (the same sessionStorage record)."""
+    pg = open_page(browser, site)
+    county = site.cad.own_buildings.at({"ref": ["buildings/7100"]})["county"]
+    orig = {"name": "", "height_ft": "30", "floors": "", "notes": "", "addresses": "\n".join(county["addresses"])}
+    old = {"work": {"type": "county", "info": county, "target": {"ref": county["ref"]}, "orig": orig,
+                    "fields": {**orig, "name": "Sample Hall"}, "unlink": [], "geom0": county["geometry"],
+                    "geom": county["geometry"], "undo": [], "tool": "", "draw": [], "sources": [], "cut": [],
+                    "parts": [], "mode": "line", "assign": [], "choice": {}, "auto": None, "at": mid(100)},
+           "conflict": None, "view": {"center": mid(100), "zoom": 18.6}}
+    pg.evaluate("(v) => sessionStorage.setItem('sizeup.bldgEdit', v)", json.dumps(old))
+    pg.reload()
+    pg.wait_for_selector("#be-bar:visible")
+    pg.click("#be-bar >> text=Resume")
+    pg.wait_for_selector("[data-key='f-name']")
+    assert pg.input_value("[data-key='f-name']") == "Sample Hall" and pg.errors == []
+    pg.context.close()
+
+
+def test_the_tab_on_a_phone(browser, site):
+    site.act("edit", ref="buildings/7102", name="Sample Hall")
+    pg = open_page(browser, site, width=390, height=844, has_touch=True)
+    wide_as = pg.evaluate("document.documentElement.scrollWidth")
+    enter(pg)
+    pg.wait_for_selector("#be-side .be-row")
+    assert pg.evaluate("document.documentElement.scrollWidth") <= wide_as
+    shot(pg, "34-phone")
+    pg.click("#be-side .be-pick >> nth=0")
+    pg.wait_for_selector("[data-key='f-name']")
+    pg.fill("[data-key='f-floors']", "2")
+    call_comes_in(site)
+    paused(pg)
+    pg.wait_for_function("window.scrollY === 0")
+    shot(pg, "35-phone-paused")
+    assert pg.errors == []
     pg.context.close()
 
 
@@ -583,6 +758,7 @@ def test_a_finger_on_a_tablet_and_the_keyboard(browser, site):
     enter(pg)
     tap(pg, mid(102), touch=True)
     pg.wait_for_function("document.querySelector('#be-side').innerText.includes('102 Example Ave')")
+    open_editor(pg)
     press(pg, "Outline")
     box = pg.locator(".be-corner").first.bounding_box()
     assert box["width"] >= 44 and box["height"] >= 44
@@ -596,8 +772,8 @@ def test_a_finger_on_a_tablet_and_the_keyboard(browser, site):
     pg.focus("#be-root canvas")
     pg.keyboard.press("Enter")                                           # the building at the centre (none: between two)
     pg.wait_for_function("BldgEdit.state.work !== null")
-    pg.focus("[data-key='tab-history']")
-    pg.keyboard.press("Enter")
+    pg.focus("#be-filter")
+    pg.keyboard.press("h")                                               # History, by its letter
     pg.wait_for_selector("#be-side .empty")
     assert pg.errors == []
     pg.context.close()
@@ -629,7 +805,7 @@ def test_merged_lots_redrawn_as_one_building_and_a_demolished_ones_ground(browse
     saved(pg)
     press(pg, "Retired")
     pg.wait_for_selector("#be-side .be-row")
-    press(pg, "Building")
+    press(pg, "‹ List")
     pick(pg, mid(101), "Retired")
     press(pg, "Add building")
     for dlon, dlat in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
@@ -689,7 +865,12 @@ def start_typing(browser, site, **page_args):
 
 def test_a_call_closes_the_editors_question(browser, site):
     pg = start_typing(browser, site)
-    press(pg, "Exit")
+    press(pg, "History")
+    press(pg, "Buildings")
+    pg.click("#be-side [data-key='open']")
+    press(pg, "Split")
+    tap(pg, mid(100, 0.00002, 0.00006))
+    press(pg, "Cancel")
     pg.wait_for_selector(ASKED)
     call_comes_in(site)
     pg.wait_for_selector(ASKED, state="detached")
@@ -705,8 +886,9 @@ def test_a_call_closes_the_editors_question(browser, site):
 
 def test_the_editors_question_answers_with_no_connection(browser, site):
     pg = start_typing(browser, site)
+    pg.click("#overview-open")
     pg.evaluate("LiveConn.down(0, false)")
-    press(pg, "Exit")
+    pg.click("#be-bar >> text=Exit")
     keep = pg.get_by_role("alertdialog").get_by_role("button", name="Keep editing")
     for b in (keep, pg.get_by_role("alertdialog").get_by_role("button", name="Discard")):
         assert b.get_attribute("aria-disabled") is None
@@ -745,7 +927,8 @@ def test_after_a_conflict_the_same_building_is_read_again(browser, site, shape):
     pg = open_page(browser, site)
     enter(pg)
     tap(pg, FOOT)
-    pg.wait_for_selector("#be-side [data-key='f-name']")
+    pg.wait_for_selector("#be-side [data-key='edit']")
+    open_editor(pg)
     pg.fill("[data-key='f-name']", "Sample Hall")
     site.act("edit", ref="buildings/7100", floors=2, operator="Capt. Sample")
     press(pg, "Review")
@@ -832,11 +1015,12 @@ def test_a_call_being_typed_is_not_thrown_away(browser, site):
     pg = open_page(browser, site)
     pg.click("#new-incident")
     pg.fill("#f-address", "106 Example Ave")
-    pg.click("#nc-map-pane button[title='Map layers']")
-    pg.wait_for_selector("#nc-map-pane .ml-panel:visible")
-    assert pg.locator("#nc-map-pane >> text=Edit buildings").count() == 0
-    pg.evaluate("BldgEdit.start()")                                      # however it is asked for
-    assert pg.locator("#be-root").count() == 0 and pg.input_value("#f-address") == "106 Example Ave"
+    enter(pg)                                                            # to a building and back
+    pick(pg, mid(100), "100 Example Ave")
+    pg.fill("[data-key='f-name']", "Sample Hall")
+    call_comes_in(site)
+    paused(pg)
+    assert pg.is_visible("#f-address") and pg.input_value("#f-address") == "106 Example Ave"
     assert pg.errors == []
     pg.context.close()
 

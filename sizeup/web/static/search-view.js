@@ -1,11 +1,11 @@
 // The CAD's Search view (#403, /cad#search?where=&text=&type=&unit=&disposition=&from=&to=&page=): past calls by address,
 // street or place, words in the remarks, comments and transcripts, type, unit, disposition and dates. Newest first, 50
 // at a time (GET /api/cad/search: the first page of each search is in the person's activity), each row opens the call;
-// the page's calls on a map (a pin each, a click opens it); CSV for admins (GET /api/cad/search.csv). Address notes:
-// the premise notes (GET /api/cad/premise), to add, edit, expire and restore (dispatchers and admins). Hydrants (#840):
+// the page's calls on a map (a pin each, a click opens it); CSV for admins (GET /api/cad/search.csv). Hydrants (#840):
 // the box's words (number, street, asset id, OOS, class C, untested, town) as typed (GET /api/cad/hydrants/search, the
-// first HY_LIMIT), each row's Show on map (hydrants.js); #search?where=...&tab=hydrants. Buildings (#1448): the box's
-// words as typed, the tab itself bldg-edit.js's; #search?where=...&tab=buildings.
+// first HY_LIMIT), each row's Show on map (hydrants.js); #search?where=...&tab=hydrants. Site information (#1448): a
+// building's page or the list, bldg-edit.js's and site-info.js's; #search?where=...&tab=site (an old tab=notes or
+// tab=preplan link lands there).
 //
 // Intel events (#937): opt-in (the Intel button, off unless turned on; the person's, on the hub: me-prefs.js "search",
 // localStorage IKEY this browser's copy), only for whoever the state gives intel to (the Intel page's readers). Search's
@@ -15,20 +15,20 @@
 // (/cad#prealert/intel/<id>). Drawn again only when the answer changed.
 //
 // Filters live in the URL hash, like the Radio view's, so Back goes to the last search. Uses cad.js's helpers (el,
-// setText, show, api, operator, L, typeLabel, typeColor, nameOf, canDo, openFromRecords) and addr-history.js's
-// noteForm: loaded after both.
+// setText, show, api, operator, L, typeLabel, typeColor, nameOf, canDo, openFromRecords): loaded after it.
 "use strict";
 
 window.SearchView = (() => {
   const KEYS = ["where", "text", "type", "unit", "disposition", "from", "to"];
   const INPUT = { where: "#sv-where", text: "#sv-text", type: "#sv-type", unit: "#sv-unit", disposition: "#sv-disp",
                   from: "#sv-from", to: "#sv-to" };
-  const st = { q: {}, page: 0, tab: "calls", seq: 0, data: null, map: null, mapReady: false, listsSig: "", notes: null, hyTimer: null,
+  const st = { q: {}, page: 0, list: "", tab: "calls", seq: 0, data: null, map: null, mapReady: false, listsSig: "", notes: null, hyTimer: null,
                intel: false, iseq: 0, idata: null, isig: "", ipins: null, iq: null, paging: false };
   const IKEY = "sizeup.searchIntel";
-  const TABS = ["notes", "preplan", "hydrants", "buildings"];
+  const TABS = ["site", "hydrants"];
+  const OLD = { notes: "notes", preplan: "preplan", buildings: "ours" };   // the tabs that are in Site information now (#1448)
   const HY_LIMIT = 50;
-  const WHERE_PH = { hydrants: "Number, street, asset id, OOS, class C, untested, town", buildings: "Address, name or notes" };
+  const WHERE_PH = { hydrants: "Number, street, asset id, OOS, class C, untested, town", site: "Address, name or words" };
   const tz = () => (cad.scene && cad.scene.timezone) || "America/New_York";
   const when = (unix) => (unix ? new Intl.DateTimeFormat("en-US", { timeZone: tz(), year: "2-digit", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(unix * 1000)).replace(",", "") : "");
@@ -62,7 +62,10 @@ window.SearchView = (() => {
     const p = new URLSearchParams(qs || "");
     st.q = Object.fromEntries(KEYS.map((k) => [k, p.get(k) || ""]));
     st.page = Math.max(0, Number(p.get("page")) || 0);
-    st.tab = TABS.includes(p.get("tab")) ? p.get("tab") : st.tab;
+    let name = p.get("tab");
+    st.list = p.get("list") || "";
+    if (Object.prototype.hasOwnProperty.call(OLD, name)) { st.list = OLD[name]; name = "site"; }     // an old link
+    st.tab = TABS.includes(name) ? name : st.tab;
     fillLists();
     sizer();
     for (const k of KEYS) {
@@ -86,29 +89,26 @@ window.SearchView = (() => {
     st.tab = name;
     for (const b of document.querySelectorAll("#sv-tabs button")) b.setAttribute("aria-pressed", String(b.dataset.tab === name));
     show($("#sv-calls"), name === "calls");
-    show($("#sv-notes"), name === "notes");
-    show($("#sv-preplan"), name === "preplan");
     show($("#sv-hydrants"), name === "hydrants");
-    show($("#sv-buildings"), name === "buildings");
-    if (name !== "buildings" && window.BldgEdit) BldgEdit.hide();
-    if (name !== "hydrants" && name !== "buildings" && /[?&]tab=(hydrants|buildings)/.test(location.hash)) {   // (their own address: left)
+    show($("#sv-site"), name === "site");
+    if (name !== "site" && window.BldgEdit) BldgEdit.hide();
+    if (!TABS.includes(name) && /[?&]tab=/.test(location.hash)) {   // (their own address, #840: left)
       const p = new URLSearchParams(location.hash.slice("#search".length).replace(/^\?/, ""));
       p.delete("tab");
+      p.delete("list");
       history.replaceState(null, "", "#search" + (p.toString() ? `?${p}` : ""));
     }
     const where = $("#sv-where"), ph = WHERE_PH[name] || "Address, street or place";
     where.placeholder = ph;
     where.setAttribute("aria-label", ph);
     for (const id of ["#sv-text", "#sv-type", "#sv-unit", "#sv-disp", "#sv-from-l", "#sv-to-l", "#sv-csv"]) {
-      if (name !== "calls") show($(id), false);         // the notes, the pre-plan points: by address only
+      if (name !== "calls") show($(id), false);         // site information, hydrants: by the one box
       else if (id !== "#sv-csv") show($(id), true);
     }
-    if (name !== "preplan" && window.Preplan) Preplan.closeSearch();
+    if (name !== "site" && window.Preplan) Preplan.closeSearch();
     intelButton();
     if (name !== "calls") st.iseq++;           // (an intel answer still on its way: not drawn on another tab)
-    if (name === "calls") run(); else if (name === "notes") runNotes(); else if (name === "hydrants") runHydrants();
-    else if (name === "buildings") runBuildings();
-    else if (window.Preplan) Preplan.search(st.q.where);   // #456
+    if (name === "calls") run(); else if (name === "hydrants") runHydrants(); else runSite(true);
   }
 
   // ---- calls ----------------------------------------------------------------------------------------------------
@@ -183,12 +183,13 @@ window.SearchView = (() => {
     const h = `#search?${p}`;
     if (location.hash !== h) history.replaceState(null, "", h);
   }
-  function runBuildings() {                  // (#1448, bldg-edit.js)
+  // open: a link or Search, so an address opens its building's page (typing only filters the list)
+  function runSite(open) {                   // (#1448, bldg-edit.js)
     st.seq++;
     const q = (st.q.where || "").trim();
-    ownHash(q, "buildings");
+    ownHash(q, "site");
     setText($("#sv-count"), "");
-    if (window.BldgEdit) { BldgEdit.show(); BldgEdit.search(q); }
+    if (window.BldgEdit) { BldgEdit.show(st.list); st.list = ""; BldgEdit.search(q, open); }
   }
 
   // ---- hydrants (#840): by number, street, asset id, status, class, untested, town -----------------------------------
@@ -360,50 +361,6 @@ window.SearchView = (() => {
     }
   }
 
-  // ---- address notes -----------------------------------------------------------------------------------------------
-  async function runNotes() {
-    const seq = ++st.seq;
-    const p = new URLSearchParams();
-    if (st.q.where) p.set("where", st.q.where);
-    if ($("#sv-notes-all").checked) p.set("all", "1");
-    show($("#sv-note-add"), canDo("dispatch"));
-    try {
-      const d = await api("GET", `/api/cad/premise?${p}`);
-      if (seq !== st.seq) return;
-      st.notes = d.notes;
-      setText($("#sv-count"), `${d.notes.length} note${d.notes.length === 1 ? "" : "s"}`);
-      renderNotes();
-    } catch (e) {
-      if (seq === st.seq) $("#sv-note-rows").replaceChildren(row0(`Not loaded: ${e.message}`, 6));
-    }
-  }
-  function renderNotes() {
-    const A = window.AddrHistory;
-    const body = $("#sv-note-rows");
-    if (!st.notes.length) return body.replaceChildren(row0("No address notes", 6));
-    body.replaceChildren(...st.notes.map((n) => {
-      const tr = el("tr", "ev" + (n.active ? "" : " retired"));
-      const act = el("td", "act");
-      if (canDo("dispatch")) act.append(UI.menu.button(`Address note: ${n.label}`, () => [
-        { label: "Edit", run: () => A.noteForm($("#sv-note-form"), { note: n }, runNotes) },
-        n.active ? { label: "Expire", hint: "no longer shown", run: () => A.expire(n, runNotes) }
-          : { label: "Restore", run: () => restore(n) },
-      ], { key: `svn:${n.id}` }));
-      const note = el("td", "pn-text");
-      note.append(el("span", `chip pn-cat ${n.category}`, A.CATS[n.category] || n.category), " ", n.text);
-      const review = el("td", n.review_due ? "warn" : "", A.day(n.review_at));
-      tr.append(el("td", "loc", n.label), note, el("td", "", A.PRIO[n.priority] || ""), review,
-        el("td", "dim", `${n.author_name || ""} ${A.day(n.updated_at)}`.trim()), act);
-      return tr;
-    }));
-  }
-  async function restore(n) {
-    try {
-      await api("POST", `/api/cad/premise/${n.id}`, { action: "restore", operator: operator() });
-      runNotes();
-    } catch (e) { UI.toast(e.message, "err"); }
-  }
-
   // ---- the map's height: dragged by its bottom edge, like the incident's map (incident-map.js's handle, Panels.separator)
   // Remembered per viewer: localStorage "sizeup.searchMap" {h} (px, in try/catch); null = the layout's own (cad.css).
   // Kept within H_MIN px and 85% of the window, again when the window changes. MapLibre's resize() once a frame while
@@ -453,15 +410,15 @@ window.SearchView = (() => {
   document.addEventListener("DOMContentLoaded", sizer);
 
   // ---- wiring ------------------------------------------------------------------------------------------------------
-  $("#sv-filters").addEventListener("submit", (e) => { e.preventDefault(); if (st.tab !== "calls") { st.q.where = $("#sv-where").value.trim(); tab(st.tab); } else submit(0); });
-  $("#sv-where").addEventListener("input", () => {           // hydrants, buildings: as typed (never the layer)
+  $("#sv-filters").addEventListener("submit", (e) => { e.preventDefault(); if (st.tab !== "calls") { st.q.where = $("#sv-where").value.trim(); if (window.BldgEdit) BldgEdit.forget(); tab(st.tab); } else submit(0); });
+  $("#sv-where").addEventListener("input", () => {           // hydrants, site information: as typed (never the layer)
     const name = st.tab;
-    if (name !== "hydrants" && name !== "buildings") return;
+    if (name !== "hydrants" && name !== "site") return;
     clearTimeout(st.hyTimer);
     st.hyTimer = setTimeout(() => {
       if (st.tab !== name) return;
       st.q.where = $("#sv-where").value.trim();
-      if (name === "hydrants") runHydrants(); else runBuildings();
+      if (name === "hydrants") runHydrants(); else runSite(false);
     }, 200);
   });
   $("#sv-clear").addEventListener("click", () => { for (const k of KEYS) $(INPUT[k]).value = ""; submit(0); });
@@ -473,8 +430,6 @@ window.SearchView = (() => {
   $("#sv-prev").addEventListener("click", () => submit(Math.max(0, st.page - 1), true));
   $("#sv-next").addEventListener("click", () => submit(st.page + 1, true));
   for (const b of document.querySelectorAll("#sv-tabs button")) b.addEventListener("click", () => tab(b.dataset.tab));
-  $("#sv-notes-all").addEventListener("change", runNotes);
-  $("#sv-note-add").addEventListener("click", () => window.AddrHistory.noteForm($("#sv-note-form"), { where: $("#sv-where").value.trim() }, runNotes));
   cad.hooks.push(() => {                                     // the lists and units, once the state has them
     if (cad.search) fillLists();
     if (!!$("#sv-intel").hidden === (intelOk() && st.tab === "calls")) {     // intel given or taken away: its button

@@ -707,7 +707,7 @@
     display: flex; align-items: center; gap: var(--s-2); inline-size: min(30rem, calc(100% - var(--s-4)));
   }
 
-  /* ---- Buildings (bldg-edit.js, #1181, #1448): Search's tab; its bar on whatever view is there --------- */
+  /* ---- Site information (bldg-edit.js, site-info.js, #1181, #1448): Search's tab; its bar on any view --- */
   .be-bar:not([hidden]) { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
   .be { display: flex; gap: var(--s-2); min-inline-size: 0; block-size: max(var(--map-h), 28rem); }
   /* open for editing: marked */
@@ -722,9 +722,21 @@
   .be-hint, .be-zoom { padding: var(--s-0) var(--s-2); font-size: var(--fs-xs); line-height: var(--lh-xs); font-weight: 700;
     border: var(--bw) solid var(--line-strong); border-radius: var(--radius); }
   .be-zoom { position: absolute; inset-block-end: var(--s-6); inset-inline-start: var(--s-2); z-index: var(--z-map); background: var(--panel); color: var(--warn); }
-  .be-side { flex: 0 0 min(20rem, 40%); display: flex; flex-direction: column; gap: var(--s-2); overflow: auto; min-block-size: 0;
+  .be-col { flex: 0 0 min(22rem, 45%); display: flex; flex-direction: column; gap: var(--s-3); overflow: auto; min-block-size: 0;
     padding: var(--s-1); overscroll-behavior: contain; }
+  .be-col > * { flex: none; }
+  .be-side, .si-more, .si-sec, .si-body { display: flex; flex-direction: column; gap: var(--s-2); min-inline-size: 0; }
   .be-side > * { flex: none; }
+  .si-more { gap: var(--s-3); }
+  .si-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); padding-block-start: var(--s-2);
+    border-block-start: var(--bw) solid var(--line); }
+  .si-head h3 { font-size: var(--fs-md, var(--fs-sm)); color: var(--text); }
+  .si-list { list-style: none; display: flex; flex-direction: column; gap: var(--s-1); }
+  .si-row { display: flex; align-items: flex-start; gap: var(--s-2); }
+  .si-row.retired { color: var(--dim); }
+  .si-body { flex: 1 1 auto; gap: var(--s-0); }
+  .si-text { overflow-wrap: anywhere; font-weight: 600; }
+  button.si-open { align-self: flex-start; justify-content: flex-start; text-align: start; white-space: normal; overflow-wrap: anywhere; padding-inline: 0; }
   .be-title, .be-done, .be-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); }
   .be-title h3 { min-inline-size: 0; overflow-wrap: anywhere; font-size: var(--fs-lg); line-height: var(--lh-lg); color: var(--text); }
   .be-done { padding: var(--s-1) var(--s-2); border: var(--bw) solid var(--ok); border-radius: var(--radius); font-size: var(--fs-sm); line-height: var(--lh-sm); }
@@ -752,6 +764,6 @@
   @media (max-width: 1100px) {
     .be { flex-direction: column; block-size: auto; }
     .be-mapbox { flex: none; block-size: 55vh; }
-    .be-side { flex: none; overflow: visible; }
+    .be-col { flex: none; overflow: visible; }
   }
 }

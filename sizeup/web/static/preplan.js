@@ -230,7 +230,7 @@ window.Preplan = (() => {
   // ---- one map's points: the call's and the layer's -------------------------------------------------------------------
   const maps = new Set();
   class PPMap {
-    // control: maplayers.js's box for a console map, or {map, profile: "search"} for the Search page's building map
+    // control: maplayers.js's box for a console map, or {map, profile: "search"} for Site information's map
     constructor(control) {
       this.control = control;
       this.map = control.map;
@@ -586,7 +586,7 @@ window.Preplan = (() => {
     (p ? label : kinds.firstChild).focus({ preventScroll: true });
   }
 
-  // ---- the Search page's Pre-plan tab: one building's points on its own map (all of them, and the CSV: admins) ----------
+  // ---- Site information's Pre-plan section: one building's points (#1448; the list: site-info.js) -----------------------
   async function loadSearch() {
     const s = st.search;
     if (!s) return;
@@ -607,10 +607,9 @@ window.Preplan = (() => {
   }
   function search(where) {
     st.search = st.search || { seq: 0, map: null, pm: null };
+    st.search.data = null;
     st.search.where = (where || "").trim();
     show($("#sv-pp-add"), !!st.search.where && canDo("dispatch"));
-    const csv = $("#sv-pp-csv");
-    show(csv, canDo("app"));
     if (!st.search.where && !canDo("app")) {
       st.search.data = null;
       st.search.err = "Type an address";
@@ -620,24 +619,24 @@ window.Preplan = (() => {
     loadSearch();
     if (window.PreplanDocs) PreplanDocs.search(st.search.where, searchMap);     // its site documents (#459)
   }
+  // Site information's one map (bldg-edit.js)
   function searchMap() {
-    const s = st.search;
-    if (s.pm || !window.maplibregl || typeof buildMapStyle !== "function" || !cad.scene || !cad.scene.home) return s.pm;
-    s.map = new maplibregl.Map({ container: $("#sv-pp-map"), style: buildMapStyle(cad.scene), center: cad.scene.home.center,
-                                 zoom: cad.scene.home.zoom, attributionControl: { compact: true }, maxPitch: 0, dragRotate: false });
-    s.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    s.pm = new PPMap({ map: s.map, profile: "search", focused: null });
-    s.map.on("load", () => renderSearch(true));
+    const s = st.search, map = window.BldgEdit && BldgEdit.state.map;
+    if (!map) return null;
+    if (s.pm && s.map === map) return s.pm;
+    s.map = map;
+    s.pm = new PPMap({ map, profile: "search", focused: null });
+    if (!map.loaded()) map.once("load", () => renderSearch(true));
     return s.pm;
   }
   function renderSearch(frame) {
     const s = st.search;
     if (!s) return;
     const d = s.data, pts = (d && d.points) || [];
-    setText($("#sv-count"), d ? `${pts.length} point${pts.length === 1 ? "" : "s"}` + (d.key ? ` · ${d.key.label}` : "") : "");
+    setText($("#si-pp-n"), pts.length ? String(pts.length) : "");
     const body = $("#sv-pp-rows");
     if (!d) body.replaceChildren(el("li", "empty", s.err || "Loading"));
-    else if (!pts.length) body.replaceChildren(el("li", "empty", "No pre-plan points"));
+    else if (!pts.length) body.replaceChildren(el("li", "empty", "None"));
     else body.replaceChildren(...pts.map((p) => {
       const r = row({ ...p, nearby: false }, () => s.pm, $("#sv-pp-form"), !canDo("dispatch"));
       if (!s.where && p.addr_label) r.append(el("span", "dim small", p.addr_label));
@@ -647,14 +646,9 @@ window.Preplan = (() => {
     if (!pm) return;
     pm.fixed = pts;
     pm.sync();
-    if (frame && s.map.loaded()) {
-      s.map.resize();
-      const at = pts.length ? null : d && d.point;
-      if (pts.length) {
-        const b = new maplibregl.LngLatBounds();
-        for (const p of pts) b.extend([p.lon, p.lat]);
-        s.map.fitBounds(b, { padding: 60, maxZoom: 18.5, duration: 0 });
-      } else if (at) s.map.jumpTo({ center: [at[1], at[0]], zoom: 18 });
+    // (bldg-edit.js frames the map on the building; an address with none: the hub's point for it)
+    if (frame && d && d.point && !(window.BldgEdit && BldgEdit.state.work) && s.map.loaded()) {
+      s.map.jumpTo({ center: [d.point[1], d.point[0]], zoom: 18 });
     }
   }
   function searchAdd() {
@@ -664,7 +658,11 @@ window.Preplan = (() => {
     edit({ map: s.pm, host: $("#sv-pp-form"), ctx: { where: s.where }, center: at ? [at[1], at[0]] : null, done: () => loadSearch() });
   }
   function closeSearch() {
-    if (st.search) { st.search.seq++; if (st.edit && st.edit.map === st.search.pm) cancelEdit(); }
+    if (st.search) {
+      st.search.seq++;
+      if (st.edit && st.edit.map === st.search.pm) cancelEdit();
+      if (st.search.pm) { st.search.pm.fixed = []; st.search.pm.sync(); }
+    }
     if (window.PreplanDocs) PreplanDocs.closeSearch();
   }
 
@@ -675,7 +673,6 @@ window.Preplan = (() => {
   if (window.cad && cad.hooks) cad.hooks.push(() => { for (const m of maps) if (m.box && m.box.gen !== pstate().gen) m.viewport(); });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) cancelEdit(); });
   if ($("#sv-pp-add")) $("#sv-pp-add").addEventListener("click", searchAdd);
-  if ($("#sv-pp-csv")) $("#sv-pp-csv").href = "/api/cad/preplan.csv";
   const editing = () => !!st.edit;                      // placing or moving a point: the map is the editor's
   return { ...api_, card, search, closeSearch, edit, cancelEdit, editing };
 })();

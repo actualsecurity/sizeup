@@ -21,6 +21,8 @@ window.AddrHistory = (() => {
   const OPEN_KEY = "sizeup.cad.hereOpen";
   const CATS = { hazard: "Hazard", access: "Access/Knox", medical: "Medical/O2", animals: "Animals", hoarding: "Hoarding", other: "Other" };
   const PRIO = { 1: "High", 2: "Normal", 3: "Low" };
+  // a note is titled by its kind; one without ("Other") is a site note
+  const title = (c) => (c && c !== "other" ? CATS[c] || c : "Site note");
   const st = { iid: null, sig: "", here: null, seq: 0, open: remembered(), notesSig: "", hereSig: "", readonly: true, inc: null };
 
   function remembered() {
@@ -103,7 +105,7 @@ window.AddrHistory = (() => {
   }
   function noteRow(n, inc) {
     const row = el("div", `pn p${n.priority}` + (n.ack ? " seen" : ""));
-    const cat = el("span", `chip pn-cat ${n.category}`, CATS[n.category] || n.category);
+    const cat = el("span", `chip pn-cat ${n.category}`, title(n.category));
     const text = el("span", "pn-text", n.text);
     const meta = [n.priority === 1 ? "High" : "", `${n.author_name || who(n.updated_by) || "?"} ${day(n.updated_at)}`].filter(Boolean).join(" · ");
     const m = el("span", "pn-meta dim small", meta);
@@ -128,7 +130,7 @@ window.AddrHistory = (() => {
       b.addEventListener("click", () => ack(n, inc));
       row.append(b);
     }
-    if (!st.readonly) row.append(UI.menu.button(`Address note: ${CATS[n.category] || ""}`, () => [
+    if (!st.readonly) row.append(UI.menu.button(`${title(n.category)}: on this call`, () => [
       { label: "Edit", run: () => noteForm($("#d-premise-form"), { note: n }, reload) },
       { label: "Expire", hint: "no longer shown", run: () => expire(n, reload) },
     ], { key: `pn:${n.id}` }));
