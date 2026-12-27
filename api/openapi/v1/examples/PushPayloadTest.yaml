@@ -16,6 +16,7 @@ sizeup:
   rev: 1
   phase: new
   at: 1767225600.0
+  sent_at: 1767225600.412
   expires_at: 1767226200.0
   drill: false
   test: true

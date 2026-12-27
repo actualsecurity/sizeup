@@ -29,6 +29,7 @@ def test_an_admin_ticks_the_rigs_a_person_drives(on, browser):  # noqa: F811
     on.cad.store.rev += 1
     pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
     drives = pg.locator(".s-drives")
+    assert drives.locator("legend").inner_text() == "Rigs this user is on the drivers list for"
     for unit in ("U93", "E91"):
         drives.get_by_label(unit, exact=True).check()
         pg.wait_for_function(f"(S.data.driver_lists.lists[{jordan(on)}] || []).includes('{unit}')")

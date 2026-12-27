@@ -166,7 +166,7 @@ def test_a_correction_and_the_close_replace_it_silently(hub):
     iid = hub.call()
     hub.tick()
     hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
     hub.tick()
     (_, first, _), (_, changed, a2), (_, ended, a3) = hub.sns.sent
@@ -269,7 +269,7 @@ def test_the_phone_ringing_then_the_call(hub):
     hub.tick()
     pid = hub.cad.store.one("SELECT id FROM prealerts")["id"]
     pa.dismiss(pid, {"operator": "Jordan Sample", "reason": "a sales call"})
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     (_, ring, _), (_, gone, _) = hub.sns.sent
     assert ring["aps"]["alert"] == {"title": "Possible call", "body": "Station phone ringing"}
     assert ring["aps"]["interruption-level"] == "critical"
@@ -399,7 +399,7 @@ def test_a_card_edited_during_the_send_sounds_once_then_updates_silently(hub):
         hub.svc.tick()
     hub.sns.during = edit
     hub.tick()
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     assert bodies(hub) == ["12 Example St", "14 Example St"] and sounds(hub) == [True, False]
 
 
@@ -819,6 +819,7 @@ def test_a_flapping_call_stops_updating_but_still_ends(hub):
     hub.phone()
     iid = hub.call()
     hub.tick()
+    hub.clock.t += service.QUIET_AFTER_LOUD_S
     for n in range(service.MAX_REVS + 5):
         raw(hub, "UPDATE incidents SET address = ? WHERE id = ?", (f"{20 + n} Example St", iid))
         hub.tick()
@@ -1062,7 +1063,7 @@ def test_an_ending_never_sounds(hub):
     done = hub.cad.store.lists.disposition_codes[0]
     hub.tick()
     hub.cad.store.close(iid, done, operator="x")
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     hub.sns.fail = [sns.SnsError("Throttling", "x")]
     hub.tick(rule.RESOUND_S)
     hub.cad.store.reopen(iid, operator="x")
@@ -1269,13 +1270,13 @@ def test_a_card_on_the_wire_holds_only_that_phone(hub):
     hung = out.pop(0)
     hub.cad.store.dismiss(card, operator="x", into=call)
     hub.sns.sent.clear()
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     assert len(out) == 1                              # d1 is sent the call now
     out.pop(0)()
     hub.tick(30)
     assert out == []                                  # d2 waits for its own
     hung()
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     out.pop(0)()
     assert len(loud(hub)) == 1                        # (d2's card: it arrived once, and the call is silent to it)
 
@@ -1702,7 +1703,7 @@ def test_a_critical_mayday_waits_at_apple_no_longer_than_its_4_hours_and_the_all
     mayday(hub)
     hub.tick()
     clear(hub)
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     (_, first, a), (_, done, b) = hub.sns.sent
     assert first["aps"]["interruption-level"] == "critical" and first["sizeup"]["expires_at"] <= heard + rule.HOLD_S + 5
     ident = "AWS.SNS.MOBILE.APNS.COLLAPSE_ID"
@@ -1856,7 +1857,7 @@ def test_an_open_calls_alert_can_be_answered_only_while_the_hub_takes_answers(hu
     assert categories(hub) == [None]                   # `responders` off: no button the hub would refuse
     hub.svc.respond = lambda: True
     hub.cad.store.update_incident(first, {"address": "14 Example St"}, "x")
-    hub.tick()
+    hub.tick(service.QUIET_AFTER_LOUD_S)
     assert categories(hub)[-1] == "call" and "sound" not in hub.sns.sent[-1][1]["aps"]
     mayday(hub)
     hub.tick()
