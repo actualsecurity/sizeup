@@ -3315,7 +3315,7 @@ class Cad:
             kept = [a for a in kept if not (now and same_place(a["label"], now))]
             fill["geo_alts"] = json.dumps(json.loads(fill.get("geo_alts") or "[]") + kept) if kept \
                 or fill.get("geo_alts") else ""
-        return self.store.update_incident(old["id"], fill, log=False)
+        return self.store.update_incident(old["id"], fill, log=False, announce=False, unheard=True)
 
     def page_card(self, monitor_id: str, pages) -> dict | None:
         """The event a monitor incident's page is on (from_monitor's ways of finding it), None for none."""
@@ -3519,7 +3519,8 @@ class Cad:
                 fill = {"subtype": named[0], "type_note": ""}
         if fill and cur["status"] in ("queued", "pending", "active") and "type" not in self.sources.manual(iid):
             try:
-                self.store.update_incident(iid, fill, operator="Paging", log=False, by="radio")
+                self.store.update_incident(iid, fill, operator="Paging", log=False, by="radio", announce=False,
+                                           unheard=True)
             except (CadError, ValueError):
                 pass
 

@@ -1787,14 +1787,15 @@ class Store:
              "address_raw", "location_qualifier", "address_alert")
 
     def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False,
-                        by: str = "", worse: dict | None = None, announce: bool = True) -> dict:
+                        by: str = "", worse: dict | None = None, announce: bool = True, unheard: bool = False) -> dict:
         """Edit an event's facts. A new TYPE/SUBTYPE re-sorts it emergency / non-emergency from the
         lists unless the same edit sets emergency itself. Never its status (the admin, 2026-11-25: "editing an
         incident should leave its status alone"): accept, close and reopen are their own actions.
         quiet: the record put right, not a live change: its line labelled QUIET_EDIT. A closed event is edited only
         quietly (Quiet edit: it stays closed, its line labelled AFTER_CLOSE); a dismissed page not at all.
         A type that makes the call worse is announced with it (cad/worse.py; never quiet, never with announce False).
-        worse: the steps a page's words already made it worse by; by: county | radio for an automatic change."""
+        worse: the steps a page's words already made it worse by; by: county | radio for an automatic change.
+        unheard: a type a second reading filled in, which the phones were not told."""
         inc = self.incident(iid)
         closed = inc["status"] == "closed"
         if inc["status"] not in OPEN and not (closed and quiet):
@@ -1841,11 +1842,13 @@ class Store:
             return inc
         with self.tx() as db:
             worse_mod.seen(db, iid, had, now)             # what it was before counts as said
+            if unheard and retyped:
+                worse_mod.unheard(db, iid, t, s, now)
             if retyped and announce and not by and inc["type"]:
                 worse_mod.corrected(db, iid, now)         # a person put it right
             # decided and written in this one transaction: two hubs, or two threads, never both
             found = {**(worse_mod.type_steps(t, s) if retyped and may else {}), **(worse or {})}
-            got = worse_mod.newly(self, inc, found, t, person=not by) if found else {}
+            got = worse_mod.newly(self, inc, found, t, by) if found else {}
             if changes:
                 db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
                            (*changes.values(), iid))
@@ -1892,7 +1895,8 @@ class Store:
                 self._event(db, iid, "edit", f"Until {_when(passed, now)} (passed) cleared: now a non-emergency event",
                             operator)
             if got:
-                worse_mod.record(self, db, inc, got, now, by, operator, (t, s))
+                worse_mod.record(self, db, inc, got, now, by, operator, (t, s),
+                                 sounded=changes.get("emergency") == 1 and not inc["emergency"])
         return self.incident(iid)
 
     def accept(self, iid: int, operator: str = "") -> dict:

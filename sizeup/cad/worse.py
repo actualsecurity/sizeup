@@ -13,9 +13,11 @@ console (static/cad.js, radio.js).
                leaves nothing behind. A person correcting the type clears them for what is said after
     once       each page is read once (worse_pages): a reread, a picked or a second reading never sounds. Computed and
                written in one transaction
-    never      a closed call, a notice, a drill, another department's call (by its type and address), a card with no
-               type yet, a page that is old (a replay, a backlog) or heard badly (stt_quality)
-    quietly    the county's type changing later than LATE_S after the call: the console and the card, no phone alert
+    never      a closed call, a notice, a drill, another department's call (by its type and address), a page that is old
+               (a replay, a backlog) or heard badly (stt_quality)
+    phones     what the console showed and what the phones were told are kept apart. The county's type changing later
+               than LATE_S after the call is shown only (no phone alert), so is a type a second reading filled in: a page
+               saying it after that still sounds
 
 Nothing here sends anything, and nothing goes to ntfy."""
 from __future__ import annotations
@@ -45,9 +47,10 @@ CREATE TABLE IF NOT EXISTS incident_worse (
   step TEXT NOT NULL,                   -- STEPS
   at REAL NOT NULL,
   label TEXT NOT NULL DEFAULT '',
-  told INTEGER NOT NULL DEFAULT 0,      -- announced (0: only said by the first alert, or a card folded in)
+  told INTEGER NOT NULL DEFAULT 0,      -- announced on the console
   undone_at REAL,                       -- a person took the announcement back
-  phone INTEGER NOT NULL DEFAULT 1,     -- 0: announced on the console only
+  heard INTEGER NOT NULL DEFAULT 1,     -- the phones know it (their first alert, or an announcement)
+  phone_at REAL,                        -- when an announcement sounded them
   src INTEGER,                          -- the page card it came over from (a merge), else NULL
   cleared_at REAL,                      -- a person corrected the type since
   PRIMARY KEY (incident_id, step))""",
@@ -205,19 +208,22 @@ def follow(typ: str, sub: str, new: dict, said: str = "") -> tuple[str, str] | N
     return None
 
 
-def known(store, inc: dict, person: bool = False) -> set[str]:
-    """The steps the call already has: its type's, and those announced or said by its first alert. person: for a
-    person's own change, those a correction cleared too."""
+def known(store, inc: dict, by: str = "") -> set[str]:
+    """The steps the call already has: its type's, and those announced or said by its first alert. by "" (a person's
+    own change): those a correction cleared too. by a page or the county: not those the phones were never told."""
     out = set(type_steps(inc["type"], inc["subtype"]))
-    rows = store.q("SELECT step, cleared_at FROM incident_worse WHERE incident_id = ?", (inc["id"],))
-    return out | {r["step"] for r in rows if person or r["cleared_at"] is None}
+    rows = store.q("SELECT step, cleared_at, heard FROM incident_worse WHERE incident_id = ?", (inc["id"],))
+    out |= {r["step"] for r in rows if not by or r["cleared_at"] is None}
+    if by:
+        out -= {r["step"] for r in rows if r["cleared_at"] is None and not r["heard"]}
+    return out
 
 
 def ours(store, inc: dict, typ: str) -> bool:
     """A call of ours, not a notice or a drill: what may be announced. By its type and address; only a card with no
     town goes by its "mutual aid" mark."""
     from sizeup.cad.sources import own_towns
-    if inc["status"] not in OPEN or not inc["type"] or inc["type"] in NEVER_TYPES or typ in NEVER_TYPES:
+    if inc["status"] not in OPEN or inc["type"] in NEVER_TYPES or typ in NEVER_TYPES:
         return False
     town = store.lists.event_town(inc)
     if town:
@@ -228,11 +234,11 @@ def ours(store, inc: dict, typ: str) -> bool:
     return not store.notice(inc["id"])
 
 
-def newly(store, inc: dict, found: dict, typ: str, person: bool = False) -> dict[str, str]:
+def newly(store, inc: dict, found: dict, typ: str, by: str = "") -> dict[str, str]:
     """Of the steps found, the ones that make this open call worse, in STEPS' order. typ: the type it would now have."""
     if not found or not ours(store, inc, typ):
         return {}
-    have = known(store, inc, person)
+    have = known(store, inc, by)
     return {k: found[k] for k in STEPS if k in found and k not in have
             and (k not in ("gas", "explosion") or inc["type"] in ALARM_OR_INVEST)}
 
@@ -258,11 +264,19 @@ def first_alert(db, iid: int, typ: str, sub: str, remarks: str, at: float) -> No
     seen(db, iid, found, at)
 
 
+def unheard(db, iid: int, typ: str, sub: str, at: float) -> None:
+    """A second reading gave the card this type, silently: the phones were not told it."""
+    for step, said in type_steps(typ, sub).items():
+        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told, heard) VALUES "
+                   "(?, ?, ?, ?, 0, 0)", (iid, step, at, said))
+
+
 def merged(db, card: int, into: int, typ: str, sub: str, at: float) -> None:
     """A page card folded into a call: what it said the phones heard with it."""
+    db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told, heard, src) SELECT ?, step, at, "
+               "label, 0, heard, ? FROM incident_worse WHERE incident_id = ? AND cleared_at IS NULL AND undone_at IS NULL",
+               (into, card, card))
     seen(db, into, type_steps(typ, sub), at, src=card)
-    db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told, src) SELECT ?, step, at, label, 0, "
-               "? FROM incident_worse WHERE incident_id = ? AND cleared_at IS NULL AND undone_at IS NULL", (into, card, card))
 
 
 def corrected(db, iid: int, at: float) -> None:
@@ -271,16 +285,27 @@ def corrected(db, iid: int, at: float) -> None:
     db.execute("INSERT OR REPLACE INTO incident_worse_fixed (incident_id, at) VALUES (?, ?)", (iid, at))
 
 
-def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, after: tuple[str, str]) -> None:
+def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, after: tuple[str, str],
+           sounded: bool = False) -> None:
     """Inside the transaction that changes the call: the announcement, the upgrade, its timeline line and, for an
-    automatic one (by: county | radio), its one-click undo. after: the type the call has now."""
-    iid, said = inc["id"], label(new)
-    phone = not (by == "county" and at - inc["created_at"] > LATE_S)
-    for step in new:
-        db.execute("INSERT OR REPLACE INTO incident_worse (incident_id, step, at, label, told, phone) VALUES "
-                   "(?, ?, ?, ?, 1, ?)", (iid, step, at, said, int(phone)))
+    automatic one (by: county | radio), its one-click undo. after: the type the call has now. sounded: the change made it
+    an emergency, which sounds by itself. A step the console already showed only sounds the phones."""
+    iid = inc["id"]
+    phone = sounded or not (by == "county" and at - inc["created_at"] > LATE_S)
+    shown = {r[0] for r in db.execute("SELECT step FROM incident_worse WHERE incident_id = ? AND told = 1 AND phone_at "
+                                      "IS NULL AND cleared_at IS NULL AND undone_at IS NULL", (iid,))}
     if phone:
+        for step in set(new) & shown:
+            db.execute("UPDATE incident_worse SET phone_at = ?, heard = 1, label = ? WHERE incident_id = ? AND step = ?",
+                       (at, label(new), iid, step))
         db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, at))
+    fresh = {k: v for k, v in new.items() if k not in shown}
+    if not fresh:
+        return
+    said = label(fresh)
+    for step in fresh:
+        db.execute("INSERT OR REPLACE INTO incident_worse (incident_id, step, at, label, told, heard, phone_at) VALUES "
+                   "(?, ?, ?, ?, 1, ?, ?)", (iid, step, at, said, int(phone), at if phone else None))
     text = f"Now: {said}"
     store._event(db, iid, "auto" if by else "edit", text, operator, at=at)
     eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -292,12 +317,14 @@ def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, a
 
 
 def told(store, ids: list[int], phone: bool = False) -> dict[int, dict]:
-    """{event id: {at, label}}: the latest announcement standing on each of those (phone: that the phones are told)."""
+    """{event id: {at, label}}: the latest announcement standing on each of those (phone: the one that sounded the
+    phones, when it did)."""
     if not ids:
         return {}
-    rows = store.q("SELECT incident_id, at, label FROM incident_worse WHERE told = 1 AND undone_at IS NULL AND "
-                   "cleared_at IS NULL AND (phone = 1 OR ? = 0) AND incident_id IN (SELECT value FROM json_each(?)) "
-                   "ORDER BY at", (int(phone), json.dumps(list(ids))))
+    when = "phone_at" if phone else "at"
+    rows = store.q(f"SELECT incident_id, {when} AS at, label FROM incident_worse WHERE told = 1 AND {when} IS NOT NULL AND "
+                   "undone_at IS NULL AND cleared_at IS NULL AND incident_id IN (SELECT value FROM json_each(?)) "
+                   f"ORDER BY {when}", (json.dumps(list(ids)),))
     return {r["incident_id"]: {"at": r["at"], "label": r["label"]} for r in rows}
 
 
@@ -373,7 +400,7 @@ def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -
     iid = inc["id"]
     if store.one("SELECT 1 AS x FROM page_merges WHERE card_id = ? AND nested = 1", (iid,)):
         return                     # (a card shown inside another call: not surely its own words)
-    new = newly(store, inc, found, inc["type"])
+    new = newly(store, inc, found, inc["type"], by)
     if not new:
         return
     fields: dict = {}

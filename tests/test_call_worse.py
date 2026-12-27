@@ -451,31 +451,94 @@ def test_a_county_type_change_after_an_hour_is_shown_and_not_sounded(tmp_path):
     rig, phones, iid = rig_of(tmp_path)
     county_says(rig, phones, "STRU", 3700)
     assert now_lines(rig, iid) == ["Now: Structure fire"]
-    assert rig.cad.state()["incidents"][0]["worse"]["label"] == "Structure fire"
-    assert len(sounds(phones)) == 1
+    shown = rig.cad.state()["incidents"][0]["worse"]
+    assert shown["label"] == "Structure fire" and len(sounds(phones)) == 1
 
 
-def test_the_same_page_read_again_never_sounds(tmp_path):
+def test_a_late_county_change_then_a_page_that_joins(tmp_path, monkeypatch):
+    monkeypatch.setattr(worse, "LATE_S", 30.0)                # (a page joins a call only minutes after it)
     rig, phones, iid = rig_of(tmp_path)
-    say(rig, phones, CO_PAGE, 100)
-    inc = rig.monitor.incidents[-1]
-    for _ in ("reread", "picked"):
-        inc.page_text[-1] = FIRE_PAGE
-        inc.picked = True
-        rig.cad.from_monitor(inc)
-        phones.tick(), phones.tick()
-    assert len(sounds(phones)) == 1 and now_lines(rig, iid) == []
+    county_says(rig, phones, "STRU", 100)
+    assert now_lines(rig, iid) == ["Now: Structure fire"] and len(sounds(phones)) == 1
+    shown = rig.cad.state()["incidents"][0]["worse"]
+    say(rig, phones, FIRE_PAGE, 200)                         # the phones were not told: a page saying it still sounds
+    assert len(sounds(phones)) == 2 and sounds(phones)[-1]["aps"]["alert"]["title"] == "Now: Working fire"
+    assert now_lines(rig, iid) == ["Now: Structure fire"]     # the console had it: no second line, no second tone
+    assert rig.cad.state()["incidents"][0]["worse"]["at"] == shown["at"]
+    say(rig, phones, FIRE_PAGE, 230, "p2")
     restart(rig, phones, tmp_path)
-    rig.cad.from_monitor(inc)
-    assert now_lines(rig, iid) == []
+    say(rig, phones, FIRE_PAGE, 260, "p3")
+    assert len(sounds(phones)) == 2
 
 
-def test_a_card_getting_its_first_type_is_not_worse(tmp_path):
+def untyped(tmp_path, words="respond"):
     rig, phones, _ = rig_of(tmp_path, county=False)
-    iid = say(rig, phones, page("respond"), 10)["id"]
-    assert card(rig, iid)["type"] == ""
+    iid = say(rig, phones, page(words), 10)["id"]
+    assert card(rig, iid)["type"] == "" or words != "respond"
+    assert len(sounds(phones)) == 1
+    return rig, phones, iid
+
+
+def test_another_page_on_a_card_with_no_type_sounds_once(tmp_path):
+    rig, phones, iid = untyped(tmp_path)
     say(rig, phones, page("a working structure fire"), 70, "p2")
-    assert now_lines(rig, iid) == [] and len(sounds(phones)) == 1
+    assert card(rig, iid)["type"] == "STRU" and now_lines(rig, iid) == ["Now: Working fire"] and len(sounds(phones)) == 2
+    say(rig, phones, page("a working structure fire"), 90, "p3")
+    assert len(sounds(phones)) == 2
+
+
+@pytest.mark.parametrize("county_type", ["STRU", "INVEST/CO-NO"])
+def test_the_countys_first_type_on_a_card_with_no_type(tmp_path, county_type):
+    rig, phones, iid = untyped(tmp_path)
+    rig.at(40)
+    rig.feed.put("A1", type=county_type, location=AT, units=UNITS, times={"dispatched": T0 + 10})
+    rig.poll()
+    phones.tick(), phones.tick()
+    assert card(rig, iid)["type"] == county_type.split("/")[0]
+    fire = county_type == "STRU"
+    assert len(sounds(phones)) == 1 + fire and len(now_lines(rig, iid)) == fire
+
+
+def read_again(rig, phones, words):
+    inc = rig.monitor.incidents[-1]
+    inc.page_text[-1], inc.incident_type, inc.category = page(words), "Structure fire", "fire"
+    rig.cad.from_monitor(inc)
+    phones.tick(), phones.tick()
+
+
+def test_the_same_page_read_again_on_a_card_with_no_type_is_silent_and_the_next_one_sounds(tmp_path):
+    rig, phones, iid = untyped(tmp_path)
+    read_again(rig, phones, "a working structure fire")
+    assert card(rig, iid)["type"] == "STRU" and len(sounds(phones)) == 1 and now_lines(rig, iid) == []
+    say(rig, phones, page("a working structure fire"), 70, "p2")
+    assert len(sounds(phones)) == 2 and len(now_lines(rig, iid)) == 1
+
+
+def test_the_countys_first_type_after_a_second_reading_filled_it(tmp_path):
+    rig, phones, iid = untyped(tmp_path)
+    read_again(rig, phones, "a working structure fire")
+    rig.at(40)
+    rig.feed.put("A1", type="STRU", location=AT, units=UNITS, times={"dispatched": T0 + 10})
+    rig.poll()
+    phones.tick(), phones.tick()
+    assert len(sounds(phones)) == 2 and len(now_lines(rig, iid)) == 1
+
+
+def test_a_first_page_that_said_it_with_no_type_is_not_heard_twice(tmp_path):
+    rig, phones, _ = rig_of(tmp_path, county=False)
+    rig.at(10)
+    got = rig.monitor.on_page("p1", ["Port Chester FD"], parse(page("respond")), at=T0 + 10)
+    got.page_text[0] = page("a second alarm")                   # said, and no type from it
+    iid = rig.cad.from_monitor(got)["id"]
+    phones.tick()
+    assert card(rig, iid)["type"] == ""
+    say(rig, phones, page("a second alarm"), 70, "p2")
+    assert len(sounds(phones)) == 1 and now_lines(rig, iid) == []
+
+
+@pytest.mark.parametrize("words", ["possibly not breathing", "cpr instructions being given"])
+def test_breathing_as_the_dispatcher_says_it(words):
+    assert "arrest" in worse.word_steps(page(words))
 
 
 # -- the rest of the call ------------------------------------------------------------------------------------------------

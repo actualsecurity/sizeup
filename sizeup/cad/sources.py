@@ -3048,6 +3048,9 @@ class Sources:
                 # changed to one that names none of ours clears it (the line below says so)
                 sub, note = inc["subtype"], inc["type_note"]
             differs = bool(typ) and (typ, sub) != (inc["type"], inc["subtype"])
+            if auth and typ and not differs and prev is None and not created and "type" not in hand:
+                # its first word on a card a second reading had typed: the phones are told now
+                worse_mod.apply(self.cad, inc, worse_mod.type_steps(typ, sub), "county", label)
             if auth and differs and "type" in hand:
                 notes.append((now, f"{label}: type {new['type']} (kept the type set by hand)"))
                 if not created and new["type"] != old["type"]:      # worse: said, the type still the person's
