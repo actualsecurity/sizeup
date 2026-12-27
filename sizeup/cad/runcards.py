@@ -410,22 +410,28 @@ def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None
             "full": next((s[ALL] for s in c["slots"] if s.get(ALL)), ""), "remarks": c.get("remarks", "")}
 
 
-# "CO alarm negative symptoms" / "no symptoms" / "with symptoms", on from_page's normalised text: the negatives are taken
-# out first, and any mention of symptoms left is a positive one ("negative symptoms ... now one with symptoms")
-CO_NO_SYMPTOMS = re.compile(r" (?:(?:no|nobody|none|not|negative|without|denies|denying)(?: (?:one|is|are|anyone|any|"
-                            r"other|reported|patients?|persons?|occupants?|residents?|co|signs?|or|and|of|for|with|"
-                            r"reporting|having|experiencing)){0,4} (?:symptoms|symptomatic)|symptoms negative|"
-                            r"asymptomatic|unknown symptoms|symptoms unknown)(?= )")
-CO_SYMPTOMS = re.compile(r" (?:symptoms|symptomatic) ")
-CO_UNKNOWN = re.compile(r" (?:unknown symptoms|symptoms unknown)(?= )")
+# "CO alarm negative symptoms" / "no symptoms" / "with symptoms". A negation counts only directly before the symptoms
+# word, in the same clause, and alone ("not negative symptoms" is none); every other mention of symptoms is a positive one
+_NOT = r"(?:no|nobody|none|not|negative|without|denies|denying)"
+CO_NEGATED = re.compile(rf"\b{_NOT}(?: (?:one|is|are|has|have|any|anyone|other|reported|reporting|having|experiencing|with|"
+                        r"for|of|co|patients?|persons?|occupants?|residents?|signs? (?:or|and|of)))* $")
+CO_MENTION = re.compile(r"\b(?:a?symptomatic|symptoms( negative$)?)\b")
 
 
-def co_symptoms(t: str) -> str:
-    """"CO-YES", "CO-NO" or "" (not said) from from_page's normalised text. Any positive statement wins."""
-    rest, no = CO_NO_SYMPTOMS.subn(" |", t)
-    if CO_SYMPTOMS.search(rest):
-        return "CO-YES"
-    return "CO-NO" if no > len(CO_UNKNOWN.findall(t)) else ""
+def co_symptoms(text: str) -> str:
+    """"CO-YES", "CO-NO" or "" (no word of symptoms) from a page's words. Any positive mention wins."""
+    no = False
+    for clause in re.split(r"[,.;:!?]+", (text or "").lower()):
+        clause, at = " ".join(clause.split()), 0
+        for m in CO_MENTION.finditer(clause):
+            before, at = clause[at:m.start()], m.end()
+            neg = CO_NEGATED.search(before)
+            said = before[:neg.start()] if neg else before
+            negations = bool(neg) + bool(m.group(1)) + m.group(0).startswith("asymptomatic")
+            if negations != 1 or re.search(rf"\b{_NOT}\b", said):
+                return "CO-YES"
+            no = True
+    return "CO-NO" if no else ""
 
 
 CO_TYPE, CO_SUBTYPES = "INVEST", ("CO-NO", "CO-YES")
@@ -468,7 +474,7 @@ def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, s
             return "ALARM", "COMM", ""
         return "ALARM", "", "commercial or residential not stated on the page"
     if incident_type == "CO alarm":
-        if said := co_symptoms(t):                # said of the people there: the county's own two types
+        if said := co_symptoms(text):             # said of the people there: the county's own two types
             return "INVEST", said, ""
         if premises := co_premises(t):
             return "ALARM", premises, ""
