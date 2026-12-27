@@ -606,7 +606,7 @@ class Want:
 class Stream:
     __slots__ = ("sid", "kind", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
                  "emergency", "chunks", "bytes", "secs", "next_seq", "first_seq", "gaps", "end", "ended_at", "last_at",
-                 "station", "closed", "closed_at", "born", "taken", "until", "t0")
+                 "station", "closed", "closed_at", "born", "taken", "until")
 
     def __init__(self, sid: str, kind: str, channel: str, station: str):
         self.sid, self.kind, self.channel, self.station = sid, kind, channel, station
@@ -631,7 +631,6 @@ class Stream:
         self.born = 0.0                  # when this hub first saw it (#1027)
         self.taken = 0                   # chunks taken
         self.until = 0.0                 # the air time its chunks reach (#1394)
-        self.t0 = 0.0                    # ... and begin: a stream that started late has the key-up as its `start`
 
 
 class Relay:
@@ -1151,7 +1150,6 @@ class Relay:
             self.total += len(line)
             st.next_seq = seq + 1
             st.until = max(st.until, float(t0) + ms / 1000)
-            st.t0 = st.t0 or float(t0)
             st.last_at = now
             if not st.start:
                 st.start = float(t0)

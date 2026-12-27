@@ -397,7 +397,7 @@ class Body:
         if self.listen.sent is not None:
             for sid, st, *_ in events:
                 if st is not None:
-                    self.listen.sent.stream(sid, st.channel, st.t0 or st.start, st.until)
+                    self.listen.sent.stream(sid, st.channel, st.start, st.until)
         return events
 
     def _lines(self, events: list, channels: dict) -> list:

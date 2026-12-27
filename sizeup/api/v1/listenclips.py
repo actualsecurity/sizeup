@@ -66,7 +66,7 @@ class Sent:
 
     def __init__(self, after: float):
         self.after = after                        # only a transmission that ended after this (the hub's clock)
-        self.spans: dict[str, list] = {}          # sid -> [channel, its audio from here, sent up to here (0: no audio)]
+        self.spans: dict[str, list] = {}          # sid -> [channel, its start, sent up to here (0: no audio)]
         self.ids: dict[str, float] = {}           # the recordings named, or found heard -> when each ended
         self.forgot = 0.0                         # a span up to here was let go early: nothing as old is named
 
@@ -86,13 +86,12 @@ class Sent:
 
     def from_s(self, row: dict, channel: str, sending) -> float | None:
         """Where the app plays this row of `channel` from, and it is then taken as named; None: not now (heard live,
-        named before, or a stream still sending covers it). sending(sid): more of that stream is to come. One whose audio
-        was sent only from over COVERED_S in is named from 0: a line can't name just the first part."""
+        named before, or a stream still sending covers it). sending(sid): more of that stream is to come."""
         if row["id"] in self.ids or row["ended"] <= self.after or row["stop"] <= self.forgot:
             return None
         start, stop = row["start"], row["stop"]
         need = min(0.5, (stop - start) / 2)       # (a neighbour that only touches it is another transmission)
-        heard = begun = None
+        heard = None
         for sid, (on, began, until) in self.spans.items():
             if on != channel:
                 continue
@@ -105,8 +104,7 @@ class Sent:
             if more:
                 return None
             heard = until if heard is None else max(heard, until)
-            begun = first if begun is None else min(begun, first)
         self.ids[row["id"]] = row["ended"]
-        if heard is None or begun > start + COVERED_S:
+        if heard is None:
             return 0.0
         return None if stop <= heard + COVERED_S else round(max(0.0, heard - start), 2)
