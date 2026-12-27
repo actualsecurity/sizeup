@@ -72,6 +72,12 @@ FOLLOW_BETWEEN_S = 5.0            # ... their times at least this far apart
 FOLLOW_WENT_OUT_S = 180.0         # it left this long before or after the rig went out, at most
 FOLLOW_GAP_S = 120.0              # ... and was last seen near at most this long before the first fix away: else when
                                   # it left can't be told
+FOLLOW_ON_WAY_S = 2700.0          # (the rest: the rig choice's, follow.py) on the way, from the pick
+FOLLOW_PICK_S = 3600.0            # a pick that never reached "in the rig"
+FOLLOW_ASK_S = 900.0              # an unanswered question after leaving
+FOLLOW_APART_M = 300.0            # two phones in one rig too far apart
+FOLLOW_SCENE_M = 500.0            # from the call with the rig on scene
+FOLLOW_YES_M = 1000.0             # a yes given before the rig was out: from both its station and the call
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
 
@@ -108,6 +114,84 @@ def _alone(method):
     return held
 
 
+def _metres(pos: dict, houses: list) -> float:
+    """From the nearest of these [lon, lat]."""
+    return min(eta.haversine_km([pos["lon"], pos["lat"]], ll) for ll in houses) * 1000.0
+
+
+class Departures:
+    """A phone at a firehouse, and leaving it (#1384; the rig choice's too, follow.py). The runs of fixes are in memory
+    only: a departure this hub didn't see is none. key: whose run this is; who: the (person, device) it must stay."""
+
+    def __init__(self):
+        self.first: dict = {}          # key -> (*who, time): the first of a run of fixes at the firehouse
+        self.last_near: dict = {}      # ... the latest one near it
+        self.away: dict = {}           # ... the first of a run away from it
+
+    def forget(self, key) -> None:
+        for runs in (self.first, self.last_near, self.away):
+            runs.pop(key, None)
+
+    def drop(self, whose) -> None:
+        for runs in (self.first, self.last_near, self.away):
+            for key in [k for k, v in runs.items() if whose(v[:2])]:
+                del runs[key]
+
+    @staticmethod
+    def run(runs: dict, key, who: tuple, at: float, not_before: float) -> float | None:
+        """One more fix of a run: the run's first time once there are FOLLOW_FIXES (2) of them, else None."""
+        first = runs.get(key)
+        if (first is None or first[:2] != who or first[2] < not_before
+                or at - first[2] > mapview.POSITION_MAX_AGE_S):
+            runs[key] = (*who, at)
+            return None
+        # (the same fix sent again, its age worked out anew, is not a second one)
+        return first[2] if at - first[2] >= FOLLOW_BETWEEN_S else None
+
+    def seen(self, key, who: tuple, pos: dict, not_before: float, houses: list) -> float | None:
+        """Not seen at the firehouse yet: the time of the first of the fixes there, once that settles it."""
+        if _metres(pos, houses) > FOLLOW_AT_M:
+            self.first.pop(key, None)
+            return None
+        first = self.run(self.first, key, who, pos["at"], not_before)
+        if first is not None:
+            self.first.pop(key, None)
+            self.last_near[key] = (*who, pos["at"])
+        return first
+
+    def step(self, key, who: tuple, pos: dict, not_before: float, houses: list, mark: dict) -> tuple[dict, bool]:
+        """A phone already seen there: (its mark with `seen` and `left` as they now are, is it away)."""
+        at, metres = pos["at"], _metres(pos, houses)
+        if metres <= FOLLOW_AWAY_M:
+            gone = "left" in mark or key in self.away
+            self.last_near[key] = (*who, at)
+            self.away.pop(key, None)
+            if metres <= FOLLOW_AT_M and gone:                  # back: it has not left
+                mark = {**{k: v for k, v in mark.items() if k != "left"}, "seen": at}
+            return mark, False
+        left = self.run(self.away, key, who, at, not_before)
+        if left is None:
+            return mark, False
+        near = self.last_near.get(key)
+        if "left" not in mark and near and near[:2] == who and 0 <= left - near[2] <= FOLLOW_GAP_S:
+            mark = {**mark, "left": left}
+        return mark, True
+
+    @staticmethod
+    def counts(mark: dict, went: float | None) -> str | None:
+        """THE rule for whether a phone that is away from the firehouse counts as the rig's, and why; None: it doesn't.
+        went: when the rig went en route (None: not yet, or not the call to go by). Both ways here start with a phone
+        seen at the firehouse (`mark`); another way in belongs here.
+
+        "left_with_it"   the hub's own finding. Only an en route time says (on scene alone doesn't say when it left),
+                         read afresh each time: one entered later, and earlier than the phone got there, is late
+        "their_word"     their "I'm in the rig" (`tap`)"""
+        if (went is not None and "left" in mark and mark.get("seen", went + 1) <= went
+                and abs(mark["left"] - went) <= FOLLOW_WENT_OUT_S):
+            return "left_with_it"
+        return "their_word" if mark.get("tap") else None
+
+
 class Rigs:
     Refused = FixRefused          # for sizeup/api/v1, which imports nothing of the CAD
 
@@ -120,12 +204,9 @@ class Rigs:
         self._arrived: dict[str, float] = {}                # unit -> when its last fix arrived (our clock)
         self._jump: dict[str, dict] = {}                    # unit -> a refused jump, waiting for a second to agree
         self._forgot: dict[str, int] = {}                   # email -> how often dropped (a take() under way sees it)
-        self._near: dict[str, tuple] = {}                   # unit -> (the clear's time, email, fixes in a row at its station)
-        # unit -> (email, device, time): the first of a run of fixes at its firehouse, the latest one near it, and the
-        # first of a run away from it. In memory only: a departure this hub didn't see is none.
-        self._first: dict[str, tuple] = {}
-        self._last_near: dict[str, tuple] = {}
-        self._away: dict[str, tuple] = {}
+        self._near: dict[tuple, tuple] = {}                 # (unit, email) -> (the clear's time, fixes in a row at its station)
+        self._runs = Departures()                           # by unit, who: (email, device)
+        self.choice = None                                  # follow.Follow, with `response_location`
         self._done: tuple | None = None                     # (state_rev, {unit id: the clear's time}) as read from meta
         self._epoch = 0                                     # moves with every Settings change (prune): see keep()
         self._rows: tuple | None = None                     # (key, units by name, open incidents, clears, quarters)
@@ -332,6 +413,8 @@ class Rigs:
         u = units.get(unit)
         if unit not in ties or u is None or mapview.is_placeholder(u, self.cad.lists):
             return Sharing(False, "not_tied", None)
+        if self.choice is not None and self.choice.elsewhere(ties[unit][0], u["id"]):
+            return Sharing(False, "getting_other", None)
         role = self.cad.lists.role(u["status"])
         out = ties[unit][2]                                 # "not in the rig": off until another call
         if out and not self._moved_on(u["id"], int(out)):
@@ -458,16 +541,6 @@ class Rigs:
             return None
         return {**r, "out": r["enroute_at"] if r["enroute_at"] is not None else r["onscene_at"]}
 
-    def _run(self, runs: dict, unit: str, who: tuple, at: float, not_before: float) -> float | None:
-        """One more fix of a run: the run's first time once there are FOLLOW_FIXES (2) of them, else None."""
-        first = runs.get(unit)
-        if (first is None or first[:2] != who or first[2] < not_before
-                or at - first[2] > mapview.POSITION_MAX_AGE_S):
-            runs[unit] = (*who, at)
-            return None
-        # (the same fix sent again, its age worked out anew, is not a second one)
-        return first[2] if at - first[2] >= FOLLOW_BETWEEN_S else None
-
     def _arrive(self, unit: str, row: dict, pos: dict, not_before: float, now: float) -> bool:
         """Does the chosen device stand for the unit with this fix? Follows it from the firehouse until it does."""
         u = self._board(now)[0][unit]
@@ -479,47 +552,26 @@ class Rigs:
             return False
         if mark and mark.get("call") != a["assigned_at"]:       # another call before it ever counted
             mark = None
-        who, at, out = (row["email"], row["rig_phone"]), pos["at"], a["out"]
+        who = (row["email"], row["rig_phone"])
         houses = [f["ll"] for f in self.cad.firehouses if not u.get("station") or f["name"] == u["station"]]
         if not houses:
             return False
-        metres = min(eta.haversine_km([pos["lon"], pos["lat"]], ll) for ll in houses) * 1000.0
         if mark is None:
             self._mark_put(u["id"], None)                       # (an ended share's, or an earlier call's)
-            self._last_near.pop(unit, None)
-            self._away.pop(unit, None)
-            if metres > FOLLOW_AT_M:
-                self._first.pop(unit, None)
-                return False
-            first = self._run(self._first, unit, who, at, not_before)
+            self._runs.last_near.pop(unit, None)
+            self._runs.away.pop(unit, None)
+            first = self._runs.seen(unit, who, pos, not_before, houses)
             if first is not None:
-                self._first.pop(unit, None)
-                self._last_near[unit] = (*who, at)
                 self._mark_put(u["id"], {"who": row["id"], "device": row["rig_phone"], "unit": unit,
                                          "call": a["assigned_at"], "at": now, "counts": False, "seen": first})
             return False
-        if metres <= FOLLOW_AWAY_M:
-            gone = "left" in mark or unit in self._away
-            self._last_near[unit] = (*who, at)
-            self._away.pop(unit, None)
-            if metres <= FOLLOW_AT_M and gone:                  # back: it has not left
-                self._mark_put(u["id"], {**{k: v for k, v in mark.items() if k != "left"}, "seen": at})
+        now_mark, away = self._runs.step(unit, who, pos, not_before, houses, mark)
+        if now_mark != mark:
+            self._mark_put(u["id"], now_mark)
+        why = self._runs.counts(now_mark, a["enroute_at"]) if away and a["out"] is not None else None
+        if why is None:
             return False
-        left = self._run(self._away, unit, who, at, not_before)
-        if left is None:
-            return False
-        near = self._last_near.get(unit)
-        if "left" not in mark and near and near[:2] == who and 0 <= left - near[2] <= FOLLOW_GAP_S:
-            mark = {**mark, "left": left}
-            self._mark_put(u["id"], mark)
-        # by itself only with an en route time: on scene alone doesn't say when it left. Read afresh each time, so one
-        # entered later, and earlier than the phone got there, makes it late.
-        went = a["enroute_at"]
-        with_it = (went is not None and "left" in mark and mark.get("seen", went + 1) <= went
-                   and abs(mark["left"] - went) <= FOLLOW_WENT_OUT_S)
-        if out is None or not (with_it or mark.get("tap")):
-            return False
-        self._mark_put(u["id"], {**mark, "counts": True})
+        self._mark_put(u["id"], {**now_mark, "counts": True, "why": why})
         return True
 
     def _said(self, row: dict) -> None:
@@ -584,8 +636,12 @@ class Rigs:
         if share.reason == "returning":
             self._at_home(unit, email, pos, now)
         else:
-            self._near.pop(unit, None)
+            self._left_station(unit)
         return dict(pos)
+
+    def _left_station(self, unit: str) -> None:
+        for key in [k for k in self._near if k[0] == unit]:
+            del self._near[key]
 
     def _at_home(self, unit: str, email: str, pos: dict, now: float) -> None:
         """A device at its own station is in quarters, whatever the status says: on the way back, HOME_FIXES in a row
@@ -595,11 +651,11 @@ class Rigs:
         clear = clears.get(u["id"])
         home = next((f["ll"] for f in self.cad.firehouses if f["name"] == u.get("station")), None)
         if not clear or home is None or eta.haversine_km([pos["lon"], pos["lat"]], home) > mapview.AT_HOME_KM:
-            self._near.pop(unit, None)
+            self._near.pop((unit, email), None)
             return
-        was = self._near.get(unit)
-        n = was[2] + 1 if was and was[:2] == (clear["cleared_at"], email) else 1
-        self._near[unit] = (clear["cleared_at"], email, n)
+        was = self._near.get((unit, email))                 # per phone: two in one rig may take turns
+        n = was[1] + 1 if was and was[0] == clear["cleared_at"] else 1
+        self._near[unit, email] = (clear["cleared_at"], n)
         if n < HOME_FIXES:
             return
         with self._home:                                    # two rigs home at once: neither's mark is lost
@@ -610,7 +666,7 @@ class Rigs:
             self._done = None
         with self._lock:
             self._held.pop((unit, SOURCE), None)
-            self._near.pop(unit, None)
+            self._left_station(unit)
         self._mark_put(u["id"], None)
         raise FixRefused("not_sharing", f"{unit} is not sharing its location (in_quarters)")
 
@@ -653,8 +709,9 @@ class Rigs:
     def positions(self) -> dict[str, dict]:
         """unit -> its position: a fresh fix over a stale one, then the source order, then the newest. A fix that has
         aged out, or a sign-in's whose switch, tie or sharing is gone, is forgotten here."""
+        chosen = self.choice.positions() if self.choice is not None else {}
         if not self._held:
-            return {}
+            return chosen
         now = self.cad.clock()
         with self._lock:
             held = list(self._held.items())
@@ -679,7 +736,7 @@ class Rigs:
                         del self._held[key]
                         if key[1] == SOURCE:
                             self._jump.pop(key[0], None)
-        return {unit: pos for unit, (_, pos) in best.items()}
+        return {**chosen, **{unit: pos for unit, (_, pos) in best.items()}}
 
     def prune(self) -> None:
         """A Settings change (the switch, a tie, a person): what may no longer be shared goes now."""
@@ -703,7 +760,5 @@ class Rigs:
             for key in [k for k, v in self._held.items() if v[1] == email]:
                 del self._held[key]
                 self._jump.pop(key[0], None)
-                self._near.pop(key[0], None)
-            for runs in (self._first, self._last_near, self._away):
-                for unit in [u for u, v in runs.items() if v[0] == email]:
-                    del runs[unit]
+                self._near.pop((key[0], email), None)
+            self._runs.drop(lambda who: who[0] == email)

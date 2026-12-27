@@ -97,7 +97,7 @@ class ResponderService:
         except Exception:  # noqa: BLE001
             return
         failed = ""
-        for step in (self._settle, self._sweep, self.responders.work_out_circles, self._reconcile):
+        for step in (self._settle, self._sweep, self._follow, self.responders.work_out_circles, self._reconcile):
             try:
                 step()
             except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
@@ -111,6 +111,11 @@ class ResponderService:
         if rev != self._settled:
             self.responders.settle()
             self._settled = rev
+
+    def _follow(self) -> None:
+        follow = getattr(self.cad, "follow", None)
+        if follow is not None:
+            follow.turn()
 
     def _sweep(self) -> None:
         now = self.clock()
@@ -192,6 +197,14 @@ def get_responders(ctx, service, person, device):
 def put_response(ctx, service, person, device):
     iid = _incident(ctx)
     out = service.responders.set_response(person, device, iid, _body(ctx), _auto_answers(ctx))
+    follow = getattr(service.cad, "follow", None)
+    if follow is not None:
+        try:
+            mine = follow.my_rig(person, device)
+            if mine and mine["share"] and mine["incident_id"] == str(iid):
+                out = {**out, "my_rig": mine}            # so the app starts while it is still open (#1380)
+        except Exception as e:  # noqa: BLE001 - the rig's part never costs the answer
+            service.log(f"responders: my rig: {type(e).__name__}")
     return 200, {**out, "server_time": time.time()}
 
 

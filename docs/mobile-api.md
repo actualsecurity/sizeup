@@ -1502,7 +1502,7 @@ straight-line estimate.
 ### 6.2 Location from the rig choice (#1380)
 
 Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
-rig, stands for the rig as a tied phone does (6.1). **Spec only.**
+rig, stands for the rig as a tied phone does (6.1). The console's marker for people on the way is not built yet.
 
 **Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
 the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
@@ -1566,7 +1566,8 @@ asked. A phone that has been seen there is `in_rig` only once it is away from it
   only: on scene with none recorded never does this by itself). Not for one that got there after the rig had gone, or
   stayed (also when an en route time entered later shows it); and not for a departure the hub didn't see (more than 2
   minutes without a fix, or a handover in between);
-- or by the person's own `in_rig: true`, made after being seen there and once the rig is out.
+- or by the person's own `in_rig: true`, made after being seen there, and either once the rig is out or once the phone
+  is away (`left`: it answers the question, and feeds nothing until the unit shares).
 
 **The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
 `reason` not `standby`, no tap of theirs), the app raises a notification of its own, "You're shown as <rig>", with a
@@ -1582,6 +1583,9 @@ asked. A phone that has been seen there is `in_rig` only once it is away from it
   shares again (the status set right, or another call).
 
 A yes after that is the person's word: the same report is not held against them again.
+
+**A yes given before the rig is out** is looked at again when the unit is dispatched: a phone then more than 1 km from
+both its station and the call is not used and is asked again. A yes given with the rig out is taken as said.
 **"Are you in <rig>?"** (`ask: true`). The hub never guesses. Of a phone it has seen at the firehouse, it asks when:
 
 - the phone has left and no en route or on scene status came within 3 minutes, or the rig had been out longer than that
@@ -1612,7 +1616,8 @@ taken and for when the unit shares (`on_call`, `returning`, ended by two fixes a
 **Ends.** Before `in_rig`: not coming, to the scene, Undo (`withdrawn`), another rig (starts over), the call closed or
 dismissed, the rig out of service, `on_way` 45 minutes after the pick, and every phase 60 minutes after it.
 Once `in_rig`, those times and the call's close no longer apply (also while asked about another call): the rig's own
-ends above do, a changed answer, and "Not in the rig"; closing the call starts the way back.
+ends above do, a changed answer (saying they arrived is not one), and "Not in the rig"; closing the call starts the way
+back.
 Always: the sharing taken back, either switch off, the person deactivated, the phone signed out or revoked. When a
 choice no longer stands, `my_rig` is null and the position answer is `share` false.
 
@@ -1633,7 +1638,8 @@ and reaches no recommendation, unit status, route, arrival time or chronology. I
 **What is kept.** The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
 logs, activity, audit, the change log, pushes or machine feeds, and it is dropped when its phase ends. In `hub.sqlite`:
 the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the marks "seen at the firehouse" and
-"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends.
+"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends; what stays
+says only that it ended (rig, call, when), so that the same answer does not start it again.
 
 **Handover.** Choices, taps and two marks survive, "seen at the firehouse" and "in the rig" (person, phone, rig, call,
 since when); places do not. A deploy during a call does not ask the crew again: a phone marked in the rig is `in_rig`
@@ -1659,6 +1665,7 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_ASK_S` | 15 min | an unanswered question after leaving |
 | `FOLLOW_APART_M` | 300 m | two phones in one rig too far apart |
 | `FOLLOW_SCENE_M` | 500 m | from the call with the rig on scene |
+| `FOLLOW_YES_M` | 1 km | a yes given before the rig was out: from both its station and the call |
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
