@@ -11,7 +11,7 @@ from sizeup.cad.sources import PAGING
 from tests.test_alarms import tx as alarm_tx
 from tests.test_auto_release import WHO, by_hand, own_call, status, steps, undo, wait
 from tests.test_early_accept import on_call, restart
-from tests.test_full_department import PC, R, full, run, two_towns
+from tests.test_full_department import PAGE, PC, R, full, parse, run, two_towns
 from tests.test_incident_sources import T0
 
 pytestmark = pytest.mark.hand_dispatch_gate
@@ -599,3 +599,132 @@ def test_an_older_close_replayed_after_the_county_reopened_it_closes_nothing(rig
     rig.cad.source_event(closed)
     wait(rig, 300)
     assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
+
+
+# -- a queued county card from PCFD dispatching stays until a person takes it ------------------------------------------
+
+
+def queued_card(rig, came="pcfd", eid="A1", units=(), **kw) -> int:
+    """A county event left queued (no unit of ours and no page: nothing accepts it), come in under `came`."""
+    rig.mode(came)
+    rig.county(eid=eid, units=units, **kw)
+    iid = rig.iid(eid)
+    assert status(rig, iid) == "queued"
+    return iid
+
+
+def closed_text(rig, iid):
+    return rig.cad.state() and next(i for i in rig.cad.state()["incidents"] if i["id"] == iid).get("county_closed")
+
+
+def nags(rig, iid):
+    from sizeup.cad import reminders
+    cfg = reminders.config({"queued_on": True})
+    return [c for c in reminders.candidates(cfg, rig.cad.state()["incidents"], [], rig.cad.lists) if c["iid"] == iid]
+
+
+@pytest.mark.parametrize("came, at_close", [("pcfd", "pcfd"), ("pcfd", "60control"), ("60control", "pcfd")])
+def test_a_card_from_pcfd_dispatching_stays_when_the_county_closes_it(rig, came, at_close):
+    iid = queued_card(rig, came)
+    rig.at(100)
+    rig.mode(at_close)
+    assert nags(rig, iid)
+    county_close(rig)
+    restart(rig)
+    rig.mode("60control")
+    wait(rig, 1500)
+    assert status(rig, iid) == "queued" and closed_text(rig, iid) == T0 + 590 and not nags(rig, iid)
+    assert [t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if t.startswith("County closed ")]
+    county_opens(rig, 2000)                                 # the same event again: the same card, open
+    assert status(rig, iid) == "queued" and closed_text(rig, iid) is None and rig.iid() == iid and nags(rig, iid)
+    county_close(rig, 2100)                                 # closed again, under 60 Control now: it still stays
+    assert status(rig, iid) == "queued" and closed_text(rig, iid) == T0 + 2090
+
+
+def test_a_card_from_60_control_closed_under_it_goes_as_before(rig):
+    iid = queued_card(rig, "60control")
+    county_close(rig)
+    assert status(rig, iid) == "dismissed"
+
+
+def test_a_drop_off_never_takes_a_pcfd_card_off(rig):
+    iid = queued_card(rig)
+    rig.at(600)
+    rig.change_(closed=True, extra=GONE)
+    wait(rig, 3600)
+    assert status(rig, iid) == "queued" and closed_text(rig, iid) is None
+
+
+def test_a_persons_dismiss_still_takes_it_off(rig):
+    iid = queued_card(rig)
+    county_close(rig)
+    rig.cad.dismiss(iid, dict(WHO))
+    assert status(rig, iid) == "dismissed"
+
+
+@pytest.mark.parametrize("came, at_close", [("pcfd", "pcfd"), ("60control", "pcfd")])
+def test_accepting_it_later_sends_no_rigs_and_pushes_nothing_new(rig, came, at_close):
+    from sizeup.push import sources as push
+    iid = queued_card(rig, came, units=("E60", "R40"), kind="NOBODYS")   # ours listed, a type nobody maps
+    rig.at(100)
+    rig.mode(at_close)
+    county_close(rig)
+    rig.mode("60control")
+    rig.at(700)
+    sent: list = []
+    rig.cad.sources.on_new_feed = lambda *a: sent.append(a)
+    assert not push.dispatches(rig.cad, rig.clock.t, 0)          # nothing more is said of the card
+    rig.cad.accept(iid, {"type": "STRU", **WHO})
+    wait(rig, 1500)
+    assert status(rig, iid) == "pending" and on_call(rig, iid) == [] and not sent and not asks(rig, iid)
+    [a] = push.dispatches(rig.cad, rig.clock.t, 0)               # an alert a phone already has may be updated, silently
+    assert a.told_only and not a.escalation and not a.raised
+
+
+def test_a_new_county_event_at_the_address_is_its_own_call(rig):
+    iid = queued_card(rig)
+    county_close(rig)
+    rig.mode("60control")
+    rig.at(900)
+    rig.county(eid="B1", units=("E60",), kind="ALARM/COMM")
+    other = rig.iid("B1")
+    assert other != iid and status(rig, other) in ("pending", "active") and on_call(rig, other) == ["E60"]
+    assert not [t for t in (e["text"] for e in rig.cad.full(other)["events"]) if "possibly the same" in t.lower()]
+    assert rig.cad.store.one("SELECT COUNT(*) AS n FROM auto_possibly WHERE incident_id = ?", (other,))["n"] == 0
+
+
+def test_a_later_page_at_the_address_is_its_own_card(rig):
+    iid = queued_card(rig)
+    county_close(rig)
+    rig.at(900)
+    rig.paged(pid="p7")
+    others = [i for i in rig.incidents() if i["id"] != iid]
+    assert len(others) == 1 and others[0]["status"] != "dismissed"
+    assert not rig.cad.store.one("SELECT 1 AS x FROM source_reports WHERE source = 'paging' AND incident_id = ?", (iid,))
+
+
+def test_the_same_events_page_heard_late_joins_the_card(rig):
+    iid = queued_card(rig)
+    county_close(rig)
+    rig.at(900)
+    rig.monitor = rig.monitor
+    rig.cad.from_monitor(rig.monitor.on_page("p8", ["Port Chester FD"], parse(PAGE), at=T0 + 20))
+    assert [i["id"] for i in rig.incidents() if i["status"] != "dismissed"] == [iid] and status(rig, iid) == "queued"
+
+
+def test_the_update_leaves_open_cards_as_they_are(rig):
+    iid = queued_card(rig)
+    rig.cad.store.db.execute("DROP TABLE kept_cards")
+    from sizeup.cad.sources import Sources
+    Sources(rig.cad, clock=rig.clock, log=lambda m: None)
+    county_close(rig)
+    assert status(rig, iid) == "queued" and closed_text(rig, iid) == T0 + 590
+
+
+def test_the_same_event_under_another_id_is_still_the_same_card(rig):
+    iid = queued_card(rig)
+    county_close(rig)
+    rig.at(700)
+    rig.county(eid="B1", units=(), kind="NOBODYS", aliases=("A1",))
+    assert rig.iid("B1") == iid and status(rig, iid) == "queued" and closed_text(rig, iid) is None
+    assert len(rig.incidents()) == 1

@@ -220,7 +220,8 @@ def on_it(rig, iid):
 
 # -- the county's close (automode "close"): what may and may not happen after each thing the county says ----------------
 
-SCENARIOS = ("one", "one", "two", "two", "notice", "hydrant", "late", "pcfd-dispatched", "pcfd-card", "pcfd-merged")
+SCENARIOS = ("one", "one", "two", "two", "notice", "hydrant", "late", "pcfd-dispatched", "pcfd-card", "pcfd-merged",
+             "queued", "queued")
 EXTRA = ("E62", "E64", "E61")
 
 
@@ -241,12 +242,18 @@ class County:
         self.ids = ("C1", "C2") if self.kind == "two" else ("A1",)
         self.state = dict.fromkeys(self.ids, ("open", None))
         self.n = 0
-        self.seen = {"closed": 0, "kept": 0, "gone": 0, "reopened": 0}
+        self.seen = {"closed": 0, "kept": 0, "gone": 0, "reopened": 0, "left": 0, "gone_off": 0}
         self.iid = self.begin()
 
     def begin(self) -> int:
         rig, kind = self.rig, self.kind
         rig.cad.notif.held = lambda iid: self.hydrants
+        if kind == "queued":                                 # a county card nobody accepted (a type nobody maps)
+            came = self.r.choice(["pcfd", "pcfd", "60control"])
+            rig.mode(came)
+            rig.county(units=(), kind="NOBODYS")
+            self.pcfd_begun, self.kept, self.closed_at, self.accepted = came == "pcfd", False, None, False
+            return rig.iid()
         if kind == "two":
             iid = two_towns(rig, ("R40",), ("E60",))
             self.t = round(rig.clock.t - T0)
@@ -353,12 +360,63 @@ class County:
         assert not self.pcfd_begun or not self.rig.cad.store.q(
             "SELECT 1 FROM auto_steps WHERE incident_id = ? AND kind IN ('close', 'close?')", (self.iid,)), note
 
+    # -- a queued card --
+
+    def card_report(self, how, t):
+        sixty = self.rig.cad.auto.mode() == "60control"
+        self.send(("A1",), how, t)
+        is_, when = self.state["A1"]
+        note = (self.log, self.pcfd_begun, self.kept, self.accepted)
+        if is_ != "open" and not self.accepted:
+            self.kept = self.kept or self.pcfd_begun or not sixty
+        if is_ == "open":
+            self.closed_at = None
+        elif is_ == "closed" and self.kept and not self.accepted and self.closed_at is None:
+            self.closed_at = when
+        if self.accepted:                                    # a normal call, a person's: nothing automatic on it
+            assert self.now() == ("pending", []), note
+        elif is_ != "open" and not self.kept:
+            assert status(self.rig, self.iid) == "dismissed", note
+            self.seen["gone_off"] += 1
+        else:
+            assert status(self.rig, self.iid) == "queued", note
+            said = next(i for i in self.rig.cad.state()["incidents"] if i["id"] == self.iid).get("county_closed")
+            assert said == (None if self.closed_at is None else T0 + self.closed_at), (said, self.closed_at, note)
+            self.seen["left"] += 1
+
+    def card_step(self):
+        r, rig = self.r, self.rig
+        what = r.choices(["close", "gone", "open", "same", "mode", "accept", "restart", "wait"], [5, 2, 3, 3, 3, 1, 1, 2])[0]
+        self.log.append((self.t, what))
+        if status(rig, self.iid) == "dismissed":
+            return
+        if what in ("close", "gone", "open", "same"):
+            self.card_report(what if what != "close" else "closed", self.t - 1 if what == "close" else None)
+        elif what == "mode":
+            rig.mode("pcfd" if rig.cad.auto.mode() == "60control" else "60control")
+        elif what == "accept" and self.kept and not self.accepted:
+            rig.cad.accept(self.iid, {"type": "STRU", **WHO})
+            self.accepted = True
+            assert self.now() == ("pending", []), self.log
+        elif what in ("restart", "wait"):
+            before = self.now()
+            if what == "restart":
+                restart(rig)
+            self.t += 1200 if what == "wait" else 0
+            rig.at(self.t)
+            rig.poll()
+            rig.tick()
+            rig.cad.expire_until()
+            assert self.now() == before, (self.log, before)
+
     # -- one thing happens --
 
     def step(self):
         r, rig = self.r, self.rig
         self.t += r.choice([3, 10, 45])
         rig.at(self.t)
+        if self.kind == "queued":
+            return self.card_step()
         what = r.choices(["close", "gone", "open", "same", "mode", "reopen", "put", "restart", "hydrant", "until"],
                          [6, 2, 3, 4, 2, 3, 2, 1, 2 if self.kind == "hydrant" else 0, 2 if self.kind == "notice" else 0])[0]
         eids = self.ids if len(self.ids) == 1 or r.random() < 0.2 else (r.choice(self.ids),)
@@ -407,10 +465,10 @@ def test_the_countys_close_is_the_last_word_only_under_60_control(tmp_path, seed
 
 def test_the_random_orders_reach_every_scenario_and_outcome(tmp_path):
     kinds, seen = set(), {}
-    for seed in range(40):
+    for seed in range(60):
         (tmp_path / str(seed)).mkdir()
         run = county_run(tmp_path / str(seed), 4000 + seed)
         kinds.add(run.kind)
         for k, n in run.seen.items():
             seen[k] = seen.get(k, 0) + n
-    assert kinds == set(SCENARIOS) and all(seen[k] >= (3 if k == "reopened" else 15) for k in seen), (kinds, seen)
+    assert kinds == set(SCENARIOS) and all(seen[k] >= (3 if k in ("reopened", "gone_off") else 15) for k in seen), (kinds, seen)

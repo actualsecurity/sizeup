@@ -308,6 +308,10 @@ CREATE TABLE IF NOT EXISTS source_reports (
 );
 CREATE INDEX IF NOT EXISTS source_reports_incident ON source_reports(incident_id);
 CREATE INDEX IF NOT EXISTS source_reports_paged ON source_reports(first_seen) WHERE source = 'paging';  -- (call_pages)
+CREATE TABLE IF NOT EXISTS kept_cards (       -- queued cards the county's close never takes off (_keep_card)
+  incident_id INTEGER PRIMARY KEY,
+  county_closed REAL                    -- when the county closed it (NULL: not closed: live, or only off its list)
+);
 CREATE TABLE IF NOT EXISTS manual_edits (     -- a person set this field: a feed only notes its own (#297)
   incident_id INTEGER NOT NULL,
   field TEXT NOT NULL,                  -- type | location | pin
@@ -1798,6 +1802,12 @@ def cross_town_place(a: str, b: str, town_a: str = "", town_b: str = "") -> str:
     return "same" if town_a and town_b and len(one) == 1 else "near"
 
 
+def county_ended(data: dict) -> bool:
+    """The county closed it: over, and not merely dropped off the list (extra "gone", no in-service time)."""
+    return _is_over(data) and ((data.get("times") or {}).get("in_service") is not None
+                               or not (data.get("extra") or {}).get("gone"))
+
+
 def _is_over(data: dict) -> bool:
     """A report of an event not live in its feed any more: closed, or with an in-service time."""
     return bool(data.get("closed")) or (data.get("times") or {}).get("in_service") is not None
@@ -1834,6 +1844,8 @@ class Sources:
         # those three strings (the type's and subtype's names), by design: the ntfy pre-alert (sizeup/cad/feedping.py)
         # carries type and address only
         self.on_new_feed: Callable[[str, str, str], None] | None = None
+        # keeps_card(iid, data): is a queued card whose county event is over kept for a person (AutoDispatch.keep_card)
+        self.keeps_card: Callable[[int, dict], bool] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._backfill_thread: threading.Thread | None = None
@@ -2229,8 +2241,15 @@ class Sources:
             "SELECT incident_id FROM source_reports WHERE source = ? AND incident_id IS NOT NULL", (source,))}
         here = place_key(location) is not None
         hw = highway(location)                               # a highway's mile marker: the marker decides
+        done = self._done_cards()                            # (queued, but finished: kept cards the county closed)
+        looked = (*OPEN, *FINISHED) if finished else states
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
-                            f"({','.join('?' * len(states))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *states))
+                            f"({','.join('?' * len(looked))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *looked))
+        if finished:
+            rows = [dict(r, closed_at=done[r["id"]]) if r["id"] in done else r for r in rows
+                    if r["status"] in FINISHED or r["id"] in done]
+        else:
+            rows = [r for r in rows if r["id"] not in done]
         rows = [r for r in rows if r["id"] != exclude]       # the report's own incident (rematch_page)
         street = self._on_street(location, at, rows)
         marks = {r["id"]: [h for h in map(highway, [*(x for x in (match_address(r), r["place_address"], r["geo_label"])
@@ -2716,6 +2735,7 @@ class Sources:
                                    (ev.source, ev.event_id))
                 self._apply(rep["incident_id"], prev, data, label, rank, report=(ev.source, ev.event_id))
                 self._merge(ev.source, ev.event_id, rep["incident_id"], data, label)
+                self._keep_card(rep["incident_id"], data, label)
                 if data["closed"] and not (prev or {}).get("closed"):
                     self._feed_closed(rep["incident_id"], ev.source, ev.event_id, label)
                     self._sweep_pages(rep["incident_id"], cards)
@@ -2773,6 +2793,7 @@ class Sources:
                                                         incident_id=inc["id"], seen_at=snap, db=db))
                 self._apply(inc["id"], was, data, label, rank)
                 self._merge(ev.source, ev.event_id, inc["id"], data, label)
+                self._keep_card(inc["id"], data, label)
                 self._sweep_pages(inc["id"], self._sweepable(inc["id"]), closed=False)
                 return inc["id"]
             if inc is not None:
@@ -2782,6 +2803,7 @@ class Sources:
                 self._attached(inc, ev.source, label, rank, seen)
                 self._apply(inc["id"], None, data, label, rank, attach=True)
                 self._merge(ev.source, ev.event_id, inc["id"], data, label)
+                self._keep_card(inc["id"], data, label)
                 return inc["id"]
             self._put(ev.source, ev.event_id, rank, label, seen, data, seen_at=snap)
             disp = data["times"].get("dispatched") or (min(data["times"].values()) if data["times"] else None)
@@ -3361,9 +3383,12 @@ class Sources:
         return "", "", ""
 
     def _feed_closed(self, iid: int, source: str, ref: str, label: str) -> bool:
-        """The feed closed its event: the queued incident only it made, untouched by anyone, is dismissed. True if so."""
+        """The feed closed its event: the queued incident only it made, untouched by anyone, is dismissed. True if so.
+        Never one kept for a person (_keep_card)."""
         inc = self.store.incident(iid)
         if not (inc["status"] == "queued" and inc["source"] == FEED_SOURCE and inc["source_ref"] == f"feed:{source}:{ref}"):
+            return False
+        if self.store.one("SELECT 1 AS x FROM kept_cards WHERE incident_id = ?", (iid,)):
             return False
         touched = (self.manual(iid)
                    or self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND merged_into = '' "
@@ -3378,6 +3403,45 @@ class Sources:
         self.store.dismiss(iid, operator=label, reason=f"closed in {label}")
         self.log(f"incident sources: {label}: event {iid} dismissed (closed in the feed)")
         return True
+
+    def _keep_card(self, iid: int, data: dict, label: str) -> None:
+        """A queued card the county's close and a drop-off never take off the queue (the admin, 2026-12-27): one that
+        came in under PCFD dispatching, or whose county event is over while PCFD dispatches (keeps_card). Only a person
+        accepts or dismisses it, from then on in either mode. While the county has it closed, the card says so: no
+        "not accepted" reminder, and a later event or page is not matched to it (_done_cards)."""
+        inc = self.store.incident(iid)
+        if inc["status"] != "queued":
+            return
+        row = self.store.one("SELECT county_closed FROM kept_cards WHERE incident_id = ?", (iid,))
+        if row is None and not (_is_over(data) and self.keeps_card is not None and self.keeps_card(iid, data)):
+            return
+        runs = [json.loads(r["data"] or "{}") for r in self.store.q(
+            "SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''", (iid, PAGING))]
+        had = row["county_closed"] if row else None
+        closed = had
+        if runs and all(county_ended(d) for d in runs):      # (two towns: every run)
+            times = [t for d in runs if (t := (d.get("times") or {}).get("in_service")) is not None]
+            closed = had if had is not None else max(times, default=self.clock())
+        elif not all(_is_over(d) for d in runs):             # the county shows it open again
+            closed = None
+        with self.store.tx() as db:
+            db.execute("INSERT INTO kept_cards (incident_id, county_closed) VALUES (?, ?) ON CONFLICT(incident_id) DO "
+                       "UPDATE SET county_closed = excluded.county_closed", (iid, closed))
+            if closed is not None and had is None:
+                self.store._event(db, iid, "feed", f"County closed {datetime.fromtimestamp(closed, TZ):%H:%M} ({label})",
+                                  at=self.clock())
+
+    def county_closed(self) -> dict[int, float]:
+        """{event id: when} for the kept cards the county has closed, accepted or dismissed since or not."""
+        return {r["incident_id"]: r["county_closed"] for r in self.store.q(
+            "SELECT incident_id, county_closed FROM kept_cards WHERE county_closed IS NOT NULL")}
+
+    def _done_cards(self) -> dict[int, float]:
+        """Those still queued. To a new report they are finished calls, not open ones: another event or page at the
+        address is its own; only one heard late for that same run still joins (page_finished)."""
+        return {r["incident_id"]: r["county_closed"] for r in self.store.q(
+            "SELECT k.incident_id, k.county_closed FROM kept_cards k JOIN incidents i ON i.id = k.incident_id "
+            "WHERE k.county_closed IS NOT NULL AND i.status = 'queued'")}
 
     def on_seen(self, d: dict) -> int:
         """A "source_seen" from the station: the ids in the feed's last snapshot. An open report on an open incident
@@ -3454,8 +3518,9 @@ class Sources:
             return location
         for inc in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                                 "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S)):
-            if inc["id"] != exclude and any(place_key(x) is not None and same_place(location, x) for x in
-                                            (match_address(inc), inc["place_address"], inc["geo_label"])):
+            if inc["id"] != exclude and inc["id"] not in self._done_cards() and any(
+                    place_key(x) is not None and same_place(location, x)
+                    for x in (match_address(inc), inc["place_address"], inc["geo_label"])):
                 return location                              # an open incident at the address as read
         found = {}
         for x in others:
@@ -3618,7 +3683,8 @@ class Sources:
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(OPEN))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN))
         if any(place_key(x) is not None and (same_place(location, x) or same_place_halved(location, x, True, False))
-               for r in rows if r["id"] != exclude for x in (match_address(r), r["place_address"], r["geo_label"])):
+               for r in rows if r["id"] != exclude and r["id"] not in self._done_cards()
+               for x in (match_address(r), r["place_address"], r["geo_label"])):
             return None                                      # another call at this place, still open: the card
         inc, _ = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), finished=True, data=data)
         if inc is None or inc.get("_misheard") or not self._has_feed(inc["id"]):
@@ -3665,9 +3731,12 @@ class Sources:
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(OPEN + FINISHED))})",
                             (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN, *FINISHED))
+        done = self._done_cards()
         for inc in rows:
             if not self._has_feed(inc["id"]):
                 continue
+            if inc["id"] in done:
+                inc = dict(inc, status="closed", closed_at=done[inc["id"]])
             places = [match_address(inc), inc["place_address"], inc["geo_label"], *self._feed_locations(inc["id"])]
             if not any(place_key(x) is not None and same_place(location, x) for x in places):
                 continue
@@ -3897,6 +3966,8 @@ class Sources:
         self._towns()
         rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                             "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
+        done = self._done_cards()
+        rows = [r for r in rows if r["id"] not in done]
         cands = []
         for inc in rows:
             if inc["id"] == exclude:
@@ -4442,6 +4513,8 @@ class Sources:
         self._towns()
         rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                             "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
+        done = self._done_cards()
+        rows = [r for r in rows if r["id"] not in done]
         could = []
         for inc in rows:
             if inc["id"] == exclude:
@@ -5513,7 +5586,10 @@ class Sources:
                     best.setdefault(r["incident_id"], r)
             for r in self.store.q(f"SELECT incident_id, field FROM manual_edits WHERE incident_id IN ({marks})", part):
                 hand.setdefault(r["incident_id"], set()).add(r["field"])
+        done = self._done_cards()
         for inc in incs:
+            if inc["id"] in done:                            # "County closed 14:32" on its card
+                inc["county_closed"] = done[inc["id"]]
             r = best.get(inc["id"])
             if r is None:
                 inc["feed"] = None

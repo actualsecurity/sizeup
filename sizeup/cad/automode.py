@@ -82,6 +82,8 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                Never, in either mode, for good (the admin, 2026-12-27; auto_pcfd): a call that began under PCFD
                dispatching (the event here, or the county's dispatched time, by the switch on record then, _pcfd_at),
                or that has a card folded into it which did. No close, release or "close?" from the county or a timer.
+               A queued card begun so, or whose county event is over while PCFD dispatches, stays queued for a person
+               (keep_card; sources.py _keep_card); in 60 Control mode, cards that came in then are dismissed as before.
                Held open (_hold_reason says why; one timeline line, "<feed> in service 14:32:10: kept open until
                18:00", no "close?"): a notification holding hydrants out of service (the units listed are released),
                and a notice whose Until is still ahead (every unit comes off; the Until closes it, Store.expire_until,
@@ -132,7 +134,7 @@ import re
 from sizeup.cad.autorelease import ASK, TIMED, AutoRelease
 from sizeup.cad.fulldept import FullDept
 from sizeup.cad.mareturn import MaReturn
-from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
+from sizeup.cad.sources import FEED_SOURCE, PAGING, county_ended, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
@@ -249,6 +251,7 @@ class AutoDispatch:
             hints.channel_units = self.rel.channel_units
         self.store.county_held = self._county_held       # an Until closes what the county's close left up
         self.store.on_merged = self._joined              # a part begun under PCFD makes the call a person's
+        cad.sources.keeps_card = self.keep_card
 
     def _add_ended(self) -> None:
         """The column, and the closes applied before it: an open call's report already over counts as applied."""
@@ -303,6 +306,16 @@ class AutoDispatch:
         db.execute("INSERT OR IGNORE INTO auto_pcfd (incident_id) VALUES (?)", (iid,))
         db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen) VALUES (?, NULL, '{}')", (iid,))
         db.execute("UPDATE auto_incidents SET tracked_at = NULL WHERE incident_id = ?", (iid,))
+
+    def keep_card(self, iid: int, data: dict) -> bool:
+        """A queued card whose county event is over (Sources._keep_card): kept for a person when PCFD dispatches now,
+        or it began under it. Kept, it is a person's for good: accepted later, nothing automatic happens on it."""
+        if self._sure_60() and not self._began_pcfd(iid, data):
+            return False
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen) VALUES (?, NULL, '{}')", (iid,))
+            db.execute("UPDATE auto_incidents SET tracked_at = NULL WHERE incident_id = ?", (iid,))
+        return True
 
     def _joined(self, db, card: int, into: int) -> None:
         """A card folded into a call (Store._merged, in its transaction). Never raises (the merge stands)."""
@@ -570,9 +583,8 @@ class AutoDispatch:
 
     @classmethod
     def _ended(cls, d: dict) -> bool:
-        """The county closed it: over, and not merely dropped off the list (extra "gone", no in-service time)."""
-        return cls._over(d) and ((d.get("times") or {}).get("in_service") is not None
-                                 or not (d.get("extra") or {}).get("gone"))
+        """The county closed it (sources.county_ended)."""
+        return county_ended(d)
 
     def _applied(self, iid: int, reports: list[dict], had_only: bool = False) -> None:
         """The county's close of the call (every run over) has had its turn, whatever the mode did with it: never again.

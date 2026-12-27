@@ -2495,6 +2495,12 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     - Reopened by a person: only a close with a later in-service time closes it again. If the county shows the event
       open again after its close, the call reopens once with everything the close released back on it, as its undo
       would, and a unit of ours it newly lists is dispatched. An older close sent again after that is ignored.
+    - **A queued county card from PCFD dispatching stays until a person takes it.** One that came in under PCFD, or
+      whose county event is closed or drops off the list while PCFD dispatches, is never dismissed by the county or a
+      timer, in either mode from then on. While the county has it closed, the card says "County closed 14:32": no
+      "not accepted" reminder, nothing more is pushed about it, and a later event or page at the address is its own
+      (the same event shown again, or its page heard late, still joins the card). Accepted later it is a person's call:
+      no rigs, no timers, no new alert. A card that came in under 60 Control and closes under it is dismissed as before.
     - A close the hub stored and died before applying is applied once after the restart, under the same rules.
     - An emergency button within 10 minutes of the county's close, from a unit that was on the call, is shown on that
       call; the alarm itself is handled as before.
