@@ -941,29 +941,32 @@ and `items`, 1 to 20 of:
   mean the alert did not arrive.
 
 **Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
-an answer or duty. One item holds all the phone has for a `push_id` and `rev`. What could not be sent is tried again
-later, and dropped after a day.
+an answer or duty. An item is for one send (`push_id`, `rev`, `sent_at`). The app reports what it has at once, and a
+later report may add a time that is missing. What could not be sent is tried again later, and dropped after a day.
 
 **The hub** answers 204, whatever it did with the items. It finds an item by the phone, `push_id`, `rev` and `sent_at` in
-its own log of sends (one row per send, with the kind and the level as sent, kept 2 days), as a retry keeps the `rev`
-and has a new `sent_at`. It drops an item it doesn't find, one of a drill or a test, and one with neither time or a time
-that makes no sense once `clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time
-up to 2 s before counts as `sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each
-send counts once, also across a restart.
+its own log of sends (one row per send, with the kind and the level as sent, kept 2 days). A retry has a new `sent_at`;
+it keeps the `rev` after a refusal, but after a publish whose outcome isn't known it gets the next `rev`. The hub drops
+an item it doesn't find, one of a drill or a test, and one with neither time or a time that makes no sense once
+`clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time up to 2 s before counts as
+`sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each send counts once, also across
+a restart: a later report fills in a time that was missing and never overwrites one. A later item with a time that makes
+no sense is dropped whole, and what was kept stays.
 
-**Kept, 30 days:** the alert's kind, the times, its level and the app's version (of the sign-in). Not the person,
-the device, the title, the address or the incident. Admins read it on Health: median and slowest per kind, `received_at`
-and `delivered_at` apart, as they do not mean the same.
+**Kept, 30 days:** the alert's kind, the seconds taken, its level, the app's version (of the sign-in, at the first
+report) and the UTC day it was sent. While the send is in the 2-day log, the log ties the kept times to the phone and the
+alert; after that (or once the phone is unregistered) a kept row has only the kind, level, app version, the day and the
+seconds taken: not the person, the device, the title, the address or the incident. Admins read it on Health: median and
+slowest per kind over the last 7 days, `received_at` and `delivered_at` apart, as they do not mean the same.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
 that does not see the flag in `GET /api/v1/meta` sends nothing.
 
 **As built.** The log is `push_sends` and the kept times `push_times`, both in hub.sqlite, written only with the flag on.
-A send is logged once its outcome is recorded, best effort (`push: send not logged` in the hub's log). A report that
-beats the log, after a publish that timed out, is dropped. The first report of a send that is kept is the one that
-counts; a later one for it, with the other time, adds nothing. One time that makes no sense drops the item, the other
-time with it. `push_times` holds `sent_at` to the second only. On Health: one row per kind in Feeds, "Alert time:
-&lt;kind>", as median / slowest (count).
+A send is logged once its outcome is recorded and its slot freed, best effort (`push: send not logged` in the hub's
+log). A report that beats the log, after a publish that timed out, is dropped. A database that stays busy is a 503 with
+`Retry-After`. Both are pruned hourly by the leader, also with push switched off. On Health: one row per kind in Feeds,
+"Alert time: &lt;kind>", as median / slowest (count).
 
 ### 4.4 Device push: as built (#563)
 

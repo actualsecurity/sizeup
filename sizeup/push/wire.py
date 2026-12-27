@@ -9,6 +9,15 @@ from sizeup.push import service, sns
 from sizeup.push.store import Store
 
 
+def _has_log(store: Store) -> bool:
+    """Is there a log of sends from before? Read only: a hub that never had one starts nothing."""
+    try:
+        with store.aside() as q:
+            return bool(q("SELECT 1 AS x FROM sqlite_master WHERE name = 'push_sends'"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def wire(app, switches, signin=None, draining=None, log=print, env=None):
     """signin: the app's sign-in service (device_active, session_live, add_revoke_hook, has_alerts), or None: push stays off.
     switches: api.v1 Switches. draining: () -> bool, the server is handing over."""
@@ -34,6 +43,6 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
     if health is not None and getattr(health, "feeds", None) is not None:
         rows = health.feeds
         health.feeds = lambda: rows() + [r for r in [svc.health_row()] if r] + svc.time_rows()
-    if svc.ready():
+    if svc.ready() or _has_log(store):      # (with push switched off the alert times of before still age out)
         svc.start()
     return svc

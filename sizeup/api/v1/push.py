@@ -13,8 +13,9 @@ ITEM_KEYS = {"push_id", "rev", "sent_at", "received_at", "delivered_at"}
 MAX_ITEMS = 20
 
 
-def _err(status: int, code: str, message: str) -> tuple[int, dict]:
-    return status, {"error": {"code": code, "message": message}}
+def _err(status: int, code: str, message: str, retry_after: int | None = None) -> tuple[int, dict]:
+    wait = {} if retry_after is None else {"retry_after_s": retry_after}
+    return status, {"error": {"code": code, "message": message, **wait}}
 
 
 def _body(ctx, keys: set) -> dict:
@@ -39,7 +40,7 @@ def _answer(ctx, act):
     try:
         return act(service, ctx.principal.device, ctx.principal.email)
     except svc.PushError as e:
-        return _err(e.status, e.code, e.message)
+        return _err(e.status, e.code, e.message, e.retry_after)
 
 
 def get_push(ctx):

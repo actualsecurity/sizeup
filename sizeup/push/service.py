@@ -29,6 +29,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import secrets
+import sqlite3
 import statistics
 import threading
 import time
@@ -72,6 +74,7 @@ TIMES_KEEP_S = 30 * 86400
 TIMES_SHOWN_S = 7 * 86400
 EARLY_S = 2.0
 LATE_S = 3600.0
+TIMES_WAIT_S = 0.2                                    # a phone's report waits this long for a busy database, then 503
 TIMES_HINT = ("From the hub's send to the phone, last 7 days: median / slowest (how many). Received: iOS woke the app, "
               "so the alert arrived by then. Delivered: iOS's date on an alert still listed when the app next ran, so "
               "mostly ones left unread. Not the same measure; neither says anyone saw or heard it")
@@ -102,9 +105,9 @@ MAX_CAP = 10000
 class PushError(Exception):
     """A request that can't be done: status, machine code, message (the app's error envelope)."""
 
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, retry_after: int | None = None):
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
 
 
 def policy(ov) -> dict:
@@ -493,13 +496,16 @@ class PushService:
         return not self._stop.is_set() and not self.draining() and self.on() and self.store.writable()
 
     def tick(self) -> None:
+        try:
+            self._tick()
+        finally:                        # (last: after the pick, with no phone registered, and with push switched off)
+            self._prune_times()
+
+    def _tick(self) -> None:
         self._write_due()                          # (before the check below: a draining hub sends nothing, but keeps)
         if not self._may_send():
             return
         now = self.clock()
-        if now - self._times_pruned > 3600:        # (before the check below: they age with no phone registered too)
-            self._times_pruned = now
-            self._prune_times(now)
         phones = self.store.q("SELECT * FROM push_phones")
         if not phones:
             return
@@ -560,10 +566,21 @@ class PushService:
                            "at = excluded.at", (f"looked:{name}", now))
             self._looked_saved[name] = now
 
-    def _prune_times(self, now: float) -> None:
-        for table, keep in (("push_sends", KEEP_S), ("push_times", TIMES_KEEP_S)):
-            if self.store.has(table):
-                self.store.run(f"DELETE FROM {table} WHERE sent_at < ?", (now - keep,))
+    def _prune_times(self) -> None:
+        """The log of sends (2 days) and the kept times (30), hourly, whenever this hub may write. Never raises, and
+        never waits long for the database: a send may need the store's lock."""
+        try:
+            now = self.clock()
+            if now - self._times_pruned <= 3600 or self._stop.is_set() or self.draining() or not self.store.writable():
+                return
+            self._times_pruned = now - 3540            # (a failure is tried again in a minute)
+            for table, column, keep in (("push_sends", "sent_at", KEEP_S), ("push_times", "day", TIMES_KEEP_S)):
+                if self.store.has(table) and self.store.one(f"SELECT 1 AS x FROM {table} WHERE {column} < ? LIMIT 1",
+                                                            (now - keep,)):
+                    self.store.run_briefly(f"DELETE FROM {table} WHERE {column} < ?", (now - keep,))
+            self._times_pruned = now
+        except Exception as e:  # noqa: BLE001
+            self._fail(f"prune: {type(e).__name__}")
 
     def _prune(self, now: float) -> None:
         self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - GAP_MAX_S - 86400,))
@@ -859,8 +876,9 @@ class PushService:
         return True
 
     def _publish(self, key: tuple[str, str]) -> None:
+        sent = None                                    # what to log of it (_log_send)
         try:
-            self._send(key)
+            sent = self._send(key)
         except FencedWrite:
             pass                                       # the next leader finds it "sending" and sends it
         except Exception as e:  # noqa: BLE001
@@ -876,6 +894,8 @@ class PushService:
                 self._pick()
             except Exception as e:  # noqa: BLE001 - the watcher picks at its next look
                 self._fail(f"pick: {type(e).__name__}")
+        if sent is not None:                           # (last: the slot is free and the next send picked)
+            self._log_send(*sent)
 
     def _row(self, key) -> dict | None:
         return self.store.one("SELECT * FROM push_outbox WHERE alert = ? AND device_id = ?", key)
@@ -945,7 +965,9 @@ class PushService:
         except Exception:  # noqa: BLE001 - the alert goes either way
             return False
 
-    def _send(self, key: tuple[str, str]) -> None:
+    def _send(self, key: tuple[str, str]) -> tuple[str, dict, str] | None:
+        """One row's send, and what became of it recorded. Returns (device, view, level) for the log of sends when SNS
+        took it or may have."""
         row = self._row(key)                           # as it is now
         if row is None:
             return
@@ -1031,8 +1053,8 @@ class PushService:
             else:
                 self._retry(key, e.code)
             if "sent_at" in view and (snsmod.transient(e) or e.code == "BadAnswer"):     # not known: it may have arrived
-                self._log_send(key[1], view, level)
-            return
+                return key[1], view, level
+            return None
         # (a refusal stands until the app registers again or, as here, a later send is taken: working())
         self.store.run("UPDATE push_phones SET disabled = NULL, accepted = ? WHERE device_id = ?",
                        (self.clock(), phone["device_id"]))
@@ -1048,11 +1070,11 @@ class PushService:
             self.store.run("UPDATE push_outbox SET attempts = 0, next_at = 0, error = '', updated = ?, state = CASE WHEN "
                            "rev = ? THEN 'accepted' ELSE 'queued' END WHERE alert = ? AND device_id = ?",
                            (self.clock(), row["rev"], *key))     # (changed while in flight: the newer goes next)
-        self._log_send(key[1], view, level)
+        return key[1], view, level
 
     def _log_send(self, device_id: str, view: dict, level: str) -> None:
-        """This send, for the phone's report of it (#1431). Last, after the send is recorded, and best effort: whatever
-        fails here, no send fails, waits or goes again for it."""
+        """This send, for the phone's report of it (#1431). Last, after the send is recorded and its slot freed, and best
+        effort: whatever fails here, no send fails, waits or goes again for it. Never raises."""
         try:
             if self.timing():
                 self.store.run_briefly(          # (only for a phone still registered: none comes back after unregister)
@@ -1061,49 +1083,73 @@ class PushService:
                     (device_id, view["push_id"], view["rev"], view["sent_at"], view["kind"], level,
                      int(bool(view["drill"])), int(bool(view["test"])), device_id))
         except Exception as e:  # noqa: BLE001
-            self.log(f"push: send not logged: {type(e).__name__}")
+            try:
+                self.log(f"push: send not logged: {type(e).__name__}")
+            except Exception:  # noqa: BLE001
+                pass
 
     def take_times(self, device_id: str, clock_offset: float, items: list[dict]) -> None:
-        """What a phone says of alerts it was sent (PUT /me/alert-times; the items are the schema's). An item is kept
-        only if this phone was sent it, it was no drill or test, it has not been counted and its times make sense;
-        anything else is dropped without a word. A write refused (FencedWrite) is the caller's."""
+        """What a phone says of alerts it was sent (PUT /me/alert-times; the items are the schema's). An item counts
+        only if this phone was sent it, it was no drill or test and its times make sense; anything else is dropped
+        without a word. A later report of a send fills in a time that was missing, never overwrites one. PushError(503)
+        when the database stays busy; a write refused (FencedWrite) is the caller's."""
         try:
             version = str(self.signin.app_version(device_id))
         except Exception as e:  # noqa: BLE001 - the times count without it
             self.log(f"push: app version not read: {type(e).__name__}")
             version = ""
-        for it in items:
-            where = "device_id = ? AND push_id = ? AND rev = ? AND ABS(sent_at - ?) < 0.0005"    # (to the ms)
-            args = (device_id, it["push_id"], it["rev"], it["sent_at"])
-            sent = self.store.q(f"SELECT sent_at, kind, level FROM push_sends WHERE {where} AND NOT drill AND NOT test "
-                                "AND NOT counted", args) if self.store.has("push_sends") else []
-            if not sent:
-                continue
-            s = sent[0]
-            took = [None if it[k] is None else round(it[k] - clock_offset - s["sent_at"], 3)
-                    for k in ("received_at", "delivered_at")]
-            if took == [None, None] or any(t is not None and not -EARLY_S <= t <= LATE_S for t in took):
-                continue
-            # marked first: a hub that dies between the two loses one time, never counts it twice
-            if self.store.run(f"UPDATE push_sends SET counted = 1 WHERE {where} AND NOT counted", args):
-                self.store.run("INSERT INTO push_times (kind, level, app_version, sent_at, received_s, delivered_s) "
-                               "VALUES (?, ?, ?, ?, ?, ?)", (s["kind"], s["level"], version, int(s["sent_at"]),
-                                                             *(None if t is None else max(0.0, t) for t in took)))
+        try:
+            for it in items:
+                with self.store.briefly(TIMES_WAIT_S):
+                    self._take_time(device_id, version, clock_offset, it)
+        except (TimeoutError, sqlite3.OperationalError) as e:
+            if isinstance(e, sqlite3.OperationalError) and not re.search("locked|busy", str(e)):
+                raise
+            raise PushError(503, "busy", "the hub is busy: try again", retry_after=1) from None
+
+    def _take_time(self, device_id: str, version: str, clock_offset: float, it: dict) -> None:
+        if not self.store.has("push_sends"):
+            return
+        where = "device_id = ? AND push_id = ? AND rev = ? AND ABS(sent_at - ?) < 0.0005"    # (to the ms)
+        args = (device_id, it["push_id"], it["rev"], it["sent_at"])
+        s = self.store.one(f"SELECT sent_at, kind, level, kept FROM push_sends WHERE {where} AND NOT drill AND NOT test",
+                           args)
+        if s is None:
+            return
+        took = [None if it[k] is None else round(it[k] - clock_offset - s["sent_at"], 3)
+                for k in ("received_at", "delivered_at")]
+        if took == [None, None] or any(t is not None and not -EARLY_S <= t <= LATE_S for t in took):
+            return
+        row = s["kept"]
+        if row is None:          # the link first: a hub that dies here loses a time, and can never count one twice
+            row = secrets.randbits(62)
+            if not self.store.run(f"UPDATE push_sends SET kept = ? WHERE {where} AND kept IS NULL", (row, *args)):
+                return
+        self.store.run("INSERT INTO push_times (id, kind, level, app_version, day, received_s, delivered_s) VALUES "
+                       "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                       "received_s = COALESCE(received_s, excluded.received_s), "
+                       "delivered_s = COALESCE(delivered_s, excluded.delivered_s)",
+                       (row, s["kind"], s["level"], version, int(s["sent_at"] // 86400) * 86400,
+                        *(None if t is None else max(0.0, t) for t in took)))
 
     def time_rows(self) -> list[dict]:
-        """Health's rows of how fast alerts reach the phone, one per kind (admins only); [] while the flag is off or
-        with nothing to show."""
+        """Health's rows of how fast alerts reach the phone, one per kind (admins only), over the last 7 UTC days; []
+        while the flag is off or with nothing to show. Read aside: never behind a send's lock."""
         try:
-            if not (self.active() and self.timing() and self.store.has("push_times")):
+            if not (self.active() and self.timing()):
                 return []
+            with self.store.aside() as q:
+                if not q("SELECT 1 AS x FROM sqlite_master WHERE name = 'push_times'"):
+                    return []
+                first = (int(self.clock() // 86400) - TIMES_SHOWN_S // 86400 + 1) * 86400
+                rows = q("SELECT kind, received_s, delivered_s FROM push_times WHERE day >= ?", (first,))
             got: dict[str, dict] = {}
-            for r in self.store.q("SELECT * FROM push_times WHERE sent_at >= ?", (self.clock() - TIMES_SHOWN_S,)):
-                mine = got.setdefault(r["kind"], {"at": 0, "received": [], "delivered": []})
-                mine["at"] = max(mine["at"], r["sent_at"])
+            for r in rows:
+                mine = got.setdefault(r["kind"], {"received": [], "delivered": []})
                 for k in ("received", "delivered"):
                     if r[f"{k}_s"] is not None:
                         mine[k].append(r[f"{k}_s"])
-            return [{"key": f"push_times_{kind}", "label": f"Alert time: {kind}", "at": got[kind]["at"], "state": "ok",
+            return [{"key": f"push_times_{kind}", "label": f"Alert time: {kind}", "at": None, "state": "ok",
                      "title": TIMES_HINT,
                      "why": " · ".join(f"{k} {statistics.median(v):.1f} / {max(v):.1f} s ({len(v)})"
                                        for k in ("received", "delivered") if (v := got[kind][k]))}

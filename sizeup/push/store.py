@@ -46,16 +46,20 @@ SCHEMA = (
   device_id TEXT NOT NULL, call TEXT NOT NULL, level INTEGER NOT NULL, step INTEGER NOT NULL, sound_at REAL NOT NULL,
   rev INTEGER NOT NULL, push_id TEXT NOT NULL, loud_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (device_id, call))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
-    # sent_at: as the payload said; counted: a phone's report of this send has been kept (once, also after a restart)
+    # sent_at: as the payload said; kept: the id of its row in push_times once a phone has reported it, the ONLY link
+    # between a kept time and a phone or an alert, gone with this row
     """CREATE TABLE IF NOT EXISTS push_sends (
   device_id TEXT NOT NULL, push_id TEXT NOT NULL, rev INTEGER NOT NULL, sent_at REAL NOT NULL, kind TEXT NOT NULL,
-  level TEXT NOT NULL, drill INTEGER NOT NULL, test INTEGER NOT NULL, counted INTEGER NOT NULL DEFAULT 0,
+  level TEXT NOT NULL, drill INTEGER NOT NULL, test INTEGER NOT NULL, kept INTEGER,
   PRIMARY KEY (device_id, push_id, rev, sent_at))""",
-    # NOTHING here may name a person, a phone or a call (sent_at is kept to the second only). received_s, delivered_s:
-    # seconds after sent_at, null: not told
+    # NOTHING here may name, or be matched to, a person, a phone or a call: only the UTC day of the send (its midnight),
+    # and an id of chance, so that rows don't even lie in the order they came. received_s, delivered_s: seconds after the
+    # send, null: not told
     """CREATE TABLE IF NOT EXISTS push_times (
-  kind TEXT NOT NULL, level TEXT NOT NULL, app_version TEXT NOT NULL, sent_at INTEGER NOT NULL, received_s REAL,
-  delivered_s REAL)""",
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, level TEXT NOT NULL, app_version TEXT NOT NULL, day INTEGER NOT NULL,
+  received_s REAL, delivered_s REAL)""",
+    "CREATE INDEX IF NOT EXISTS push_times_day ON push_times (day)",
+    "CREATE INDEX IF NOT EXISTS push_sends_at ON push_sends (sent_at)",
 )
 # columns added since a table was first made: (table, column, its declaration), added before the first write
 # push_given.loud_at: when a send with a sound was last made to the phone (accepted, or not known), 0: never
@@ -123,20 +127,30 @@ class Store:
         with self._lock:
             return self._conn(True).execute(sql, args).rowcount
 
-    def run_briefly(self, sql: str, args=(), wait_s: float = 0.2) -> None:
-        """run, for a shutdown: waits wait_s at most for this process and for another's lock, else raises."""
+    @contextmanager
+    def briefly(self, wait_s: float = 0.2):
+        """locked, for what may give up: waits wait_s at most for this process (else TimeoutError) and for another's
+        lock on the file (else sqlite3.OperationalError)."""
         if not self._lock.acquire(timeout=wait_s):
             raise TimeoutError("push: the store is busy")
         try:
-            db = self._conn(True)
-            usual = db.execute("PRAGMA busy_timeout").fetchone()[0]
-            db.execute(f"PRAGMA busy_timeout = {int(wait_s * 1000)}")
+            self._conn(False)                      # (opens the file if it is there; creates nothing)
+            db, usual = self._db, None
+            if db is not None:
+                usual = db.execute("PRAGMA busy_timeout").fetchone()[0]
+                db.execute(f"PRAGMA busy_timeout = {int(wait_s * 1000)}")
             try:
-                db.execute(sql, args)
+                yield self
             finally:
-                db.execute(f"PRAGMA busy_timeout = {int(usual)}")
+                if usual is not None:
+                    db.execute(f"PRAGMA busy_timeout = {int(usual)}")
         finally:
             self._lock.release()
+
+    def run_briefly(self, sql: str, args=(), wait_s: float = 0.2) -> int:
+        """run, inside briefly(): for a shutdown, and whatever nothing may wait for."""
+        with self.briefly(wait_s):
+            return self.run(sql, args)
 
     @contextmanager
     def locked(self):

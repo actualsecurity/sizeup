@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
 
 from sizeup.config import ConfigError, _mobile_with_env
 from sizeup.fence import FencedWrite
-from sizeup.push import sns, store as store_mod
+from sizeup.push import service, sns, store as store_mod
 from tests import test_api_v1_push_signin as push_signin
 from tests.test_api_v1_auth import CASEY, RIVA, http
 from tests.test_push import Hub, SignIn, mayday, no_street_lists, raw  # noqa: F401
 
 DAY = 86400.0
+MIDNIGHT = 1_799_971_200                             # of the test clock's first day (test_push T0)
 ADDRESS = "12 Example St"
 
 
@@ -33,8 +35,12 @@ class Timed(Hub):
         return self.svc.store.q("SELECT * FROM push_sends ORDER BY device_id, sent_at") \
             if self.svc.store.has("push_sends") else []
 
+    def times(self):
+        """(received_s, delivered_s) of each kept row."""
+        return sorted(((r["received_s"], r["delivered_s"]) for r in self.kept()), key=str)
+
     def kept(self):
-        return self.svc.store.q("SELECT * FROM push_times ORDER BY rowid") if self.svc.store.has("push_times") else []
+        return self.svc.store.q("SELECT * FROM push_times") if self.svc.store.has("push_times") else []
 
     def send(self, address=ADDRESS):
         """A call, sent: what the last phone's payload said of it."""
@@ -64,7 +70,7 @@ def test_a_send_sns_took_is_one_row_as_sent(hub):
     info = hub.send()
     [row] = hub.sends()
     assert (row["device_id"], row["push_id"], row["rev"], row["sent_at"]) == ("d1", info["id"], info["rev"], info["sent_at"])
-    assert (row["kind"], row["level"], row["drill"], row["test"], row["counted"]) == ("dispatch", "critical", 0, 0, 0)
+    assert (row["kind"], row["level"], row["drill"], row["test"], row["kept"]) == ("dispatch", "critical", 0, 0, None)
 
 
 def test_the_level_is_the_one_sent(tmp_path):
@@ -120,6 +126,57 @@ def test_a_log_that_cannot_be_written_never_touches_a_send(hub, monkeypatch, err
     assert any("send not logged" in m for m in hub.logs)
 
 
+def test_a_log_function_that_raises_never_sends_again(hub, monkeypatch):
+    def broken(*a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(hub.svc.store, "run_briefly", broken)
+    hub.svc.log = broken
+    hub.send()
+    for _ in range(3):
+        hub.tick(10)
+    assert len(hub.sns.sent) == 1 and [r["state"] for r in hub.rows()] == ["accepted"]
+
+
+def test_the_log_is_written_once_the_slot_is_free(hub, monkeypatch):
+    busy, run = [], hub.svc.store.run_briefly
+
+    def seen(sql, *a, **kw):
+        if "push_sends" in sql:
+            busy.append(dict(hub.svc._busy))
+        return run(sql, *a, **kw)
+    monkeypatch.setattr(hub.svc.store, "run_briefly", seen)
+    hub.send()
+    assert busy == [{}] and len(hub.sends()) == 1
+
+
+def test_a_prune_that_fails_stops_no_send_and_is_tried_again(hub, monkeypatch):
+    hub.send()
+    run = hub.svc.store.run_briefly
+
+    def broken(sql, *a, **kw):
+        if sql.startswith("DELETE"):
+            raise sqlite3.OperationalError("database is locked")
+        return run(sql, *a, **kw)
+    monkeypatch.setattr(hub.svc.store, "run_briefly", broken)
+    hub.clock.t += 3 * DAY
+    hub.send("14 Example St")
+    assert len(hub.sns.sent) == 2 and len(hub.sends()) == 2
+    monkeypatch.setattr(hub.svc.store, "run_briefly", run)
+    hub.tick(61)
+    assert len(hub.sends()) == 1
+
+
+def test_old_rows_go_with_push_switched_off_and_only_where_the_hub_may_write(hub):
+    hub.report(hub.send())
+    hub.svc.active = lambda: False
+    hub.leader = False
+    hub.tick(31 * DAY)
+    assert len(hub.sends()) == 1 and len(hub.kept()) == 1
+    hub.leader = True
+    hub.tick(3700)
+    assert hub.sends() == [] and hub.kept() == []
+
+
 def test_the_log_is_kept_two_days_and_the_times_thirty(hub):
     hub.report(hub.send())
     hub.tick(2 * DAY - 7200)
@@ -160,7 +217,8 @@ def test_the_times_are_kept_with_the_phones_clock_taken_off(hub):
     info = hub.send()
     hub.report(info, received=1.5, delivered=0.75, offset=-42.0)
     [row] = hub.kept()
-    assert row == {"kind": "dispatch", "level": "critical", "app_version": "1.4.0", "sent_at": int(info["sent_at"]),
+    assert row.pop("id") > 0
+    assert row == {"kind": "dispatch", "level": "critical", "app_version": "1.4.0", "day": MIDNIGHT,
                    "received_s": 1.5, "delivered_s": 0.75}
 
 
@@ -197,12 +255,82 @@ def test_a_phone_cannot_report_another_phones_send(hub):
     assert len(hub.kept()) == 1
 
 
-def test_each_send_counts_once_also_after_a_restart(hub):
+@pytest.mark.parametrize("first, later", [((1.5, None), (None, 2.5)), ((None, 2.5), (1.5, None))],
+                         ids=["received-first", "delivered-first"])
+def test_a_later_report_fills_in_the_missing_time_and_the_send_counts_once(hub, first, later):
     info = hub.send()
-    hub.report(info, received=1.0)
-    hub.report(info, received=1.0, delivered=2.0)
+    hub.report(info, *first)
+    hub.report(info, *later)
+    assert hub.times() == [(1.5, 2.5)]
+
+
+def test_a_later_report_never_overwrites_and_the_version_stays_the_firsts(hub):
+    info = hub.send()
+    hub.report(info, received=1.5)
+    hub.svc.signin.app_version = lambda device: "9.9.9"
+    hub.report(info, received=30.0, delivered=2.5)
+    hub.report(info, received=40.0, delivered=50.0)
+    [row] = hub.kept()
+    assert (row["received_s"], row["delivered_s"], row["app_version"]) == (1.5, 2.5, "1.4.0")
+
+
+def test_a_later_item_with_a_senseless_time_is_dropped_whole(hub):
+    info = hub.send()
+    hub.report(info, received=1.5)
+    hub.report(info, received=-60.0, delivered=2.5)
+    assert hub.times() == [(1.5, None)]
+
+
+def test_a_time_is_filled_in_after_a_restart(hub):
+    info = hub.send()
+    hub.report(info, received=1.5)
     hub.svc.store.close()
     hub.svc = hub.make()
+    hub.report(info, received=None, delivered=2.5)
+    assert hub.times() == [(1.5, 2.5)]
+
+
+@pytest.mark.parametrize("gone", ["unregistered", "pruned"])
+def test_nothing_is_added_once_the_log_row_is_gone(hub, gone):
+    info = hub.send()
+    hub.report(info, received=1.5)
+    if gone == "unregistered":
+        hub.svc.unregister("d1")
+    else:
+        hub.tick(2 * DAY + 3700)
+    hub.report(info, received=None, delivered=2.5)
+    assert hub.sends() == [] and hub.times() == [(1.5, None)]
+
+
+def test_two_reports_at_once_are_one_row_with_both(hub, monkeypatch):
+    monkeypatch.setattr(service, "TIMES_WAIT_S", 60.0)
+    info = hub.send()
+    for _ in range(20):
+        hub.svc.store.run("UPDATE push_sends SET kept = NULL")
+        hub.svc.store.run("DELETE FROM push_times")
+        go = threading.Barrier(2)
+
+        def report(*times):
+            go.wait(60)
+            hub.report(info, *times)
+        both = [threading.Thread(target=report, args=a) for a in ((1.5, None), (None, 2.5))]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join(60)
+        assert hub.times() == [(1.5, 2.5)]
+
+
+def test_a_locked_database_is_a_503_to_try_again(hub):
+    info = hub.send()
+    other = sqlite3.connect(hub.path / "hub.sqlite", isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(service.PushError) as e:
+            hub.report(info)
+        assert (e.value.status, e.value.code, e.value.retry_after) == (503, "busy", 1)
+    finally:
+        other.close()
     hub.report(info)
     assert len(hub.kept()) == 1
 
@@ -229,16 +357,37 @@ def test_a_drill_and_a_test_are_not_kept(hub):
     assert hub.kept() == []
 
 
-def test_what_is_kept_names_nobody_and_no_call(hub):
-    info = hub.send()
-    hub.report(info, delivered=2.0)
+def _values(path):
+    """Every value in every table of the file but push_times."""
+    db = sqlite3.connect(path)
+    try:
+        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'push_times'")]
+        return [v for t in tables for row in db.execute(f'SELECT * FROM "{t}"') for v in row]
+    finally:
+        db.close()
+
+
+def test_what_is_kept_matches_no_call_alert_or_phone_once_the_log_is_gone(hub):
+    hub.phone("d2")
+    for n in range(3):
+        info = hub.send(f"{20 + n} Example St")
+        hub.report(info, received=1.234, delivered=2.345)
     columns = [r["name"] for r in hub.svc.store.q("PRAGMA table_info(push_times)")]
-    assert columns == ["kind", "level", "app_version", "sent_at", "received_s", "delivered_s"]
-    [row] = hub.kept()
-    text = json.dumps(row).lower()
-    for secret in ("pat@", "example", "d1", info["id"].lower(), ADDRESS.lower(), "stru", "jordan", "endpoint", "arn:"):
-        assert secret not in text, secret
-    assert row["sent_at"] == int(info["sent_at"])                # (not the millisecond the short log is matched by)
+    assert columns == ["id", "kind", "level", "app_version", "day", "received_s", "delivered_s"]
+    assert len(hub.kept()) == 3
+    hub.tick(2 * DAY + 3700)
+    assert hub.sends() == []
+    others = _values(hub.path / "hub.sqlite") + _values(hub.path / "cad.sqlite")
+    numbers = [v for v in others if isinstance(v, (int, float))]
+    text = " ".join(str(v) for v in others)
+    assert numbers and "Example St" in text                                  # (there is something to match against)
+    ids = [r["id"] for r in hub.kept()]
+    assert len(set(ids)) == 3
+    for row in hub.kept():
+        assert row["day"] == MIDNIGHT and row["app_version"] == "1.4.0"
+        assert not [v for v in numbers if abs(v - row["day"]) < 3600]        # no time of a call, an alert or a sound
+        for mine in (row["id"], row["received_s"], row["delivered_s"]):
+            assert mine not in numbers and str(mine) not in text
 
 
 # -- a database from before -------------------------------------------------------------------------------------
@@ -269,7 +418,10 @@ def test_health_says_median_and_slowest_per_kind_for_seven_days(hub):
     [row] = hub.svc.time_rows()
     assert row["label"] == "Alert time: dispatch" and row["state"] == "ok" and row["title"]
     assert row["why"] == "received 2.0 / 9.0 s (3) · delivered 4.0 / 4.0 s (1)"
-    hub.clock.t += 7 * DAY + 60
+    assert row["at"] is None
+    hub.clock.t += 6 * DAY
+    assert len(hub.svc.time_rows()) == 1
+    hub.clock.t += DAY
     assert hub.svc.time_rows() == []
 
 
@@ -381,6 +533,24 @@ def test_a_hub_handing_over_answers_as_for_other_writes(served, how, code):
     s, out = served.times(tok, [item])
     assert s == 503 and out["error"]["code"] == code, out
     served.server.gate.draining.clear()
+
+
+def test_a_locked_database_answers_503_with_retry_after(served):
+    tok = served.sign_in()
+    served.register(tok)
+    served.ring()
+    _settled(served)
+    item = _item(served.sns.sent[0][1])
+    other = sqlite3.connect(served.push.store.path, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        s, headers, raw_body = http(served.url, "/api/v1/me/alert-times", "PUT",
+                                    {"Authorization": f"Bearer {tok['access_token']}"},
+                                    json.dumps({"clock_offset": 0, "items": [item]}).encode())
+    finally:
+        other.close()
+    assert s == 503 and headers["Retry-After"] == "1" and json.loads(raw_body)["error"]["code"] == "busy"
+    assert served.times(tok, [item]) == (204, None) and len(served.kept()) == 1
 
 
 def test_with_the_flag_off_the_path_is_not_there(tmp_path, monkeypatch):
