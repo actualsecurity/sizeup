@@ -2802,13 +2802,22 @@ title, and only the admin changes the role.
 `GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
 treats an id it does not know as a role with no powers beyond a member's, and shows the name.
 
-**Primary unit (#1438).** An admin can give a person the unit shown with their name, such as a chief's number: one of
-our own units on the boards, set in Settings > Users beside the rank. Many people can have the same one. With none set,
-a person whose phone is tied to a unit (6.1) shows that unit. It is a name to display and nothing else: no permission,
-location, driver list, recommendation, status or alert comes from it. `Person` and `MyProfile` carry it as
-`primary_unit` (the board code), left out when there is none; the person cannot write it, and older apps ignore it. A
-client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief officer's unit as name and number only.
-A unit retired or off the boards is not shown, and shows again if restored; a deleted one is taken off everyone.
+**Primary unit (#1438).** The unit shown with a person's name. An admin gives each company its rigs in order in
+Settings > Users: the first, then the one used while the first is out of service, and so on (our own units on the boards,
+not chiefs' cars or placeholders; empty until filled in; two companies may share one). A person's unit is the first of
+these that gives one:
+
+1. a chief officer's car: one set for them, else the car their phone is tied to (6.1);
+2. their company's rig: the first on its list that is not out of service, the first on the list if all are;
+3. one set for them (any of our units);
+4. any other unit their phone is tied to.
+
+It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
+`Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
+write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
+officer's unit as name and number only. It also decides which rig a person counts for on the Units page (#1441), and
+still gives no permission, location, recommendation or status. A unit retired or off the boards is passed over, and is
+used again if restored; a deleted one is taken off every company and everyone.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
