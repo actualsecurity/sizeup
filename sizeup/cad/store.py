@@ -60,6 +60,7 @@ from sizeup.cad import oos as oos_mod
 from sizeup.cad import prefs as prefs_mod
 from sizeup.cad import radios as radios_mod
 from sizeup.cad import reminders as reminders_mod
+from sizeup.cad import worse as worse_mod
 from sizeup.cad.lists import Lists
 from sizeup.fence import FencedWrite, GuardedConnection, refuse
 
@@ -626,6 +627,7 @@ class Store:
         self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
         self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
+        self.db.execute(worse_mod.SCHEMA)                 # what each call has turned into (cad/worse.py)
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
@@ -1782,12 +1784,15 @@ class Store:
     QUIET = ("lat", "lon", "geo_label", "remarks", "type_note", "until_at", "map_layers", "geo_alts", "place", "place_address",
              "address_raw", "location_qualifier", "address_alert")
 
-    def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False) -> dict:
+    def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False,
+                        by: str = "", worse: dict | None = None, announce: bool = True) -> dict:
         """Edit an event's facts. A new TYPE/SUBTYPE re-sorts it emergency / non-emergency from the
         lists unless the same edit sets emergency itself. Never its status (the admin, 2026-11-25: "editing an
         incident should leave its status alone"): accept, close and reopen are their own actions.
         quiet: the record put right, not a live change: its line labelled QUIET_EDIT. A closed event is edited only
-        quietly (Quiet edit: it stays closed, its line labelled AFTER_CLOSE); a dismissed page not at all."""
+        quietly (Quiet edit: it stays closed, its line labelled AFTER_CLOSE); a dismissed page not at all.
+        A type that makes the call worse is announced with it (cad/worse.py; never quiet, never with announce False).
+        worse: the steps a page's words already made it worse by; by: county | radio for an automatic change."""
         inc = self.incident(iid)
         closed = inc["status"] == "closed"
         if inc["status"] not in OPEN and not (closed and quiet):
@@ -1826,11 +1831,18 @@ class Store:
                 (changes.get("emergency") == 0 and inc["emergency"])
                 or (self.lists.is_notice(t, s, bool(changes.get("emergency", inc["emergency"]))) and not self.notice(iid))):
             passed, changes["until_at"] = until, None
-        if not changes:
+        got, had = dict(worse or {}), {}
+        if ("type" in changes or "subtype" in changes) and not (quiet or closed):
+            had = worse_mod.type_steps(inc["type"], inc["subtype"])
+            if announce and (by or now - inc["created_at"] <= worse_mod.PERSON_S):
+                got = {**worse_mod.newly(self, inc, worse_mod.type_steps(t, s), t), **got}
+        if not changes and not got:
             return inc
         with self.tx() as db:
-            db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
-                       (*changes.values(), iid))
+            worse_mod.seen(db, iid, had, now)             # what it was before counts as said
+            if changes:
+                db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
+                           (*changes.values(), iid))
             if changes.get("emergency") == 1 and not closed:
                 db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, now))
             parts = []
@@ -1873,6 +1885,8 @@ class Store:
             elif passed is not None:                      # a quiet edit (a page's type): this one is said anyway
                 self._event(db, iid, "edit", f"Until {_when(passed, now)} (passed) cleared: now a non-emergency event",
                             operator)
+            if got:
+                worse_mod.record(self, db, inc, got, now, by, operator)
         return self.incident(iid)
 
     def accept(self, iid: int, operator: str = "") -> dict:
@@ -1901,6 +1915,11 @@ class Store:
         db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
                    "p.type, p.subtype FROM incident_page_emergencies p, incidents t WHERE p.incident_id = ? AND t.id = ? "
                    f"AND {QUIET_OPEN}", (now, iid, into))
+        card = db.execute("SELECT type, subtype FROM incidents WHERE id = ?", (iid,)).fetchone()
+        if card is not None:                         # what the folded card said, the phones heard: not said again
+            worse_mod.seen(db, into, worse_mod.type_steps(card[0], card[1]), now)
+        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told) SELECT ?, step, at, label, 0 "
+                   "FROM incident_worse WHERE incident_id = ?", (into, iid))
 
     def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
         """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""
@@ -2452,6 +2471,8 @@ class Store:
                 if e["kind"] in ("remarks", "tones") and 0 <= n < len(r["dispatches"]):
                     r["dispatches"][n][e["kind"]] = e["text"].split(": ", 1)[-1]
         self._mark_notices(list(by.values()))
+        for iid, w in worse_mod.told(self, ids).items():     # "Now: Structure fire" on the card (cad/worse.py)
+            by[iid]["worse"] = w
         for r in by.values():
             r["events"] = r["events"][-max_events:]
             r["town"] = self.lists.event_town(r)

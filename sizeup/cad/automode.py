@@ -95,6 +95,7 @@ from string import ascii_uppercase
 
 import re
 
+from sizeup.cad import worse as worse_mod
 from sizeup.cad.fulldept import FullDept
 from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
@@ -134,7 +135,7 @@ CREATE TABLE IF NOT EXISTS auto_steps (
   incident_id INTEGER NOT NULL,
   at REAL NOT NULL,                     -- when it happened: the feed's time, the tone time, the transmission's start
   made_at REAL NOT NULL,
-  kind TEXT NOT NULL,                   -- accept | paged | assign | status | close | close? (a suggestion)
+  kind TEXT NOT NULL,                   -- accept | paged | assign | status | close | close? (a suggestion) | worse
   source TEXT NOT NULL,                 -- county | radio
   unit TEXT NOT NULL DEFAULT '',
   unit_id INTEGER,
@@ -1145,6 +1146,8 @@ class AutoDispatch:
                 self.mark(iid, ["close"], operator)
                 self._restore(iid, s, operator)
                 self.store.staffed(iid, operator)        # reopened pending; its units back on it: active
+            elif s["kind"] == "worse":                  # "Now: Structure fire" (cad/worse.py): the type as it was
+                worse_mod.undo(self.cad, inc, s, operator)
             elif s["kind"] == "paged":
                 with self.store.tx() as db:
                     db.execute("UPDATE auto_incidents SET paged_at = NULL WHERE incident_id = ?", (iid,))

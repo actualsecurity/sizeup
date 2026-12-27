@@ -57,7 +57,8 @@ from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, prop
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
-from sizeup.cad import pageplace
+from sizeup.cad import pagenest, pageplace
+from sizeup.cad import worse as worse_mod
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
@@ -69,6 +70,7 @@ from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cad.store import CLOSED_HOURS, OPERATOR_MAX, PERSON, TZ, UNTIL_GRACE_S, CadError, Store
 from sizeup.cad.transmit import Transmitter, TxResult, make_transmitter
 from sizeup.cad.voicequeue import VoiceQueue
+from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
 from sizeup.radio.tones import base_name
 from sizeup.tts import VoiceCfg
@@ -3275,6 +3277,8 @@ class Cad:
             self.auto.on_page(old["id"], list(inc.units or []), at)
         else:
             self._page_scope(old["id"], inc)
+            self._page_worse(old["id"], inc, f)        # (before the repeat's words go on the card)
+            old = self.store.incident(old["id"])
         if old["status"] == "queued" and old["source_ref"] != ref:   # read again under a new monitor id (a restart): the
             self.sources.reheard(old["id"], {"f": f, "lines": lines}, f["address_raw"] or heard)   # new words count too
         if byid and old["source_ref"] != ref:          # the same page again, on the card an earlier reading made: as it is
@@ -3415,6 +3419,14 @@ class Cad:
         lines = [str(x)[:2000] for x in rec.get("lines") or []] or [
             x for x in (card.get("remarks") or "").splitlines() if x.startswith("60 Control page ")]
         cur = self.store.incident(iid)
+        # a card made after the call: the call turned worse by it, and its own alert said so: the type follows, silently
+        # (a card from before the call: the county's type stands, as when the county's report attaches to it)
+        if card.get("created_at", 0) > cur["created_at"]:
+            try:
+                worse_mod.follow_card(self, cur, card, lines)
+            except (CadError, ValueError) as e:
+                self.log(f"CAD: worse: {type(e).__name__}")
+        cur = self.store.incident(iid)
         have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
         new = [x for x in dict.fromkeys(lines) if x not in have]
         urgent = card.get("emergency") and not cur["emergency"]
@@ -3432,6 +3444,15 @@ class Cad:
             except CadError:
                 pass
         self.auto.on_page(iid, list(rec.get("units") or []), rec.get("at") or self.clock())
+
+    def _page_worse(self, iid: int, inc, f: dict) -> None:
+        """A page's words on an open call: announced when they make it worse (cad/worse.py)."""
+        try:
+            worse_mod.on_page(self, iid, inc, f)
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: worse: {type(e).__name__}")
 
     def _page_scope(self, iid: int, inc, note: bool = True) -> tuple[str, bool]:
         """Full department or specific units, as the page says it (#370: the page's stands over a feed's): (the
@@ -3452,6 +3473,7 @@ class Cad:
         that line for a person. Its cross streets fill the incident's when it has none and no person set its
         location. The feed's type and location stand: the page's are only noted (Sources._page_attached); a feed
         with no type of ours gets the page's until it says one."""
+        self._page_worse(iid, inc, f)                  # before its lines are on the call
         cur = self.store.incident(iid)
         have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
         depts = list(dict.fromkeys([*(getattr(inc, "tone_departments", None) or []), *(getattr(inc, "departments", None) or [])]))
@@ -3496,7 +3518,7 @@ class Cad:
                 fill = {"subtype": named[0], "type_note": ""}
         if fill and cur["status"] in ("queued", "pending", "active") and "type" not in self.sources.manual(iid):
             try:
-                self.store.update_incident(iid, fill, operator="Paging", log=False)
+                self.store.update_incident(iid, fill, operator="Paging", log=False, by="radio")
             except (CadError, ValueError):
                 pass
 

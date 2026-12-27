@@ -343,6 +343,27 @@ window.Radio = (() => {
     return fresh;
   }
 
+  // An open call that turned worse (cad/worse.py: the incident's "worse" {at, label}): the new call's tone and a
+  // banner, once per announcement; the first state seen only seeds, one older than FEED_FRESH_S never sounds.
+  st.worseSeen = null;
+  function worseIncidents(incs, now) {
+    if (!Array.isArray(incs)) return [];
+    const got = incs.filter((i) => i && i.worse);
+    const first = st.worseSeen === null;
+    if (first) st.worseSeen = new Set();
+    const fresh = [];
+    for (const i of got) {
+      const k = `${i.id}|${i.worse.at}`;
+      if (st.worseSeen.has(k)) continue;
+      st.worseSeen.add(k);
+      if (!first && !(now - i.worse.at > FEED_FRESH_S)) fresh.push(i);
+    }
+    if (!fresh.length || !st.alerts.feedTone) return [];
+    for (const i of fresh.slice(0, FEED_MAX_SPOKEN)) UI.toast(`Now: ${i.worse.label}`, "alert", i.address || "", TOAST_MS);
+    feedTone(() => { if (st.alerts.feedSpeak) feedSpeak(fresh); });
+    return fresh;
+  }
+
   function toast(text, sub) {          // ui.js's toast, held longer: a unit keyed up
     UI.toast(text, "ok", sub, TOAST_MS);
   }
@@ -580,7 +601,7 @@ window.Radio = (() => {
     return box.childNodes.length ? box : null;
   }
 
-  return { update, feedIncidents, history, HIST, talkingFor, rigTag, mountAlerts, label, chipClass, who, shown, toast, prealert, fillPaging, pageTags, shortName,
+  return { update, feedIncidents, worseIncidents, history, HIST, talkingFor, rigTag, mountAlerts, label, chipClass, who, shown, toast, prealert, fillPaging, pageTags, shortName,
            get talking() { return st.talking; }, get paging() { return st.paging; },
            set onHistory(f) { st.onHist = f; } };
 })();

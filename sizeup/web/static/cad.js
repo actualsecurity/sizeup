@@ -708,7 +708,8 @@ function nonEmergencyChip() {
 // on the Overview, its newest transmission and note (.q-last).
 function fillQueueItem(li, inc) {
   const o = isOpen(inc) ? callSummary(inc.id) : null, live = callLive(o);
-  li.className = `qi item ${inc.status}` + (inc.notice ? " nonemerg" : "") + (inc.id === cad.sel ? " sel" : "") + (live.length ? " live" : "");
+  li.className = `qi item ${inc.status}` + (inc.notice ? " nonemerg" : "") + (inc.id === cad.sel ? " sel" : "") + (live.length ? " live" : "")
+    + (worseNew(inc) ? " worse" : "");
   if (isOpen(inc)) { li.dataset.remInc = String(inc.id); li.dataset.remChip = ""; li.dataset.remSlot = ".qtl"; }   // reminders.js
   else { delete li.dataset.remInc; delete li.dataset.remChip; delete li.dataset.rem; }
   if (inc.id === cad.sel) li.setAttribute("aria-current", "true"); else li.removeAttribute("aria-current");
@@ -735,6 +736,7 @@ function fillQueueItem(li, inc) {
   const addr = el("div", "qa" + (inc.address ? "" : " dim"), locText(inc) || "No location");
   if (inc.location_qualifier) addr.title = qualTitle(inc.location_qualifier, addrUnit(inc));
   li.replaceChildren(head, type, addr);
+  if (inc.worse && isOpen(inc)) li.append(el("div", "qs q-worse", `Now: ${inc.worse.label}`));   // it turned worse
   const ap = airportLine(inc);
   if (ap) li.append(el("div", "qs ap-line", ap));       // the tower's facts on an airport event (#105)
   const rl = globalThis.Responding && Responding.line(inc);   // who is coming, counted (responders.js)
@@ -907,6 +909,9 @@ async function separateIncident(iid) {
     UI.toast(e.message, "err");
   }
 }
+// The attention mark on a call that just turned worse (cad/worse.py), until it is opened or WORSE_MARK_S passes.
+const WORSE_MARK_S = 300;
+const worseNew = (inc) => !!inc.worse && isOpen(inc) && inc.id !== cad.sel && serverNow() - inc.worse.at < WORSE_MARK_S;
 function queueExtra(i) {              // what the queue card shows from the call's summary (#217), for its signature
   const o = isOpen(i) ? callSummary(i.id) : null;
   const ask = i.auto && i.auto.close_pending ? i.auto.close_pending.id : null;    // County in service: close? (#311)
@@ -922,7 +927,7 @@ function renderQueue() {
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],
-    nestedSig(i.id), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
+    nestedSig(i.id), i.worse && [i.worse.at, i.worse.label], worseNew(i), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
   syncList($("#q-pending"), all.filter((i) => i.status === "pending" && !i.notice).sort(byAge),
@@ -4545,6 +4550,7 @@ function render() {
   fillListSelects();
   renderQueue();
   if (window.Radio && Radio.feedIncidents) Radio.feedIncidents(cad.state && cad.state.incidents, serverNow());   // a new county-feed incident: its tone
+  if (window.Radio && Radio.worseIncidents) Radio.worseIncidents(cad.state && cad.state.incidents, serverNow());   // one that turned worse
   renderPrealert();
   renderDetail();
   renderUnits();

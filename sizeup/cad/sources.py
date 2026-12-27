@@ -203,6 +203,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
+from sizeup.cad import worse as worse_mod
 from sizeup.cad import feedtypes, pagematch, pagenest
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
@@ -3049,6 +3050,8 @@ class Sources:
             differs = bool(typ) and (typ, sub) != (inc["type"], inc["subtype"])
             if auth and differs and "type" in hand:
                 notes.append((now, f"{label}: type {new['type']} (kept the type set by hand)"))
+                if not created and new["type"] != old["type"]:      # worse: said, the type still the person's
+                    worse_mod.apply(self.cad, inc, worse_mod.type_steps(typ, sub), "county", label)
             elif not created and new["type"] != old["type"]:
                 notes.append((now, f"{pre}: type {new['type']}"))
             if auth and differs and "type" not in hand:
@@ -3122,7 +3125,7 @@ class Sources:
             notes.append((now, f"{pre}: {'closed' if new['closed'] else 'reopened'}"))
         if fields and inc["status"] in OPEN:
             try:
-                self.store.update_incident(iid, fields, operator=label, log=False)
+                self.store.update_incident(iid, fields, operator=label, log=False, by="county", announce=not created)
                 if "address" in fields:
                     self._fed_address(iid)
             except Exception as e:  # noqa: BLE001 - a field the lists refuse: the timeline still says it
