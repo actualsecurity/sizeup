@@ -126,7 +126,8 @@ SUFFIX = (r"(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|place|pl|court|ct|b
 # "Sample Landing" is a street; an aircraft's landing is not. After a house number only, with a word or two of a name
 _NOT_NAME = (r"(?:emergency|forced|crash|hard|rough|safe|gear|aircraft|plane|jet|helicopter|chopper|engines?|unit|units|"
              r"make|makes|making|made|attempting|on|at|of|a|an|the|for|in|after|before|upon|is|was|and|with|to|its|"
-             r"their|his)")
+             r"their|his|floor|stairs?|stairwell|flight|until|priority|expected|stat|medevac|minutes|souls|"
+             r"clear|cleared|clearance|cle|final|full|stop|requesting|patrol|approach|runway)")
 LANDING = rf"(?:(?!{_NOT_NAME}\b)[a-z]+\s+){{1,2}}?landing(?!\s+(?:gear|zone|strip|area|pattern|light)s?\b)"
 ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+((?:[a-z]+\s+){{0,4}}?{SUFFIX}|{LANDING})\b")
 # "One Sample Landing": a house number said as one word (two or more in a row are _spoken_digits')
@@ -849,18 +850,31 @@ def _said_before(text: str, at: int, quals: list[tuple[str, str]]) -> str:
     return dict(quals).get(m.group(1), "") if m else ""
 
 
+# "... Landing" is read only where the words have no address of another suffix, and never after 16 or 34 (the county
+# airport's runway)
+def _addresses_in(t: str) -> list:
+    found = [m for m in ADDRESS.finditer(t)
+             if not (m.group(2).endswith("landing") and m.group(1) in ("16", "34"))]
+    return [m for m in found if not m.group(2).endswith("landing")] or found
+
+
 # A page opens with the dispatcher's own call sign, however garbled, and often "<town> full response" (garbled too):
-# never where the call is
-_CALL_SIGN = re.compile(r"\b\w*(?:control|ctrl)\b|^\W*(?:60|sixty)")
-_RESPONSE = re.compile(r"\brespon(?:se|d|ding)\s*[.,;:!?]*$")
+# never where the call is. Only what is surely an opening is taken away: this runs on every page.
+_CALL_SIGN = re.compile(r"^\W*(?:(?:\d+|sixty|one|two|three|four|five|six|seven|eight|nine)\s+\w*(?:control|ctrl)\b"
+                        r"|(?:\w+\s+){0,2}\w*(?:control|ctrl)\W*$)")
+_FULL_SAID = re.compile(r"\bfull\b|\ball respon")
+_RESPONSE = re.compile(r"\brespon(?:se|d)\s*[.,;:!?]*$")
 
 
 def _after_opening(t: str) -> str:
     """A page's words from after its opening: the clauses up to the last of the first three that is "... response"
-    (six words at most), and any more with the call sign."""
+    (six words at most) after the call sign, or saying "full" or "all response", and any more with the call sign. No
+    such clause: all the words (a call sign alone is not taken off: what is left of radio talk is no place)."""
     parts = re.split(r"(?<=[.,;:!?])\s+", t)
-    cut = max((i + 1 for i, p in enumerate(parts[:3]) if len(p.split()) <= 6 and _RESPONSE.search(p)), default=0)
-    while cut < len(parts) and len(parts[cut].split()) <= 3 and _CALL_SIGN.search(parts[cut]):
+    signed = bool(parts) and _CALL_SIGN.search(parts[0]) is not None
+    cut = max((i + 1 for i, p in enumerate(parts[:3]) if len(p.split()) <= 6 and _RESPONSE.search(p)
+               and (signed or _FULL_SAID.search(p))), default=0)
+    while cut and cut < len(parts) and len(parts[cut].split()) <= 3 and _CALL_SIGN.search(parts[cut]):
         cut += 1
     return " ".join(parts[cut:])
 
@@ -871,7 +885,7 @@ def addresses(text: str) -> list[str]:
     t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _landing_number(_spoken_digits(_norm(text or "")))))
     for p in (UNIT, EMD, TIME_OUT):
         t = p.sub(" , ", t)
-    return list(dict.fromkeys(f"{m.group(1)} {_clean_street(m.group(2))}" for m in ADDRESS.finditer(t)))
+    return list(dict.fromkeys(f"{m.group(1)} {_clean_street(m.group(2))}" for m in _addresses_in(t)))
 
 
 def parse(text: str, known=None, qualifiers=None) -> Dispatch:
@@ -944,7 +958,7 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
         # (never a word of a street's own name: "5 near street" is a street)
         qpat = re.compile(r"\b(?:" + "|".join(re.escape(p) for p, _ in quals) + rf")\b(?!\s+{SUFFIX}\b)")
         masked = qpat.sub(lambda m: (" ," + " " * (len(m.group(0)) - 2))[:len(m.group(0))], masked)
-    a = ADDRESS.search(masked)                            # address came first ("12 Example Ave, near I-999 MM 4")
+    a = next(iter(_addresses_in(masked)), None)           # address came first ("12 Example Ave, near I-999 MM 4")
     if hw is not None and a is not None and a.start() <= hw.start:   # ("120 North Ridge St": an address)
         hw = None
     if hw is not None:

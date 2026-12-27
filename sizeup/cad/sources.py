@@ -215,7 +215,7 @@ from sizeup.cad import feedtypes, pagematch, pagenest, pagerequests, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError, assumed
-from sizeup.dispatch import SUFFIX, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import SUFFIX, _after_opening, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup.incidents import SPLIT_PAGE_S
 from sizeup import addrunit
@@ -3922,16 +3922,17 @@ class Sources:
         e.lag_s, e.fresh = lag, self._feed_fresh(r["source"])
         return pagematch.by_requests(e)
 
-    def _asked(self, inc: dict, d: dict, location: str, data: dict) -> pagematch.Evidence | None:
+    def _asked(self, inc: dict, d: dict, location: str, data: dict, placed: bool = True) -> pagematch.Evidence | None:
         """What the page asks departments for that this county call lists (and what it doesn't). None: nothing asked
-        is listed, or something says another call."""
+        is listed, or something says another call; placed: or the page states another place."""
         lines = pagenest.transcript(data.get("lines"))
         if not lines:
             return None
         units, numbers = self.cad.outside.county()
         if not numbers:
             return None
-        asked, rest = pagerequests.read(" . ".join(lines), pagerequests.Departments(numbers.values()))
+        departments = pagerequests.Departments(numbers.values())
+        asked, rest = pagerequests.read(" . ".join(lines), departments)
         if not asked:
             return None
         aliases, L = self.feed_unit_aliases(), self.cad.lists
@@ -3950,9 +3951,29 @@ class Sources:
         if (e.town == "differ" or e.other_place or e.elsewhere_near or far or (kinds and theirs and not kinds & theirs)
                 or self._another_address(inc, d, location, lines) or pagenest.second_alarm(text)
                 or pagenest.another_call(data.get("lines"), typ, sub)
-                or pagenest.emergency(rest, typ, sub, self._is_unit, near_misses=False)):
+                or pagenest.emergency(rest, typ, sub, self._is_unit, near_misses=False)
+                or placed and not self._same_place(inc, d, location, lines, departments)):
             return None
         return pagematch.Evidence(inc=inc, taken=e.taken, asked=got, unlisted=unlisted)
+
+    def _same_place(self, inc: dict, d: dict, location: str, lines: list[str], departments) -> bool:
+        """The page states no place, or one that agrees in part with this county call's: its house number, or a street
+        like it. Requests alone never outvote a place the page states, and a place may be any words (a business, a
+        name): with no address read, every word must be a request's, a town's or the call's own kind's."""
+        streets = self._call_streets(inc, d)
+        kp = place_key(location)
+        if kp is not None and kp[0] in ("addr", "x"):
+            said = [kp[4]] if kp[0] == "addr" else [x[2] for x in kp[1]]
+            return (kp[0] == "addr" and self._number_fit_of(inc, d, location) in ("exact", "doubled", "range")) or \
+                any(self._like_street(a, b) for a in said for b in streets)
+        known = {w for st in streets for w in st}
+        for line in lines:
+            rest = pagerequests.read(line, departments)[1]
+            left = pagenest.explained(_after_opening(rest), inc["type"], inc["subtype"], self._is_unit,
+                                      set(streets), [inc["place"] or ""])[1]
+            if any(w not in known and w not in SUFFIXES and w not in LANDING for w in left):
+                return False
+        return True
 
     def _another_address(self, inc: dict, d: dict, location: str, lines: list[str]) -> bool:
         """The page says an address on the map (a street of the lists, by its name and suffix) that isn't the county
@@ -4410,7 +4431,7 @@ class Sources:
                 t = self.store.incident(r["into_id"])
                 best = self._best_feed(t["id"])
                 d = json.loads(best["data"] or "{}") if best else {}
-                if self._nest_tie(t, d, where, rec) or self._asked_tie(t, d, where, rec) or pagenest.emergency(
+                if self._nest_tie(t, d, where, rec) or self._asked_tie(t, d, where, rec, placed=False) or pagenest.emergency(
                         " . ".join(pagenest.transcript(rec.get("lines"))), t["type"], t["subtype"], self._is_unit):
                     self._pop(r["card_id"], pagenest.MAYBE_OTHER)
             except Exception as e:  # noqa: BLE001 - unsure: a full card
@@ -4517,10 +4538,10 @@ class Sources:
             if not -pagematch.STRONG_S <= at - disp <= pagematch.STRONG_S:
                 continue
             tie = self._nest_tie(inc, d, location, rec)
+            if not tie and abs(at - disp) <= pagematch.REQUESTS_S:
+                tie = self._asked_tie(inc, d, location, rec)
             if tie and not self._nest_different(inc, d, location, rec) and \
                     not self._words_against(inc, d, location, rec):
-                could.append((inc, at - disp, tie))
-            elif abs(at - disp) <= pagematch.REQUESTS_S and (tie := self._asked_tie(inc, d, location, rec)):
                 could.append((inc, at - disp, tie))
         if len(could) != 1:
             return None, len(could)                          # none, or two calls it could be: its own full card
@@ -4536,10 +4557,10 @@ class Sources:
             return None, 1                                   # another page is nested there: two pages, a person looks
         return (inc, [tie, f"{round(abs(lag) / 60)} min from its dispatch"]), 1
 
-    def _asked_tie(self, inc: dict, d: dict, location: str, rec: dict) -> str:
+    def _asked_tie(self, inc: dict, d: dict, location: str, rec: dict, placed: bool = True) -> str:
         """The tie a page's requests are (pagematch "asked"): one of a rig's kind at least ("full response" alone is
         on every page of its town), no more unlisted than listed. '' none."""
-        e = self._asked(inc, d, location, rec)
+        e = self._asked(inc, d, location, rec, placed)
         if e is None or len(e.unlisted) > len(e.asked) or all(x.endswith("full response") for x in e.asked):
             return ""
         return f"asked for {', '.join(e.asked)}"

@@ -59,7 +59,9 @@ anything weaker is only a button for a person.
                 a join (the feed's type stands after it), only for one when the families agree
     asked       strong too, without any street, when the page's requests are the county's (#1444, sizeup/cad/
                 pagerequests.py: "<town>, one engine", "<town>, your tower ladder", "<town> full response" against the
-                event's requirement codes and units): REQUESTS_MIN at least, every one of them listed, the only open
+                event's requirement codes and units): REQUESTS_MIN at least of a rig's kind ("full response" is on
+                nearly every page of our own, and never counts), every request listed, no place stated or one that agrees in part with the
+                call's (its house number, or a street like it: Sources._same_place), the only open
                 county call dispatched within STRONG_S of the page, itself within REQUESTS_S (heard about as the county
                 dispatches; a later page may be the next call, whose event is not listed yet), no page on it, the feed
                 fresh, and nothing that says another call (Sources._asked: another address on the map, another town or
@@ -88,7 +90,7 @@ STRONG_S = 5 * 60.0           # joined only this close (sources.SAME_CALL_S: "th
 UNITS_MIN = 2                 # apparatus a page and the feed's incident share for a join on the units (corroborated)
 UNITS_OTHER = 3               # ... with another house number (or none): and every one the page names
 REQUESTS_S = 90.0             # "asked": the page heard at most this long before or after the feed's dispatch
-REQUESTS_MIN = 2              # ... and this many requests on the event at least
+REQUESTS_MIN = 2              # ... and this many requests of a rig's kind on the event at least ("full response" never)
 FITS = ("exact", "doubled", "range", "misread", "near")   # a house number close enough beside the units (a digit
                                                          # garbled)
 PLACE_NUMBER = ("exact", "doubled", "range")             # ... the place's own number (the place itself)
@@ -421,7 +423,8 @@ def by_requests(e: Evidence) -> Evidence | None:
     if e.taken or not e.asked or len(e.unlisted) > len(e.asked):
         return None
     timely = -REQUESTS_S <= e.lag_s <= REQUESTS_S
-    short = ([] if len(e.asked) >= REQUESTS_MIN else ["only one request"]) + \
+    rigs = [x for x in e.asked if not x.endswith("full response")]
+    short = ([] if len(rigs) >= REQUESTS_MIN else ["fewer than two rigs asked"]) + \
         [f"{x} not listed" for x in e.unlisted] + ([] if timely else ["not at the county's dispatch"]) + \
         ([] if e.fresh else ["the county feed not fresh"])
     e.decision = "weak" if short else "strong"

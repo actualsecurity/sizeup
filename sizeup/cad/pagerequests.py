@@ -59,22 +59,26 @@ class Departments:
         self.exact = {_join(k.split()): v for k, v in said.items()}
         self.known = [(n, v) for n, v in self.exact.items()]
 
-    def before(self, t: str) -> tuple:
-        """The departments the words ending t name (() none): the longest exact name first, else the one name close to
-        them."""
+    def start(self, t: str, n: int) -> int:
+        """Where the last n words of t begin."""
+        return [m.start() for m in re.finditer(r"[a-z]+", t)][-n]
+
+    def before(self, t: str) -> tuple[tuple, int]:
+        """(the departments the words ending t name, how many words); ((), 0) none. The longest exact name first, else
+        the one name close to them."""
         words = re.findall(r"[a-z]+", t[-60:])
         if not words or not t.rstrip().endswith(words[-1]):
-            return ()
+            return (), 0
         for n in (3, 2, 1):
             got = self.exact.get(_join(words[-n:])) if len(words) >= n else None
             if got:
-                return got
+                return got, n
         for n in (1, 2):
             if len(words) >= n:
                 how, got = snap(_join(words[-n:]), self.known)
                 if how == "snap":
-                    return got
-        return ()
+                    return got, n
+        return (), 0
 
 
 def _heard(text: str) -> str:
@@ -84,40 +88,53 @@ def _heard(text: str) -> str:
     return t
 
 
+# taking back, or covering a firehouse: nobody is asked to the call
+_NONE_ASKED = re.compile(r"\b(?:disregard|can return|relocat\w*|stand ?by (?:at|in)|(?:at|in) your (?:head)?quarters)\b")
+
+
 def read(text: str, departments: Departments) -> tuple[dict[tuple, None], str]:
-    """(every (departments, kind) the words ask for, in order; the words with those requests taken out)."""
+    """(every (departments, kind) the words ask for, in order; the words with those requests and names taken out)."""
     t = _heard(text)
+    if _NONE_ASKED.search(t):
+        return {}, t
     out: dict[tuple, None] = {}
     spans = []
     last = None                                           # (where it ended, whose)
     for m in REQUEST.finditer(t):
         kind = m.group("kind")
         kind = "engine" if kind == "engines" else kind
-        dept = ()
+        dept, a, b = (), m.start(), m.end()
         if m.group("det"):                                # "one rescue from <town>": whatever name stands before it
             frm = re.match(r"(?:\s+compan(?:y|ies))? from (?:the )?((?:[a-z]+ ?){1,3})", t[m.end():])
             words = frm.group(1).split() if frm else []
             for n in (3, 2, 1):
                 if not dept and len(words) >= n:
-                    dept = departments.before(" ".join(words[:n]))
+                    dept = departments.before(" ".join(words[:n]))[0]
+                    if dept:
+                        b = m.end() + frm.start(1) + len(" ".join(words[:n]))
         if not dept and (m.group("det") or kind in NEEDS_NO_DET):
             head = t[:m.start()]
-            dept = departments.before(head[:_LEAD.search(head).start()])
+            head = head[:_LEAD.search(head).start()]
+            dept, n = departments.before(head)
+            if dept:
+                a = departments.start(head, n)
         if not dept and last is not None and _AND.match(t[last[0]:m.start()]):
             dept = last[1]                                # "..., your engine and tower ladder"
         if not dept:
             last = None
             continue
         out[(dept, SAID_KINDS[kind])] = None
-        spans.append(m.span())
+        spans.append((a, b))
         last = (m.end(), dept)
     for m in _FULL.finditer(t):
-        dept = departments.before(t[:m.start()])
+        dept, n = departments.before(t[:m.start()])
         if dept:
             out[(dept, FULL)] = None
-            spans.append(m.span())
+            spans.append((departments.start(t[:m.start()], n), m.end()))
+    end = len(t)
     for a, b in sorted(spans, reverse=True):
-        t = t[:a] + " , " + t[b:]
+        t = t[:a] + " , " + t[min(b, end):]
+        end = a
     return out, t
 
 

@@ -13,6 +13,7 @@ from sizeup.cad import sources as src
 from sizeup.dispatch import addresses, parse
 from tests.test_incident_sources import T0, Rig
 from tests.test_page_feed_score import feed_lines, paging_on, state_inc
+from tests.test_push import Hub, sounds, titles
 from tests.test_street_only import feed_event, open_incidents
 
 NUMBERS = {"901": "Sampleton", "902": "Specimen Falls", "903": "Modelville", "904": "Exampleridge",
@@ -189,15 +190,22 @@ def test_another_address_clearly_said_is_another_call(tmp_path, where):
 def test_a_department_asked_but_not_listed_never_joins(tmp_path):
     rig = rig_of(tmp_path)
     a = county(rig)
-    p = paged(rig, say(ASKED + " Exampleridge, one engine."), dt=10)
+    p = paged(rig, say(ASKED + " Exampleridge, one engine.", tail="Activated smoke alarm"), dt=10)
     assert p != a and nested(rig, p) == a                              # "Same call?": a person says
 
 
 def test_one_engine_asked_is_only_a_same_call_row(tmp_path):
     rig = rig_of(tmp_path)
     a = county(rig, units=("DPT239", "903_Eng"))
-    p = paged(rig, say("Modelville, one engine."), dt=10)
+    p = paged(rig, say("Modelville, one engine.", tail="Activated smoke alarm"), dt=10)
     assert p != a and nested(rig, p) == a and paging_on(rig) == p
+
+
+def test_a_full_response_never_counts_toward_the_two(tmp_path):
+    rig = rig_of(tmp_path)
+    a = county(rig, units=("DPT239", "903_Eng"))
+    p = paged(rig, say("Port Chester full response. Modelville, one engine.", tail="Activated smoke alarm"), dt=10)
+    assert p != a and nested(rig, p) == a and paging_on(rig) == p      # "Same call?": a person says
 
 
 @pytest.mark.parametrize("tail", ["A man in cardiac arrest", "This is a second alarm"])
@@ -211,7 +219,7 @@ def test_words_of_another_call_stay_apart(tmp_path, tail):
 def test_a_persons_separate_stands(tmp_path):
     rig = rig_of(tmp_path)
     a = county(rig, units=("903_Eng",))
-    p = paged(rig, say("Modelville, one engine."), dt=10)
+    p = paged(rig, say("Modelville, one engine.", tail="Activated smoke alarm"), dt=10)
     assert nested(rig, p) == a
     rig.cad.sources.separate_page(p)
     rig.at(60)
@@ -226,3 +234,129 @@ def test_a_card_a_person_accepted_is_left_as_it_is(tmp_path):
     rig.at(94)
     county(rig)
     assert paging_on(rig) == p and rig.cad.store.incident(p)["status"] != "dismissed"
+
+
+# -- a place the page states is never outvoted by what it asks ----------------------------------------------------------
+
+
+ELSEWHERE = [
+    "22 Nowhere Avenue. Activated fire alarm.",
+    "Nowhere Avenue and Elsewhere Road. Activated alarm.",
+    "At the Sample Nursing Home. Activated fire alarm.",
+    "In Modelville, 22 Nowhere Avenue.",
+    "22 Nowhere Avenue. Working structure fire.",
+    "At Sample's. Activated fire alarm.",
+    "On Broadmodel. Activated fire alarm.",
+    "Sample Towers. Activated fire alarm.",
+]
+
+
+class Phones:
+    """What the phones are sent (tests/test_push's phone and fake SNS) on the county feed and page decoder."""
+
+    def __init__(self, tmp_path):
+        self.rig = Rig(tmp_path / "rig")
+        self.rig.cad.outside._county = (COUNTY, NUMBERS)
+        self.rig.poll()
+        self.hub = Hub(tmp_path / "push", cad=self.rig.cad, clock=self.rig.clock)
+        self.hub.phone()
+        self.rig.clock.t += 1
+
+    def look(self):
+        for _ in range(3):
+            self.rig.clock.t += 1
+            self.hub.tick()
+
+    def own_alert(self, a: int, p: int) -> None:
+        card = self.rig.cad.store.incident(p)
+        assert p != a and card["status"] == "queued" and paging_on(self.rig) == p
+        assert nested(self.rig, p) is None
+        assert sounds(self.hub).count(True) == 2, titles(self.hub)      # the county's call and the page's own
+        assert "Cancelled" not in titles(self.hub)
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+def test_another_place_stated_has_its_own_card_and_alert(tmp_path, where):
+    n = Phones(tmp_path)
+    a = county(n.rig)
+    n.look()
+    p = paged(n.rig, f"{ASKED} {where}", dt=60)
+    n.look()
+    n.own_alert(a, p)
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+def test_another_place_stated_stays_its_own_when_the_call_arrives_after(tmp_path, where):
+    n = Phones(tmp_path)
+    p = paged(n.rig, f"{ASKED} {where}")
+    n.look()
+    n.rig.at(80)
+    a = county(n.rig, dt=80)
+    n.look()
+    n.own_alert(a, p)
+
+
+def test_another_place_with_one_of_two_listed_has_its_own_alert(tmp_path):
+    n = Phones(tmp_path)
+    a = county(n.rig, units=("901_Eng",))
+    n.look()
+    p = paged(n.rig, "Sampletin, one engine. Exampleridge, one engine. 22 Nowhere Avenue. Activated fire alarm.", dt=60)
+    n.look()
+    n.own_alert(a, p)
+
+
+@pytest.mark.parametrize("where", ["", "1 Specimen Landing.", "Patternwood Landing."])
+def test_no_place_or_one_that_agrees_still_joins(tmp_path, where):
+    rig = rig_of(tmp_path)
+    a = county(rig)
+    assert paged(rig, f"Nine control, sample all response. {ASKED} {where}") == a and joined(rig, a)
+
+
+def test_a_request_tie_needs_the_calls_own_words(tmp_path):
+    rig = rig_of(tmp_path)
+    a = county(rig, units=("DPT239", "903_Eng"))
+    p = paged(rig, "Modelville, one engine. Caller reports a buzzing lamp.", dt=10)
+    assert p != a and nested(rig, p) is None
+
+
+@pytest.mark.parametrize("asked", [
+    "Disregard. " + ASKED,
+    ASKED + " You can return.",
+    ASKED + " Stand by at your headquarters.",
+    "Sampletin, one engine, go on standby. In your quarters.",
+    ASKED + " Relocate.",
+])
+def test_taken_back_or_a_cover_asks_nothing(asked):
+    assert read(asked)[0] == []
+
+
+# -- the parser only takes away what is surely an opening --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, has", [
+    ("Sample Gardens, the man is not responding.", "sample gardens"),
+    ("Fall at Sample Manor. Person not responding.", "sample manor"),
+    ("Sample Towers, 2nd floor, not responding. Time out 1432.", "sample towers"),
+    ("At Sample Commons, elderly female not responding, engines requested.", "sample commons"),
+    ("At the Sample Marina, police are responding. Boat smoking.", "sample marina"),
+    ("Sample Elementary School, odor in the boiler room, custodian responding.", "sample elementary school"),
+    ("Sample Control Systems, the building at the rear.", "sample control"),
+])
+def test_a_place_before_somebody_responding_is_kept(text, has):
+    from sizeup.dispatch import _after_opening, _norm
+    assert has in _after_opening(_norm(text))
+
+
+@pytest.mark.parametrize("text, where", [
+    ("Male fell on the 2 floor landing, 47 Sample Road.", "47 sample road"),
+    ("Fall victim, 1 stair landing at 47 Sample Road.", "47 sample road"),
+    ("Medevac, 60 stat flight landing at Sample Field, 47 Sample Road.", "47 sample road"),
+    ("Male fell on the 2 floor landing.", ""),
+    ("20 minutes until landing.", ""),
+    ("Flight 1234 requesting priority landing.", ""),
+    ("One stair landing, the man fell.", ""),
+])
+def test_a_landing_that_is_no_street(text, where):
+    got = parse(text).location
+    assert (got == where) if where else "landing" not in got
+    assert not any("landing" in x for x in addresses(text))
