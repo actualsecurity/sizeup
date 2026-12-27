@@ -29,8 +29,4 @@ properties:
   ask:
     type: boolean
     description: "Only for a choice: as MyRig's."
-  in_rig_offer:
-    type: string
-    enum: [ask, open, too_far]
-    description: "#1401: as MyRig's."
   server_time: {type: number}

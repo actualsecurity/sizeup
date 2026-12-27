@@ -8,8 +8,6 @@ a fix, for the firehouse and for when a unit shares are used here, not copied).
     consent(person, device, on)    their tap; no takes back every phone of theirs
     my_rig(person, device)         what this phone is to do, or None
     take(person, device, fix)      one fix -> {share, unit, kept, reason, phase, ask}
-    offer(person, device)          never seen at the firehouse (#1401): "ask" | "open" | "too_far" | None
-    say_already_out(person, device)  their yes to "Are you in <rig> now?"
     say(person, device, in_rig)    "I'm in the rig" or "Not in the rig"
     positions()                    {unit: position} of the phones in a rig: after a tie's and a feed's (Rigs.positions)
     people()                       who is on the way or at a firehouse, for the map
@@ -74,7 +72,6 @@ class Follow:
         self._scene: dict = {}                         # key -> a run of fixes far from the call
         self._clash: dict[str, float] = {}             # unit -> since when two phones in it are too far apart
         self._picks: tuple | None = None               # (key, {person: pick})
-        self._rigged: dict[tuple, str] = {}            # key -> the unit it was last found giving the place of
 
     # -- what is stored -------------------------------------------------------------------------------------------
 
@@ -334,10 +331,8 @@ class Follow:
         st = self._stand(person, device)
         if st is None:
             return None
-        offered = self.offer(person, device)
         return {"unit_id": str(st.unit["id"]), "name": st.unit["name"], "share": st.share, "this_phone": True,
                 "reason": self._reason(st, (person, device)), "by": "choice", "phase": st.phase,
-                **({"in_rig_offer": offered} if offered else {}),
                 **({"ask": True} if st.ask or st.phase == "in_rig" and self._clashing(st.unit["name"]) else {}),
                 **({"place": st.place} if st.place else {}), "incident_id": str(st.incident)}
 
@@ -347,60 +342,6 @@ class Follow:
             if holder is not None and holder != key:
                 return "standby"
         return st.reason
-
-    # -- already out in the rig (#1401) ----------------------------------------------------------------------------
-
-    def _ll(self, incident: int) -> list | None:
-        r = self.cad.store.one("SELECT lat, lon FROM incidents WHERE id = ?", (incident,))
-        return [r["lon"], r["lat"]] if r and r["lat"] is not None and r["lon"] is not None else None
-
-    def _note(self, key) -> None:
-        """Keeps _rigged as this phone now stands."""
-        st = self._stand(*key)
-        with self._mem:
-            if st is not None and st.phase == "in_rig" and st.mark.get("fed"):
-                self._rigged[key] = st.unit["name"]
-            else:
-                self._rigged.pop(key, None)
-
-    def in_rig(self, unit: str, but: tuple) -> list[dict]:
-        """The places the other phones in that rig give. No phone outside it is looked at."""
-        now = self.cad.clock()
-        with self._mem:
-            held = [(k, v[0]) for k, v in self._here.items() if k != but and self._rigged.get(k) == unit]
-        out = []
-        for key, pos in held:
-            st = self._stand(*key) if now - pos["at"] <= mapview.POSITION_MAX_AGE_S else None
-            if (st is not None and st.share and st.phase == "in_rig" and st.unit["name"] == unit and st.mark.get("fed")
-                    and self._unit_share(st.unit).on):
-                out.append(pos)
-        return out
-
-    def offer(self, person: str, device: str) -> str | None:
-        if not self.rigs.already_out():
-            return None
-        st = self._stand(person, device)
-        if st is None or not st.share or st.mark is not None or st.phase not in ("on_way", "at_firehouse"):
-            return None
-        with self._mem:
-            got = self._here.get((person, device))
-        if got is None:
-            return None
-        return self.rigs.offer((person, device), person, st.unit, got[0], self._ll(st.incident),
-                               self._family(st.incident))
-
-    def say_already_out(self, person: str, device: str) -> None:
-        with self._lock:
-            if self.offer(person, device) not in ("ask", "open"):
-                return
-            self.responders._leader()
-            st, now = self._stand(person, device), self.cad.clock()
-            mark = {"pick": st.incident, "call": st.incident, "unit": st.unit["id"], "picked": st.since_pick, "at": now,
-                    "tap": True, "yes": now, "wide": True}         # wide: checked at FOLLOW_NEAR_M, not FOLLOW_YES_M
-            _into_rig(mark, self._runs.counts(mark, None), now)
-            mark["fed"] = self._unit_share(st.unit).on
-            self._save((person, device), mark)
-            self._note((person, device))
 
     # -- fixes in -------------------------------------------------------------------------------------------------
 
@@ -417,13 +358,10 @@ class Follow:
                 return {"share": False, "unit": st.unit["name"] if st else None, "kept": False,
                         "reason": st.reason if st else "not_tied"}
             try:
-                got = self._take(key, st, fix)
+                return self._take(key, st, fix)
             except rig.FixRefused:
-                got = {"share": True, "unit": st.unit["name"], "kept": False, "reason": st.reason,
-                       "phase": st.phase, "ask": st.ask}
-            if got["share"] and (offered := self.offer(person, device)):
-                got["in_rig_offer"] = offered
-            return got
+                return {"share": True, "unit": st.unit["name"], "kept": False, "reason": st.reason,
+                        "phase": st.phase, "ask": st.ask}
 
     def _take(self, key, st: Stand, fix: dict) -> dict:
         person, device = key
@@ -448,7 +386,6 @@ class Follow:
             self._jump.pop(key, None)
             self._here[key] = (pos, now)
         self._advance(key, st, pos, not_before)
-        self._note(key)
         st = self._stand(person, device)
         if st is None:
             self._drop(lambda who: who == key)
@@ -464,16 +401,9 @@ class Follow:
         mark, unit, now = st.mark, st.unit, self.cad.clock()
         if mark is None:
             first = self._runs.seen(key, key, pos, not_before, [st.house])
-            made = {"pick": st.incident, "call": st.incident, "unit": unit["id"], "picked": st.since_pick, "at": now}
             if first is not None:
-                self._save(key, {**made, "seen": first})
-            elif self.rigs.already_out() and self.rigs.duty_at(key[0], unit) == "here" and self.rigs.near(pos, None):
-                a = self._assignment(unit["id"])
-                went = a["enroute_at"] if a and a["incident_id"] in self._family(st.incident) else None
-                if went is not None and (at := self.rigs.moved(key, key, pos, went, st.house)):
-                    _into_rig(made, self._runs.counts({"moved": at}, went), now)
-                    made["fed"] = self._unit_share(unit).on
-                    self._save(key, made)
+                self._save(key, {"pick": st.incident, "call": st.incident, "unit": unit["id"], "picked": st.since_pick,
+                                 "at": now, "seen": first})
             return
         new = dict(mark)
         share = self._unit_share(unit)
@@ -489,7 +419,7 @@ class Follow:
             elif self._scene_far(key, new, unit, pos, not_before):
                 new.update(in_rig=False, asked=now)
                 new.pop("tap", None)
-            elif share.on and not new.get("fed") and not new.get("wide") and self._astray(unit, pos, st.house):
+            elif share.on and not new.get("fed") and self._astray(unit, pos, st.house):
                 a = self._assignment(unit["id"])
                 new.update(in_rig=False, disputed=f"far:{a['assigned_at'] if a else 0}", asked=now)
                 new.pop("tap", None)
@@ -686,9 +616,7 @@ class Follow:
                 del self._here[key]
                 self._jump.pop(key, None)
                 self._scene.pop(key, None)
-                self._rigged.pop(key, None)
         self._runs.drop(whose)
-        self.rigs._forget_out(whose)
 
     def device_revoked(self, device: str) -> None:
         with self._lock:

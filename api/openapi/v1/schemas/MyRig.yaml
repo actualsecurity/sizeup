@@ -34,13 +34,6 @@ properties:
     type: boolean
     description: >
       Only for a choice. True: ask "Are you in <name>?" and send the answer with PUT /api/v1/me/rig/phone. Left out: false.
-  in_rig_offer:
-    type: string
-    enum: [ask, open, too_far]
-    description: >
-      #1401, a phone never seen at the firehouse (docs/mobile-api.md section 6.2). ask: ask "Are you in <name> now?" at
-      once; open: offer it quietly; too_far: offer nothing and say why. Only the yes to it sends already_out. Left out, or
-      a value this app doesn't know: nothing. Served only with the `rig_already_out` feature.
   place:
     description: "Only for a choice: the firehouse they are going to or were at."
     $ref: ./DutyPlace.yaml

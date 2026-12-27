@@ -34,7 +34,7 @@ def test_an_unknown_heading_or_speed_does_not_lose_the_fix():
 
 def test_choosing_a_phone_names_neither_a_unit_nor_a_device():
     schema = load("schemas/RigPhoneWrite.yaml")
-    assert schema["additionalProperties"] is False and set(schema["properties"]) == {"in_rig", "already_out"}
+    assert schema["additionalProperties"] is False and set(schema["properties"]) == {"in_rig"}
 
 
 def test_the_snapshot_says_whose_rig_and_never_where_anything_is():

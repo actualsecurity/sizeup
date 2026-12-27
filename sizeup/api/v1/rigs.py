@@ -25,8 +25,7 @@ class _Bad(Exception):
     pass
 
 
-def _body(ctx, only: str, also: str | None = None):
-    """The one field's value; with `also`, (its value, the optional one's or None)."""
+def _body(ctx, only: str):
     raw = ctx.read(MAX_BODY) if ctx.read is not None else None
     if raw is None:
         raise _Bad(f"a body of at most {MAX_BODY} bytes, with its Content-Length")
@@ -34,9 +33,9 @@ def _body(ctx, only: str, also: str | None = None):
         obj = json.loads(raw)
     except (ValueError, RecursionError):
         obj = None
-    if not isinstance(obj, dict) or only not in obj or set(obj) - {only, also}:
+    if not isinstance(obj, dict) or set(obj) != {only}:
         raise _Bad(f"a JSON object with `{only}` and nothing else")
-    return obj[only] if also is None else (obj[only], obj.get(also))
+    return obj[only]
 
 
 def _number(v, least: float, most: float) -> bool:
@@ -71,8 +70,7 @@ def my_rig(reads, principal) -> dict | None:
     if unit is None:
         return None
     share, phone = rigs.sharing(code), rigs.phone_of(code)
-    offered = rigs.offer_tied(principal.email, principal.device)
-    return {**({"in_rig_offer": offered} if offered else {}), "unit_id": unit["id"], "name": code, "share": share.on,
+    return {"unit_id": unit["id"], "name": code, "share": share.on,
             "this_phone": None if not phone else phone == principal.device, "reason": share.reason}
 
 
@@ -114,7 +112,6 @@ def put_position(ctx, reads, rigs):
         got = chosen[0].take(chosen[1], device, fix)
         status, out = _result(reads, got["unit"], got["share"], got["kept"], got["reason"])
         return status, {**out, **({"phase": got["phase"]} if "phase" in got else {}),
-                        **({"in_rig_offer": got["in_rig_offer"]} if "in_rig_offer" in got else {}),
                         **({"ask": True} if got.get("ask") else {})}
     try:
         rigs.take(fix, email, device)
@@ -126,33 +123,16 @@ def put_position(ctx, reads, rigs):
             return _handover()
         kept = False
     share = rigs.sharing(unit)
-    status, out = _result(reads, unit, share.on, kept, share.reason)
-    offered = rigs.offer_tied(email, device)
-    return status, {**out, **({"in_rig_offer": offered} if offered else {})}
+    return _result(reads, unit, share.on, kept, share.reason)
 
 
 @_handler
 def put_phone(ctx, reads, rigs):
-    # (without the feature the new field is refused like any other)
-    if rigs.already_out():
-        in_rig, out = _body(ctx, "in_rig", "already_out")
-    else:
-        in_rig, out = _body(ctx, "in_rig"), None
+    in_rig = _body(ctx, "in_rig")
     if not isinstance(in_rig, bool):
         raise _Bad("in_rig: true or false")
-    if out is not None and (not isinstance(out, bool) or not in_rig):
-        raise _Bad("already_out: true or false, only with in_rig true")
     if not reads.leads():
         return _handover()
-    if out:                                    # the yes to "Are you in it now?" (#1401): nothing else happens
-        if rigs.unit_of(ctx.principal.email) is not None:
-            try:
-                rigs.say_already_out(ctx.principal.email, ctx.principal.device)
-            except rigs.Refused:
-                pass
-        elif chosen := reads.follow(ctx.principal.email):
-            chosen[0].say_already_out(chosen[1], ctx.principal.device)
-        return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
     if rigs.unit_of(ctx.principal.email) is None and (chosen := reads.follow(ctx.principal.email)):
         chosen[0].say(chosen[1], ctx.principal.device, in_rig)
         return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}

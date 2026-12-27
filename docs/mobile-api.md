@@ -1473,9 +1473,6 @@ turned off, or the phone signed out or revoked. Where the hub can't tell, there 
 who, which phone, unit and call, since when, when it left, the tap and whether it counts; never a place. The numbers are
 first guesses, named `FOLLOW_*` in `sizeup/cad/rigs.py`, to be set after real calls.
 
-**A crew already out in the rig (#1401)** never passes the firehouse. The one way in without having been seen there is
-the question in [§6.2](#already-out-in-the-rig-1401), which serves tied and chosen rigs alike.
-
 **Only what was taken while sharing.** A fix counts only if it was taken after the unit was put on the call (for a
 return, the call it is returning from), after the person's last tap, either way, and after the master switch was last
 turned on, with 5 s of margin. An earlier one,
@@ -1593,7 +1590,7 @@ the background start again.
 
 **"In the rig" only after the firehouse.** A phone gives a rig's place only if the hub has seen it at the firehouse on
 this call: two fixes in a row there, at least 5 s apart. Neither an `arrived` answer nor a yes replaces that; a yes from a phone never seen
-there changes nothing (the two exceptions are [below](#already-out-in-the-rig-1401)). Such a person stays `on_way` (or `at_firehouse`, by their answer) until it ends, and is never
+there changes nothing. Such a person stays `on_way` (or `at_firehouse`, by their answer) until it ends, and is never
 asked. A phone that has been seen there is `in_rig` only once it is away from it, and then either:
 
 - by the hub, when it left within 3 minutes before or after the rig went en route (the assignment's en route time
@@ -1700,77 +1697,9 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_APART_M` | 300 m | two phones in one rig too far apart |
 | `FOLLOW_SCENE_M` | 500 m | from the call with the rig on scene |
 | `FOLLOW_YES_M` | 1 km | a yes given before the rig was out: from both its station and the call |
-| `FOLLOW_NEAR_M` | 15 km | #1401: a yes without the firehouse, from the call or from the district |
-| `FOLLOW_MOVED_M` | 100 m | #1401: on duty at the firehouse, how much farther from it the second fix is |
-| `FOLLOW_DUTY_FROM_M` | 1 km | #1401: on duty at the firehouse, how near it the moving off is first seen |
-| `FOLLOW_DUTY_LEFT_S` | 15 min | #1401: a duty with less than this left doesn't count |
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
-
-#### Already out in the rig (#1401)
-
-A crew out in the rig when a call comes in (a drill, fuel, another call, a school visit) was never at the firehouse in
-this share. Their own word, asked for in so many words, can stand for it, near enough to home that a phone far away
-never moves a rig.
-
-**Behind the `rig_already_out` feature,** which needs `rigs`; for a rig picked in an answer also `response_location`,
-with all it asks (sharing `on`, a standing "to station" answer with that rig). It goes on with the update that brings
-it. No new route, phase or stored state: one optional field in what the app reads and one in what it says.
-
-**Who it is about.** The phone that may stand for the rig (the tie's chosen one, or the choice's), while the unit is
-**en route or on scene on this call, or was already out before it** (gone to another call and not home yet, "out at" or
-"enroute to"), when that phone has not been seen at the firehouse in it and no "Not in the rig" stands. A choice's
-phone is then `on_way`, or `at_firehouse` by an `arrived` answer. **A rig only dispatched is offered to nobody**, tied
-or picked: it is still in the bay, so nobody is out in it, and a crew that is there is seen by the firehouse rule. A
-crew out without a status gets the offer once the unit is en route.
-
-**`in_rig_offer`**, optional in `my_rig` and in a position answer:
-
-| Value | The app | When |
-|---|---|---|
-| `ask` | asks "Are you in <rig> now?" at once, on screen and by its own notification | on duty elsewhere (another firehouse, or "in the area"); or the unit was already out when put on this call (on another call, on its way back, or with an "out at" or "enroute to" status) |
-| `open` | offers "I'm in <rig>", quietly | otherwise; and an `ask` 15 min old (`FOLLOW_ASK_S`) |
-| `too_far` | says "Too far from the district to put <rig> on the map" and offers nothing | the newest place is more than 15 km from both the call and the district (`FOLLOW_NEAR_M`; our firehouses when no district is drawn) |
-
-Left out: nothing is offered or said. It is left out until the hub has a place under 60 s old from that phone, and while
-another phone gives the rig's place from more than 300 m away. To measure the distance the hub holds a tied phone's
-newest place in memory, as it already holds a choice's; it is served to no one and dropped like any other.
-
-**The yes** is `PUT /api/v1/me/rig/phone` with `{in_rig: true, already_out: true}`. The app says what it does before
-taking it: "Yes puts <rig> where this phone is, on everyone's map." It is taken only if at that moment the hub would
-offer `ask` or `open`; else it changes nothing and the answer shows how things are. `in_rig: true` without
-`already_out` keeps its old meaning everywhere: "Use this phone", set up at home, never moves a rig.
-
-A yes taken is **their word** as `Departures.counts` already knows it, on a mark that did not start at the firehouse.
-The phone is `in_rig` at once (a tied phone counts at once) and everything after is as for any phone in the rig (a tied
-one by 6.1): the
-guards of "The rig says otherwise", "Not in the rig", the ends and the handover. One difference: it is not put through
-`FOLLOW_YES_M` when the unit is dispatched, since a crew that is out is far from its station by nature; the 15 km was
-its check.
-
-**"No"** to the question sends nothing: `in_rig: false` would end the share, and the person may still get to the
-firehouse and ride from there. The app remembers it for that rig and call, asks no more and keeps the quiet offer.
-No answer is the same. Either way the firehouse rule goes on as before.
-
-**On duty at the rig's own firehouse** (any of ours for a rig without one) stands for having been seen there. Read from
-the person's duty as the hub already has it (on, and where they said), not one ended or with under 15 minutes left;
-nothing new is kept. An automatic duty they have left (it stands a while after) does not count. Duty alone never moves a rig: the phone counts by itself only when, after the unit's en route time
-and at most 3 minutes after it, fixes within the 15 km get farther from the firehouse one after the other, over at
-least 5 s, the last at least 100 m (`FOLLOW_MOVED_M`, plus their accuracies) farther than the first. The first of them is within 1 km of that firehouse
-(`FOLLOW_DUTY_FROM_M`), however the duty was set. A phone standing still, or coming toward the firehouse,
-never does. The app then says "You're in <rig>" with **Not in the rig**, as for any finding of the hub's own. Until
-then it is offered as the table says (`open`, or `ask` when the unit was already out).
-
-**Two phones in one rig** are settled as above: within 300 m the first gives the place and the other stands by; farther
-apart, neither is used and both are asked, so a second yes can blank a rig but not move it. A tie or a vendor's feed
-still goes first.
-
-**A person who drives straight to the scene** and answers so has no pick: a person on the map, never the rig.
-
-**An app that doesn't know it** ignores `in_rig_offer` and never sends `already_out`: it behaves as today, under the
-firehouse rule. No existing field gets a new value. The one thing it can see is the duty rule, which the hub applies by
-itself: its "You're in <rig>" notification and "Not in the rig" work there as they do now.
 
 ---
 

@@ -1200,14 +1200,6 @@ class Responders:
         return {"items": items, "mine": self._duty(all_.get(me), self._auto_of(me)), "places": self._sites(),
                 "last_seq": self._last_seq(me, device)}
 
-    def duty_of(self, person: str) -> dict:
-        """One person's duty as it stands now (_duty)."""
-        rows = self._rows("SELECT acted_at, body FROM responder_changes WHERE person = ? AND thing = 'duty' AND "
-                          "applied = 1 ORDER BY id DESC LIMIT 1", (person,))
-        row = {"acted_at": rows[0][0], "body": json.loads(rows[0][1])} if rows else None
-        record = self._auto_of(person)          # left: an automatic duty stands a while after they have gone
-        return {**self._duty(row, record), "left": record is not None and record["left"] is not None}
-
     def on_duty(self) -> tuple[list[dict], dict]:
         """(who is on duty now, longest first; everyone's newest duty row). An automatic duty is listed with no end:
         when it ends would tell others when the person left."""
