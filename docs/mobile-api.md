@@ -845,7 +845,7 @@ that each alerted before anything joined them have sounded twice.
 working fire, a second or higher alarm, a person not breathing or in cardiac arrest, a gas leak or explosion on an alarm or
 investigation, people trapped), by a new page's statement or a change of type, sounds again once for each such step, as an
 upgrade does: the same `dispatch` alert, titled "Now: ...", with a new `time`. No new kind or field. Each page is read
-once (a second reading of it never sounds). A stand-by, relocation or report-to-quarters page is a step only when it also says
+once (a second reading of it never sounds). A page sending people to headquarters or quarters (or relocating them to a station) is a step only when it also says
 the call's address or place. The words are read without punctuation. A county type change more than an hour after the call shows on the console
 only, and a page saying it later still sounds. A card whose first alert named no type sounds the same way. The county's
 comments are not read for this. Not another department's call, a notice, a closed call or a weak transcription; nothing

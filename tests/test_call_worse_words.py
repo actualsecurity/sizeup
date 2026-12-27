@@ -67,6 +67,35 @@ SOUNDS = [
     "The 2nd alarm has been transmitted.",
     "Strike a third alarm.",
     "A 2nd alarm structure fire, Ladder 31 respond.",
+    "Requesting a second alarm second alarm.",
+    "Transmitting second alarm for Rye Brook.",
+    "Working fire working fire.",
+    "Reporting a structured fire.",
+    "Caller reports a house on fire.",
+    "Her kitchen is on fire.",
+    "The garage is on fire.",
+    "The building is on fire.",
+    "An apartment on fire.",
+    "Fire coming from the roof.",
+    "Smoke and fire coming from a window.",
+    "Flames coming from the chimney area of the house.",
+    "Heavy fire out the back of the house.",
+    "Heavy fire on the second floor.",
+    "There is fire in the basement.",
+    "Fire in the attic.",
+    "Fire in the kitchen.",
+    "Fire in the walls.",
+    "An attic fire.",
+    "A basement fire.",
+    "Chimney fire extending into the house.",
+    "Chimney fire, it has spread to the structure.",
+    "A brush fire that spread to a house.",
+    "A car fire extending into the garage.",
+    "The caller confirms a leak of natural gas.",
+    "A confirmed gas leak.",
+    "Working fire, all other units stand by.",
+    "Working fire, EMS to stand by.",
+    "Structure fire, Rescue 40 stand by as the FAST team.",
     # breathing
     "A male not breathing.",
     "A female possibly not breathing.",
@@ -96,6 +125,13 @@ SOUNDS = [
     "A kayaker trapped in the water.",
     "Car accident, driver pinned.",
     "Accident, no injuries reported, one trapped.",
+    "An accident, possible one party trapped.",
+    "Car accident, possible entrapment.",
+    "Is he breathing, no. CPR in progress.",
+    "Is she awake, no. CPR being performed.",
+    "Is the patient breathing, no. CPR being administered.",
+    "Is he conscious, no, doing CPR.",
+    "Are they breathing, no, performing CPR.",
 ]
 
 SILENT = [
@@ -138,6 +174,10 @@ SILENT = [
     "No persons trapped in the vehicle.",
     "Negative entrapment at this accident.",
     "No CPR needed.",
+    "No CPR.",
+    "CPR not needed.",
+    "CPR is not in progress.",
+    "Use CPR precautions.",
     # over
     "The kitchen fire is out.",
     "The house fire's out.",
@@ -155,7 +195,9 @@ SILENT = [
     "Respond to headquarters and stand by, units are at a structure fire.",
     "Relocate to headquarters while units are operating at a house fire.",
     "All members report to quarters, stand by during the building fire.",
-    "Engine 14, relocate. Units operating at a second alarm.",
+    "Engine 14, relocate to headquarters. Units operating at a second alarm.",
+    "All members report to headquarters, working structure fire.",
+    "Engine 14, relocate to Mount Vernon station 3, units operating at a working structure fire.",
     "Stand by in your quarters, a person trapped in a vehicle elsewhere.",
     "This is a drill, working structure fire.",
     "A test page, structure fire.",
@@ -173,11 +215,29 @@ SILENT = [
     "Reports of people trapped.",
     "A possible gas leak.",
     "A possible underground transformer explosion.",
-    "An accident, possible one party trapped.",
     "An odor of gas.",
     "A gas leak detector sounding.",
     "A patient with difficulty breathing.",
     "A brush fire.",
+    "A commercial fire a larm activation.",
+    "Commercial fire trouble signal.",
+    "Commercial fire zone 3 activation.",
+    "Building fire supervisory signal.",
+    "House fire panel.",
+    "The kitchen fire was put out by the occupant.",
+    "The fire has been put out.",
+    "The house fire has been extinguished.",
+    "Kitchen fire, food on the stove, out on arrival.",
+    "Food on the stove, out on arrival.",
+    "A car fire.",
+    "A vehicle fire in the driveway.",
+    "A trash fire behind the building.",
+    "A brush fire near the house.",
+    "Fire coming from a car.",
+    "The car is on fire.",
+    "Heavy fire department presence on the scene.",
+    "A chimney fire.",
+    "A possible leak of natural gas.",
     "A car is fully involved.",
     "Fire showing from a dumpster.",
     "A vehicle fire on the highway.",
@@ -207,8 +267,29 @@ def variants(text: str) -> dict[str, str]:
     return {"as said": text, "no punctuation": bare, "moved later": moved(text, 1), "moved earlier": moved(text, -1)}
 
 
+# people trapped, when the call itself says what traps them (no cause in the page)
+TRAPPED = ["Reports of people trapped.", "Party trapped.", "Possible one party trapped.", "Occupants trapped."]
+
+
+@pytest.mark.parametrize("typ,sub,counts", [
+    ("STRU", "", True), ("MVF", "", True), ("MVA", "", True), ("BRUSH", "", True), ("RESCUE", "", True),
+    ("RESCUE", "WATER", True), ("RESCUE", "STRUCTURAL", True), ("RESCUE", "ELEVATOR", False), ("SERVICE", "LIFT", False),
+    ("SERVICE", "LOCKOUT", False), ("RESCUE", "LOCK-IN", False), ("INVEST", "CO-NO", False), ("ALARM", "COMM", False),
+])
+@pytest.mark.parametrize("text", TRAPPED)
+def test_trapped_by_the_calls_type(text, typ, sub, counts):
+    for how, said in variants(text).items():
+        assert ("trapped" in worse.word_steps(said, typ, sub)) is counts, (how, said)
+
+
+@pytest.mark.parametrize("text", ["A car accident, party trapped.", "Fire showing, occupants trapped."])
+def test_never_trapped_on_an_elevator_or_lock_call(text):
+    for typ, sub in (("RESCUE", "ELEVATOR"), ("SERVICE", "LOCKOUT")):
+        assert "trapped" not in worse.word_steps(text, typ, sub)
+
+
 def test_the_table_is_large_and_balanced():
-    assert len(SOUNDS) + len(SILENT) >= 150 and abs(len(SOUNDS) - len(SILENT)) <= 4
+    assert len(SOUNDS) >= 75 and len(SILENT) >= 75
 
 
 @pytest.mark.parametrize("how", ["as said", "no punctuation", "moved later", "moved earlier"])

@@ -78,21 +78,31 @@ _STRONG = ("working fire", "working structure fire", "structure fire", "structur
 # a kind of building says it too, unless the next word makes it an alarm, a system or a device ("commercial fire alarm
 # activation", "commercial fire and burglar")
 _DEVICE = (r"(?! (?:(?:and|or) (?:a )?)?(?:burglar|security)\b)(?! (?:(?:and|or) )?(?:(?:fire|smoke|carbon monoxide|co) )?"
-           r"(?:sprinklers?|suppression|protection|alarms?|pull|panel|doors?|system|detection|detectors?|activation|"
+           r"(?:sprinklers?|suppression|protection|alarms?|a larm|trouble|signal|zone|panel|supervisory|pull|doors?|system|detection|detectors?|activation|"
            r"extinguisher|escape|code|inspection|drill|hydrant|prevention|department|dept|district|company|patrol|"
            r"headquarters|hose|lane|pump|safety|watch|service|marshal|damper|monitor\w*)\b)")
-_FIRE = re.compile("\\b(?:(?:%s)\\b(?! drill)|(?:%s)\\b%s)" % (
+_KINDS = r"(?:house|building|apartment|commercial|garage|kitchen)"
+_STRUCTURE = r"(?:house|building|structure|home|dwelling|residence|garage|attic|walls?|roof)"
+# "on fire", "heavy fire out the back", "fire in the walls", a fire that has spread into a building
+_BURNING = (rf"\b(?:{_KINDS}|home) (?:is |s )?(?:now )?on fire\b|\bfire in (?:the |a )?(?:basement|attic|kitchen|walls?)\b|"
+            rf"\b(?:spread\w*|extend\w*|extension) (?:in)?to (?:the |a |an )?{_STRUCTURE}\b")
+_FIRE = re.compile("\\b(?:(?:%s)\\b(?! drill)|(?:%s) fire\\b%s)|%s" % (
     "|".join(p + _NO_STREET if p[0].isdigit() else p for p in _STRONG),
-    "(?:house|building|apartment|commercial|garage|kitchen) fire", _DEVICE))
+    "(?:house|building|apartment|commercial|garage|kitchen|attic|basement)", _DEVICE, _BURNING))
 # said of a car or rubbish as much as of a building
-_FIRE_SEEN = re.compile(rf"\b(?:fully involved|(?:fire|flames) showing)\b")
+_FIRE_SEEN = re.compile(r"\b(?:fully involved|(?:fire|flames) (?:showing|coming from)|heavy fire(?: conditions?)? "
+                        r"(?:showing|coming|venting|through|out|from|on|in|at)\b(?! scene))\b")
 _A_BUILDING = re.compile(r"\b(?:house|building|structure|apartment|commercial|garage|kitchen|roof|window|floor|basement|attic)\b")
 _NOT_A_BUILDING = re.compile(r"\b(?:car|vehicle|auto|truck|bus|van|motorcycle|boat|dumpster|brush|grass|mulch|garbage|rubbish|"
-                             r"pole|transformer|wires?)\b")
+                             r"pole|transformer|wires?|trash|refuse)\b")
 _ARREST = re.compile(r"\b(?:cardiac arrest|not breathing|isn t breathing|stopped breathing|no longer breathing|cpr)\b"
-                     r"(?! (?:class|training|certified|card|mask|precautions))")
+                     r"(?! (?:class|training|certified|card|mask|precautions))"
+                     r"(?! (?:(?:is|was) )?not (?:needed|necessary|required|in progress)\b)")
+# CPR under way: a "no" before it answers a question ("is he breathing? no. CPR in progress")
+_CPR_ON = re.compile(r" (?:(?:is|now|currently) )*(?:in progress|being (?:performed|administered|done))\b")
+_CPR_DOING = re.compile(r"\b(?:doing|performing|administering) $")
 _GAS = re.compile(r"\b(?:" + "|".join(p for p in _PHRASES["Gas leak"] if p.endswith("leak"))
-                  + r")\b(?! (?:detector|detection|alarm))")
+                  + r"|leak of (?:natural )?gas)\b(?! (?:detector|detection|alarm))")
 # (pagenest's "blast" left out: speech-to-text hears it in a street's name, and here it would sound a phone)
 _EXPLOSION = re.compile(rf"\b(?:explosion|explod\w*)\b(?! proof)(?!\s+(?:{SUFFIX})\b)")
 _TRAPPED = next(words for kind, words, _ in pagenest.EMERGENCY if kind == "entrapment")
@@ -110,6 +120,8 @@ _LEVEL_BEFORE = re.compile(r"(?:\b(?:transmit(?:ting|ted)?|strike|striking|struc
                            r"declar(?:e|ed|ing)|respond(?:ing)?(?: on| to)?|operating at|we have|we re at|make (?:it|this)|"
                            r"give (?:me|us)) (?:(?:a|an|the|now|on) )*)$")
 _LEVEL_FIRST = re.compile(r" *(?:and )?(?:(?:a|now|on|on a|on the|now a) )?")      # (first in its clause)
+_ORDERED = re.compile(r"\b(?:transmit\w*|strik\w*|request\w*) (?:(?:a|an|the|now|on) )*$")
+_FOR_PLACE = re.compile(r" for (?!(?:this|a|an|today|tonight|tomorrow|the (?:same|second|third))\b)")
 _TRANSMITTED = r"(?:(?: (?:has been|is|was|being))* (?:transmitted|struck|requested|ordered|sounded|declared)\b.*)"
 _LEVEL_AFTER = re.compile(r"(?: assignment| response)?(?: (?:structure|working) fire\b|(?: fire)?(?: on this fire)?"
                           r"(?:(?: (?:has been|is|was|being))* (?:transmitted|struck|requested|ordered|sounded|declared)\b.*"
@@ -125,20 +137,26 @@ _NEGATOR = re.compile(r"\b(?:no|not|isn t|nobody|negative|without|denies|check(?
                       r"cancel(?:ling|led)?|disregard|unfounded|false|prior|previous|previously|earlier)(?: " + _FILLERS + r")* *$")
 # a statement, right after it, that it is over
 _TAKEN_BACK = re.compile(r"(?:(?: (?:is|was|s|has|been|now|all|reported|reportedly|being))* (?:extinguished|knocked down|"
-                         r"under control|cancelled|canceled|unfounded|ruled out)\b"
+                         r"under control|cancelled|canceled|unfounded|ruled out|put out(?! (?:a|an|the|on|another)\b))\b"
                          r"|(?: (?:is|was|s|has been))(?: now)? out\b(?! (?:of|the|front|rear|back|a|side)\b)"
                          r"| (?:disregard|false alarm)\b)")
 # "fire out" alone ends it only at the end of its clause
 _OUT = re.compile(r"(?: now)? out(?: on arrival)?\b")
-# a page that sends people to the firehouse or to stand by is about another call, unless it says this one's address
-_SENT_AWAY = re.compile(r"\b(?:stand(?:ing)? ?by|relocat\w+|cover assignment|(?:to|in|at|into) (?:your |the |our |their )?"
-                        r"(?:own )?(?:fire )?(?:head ?quarters|quarters|fire ?house|station house)|report(?:ing)? "
-                        r"(?:head ?quarters|quarters))\b")
+_STOVE_OUT = re.compile(r"\bfood (?:on|in) (?:the |a )?(?:stove|oven|microwave)(?: is| was)?(?: now)? out on arrival\b")
+# a page that sends people to headquarters or quarters is about another call, unless it says this one's address
+# (a bare "stand by" is fireground talk)
+_QUARTERS = r"(?:head ?quarters|quarters|fire ?house|station house)"
+_SENT_AWAY = re.compile(rf"\b(?:stand(?:ing)? ?by|relocat\w+|report\w*|respond\w*(?= (?:to|at) (?:your |the )?(?:head|quart)))"
+                        rf"(?: [a-z0-9]+){{0,5}}? {_QUARTERS}\b|\b{_QUARTERS}(?: [a-z0-9]+){{0,3}}? stand(?:ing)? ?by\b|"
+                        r"\brelocat\w+(?: [a-z0-9]+){0,6}? station\b")      # (another town's firehouse, by its number)
 _DIRECTIONS = {w: f"(?:{a}|{b})" for a, b in (("n", "north"), ("s", "south"), ("e", "east"), ("w", "west"))
                for w in (a, b)}
 _UNSURE = re.compile(r"\b(?:possible|possibly|impossible|unknown|suspected|potential|odor of|smell of|smells? like)"
                      r"(?: (?:a|an|the|natural|gas|if|anyone|anybody|someone|somebody|is|of|party|parties|missing|underground|"
                      r"transformer|electrical|" + _FILLERS + r"))* *$")
+# (for people trapped, "possible" and "reported" count, as for a fire)
+_UNKNOWN = re.compile(r"\b(?:unknown|impossible)(?: (?:if|anyone|anybody|someone|somebody|is|of|party|parties|missing|"
+                      + _FILLERS + r"))* *$")
 _PRACTICE = re.compile(r"\b(?:this is (?:only )?(?:a |just a )?(?:drill|test)|test (?:page|paging|call|tone)|paging test|"
                        r"testing testing|just a (?:drill|test)|(?:a|fire) drill only|this is a training|"
                        r"for training purposes)\b")
@@ -146,16 +164,26 @@ _PRACTICE = re.compile(r"\b(?:this is (?:only )?(?:a |just a )?(?:drill|test)|te
 
 def _words(text: str) -> tuple[str, set[int]]:
     """(the page's words without alarms, agencies, apparatus and punctuation; where in them a clause ended)."""
-    t = _norm(text)
+    t = re.sub(r"\bstructured fire\b", "structure fire", _norm(text))
     for skip in (pagenest.ALARMS, pagenest.AGENCY, pagenest.APPARATUS_SAID):
         t = skip.sub(lambda m: m[0] if _strong(m) else " , ", t)
-    words, breaks, n = [], set(), 0
+    said: list[tuple[str, bool]] = []                     # (word, a clause ended after it)
     for w in t.split():
         bare = w.rstrip(".,;:")
         if bare:
-            n += len(bare) + bool(words)
-            words.append(bare)
-        if bare != w:
+            said.append((bare, bare != w))
+        elif said:
+            said[-1] = (said[-1][0], True)
+        # "a second alarm second alarm", "working fire, working fire": said once
+        for k in range(1, 7):
+            if len(said) >= 2 * k and [w for w, _ in said[-k:]] == [w for w, _ in said[-2 * k:-k]]:
+                del said[-2 * k:-k]
+                break
+    words, breaks, n = [], set(), 0
+    for bare, ended in said:
+        n += len(bare) + bool(words)
+        words.append(bare)
+        if ended:
             breaks.add(n)
     return " ".join(words), breaks
 
@@ -166,14 +194,16 @@ def _strong(m) -> bool:
     return m[0].startswith("fire ") and before.endswith(("working", "structure", "structural"))
 
 
-def _said(pattern, t: str, breaks: set[int], unsure: bool = False):
+def _said(pattern, t: str, breaks: set[int], unsure=None):
     """The first time pattern is said and not negated, taken back (unsure: or only possible). None."""
     for m in pattern.finditer(t):
         before = t[:m.start()]
         negated = _NEGATOR.search(before) and not (m[0].startswith("not ") and before.strip().endswith("no"))
+        if m[0] == "cpr" and (_CPR_ON.match(t, m.end()) or _CPR_DOING.search(before)):
+            negated = False
         out = _OUT.match(t, m.end())
         if negated or _TAKEN_BACK.match(t, m.end()) or (out and (out.end() in breaks or out.end() == len(t))) \
-                or (unsure and _UNSURE.search(before)):
+                or (unsure and unsure.search(before)):
             continue
         return m
     return None
@@ -215,11 +245,11 @@ def matches(text: str, typ: str = "", sub: str = "") -> list[tuple[str, str, str
         """The words around a match, the match too."""
         return " ".join(t[:m.start()].split()[-back:] + [m[0]] + t[m.end():].split()[:on])
 
-    holds = typ in ("STRU", "MVF", "MVA", "BRUSH") or (typ == "RESCUE" and sub in ("STRUCTURAL", "VEHICLE", "WATER")) \
-        or bool(_HOLDS_PEOPLE.search(t))
-    lifts = sub in ("ELEVATOR", "LIFT", "ANIMAL")
-    m = _said(_FIRE, t, breaks)
-    if m is None:
+    # what traps them may come from the call: a fire, a vehicle accident, a collapse, a water or technical rescue
+    holds = typ in ("STRU", "MVF", "MVA", "BRUSH", "RESCUE") or bool(_HOLDS_PEOPLE.search(t))
+    lifts = sub in ("ELEVATOR", "LIFT", "ANIMAL") or "LOCK" in sub
+    m = None if _STOVE_OUT.search(t) else _said(_FIRE, t, breaks)
+    if m is None and not _STOVE_OUT.search(t):
         seen = _said(_FIRE_SEEN, t, breaks)
         if seen and (_A_BUILDING.search(near(seen, 6, 6)) or not _NOT_A_BUILDING.search(near(seen, 6, 4))):
             m = seen
@@ -231,13 +261,15 @@ def matches(text: str, typ: str = "", sub: str = "") -> list[tuple[str, str, str
         # ("the second alarm" alone may be one of two alarms: it takes its "has been transmitted")
         start = before[max((b for b in breaks if b <= m.start()), default=0):]
         said = _LEVEL_BEFORE.search(before) or _LEVEL_FIRST.fullmatch(start) or (start.strip() in ("the", "") and re.match(_TRANSMITTED, t[m.end():]))
-        if said and _LEVEL_AFTER.match(t, m.end()) and not _NEGATOR.search(before) and not _TAKEN_BACK.match(t, m.end()):
+        # ("transmitting second alarm for <town>")
+        onward = _LEVEL_AFTER.match(t, m.end()) or (_ORDERED.search(before) and _FOR_PLACE.match(t, m.end()))
+        if said and onward and not _NEGATOR.search(before) and not _TAKEN_BACK.match(t, m.end()):
             out.append((_LEVELS[m["n"]], m[0], near(m, 6, 6)))
-    for step, pattern, unsure in (("arrest", _ARREST, False), ("gas", _GAS, True), ("explosion", _EXPLOSION, True)):
+    for step, pattern, unsure in (("arrest", _ARREST, None), ("gas", _GAS, _UNSURE), ("explosion", _EXPLOSION, _UNSURE)):
         m = _said(pattern, t, breaks, unsure)
         if m:
             out.append((step, m[0], near(m, 6, 6)))
-    m = _said(_TRAPPED, t, breaks, unsure=True)
+    m = _said(_TRAPPED, t, breaks, unsure=_UNKNOWN)
     if m and holds and not lifts and not _NEVER_TRAPPED.search(near(m, 6, 6)) and not _NOT_PEOPLE.search(t[:m.start()]):
         out.append(("trapped", m[0], near(m, 6, 6)))
     return out
