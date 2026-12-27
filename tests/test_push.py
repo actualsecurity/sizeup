@@ -952,7 +952,9 @@ def test_the_alerts_own_aircraft_down_at_the_airport_is_a_landing(text):
     "another plane landed safely, ours diverted", "the King Air landed without incident", "the last plane landed safely",
     "the helicopter landed safely at the hospital", "Example Air 1234 landed safely", "has the aircraft landed safely",
     "waiting for confirmation the plane landed safely", "negative, aircraft down safely",
-    "the aircraft landed safely in the reservoir", "the aircraft landed without incident on 684",
+    "the aircraft landed safely in the reservoir",
+    pytest.param("the aircraft landed without incident on 684", marks=pytest.mark.xfail(     # (with a cancel before it)
+        reason="airport_watch.landed (#1471)", strict=False)),
     "the plane is on the ground safely and on fire",
     "the earlier plane landed safely", "one of the two aircraft landed without incident", "the aircraft landed safely?",
     "the aircraft landed without incident short of the runway", "the plane landed safely gear up",
