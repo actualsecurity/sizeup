@@ -473,6 +473,7 @@ class Cad:
         # street_source() -> {town: [street name]}: the gazetteer's streets, for a page's misheard street (Sources:
         # snap_street, read once). None: no street list, no snapping.
         self.street_source: Callable[[], dict] | None = None
+        self.ground_source = None        # the gazetteer itself: which two of those streets are one (sources.TWINS)
         self._cross_lock = threading.Lock()      # its own: the PlaceIndex is built with it (under _place_lock)
         self._details: dict[tuple, dict] = {}
         self._place_lock = threading.Lock()
@@ -1500,9 +1501,21 @@ class Cad:
         typ = _text(body, "type", 24) or inc["type"]
         sub = _text(body, "subtype", 24) if "type" in body else inc["subtype"]
         r = runcards.recommend(self.store, typ, sub, iid, where=self.locations(), params=self.eta,
-                               road=self.routes.to_one if self.routes is not None else None)
+                               road=self.routes.to_one if self.routes is not None else None,
+                               read_as=self._co_read_as(inc, typ, sub))
         return dict(r, units=[{k: u[k] for k in ("id", "name", "kind", "spare", "status", "slot", "eta_s", "eta", "reason")} | {"how": u.get("how", "")}
                               for u in r["units"]])
+
+    def _co_read_as(self, inc: dict, typ: str, sub: str) -> tuple[str, str] | None:
+        """The card a CO page's own type is read by (runcards.co_stand_in). None for a type a feed gave or a person
+        set: theirs is read as it is."""
+        if (typ, sub) != (inc["type"], inc["subtype"]) or typ != runcards.CO_TYPE or "type" in self.sources.manual(inc["id"]):
+            return None
+        if any(self.sources.feed_type(json.loads(r["data"] or "{}"), r["label"])[0] for r in self.store.q(
+                "SELECT label, data FROM source_reports WHERE incident_id = ? AND source != ?", (inc["id"], PAGING))):
+            return None
+        words = self.sources.page_said(inc["id"])
+        return runcards.co_stand_in(self.store, typ, sub, words) if words else None
 
     def full(self, iid: int) -> dict:
         inc = self._decorate_auto(self._with_radio([self.store.full(iid)], limit=1000))[0]
@@ -3486,6 +3499,10 @@ class Cad:
             fill = {"type": typ, "subtype": sub, "type_note": f.get("type_note") or ""}
         elif typ and sub and typ == cur["type"] and not cur["subtype"]:
             fill = {"subtype": sub, "type_note": ""}
+        elif typ == runcards.CO_TYPE and sub in runcards.CO_SUBTYPES and cur["type"] == "ALARM" and not cur["subtype"]:
+            # a bare alarm and a CO page saying the place: its CO alarm subtype, as for one saying nothing of symptoms
+            if premises := runcards.co_premises(" ".join(inc.page_text)):
+                fill = {"subtype": premises, "type_note": ""}
         elif cur["type"] and not cur["subtype"] and (not typ or typ == cur["type"]):
             # the feed's type with no subtype, the page's words naming exactly one of that type's subtypes ("... for a
             # sprinkler" on a Service call); never another type's

@@ -64,6 +64,9 @@ PLACES_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE places"):]
 LAT0, LON0 = 41.0, -73.68
 M_PER_DEG_LAT = 110_574.0
 M_PER_DEG_LON = 111_320.0 * math.cos(math.radians(41.02))
+TWIN_NEAR_M = 60.0      # two names' points this close lie on each other (an address point's set-back from its road)
+TWIN_SHARE = 0.9        # ... and this share of a name's points at least do: the same ground (same_ground)
+NUMBERS_NEAR_M = 100.0  # ... one side only: a house number this close to where the other name's nearest numbers are
 RANGE_MID_M = 60.0      # a building's range ("14-16"): the point between its ends' own points when this close at most
 
 # Tokens that can never be part of a street name span.
@@ -869,6 +872,44 @@ class Gazetteer:
         tolerated: numbers after such words are never taken as house numbers.
         """
         return self.geocode(transcript, min_confidence)
+
+    def _points_in(self, town: str, names) -> np.ndarray:
+        """The centreline samples and address points, in town, of the streets written so."""
+        out = [np.empty((0, 2))]
+        for sid in {self.street_id(n) for n in names} - {None}:
+            st = self.streets[sid]
+            if st.xy is not None:
+                out.append(st.xy[np.array([m == town for m in st.xy_muni], dtype=bool)])
+        return np.concatenate(out)
+
+    def _one_numbering(self, town: str, a, b) -> bool:
+        """The house numbers of two names are one street's: TWIN_SHARE of the addresses of the name with fewer lie within
+        NUMBERS_NEAR_M of where the other's nearest numbers are (a short street along a long one numbers itself)."""
+        few, many = sorted(([x for sid in {self.street_id(n) for n in names} - {None}
+                             for x in self.streets[sid].addrs.get(town, ())] for names in (a, b)), key=len)
+        if not few:
+            return False
+        fits = 0
+        for num, _, lat, lon in few:
+            gap = min(abs(m[0] - num) for m in many)
+            fits += any(abs(m[0] - num) <= gap + 2 and math.hypot(
+                (m[2] - lat) * M_PER_DEG_LAT, (m[3] - lon) * M_PER_DEG_LON) <= NUMBERS_NEAR_M for m in many)
+        return fits / len(few) >= TWIN_SHARE
+
+    def same_ground(self, town: str, a, b) -> bool:
+        """Two streets (each as its written names) lie on each other in town: TWIN_SHARE of each one's points at least are
+        within TWIN_NEAR_M of the other's; or of one's only (a name may run on a part of the other's centreline) and
+        their house numbers are one street's (_one_numbering)."""
+        pa, pb = self._points_in(town, a), self._points_in(town, b)
+        if not len(pa) or not len(pb):
+            return False
+        near = np.hypot(pa[:, None, 0] - pb[None, :, 0], pa[:, None, 1] - pb[None, :, 1]) <= TWIN_NEAR_M
+        shares = sorted((near.any(axis=1).mean(), near.any(axis=0).mean()))
+        return shares[0] >= TWIN_SHARE or (shares[1] >= TWIN_SHARE and self._one_numbering(town, a, b))
+
+    def address_points(self, town: str, names) -> int:
+        """How many address points (the county's) the streets written so have in town."""
+        return sum(len(self.streets[sid].addrs.get(town, ())) for sid in {self.street_id(n) for n in names} - {None})
 
     def street_names(self) -> list[str]:
         return sorted({st.name for st in self.streets.values()})

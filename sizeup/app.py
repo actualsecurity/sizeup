@@ -692,6 +692,7 @@ class App:
             self.cad.cross_source = lambda: IntersectionSearch(self.gaz, towns=cfg.geo_search_towns, hq=cfg.geo_hq)
             self.cad.place_source = lambda: PlaceIndex(self.gaz, crossings=self.cad.crossings())
             self.cad.street_source = self.gaz.streets_by_town     # a page's misheard street: the one it snaps to
+            self.cad.ground_source = self.gaz                     # one street under two spellings (sources.TWINS)
             self.cad.footprints.gaz = self.gaz                    # a call's building: its address points' footprints
             # a new call's location: its place's address, its block's cross streets, what is at a map click (#204)
             from sizeup.geo.pagegeo import location_detail, what_is_here
