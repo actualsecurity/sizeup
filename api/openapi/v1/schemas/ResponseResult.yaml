@@ -24,4 +24,7 @@ properties:
       Only with the `response_location` feature, when this answer leaves a pick that this phone shares (#1380): as the
       snapshot's, so the app starts while it is still open. Left out otherwise.
     $ref: ./MyRig.yaml
+  my_unit:
+    description: "Left out when this answer puts no unit on the call, and without the `chief_cars` feature."
+    $ref: ./MyUnit.yaml
   server_time: {type: number}

@@ -34,6 +34,9 @@ properties:
     oneOf:
       - $ref: ./Response.yaml
       - type: "null"
+  my_unit:
+    description: "Left out when the signed-in person's answer puts no unit on the call, and without the `chief_cars` feature."
+    $ref: ./MyUnit.yaml
   rig_choice:
     description: >
       Only for a driver or an officer (a driving qualification or a rank on their profile), with the `rig_choice` feature, while the call is open: what to
