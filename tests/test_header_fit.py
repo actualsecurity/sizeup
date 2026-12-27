@@ -426,13 +426,17 @@ def test_in_a_browser_a_cut_chip_keeps_its_whole_text_on_hover(header):
     assert cloud.get_attribute("title") == "Station unreachable"      # its own script's (cad.js renderCloud)
     # a chip whose script gave it no title: the header's hover gives it its whole text
     whole = "Sample County dispatch feed · backing off · Paging backup primary"
-    for _ in range(10):          # (the chip's own script may set its title again between the removal and the hover)
-        pg.evaluate("document.getElementById('src-pill').removeAttribute('title')")
-        src.hover()
-        if src.get_attribute("title") == whole:
-            break
-        pg.mouse.move(0, 0)
-    assert src.get_attribute("title") == whole
+    # its own script titles it again at every state push, so the title goes and is read within the hover's own event:
+    # taken away before the header's listener runs, read after it
+    pg.evaluate("""() => {
+      const n = document.getElementById('src-pill');
+      document.addEventListener('pointerover', (e) => { if (n.contains(e.target)) n.removeAttribute('title'); }, true);
+      document.addEventListener('pointerover', (e) => { if (n.contains(e.target)) window.hoverTip = n.title; });
+    }""")
+    pg.mouse.move(0, 0)
+    src.hover()
+    pg.wait_for_function("() => window.hoverTip !== undefined")
+    assert pg.evaluate("window.hoverTip") == whole
     # trouble and "off" keep their words (a dot is for a good state only); the ringing phone is never cut
     tx = pg.locator("#tx-pill")
     assert tx.bounding_box()["width"] > 40 and tx.text_content() == "Transmit off"
