@@ -1,0 +1,10 @@
+type: object
+description: >
+  What a notice that is up is about, as read from its comments by rules (docs/mobile-api.md, "A notice that stays up").
+  None of the comments' own words are in it.
+required: [what, title, until_at, open_ended]
+properties:
+  what: {type: string, description: "Alarm offline, System on test, Coverage and the like. Words to show, not a code: a client never branches on it."}
+  title: {type: string, description: "The words to show as the notice's title: Alarm offline until 18:00."}
+  until_at: {type: [number, "null"], description: "Hub clock; the incident's until_at. Null with open_ended true."}
+  open_ended: {type: boolean, description: "No end time was given: it stays up until it is closed."}
