@@ -44,6 +44,7 @@ from sizeup.cad.store import assumed
 
 SECTION = "rig_location"          # Settings: {"on": true} (the master switch; absent: off)
 SOURCE = mapview.RIG_LOGIN        # "rig-login"
+PUT_REFUSED = ("removed", "failed", "call_over", "out_of_service")     # the rig didn't go on: no phone is it
 RANK = {SOURCE: 0}                # the source order: any other source (a vendor's feed) is above the sign-in's
 FEED_RANK = 1
 
@@ -735,8 +736,13 @@ class Rigs:
                                  "call": a["assigned_at"] if a else None, "at": self.cad.clock()})
         mark()
         if self.choice.put_on is not None:
-            self.choice.put_on(tap["person"], uid, tap["incident"])
-            mark()                                      # (as the board has it now)
+            why = self.choice.put_on(tap["person"], uid, tap["incident"])
+            if self.choice.refused(why, self._board(self.cad.clock())[0][unit], pos):
+                # not on the call: this phone is not the rig, and its place is never served as the rig's
+                self._mark_put(uid, {"who": row["id"], "device": device, "unit": unit, "counts": False,
+                                     "refused": "not_on_call", "tap": tap["acted_at"], "at": self.cad.clock()})
+            else:
+                mark()                                  # (as the board has it now)
         return not_before
 
     def _left_station(self, unit: str) -> None:

@@ -12,8 +12,8 @@ writes to the board, and only with location allowed on the phone that answered:
 The answer is saved and answered first (sizeup/responders.py). The writes happen here, afterwards, on the responders'
 thread of the leader (turn()), with the CAD's own writes (Store.assign, Store.set_unit_status) as by=APP. hub.sqlite
 keeps what became of each answer (responder_units), so that a retry, a handover or a second look writes nothing again;
-cad.sqlite keeps the mark of what only the app put on (app_units). The hub's database is never read or written while the
-CAD's lock is held.
+cad.sqlite keeps the mark of what only the app put on (app_units). No transaction of the hub's database
+begins under the CAD's lock, and the CAD's lock is never taken inside one.
 
     turn()                       one look: take off, then put on
     put(person, unit, card)      their "with the rig" answer's rig, now that their phone is in it (follow.py)
@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 
 from sizeup import responders as R
 from sizeup.cad import rigs as rig
 from sizeup.cad.oos import cause as oos_cause
-from sizeup.cad.store import APP, CadError, OosLocked, app_only
+from sizeup.cad.store import APP, CadError, OosLocked, app_only, assumed
 from sizeup.fence import FencedWrite
 
 FRESH_S = 120.0                  # an answer puts a unit on only when tapped at most this long before the hub got it
@@ -198,45 +199,85 @@ class ChiefCars:
                 "SELECT p.assignment_id AS aid, p.person, p.added_at, a.incident_id AS iid, a.unit_id AS uid, u.kind "
                 "FROM app_units p CROSS JOIN assignments a ON a.id = p.assignment_id JOIN units u ON u.id = a.unit_id "
                 "WHERE p.confirmed_at IS NULL AND a.cleared_at IS NULL"):
-            row = self._standing(r["iid"]).get(r["person"])
-            if row is not None and row["body"]["status"] == "arrived":      # arriving changes nothing
-                row = self._said(r["person"], row)
-            if row is None:
-                continue
-            put = self.responders._rows("SELECT MAX(change) FROM responder_units WHERE aid = ? AND person = ?",
-                                        (r["aid"], r["person"]))
-            put = put[0][0] if put else None
-            if not (row["id"] > put if put is not None else row["received_at"] > r["added_at"]):
-                continue
-            body = row["body"]
-            picked = str((body.get("rig") or {}).get("id") or "")
-            if body["status"] != "not_coming" and (
-                    body.get("to") == "scene" and r["kind"] == "chief" and not picked
-                    or body.get("to") in ("station", "scene") and picked == str(r["uid"])):
+            # (one who said "Not in the rig" has gone from it, whatever their answer says)
+            gone = self.follow.following and self.follow.not_in(r["person"], r["uid"], r["iid"])
+            if not gone and not self._answer_changed(r):
                 continue
             if self._held(r["iid"], r["person"], r["uid"], ties):
                 continue
             self._remove(r, f"App answer changed, {self._name(r['person'])}")
+
+    def _answer_changed(self, r: dict) -> bool:
+        """Has the answer the app put this unit on for been changed since, or withdrawn, to something that doesn't ask
+        for it?"""
+        row = self._standing(r["iid"]).get(r["person"])
+        if row is not None and row["body"]["status"] == "arrived":      # arriving changes nothing
+            row = self._said(r["person"], row)
+        put = self.responders._rows("SELECT MAX(change) FROM responder_units WHERE aid = ? AND person = ?",
+                                    (r["aid"], r["person"]))
+        put = put[0][0] if put else None
+        if row is None:
+            was = self.responders._rows("SELECT applied FROM responder_changes WHERE id = ?", (put,)) if put else []
+            return self.follow.following and bool(was) and not was[0][0]
+        if not (row["id"] > put if put is not None else row["received_at"] > r["added_at"]):
+            return False
+        body = row["body"]
+        picked = str((body.get("rig") or {}).get("id") or "")
+        return body["status"] == "not_coming" or not (
+            body.get("to") == "scene" and r["kind"] == "chief" and not picked
+            or body.get("to") in ("station", "scene") and picked == str(r["uid"]))
+
+    def leave(self, person: str, unit: int, card: int) -> None:
+        """They go with this rig to the call `card`: what the app put on for them on another call comes off first, so
+        that it can be put on this one."""
+        with self._lock:
+            self.refresh()
+            if self.cad.may_write() and self.responders.mdb.may_write():
+                self._leave(person, unit, self._family(card), self._ties())
+
+    def _leave(self, person: str, unit: int, keep: set[int], ties: dict, before: float | None = None) -> None:
+        """This person's app-only rows of the unit on calls outside `keep` come off, unless somebody else's standing
+        answer asks for it there. before: only those put on before then."""
+        for r in self.store.q(
+                "SELECT p.assignment_id AS aid, p.person, p.added_at, a.incident_id AS iid, a.unit_id AS uid FROM "
+                "app_units p CROSS JOIN assignments a ON a.id = p.assignment_id WHERE p.confirmed_at IS NULL AND "
+                "a.cleared_at IS NULL AND p.person = ? AND a.unit_id = ?", (person, unit)):
+            if r["iid"] not in keep and (before is None or r["added_at"] < before) \
+                    and not self._held(r["iid"], person, unit, ties):
+                self._remove(r, f"App answer changed, {self._name(person)}")
 
     def _remove(self, r: dict, why: str) -> bool:
         """One app-only unit off its call. False: it is not app-only any more, or out of service holds it."""
         name = self._name(r["person"])
         operator = f"{name} · app answer"
         code = CANCELLED if CANCELLED in self.store.lists.status_ids else self.store.lists.status_for("free")
-        with self.store.lock:                          # (nothing confirms it between the look and the write)
-            if not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND a.cleared_at IS NULL AND "
+        # kept first: stopped between the two databases, a take-off of ours is not read as a person's. Never under the
+        # store's lock: whoever holds the hub's database may be waiting for that one
+        undo = self._took(r)
+        done = False
+        try:
+            with self.store.lock:                      # (nothing confirms it between the look and the write)
+                if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND a.cleared_at IS NULL AND "
                                   f"{app_only('a')}", (r["aid"],)):
-                return False
-            # kept first: stopped between the two databases, a take-off of ours is not read as a person's
-            self._took(r)
-            if not self.store.app_undo(r["aid"], operator, why):
-                try:
-                    self.store.set_unit_status(r["uid"], code, operator, why=why, by=APP,
-                                               cause=oos_cause(APP, f"app answer from {name}", "free",
-                                                               incident_id=r["iid"]))
-                except OosLocked:
-                    return False
-            self._give_back(r["iid"], r["uid"], operator)
+                    done = self.store.app_undo(r["aid"], operator, why)
+                    if not done:
+                        try:
+                            self.store.set_unit_status(r["uid"], code, operator, why=why, by=APP,
+                                                       cause=oos_cause(APP, f"app answer from {name}", "free",
+                                                                       incident_id=r["iid"]))
+                            done = True
+                        except OosLocked:
+                            pass
+                    if done:
+                        self._give_back(r["iid"], r["uid"], operator)
+        except BaseException:
+            # still on the call: it was not taken off. (Off, and only what followed failed: the take-off stands.)
+            if self.store.one("SELECT 1 AS x FROM assignments WHERE id = ? AND cleared_at IS NULL", (r["aid"],)):
+                undo()
+            raise
+        if not done:
+            undo()
+            return False
         self.cad.auto.recheck_close([r["iid"]])        # as the board's own take-off
         self.cad.radiolog.units_soon(r["iid"])
         return True
@@ -267,7 +308,8 @@ class ChiefCars:
                 if gone or rec is None or rec["state"] == "waiting" or rec["why"] == "no_location":
                     self._keep(eff, person, card, want, "off")
 
-    def _took(self, r: dict) -> None:
+    def _took(self, r: dict) -> Callable[[], None]:
+        """Written down as the app's own take-off; the returned call takes that back, for one that didn't happen."""
         with self.responders._tx() as db:
             db.execute(TABLE)
             if not db.execute("UPDATE responder_units SET took = 1 WHERE aid = ?", (r["aid"],)).rowcount:
@@ -275,9 +317,17 @@ class ChiefCars:
                            "aid, rs, took, at) VALUES (0, ?, ?, ?, ?, 'off', '', ?, 0, 1, ?)",
                            (r["person"], r["added_at"], r["iid"], r["uid"], r["aid"], self.cad.clock()))
 
+        def undo():                     # by the assignment: one left by a task that stopped half way goes too
+            with self.responders._tx() as db:
+                db.execute("DELETE FROM responder_units WHERE aid = ? AND change = 0", (r["aid"],))
+                db.execute("UPDATE responder_units SET took = 0 WHERE aid = ?", (r["aid"],))
+        return undo
+
     def _held(self, iid: int, person: str, uid: int, ties: dict) -> bool:
         """Somebody else's standing answer asks for this unit too: anybody's, not a chief's only. Not one of a person
-        who said they aren't in it."""
+        who said they aren't in it. Without `rig_follow`: a chief's answer, and only while its own put stands."""
+        if not self.follow.following:
+            return self._held_by_a_chief(iid, person, uid, ties)
         for other, row in self._standing(iid).items():
             if other == person:
                 continue
@@ -292,6 +342,20 @@ class ChiefCars:
                     or self.follow.not_in(other, uid, iid):
                 continue
             return True                     # (whatever became of their own put: they still say they're coming with it)
+        return False
+
+    def _held_by_a_chief(self, iid: int, person: str, uid: int, ties: dict) -> bool:
+        for other, row in self._standing(iid).items():
+            tie = ties.get(other)
+            if other == person or tie is None:
+                continue
+            if row["body"]["status"] == "arrived":
+                row = self._said(other, row)
+            if row is None or row["body"].get("auto") or self._wants(row["body"], tie["unit"]) != uid:
+                continue
+            rec = self._record(row, other)
+            if rec is None or rec["state"] != "not_put":
+                return True
         return False
 
     def _give_back(self, iid: int, uid: int, operator: str) -> None:
@@ -316,39 +380,46 @@ class ChiefCars:
                 return
         self.store.restore_placeholders(iid, uid, operator)
 
-    def put(self, person: str, unit: int, card: int) -> None:
+    def put(self, person: str, unit: int, card: int) -> str:
         """`rig_follow`: their phone is in this rig, which their "with the rig" answer on the call names: it goes on
         now. An answer names a rig only for who may be asked about one (Responders._getting). A chief's car and station
-        pick (`chief_cars`) are turn()'s."""
+        pick (`chief_cars`) are turn()'s. -> why it was not put on; "" for anything else."""
         with self._lock:
             self.refresh()
             if not self.follow.following or not self.cad.may_write() or not self.responders.mdb.may_write():
-                return
+                return ""
             tie = self._tie(person, self._ties())
             eff = self._effective(person, self._standing(card).get(person))
             if eff is None or self._wants(eff["body"], tie["unit"]) != unit:
-                return
+                return ""
             try:
                 self._one(person, tie, eff)
+                rec = self._record(eff, person)
+                return rec["why"] if rec and rec["state"] == "not_put" else ""
             except FencedWrite:
                 pass                                       # no longer the leader: the next one looks
             except Exception as e:  # noqa: BLE001 - it never costs the place that was being taken
                 self.log(f"chief cars: {type(e).__name__}")
+            return ""
 
     def _put_on(self) -> None:
         ties = self._ties()
         if not ties and not self.follow.following:
             return
-        since = self.cad.clock() - LOOK_S
-        pairs = {(p, int(t[5:])) for p, t in self.responders._rows(
-            f"SELECT DISTINCT person, thing FROM responder_changes WHERE applied = 1 AND {CALLS} AND received_at > ?",
-            (since,))}
+        since, following = self.cad.clock() - LOOK_S, self.follow.following
+        # (without `rig_follow` only chiefs; with it, others only for an answer that names a rig)
+        pairs = {(p, int(t[5:])) for p, t, named in self.responders._rows(
+            "SELECT person, thing, MAX(json_extract(body, '$.rig') IS NOT NULL) FROM responder_changes WHERE "
+            f"applied = 1 AND {CALLS} AND received_at > ? GROUP BY person, thing", (since,))
+            if p in ties or following and named}
         pairs |= {(p, c) for p, c in self.responders._rows(
             "SELECT person, card FROM responder_units WHERE (state = 'waiting' OR why = 'no_location' OR "
-            "(state = 'on' AND rs = 0)) AND received > ?", (self.cad.clock() - 3 * LOOK_S,))}
-        seen = set()
+            "(state = 'on' AND rs = 0)) AND received > ?", (self.cad.clock() - 3 * LOOK_S,)) if p in ties or following}
+        seen, standing = set(), {}
         for person, card in sorted(pairs):
-            eff = self._effective(person, self._standing(card).get(person))
+            if card not in standing:
+                standing[card] = self._standing(card)
+            eff = self._effective(person, standing[card].get(person))
             if eff is None or (eff["id"], person) in seen:
                 continue
             seen.add((eff["id"], person))
@@ -401,7 +472,18 @@ class ChiefCars:
         unit = next((u for u in self.store.units() if u["id"] == want), None)
         if unit is None or not car and not any(u["id"] == want for u in self.responders.rigs.ours()):
             return not_put("failed")                       # a placeholder, another department's, off the board
-        if scene and self._on(want, self._family(iid)):          # already there: the board's word stands
+        there = self._on(want, self._family(iid)) if scene else None
+        if there is not None:                                    # already there: the board's word stands
+            # (one only the full department rule put on: their word, once their phone is in it, makes it firm)
+            if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND {assumed('a')}", (there["id"],)) \
+                    and self.cad.rigs.enabled():
+                where = self.follow.in_rig(person, eff["device"], want)
+                if where == "wait":
+                    return self._keep(eff, person, card, want, "waiting")
+                if where == "in":
+                    self._forward(there["incident_id"], want, self._name(person))
+                    with self.store.tx() as db:
+                        self.store._firm(db, there["id"], self.cad.clock())
             return self._keep(eff, person, card, want, "on", rs=1)
         if not self.cad.rigs.enabled() or not scene and not self.allowed(tie["email"], eff["device"]):
             return not_put("no_location")
@@ -419,6 +501,8 @@ class ChiefCars:
             # not at the firehouse yet, or "Not in the rig" said, which always wins
             if not st.share or st.mark is None or "seen" not in st.mark:
                 return self._keep(eff, person, card, want, "waiting")
+        if scene:
+            self._leave(person, want, self._family(iid), self._ties(), before=eff["received_at"])
         self._write(person, eff, card, iid, unit, car, scene)
 
     def _write(self, person: str, eff: dict, card: int, iid: int, unit: dict, car: bool, scene: bool) -> None:

@@ -722,6 +722,8 @@ class Responders:
             applied = applied and not (cur is not None and not cur["body"].get("auto")) and not withdrawn()
         elif cur is not None and cur["body"].get("auto"):
             applied = True
+        elif cur is not None and cur["body"].get("by_hub"):       # by hand always replaces what the hub wrote
+            applied = not (last is not None and last > seq and not restarted)
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
@@ -906,6 +908,9 @@ class Responders:
             return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has,
                     **({"auto": True} if auto else {})}
 
+        # read ahead of the transaction: it takes the CAD's lock, and whoever holds that one may be waiting for this
+        no_auto = {aged: self.calls.no_automation(iid, now, aged=aged) for aged in (True, False)} if auto else {}
+
         with self._tx() as db:
             def current():
                 return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
@@ -916,7 +921,7 @@ class Responders:
                     return
                 # (arriving, after an automation said they were coming: the age was for that first answer)
                 cur = current() if status == "arrived" else None
-                if why := self.calls.no_automation(iid, now, aged=not (cur and cur["body"].get("auto"))):
+                if why := no_auto[not (cur and cur["body"].get("auto"))]:
                     raise AutoRefused(f"no automatic answer for this call: {why}")
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
@@ -1014,6 +1019,8 @@ class Responders:
                 for thing in scope.since:
                     db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ?",
                                (person, thing))
+        if not arrived:
+            self._moves += 1                  # (no row is added: version() has to move all the same)
         self._changed()
 
     def answered(self) -> bool:

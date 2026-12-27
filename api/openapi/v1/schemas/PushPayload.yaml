@@ -79,6 +79,11 @@ properties:
         description: "The incident to open (GET /api/v1/incidents/{id}), when there is one."
       at:
         type: number
+      sent_at:
+        type: number
+        description: >
+          When the hub handed this send to Amazon SNS: epoch seconds, to the millisecond. New on every attempt (a retry
+          carries its own). Not when the event happened (`at`). Absent from a hub that predates it.
       expires_at:
         type: number
       drill:

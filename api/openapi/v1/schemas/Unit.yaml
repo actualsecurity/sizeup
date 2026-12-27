@@ -23,6 +23,11 @@ properties:
     description: >
       The status's current name as the console shows it for this unit (another agency's unit may have its own word).
       Absent on an older hub.
+  status_role:
+    type: string
+    description: >
+      The status's role in Settings: free, dispatched, enroute, onscene or oos; "" for a status with none. Read an
+      unknown value as "". Left out for a code Settings doesn't have, and by an older hub.
   status_at: {type: [number, "null"]}
   out_of_service: {type: string, description: "Why, while out of service."}
   spare: {type: boolean}

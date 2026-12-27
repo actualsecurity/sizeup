@@ -999,3 +999,122 @@ def test_the_feature_needs_response_location(tmp_path):
     path.write_text(base % '"auth", "responders", "rigs", "rig_choice", "chief_cars"')
     with pytest.raises(ConfigError, match="response_location"):
         load(path)
+
+
+# -- the two databases' locks --------------------------------------------------------------------------------------
+
+
+class Watched:
+    """A lock that knows whether this thread holds it."""
+
+    def __init__(self, lock, before=None):
+        self.lock, self.before, self.mine = lock, before, threading.local()
+
+    def held(self) -> bool:
+        return getattr(self.mine, "n", 0) > 0
+
+    def acquire(self, *args, **kw):
+        if self.before and not self.held():
+            self.before()
+        got = self.lock.acquire(*args, **kw)
+        if got:
+            self.mine.n = getattr(self.mine, "n", 0) + 1
+        return got
+
+    def release(self):
+        self.mine.n -= 1
+        self.lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def test_the_two_locks_are_never_taken_both_ways_round(hub, monkeypatch):
+    """A transaction of the hub's database is never begun under the CAD's lock, and the CAD's lock is never asked for
+    inside one: two threads doing one each stop dispatch for good."""
+    bad = []
+    mdb = Watched(hub.mdb._lock)
+    cad = Watched(hub.cad.store.lock, before=lambda: mdb.held() and bad.append("the CAD's lock inside the database's"))
+    monkeypatch.setattr(hub.mdb, "_lock", mdb)
+    monkeypatch.setattr(hub.cad.store, "lock", cad)
+    tx = hub.r._tx
+
+    def watched():
+        if cad.held():
+            bad.append("a transaction under the CAD's lock")
+        return tx()
+
+    monkeypatch.setattr(hub.r, "_tx", watched)
+    inc = going(hub)                                            # put on
+    hub.answer(inc, status="not_coming")                        # taken off
+    hub.answer(inc)
+    hub.answer(inc, status="arrived")
+    hub.answer(inc, to="station", unit=RIG)                     # a pick: waits, the firehouse, on, out
+    hub.house()
+    hub.answer(inc, status="arrived")
+    hub.leave()
+    hub.answer(inc, status="not_coming")
+    later = a_call(hub)
+    for status in ("responding", "arrived"):
+        hub.answer(later, who=hub.ben, phone=PB, status=status, auto=True)
+    hub.answer(later, who=hub.ben, phone=PB, status="withdrawn")
+    hub.r.set_duty(hub.ava, P1, {"on": True, "seq": 900, "age_s": 0})
+    assert not bad, sorted(set(bad))
+
+
+def test_a_take_off_that_a_confirmation_overtakes_is_not_counted_as_the_apps(hub, monkeypatch):
+    inc = going(hub)
+    aid = hub.on(inc)["id"]
+    took = hub.cars._took
+
+    def and_confirmed(r):
+        undo = took(r)
+        hub.cad.unit_status(uid(hub.cad, CAR), {"status": "RS", "operator": "x"})
+        return undo
+
+    monkeypatch.setattr(hub.cars, "_took", and_confirmed)
+    hub.answer(inc, status="not_coming")
+    assert hub.on(inc) and aid not in hub.cars._ours()
+
+
+def test_without_rig_follow_an_answer_that_put_nothing_on_holds_nothing(hub):
+    inc = picked(hub)
+    hub.house()
+    assert hub.on(inc, RIG)
+    hub.answer(inc, to="station", unit=RIG, who=hub.ben, phone=PB)     # no yes to sharing: never put on by it
+    hub.answer(inc, status="not_coming")
+    assert hub.on(inc, RIG) is None
+
+
+@pytest.mark.parametrize("fails", ["app_undo", "set_unit_status", "_give_back"])
+def test_a_take_off_that_fails_half_way_is_counted_only_if_the_unit_is_off(hub, monkeypatch, fails):
+    inc = going(hub)
+    aid = hub.on(inc)["id"]
+
+    def boom(*a, **kw):
+        raise RuntimeError("x")
+
+    with monkeypatch.context() as m:
+        if fails == "set_unit_status":
+            m.setattr(hub.cad.store, "app_undo", lambda *a: False)
+        m.setattr(hub.cars if fails == "_give_back" else hub.cad.store, fails, boom)
+        hub.answer(inc, status="not_coming", turn=False)
+        hub.service.turn()
+    if fails == "_give_back":                               # it is off: the take-off stands
+        assert hub.on(inc) is None and aid in hub.cars._ours()
+    else:
+        assert hub.on(inc) and aid not in hub.cars._ours()
+    hub.log.clear()
+
+
+def test_the_next_failed_look_repairs_a_take_off_left_written(hub):
+    inc = going(hub)
+    a = hub.on(inc)
+    r = {"aid": a["id"], "person": hub.ava, "added_at": 0.0, "iid": inc["id"], "uid": a["unit_id"]}
+    hub.cars._took(r)                                       # a task that stopped here
+    hub.cars._took(r)()
+    assert a["id"] not in hub.cars._ours()

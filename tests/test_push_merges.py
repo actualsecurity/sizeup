@@ -204,6 +204,7 @@ def test_a_dismissal_that_is_no_merge_still_says_cancelled(tmp_path, monkeypatch
     rig, phones = rig_of(tmp_path, monkeypatch)
     card = rig.page("p1", PAGE)["id"]
     phones.tick()
+    rig.clock.t += 3
     rig.cad.store.dismiss(card, operator="Lt. Test", reason="not a call")
     phones.tick()
     assert phones.payloads()[-1]["aps"]["alert"]["title"] == "Cancelled"
@@ -325,6 +326,7 @@ def test_an_undone_merge_takes_its_urgency_off_the_county_call(tmp_path, monkeyp
             db.execute("INSERT INTO source_reports (source, ref, rank, incident_id, first_seen, updated_at, data) SELECT source, "
                        "'other', rank, ?, first_seen, updated_at, ? FROM source_reports WHERE source = 'paging' LIMIT 1",
                        (a, '{"f": {"type": "STRUCTURE"}}'))
+    rig.clock.t += 3
     rig.cad.merge(card, {"undo": True, "operator": "Lt. Test"})
     assert [r["type"] for r in rig.cad.store.q(urgent, (a,))] == (["STRUCTURE"] if another else [])
     phones.tick()
