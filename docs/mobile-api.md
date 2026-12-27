@@ -2451,6 +2451,10 @@ the county, the radio or the console, the county listing or a page naming the un
 back. Also by the person's own word that they are in that rig and out (`in_rig`). The app's own first write, the car's
 Responding and the rig's Dispatched, does not set it.
 
+The mark goes with the unit's assignment when that gets a new row: an undo of an automatic close or release that puts
+the unit back, and two events merged (where the unit was on both and anything but the app had said so of either, the one
+kept is confirmed). The row stays after the unit is released, so `app_only()` answers for cleared assignments too.
+
 The radio's "returning" takes a chief's car, and any app-put unit, off like any other; the app's own Responding is only
 never the evidence for the quarters and way-back rules.
 

@@ -1609,3 +1609,5 @@ class Responders:
         with self._tx() as db:                               # (no duty still running is this old: DUTY_MAX_S)
             db.execute("DELETE FROM responder_changes WHERE received_at < ?", (now - KEEP_S,))
             db.execute("DELETE FROM responder_linked WHERE call_made < ?", (now - KEEP_S,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'responder_units'").fetchone():    # chiefcars.py
+                db.execute("DELETE FROM responder_units WHERE at < ?", (now - KEEP_S,))
