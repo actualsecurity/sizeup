@@ -2,9 +2,10 @@
 documents at any address, with no call, and adding to them. The rules are the console's own services' (preplan.py,
 preplan_docs.py); this module decides only who may ask and what the app is told (its routes: sizeup/api/v1/site.py).
 
-Who: every active member reads what the console shows their role. Dispatchers and admins add and change; a person holding
-"Add site information" (sizeup/cad/settings.py may_add_site) adds, and changes or removes only what they added. What a
-person may not see does not exist for them.
+Who: every active member reads what the console shows their role. Adding, changing and removing from the app takes "Add
+site information" (sizeup/cad/settings.py may_add_site), whatever the role: with it a person changes or removes what they
+added, a dispatcher or admin anyone's. The website's own editing is by role and asks nothing here. What a person may not
+see does not exist for them.
 
 Never twice: a new item is made under the app's UUID, per person. Never over someone else's change: a change names the
 item's version. The sends that write are recorded as the console's are (the Settings audit log, the person's activity)."""
@@ -153,7 +154,7 @@ class SiteInfo:
         st = self.cad.settings.standing_readonly(principal.email)
         editor = rbac.reaches(st["may"], "dispatch")
         return {"email": st["email"], "may": rbac.content_may(st["may"]), "editor": editor,
-                "add": editor or self.cad.settings.may_add_site(st["email"])}
+                "add": self.cad.settings.may_add_site(st["email"])}
 
     def check_length(self, n: int) -> None:
         if n <= 0:
@@ -328,7 +329,7 @@ class SiteInfo:
                              "outline": at["outline"], "choices": self._choices(at)},
                 "points": points, "documents": documents,
                 "kinds": self._kinds(who),
-                "may": {"add": who["add"], "change_any": who["editor"], "admin_only": who["may"] == "admin"},
+                "may": {"add": who["add"], "change_any": who["add"] and who["editor"], "admin_only": who["may"] == "admin"},
                 "failed": failed}
 
     # -- points -------------------------------------------------------------------------------------------------------------
