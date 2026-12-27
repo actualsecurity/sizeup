@@ -2655,7 +2655,7 @@ function sPersonRow(o) {
     { hidden: true, title: "None of their signed-in phones has alerts set up" });
   state.append(quiet);
   const title = sTitleShort(o), me = sAsWho(o), line = Who.parts(me);
-  const name = el("span", "s-p-name");      // (cut with an ellipsis: the unit goes before the name does)
+  const name = el("span", "s-p-name");      // (the name alone is cut with an ellipsis)
   name.append(...Who.spaced(Who.nodes(me, { callsign: false, titled: false })));
   name.title = [Who.text(me, { callsign: false }), ...Who.hover(me)].join("\n");
   a.append(...[name, el("span", "s-p-call", line.callsign),
@@ -2904,6 +2904,7 @@ function sCompanyRigs(p, co, send) {
   const key = (rig, what) => `rig-${co.id}-${rig}-${what}`;
   const act = async (action, rig, what, body = {}) => {
     if (!await send({ action, id: co.id, rig, ...body })) return;
+    sRender(true, true);        // (now, also with the focus still in a select, which would put the redraw off)
     // (the same button, else another of that rig's, else the list's "Add rig")
     for (const k of [...[what, "up", "down", "remove"].map((w) => key(rig, w)), key("", "add")]) {
       const n = $("#s-users").querySelector(`[data-key="${k}"]`);
@@ -2925,12 +2926,18 @@ function sCompanyRigs(p, co, send) {
     ol.append(li);
   });
   const left = p.rigs.filter((r) => !rigs.includes(r));
-  const add = sSelect([["", "Add rig"], ...left.map((r) => [r, r])], "", (v) => {
+  // (picked, then added by the button: some browsers fire change at every rig the arrow keys pass)
+  const add = sSelect([["", "Add rig"], ...left.map((r) => [r, r])], "", null, `${co.name}: add rig`);
+  add.dataset.key = key("", "add");
+  const go = sBtn("Add", "", () => {
+    const v = add.value;
     add.value = "";
     if (v) act("add_rig", v, "down");
-  }, `${co.name}: add rig`);
-  add.dataset.key = key("", "add");
-  box.append(head, ol, add);
+  });
+  go.setAttribute("aria-label", `Add rig to ${co.name}`);
+  const row = el("div", "row s-co-add");
+  row.append(add, go);
+  box.append(head, ol, row);
   return box;
 }
 

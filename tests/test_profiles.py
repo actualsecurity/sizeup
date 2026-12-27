@@ -525,10 +525,14 @@ def test_the_company_gives_the_first_rig_not_out_of_service(api):
     assert person(api, "Jordan")["primary_unit"] == "L99"                     # kept, not used
     assert (person(api, "Jordan")["shown_unit"], person(api, "Jordan")["company_unit"]) == ("E99", "E99")
     before, n = api.cad._users_rev(), len(api.cad.settings.audit_log("users"))
+    status(api, "E99", "UNMANNED")
+    assert shown(api, "Jordan") == "E99"                                      # unmanned: its members would man it
     status(api, "E99", "OS")
     assert shown(api, "Jordan") == "E98" and api.cad._users_rev() != before
     assert get(api, "/api/cad/profile", JORDAN)[1]["primary_unit"] == "E98"
     status(api, "E98", "UNMANNED")
+    assert shown(api, "Jordan") == "E98"
+    status(api, "E98", "OS")
     assert shown(api, "Jordan") == "E99"                                      # all out: the first
     status(api, "E99", "AV")
     status(api, "E98", "AV")
@@ -559,6 +563,22 @@ def test_a_chiefs_car_goes_before_the_company(api):
     assert shown(api, "Jordan") == "E99"                                      # an ordinary tie is last
     admin(api, action="assign", id=jordan, primary_unit="9001")
     assert shown(api, "Jordan") == "9001"
+
+
+def test_one_chiefs_car_is_set_for_one_person(api):
+    units_of(api)
+    casey, jordan = api.ids["Casey"], api.ids["Jordan"]
+    tie(api, "Jordan", "9001")                                                # a tie doesn't block
+    assert admin(api, action="assign", id=casey, primary_unit="9001")[0] == 200
+    code, out = admin(api, action="assign", id=jordan, primary_unit="9001")
+    assert code == 400 and out["error"] == "9001 is Casey's"
+    assert admin(api, action="assign", id=casey, primary_unit="9001")[0] == 200   # their own, again
+    for who in (casey, jordan):                                               # any other unit is shared
+        assert admin(api, action="assign", id=api.ids["Val"], primary_unit="E99")[0] == 200
+        assert admin(api, action="assign", id=who, primary_unit="")[0] == 200
+    assert admin(api, action="assign", id=casey, primary_unit="9001")[0] == 200
+    api.cad.settings.post("users", {"action": "deactivate", "id": casey, "operator": "Amy"})
+    assert admin(api, action="assign", id=jordan, primary_unit="9001")[0] == 200  # nobody active has it
 
 
 def test_a_retired_rig_stays_on_the_list_a_deleted_one_comes_off(api):

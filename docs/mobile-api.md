@@ -2864,15 +2864,18 @@ not chiefs' cars or placeholders; empty until filled in; two companies may share
 these that gives one:
 
 1. a chief officer's car: one set for them, else the car their phone is tied to (6.1);
-2. their company's rig: the first on its list that is not out of service, the first on the list if all are;
+2. their company's rig: the first on its list that is not out of service (an unmanned one is not: its members are the
+   ones who would man it), the first on the list if all are;
 3. one set for them (any of our units);
 4. any other unit their phone is tied to.
 
 It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
+The app's cached `/api/v1/area` list and `/me/profile` keep the old unit after a rig changes status until the next change.
+One chief's car is set for one active person: setting it for a second is refused with the first one's name; a tie to it
+doesn't block.
 `Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
 write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
-officer's unit as name and number only. It also decides which rig a person counts for on the Units page: which rigs are
-manned (#1441) uses the primary unit too, so it isn't only a name to display. It still gives no permission, location,
+officer's unit as name and number only. #1441 (which rigs are manned) will use it. It gives no permission, location,
 recommendation or status. A unit retired or off the boards is passed over, and is
 used again if restored; a deleted one is taken off every company and everyone.
 

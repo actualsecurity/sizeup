@@ -4800,6 +4800,13 @@ class Editor:
             v = want["primary_unit"] or ""
             if not isinstance(v, str) or v and v != cur["primary_unit"] and v not in self._primary_units():
                 raise CadError("primary_unit: not one of our units")
+            if v and v != cur["primary_unit"]:
+                # one chief's car, one person (a tie to it is no claim)
+                held = self.store.one("SELECT o.name FROM operators o JOIN units u ON u.name = o.primary_unit "
+                                      "WHERE o.primary_unit = ? AND u.kind = 'chief' AND o.active = 1 AND o.id != ?",
+                                      (v, row["id"]))
+                if held:
+                    raise CadError(f"{v} is {held['name']}'s")
             new["primary_unit"] = v
         diff = [k for k in new if new[k] != cur[k]]
         if not diff:

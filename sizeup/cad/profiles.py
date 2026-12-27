@@ -4,9 +4,10 @@ default); the four lists are the admins' (settings section "profiles", keys "com
 "app_roles", each the whole list). A title gives no permission: nothing here is read by sizeup/rbac.py, and what an
 app role may do is rbac.APP_MAY, by id, in code.
 
-A person's primary unit (#1438, primary_units()) is the unit shown with their name and the rig they count for, and
-nothing else: no permission, location, recommendation or status comes from it. A company also has `rigs`, board codes in
-order (the first, then the one used while it is out of service, ...); a person may have operators.primary_unit set.
+A person's primary unit (#1438, primary_units()) is the unit shown with their name, and nothing else: no permission,
+location, recommendation or status comes from it. #1441 (which rigs are manned) will use it. A company also has `rigs`,
+board codes in order (the first, then the one used while it is out of service, ...); a person may have
+operators.primary_unit set.
 
 [mobile] features "profiles" (off by default): Cad.profiles."""
 
@@ -36,6 +37,7 @@ DEFAULTS = {
                   {"id": "officer", "name": "Officer"}],
 }
 DRIVERS = ("ecc", "lcc", "rcc")       # the qualifications that count as a driver until an admin says otherwise
+UNMANNED = "UNMANNED"               # out of service, but still its members' rig: they are the ones who would man it
 
 
 def lists(overrides: dict) -> dict:
@@ -93,13 +95,14 @@ def _board(store) -> dict[str, dict]:
 
 
 def company_rigs(store, companies: list[dict], board: dict | None = None) -> dict[str, str]:
-    """company id -> the rig it has now: the first on its list that is not out of service, the first if all are. A
-    company with none that can be shown is left out."""
+    """company id -> the rig it has now: the first on its list that is not out of service (an unmanned one isn't), the
+    first if all are. A company with none that can be shown is left out."""
     board, out = _board(store) if board is None else board, {}
     for c in companies:
         have = [r for r in c.get("rigs") or [] if r in board and board[r]["kind"] != "chief"]
         if have:
-            out[c["id"]] = next((r for r in have if store.lists.role(board[r]["status"]) != "oos"), have[0])
+            out[c["id"]] = next((r for r in have if board[r]["status"] == UNMANNED
+                                 or store.lists.role(board[r]["status"]) != "oos"), have[0])
     return out
 
 

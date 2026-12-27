@@ -73,10 +73,20 @@ def test_responding_and_on_duty_say_name_unit_rank_quals(browser, site, width): 
     pg.context.close()
 
 
+def unit_whole(row) -> bool:
+    """The unit is all inside its row's name cell: only the name shrinks."""
+    return row.evaluate("""(n) => { const u = n.querySelector('.who-unit').getBoundingClientRect(),
+        c = n.querySelector('.duty-who, .s-p-name').getBoundingClientRect();
+        return u.width > 0 && u.left >= c.left - 1 && u.right <= c.right + 1; }""")
+
+
 @pytest.mark.parametrize("width", [1600, 1101, 390])
-def test_a_long_name_pushes_nothing_out_of_place(browser, site, width):  # noqa: F811
+@pytest.mark.parametrize("titles", [True, False])
+def test_a_long_name_pushes_nothing_out_of_place(browser, site, width, titles):  # noqa: F811
     a = site.call()
     crew(site, LONG)
+    if not titles:
+        person(site, "Jordan", rank="", quals=[])
     site.answer(a, "Jordan")
     site.duty("Jordan", place="st1")
     pg = open_page(browser, site, email=CASEY, width=width, height=900)
@@ -84,12 +94,14 @@ def test_a_long_name_pushes_nothing_out_of_place(browser, site, width):  # noqa:
     pg.wait_for_selector("#duty-list .who-unit")
     assert pg.evaluate("[...document.querySelectorAll('#duty-list, #duty-list li')].every((n) => n.scrollWidth <= n.clientWidth)")
     assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert unit_whole(pg.locator("#duty-list .duty-row", has=pg.locator(".who-unit")))
     pg.evaluate("location.hash = '#settings/app/users/people'")
     row = pg.locator(f"#settings ol.users > li[data-id='{site.ids['Jordan']}']")
     row.wait_for()
     assert row.locator(".s-p-name .who-unit").inner_text() == "E99"
     assert "E99" in row.locator(".s-p-name").get_attribute("title")
     assert row.evaluate("(n) => n.scrollWidth <= n.clientWidth")
+    assert unit_whole(row)
     assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert pg.errors == []
     pg.context.close()
@@ -147,8 +159,14 @@ def test_a_companys_rigs_are_picked_and_ordered_in_settings(browser, site, width
     pg = open_page(browser, site, email=CASEY, path="/cad#settings/app/users/titles", width=width, height=900)
     add = pg.get_by_label("Example Engine Co.: add rig")
     listed = lambda: [t.split()[0] for t in pg.locator(".s-co-rigs li .s-co-rig").all_inner_texts()]  # noqa: E731
+    button = pg.get_by_role("button", name="Add rig to Example Engine Co.")
     for code in ("E98", "E99"):
-        add.select_option(code)
+        before = rigs_stored(site, cid)
+        add.focus()
+        add.select_option(code)                     # (arrow keys on a closed select fire change at each rig passed)
+        pg.wait_for_timeout(300)
+        assert rigs_stored(site, cid) == before
+        button.click()
         pg.wait_for_selector(f".s-co-rigs .s-co-rig:text-is('{code}')")
     up = pg.get_by_role("button", name="Move E99 up")
     up.focus()
