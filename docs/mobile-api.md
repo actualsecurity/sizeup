@@ -1074,7 +1074,7 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
 
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
-Designed, not built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
+Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
 was left out for room (the station streams 8 at once, all systems together, the consoles' included); its P25 system's
 live switch is off; a stream was cut or lost, or never made. With live on for a system, its recordings are the fallback,
 not the usual way. `[mobile] features` `"listen_clips"` (only with `"listen"`) adds two things. It goes on with the update that brings it; off is only the hub's fallback. The
@@ -1100,9 +1100,8 @@ posts to `/api/station/state`. The first row that fits:
 - **A talkgroup's row** is its system's: the one whose `system` is the system's name; the county's is the one whose
   `label` is `P25_MODE`, with no `system`.
 - **A system's live switch** is `live_audio.p25.systems`: the systems with `live` and `per_tx` on. No `p25` there (no
-  system is on, or the station is older): no talkgroup streams. The handler's PR writes this key into
-  `contracts/schemas/station-state.schema.json`.
-- A channel whose `hear` is not `live` is not asked of the station for a phone, so it takes none of the phones' room and
+  system is on, or the station is older): no talkgroup streams (`contracts/schemas/station-state.schema.json`).
+- A channel whose `hear` is `after` or `none` is not asked of the station for a phone, so it takes none of the phones' room and
   is not in `waiting`.
 - Both fields are plain strings, not `enum`s, so a generated client does not fail on a later value.
 - **Last heard** is `last_heard_at`, which the list already has: nothing to add on the hub.
@@ -1118,7 +1117,7 @@ encode each clip for each listener, and hold live audio behind it.
   stream may never get. A listen remembers the span of air time it sent of each stream (a bounded number, at least the
   last 60 s' worth; where one had to be forgotten early, nothing as old as it is sent). A row inside a span, within
   1 s, gets no line. One partly sent gets `from_s`, where live stopped. While a stream still sending covers a row, the
-  row waits. One id is sent once. The app holds the same rule over its reconnects, where a new listen remembers
+  row waits. One id is sent once. A gap at a stream's start or middle is not refilled (#1406): the line could only say from where to the end. The app holds the same rule over its reconnects, where a new listen remembers
   nothing: it keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps it.
 - **A late clip not heard live** is sent only if its transmission ended at most 60 s ago (by the station's clock, set
   right by the skew the hub already keeps), and after the listen opened (or after `since`). Later than that it is not

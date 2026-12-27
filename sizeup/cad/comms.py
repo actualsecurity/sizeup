@@ -1347,6 +1347,12 @@ class Comms:
             self.fix(rows)
         return rows
 
+    def newest(self, since: float, limit: int) -> list[dict]:
+        """The rows keyed after `since`, newest first: what a phone's listen may name as recordings (#1394). On
+        radio_traffic_start."""
+        return self.store.q("SELECT t.id, t.source, t.system, t.talkgroup, t.channel, t.start, t.end, t.emergency "
+                            "FROM radio_traffic t WHERE t.start > ? ORDER BY t.start DESC LIMIT ?", (since, limit))
+
     def events_of(self, tids: list[str]) -> dict[str, list[dict]]:
         return events_of(self.store, tids)
 

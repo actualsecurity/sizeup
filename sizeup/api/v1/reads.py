@@ -514,8 +514,8 @@ class Reads:
 
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
-    def channels(self, principal, headers, listening: bool = False) -> tuple:
-        return audio.channels(self._cad, principal, headers, self.clock, listening)
+    def channels(self, principal, headers, listening: bool = False, hearing: bool = False) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock, listening, hearing)
 
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
@@ -624,7 +624,9 @@ def listen_end(ctx):
 
 
 def channels(ctx):
-    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool((ctx.features or {}).get("listen"))))
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool(on.get("listen")),
+                                            bool(on.get("listen_clips"))))
 
 
 def recordings_of(ctx):
