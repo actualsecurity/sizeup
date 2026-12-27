@@ -114,7 +114,7 @@ def test_a_notice_that_says_nothing_of_the_kind_goes_with_the_county_as_before(r
     got = rig.cad.store.incident(n)
     assert got["status"] == "dismissed" and got["until_at"] is None
     rig.mode("pcfd")
-    m = put(rig, "N2", "30 Example Ave", comments=("ALARM OFFLINE UNTIL 6",))
+    m = put(rig, "N2", "30 Example Ave", comments=("CREW THERE UNTIL 6",))
     county_close(rig, "N2")
     assert rig.cad.store.incident(m)["status"] == "dismissed"
 
@@ -164,7 +164,7 @@ def test_a_later_time_updates_it_and_a_replay_or_restart_changes_nothing(rig, tm
     assert inc(again, n)["notice_info"]["until_at"] == until
 
 
-def test_no_end_time_stays_up_asks_after_12_hours_and_keep_stops_asking(rig):
+def test_no_end_time_stays_up_asks_after_12_hours_and_keep_quiets_it(rig):
     n = put(rig, comments=("ALARM TESTING TAKEN OFFLINE",))
     county_close(rig)
     got = inc(rig, n)
@@ -173,10 +173,8 @@ def test_no_end_time_stays_up_asks_after_12_hours_and_keep_stops_asking(rig):
                                   "until_at": None, "open_ended": True}
     assert "No end time given: from County feed comment" in lines(rig, n)
     rig.clock.t += 12 * 3600
-    assert inc(rig, n)["notice_info"]["ask"] is True
+    assert inc(rig, n)["notice_info"]["ask"] == "Still offline?"
     rig.cad.notices.answer(n, {"action": "keep", "operator": "Lt. Test"})
-    assert "ask" not in inc(rig, n)["notice_info"]
-    rig.clock.t += 12 * 3600
     assert "ask" not in inc(rig, n)["notice_info"]
 
 
@@ -406,3 +404,293 @@ def test_one_reopened_after_back_online_stays_open(rig):
     rig.cad.reopen(n, {"operator": "Lt. Test"})
     tick(rig)
     assert rig.cad.store.incident(n)["status"] in ("pending", "active")
+
+
+def test_hydrants_back_in_another_notice_there_leave_the_alarm_notice_up(rig):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    put(rig, "N2", ADDR, comments=("HYDRANT #12 BACK IN SERVICE", "E60 BACK IN SERVICE"))
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "pending"
+
+
+def test_keep_asks_again_after_24_hours(rig):
+    n = put(rig, comments=("ALARM ON TEST",))
+    county_close(rig)
+    rig.clock.t += 12 * 3600
+    rig.cad.notices.answer(n, {"action": "keep", "operator": "Lt. Test"})
+    rig.clock.t += 24 * 3600 - 60
+    assert "ask" not in inc(rig, n)["notice_info"]
+    rig.clock.t += 120
+    assert inc(rig, n)["notice_info"]["ask"] == "Still offline?"
+    rig.cad.notices.answer(n, {"action": "keep", "operator": "Lt. Test"})
+    assert "ask" not in inc(rig, n)["notice_info"]
+
+
+# -- the title names the day when the end is not today ------------------------------------------------------------------------
+
+def local(*ymdhm) -> float:
+    return datetime(*ymdhm, tzinfo=TZ).timestamp()
+
+
+@pytest.mark.parametrize("now, until, words", [
+    ((2027, 1, 3, 23, 50), (2027, 1, 3, 23, 55), "23:55"),
+    ((2027, 1, 3, 23, 50), (2027, 1, 4, 8, 0), "Mon 08:00"),
+    ((2027, 1, 4, 0, 1), (2027, 1, 4, 8, 0), "08:00"),
+    ((2027, 1, 3, 9, 0), (2027, 1, 9, 8, 0), "Sat 08:00"),
+    ((2027, 1, 3, 9, 0), (2027, 1, 10, 8, 0), "01/10 08:00"),       # a week away: the date
+    ((2027, 3, 13, 23, 30), (2027, 3, 14, 8, 0), "Sun 08:00"),      # the clocks go forward that night
+    ((2027, 3, 14, 0, 30), (2027, 3, 14, 8, 0), "08:00"),
+    ((2027, 11, 6, 23, 30), (2027, 11, 7, 8, 0), "Sun 08:00"),      # ... and back
+])
+def test_day_names(now, until, words):
+    from sizeup.cad.notices import day_time
+    assert day_time(local(*until), local(*now)) == words
+
+
+def test_the_title_turns_at_midnight_with_no_report_and_the_phones_hear_of_it(rig):
+    rig.clock.t = local(2027, 1, 3, 23, 0)
+    n = put(rig, comments=("ALARM OFFLINE UNTIL 0800",))
+    call = put(rig, "C1", ADDR, typ="ALARM/COMM")
+    county_close(rig)
+    title = lambda: inc(rig, n)["notice_info"]["title"]
+    assert title() == "Alarm offline until Mon 08:00"
+    assert inc(rig, call)["place_notices"][0]["title"] == title()
+    assert rig.cad.notices.at_address(ADDR)[0]["title"] == title()
+    assert "Until Mon 08:00: from County feed comment" in lines(rig, n)
+    assert any(t.endswith("kept open until Mon 08:00") for t in lines(rig, n))
+    tick(rig)
+    before = (rig.cad.store.state_rev, rev(rig, n), rev(rig, call))
+    tick(rig)
+    assert rig.cad.store.state_rev == before[0]               # the same day: nothing to tell
+    rig.clock.t = local(2027, 1, 4, 0, 0) + 5
+    tick(rig)
+    assert rig.cad.store.state_rev != before[0]
+    assert title() == "Alarm offline until 08:00"
+    assert rev(rig, n) != before[1] and rev(rig, call) != before[2]
+    after = rig.cad.store.state_rev
+    tick(rig)
+    assert rig.cad.store.state_rev == after
+
+
+@pytest.mark.parametrize("unit_on_it", [False, True])
+def test_the_line_on_other_calls_ends_exactly_at_the_time_with_no_report(rig, unit_on_it):
+    until, words = later(rig, 3)
+    n = put(rig, comments=(f"ALARM OFFLINE UNTIL {words}",))
+    county_close(rig)
+    if unit_on_it:                                           # then the notice itself stays open: the line still goes
+        e60 = next(u["id"] for u in rig.cad.store.units() if u["name"] == "E60")
+        rig.cad.store.assign(n, [e60], "Lt. Test", attach=True)
+    call = put(rig, "C1", ADDR, typ="ALARM/COMM")
+    rig.clock.t = until - 1
+    tick(rig)
+    assert inc(rig, call)["place_notices"] and answers(rig, call)[call][2]["place_notices"]
+    before = (rig.cad.store.state_rev, rev(rig, call))
+    rig.clock.t = until
+    tick(rig)
+    assert "place_notices" not in inc(rig, call) and "place_notices" not in rig.cad.full(call)
+    assert all("place_notices" not in x for x in answers(rig, call)[call] if x)
+    assert rig.cad.notices.at_address(ADDR) == []
+    assert rig.cad.store.state_rev != before[0] and rev(rig, call) != before[1]     # the phones hear of it
+    assert rig.cad.store.incident(n)["status"] == ("active" if unit_on_it else "closed")
+
+
+# -- a notice made by hand, and every kind of notice, in both modes ---------------------------------------------------------
+
+MODES = pytest.mark.parametrize("mode", ["60control", "pcfd"])
+
+
+def by_hand(rig, mode, kind="ALARM-OFF", hours=3, remarks="", address=ADDR):
+    rig.mode(mode)
+    until = (rig.clock.t + hours * 3600) // 60 * 60 if hours else None
+    n = rig.cad.create({"type": "NOTIF", "address": address, "until_at": until, "remarks": remarks, "operator": "Lt. Test",
+                        **({"kind": kind} if kind else {})})["id"]
+    return n, until
+
+
+def fire(rig, eid="C1"):
+    return put(rig, eid, ADDR, typ="ALARM/COMM")
+
+
+def hm(rig, t):
+    from sizeup.cad.notices import day_time
+    return day_time(t, rig.clock.t)
+
+
+def title_of(rig, n):
+    return inc(rig, n)["notice_info"]["title"]
+
+
+@MODES
+def test_sub_type_address_and_until_are_enough(rig, mode):
+    n, until = by_hand(rig, mode)
+    title = f"Alarm offline until {hm(rig, until)}"
+    assert inc(rig, n)["notice_info"] == {"what": "Alarm offline", "title": title, "until_at": until, "open_ended": False}
+    call = fire(rig)
+    assert inc(rig, call)["place_notices"] == [{"incident_id": n, "title": title, "until_at": until, "open_ended": False}]
+    for x in answers(rig, n)[n]:
+        assert x["notice_info"]["title"] == title
+    assert answers(rig, call)[call][2]["place_notices"][0]["title"] == title
+    rig.clock.t = until
+    tick(rig)
+    assert "place_notices" not in inc(rig, call) and rig.cad.store.incident(n)["status"] == "closed"
+
+
+@pytest.mark.parametrize("kind, name", [
+    ("SPRINKLER", "Sprinkler offline"), ("ALARM-TEST", "Alarm on test"), ("HYD-OOS", "Hydrants OOS"),
+    ("ROAD", "Road closure"), ("WATER-MAIN", "Water main"), ("UTILITY", "Gas / utility work"),
+    ("TRAINING", "Drill / training"),
+])
+@MODES
+def test_every_sub_type_is_named_and_on_the_buildings_calls(rig, mode, kind, name):
+    n, until = by_hand(rig, mode, kind=kind)
+    assert title_of(rig, n) == f"{name} until {hm(rig, until)}"
+    assert inc(rig, fire(rig))["place_notices"][0]["title"] == title_of(rig, n)
+
+
+@pytest.mark.parametrize("words, name", [
+    ("HYDRANT 12 OOS", "Hydrants OOS"), ("ROAD CLOSED", "Road closure"), ("WATER MAIN BREAK", "Water main"),
+    ("ACME GAS VENTING", "Gas / utility work"), ("LIVE BURN TRAINING", "Drill / training"),
+    ("SPRINKLER OFFLINE", "Sprinkler offline"), ("ALARM ON TEST", "Alarm on test"), ("BANNER GOING UP", "Notice"),
+    ("ROAD CLOSED FOR GAS WORK", "Notice"),
+])
+def test_the_countys_category_is_never_the_title(rig, words, name):
+    until, hhmm = later(rig, 3)
+    n = put(rig, typ="NOTIF/FIRE", comments=(f"{words} UNTIL {hhmm}HRS",))
+    county_close(rig)
+    assert title_of(rig, n) == f"{name} until {hm(rig, until)}"
+    assert inc(rig, fire(rig))["place_notices"][0]["title"] == title_of(rig, n)
+
+
+def test_coverage_and_units_news_are_on_no_call(rig):
+    a = put(rig, "N1", comments=("E99 IS COVERING SAMPLEVILLE UNTIL 2350",))
+    b = put(rig, "N2", comments=("E99 OOS UNTIL 2350",))
+    for eid in ("N1", "N2"):
+        county_close(rig, eid)
+    assert inc(rig, a)["notice_info"] and inc(rig, b)["notice_info"]
+    assert "place_notices" not in inc(rig, fire(rig))
+
+
+@MODES
+def test_the_until_alone_is_enough(rig, mode):
+    n, until = by_hand(rig, mode, kind="")
+    assert title_of(rig, n) == f"Notice until {hm(rig, until)}"
+    assert inc(rig, fire(rig))["place_notices"]
+
+
+@pytest.mark.parametrize("kind, name, question", [("ALARM-OFF", "Alarm offline", "Still offline?"),
+                                                  ("ROAD", "Road closure", "Still on?"), ("", "Notice", "Still on?")])
+@MODES
+def test_no_until_is_no_end_time_given_and_waits_for_nobody(rig, mode, kind, name, question):
+    n, _ = by_hand(rig, mode, kind=kind, hours=0)
+    call = fire(rig)
+    assert title_of(rig, n) == f"{name}, no end time given"
+    assert inc(rig, call)["place_notices"][0]["open_ended"] is True
+    rig.clock.t += 40 * 3600
+    rig.mode("pcfd" if mode == "60control" else "60control")
+    tick(rig)
+    rig.mode(mode)
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "pending" and inc(rig, n)["notice_info"]["ask"] == question
+    rig.cad.notices.answer(n, {"action": "keep", "operator": "Lt. Test"})
+    assert "ask" not in inc(rig, n)["notice_info"] and inc(rig, n)["notice_info"]["open_ended"] is True
+    rig.cad.notices.answer(n, {"action": "close", "operator": "Lt. Test"})
+    assert rig.cad.store.incident(n)["status"] == "closed"
+
+
+def test_a_countys_other_kind_with_no_time_goes_with_the_county(rig):
+    n = put(rig, typ="NOTIF/FIRE", comments=("ROAD CLOSED",))
+    county_close(rig)
+    assert rig.cad.store.incident(n)["status"] == "dismissed"
+
+
+@MODES
+def test_words_typed_too_and_the_persons_until_and_sub_type_win(rig, mode):
+    n, until = by_hand(rig, mode, remarks="SPRINKLER OFFLINE UNTIL 2350")
+    assert title_of(rig, n) == f"Alarm offline until {hm(rig, until)}"
+    rig.cad.note(n, {"text": "back online", "operator": "Lt. Test"})
+    tick(rig)
+    assert inc(rig, n)["notice_info"]["until_at"] == until
+
+
+@pytest.mark.parametrize("where", ["on it", "in another notice there"])
+def test_back_online_closes_a_hand_made_one_with_no_end(rig, where):
+    n, _ = by_hand(rig, "pcfd", hours=0)
+    rig.clock.t += 600
+    if where == "on it":
+        rig.cad.note(n, {"text": "back online", "operator": "Lt. Test"})
+    else:
+        put(rig, "N2", ADDR, comments=("ALARM BACK ONLINE",))
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "closed"
+
+
+def test_alarm_back_online_elsewhere_leaves_a_road_closure(rig):
+    n, _ = by_hand(rig, "pcfd", kind="ROAD", hours=0)
+    rig.clock.t += 600
+    put(rig, "N2", ADDR, comments=("ALARM BACK ONLINE",))
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "pending"
+
+
+@MODES
+def test_changing_the_until_or_closing_early_reaches_the_open_calls_at_once(rig, mode):
+    n, until = by_hand(rig, mode)
+    call = fire(rig)
+    rig.cad.update(n, {"until_at": until + 3600, "operator": "Lt. Test"})
+    assert inc(rig, call)["place_notices"][0]["until_at"] == until + 3600
+    rig.cad.close(n, {"disposition": rig.cad.store.lists.disposition_codes[0], "operator": "Lt. Test"})
+    assert "place_notices" not in inc(rig, call)
+
+
+def test_choosing_the_sub_type_later_names_it(rig):
+    n, until = by_hand(rig, "pcfd", kind="")
+    call = fire(rig)
+    rig.cad.notif.set_kind(n, {"kind": "UTILITY", "operator": "Lt. Test"})
+    assert inc(rig, call)["place_notices"][0]["title"].startswith("Gas / utility work until")
+
+
+@MODES
+def test_the_countys_own_later_one_gives_one_line(rig, mode):
+    n, until = by_hand(rig, mode, hours=2)
+    call = fire(rig)
+    end, words = later(rig, 4)
+    put(rig, "N9", ADDR, comments=(f"ALARM OFFLINE UNTIL {words}",))
+    got = inc(rig, call)["place_notices"]
+    assert len(got) == 1
+    ends = [i["notice_info"]["until_at"] for i in rig.cad.state()["incidents"] if i.get("notice_info")]
+    assert got[0]["until_at"] == max(ends) and len(rig.cad.notices.at_address(ADDR)) == 1
+
+
+def test_a_kind_is_only_a_notifications(rig):
+    with pytest.raises(CadError):
+        rig.cad.create({"type": "ALARM", "address": ADDR, "kind": "ALARM-OFF", "operator": "Lt. Test"})
+    with pytest.raises(CadError):
+        rig.cad.create({"type": "NOTIF", "address": ADDR, "kind": "NOPE", "operator": "Lt. Test"})
+
+
+def test_the_new_incident_form_offers_the_sub_types():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parent.parent / "sizeup/web/static/cad.js").read_text()
+    assert "function newSubtypes()" in js and "body.kind =" in js
+
+
+@MODES
+def test_the_countys_later_time_extends_a_hand_made_one_it_joins_and_never_shortens_it(rig, mode):
+    n, until = by_hand(rig, mode, hours=2)
+    end, words = later(rig, 4)
+    m = put(rig, "N9", ADDR, comments=(f"ALARM OFFLINE UNTIL {words}",))
+    assert m == n and rig.cad.store.incident(n)["until_at"] == end
+    say(rig, f"NOW UNTIL {later(rig, 5)[1]}", "N9")
+    assert rig.cad.store.incident(n)["until_at"] > end
+    county_close(rig, "N9")
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "pending"
+    other, mine = by_hand(rig, mode, hours=6, address=NEXT_DOOR)
+    put(rig, "N8", NEXT_DOOR, comments=(f"ALARM OFFLINE UNTIL {later(rig, 1)[1]}",))
+    assert rig.cad.store.incident(other)["until_at"] == mine
+
+
+def test_a_hydrant_notice_with_no_time_keeps_its_own_hold_and_name(rig):
+    n, _ = by_hand(rig, "pcfd", kind="HYD-OOS", hours=0)
+    assert "notice_info" not in inc(rig, n)

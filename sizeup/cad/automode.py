@@ -1071,7 +1071,7 @@ class AutoDispatch:
         nor asks; one line, once ("kept open: 2 hydrants OOS"). Its hydrants back in service close it or ask then.
         Nor a notice that says it is still out (sizeup/cad/notices.py: "kept open until 18:00")."""
         notif, notices = getattr(self.cad, "notif", None), getattr(self.cad, "notices", None)
-        why = notices.why_held(iid) if notices is not None else ""
+        why = notices.why_held(iid, t) if notices is not None else ""
         n = notif.held(iid) if notif is not None else 0
         if not n and not why:
             return False

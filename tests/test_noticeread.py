@@ -92,14 +92,88 @@ def test_offline_with_no_end_time(text, what):
     "ALARM OFFLINE UNTIL 2/15",                 # past: next year, over 30 days
     "ALARM OFFLINE UNTIL 6/1",                  # over 30 days
 ])
-def test_a_time_that_cannot_be_settled_sets_nothing(text):
+def test_offline_with_a_time_that_cannot_be_settled_is_up_with_no_end(text):
     got = read(text)
-    assert got.until is None and not got.open_ended and not got.ended and got.what == "Alarm offline"
+    assert got.until is None and got.open_ended and not got.ended and got.what == "Alarm offline"
+
+
+@pytest.mark.parametrize("text", ["ALARM OFFLINE FOR A COUPLE HRS", "OFFLINE UNTIL MORNING"])
+def test_more_of_the_same(text):
+    assert read(text).open_ended
+
+
+@pytest.mark.parametrize("text", ["ROAD CLOSED UNTIL MORNING", "CREW THERE UNTIL 6", "E99 IS COVERING SAMPLEVILLE UNTIL 6"])
+def test_nothing_vague_stays_up_without_offline_test_or_shut_words(text):
+    got = read(text)
+    assert got is None or (got.until is None and not got.open_ended)
+
+
+# -- any clear "until", whatever it is about, named only when the words say it ----------------------------------------------
+
+@pytest.mark.parametrize("text, what, until", [
+    ("ACME GAS VENTING UNTIL 1430HRS", "Gas / utility work", at(3, 1, 14, 30)),
+    ("UTILITY WORK UNTIL 1800", "Gas / utility work", at(3, 1, 18)),
+    ("ROAD CLOSED UNTIL 1800", "Road closure", at(3, 1, 18)),
+    ("HYD 12 OOS UNTIL 1800", "Hydrants OOS", at(3, 1, 18)),
+    ("WATER SHUT OFF TILL 5PM", "Water main", at(3, 1, 17)),
+    ("COMPANY DRILL UNTIL 2100", "Drill / training", at(3, 1, 21)),
+    ("ROAD CLOSED FOR WATER MAIN BREAK UNTIL 1800", "Notice", at(3, 1, 18)),
+    ("UNTIL 1800", "", at(3, 1, 18)),
+])
+def test_any_clear_until_is_read(text, what, until):
+    got = read(text)
+    assert (got.what, got.until, got.open_ended, got.ended, got.tied) == (what, until, False, False, True)
+
+
+@pytest.mark.parametrize("text", ["E99 OOS UNTIL 1800", "UNITS COMMITTED UNTIL 1800"])
+def test_units_news_is_about_no_building(text):
+    assert not read(text).tied
+
+
+def test_offline_words_later_tie_it_and_name_it():
+    got = read("CREW WORKING UNTIL 1600", "ALARM OFFLINE UNTIL 1800")
+    assert (got.what, got.until, got.tied) == ("Alarm offline", at(3, 1, 18), True)
+
+
+@pytest.mark.parametrize("text", ["ALL CLEAR", "ROAD BACK IN SERVICE"])
+def test_an_end_word_ends_a_plain_until_unless_it_names_hydrants_or_units(text):
+    first = "ROAD CLOSED UNTIL 1800"
+    assert read(first, "E99 BACK IN SERVICE").until == at(3, 1, 18)
+    assert read(first, "ALL CLEAR").ended
+
+
+# -- "back in service" about something else --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "HYDRANT #12 BACK IN SERVICE", "HYDRANTS #1 #2 ALL BACK IN SERVICE", "2399- UNITS BACK IN SERVICE",
+    "E99 BACK IN SERVICE", "2399 BACK IN SERVICE", "R99 I/S", "ALL CLEAR ON HYDRANTS", "UNITS ALL CLEAR",
+    "HYDRANT 5 CHECKED, E99 BACK IN SERVICE", "ALARM TEST NOTED. E99 BACK IN SERVICE",
+])
+def test_something_else_back_in_service_does_not_end_an_alarm_notice(text):
+    got = read("ALARM OFFLINE UNTIL 1800", text)
+    assert (got.ended, got.until, got.what) == (False, at(3, 1, 18), "Alarm offline")
+    alone = read(text)
+    assert alone is None or not alone.ended                       # ... nor one elsewhere at the address
+
+
+@pytest.mark.parametrize("text", [
+    "ALARM BACK IN SERVICE", "SYSTEM IS NOW BACK ONLINE", "PANEL RESET, BACK IN SERVICE",
+    "SPRINKLERS BACK IN SERVICE", "PER ALARM CO, BACK IN SERVICE", "KEYHOLDER ADVISES ALL CLEAR",
+    "IT IS BACK ONLINE AS OF 1500", "PLACED BACK IN SERVICE", "BACK IN SERVICE PER E99",
+])
+def test_the_alarm_back_or_no_other_subject_ends_it(text):
+    assert read("ALARM OFFLINE", text).ended
+
+
+@pytest.mark.parametrize("text", ["E99 BACK IN SERVICE", "UNITS BACK IN SERVICE", "2399- UNITS BACK IN SERVICE",
+                                  "R99 I/S", "ALL CLEAR"])
+def test_units_back_in_service_end_a_coverage_notice(text):
+    assert read("E98 IS COVERING SAMPLEVILLE UNTIL 2300", text).ended
 
 
 @pytest.mark.parametrize("text", [
     "** SYSTEM OFFLINE UNTIL 1800 **", "~** EVENT OFFLINE **", "(none)", "", "CALLER STATES ALL IS WELL",
-    "UNTIL 1800", "HYD 12 OOS UNTIL 1800", "ROAD CLOSED UNTIL 1800", "SMOKE COVERING THE ROAD", "HYDRANT TESTING",
+    "SMOKE COVERING THE ROAD", "HYDRANT TESTING",
 ])
 def test_nothing_of_the_kind(text):
     got = read(text)

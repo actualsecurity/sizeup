@@ -121,6 +121,10 @@ DEFAULT_NOTIF_KINDS = (
     {"code": "ROAD", "name": "Road closure"},
     {"code": "WATER-MAIN", "name": "Water main"},
     {"code": "ALARM-OFF", "name": "Alarm offline"},
+    {"code": "ALARM-TEST", "name": "Alarm on test"},
+    {"code": "SPRINKLER", "name": "Sprinkler offline"},
+    {"code": "UTILITY", "name": "Gas / utility work"},
+    {"code": "TRAINING", "name": "Drill / training"},
     {"code": "COVERAGE", "name": "Coverage"},
     {"code": "OTHER", "name": "Other"},
 )

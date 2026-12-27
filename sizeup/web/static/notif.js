@@ -9,7 +9,7 @@
 //                does every one that needs no choice. Linked ones: Back in service. Admins only (hydrant edits);
 //                everyone sees it.
 //   What is out  a notice's title, "Alarm offline until 18:00" (inc.notice_info, sizeup/cad/notices.py), in place of its
-//                type; #d-nstat on its page (time left, "Still offline?", what the feed said), and #d-place-notices on
+//                type; #d-nstat on its page (time left, inc.notice_info.ask, what the feed said), and #d-place-notices on
 //                every other event at that building.
 //   Held open    "2 hydrants OOS" on the queue card (and the wall board's Notices line); the county's in service and an Until
 //                never close it; Close asks first. All back: "All back in service" with Close.
@@ -68,7 +68,7 @@ window.Notif = (() => {
       const ok = action === "close" ? await confirmClose(inc) : {};
       if (ok) post(inc, "still-offline", { action, ...ok }, action === "keep" ? "Kept" : "Closed");
     };
-    row.append(el("span", "warn", "Still offline?"), btn("Close", "No longer offline: close it", () => answer("close")),
+    row.append(el("span", "warn", inc.notice_info.ask), btn("Close", "No longer offline: close it", () => answer("close")),
       btn("Keep", "Still offline: keep it up, not asked again", () => answer("keep")));
     return row;
   }

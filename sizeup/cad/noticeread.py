@@ -2,14 +2,17 @@
 
     read([(at, text)], tz) -> Read | None
 
-what     "Alarm offline", "System on test", "Sprinkler offline", "Offline", "Coverage"; '' when nothing of the kind
+what     "Alarm offline", "System on test", "Sprinkler offline", "Offline", "Coverage", or one of TOPICS ("Road
+         closure", ...); "Notice" when two fit; '' when none does
 until    the end time (epoch), after the time of the comment that said it and at most MAX_AHEAD_S later
 open_ended   out, with no end time given
-ended    a later word ended it ("back online", "all clear", "off test")
-tied     it is about the building (False: about the department, as another's rigs covering)
+ended    a later word ended it ("back online", "all clear", "off test"); never one naming hydrants or units, save
+         that units back in service end a coverage notice
+tied     it is about the building: anything but coverage (the department's) and news of units
 
-The comments are read in time order. A time that cannot be settled ("until 6", "until morning") changes nothing: the
-comment is only shown. The feed's own system lines ("** ...") are skipped."""
+Any clear "until <time>" is read, whatever it is about (what ''). The comments are read in time order. A time that
+cannot be settled ("until 6", "until morning") after offline, test or shut words means out with no end given; anywhere
+else it changes nothing. The feed's own system lines ("** ...") are skipped."""
 from __future__ import annotations
 
 import math
@@ -49,6 +52,14 @@ UNTIL = re.compile(r"\b(?:UNTILL?|TILL?|THRU|THROUGH)\b|'TIL\b")
 FURTHER = re.compile(r"\bUFN\b|\bFURTHER NOTICE\b|\bINDEFINITELY\b")
 BACK_AT = re.compile(r"\b(?:WILL|SHOULD|EXPECTED TO|TO)\b[^.;,]{0,20}?\bBACK (?:ONLINE|IN SERVICE)\s+(?:AT|BY)\b")
 END = re.compile(r"\b(?:NOT|NO LONGER) OFFLINE\b|\bBACK ONLINE\b|\bBACK IN SERVICE\b|\bALL CLEAR\b|\bOFF TEST(?:ING)?\b")
+UNIT_IS = re.compile(r"\b[A-Z]{1,3}\d{1,3}\b[^.;,]{0,10}\bI/S\b")
+# whose "back in service" it is (_ends)
+ALARM_WORDS = re.compile(r"\b(?:ALARMS?|SYSTEMS?|PANEL|SPRINKLERS?)\b")
+UNIT_WORDS = re.compile(r"\bUNITS?\b|\b[A-Z]{1,3}\d{1,3}\b|^\W*\d{2,4}\W")
+NOT_SUBJECT = re.compile(r"\bPER\b.*|^.*\b(?:ADVISE[SD]?|ADV|STATE[SD]?|REPORT[SED]*|SAYS|CALLED)\b|\bAS OF\b[\s\d:]*(?:HRS?)?|"
+                         r"\b(?:AT|BY)\s+[\d:]+\s*(?:HRS?)?|\b(?:IT|IS|ARE|WAS|ALL|NOW|HAS|HAVE|BEEN|BEING|THE|A|AN|AND|"
+                         r"PLACED|PUT|RESET|RESTORED|FIRE|UNIT IS)\b")
+AFTER_OTHER = re.compile(r"^[\s:,-]*(?:(?:ON|FOR)\s+)?(?:(?P<hyd>HYDRANTS?\b|HYD\b)|(?P<unit>UNITS?\b|[A-Z]{1,3}\d{1,3}\b))")
 # ... unless what comes before says it has not happened
 NOT_YET = re.compile(r"\b(?:NOT|WILL|SHOULD|UNTIL|TIL|TILL|WHEN|ONCE|EXPECTED|IF|UNABLE|CANNOT|CAN'?T|WON'?T|AWAITING|"
                      r"BEFORE|TO BE)\b[^.;,]{0,28}$")
@@ -57,6 +68,16 @@ ON_TEST = re.compile(r"\b(?:ON TEST(?:ING)?|IN TEST MODE|TEST MODE|(?:ALARM|SYST
 SHUT = re.compile(r"\b(?:ALARM|SYSTEM|SPRINKLERS?|PANEL)\b[^.;]{0,24}?\b(?:OUT OF SERVICE|OOS|SHUT ?DOWN|SHUT OFF|"
                   r"DISABLED|IS DOWN)\b")
 COVERING = re.compile(r"\b(?:IS|ARE|WILL BE) COVERING\b|\bCOVERING\b[^.;]{0,80}?\b(?:UNTIL|TILL?)\b|\bCOVERAGE\b")
+# the other kinds, by the names the notification sub-types have (lists.py DEFAULT_NOTIF_KINDS)
+TOPICS = (
+    ("Hydrants OOS", re.compile(r"\bHYD(?:RANT)?S?\b[^.;]{0,30}?\b(?:OOS|OUT OF SERVICE|SHUT|BROKEN|OFFLINE|DEFECTIVE)\b")),
+    ("Road closure", re.compile(r"\b(?:ROAD|STREET|LANE|BRIDGE|RAMP|AVE|ST|RD)S?\b[^.;]{0,30}?\b(?:CLOSED|CLOSURE|SHUT)\b|"
+                                r"\bCLOSED TO TRAFFIC\b")),
+    ("Water main", re.compile(r"\bWATER MAIN\b|\bNO WATER\b|\bWATER\b[^.;]{0,20}?\b(?:OFF|SHUT|BREAK)\b")),
+    ("Gas / utility work", re.compile(r"\bGAS\b[^.;]{0,25}?\b(?:WORK|LEAK|MAIN|REPAIRS?|BLEED\w*|VENTING)\b|\bVENTING\b|"
+                                      r"\bUTILITY (?:WORK|CREWS?|REPAIRS?)\b")),
+    ("Drill / training", re.compile(r"\b(?:DRILL|TRAINING)\b")),
+)
 SUBJECTS = (("Sprinkler", re.compile(r"\bSPRINKLERS?\b")), ("Alarm", re.compile(r"\b(?:ALARM|PANEL)\b")),
             ("System", re.compile(r"\bSYSTEM\b")))
 
@@ -71,6 +92,7 @@ class Read:
     since: float | None = None       # when it was first said to be out
     said: float | None = None        # the time of the comment that last changed until / open_ended / ended
     by: int = -1                     # ... and its place in the list given
+    alarm: bool = False              # ended: the words that ended it name the alarm, system, panel or sprinkler
 
 
 def normal(text) -> str:
@@ -158,22 +180,56 @@ def _time(s: str, said: float, tz) -> tuple[str, float | None]:
     return got
 
 
-def _one(text, said: float, tz) -> tuple[bool, str, str, tuple[str, float | None]]:
-    """One comment: (it ends it, "offline" | "on test" | "coverage" | '', its subject, its end time)."""
+def _ends(s: str, m: re.Match) -> str:
+    """Whose end the words are: "yes" (the alarm's, or nothing else is named) | "units" (some rig's: it ends only a
+    coverage notice) | "" (something else's)."""
+    after = AFTER_OTHER.match(s[m.end():])
+    if after:
+        return "units" if after["unit"] else ""
+    for part in reversed(re.split(r"[.;,]|\s-\s", s[:m.start()])):
+        if ALARM_WORDS.search(part):
+            return "yes"
+        rest = NOT_SUBJECT.sub(" ", part)
+        if re.search(r"[A-Z0-9]", rest):
+            if re.search(r"\bHYD(?:RANT)?S?\b", rest):
+                return ""
+            return "units" if UNIT_WORDS.search(f" {rest} ".strip() + " ") else ""
+    return "yes"
+
+
+def _one(text, said: float, tz) -> tuple[str, str, str, tuple[str, float | None]]:
+    """One comment: ("yes" | "units" | '' as _ends, "offline" | "on test" | "coverage" | '', its subject, its end time)."""
     s = normal(text)
     if not s or s.startswith("**") or s == "(NONE)":
-        return False, "", "", ("none", None)
+        return "", "", "", ("none", None)
     ends = [m for m in END.finditer(s) if not NOT_YET.search(s[:m.start()])
             and not re.match(r"[^.;,]{0,40}\?", s[m.end():])]                 # ... nor a question
     starts = [(m.start(), kind) for kind, rx in (("offline", OFFLINE), ("offline", SHUT), ("on test", ON_TEST),
                                                  ("coverage", COVERING))
               for m in rx.finditer(s) if not any(e.start() <= m.start() < e.end() for e in ends)]
-    if ends and (not starts or max(e.start() for e in ends) > max(p for p, _ in starts)):
-        return True, "", "", ("none", None)
+    last = max((e.start() for e in ends if not starts or e.start() > max(p for p, _ in starts)), default=None)
+    whose = [_ends(s, e) for e in ends if last is not None and e.start() <= last]
+    whose += ["units"] * bool(UNIT_IS.search(s))
+    if "yes" in whose:
+        return "yes", "", "", ("none", None)
+    if "units" in whose and not starts:
+        return "units", "", "", ("none", None)
     kinds = [k for _, k in starts]
     state = next((k for k in ("offline", "on test", "coverage") if k in kinds), "")
     subject = next((name for name, rx in SUBJECTS if rx.search(s)), "")
-    return False, state, subject, _time(s, said, tz)
+    return "", state, subject, _time(s, said, tz)
+
+
+def _name(state: str, subject: str, topics: set) -> str:
+    """What to call it, never a guess: the one kind the words say, "Notice" when they say two, '' when none."""
+    mine = "Coverage" if state == "coverage" else f"{subject} {state}" if state and subject else ""
+    if mine:
+        return "Notice" if topics else mine
+    if len(topics) > 1:
+        return "Notice"
+    if topics:
+        return next(iter(topics))
+    return "Offline" if state == "offline" else "On test" if state else ""
 
 
 def read(comments, tz) -> Read | None:
@@ -189,17 +245,23 @@ def read(comments, tz) -> Read | None:
             continue
     state = subject = ""
     until = since = changed = None
-    open_ended = ended = False
+    open_ended = ended = alarm = False
     by = -1
+    topics: set[str] = set()
+    units = False                                            # the "until" is some rig's
     for said, i, text in sorted(rows, key=lambda r: r[:2]):
         try:
             ends, kind, name, (time, t) = _one(text, said, tz)
         except (ValueError, OverflowError, OSError):     # a date that is none ("2/30")
             s = normal(text)
-            ends, kind, name, time, t = False, "offline" if OFFLINE.search(s) else "", "", "unsettled", None
+            ends, kind, name, time, t = "", "offline" if OFFLINE.search(s) else "", "", "unsettled", None
             name = next((n for n, rx in SUBJECTS if rx.search(s)), "")
-        if ends:
+        s = normal(text)
+        if not s.startswith("**"):
+            topics |= {name_ for name_, rx in TOPICS if rx.search(s)}
+        if ends == "yes" or ends == "units" and state == "coverage":
             ended, until, open_ended, since, changed, by = True, None, False, None, said, i
+            alarm = bool(ALARM_WORDS.search(s))
             continue
         if kind:
             if ended or not state:
@@ -207,14 +269,17 @@ def read(comments, tz) -> Read | None:
             elif kind != "coverage":
                 state = kind if state == "coverage" or kind == "offline" else state
             subject = name or subject
-        elif not state or ended or time == "none":
+        elif time == "none" or time != "at" and (not state or ended):
             continue
+        elif ended and not state:
+            ended = False                                    # a plain "until" after an end: out again
         if time == "at":
             until, open_ended, changed, by = t, False, said, i
-        elif time == "open" or (kind and time == "none" and until is None and not open_ended):
-            until, open_ended, changed, by = None, True, said, i
-    if not state and not ended:
+            units = bool(UNIT_WORDS.search(f"{normal(text)} "))
+        elif time == "open" or (kind and kind != "coverage" and until is None and not open_ended):
+            until, open_ended, changed, by = None, True, said, i      # no time, or one that can't be settled
+    if not state and not ended and until is None:
         return None
-    what = "" if not state else "Coverage" if state == "coverage" else (
-        f"{subject} {state}" if subject else "Offline" if state == "offline" else "On test")
-    return Read(what, until, open_ended, ended, state != "coverage", since, changed, by)
+    what = _name(state, subject, topics)
+    tied = state != "coverage" and not (units and not state and not topics)
+    return Read(what, until, open_ended, ended, tied, since, changed, by, ended and alarm)

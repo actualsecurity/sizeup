@@ -467,13 +467,25 @@ function fillSubtypes(sel, t, blank = "—") {
   sel.title = t && !subs.length ? `${nameOf("event_types", t)} takes no subtype` : "";
 }
 
+// New incident's subtype: a Notification's own sub-types too (Settings > Lists), "kind:CODE" (notif.py)
+function newSubtypes() {
+  const sel = $("#f-subtype"), t = $("#f-type").value, keep = sel.value;
+  fillSubtypes(sel, t);
+  if (t !== "NOTIF") return;
+  const kinds = (L().notification_kinds || []).filter((k) => !k.retired && k.code !== "OTHER");
+  sel.options[0].after(...kinds.map((k) => new Option(k.name, `kind:${k.code}`)));
+  sel.disabled = sel.options.length < 2;
+  sel.title = "";
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+
 function fillListSelects() {
   const sig = JSON.stringify([L().event_types, L().event_subtypes, L().dispositions, L().received_via, L().type_subtypes]);
   if (sig === cad.listSig) return;
   cad.listSig = sig;
   for (const id of ["#f-type", "#e-type", "#d-acc-type", "#u-type"]) fillTypes($(id));
   fillTypes($("#rc-type"), undefined);
-  fillSubtypes($("#f-subtype"), $("#f-type").value);
+  newSubtypes();
   fillSubtypes($("#e-subtype"), $("#e-type").value);
   fillSubtypes($("#d-acc-sub"), $("#d-acc-type").value);
   fillSubtypes($("#u-subtype"), $("#u-type").value);
@@ -4061,6 +4073,7 @@ async function createIncident(e) {
     operator: operator(), ...newAddr.geo(), location_qualifier: $("#f-qual").value,
   };
   airportBody("f", body);
+  if (body.subtype.startsWith("kind:")) { body.kind = body.subtype.slice(5); body.subtype = ""; }
   if (!body.type) { $("#f-type").focus(); return flash($("#f-error"), "Pick a type"); }
   if (createIncident.busy) return;
   createIncident.busy = true;
@@ -4699,7 +4712,7 @@ $("#new-form").addEventListener("keydown", (e) => {
 $("#new-incident").addEventListener("click", openNew);
 $("#new-cancel").addEventListener("click", () => { cad.mode = cad.sel ? "view" : "none"; render(); });
 $("#new-form").addEventListener("submit", createIncident);
-$("#f-type").addEventListener("change", () => { fillSubtypes($("#f-subtype"), $("#f-type").value); airportForm("f"); entryClass(); });
+$("#f-type").addEventListener("change", () => { newSubtypes(); airportForm("f"); entryClass(); });
 $("#f-acft-souls").addEventListener("input", () => airportSoulsToLevel("f"));
 $("#e-acft-souls").addEventListener("input", () => airportSoulsToLevel("e"));
 $("#f-subtype").addEventListener("change", entryClass);

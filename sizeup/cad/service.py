@@ -1305,7 +1305,13 @@ class Cad:
         self._place(f)
         airport.default_location(f)            # an Airport event with no location: the terminal (#87)
         self._auto_geo(f)
+        kind = _text(body, "kind", 24).upper()     # a Notification's sub-type, chosen with it (notif.py)
+        if kind and not (self.lists.is_notification(f["type"])
+                         and kind in {k["code"] for k in self.lists.notification_kinds if not k.get("retired")}):
+            raise CadError(f"kind: {kind} is not a notification sub-type of this event")
         iid = self.store.create_incident(**f, source="manual", status="pending", operator=_text(body, "operator", OPERATOR_MAX))
+        if kind:
+            self.notif.set_kind(iid, {"kind": kind, "operator": _text(body, "operator", OPERATOR_MAX)})
         self.notif.scan(iid)                       # a notification typed in by hand: its remarks (notif.py)
         inc = self.store.incident(iid)
         self._prealert_match(inc)

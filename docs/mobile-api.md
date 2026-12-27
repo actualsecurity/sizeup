@@ -2209,8 +2209,9 @@ name), for every account with the `read` role, the person taken from the token.
   drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
   again.
 
-**A notice that stays up.** Some notices say how long something is out: a building's alarm offline until 18:00, on
-test, or offline with no end given. The county closes its event at once; the hub keeps the notice up.
+**A notice that stays up.** A notice of any kind that says until when (a building's alarm offline until 18:00, a road
+closed, gas work), written by the county or typed by a dispatcher; or one with no end that is offline or on test, or was
+made by hand. The county closes its event at once; the hub keeps the notice up.
 
 - **While it is up** the event keeps `notice: true` and stays in the open list, though the county has closed it. It can
   be acknowledged as any open notice can (a closed one still answers 409 `call_closed`).
@@ -2220,6 +2221,9 @@ test, or offline with no end given. The county closes its event at once; the hub
 - **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
   `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. A notice whose address is only
   a street or a crossing is on no other event, and neither is one about the department (another's rigs covering).
+  Nor is news of units. `what` is "Notice" when the words say no one kind; it is never the county's category.
+- **The title names the day** when the end is not today ("until Mon 08:00", "until 01/04 08:00" a week or more away). It
+  turns at midnight by itself and travels as any change.
 - **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
   notice and of each event at that building, and the change stream announces them.
 - **The same in every answer** that carries an incident: the list, the snapshot, the detail.
