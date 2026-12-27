@@ -963,6 +963,7 @@ def test_a_60_control_card_folds_as_before(rig):
 
 def test_a_card_a_60_control_kept_card_folds_into_is_kept_too(rig):
     iid = queued_card(rig, came="60control")
+    rig.at(50)                                               # (made before the switch, not at the same instant)
     rig.mode("pcfd")
     county_close(rig, 100)                                   # closed while PCFD dispatches: kept
     rig.at(200)
