@@ -755,3 +755,26 @@ def test_open_again_puts_units_back_only_within_30_minutes_of_the_close(rig, aft
     county_close(rig)
     county_opens(rig, 600 + after)
     assert status(rig, iid) in ("pending", "active") and on_call(rig, iid) == back
+
+
+# -- an emergency button: only a rig that was on the call near the close ----------------------------------------------------
+
+
+def button(rig, at, unit="E60", tid="307-9-t0"):
+    rig.at(at)
+    return rig.cad.alarms.on_traffic(alarm_tx(tid, source="Fire/EMS 15", talkgroup=307, rig=unit, unit=f"{unit} P1",
+                                              radio_id="2391001", emergency=True, at=T0 + at))
+
+
+def test_a_button_does_not_show_a_call_the_rig_left_hours_before_the_close(rig):
+    iid = own_call(rig)
+    rig.at(100)
+    by_hand(rig, "E60")
+    county_close(rig, 3 * 3600)
+    assert status(rig, iid) == "closed" and button(rig, 3 * 3600 + 100)["incident_id"] is None
+
+
+def test_a_button_does_not_show_a_call_a_full_department_rig_was_only_assumed_on(rig):
+    full(rig)
+    county_close(rig)
+    assert status(rig, rig.iid()) == "closed" and button(rig, 700, "E62")["incident_id"] is None

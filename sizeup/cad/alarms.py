@@ -1137,16 +1137,18 @@ class Alarms:
     JUST_CLOSED_S = 600.0
 
     def _just_closed(self, rig: str, at: float) -> int | None:
-        """The unit's latest call, when the county closed it (automode "close") within JUST_CLOSED_S before at."""
+        """The unit's latest call, when the county closed it (automode "close") within JUST_CLOSED_S before at and
+        the unit was on it until within JUST_CLOSED_S of the close (a rig only assumed there never was)."""
         if not self.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'auto_steps'"):
             return None
-        r = self.store.one("SELECT s.incident_id AS id FROM assignments s JOIN units u ON u.id = s.unit_id WHERE "
-                           "u.name = ? ORDER BY s.assigned_at DESC, s.id DESC LIMIT 1", (rig,))
-        if r is None:
+        r = self.store.one("SELECT s.incident_id AS id, s.cleared_at AS off FROM assignments s JOIN units u ON "
+                           f"u.id = s.unit_id WHERE u.name = ? AND NOT {assumed('s')} ORDER BY s.assigned_at DESC, s.id DESC "
+                           "LIMIT 1", (rig,))
+        if r is None or r["off"] is None:
             return None
         r = self.store.one("SELECT i.id FROM incidents i JOIN auto_steps c ON c.incident_id = i.id AND c.kind = 'close' "
                            "AND c.source = 'county' AND c.undone_at IS NULL WHERE i.id = ? AND i.status = 'closed' AND "
-                           "i.closed_at >= ?", (r["id"], at - self.JUST_CLOSED_S))
+                           "i.closed_at >= ? AND i.closed_at - ? <= ?", (r["id"], at - self.JUST_CLOSED_S, r["off"], self.JUST_CLOSED_S))
         return r["id"] if r else None
 
     def _link(self, a: dict, acked: bool = False) -> dict:
