@@ -195,9 +195,15 @@ def test_a_second_underrun_in_a_stream_plays_again_at_the_grown_lead_not_01_s(br
     assert not pg.errors, pg.errors
 
 
-ARRIVALS = """() => { window.__arr = []; const jp = JSON.parse;
+# Each chunk's arrival, as the player takes it: the player reads Date.now() a decode after parsing the line, so the clock
+# stands still from the parse to the end of that turn. Read twice, the two differ by the decode, and on a busy machine
+# that puts one side over the 50 ms that counts a chunk as the ring's backlog and the other under it (9 ms against 208).
+ARRIVALS = """() => { window.__arr = []; const jp = JSON.parse, clock = Date.now;
   JSON.parse = function (t) { const m = jp.apply(this, arguments);
-    if (m && m.codec && m.seq !== undefined) window.__arr.push([Date.now() / 1000, +m.t0]); return m; }; }"""
+    if (m && m.codec && m.seq !== undefined) { const at = clock.call(Date);
+      Date.now = () => at; queueMicrotask(() => { Date.now = clock; });
+      window.__arr.push([at / 1000, +m.t0]); }
+    return m; }; }"""
 
 
 def spread_of(lags):
