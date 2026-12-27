@@ -2,6 +2,7 @@ person:
   id: "12"
   name: Casey Example
   callsign: ""
+  primary_unit: E99
   company: {id: example-engine-co, name: Example Engine Co.}
   rank: {id: lieutenant, short: LT, name: Lieutenant}
   quals:

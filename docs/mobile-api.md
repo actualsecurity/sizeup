@@ -2777,6 +2777,14 @@ title, and only the admin changes the role.
 `GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
 treats an id it does not know as a role with no powers beyond a member's, and shows the name.
 
+**Primary unit (#1438).** An admin can give a person the unit shown with their name, such as a chief's number: one of
+our own units on the boards, set in Settings > Users beside the rank. Many people can have the same one. With none set,
+a person whose phone is tied to a unit (6.1) shows that unit. It is a name to display and nothing else: no permission,
+location, driver list, recommendation, status or alert comes from it. `Person` and `MyProfile` carry it as
+`primary_unit` (the board code), left out when there is none; the person cannot write it, and older apps ignore it. A
+client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief officer's unit as name and number only.
+A unit retired or off the boards is not shown, and shows again if restored; a deleted one is taken off everyone.
+
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are

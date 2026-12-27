@@ -5,6 +5,12 @@ properties:
   id: {type: string, description: "The hub's id for the person, stable across their phones."}
   name: {type: string, description: "As set in Settings > Users; empty if nobody has named them yet."}
   callsign: {type: string, description: "Empty for none."}
+  primary_unit:
+    type: string
+    description: >
+      The unit shown with their name (a board code, such as E99 or a chief's number): the one an admin set, else the unit
+      their phone is tied to. To display only. With the `profiles` feature, left out when there is none. A callsign that
+      says the same is not shown twice.
   company:
     $ref: ./CompanyRef.yaml
   rank:
