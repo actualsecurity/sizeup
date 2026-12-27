@@ -98,24 +98,24 @@ def test_no_new_word_is_an_enum_and_the_aircrafts_position_can_come_later():
     assert not errors(schema, {**load("examples/PrealertDetail.yaml"), "aircraft": {"lat": 41.0, "lon": -73.7, "at": 1.0}})
 
 
-def test_how_an_airport_one_ended_is_the_consoles_own_code_and_words(monkeypatch):
-    """context_bundle.ended (#1462) reads the note, not this module; a hub without it says what the status says."""
-    asked = []
-    monkeypatch.setattr(context_bundle, "ended", lambda a: (asked.append(a), {"code": "landed", "words": "x", "at": 1.0})[1],
-                        raising=False)
-    assert prealerts.airport_end("ended", "ADS-B: landed at HPN") == "landed"
-    assert (asked[0]["status"], asked[0]["note"]) == ("ended", "ADS-B: landed at HPN")
-    monkeypatch.delattr(context_bundle, "ended")
-    assert [prealerts.airport_end(x, "") for x in ("accepted", "dismissed", "expired", "ended")] \
-        == ["event", "dismissed", "expired", "ended"]
-    assert prealerts.ENDS["called_off"] == "Called off"
-    assert {**prealerts.ENDS, **getattr(context_bundle, "ENDED", {})} == prealerts.ENDS
-
-
-def test_how_a_radio_one_ended():
-    assert [prealerts.intel_end("ended", n) for n in ("", "possibly cancelled", "Ended: no longer reported",
-                                                      "Squawk cleared (now 1200)", "?")] \
-        == ["called_off", "called_off", "lost", "cleared", "ended"]
+def test_how_one_ended_is_the_consoles_own_code_and_words(level, intel, monkeypatch):  # noqa: F811
+    """context_bundle.ended (#1462) reads the stored row, for both kinds: no rule and no word of this module's."""
+    w, (cad, ev, _old) = level, intel
+    a, was, asked = w.radio(20, DECLARE), context_bundle.ended, []
+    monkeypatch.setattr(context_bundle, "ended", lambda r: (asked.append(r), was(r))[1])
+    w.alerts.dismiss(a["id"], {"operator": "Lt. Example", "reason": "a drill"})
+    with cad.store.tx() as db:
+        db.execute("UPDATE intel_events SET status = 'ended', category = 'squawk', note = 'Ended: no longer reported'")
+    cad.clock.t += 5
+    [one_], [two] = listed(w.cad), listed(cad, "casey")
+    assert (one_["end_code"], one_["end_text"]) == ("dismissed", context_bundle.ENDED["dismissed"])
+    assert (two["end_code"], two["end_text"]) == ("lost", context_bundle.ENDED["lost"])          # (never "cleared")
+    assert {"status", "note"} <= set(asked[0]) and "pack" not in asked[0]
+    assert {"pack", "category", "status", "note", "updated_at"} <= set(asked[-1])
+    with cad.store.tx() as db:
+        db.execute("UPDATE intel_events SET category = 'shots', note = ''")
+    cad.clock.t += 5
+    assert listed(cad, "casey")[0]["end_text"] == "Called off"
 
 
 # -- an airport alert, start to end -------------------------------------------------------------------------------------
@@ -138,9 +138,9 @@ def test_an_alert_level_is_listed_with_what_it_is_about_and_how_it_ended(level):
     assert {f["label"] for f in d["facts"]} == {"Alert"}
     w.radio(600, "60 Control, car 9901, the aircraft from the alert level one is safely on the ground")
     [row] = listed(w.cad)
-    code = prealerts.airport_end("ended", w.alerts.get(a["id"])["note"])
+    end = context_bundle.ended(w.alerts.get(a["id"]))
     assert (row["status"], row["end_code"], row["end_text"], row["ended_at"]) \
-        == ("ended", code, prealerts.ENDS[code], w.clock())
+        == ("ended", end["code"], end["words"], w.clock())
     d = one(w.cad, row["id"])
     assert d["end_text"] == row["end_text"]
     assert [t["evidence"] for t in d["transmissions"]] == [True, False, True]

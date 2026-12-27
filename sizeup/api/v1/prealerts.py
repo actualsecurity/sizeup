@@ -44,32 +44,6 @@ LIVE_EVENT = ("queued", "pending", "active")
 # the facts of an airport pre-alert the app shows, by the console's own label (sizeup/airport_watch.py,
 # sizeup/cad/airport_alerts.py). A label not listed is not sent (Operator, Source, Event ...)
 FACTS = ("Alert", "Status", "Emergency", "Heard", "ADS-B", "Track", "Where", "Altitude", "Position", "Phase")
-# how one ended: a fixed code and fixed words. The words are the console's (context_bundle.ENDED, #1462; those here stand
-# in for a hub without it: to be dropped once that is on main)
-ENDS = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired",
-        "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended",
-        "called_off": "Called off", **getattr(context_bundle, "ENDED", {})}
-STATUS_ENDS = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}
-
-
-# -- how it ended: a code and fixed words ----------------------------------------------------------------------------
-
-def airport_end(status: str, note: str) -> str:
-    """The ENDS code of an airport pre-alert: context_bundle.ended's (#1462), the one reading of its note. Without that,
-    what the status alone says."""
-    said = getattr(context_bundle, "ended", None)
-    got = said({"status": status, "note": note, "outcome_at": None}) if said is not None else None
-    return got["code"] if got else STATUS_ENDS.get(status, "ended")
-
-
-def intel_end(status: str, note: str) -> str:
-    if status in STATUS_ENDS:
-        return STATUS_ENDS[status]
-    if note in ("", "possibly cancelled"):               # (a disregard, "unfounded": sizeup/intel/engine.py)
-        return "called_off"
-    if note.startswith(("Squawk cleared", "Emergency cleared")):
-        return "cleared"
-    return "lost" if "no longer reported" in note else "ended"
 
 
 # -- the rows ---------------------------------------------------------------------------------------------------------
@@ -93,9 +67,12 @@ def _json(raw, empty):
     return got if isinstance(got, type(empty)) else empty
 
 
-def _row(key: str, source: str, kind: str, source_name: str, title: str, about: str, at, status: str, ended_at,
-         code: str, call, more: dict) -> dict:
-    ended = {} if status == "open" else {"ended_at": ended_at, "end_code": code, "end_text": ENDS[code]}
+def _row(key: str, source: str, kind: str, source_name: str, title: str, about: str, r: dict, at, status: str, ended_at,
+         call, more: dict) -> dict:
+    """r: the stored row. How it ended is context_bundle.ended's (#1462): a fixed code and fixed words. The note it reads,
+    a transmission's or a person's words, goes nowhere."""
+    end = context_bundle.ended({**r, "status": status})
+    ended = {"ended_at": ended_at, "end_code": end["code"], "end_text": end["words"]} if end else {}
     return with_rev({"id": key, "source": source, "kind": kind, "source_name": source_name, "title": scrub(title),
                      "about": scrub(about), "at": at, "status": status, "incident_id": sid(call), **ended, **more})
 
@@ -127,8 +104,8 @@ def airport_row(r: dict, d: dict, status: str, ended_at, call) -> dict:
         about = _join(*(p for p in (*(_plane(x) for x in planes[:1]), where) if p and p not in title))
     more = {**({"drill": True} if d.get("drill") else {}),
             **({"alarm_id": sid(d["alarm_id"])} if d.get("alarm_id") is not None else {})}
-    return _row(f"{AIRPORT}:{r['id']}", "airport", r["kind"], r["source_name"], title, about, r["at"],
-                status, ended_at, airport_end(status, r["note"]), call, more)
+    return _row(f"{AIRPORT}:{r['id']}", "airport", r["kind"], r["source_name"], title, about, r, r["at"],
+                status, ended_at, call, more)
 
 
 def intel_words(pack, r: dict) -> tuple[str, str]:
@@ -148,8 +125,8 @@ def intel_row(r: dict, name: str, what: str, status: str, ended_at, call, near) 
     """r: SqlEvents.told's. The pack's and the category's names, the town, the place. call: the one made from it; near: ours
     at its place, which takes nothing over (_call's, _near's)."""
     return _row(f"{INTEL}:{r['id']}", "intel", r["category"], name, _join(name, what, r["town"]),
-                _join(intel_where(r) or "Location not heard", _plane(_json(r["aircraft"], {}))), r["first_at"], status, ended_at,
-                intel_end(status, r["note"]), call, {"near_incident_id": sid(near)} if near and near != call else {})
+                _join(intel_where(r) or "Location not heard", _plane(_json(r["aircraft"], {}))), r, r["first_at"], status, ended_at,
+                call, {"near_incident_id": sid(near)} if near and near != call else {})
 
 
 # -- the detail ---------------------------------------------------------------------------------------------------------

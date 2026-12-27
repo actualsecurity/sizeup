@@ -1068,7 +1068,7 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   hours, open first, 50 at most. 24 hours because the closed calls are listed that long, and so is the console's airport
   list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
   so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
-  `ended_at`, `end_code` with fixed `end_text` (an airport one's are `context_bundle.ended`'s, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
+  `ended_at`, `end_code` with fixed `end_text` (`context_bundle.ended`'s, as the console's, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
 - **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
   closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
   top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
