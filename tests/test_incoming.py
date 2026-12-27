@@ -281,16 +281,31 @@ def _call(hub, address="12 Example Ave"):
     hub.cad.create({"type": "STRU", "address": address, "emergency": True, "operator": "Casey"})
 
 
+@pytest.mark.parametrize("first, said, stands", [
+    ("press", "Incoming page: sent 100 s before this event", 0),
+    ("ring", "Phone pre-alert: HQ phone rang, 100 s before this event", 0),
+    ("press, then ring", "Phone pre-alert: HQ phone rang, 80 s before this event", 20)])
+def test_its_timeline_line_stands_when_it_was_sent_or_rang(hub, first, said, stands):
+    hub.ring() if first == "ring" else hub.press()
+    if first == "press, then ring":
+        hub.clock.t = T0 + 20
+        hub.ring()
+    hub.clock.t = T0 + 100
+    _call(hub)
+    assert [(r["at"], r["text"]) for r in hub.cad.store.q(
+        "SELECT at, text FROM events WHERE kind = 'prealert' AND incident_id IS NOT NULL")] == [(T0 + stands, said)]
+
+
 def test_a_ring_after_the_call_was_entered_is_its_own(hub):
     """The press is matched to call A; the phone then rings, maybe for call B: it rings as a ring always has."""
     hub.press()
     _call(hub)
     row = hub.rows()[0]
-    assert row["status"] == "matched" and any(x.startswith("Incoming page") and "matched: sent" in x for x in hub.lines())
+    assert row["status"] == "matched" and any(x.startswith("Incoming page: sent ") for x in hub.lines())
     hub.clock.t += 30
     hub.ring()
     assert [(r["source"], r["status"]) for r in hub.rows()][1:] == [("Tapout HQ phone", "open")]
-    assert sum("matched" in x for x in hub.lines()) == 1 and hub.pa.state()["open"][0].get("page") is None
+    assert sum("this event" in x for x in hub.lines()) == 1 and hub.pa.state()["open"][0].get("page") is None
 
 
 def test_a_ring_from_before_the_call_was_entered_joins_the_matched_press(hub):
@@ -299,7 +314,7 @@ def test_a_ring_from_before_the_call_was_entered_joins_the_matched_press(hub):
     _call(hub)
     hub.ring(age=10)                                        # rang, then the call was entered, then the ring arrived
     assert len(hub.rows()) == 1 and hub.rows()[0]["status"] == "matched"
-    assert sum("matched" in x for x in hub.lines()) == 1
+    assert sum("this event" in x for x in hub.lines()) == 1
 
 
 @pytest.mark.parametrize("apart, rows", [(110, 1), (130, 2), (240, 2)])
