@@ -94,14 +94,21 @@ class ChiefCars:
             return row
         if body["status"] != "arrived":
             return None
+        said = self._said(person, row)
+        if said is None or said["body"]["status"] != "responding":
+            return None
+        same = said["body"].get("to") == body.get("to") and said["body"].get("rig") == body.get("rig")
+        return said if same else None
+
+    def _said(self, person: str, row: dict) -> dict | None:
+        """What they last said by hand before this "arrived" that was not itself an arrival."""
         for i, device, acted, received, text in self.responders._rows(
                 "SELECT id, device, acted_at, received_at, body FROM responder_changes WHERE person = ? AND thing = ? "
                 "AND applied = 1 AND id < ? ORDER BY id DESC", (person, row["thing"], row["id"])):
             got = json.loads(text)
-            if got["status"] == "responding" and not got.get("auto"):
-                same = got.get("to") == body.get("to") and got.get("rig") == body.get("rig")
+            if got["status"] != "arrived" and not got.get("auto"):
                 return {"id": i, "device": device, "acted_at": acted, "received_at": received, "body": got,
-                        "thing": row["thing"]} if same else None
+                        "thing": row["thing"]}
         return None
 
     def _record(self, eff: dict, person: str) -> dict | None:
@@ -120,6 +127,16 @@ class ChiefCars:
             db.execute("INSERT OR REPLACE INTO responder_units (change, person, received, card, unit, state, why, aid, "
                        "rs, took, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
                        (eff["id"], person, eff["received_at"], card, unit, state, why, aid, rs, self.cad.clock()))
+
+    def _marked(self, person: str, eff: dict, unit: int, cards: set[int]) -> int | None:
+        """The open assignment this very answer made (it is marked before what became of it is kept)."""
+        seq = self.responders._rows("SELECT seq FROM responder_changes WHERE id = ?", (eff["id"],))[0][0]
+        a = self._on(unit, cards)
+        if a is None or not self.store.one("SELECT 1 AS x FROM app_units WHERE assignment_id = ? AND person = ? AND "
+                                           "seq = ? AND added_at >= ?",
+                                           (a["id"], person, seq, eff["received_at"] - 1)):
+            return None
+        return a["id"]
 
     def _ours(self) -> set[int]:
         """The assignments the app itself took off."""
@@ -162,11 +179,14 @@ class ChiefCars:
 
     def _take_off(self) -> None:
         """A changed answer: what the app put on, and nothing has confirmed since, comes off."""
+        ties = self._ties()
         for r in self.store.q(
                 "SELECT p.assignment_id AS aid, p.person, p.added_at, a.incident_id AS iid, a.unit_id AS uid, u.kind "
                 "FROM app_units p CROSS JOIN assignments a ON a.id = p.assignment_id JOIN units u ON u.id = a.unit_id "
                 "WHERE p.confirmed_at IS NULL AND a.cleared_at IS NULL"):
             row = self._standing(r["iid"]).get(r["person"])
+            if row is not None and row["body"]["status"] == "arrived":      # arriving changes nothing
+                row = self._said(r["person"], row)
             if row is None:
                 continue
             put = self.responders._rows("SELECT MAX(change) FROM responder_units WHERE aid = ? AND person = ?",
@@ -179,26 +199,72 @@ class ChiefCars:
             if body["status"] != "not_coming" and (body.get("to") == "scene" and r["kind"] == "chief"
                                                    or body.get("to") == "station" and picked == str(r["uid"])):
                 continue
+            if self._held(r["iid"], r["person"], r["uid"], ties):
+                continue
             name = self._name(r["person"])
+            operator, why = f"{name} · app answer", f"App answer changed, {name}"
             code = CANCELLED if CANCELLED in self.store.lists.status_ids else self.store.lists.status_for("free")
             with self.store.lock:                          # (nothing confirms it between the look and the write)
                 if not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND a.cleared_at IS NULL AND "
                                       f"{app_only('a')}", (r["aid"],)):
                     continue
-                try:
-                    self.store.set_unit_status(r["uid"], code, f"{name} · app answer", why=f"App answer changed, {name}",
-                                               by=APP, cause=oos_cause(APP, f"app answer from {name}", "free",
-                                                                       incident_id=r["iid"]))
-                except OosLocked:
-                    continue
-            with self.responders._tx() as db:
-                db.execute(TABLE)
-                if not db.execute("UPDATE responder_units SET took = 1 WHERE aid = ?", (r["aid"],)).rowcount:
-                    db.execute("INSERT OR REPLACE INTO responder_units (change, person, received, card, unit, state, why, "
-                               "aid, rs, took, at) VALUES (0, ?, ?, ?, ?, 'off', '', ?, 0, 1, ?)",
-                               (r["person"], r["added_at"], r["iid"], r["uid"], r["aid"], self.cad.clock()))
+                # kept first: stopped between the two databases, a take-off of ours is not read as a person's
+                self._took(r)
+                if not self.store.app_undo(r["aid"], operator, why):
+                    try:
+                        self.store.set_unit_status(r["uid"], code, operator, why=why, by=APP,
+                                                   cause=oos_cause(APP, f"app answer from {name}", "free",
+                                                                   incident_id=r["iid"]))
+                    except OosLocked:
+                        continue
+                self._give_back(r["iid"], r["uid"], operator)
             self.cad.auto.recheck_close([r["iid"]])        # as the board's own take-off
             self.cad.radiolog.units_soon(r["iid"])
+
+    def _took(self, r: dict) -> None:
+        with self.responders._tx() as db:
+            db.execute(TABLE)
+            if not db.execute("UPDATE responder_units SET took = 1 WHERE aid = ?", (r["aid"],)).rowcount:
+                db.execute("INSERT OR REPLACE INTO responder_units (change, person, received, card, unit, state, why, "
+                           "aid, rs, took, at) VALUES (0, ?, ?, ?, ?, 'off', '', ?, 0, 1, ?)",
+                           (r["person"], r["added_at"], r["iid"], r["uid"], r["aid"], self.cad.clock()))
+
+    def _held(self, iid: int, person: str, uid: int, ties: dict) -> bool:
+        """Somebody else's standing answer asks for this unit too."""
+        for other, row in self._standing(iid).items():
+            tie = ties.get(other)
+            if other == person or tie is None:
+                continue
+            if row["body"]["status"] == "arrived":
+                row = self._said(other, row)
+            if row is None or row["body"].get("auto") or self._wants(row["body"], tie["unit"]) != uid:
+                continue
+            rec = self._record(row, other)
+            if rec is None or rec["state"] != "not_put":
+                return True
+        return False
+
+    def _give_back(self, iid: int, uid: int, operator: str) -> None:
+        """The department's placeholder that only the app's Responding released goes back on the call with the unit
+        taken off. Not while a unit of that department has signed on or responds there."""
+        lists = self.store.lists
+        dept = lists.department_of(self.store.unit(uid)["name"])
+        gone = [r for r in self.store.q(
+            "SELECT p.by_unit_id AS by_uid, u.name FROM placeholder_releases p JOIN units u ON u.id = p.placeholder_id "
+            "WHERE p.incident_id = ? AND p.restored_at IS NULL", (iid,)) if dept and lists.department_of(r["name"]) == dept]
+        if not gone:
+            return
+        if any(not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND "
+                                  f"{app_only('a')}", (iid, r["by_uid"])) for r in gone):
+            return                                         # released by more than the app's word
+        if self.store.dept_signed_on(iid, gone[0]["name"]):
+            return
+        for u in self.store.q("SELECT u.name, u.status FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
+                              "a.incident_id = ? AND a.cleared_at IS NULL", (iid,)):
+            if (not lists.placeholder(u["name"]) and lists.department_of(u["name"]) == dept
+                    and lists.role(u["status"]) in ("enroute", "onscene")):
+                return
+        self.store.restore_placeholders(iid, uid, operator)
 
     def _put_on(self) -> None:
         ties = self._ties()
@@ -239,6 +305,11 @@ class ChiefCars:
                 return
             if rec["state"] != "waiting" and rec["why"] != "no_location":
                 return                                     # final: once an answer
+        if rec is not None and rec["state"] == "waiting":
+            # stopped between the two databases: the write was made, what became of it was not kept
+            aid = self._marked(person, eff, want, self._family(card))
+            if aid is not None:
+                return self._keep(eff, person, card, want, "on", aid=aid)
 
         def not_put(why: str) -> None:
             self._keep(eff, person, card, want, "not_put", why)
@@ -246,6 +317,8 @@ class ChiefCars:
         now = self.cad.clock()
         late = eff["received_at"] - eff["acted_at"] > FRESH_S or car and now - eff["acted_at"] > FRESH_S
         if late:
+            if self._on(want, self._family(card)):         # it is on the call: never said to be too late
+                return self._keep(eff, person, card, want, "on", rs=0 if rec else 1)
             if rec is None or rec["why"] != "no_location":
                 not_put("too_late")
             return
@@ -288,13 +361,15 @@ class ChiefCars:
             return self._keep(eff, person, card, unit["id"], "not_put", "failed")
         said = app.get("said")
         if said == "busy":
-            self.store.note(iid, f"{name} answered in the app; {unit['name']} still on {app['number']}: not moved",
+            where = f"still on {app['number']}" if app["number"] else "on location, on no call"
+            self.store.note(iid, f"{name} answered in the app; {unit['name']} {where}: not moved",
                             f"{name} · app answer", kind="status")
         if said and said != "on":
             return self._keep(eff, person, card, unit["id"], "not_put", said)
         if said == "on" and car:
             self._forward(iid, unit["id"], name)
-        self._keep(eff, person, card, unit["id"], "on", aid=app.get("aid"))
+        aid = app.get("aid") or self._marked(person, eff, unit["id"], self._family(iid))
+        self._keep(eff, person, card, unit["id"], "on", aid=aid)
 
     def _forward(self, iid: int, uid: int, name: str) -> None:
         """A car already on the call and behind goes on to Responding; no status is ever set back."""
@@ -346,13 +421,19 @@ class ChiefCars:
         row = self._standing(iid).get(person)
         eff = self._effective(person, row)
         want = self._wants(eff["body"], tie["unit"]) if eff is not None and tie else None
+        cards = self._family(iid)
+        if eff is None and tie and row is not None and row["body"]["status"] == "arrived":
+            # arrived with another destination: what was put on for them is still on, and still said
+            said = self._said(person, row)
+            was = self._wants(said["body"], tie["unit"]) if said is not None else None
+            if was is not None and self._on(was, cards):
+                eff, want = said, was
 
         def out(uid: int, state: str, why: str = "") -> dict | None:
             u = self.store.one("SELECT name FROM units WHERE id = ?", (uid,))
             return None if u is None else {"id": str(uid), "name": u["name"], "state": state,
                                            **({"why": why} if why else {})}
 
-        cards = self._family(iid)
         if want is None:
             marks = ",".join("?" * len(cards))
             took = self.responders._rows(f"SELECT unit FROM responder_units WHERE person = ? AND took = 1 AND card IN "

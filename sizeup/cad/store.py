@@ -148,8 +148,10 @@ APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assi
 
 
 def app_only(a: str = "a") -> str:
-    """SQL: the assignments row `a` is one only the app has put on."""
-    return f"(EXISTS (SELECT 1 FROM app_units WHERE assignment_id = {a}.id AND confirmed_at IS NULL))"
+    """SQL: the assignments row `a` is one only the app has put on. (No en route or on location time, as assumed():
+    a hub without this code, after a rollback, may have moved the unit since.)"""
+    return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS (SELECT 1 FROM app_units WHERE "
+            f"assignment_id = {a}.id AND confirmed_at IS NULL))")
 
 
 def assumed(a: str = "a") -> str:
@@ -1386,6 +1388,36 @@ class Store:
         except sqlite3.Error as e:
             self.log(f"CAD: app unit: {type(e).__name__}")
 
+    def app_undo(self, aid: int, operator: str, why: str) -> bool:
+        """A rig only the app put on that never left (still Dispatched as the app set it, no time): off the call and
+        back to the status it had before, not Cancelled enroute, so that it can be offered again. False: not such a
+        one, nothing written."""
+        L, now = self.lists, self.clock()
+        with self.tx() as db:
+            r = db.execute("SELECT a.incident_id AS iid, a.unit_id AS uid, u.name, u.board, u.status FROM assignments a "
+                           f"JOIN units u ON u.id = a.unit_id WHERE a.id = ? AND a.cleared_at IS NULL AND {app_only('a')}",
+                           (aid,)).fetchone()
+            if r is None or L.role(r["status"]) != "dispatched":
+                return False
+            h = db.execute("SELECT old_status, new_status, operator FROM unit_history WHERE unit_id = ? ORDER BY id DESC "
+                           "LIMIT 1", (r["uid"],)).fetchone()
+            if h is None or h["new_status"] != r["status"] or not h["operator"].endswith("· app answer"):
+                return False
+            was = h["old_status"]
+            if L.role(was) == "dispatched":                  # (taken from a full department set: as it was before that)
+                f = db.execute("SELECT f.prev FROM full_rigs f JOIN assignments a ON a.id = f.assignment_id WHERE "
+                               "a.unit_id = ? AND f.off = 'moved' ORDER BY a.id DESC LIMIT 1", (r["uid"],)).fetchone()
+                was = f["prev"] if f is not None else ""
+            if was not in L.status_ids or L.role(was) in ("dispatched", "oos"):
+                was = L.status_for("free")
+            db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (was, now, r["uid"]))
+            db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, aid))
+            self._event(db, r["iid"], "status", f"{r['name']} off this call, {L.status_phrase(was, r['name'], r['board'])}. "
+                        f"{why}", operator, r["uid"], now)
+            self._history(db, r["uid"], r["status"], was, r["iid"], operator, now)
+        self._unassigned(r["iid"])
+        return True
+
     def full_firm(self, iid: int, uid: int) -> None:
         """The county lists it, a page names it, or a person keeps it: the unit is really on this call."""
         try:
@@ -2419,8 +2451,12 @@ class Store:
             return "call_over"
         if a is not None and a["incident_id"] == iid:
             return "on"
-        if a is not None and not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}",
-                                            (a["id"],)).fetchone():
+        if a is None:
+            u = db.execute("SELECT status FROM units WHERE id = ?", (uid,)).fetchone()
+            if u is not None and self.lists.role(u["status"]) == "onscene":
+                app["number"] = ""                               # on location somewhere, on no call: not moved
+                return "busy"
+        elif not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}", (a["id"],)).fetchone():
             app["number"] = a["number"] or f"#{a['incident_id']}"
             return "busy"
         for r in db.execute("SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "

@@ -2434,7 +2434,8 @@ dispatch, keys no transmitter and raises no push.
   (`too_late`, `call_over`). An automatic answer (`auto`) puts nothing on. An answer from the lock screen is by hand and
   does.
 - **Not moved.** A unit on another open call stays there (`busy`); this call's chronology says the person answered and
-  the unit is still on the other. A rig only assumed by the full department rule may be taken, as by anyone.
+  the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
+  may be taken, as by anyone.
 - **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
   status until that phone is `in_rig`. A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
@@ -2442,8 +2443,8 @@ dispatch, keys no transmitter and raises no push.
   puts it back on this call (`removed`).
 
 **The mark.** An assignment the app made has a row in `cad.sqlite`: `app_units (assignment_id INTEGER PRIMARY KEY,
-person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null:
-`app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
+person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null and
+the assignment has no en route or on location time: `app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
 already on the call gets none.
 
 `confirmed_at` is set once, never cleared, by exactly what makes an assumed rig firm (`Store._firm`): a status from
@@ -2466,9 +2467,12 @@ hasn't closed.
 
 - **The automatic close does not count it.** To the close it is as if the unit were not on the call: no waiting, no
   "close?". Closing the call, by hand or by itself, releases it like any unit.
-- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), as Cancelled enroute,
-  source "app answer". A confirmed one is never taken off by an answer, nor is a unit that was on the call before the
-  answer. "Arrived" changes no status.
+- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), source "app answer":
+  a unit that was Responding as Cancelled enroute; a rig that never left (still Dispatched as the app put it on, with no
+  time) goes back to the status it had before. Not while somebody else's standing answer asks for that unit. The
+  department's placeholder that only the app's Responding released goes back on the call with it. A confirmed one is
+  never taken off by an answer, nor is a unit that was on the call before the answer. "Arrived" changes no status and
+  takes nothing off, whatever destination it names.
 - **For the rest of the CAD it is a unit on the call:** busy to recommendations, on for the full department rule (which
   neither adds it twice nor removes it) and for a pair's swap.
 
