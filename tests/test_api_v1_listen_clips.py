@@ -168,6 +168,15 @@ def test_never_one_heard_live_and_a_partly_heard_one_from_where_live_stopped():
     assert sent.from_s(a_row("r6"), "other", nothing) == 0.0
 
 
+def test_one_whose_first_seconds_were_not_sent_is_named_whole():
+    sent = listenclips.Sent(0.0)
+    sent.stream("s", "c", 105.0, 109.0)                              # began 5 s into the transmission
+    assert sent.from_s(a_row("r1", 100.0, 9.0), "c", nothing) == 0.0
+    sent.stream("t", "c", 200.0, 203.0)                              # cut, then on again: the start was heard
+    sent.stream("t.2", "c", 206.0, 209.0)
+    assert sent.from_s(a_row("r2", 200.0, 9.0), "c", nothing) is None
+
+
 def test_a_row_waits_while_its_stream_is_still_sending():
     sent = listenclips.Sent(0.0)
     sent.stream("s", "c", 100.0, 101.0)
@@ -290,6 +299,19 @@ def test_what_lands_while_the_listen_waits_is_not_named_and_sent_too(cad, monkey
     got = rig.next(it) + rig.next(it)
     assert landed and "audio" in [x["type"] for x in got]
     assert not [x for x in got if x["type"] == "recording"]
+
+
+def test_a_stream_that_started_late_does_not_count_the_first_seconds_as_heard(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    start = cad.clock() - 9.0
+    chunks = [{"seq": q, "t0": start + 5 + q * 0.25, "ms": 250, "codec": "mulaw8k",
+               "data": base64.b64encode(b"\xff" * 2000).decode()} for q in range(16)]
+    cad.live_relay.ingest({"streams": [{"sid": "s1", "key": "fm:Example Fire", "start": start, "kind": "fm",
+                                        "chunks": chunks, "end": {"outcome": "clip", "clips": []}}]}, "station")
+    rig.next(it)
+    said(cad, FM, "c1", start=start, end=start + 9.0)
+    assert [(g["id"], g["from_s"]) for g in rig.recordings(it)] == [("c1", 0.0)]
 
 
 def test_a_lost_stream_is_named_from_where_it_stopped(cad):

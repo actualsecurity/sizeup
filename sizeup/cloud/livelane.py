@@ -37,8 +37,9 @@ A new stream of a higher rank takes the place of the newest of the lowest rank (
 falls back to the clip; it is never marked closed, #1063); at an equal rank the running ones stay and the new one is
 refused.
 A slow uplink is the phones' to give way on, while a console wants any channel (a key at Normal or above): after one
-POST over SLOW_POST_S no new phones' stream is admitted and the lowest one is cut, one more after each POST still over
-DRAINED_POST_S, until one is under it. After a failed POST, one over STRICT_POST_S or a second slow one within
+POST over SLOW_POST_S no new phones' stream is admitted and the lowest one is cut, one more after each POST that took
+POST_EVERY_S longer than the one before (the backlog grows), until one is under DRAINED_POST_S or SLOW_AGAIN_S pass
+with none over SLOW_POST_S. After a failed POST, one over STRICT_POST_S or a second slow one within
 SLOW_AGAIN_S, and at once for a console that starts wanting something in such a spell, every phones' stream is cut
 (`lost`: its recording comes as usual) and none is admitted for PHONE_HOLD_S after the last; then one, and one more
 every PHONE_RAMP_S, so an uplink that carries few of them loses little finding out. With no console wanting anything
@@ -259,7 +260,8 @@ class LiveLane:
         self._phones_from: float | None = None    # phones' streams are held off until then (None: never were)
         self._gave_way: dict[str, None] = {}      # sids cut or stopped while phones' (GAVE_WAY at most)
         self._slow_at: float | None = None        # the last POST that was slow or failed
-        self._mild = False                        # one slow POST beside a console: until its backlog is gone
+        self._mild = False                        # one slow POST beside a console (_easing)
+        self._took = 0.0                          # the last answered or failed POST's time
         self._console = False                     # a console wanted something when last looked
         self.off = False                # the hub answered 404: no route (until the caps change)
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
@@ -324,6 +326,13 @@ class LiveLane:
         s.q.clear()
         self.counts["cut"] += 1
 
+    def _easing(self) -> bool:
+        """After one slow POST: no new phones' stream. It runs out SLOW_AGAIN_S after the last slow POST (a link whose
+        round trip alone is over DRAINED_POST_S would otherwise never end it)."""
+        if self._mild and (self._slow_at is None or self.clock() - self._slow_at >= SLOW_AGAIN_S):
+            self._mild = False
+        return self._mild
+
     def _slow_spell(self) -> bool:
         return self.paused() or (self._slow_at is not None and self.clock() - self._slow_at < SLOW_AGAIN_S)
 
@@ -341,6 +350,7 @@ class LiveLane:
         """(lock held) What a POST's time says about the phones' streams."""
         self._look_for_console()
         now, slow = self.clock(), failed or took > SLOW_POST_S
+        before, self._took = self._took, took
         again = self._slow_at is not None and now - self._slow_at < SLOW_AGAIN_S
         if slow:
             self._slow_at = now
@@ -351,11 +361,11 @@ class LiveLane:
         elif slow:
             self._mild = True
             self._cut_lowest_phones()
-        elif self._mild:
-            if took > DRAINED_POST_S:
-                self._cut_lowest_phones()
-            else:
+        elif self._easing():
+            if took <= DRAINED_POST_S:
                 self._mild = False
+            elif took > before + POST_EVERY_S:
+                self._cut_lowest_phones()
 
     def _cut_lowest_phones(self) -> bool:
         """(lock held) The lowest ranked phones' stream with audio flowing (its newest) is cut."""
@@ -426,7 +436,7 @@ class LiveLane:
                     self.last_refusal = "a slow uplink: new streams paused"
                     return False
             active = [s for s in self._streams.values() if self._holds_slot(s)]
-            if mine[0] < NORMAL and self._mild:
+            if mine[0] < NORMAL and self._easing():
                 self.counts["refused_paused"] += 1
                 self.last_refusal = "a slow uplink: phones' streams held off"
                 return False

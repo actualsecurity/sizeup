@@ -1505,7 +1505,7 @@ intel and the archive come from the complete recording posted at the close, exac
   (Priority in `live_want.priority`, else Normal; an emergency ranks as Priority, but only on a wanted key: an
   emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A key only the app's listens
   want (`live_want.phone`, ours also in `phone_first`, #1291) ranks under Normal, emergencies too (above the other
-  phones' ones); while a console wants any channel, a slow or failed POST cuts phones' streams (one slow POST: the lowest; worse: all, back one at a time), and a stream
+  phones' ones); while a console wants any channel, a slow or failed POST cuts phones' streams (one slow POST: the lowest, for at most 10 s without another; worse: all, back one at a time), and a stream
   refused or cut as a phones' is offered again once a console asks for its channel; the hub sends these
   only to a station with `live_phone` in its caps, and asks an older one for phones' keys only while the whole set stays
   within 8. A higher rank cuts the
@@ -1513,6 +1513,7 @@ intel and the archive come from the complete recording posted at the close, exac
   pauses new streams (a console's takes the lowest phones' one's place). It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
+  A console that joins a P25 transmission late may hear its tail again in the clip, as late FM joins do.
 - **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station
   cuts each at once (nothing more encoded, queued chunks dropped) and sends nothing more for it, not even an end. A
   hub without `stop` changes nothing.

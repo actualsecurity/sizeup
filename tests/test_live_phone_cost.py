@@ -135,7 +135,7 @@ def test_p25_starts_for_a_console_after_a_phones_stream_was_refused_or_cut(run_d
 # -- a slow uplink ----------------------------------------------------------------------------------------------------
 
 def uplink(phones: int, rate: int = 60_000, secs: float = 60.0, late: float = 5.0, console: bool = True,
-           spike: float = 0.0, out: dict | None = None) -> tuple[int, int, int]:
+           spike: float = 0.0, out: dict | None = None, rtt: float = 0.05) -> tuple[int, int, int]:
     """One console stream for `secs` beside `phones` phones' channels (a new transmission every 5 s), over an uplink of
     `rate` bytes a second: (its chunks that reached the hub after the first `late` s, of how many, POSTs that failed).
     console False: it is one more phones' channel. spike: the first POST after 20 s takes this long more. out: the
@@ -174,7 +174,7 @@ def uplink(phones: int, rate: int = 60_000, secs: float = 60.0, late: float = 5.
         clock.t = until
 
     def request(method, path, body, timeout=None):
-        took = 0.05 + len(json.dumps(body)) / rate
+        took = rtt + len(json.dumps(body)) / rate
         if spikes and clock.t >= 20:
             took += spikes.pop()
         capture(clock.t + min(took, livelane.POST_TIMEOUT_S))
@@ -237,6 +237,35 @@ def test_a_console_coming_on_in_a_slow_spell_cuts_every_phones_stream_at_once():
     st.clock.t += 2
     st.ask(consoles=["fm:FG9"], phones=FILL[:3])
     assert st.lane.admit({"sid": "c", "kind": "fm", "key": "fm:FG9"}) and st.lane.counts["cut"] == 3
+
+
+@pytest.mark.parametrize("rtt", [0.55, 0.7])
+def test_one_spike_on_a_long_round_trip_does_not_take_the_phones_streams_away_for_good(rtt):
+    calm, spiked = {}, {}
+    uplink(7, rate=2_000_000, secs=120.0, rtt=rtt, out=calm)
+    got, of, failed = uplink(7, rate=2_000_000, secs=120.0, rtt=rtt, spike=1.2, out=spiked)
+    assert got >= of - 4 and not failed
+    assert spiked["cut"] <= 2 and spiked["phones"] >= calm["phones"] * 0.9, (calm, spiked)
+
+
+def test_after_one_slow_post_only_a_growing_backlog_cuts_another_and_the_mild_state_runs_out():
+    st = Station()
+    st.ask(consoles=["fm:FG9"], phones=FILL[:5])
+    st.fill(FILL[:3])
+
+    def posted(took):
+        st.lane._posted(took, False)
+        st.lane.last_post_s = took
+        st.clock.t += 1
+    posted(1.2)
+    for _ in range(5):
+        posted(0.7)
+    assert st.lane.counts["cut"] == 1 and not st.lane.admit({"sid": "new", "kind": "p25", "key": FILL[3]})
+    posted(0.99)                                                    # (longer than the last: the backlog grows)
+    assert st.lane.counts["cut"] == 2
+    st.clock.t += livelane.SLOW_AGAIN_S
+    posted(0.7)
+    assert st.lane.admit({"sid": "new", "kind": "p25", "key": FILL[3]}) and st.lane.counts["cut"] == 2
 
 
 def test_a_quick_uplink_carries_every_phones_stream():
