@@ -644,6 +644,143 @@ def test_a_real_cancel_or_landing_still_ends_the_alert(text):
     assert c is not None and c["id"] == a["id"] and c["status"] == "ended" and w.open() == []
 
 
+STILL_OPEN = [      # another aircraft's landing, down but in trouble, a mistake, another alert, asking, doubting
+    "the other aircraft landed without incident, ours is still inbound",
+    "a different plane landed safely",
+    "another plane landed safely, the Citation is still circling",
+    "the first aircraft landed safely, the second one is still inbound",
+    "the previous aircraft landed safely, alert one is still in effect",
+    "the King Air landed safely, the Citation is five miles out",
+    "Sampleair 1234 landed without incident, the Citation is still inbound",
+    "Sampleair 45 has landed safely, the emergency aircraft is next",
+    "helicopter landed safely at the hospital",
+    "medevac helicopter landed without incident, need a landing zone engine",
+    "crew is on the ground safe, plane went into the trees",
+    "the pilot is on the ground safe, the plane is in the trees",
+    "the passengers are down safely, aircraft is on fire",
+    "the aircraft crash landed, all on board are down safely",
+    "aircraft landed safely but is now on fire",
+    "the aircraft landed safely, smoke in the cabin, start the assignment",
+    "plane landed safely, gear collapsed on the runway",
+    "aircraft landed safely, passengers are evacuating, fire showing from the engine",
+    "the aircraft is on the ground safely, continue in for a fuel leak",
+    "aircraft landed safely on 684",
+    "aircraft reported down safely in the reservoir",
+    "somebody canceled the alert by mistake, the aircraft is still inbound",
+    "alert was canceled in error, aircraft is still in the air",
+    "disregard the cancel, the alert canceled by the tower is back on, aircraft inbound",
+    "the fire alarm alert canceled, the aircraft is still inbound",
+    "airport reports the fire alarm alert is canceled",
+    "medical alert canceled at the airport terminal",
+    "amber alert canceled, all units, airport road",
+    "weather alert canceled for the airport",
+    "alert canceled for the drone, the aircraft is still inbound",
+    "alert one, ambulance canceled, aircraft still inbound",
+    "part of the alert is canceled, the engine is canceled, the aircraft is still inbound",
+    "hold off on canceling the alert, the plane is on final",
+    "hold off, canceling the alert for the aircraft is up to the tower",
+    "wait to cancel the alert, the plane is on final",
+    "stand by to cancel the alert, plane on short final",
+    "negative on canceling the alert, aircraft is still up",
+    "negative, aircraft landed safely",
+    "no one canceled the alert for the aircraft",
+    "nobody canceled the alert for the plane",
+    "who canceled the alert for the aircraft",
+    "the airport is asking to cancel the alert",
+    "the tower is considering canceling the alert for the plane",
+    "prior to canceling the alert, confirm the plane is down",
+    "rather than cancel the alert, stage at the airport",
+    "is alert level one canceled for the aircraft",
+    "confirm",
+    "can you confirm the aircraft landed safely",
+    "confirming the aircraft is down safely",
+    "advise on the aircraft landed safely",
+    "let us know the aircraft landed safely",
+    "any word on the aircraft down safely",
+    "aircraft landed safely, question",
+    "no plane down safely",
+    "the plane isnt down safely",
+    "the plane is nowhere near down safely",
+    "the plane is minutes from down safely",
+    "the plane is two miles from being down safely",
+    "in five minutes the plane is down safely",
+    "praying",
+    "assuming the plane is down safely",
+]
+OVER = [            # a "not", "once" or "after" that belongs to something else
+    "we don't need you the aircraft landed safely",
+    "need to return the aircraft landed safely",
+    "the crew does not need assistance the aircraft landed safely",
+    "just to be clear the aircraft landed safely",
+    "we would like to advise the aircraft landed safely",
+    "do you copy the aircraft landed safely",
+    "be advised if you didn't hear the aircraft landed safely",
+    "it hasn't been updated yet but the aircraft landed safely",
+    "once again the aircraft landed safely",
+    "once more alert level one is canceled",
+    "the aircraft landed safely after going around",
+    "the aircraft went around once and landed safely",
+    "the pilot was able to get down safely",
+    "managed to get the plane down safely",
+    "alert level one is canceled until further notice",
+    "alert level one canceled after the aircraft landed",
+    "they want us to cancel the alert, aircraft is on the ground",
+    "that was the alert level one now canceled",
+    "it is the alert level one that is canceled",
+    "the aircraft landed without incident if you want to cancel",
+    "stand down the alert level one",
+    "units are not needed alert level one canceled",
+    "the plane is down safely on the ground at 2038",
+    "letting you know the aircraft landed safely",
+    "N123AB, the Citation, landed safely, no injuries, not on fire",
+    "aircraft landed safely, fire units can return",
+]
+
+
+@pytest.mark.parametrize("text", STILL_OPEN)
+def test_words_that_leave_an_open_alert_as_it_is(text):
+    w = World()
+    a = w.radio(0, DECLARE)
+    w.radio(120, text)
+    assert [(x["id"], x["title"]) for x in w.open()] == [(a["id"], a["title"])] and len(w.push.sent) == 1
+
+
+@pytest.mark.parametrize("text", OVER)
+def test_words_that_end_the_alert_whatever_else_they_say(text):
+    w = World()
+    a = w.radio(0, DECLARE)
+    c = w.radio(120, text)
+    assert c is not None and c["id"] == a["id"] and c["status"] == "ended" and w.open() == []
+
+
+@pytest.mark.parametrize("text", [
+    "did they cancel alert level two for the aircraft",
+    "is the alert level two canceled for the aircraft",
+    "do not cancel the alert level two for the aircraft",
+    "cancel the alert level two if the aircraft lands",
+    "alert level two has not been canceled for the aircraft",
+])
+def test_talk_of_canceling_never_raises_the_level(text):
+    w = World()
+    a = w.radio(0, DECLARE)
+    w.radio(120, text)
+    assert [(x["id"], x["title"]) for x in w.open()] == [(a["id"], a["title"])]
+    assert len(w.push.sent) == 1 and w.incidents() == []
+
+
+@pytest.mark.parametrize("text", [
+    "60 Control, car 9901, declaring an alert level two, the aircraft has not landed safely",
+    "60 Control, car 9901, upgrade to an alert level 2, the aircraft has not landed safely, smoke in the cabin",
+    "60 Control, car 9901, cancel the alert 1, we're upgrading to an alert level 2",
+])
+def test_a_higher_level_said_with_such_words_is_still_raised(text):
+    w = World()
+    a = w.radio(0, DECLARE)
+    b = w.radio(120, text)
+    assert b["id"] == a["id"] and b["title"].startswith("HPN Alert 2") and len(w.push.sent) == 2
+    assert [i["subtype"] for i in w.incidents()] == ["ALERT-2"]
+
+
 def test_asking_about_an_alert_that_is_over_raises_none():
     w = World()
     assert w.radio(0, "60 Control, when was the alert level one canceled for the aircraft?") is None and w.open() == []
