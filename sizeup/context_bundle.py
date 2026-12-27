@@ -372,9 +372,31 @@ def _now(cad, lat, lon, airport: bool, now: float) -> dict:
 # -- the radio that belongs to a pre-alert (#1462) -------------------------------------------------------------------
 
 # how a pre-alert ended: a fixed code and fixed words (never the operator or a note's free text)
-ENDED = {"event": "Event", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
+ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
          "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
          "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
+
+
+# a landing said in the words that canceled an alert: did it land? Not "has not landed", "will be on the ground", another
+# aircraft's ("another aircraft landed")
+LANDED_SAID = re.compile(r"\b(?:landed|down safe(?:ly)?|on the ground|safely on the ground)\b")
+NOT_YET = re.compile(r"(?:\bnot\b|\b\w+n['’]t\b|\bwill\b|\bbefore\b|\bonce\b|\bwhen\b|\bif\b|\buntil\b|\bexpect\w*|"
+                     r"\banother\b|\bother\b|\bsecond\b)(?:\s+\w+){0,4}\s*$")
+
+
+def _did_land(said: str, a: dict) -> bool:
+    """The words say the pre-alert's own aircraft did land (only what is shown: never what ends the alert)."""
+    from sizeup import airport_watch
+    from sizeup.cad import airport
+    was = str(((a.get("data") or {}).get("alert_level") or {}).get("type") or "")
+    for clause in re.split(r"[.,;!?]", said.lower()):
+        for m in LANDED_SAID.finditer(clause):
+            if NOT_YET.search(clause[:m.start()]):
+                continue
+            named = str(airport_watch.facts(airport._norm(clause)).get("type") or "")
+            if not (was and named and airport_watch.other_aircraft(was, named)):
+                return True
+    return False
 
 
 def ended(a: dict) -> dict | None:
@@ -385,9 +407,8 @@ def ended(a: dict) -> dict | None:
     code = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}.get(st)
     if code is None:
         t = str(a.get("note") or "").lower()
-        if t.startswith("60 control:"):      # the note carries what was heard: a cancel said, else a safe landing
-            landed = not re.search(r"cancel|called off|terminated", t) and re.search(r"land|ground|down safe", t)
-            code = "landed" if landed else "canceled"
+        if t.startswith("60 control:"):      # the note carries what was heard: landed when it did, else canceled
+            code = "landed" if _did_land(t.partition(":")[2], a) else "canceled"
         elif t.startswith("re-heard"):
             code = "misheard"
         elif "left the area" in t:
@@ -558,6 +579,36 @@ def _radio(cad, a: dict, now: float) -> dict:
 
 # -- the two kinds ------------------------------------------------------------------------------------------------------
 
+def _airport_aircraft(a: dict) -> dict:
+    """A pre-alert's aircraft as an airport intel event's (_air): the same card, the same map mark."""
+    from sizeup.intel import airrows
+    from sizeup.intel.airport import line
+    ac = airrows.aircraft_of(a)
+    if not ac:
+        return {"on": False}
+    return {"on": True, "line": line(ac), "hex": ac.get("hex") or "", "fix": ac.get("fix"), "status": "", "why": "",
+            "unid": False, "candidates": [], "picked": None, "live": False, "squawk": a.get("kind") == "squawk"}
+
+
+def _fallback_point(pts: list[dict]) -> dict:
+    """No place in the words: where an airport intel event would put it, the aircraft's position, else the airport."""
+    from sizeup.cad.airport import ADDRESS_LL
+    from sizeup.intel.airport import AIRCRAFT_RADIUS_M, AIRPORT_LABEL, AIRPORT_RADIUS_M
+    from sizeup.intel.model import AIR_AT_AIRCRAFT
+    (lat, lon), r, label = ((pts[0]["lat"], pts[0]["lon"]), AIRCRAFT_RADIUS_M, AIR_AT_AIRCRAFT) if pts \
+        else (ADDRESS_LL, AIRPORT_RADIUS_M, AIRPORT_LABEL)
+    return {"lat": lat, "lon": lon, "radius_m": r, "approx": True, "label": label}
+
+
+def _twin(cad, a: dict) -> int | None:
+    """The intel event of the same thing (intel/airrows.py twins): its votes and notes are the pre-alert's."""
+    try:
+        from sizeup.intel import airrows
+        return next((e for pid, e, own in airrows.twins(cad.store.q, a["at"] - 1) if pid == a["id"] and own), None)
+    except Exception:  # noqa: BLE001 - the bundle never fails on it
+        return None
+
+
 def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> tuple[dict, list]:
     try:
         a = cad.airport_alerts.get(int(pid))
@@ -590,6 +641,7 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
     if not placed and pts:                       # no point from the words: the named aircraft's fix, for "now" only
         site_lat, site_lon = pts[0]["lat"], pts[0]["lon"]
     matched = list(dict.fromkeys(h for s in snips for h in (s.get("hits") or [])))
+    point = {"lat": lat, "lon": lon, "radius_m": loc.get("radius_m"), "approx": True} if placed else _fallback_point(pts)
     out = {
         "summary": {"title": a["title"], "detail": a["detail"], "source": a["source"], "source_name": a["source_name"],
                     "category": a["kind"], "categories": d.get("kinds") or [a["kind"]], "channel": a["channel"],
@@ -603,8 +655,10 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
         "trigger": _empty(trigger, "no transmissions: from the aircraft's own data"),
         "before_after": _window(cad, list(found.values()), window_s, evidence),
         "radio": _radio(cad, a, now),
-        "place": {"point": ({"lat": lat, "lon": lon, "radius_m": loc.get("radius_m"), "approx": True} if placed else None),
-                  "label": loc.get("basis") or "", "basis": loc.get("basis") or "", "phrases": d.get("phrases") or [],
+        "intel_id": _twin(cad, a),
+        "aircraft": _airport_aircraft(a),
+        "place": {"point": point,
+                  "label": loc.get("basis") or point["label"], "basis": loc.get("basis") or "", "phrases": d.get("phrases") or [],
                   "alts": [], "key": key, "nearby": {},
                   "nearby_empty": "an approximate point: nothing looked up near it",
                   "empty": "" if placed else ("not placed: " + (loc.get("basis") or "no location words"))},
@@ -625,7 +679,9 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
                                      "(pos_at); the traffic around it is not kept"}},
         "outcome": {"status": a["status"], "at": a["outcome_at"], "by": a["operator"], "note": a["note"],
                     "acknowledged": d.get("acknowledged"), "incident": _incident(cad, a["incident_id"]),
-                    "near_incident": None, "feedback": [], "pushed": d.get("pushed") is not None},
+                    "near_incident": None, "feedback": [], "pushed": d.get("pushed") is not None,
+                    "pushed_at": a["at"] if d.get("pushed") is not None or (d.get("alert_level") or {}).get("pushed_at")
+                    else None},
     }
     rev = [a["updated_at"], a["status"], a["outcome_at"], a["incident_id"]]
     return out, rev

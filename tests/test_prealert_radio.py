@@ -107,6 +107,13 @@ def test_a_fault_leaves_the_bundle_without_it(site, monkeypatch):
 
 @pytest.mark.parametrize("status,note,code", [
     ("ended", "ADS-B: landed at HPN", "landed"), ("ended", "60 Control: the aircraft is down safely", "landed"),
+    ("ended", "60 Control: the King Air landed, cancel the alert", "landed"),
+    ("ended", "60 Control: alert canceled, aircraft is on the ground", "landed"),
+    ("ended", "60 Control: alert canceled, the aircraft has not landed", "canceled"),
+    ("ended", "60 Control: alert canceled, it hasn't landed", "canceled"),
+    ("ended", "60 Control: cancel the alert, the aircraft will be landing shortly", "canceled"),
+    ("ended", "60 Control: alert canceled, he will be on the ground in ten", "canceled"),
+    ("ended", "60 Control: cancel the alert, another aircraft landed", "canceled"),
     ("ended", "60 Control: cancel the alert", "canceled"), ("ended", "ADS-B: squawk ended (now 1200)", "cleared"),
     ("ended", "ADS-B: left the area (no longer received)", "left"), ("dismissed", "Sample words", "dismissed"),
     ("expired", "", "expired"), ("accepted", "", "event")])

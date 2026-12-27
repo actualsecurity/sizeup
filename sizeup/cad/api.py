@@ -479,6 +479,7 @@ GET  /api/cad/intel/list?from=&to=&level=&category=&source=&system=&decided=&hel
                                           ?map=1: the page's map, every placed event of the filters (at most 2,000)
                                           as {pins: [{id, lat, lon, precision, level, category, held ...}], placed,
                                           unplaced}
+                                          Airport pre-alerts are rows of it too (negative ids; upto_air pages them)
 GET  /api/cad/intel/search?where=&text=&from=&to=
                                           Search's opt-in Intel events (#937): the time, area and words over the events
                                           kept (the range's newest 5,000 read off the store's lock, the area and words

@@ -211,7 +211,10 @@ window.IntelPage = (() => {
     try {
       const p = params(st.q, st.page);
       if (quiet) p.set("poll", "1");
-      if (st.page && st.upto != null && st.uptoQs === mapQs()) p.set("upto", String(st.upto));   // the first page's newest
+      if (st.page && st.upto != null && st.uptoQs === mapQs()) {                      // the first page's newest
+        p.set("upto", String(st.upto));
+        if (st.uptoAir != null) p.set("upto_air", String(st.uptoAir));
+      }
       const d = await api("GET", `/api/cad/intel/list?${p}`);
       if (seq !== st.seq) return;
       render(d);
@@ -257,7 +260,7 @@ window.IntelPage = (() => {
   function render(d) {
     const sig = JSON.stringify([d.events, d.total, d.page, d.size, d.older, d.older_more]);
     st.data = d;
-    if (d.upto != null && (!d.page || st.uptoQs !== mapQs())) { st.upto = d.upto; st.uptoQs = mapQs(); }
+    if (d.upto != null && (!d.page || st.uptoQs !== mapQs())) { st.upto = d.upto; st.uptoAir = d.upto_air; st.uptoQs = mapQs(); }
     facets(d);
     chip(d);                                   // (its text only when it changed)
     mapRead(d);                                // (its own key: an event moved on another page reads it; a vote not)
@@ -337,7 +340,8 @@ window.IntelPage = (() => {
     // time (and the status, when it is no longer open)
     const t = cell("t", when(e.at));
     t.title = e.last_at && e.last_at !== e.at ? `Last heard ${when(e.last_at)} · ${e.n} tx` : `${e.n} tx`;
-    if (e.status !== "open") t.append(el("div", "dim small", STATUS[e.status] || e.status));
+    if (e.kind === "airport") t.append(...ending(e));
+    else if (e.status !== "open") t.append(el("div", "dim small", STATUS[e.status] || e.status));
     const sib = siblings(e);
     if (sib) t.append(sib);
     // category
@@ -393,6 +397,29 @@ window.IntelPage = (() => {
     return tr;
   }
 
+  // how an airport pre-alert ended (fixed words; what was heard in the hover) and its event, as a link
+  function ending(e) {
+    const out = [];
+    const x = e.ended;
+    if (x && x.code !== "event") {
+      const d = el("div", "dim small il-ended", `${x.words}${x.at ? ` ${when(x.at).split(" ")[1] || ""}` : ""}`.trim());
+      d.title = x.note || "";
+      out.push(d);
+    }
+    if (e.event) {
+      const a = el("a", "il-sib small", `${x && x.code === "event" ? x.words : "Event"} ${e.event.number}`);
+      a.href = "#intel";
+      a.title = "Open the event";
+      a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof openFromRecords === "function") openFromRecords(e.event.id);
+      });
+      out.push(a);
+    }
+    return out;
+  }
+
   // the other calls on its source in its window (eventlog.py siblings, calls): "3 other calls #12 #15", each event
   // a link to its More info; the calls that are no event counted (a dispatch console's: the hover names them)
   function siblings(e) {
@@ -416,6 +443,7 @@ window.IntelPage = (() => {
   // Useful / Noise / Should have pushed: the intel feedback store (what the rules' and the model's tuning read)
   function votes(e) {
     if (typeof canDo === "function" && !canDo("active")) return [];     // a deactivated account: no votes
+    if (e.kind === "airport" && !e.intel_id) return [];                 // no intel event behind it: nothing to vote on
     const busy = st.busy.has(e.id);
     const mine = new Set(e.mine || []);
     const n = e.votes || {};
@@ -443,7 +471,7 @@ window.IntelPage = (() => {
     if (st.busy.has(e.id)) return;
     st.busy.add(e.id);
     try {
-      const r = await api("POST", `/api/cad/intel/${e.id}/feedback`, { verdict, operator: typeof operator === "function" ? operator() : "" });
+      const r = await api("POST", `/api/cad/intel/${e.kind === "airport" ? e.intel_id : e.id}/feedback`, { verdict, operator: typeof operator === "function" ? operator() : "" });
       if (window.UI) UI.toast(r && r.removed ? `Taken back: ${name.toLowerCase()}` : `Noted: ${name.toLowerCase()}`, "ok");
     } catch (err) {
       if (window.UI) UI.toast(`Feedback: ${err.message}`, "err");
@@ -563,7 +591,7 @@ window.IntelPage = (() => {
   async function trailRead(id) {
     const seq = ++mp.tseq;
     clearTimeout(mp.tpoll);
-    const pin = id != null && mp.data && mp.data.pins.find((p) => p.id === id);
+    const pin = id != null && id > 0 && mp.data && mp.data.pins.find((p) => p.id === id);
     if (!pin || !(pin.air || pin.category === "squawk")) { if (mp.pins) mp.pins.trail([]); return; }
     try {
       const t = await api("GET", `/api/cad/intel/aircraft-trail?id=${id}`);
