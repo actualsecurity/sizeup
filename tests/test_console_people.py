@@ -280,3 +280,17 @@ def test_an_unreachable_hub_leaves_nobody_drawn(screen, browser):
     pg.wait_for_selector(MARK)
     pg.route(f"**{PATH}", lambda route: route.fulfill(status=500, body="no"))
     pg.wait_for_function("document.querySelectorAll('.cm-onway').length === 0", timeout=45000)
+
+
+def test_a_refusal_hides_them_only_until_the_hub_gives_them_again(screen, browser):
+    screen.now = [someone(1, east=500)]
+    pg = screen.open(browser)
+    pg.wait_for_selector(MARK)
+    pg.route(f"**{PATH}", lambda route: route.fulfill(status=403, json={"error": "no"}))
+    pg.wait_for_function("document.querySelectorAll('.cm-onway').length === 0")
+    n = len(screen.asked)
+    pg.wait_for_timeout(11000)
+    assert len(screen.asked) == n                      # asked seldom now, not every few seconds
+    pg.unroute(f"**{PATH}")
+    pg.evaluate("() => { cad.state.settings_rev = 'other'; OnWay.want(); }")     # a setting changed: at once
+    pg.wait_for_selector(MARK)
