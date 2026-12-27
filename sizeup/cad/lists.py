@@ -90,6 +90,13 @@ DEFAULT_PATH = ROOT / "data" / "cad_lists.json"
 ROLES = ("free", "oos", "dispatched", "enroute", "onscene")
 EVENT_STATUSES = ("queued", "pending", "open", "active", "closed", "dismissed")   # open: a notice with no units (a label)
 CLASSES = ("emergency", "non-emergency")
+# A notice kind's two choices (Settings > Lists, key "kind:CODE" for a notification sub-type, else TYPE[/SUBTYPE]):
+# whether one with no end time stays up until closed, and what it is about (sizeup/cad/notices.py). "street" is on no
+# other call, as "department" (#1437 gives it more).
+NOTICE_ABOUT = ("building", "street", "department")
+NOTICE_CHOICE = {"stays": False, "about": "building"}      # a new kind
+NOTICE_DEFAULTS = {"kind:ALARM-OFF": {"stays": True}, "kind:ALARM-TEST": {"stays": True}, "kind:SPRINKLER": {"stays": True},
+                   "kind:COVERAGE": {"about": "department"}}       # the built-in ones: a list saved before has them too
 NOTICE_CLASSES = ("notice", "call")          # event_notice: shown apart as a Notice, or among the calls (#1349)
 CODE = re.compile(r"[A-Z0-9][A-Z0-9_\-]{0,23}")                  # types, subtypes, new unit codes
 UNIT_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,23}")        # unit codes as the department wrote them
@@ -196,6 +203,7 @@ class Lists:
     full_department: dict = field(default_factory=dict)    # department -> {"always", "spare_for_engines", "pairs"}
     location_qualifiers: tuple[dict, ...] = ()             # {"code", "name", "short", "spoken"}: where at a location
     notification_kinds: tuple[dict, ...] = ()              # {"code", "name"}: a Notification's sub-type (notif.py)
+    notice_choices: dict = field(default_factory=dict)     # key -> {stays, about}, where not the default
     event_notice: dict = field(default_factory=dict)       # as event_class -> notice | call (#1349)
     path: str = ""
     _names: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
@@ -401,6 +409,14 @@ class Lists:
             if k in self.event_class:
                 return self.event_class[k] == "emergency"
         return True
+
+    def notice_choice(self, key_: str) -> dict:
+        return {**NOTICE_CHOICE, **NOTICE_DEFAULTS.get(key_, {}), **self.notice_choices.get(key_, {})}
+
+    def event_choice(self, typ: str, subtype: str = "") -> dict:
+        """A type's choices, by is_notice's precedence."""
+        keys = ([key(typ, subtype), f"*/{subtype}"] if subtype else []) + [typ]
+        return self.notice_choice(next((k for k in keys if k in self.notice_choices), typ))
 
     def is_notice(self, typ: str, subtype: str = "", emergency: bool = False) -> bool:
         """The three kinds of event, decided here: an emergency; a notice (True: nobody responds to it, shown apart from
@@ -850,6 +866,11 @@ def build(d: dict, where: str, path: str | Path = "") -> Lists:
 
     event_class = rules("event_class", CLASSES)
     event_notice = rules("event_notice", NOTICE_CLASSES)
+    notice_choices = dict(d.get("notice_choices") or {})
+    for k, v in notice_choices.items():
+        if not (isinstance(v, dict) and set(v) <= set(NOTICE_CHOICE) and isinstance(v.get("stays", False), bool)
+                and v.get("about", "building") in NOTICE_ABOUT):
+            raise ListsError(f"{where}: notice_choices[{k!r}]: stays true or false, about one of {', '.join(NOTICE_ABOUT)}")
 
     for i, s in enumerate(statuses):
         if s.get("role", "") not in ("",) + ROLES:
@@ -1031,7 +1052,7 @@ def build(d: dict, where: str, path: str | Path = "") -> Lists:
         aliases.setdefault(t.lower(), t)
 
     return Lists(event_types=types, event_subtypes=subtypes, type_subtypes=type_subtypes, dispositions=dispositions,
-                 received_via=received, event_class=event_class, event_notice=event_notice, unit_statuses=statuses, event_statuses=event_statuses,
+                 received_via=received, event_class=event_class, event_notice=event_notice, notice_choices=notice_choices, unit_statuses=statuses, event_statuses=event_statuses,
                  unit_kinds=tuple({"id": k["id"], "label": str(k.get("label") or k["id"]), "attach_only": bool(k.get("attach_only")),
                                    "by_name": bool(k.get("by_name"))} for k in kinds),
                  unit_boards=tuple(boards), units=units, spoken=dict(spoken), run_cards=tuple(cards),

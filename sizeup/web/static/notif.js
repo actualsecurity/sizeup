@@ -92,7 +92,7 @@ window.Notif = (() => {
     const n = inc && inc.notice && inc.notice_info;
     show(box, !!n);
     if (!n) { box._sig = ""; return; }
-    const rest = n.until_at ? left(n.until_at, serverNow()) : "No end time given";
+    const rest = !n.until_at ? "No end time given" : n.until_at <= serverNow() ? "Ended" : left(n.until_at, serverNow());
     const lines = said(inc), ask = !!n.ask && open && may("dispatch");
     const s = JSON.stringify([inc.id, rest, lines, ask]);
     if (box._sig === s) return;

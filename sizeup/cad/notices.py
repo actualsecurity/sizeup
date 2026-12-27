@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import re
 import threading
+from dataclasses import replace
 from datetime import datetime
 
 from sizeup.cad import noticeread
+from sizeup.cad.lists import DEFAULT_NOTIF_KINDS
 from sizeup.cad.store import OPEN, TZ, CadError
 from sizeup.fence import FencedWrite
 from sizeup.logerr import kind as errkind
@@ -27,7 +29,16 @@ from sizeup.logerr import kind as errkind
 ASK_AFTER_S = 12 * 3600.0
 ASK_AGAIN_S = 24 * 3600.0                # after "Keep"
 AUTO = "Notice · auto"
-ALARM_KINDS = ("ALARM-OFF", "ALARM-TEST", "SPRINKLER")     # sub-types that are out with no end given
+OFFLINE_KINDS = ("ALARM-OFF", "ALARM-TEST", "SPRINKLER")   # what "back online" is said of
+# the kind the reader's words name (noticeread.py): its name and choices are the list's
+SAID_KINDS = {"Alarm offline": "ALARM-OFF", "System offline": "ALARM-OFF", "Offline": "ALARM-OFF",
+              "Alarm on test": "ALARM-TEST", "System on test": "ALARM-TEST", "On test": "ALARM-TEST",
+              "Sprinkler offline": "SPRINKLER", "Sprinkler on test": "SPRINKLER", "Hydrants OOS": "HYD-OOS",
+              "Road closure": "ROAD", "Water main": "WATER-MAIN", "Gas / utility work": "UTILITY",
+              "Drill / training": "TRAINING", "Coverage": "COVERAGE"}
+BUILT_IN = {k["code"]: k["name"] for k in DEFAULT_NOTIF_KINDS}
+# the county's categories and the general type: never a title unless Settings gave them a choice
+BARE = ("NOTIF", "NOTIF-PD", "FIRE", "CAD", "DRILL", "POLICE", "WATER")
 OFFLINE_NAME = re.compile(r"^(?:(?:Alarm|System|Sprinkler) (?:offline|on test)|Offline|On test)$")
 
 SCHEMA = """
@@ -35,9 +46,13 @@ CREATE TABLE IF NOT EXISTS notice_held (     -- the feed's close left it up (hol
   incident_id INTEGER PRIMARY KEY,
   after_event INTEGER NOT NULL            -- the last timeline entry then: a reopen after it is a person's say
 );
+CREATE TABLE IF NOT EXISTS notice_waits (    -- queued while PCFD dispatched: only a person takes it off the queue
+  incident_id INTEGER PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS notice_reads (
   incident_id INTEGER PRIMARY KEY,
   what TEXT NOT NULL DEFAULT '',          -- "Alarm offline" ('' : only an end was read)
+  code TEXT NOT NULL DEFAULT '',          -- the listed kind the words name, '' none
   tied INTEGER NOT NULL DEFAULT 1,        -- 0: about the department (coverage), not the building
   until REAL,                             -- as read
   open_ended INTEGER NOT NULL DEFAULT 0,  -- as read: out, no end time given
@@ -59,8 +74,12 @@ def day_time(at: float, now: float) -> str:
     return d.strftime("%H:%M" if days == 0 else "%a %H:%M" if 0 < days < 7 else "%m/%d %H:%M")
 
 
-def _still(what: str) -> str:
-    return "Still offline" if OFFLINE_NAME.match(what) else "Still on"
+def _offline(r: dict) -> bool:
+    return r["code"] in OFFLINE_KINDS or bool(OFFLINE_NAME.match(r["what"]))
+
+
+def _still(r: dict) -> str:
+    return "Still offline" if _offline(r) else "Still on"
 
 
 class Notices:
@@ -103,6 +122,14 @@ class Notices:
             return
         got = self.texts(inc)
         r = noticeread.read([(at, words) for at, words, _ in got], TZ)
+        code = SAID_KINDS.get(r.what, "") if r else ""
+        if not code and (r is None or r.what in ("", "Notice")):       # a kind an admin added, said by its name
+            said_in = " ".join(noticeread.normal(words) for _, words, _ in got)
+            mine = [k for k in self.cad.lists.notification_kinds if k["code"] not in BUILT_IN and not k.get("retired")
+                    and re.search(rf"\b{re.escape(k['name'].upper())}\b", said_in)]
+            if len(mine) == 1:
+                code = mine[0]["code"]
+                r = replace(r or noticeread.Read(), what=mine[0]["name"])
         if r is None:
             return
         src = got[r.by][2] if r.by >= 0 else ""
@@ -112,7 +139,7 @@ class Notices:
         now = self.cad.clock()
         others = self.up() if r.ended else {}
         up = self.up(iid).get(iid)                         # up now, by anything: a later "back online" closes it
-        if r.alarm and up is not None and up["what"] not in ("Notice", "Coverage") and not OFFLINE_NAME.match(up["what"]):
+        if r.alarm and up is not None and up["what"] not in ("Notice", "Coverage") and not _offline(up):
             return                                         # "alarm back online" ends no road closure or the like
         with self._lock:
             with self.store.tx() as db:
@@ -145,6 +172,7 @@ class Notices:
                 db.execute("INSERT OR REPLACE INTO notice_reads (incident_id, what, tied, until, open_ended, ended, since, "
                            "said, set_until, kept_by, kept_at, closing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (iid, *new, set_until, row["kept_by"] if row else "", row["kept_at"] if row else None, closing))
+                db.execute("UPDATE notice_reads SET code = ? WHERE incident_id = ?", (code, iid))
                 if r.ended:
                     self._end_others(db, inc, r.said, src, now, others)
 
@@ -154,7 +182,7 @@ class Notices:
         if not here:
             return
         for iid, n in up.items():
-            if iid == inc["id"] or not n["tied"] or not OFFLINE_NAME.match(n["what"]) or not n["bldg_key"] \
+            if iid == inc["id"] or not n["tied"] or not _offline(n) or not n["bldg_key"] \
                     or n["until_at"] not in (None, n["set_until"]) or (n["since"] or 0) > said \
                     or not self.cad.own_buildings.same(here, n["bldg_key"]):
                 continue
@@ -166,36 +194,58 @@ class Notices:
 
     def up(self, iid: int | None = None) -> dict[int, dict]:
         """{id: what is known of it} of the notices up now (iid: that one alone): every notice with its Until ahead,
-        whoever set it; with no Until, one read as out with no end given, one a dispatcher made by hand, and one whose
-        sub-type says the alarm is out. A later "back online" ends it, never over a person's Until."""
+        whoever set it; with no Until, one whose kind stays up until closed (or that its words say is out, where they
+        name no kind) and one a dispatcher made by hand. A later "back online" ends it, never over a person's Until."""
         now = self.cad.clock()
         rows = self.store.q(
             "SELECT i.id AS incident_id, i.type, i.subtype, i.emergency, i.until_at, i.bldg_key, i.source, i.created_at, "
-            "r.what AS said_what, r.tied, r.open_ended, r.ended, r.since, r.set_until, r.kept_at, k.kind, k.kind_by "
-            "FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN notif_incidents k ON "
-            "k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND (i.until_at > ? OR i.until_at IS NULL "
-            "AND (r.open_ended OR k.kind IN (SELECT value FROM json_each(?)) "
-            "OR i.source = 'manual' AND COALESCE(k.kind, '') NOT LIKE 'HYD-%'))"
-            + (" AND i.id = ?" if iid is not None else ""),
-            (now, json.dumps(ALARM_KINDS), *(() if iid is None else (iid,))))
+            "r.what AS said_what, r.code, r.tied, r.until AS said_until, r.open_ended, r.ended, r.since, r.set_until, "
+            "r.kept_at, k.kind, k.kind_by FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
+            "notif_incidents k ON k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND "
+            "(i.until_at IS NULL OR i.until_at > ?)" + (" AND i.id = ?" if iid is not None else ""),
+            (now, *(() if iid is None else (iid,))))
         rows = [r for r in rows if not r["ended"] or r["until_at"] not in (None, r["set_until"])]
         marks = [{"id": r["incident_id"], "type": r["type"], "subtype": r["subtype"], "emergency": r["emergency"]}
                  for r in rows]
-        self.store._mark_notices(marks)                    # one that became a call is no notice
+        self.store._mark_notices(marks)                    # one that became a call, or whose type no longer is one
         are = {m["id"] for m in marks if m["notice"]}
         out = {}
         for r in rows:
-            if r["incident_id"] in are:
-                what = self._what(r)
-                out[r["incident_id"]] = dict(r, what=what, since=r["since"] or r["created_at"],
-                                             tied=r["tied"] != 0 and r["kind"] != "COVERAGE" and what != "Coverage")
+            if r["incident_id"] not in are:
+                continue
+            code, what = self._named(r)
+            L = self.cad.lists
+            choice = L.notice_choice(f"kind:{code}") if code else L.event_choice(r["type"], r["subtype"] or "")
+            if r["until_at"] is None:
+                if r["source"] == "manual":                # theirs to close; hydrants have their own hold
+                    keep = choice["stays"] or not code.startswith("HYD")
+                else:                                      # (a time read and then taken off is not "none given")
+                    keep = (choice["stays"] and r["said_until"] is None) or (not code and bool(r["open_ended"]))
+                if not keep:
+                    continue
+            tied = choice["about"] == "building" and (bool(code) or r["tied"] != 0)
+            out[r["incident_id"]] = dict(r, code=code, what=what, since=r["since"] or r["created_at"], tied=tied)
         return out
 
-    def _what(self, r: dict) -> str:
-        """Never a guess, never the county's category (FIRE, CAD...): a person's sub-type, then what the comments say,
-        then a rule's sub-type, else "Notice"."""
-        kind = self.cad.lists.name("notification_kinds", r["kind"]) if r["kind"] and r["kind"] != "OTHER" else ""
-        return (kind if r["kind_by"] else "") or r["said_what"] or kind or "Notice"
+    def _named(self, r: dict) -> tuple[str, str]:
+        """(the listed kind, the words to show). Never a guess, never the county's category: a person's sub-type, then
+        what the comments say, then a rule's sub-type, then the type's or sub-type's own name, else "Notice"."""
+        L = self.cad.lists
+        listed = {k["code"]: k["name"] for k in L.notification_kinds}
+        kind = r["kind"] if r["kind"] and r["kind"] != "OTHER" and r["kind"] in listed else ""
+        if kind and r["kind_by"]:
+            return kind, listed[kind]
+        said = r["said_what"] or ""
+        if said and said != "Notice":
+            code = (r["code"] or "") if (r["code"] or "") in listed else ""
+            own = code and (code not in BUILT_IN or said == BUILT_IN[code])     # else a narrower wording of it
+            return code, listed[code] if own else said
+        if kind:
+            return kind, listed[kind]
+        t, s = r["type"], r["subtype"] or ""
+        if s and (s not in BARE or f"{t}/{s}" in L.notice_choices or f"*/{s}" in L.notice_choices):
+            return "", L.name("event_subtypes", s)
+        return "", "Notice" if t in BARE and t not in L.notice_choices else L.name("event_types", t)
 
     def why_held(self, iid: int, at: float | None = None) -> str:
         """Why the county's close leaves it open ("until 18:00", "(no end time given)"), '' when nothing does."""
@@ -219,12 +269,14 @@ class Notices:
             self.cad.log(f"CAD: notices: {errkind(e)}")
 
     def _decorate(self, incs: list[dict]) -> None:
-        up = self.up()
+        up, over, now = self.up(), self.over(), self.cad.clock()
+        for inc in incs:
+            if inc["id"] in over:
+                inc["notice_info"] = self._ended_info(over[inc["id"]], now)
         if not up:
             return
         self.cad.addrs.key_open()                          # a call just made: its building now
         up = self.up()
-        now = self.cad.clock()
         opened = [i for i in incs if i.get("status") in OPEN]
         keys = {r["id"]: r["bldg_key"] for r in self.store.q(
             "SELECT id, bldg_key FROM incidents WHERE id IN (SELECT value FROM json_each(?))",
@@ -235,7 +287,7 @@ class Notices:
                 inc["notice_info"] = self._info(mine, now)
                 asked, wait = (mine["kept_at"], ASK_AGAIN_S) if mine["kept_at"] else (mine["since"], ASK_AFTER_S)
                 if mine["until_at"] is None and now - asked >= wait:
-                    inc["notice_info"]["ask"] = _still(mine["what"]) + "?"
+                    inc["notice_info"]["ask"] = _still(mine) + "?"
             here = keys.get(inc["id"])
             if not here:
                 continue
@@ -257,8 +309,8 @@ class Notices:
             if not (here and r["tied"] and r["bldg_key"] and self.cad.own_buildings.same(here, r["bldg_key"])):
                 continue
             what = r["what"]
-            same = (n if what == "Notice" else "sprinkler" if what.startswith("Sprinkler")
-                    else "alarm" if OFFLINE_NAME.match(what) else what)
+            same = (n if what == "Notice" else "sprinkler" if r["code"] == "SPRINKLER" or what.startswith("Sprinkler")
+                    else "alarm" if _offline(r) else r["code"] or what)
             end = lambda x: 0.0 if x["until_at"] is None else x["until_at"]     # a given time over none
             if same not in best or end(r) > end(best[same][1]):
                 best[same] = (n, r)
@@ -271,6 +323,29 @@ class Notices:
         with self.store.tx() as db:
             db.execute("INSERT OR IGNORE INTO notice_held (incident_id, after_event) SELECT ?, COALESCE(MAX(id), 0) "
                        "FROM events", (iid,))
+
+    def waits(self, iid: int) -> bool:
+        """This queued one was here while PCFD dispatched (noted now if it does): no time, feed or sweep dismisses it."""
+        if self.store.one("SELECT 1 AS x FROM notice_waits WHERE incident_id = ?", (iid,)):
+            return True
+        if self.cad.auto.mode() == "60control" or not self.store.notice(iid):
+            return False
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO notice_waits (incident_id) VALUES (?)", (iid,))
+        return True
+
+    def over(self) -> dict[int, dict]:
+        """{id: what is known of it} of the queued ones that wait though their time has passed."""
+        rows = self.store.q(
+            "SELECT i.id AS incident_id, i.type, i.subtype, i.until_at, r.what AS said_what, r.code, k.kind, k.kind_by "
+            "FROM notice_waits w JOIN "
+            "incidents i ON i.id = w.incident_id LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
+            "notif_incidents k ON k.incident_id = i.id WHERE i.status = 'queued' AND i.until_at <= ?", (self.cad.clock(),))
+        return {r["incident_id"]: dict(r, what=self._named(r)[1]) for r in rows if self.store.notice(r["incident_id"])}
+
+    def _ended_info(self, r: dict, now: float) -> dict:
+        return {"what": r["what"], "until_at": r["until_at"], "open_ended": False,
+                "title": f"{r['what']}, ended {day_time(r['until_at'], now)}"}
 
     def holds_queued(self, iid: int) -> str:
         """Why a queued notice the feed closed is not dismissed: it is out (why_held), or its Until, a person's too, is
@@ -309,11 +384,11 @@ class Notices:
         self._turn(now)
         for r in self.store.q("SELECT i.id, i.status, i.until_at, r.ended, r.closing, r.what FROM incidents i LEFT JOIN "
                               "notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
-                              "AND (r.incident_id IS NOT NULL OR i.until_at <= ?)", (now,)):
+                              "AND (r.incident_id IS NOT NULL OR i.until_at IS NOT NULL)"):
             iid = r["id"]
             passed = r["until_at"] is not None and r["until_at"] <= now
             if r["status"] == "queued":
-                if (r["ended"] or passed) and self._closed_in_feed(iid) and self.store.notice(iid):
+                if not self.waits(iid) and (r["ended"] or passed) and self._closed_in_feed(iid) and self.store.notice(iid):
                     self.store.dismiss(iid, AUTO, "back online" if r["ended"] else "until passed")
             elif r["closing"] or r["until_at"] is None and self._let_go(iid):
                 self._close(iid)
@@ -322,7 +397,8 @@ class Notices:
         """A notice's time comes, or at midnight "until Mon 08:00" becomes "until 08:00", with nothing written: when what
         is up or what it is called changed, the change counter is moved, so the console's state is built again and the
         phones hear of it (the change log follows store.state_rev)."""
-        up = sorted((n, self._info(r, now)["title"]) for n, r in self.up().items())
+        up = sorted([(n, self._info(r, now)["title"]) for n, r in self.up().items()]
+                    + [(n, self._ended_info(r, now)["title"]) for n, r in self.over().items()])
         was, self._said_up = self._said_up, up
         if was is not None and was != up:
             with self.store.lock:
@@ -363,7 +439,7 @@ class Notices:
                 db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
                 db.execute("UPDATE notice_reads SET kept_by = ?, kept_at = ? WHERE incident_id = ?",
                            (op or "?", self.cad.clock(), iid))
-                self.store._event(db, iid, "edit", f"{_still(r['what'])}: kept", op, at=self.cad.clock())
+                self.store._event(db, iid, "edit", f"{_still(r)}: kept", op, at=self.cad.clock())
         elif self.store.incident(iid)["status"] == "queued":
             self.cad.dismiss(iid, {"operator": op, "reason": "no longer offline"})
         else:

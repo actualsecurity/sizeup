@@ -3365,6 +3365,8 @@ class Sources:
         notices = getattr(self.cad, "notices", None)
         if touched:
             return False
+        if notices is not None and notices.waits(iid):                 # PCFD dispatching: a person takes it off
+            return False
         if notices is not None and notices.holds_queued(iid):          # still out: it stays up (notices.py)
             notices.stays(iid, label)
             return False

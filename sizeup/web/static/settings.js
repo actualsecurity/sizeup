@@ -1123,6 +1123,18 @@ function sLists(panel) {
   if (points) sAddrMapShown();
 }
 
+// A notice kind's two choices (lists.py NOTICE_CHOICE): a notification sub-type's row, and a type's Notice rule
+function sChoices(key) {
+  const d = S.data.notice_choices || { set: {}, defaults: {}, choice: { stays: false, about: "building" }, about: [] };
+  const now = d.set[key] || d.defaults[key] || d.choice;
+  const post = (change) => sPost("notice_choices", { action: "set", key, ...change }, `${key} changed`);
+  const [lab, cb] = sCheck("Stays up until closed", now.stays, "With no end time: up until closed here or said to be over");
+  cb.addEventListener("change", () => post({ stays: cb.checked }));
+  const about = sSelect(d.about.map((a) => [a, `About: ${a}`]), now.about, (v) => post({ about: v }), "About");
+  about.title = "Building: shown on other calls at the address";
+  return [lab, about];
+}
+
 function sListTable(sec) {
   const d = S.data.lists[sec];
   const title = S.data.titles[sec];
@@ -1258,6 +1270,7 @@ function sItemRow(sec, x, i, n) {
     const flag = x.role === "oos" ? "unavailable" : x.role === "free" ? "available" : "committed";
     li.append(el("span", `chip s-flag ${flag}`, flag));
   }
+  if (sec === "notification_kinds" && !deleted) li.append(...sChoices(`kind:${x.code}`));
   if (sec === "location_qualifiers") {
     const short = sInput(x.short || "", 12, "Short", (v) => { if (v && v !== x.short) edit({ short: v }, "short form changed"); }, "s-qshort");
     short.title = "As the text shows it: IFO 12 Sample St";
@@ -1445,7 +1458,8 @@ function sClassRules() {
       });
       li.append(sSelect([["emergency", "Emergency"], ["non-emergency", "Non-emergency"]], cls,
         (v) => sPost("event_class", { action: "set", key, value: v }, `${key}: ${v}`), "Class"),
-      lab, sState(edited.length ? "edited" : "default"), el("span", "spacer"),
+      lab, ...(!never && notice === "notice" ? sChoices(key) : []), sState(edited.length ? "edited" : "default"),
+      el("span", "spacer"),
       sBtn("Remove", "Next rule applies", () => sRulePosts(posts(on, "remove"), `${key} removed`), "danger-quiet"));
       if (edited.length) li.append(sBtn("Reset", "", () => sRulePosts(posts(edited, "reset"), `${key} reset`)));
     }

@@ -278,7 +278,7 @@ def read(comments, tz) -> Read | None:
             units = bool(UNIT_WORDS.search(f"{normal(text)} "))
         elif time == "open" or (kind and kind != "coverage" and until is None and not open_ended):
             until, open_ended, changed, by = None, True, said, i      # no time, or one that can't be settled
-    if not state and not ended and until is None:
+    if not state and not ended and until is None and not topics:
         return None
     what = _name(state, subject, topics)
     tied = state != "coverage" and not (units and not state and not topics)

@@ -97,7 +97,7 @@ def test_a_comment_that_comes_later(rig, when):
     assert got["status"] == "pending" and got["until_at"] == until
 
 
-def test_pcfd_mode_leaves_it_in_the_queue_until_its_time(rig):
+def test_pcfd_mode_leaves_it_in_the_queue(rig):
     rig.mode("pcfd")
     until, words = later(rig, 3)
     n = put(rig, comments=(f"ALARM OFFLINE UNTIL {words}",))
@@ -105,7 +105,7 @@ def test_pcfd_mode_leaves_it_in_the_queue_until_its_time(rig):
     assert inc(rig, n)["status"] == "queued" and inc(rig, n)["notice_info"]["until_at"] == until
     rig.clock.t = until + 1
     tick(rig)
-    assert rig.cad.store.incident(n)["status"] == "dismissed"
+    assert rig.cad.store.incident(n)["status"] == "queued"       # past its time: a person's to clear
 
 
 def test_a_notice_that_says_nothing_of_the_kind_goes_with_the_county_as_before(rig):
@@ -116,7 +116,7 @@ def test_a_notice_that_says_nothing_of_the_kind_goes_with_the_county_as_before(r
     rig.mode("pcfd")
     m = put(rig, "N2", "30 Example Ave", comments=("CREW THERE UNTIL 6",))
     county_close(rig, "N2")
-    assert rig.cad.store.incident(m)["status"] == "dismissed"
+    assert rig.cad.store.incident(m)["status"] == "queued"       # PCFD dispatching: a person's
 
 
 def test_a_regular_call_is_never_touched(rig):
@@ -694,3 +694,136 @@ def test_the_countys_later_time_extends_a_hand_made_one_it_joins_and_never_short
 def test_a_hydrant_notice_with_no_time_keeps_its_own_hold_and_name(rig):
     n, _ = by_hand(rig, "pcfd", kind="HYD-OOS", hours=0)
     assert "notice_info" not in inc(rig, n)
+
+
+# -- queued while PCFD dispatches: it waits for a person ---------------------------------------------------------------------
+
+def queued_under_pcfd(rig, when):
+    until, words = later(rig, 3)
+    if when == "came in":
+        rig.mode("pcfd")
+        n = put(rig, comments=(f"ALARM OFFLINE UNTIL {words}",))
+    else:                                                    # came in under 60 Control, the county closed it under PCFD
+        n = put(rig, comments=(f"ALARM OFFLINE UNTIL {words}",))
+        rig.mode("pcfd")
+        county_close(rig)
+    tick(rig)
+    return n, until, words
+
+
+@pytest.mark.parametrize("when", ["came in", "closed"])
+@pytest.mark.parametrize("then", ["pcfd", "60control"])
+def test_a_queued_one_under_pcfd_stays_until_a_person_clears_it(rig, when, then):
+    n, until, words = queued_under_pcfd(rig, when)
+    assert inc(rig, n)["status"] == "queued"
+    call = put(rig, "C1", ADDR, typ="ALARM/COMM")
+    assert inc(rig, call)["place_notices"]
+    rig.mode(then)
+    if when == "came in":
+        county_close(rig)
+    rig.clock.t = until + 1
+    before = rig.cad.store.state_rev
+    tick(rig)
+    got = inc(rig, n)
+    assert got["status"] == "queued"
+    assert got["notice_info"] == {"what": "Alarm offline", "title": f"Alarm offline, ended {words[:2]}:{words[2:]}",
+                                  "until_at": until, "open_ended": False}
+    assert "place_notices" not in inc(rig, call) and rig.cad.store.state_rev != before
+    for x in answers(rig, n)[n]:
+        assert x["notice_info"]["title"] == got["notice_info"]["title"]
+    rig.cad.dismiss(n, {"operator": "Lt. Test"})
+    assert rig.cad.store.incident(n)["status"] == "dismissed"
+
+
+# -- the kinds and their two choices are Settings' (Settings > Lists), not the code's ------------------------------------
+
+def post(rig, section, **body):
+    return rig.cad.settings.post(section, {"operator": "Lt. Test", **body})
+
+
+def add_kind(rig, code="ELEVATOR", name="Elevator out"):
+    post(rig, "notification_kinds", action="add", code=code, item={"name": name})
+
+
+def choose(rig, key, **choice):
+    post(rig, "notice_choices", action="set", key=key, **choice)
+
+
+def test_an_added_kind_is_named_by_its_own_name_and_starts_as_no_and_building(rig):
+    add_kind(rig)
+    n, until = by_hand(rig, "pcfd", kind="ELEVATOR")
+    assert title_of(rig, n) == f"Elevator out until {hm(rig, until)}"
+    assert inc(rig, fire(rig))["place_notices"]
+    assert rig.cad.lists.notice_choice("kind:ELEVATOR") == {"stays": False, "about": "building"}
+
+
+def test_an_added_subtype_ticked_notice_names_it(rig):
+    post(rig, "event_subtypes", action="add", code="ELEV", item={"name": "Elevator out"})
+    post(rig, "type_subtypes", action="set", type="SERVICE", subtypes=["ELEV"])
+    post(rig, "event_class", action="set", key="SERVICE/ELEV", value="non-emergency")
+    post(rig, "event_notice", action="set", key="SERVICE/ELEV", value="notice")
+    until, hhmm = later(rig, 3)
+    n = put(rig, typ="SERVICE/ELEV", comments=(f"UNTIL {hhmm}",))
+    county_close(rig)
+    assert title_of(rig, n) == f"Elevator out until {hm(rig, until)}"
+    choose(rig, "SERVICE/ELEV", about="department")
+    assert "place_notices" not in inc(rig, fire(rig))
+
+
+def test_a_rename_reaches_the_titles_the_comments_name_too(rig):
+    until, hhmm = later(rig, 3)
+    n = put(rig, typ="NOTIF/FIRE", comments=(f"ROAD CLOSED UNTIL {hhmm}",))
+    county_close(rig)
+    post(rig, "notification_kinds", action="edit", code="ROAD", item={"name": "Street shut"})
+    assert title_of(rig, n) == f"Street shut until {hm(rig, until)}"
+
+
+@pytest.mark.parametrize("about, lines_", [("building", 1), ("street", 0), ("department", 0)])
+def test_about_changed_while_one_is_up(rig, about, lines_):
+    n, _ = by_hand(rig, "pcfd", kind="ROAD")
+    call = fire(rig)
+    choose(rig, "kind:ROAD", about=about)
+    assert len(inc(rig, call).get("place_notices", [])) == lines_ and len(rig.cad.notices.at_address(ADDR)) == lines_
+    assert inc(rig, n)["notice_info"]
+
+
+def test_stays_up_changed_while_the_countys_one_is_up(rig):
+    n = put(rig, typ="NOTIF/FIRE", comments=("ALARM OFFLINE",))
+    county_close(rig)
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "pending"
+    choose(rig, "kind:ALARM-OFF", stays=False)
+    tick(rig)
+    assert rig.cad.store.incident(n)["status"] == "closed"
+
+
+def test_stays_up_turned_on_holds_the_countys_one_with_no_time(rig):
+    choose(rig, "kind:ROAD", stays=True)
+    n = put(rig, typ="NOTIF/FIRE", comments=("ROAD CLOSED",))
+    county_close(rig)
+    assert title_of(rig, n) == "Road closure, no end time given"
+
+
+def test_unticked_as_notice_it_stops_at_once(rig):
+    n, _ = by_hand(rig, "pcfd", kind="ROAD")
+    call = fire(rig)
+    post(rig, "event_notice", action="set", key="NOTIF", value="call")
+    assert "notice_info" not in inc(rig, n) and "place_notices" not in inc(rig, call)
+
+
+def test_a_list_saved_before_the_update_gets_the_defaults(rig):
+    post(rig, "notification_kinds", action="edit", code="ALARM-OFF", item={"name": "Alarm offline"})   # as it was saved
+    add_kind(rig)
+    L = rig.cad.lists
+    assert L.notice_choice("kind:ALARM-OFF") == {"stays": True, "about": "building"}
+    assert L.notice_choice("kind:COVERAGE") == {"stays": False, "about": "department"}
+    assert L.notice_choice("kind:ELEVATOR") == L.notice_choice("SERVICE/ELEV") == {"stays": False, "about": "building"}
+
+
+def test_the_choices_are_checked_and_shown(rig):
+    with pytest.raises(CadError):
+        choose(rig, "kind:ROAD", about="moon")
+    choose(rig, "kind:ROAD", about="street")
+    got = rig.cad.settings.page()["notice_choices"]
+    assert got["set"]["kind:ROAD"] == {"stays": False, "about": "street"}
+    assert got["defaults"]["kind:COVERAGE"]["about"] == "department"
