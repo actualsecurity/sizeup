@@ -1,0 +1,415 @@
+"""The county's close (sizeup/cad/automode.py "close"): in 60 Control mode it closes our call and releases everything on
+it, whoever put it there; in PCFD mode it does neither. Invented data only: a scripted feed, made-up places."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from sizeup.cad.sources import PAGING
+from tests.test_alarms import tx as alarm_tx
+from tests.test_auto_release import WHO, by_hand, own_call, status, steps, undo, wait
+from tests.test_early_accept import on_call, restart
+from tests.test_full_department import PC, R, full, run, two_towns
+from tests.test_incident_sources import T0
+
+pytestmark = pytest.mark.hand_dispatch_gate
+GONE = {"gone": True}
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return R(tmp_path)
+
+
+def county_close(rig, at=600, eid="A1", **kw):
+    rig.at(at)
+    rig.change_(eid, closed=True, times={"in_service": T0 + at - 10}, **kw)
+
+
+def county_opens(rig, at, eid="A1", **kw):
+    rig.at(at)
+    rig.feed.events[eid].times.pop("in_service", None)
+    rig.change_(eid, closed=False, **kw)
+
+
+def mixed(rig) -> int:
+    """R40 and E60 the county's, E62 a person's, E64 placed by its own radio, E61 a person's and en route."""
+    iid = own_call(rig)
+    rig.at(100)
+    rig.put_on(iid, "E62")
+    rig.put_on(iid, "E61", "RS")
+    rig.radio("307-r1-call_r1-t0", T0 + 120, "Engine 64 responding", rig="E64", unit="E64")
+    assert on_call(rig, iid) == ["E60", "E61", "E62", "E64", "R40"]
+    return iid
+
+
+def assignments(rig, iid):
+    return {a["name"]: a for a in rig.cad.full(iid)["assignments"]}
+
+
+def asks(rig, iid):
+    return [s["text"] for s in steps(rig, iid, "close?")]
+
+
+# -- everything comes off, whoever put it there ---------------------------------------------------------------------------
+
+
+def test_every_unit_on_it_is_released_and_one_undo_puts_all_back(rig):
+    iid = mixed(rig)
+    before = {n: rig.status(n) for n in on_call(rig, iid)}
+    county_close(rig)
+    assert status(rig, iid) == "closed" and rig.cad.store.incident(iid)["disposition"] == "COMPLETE"
+    assert on_call(rig, iid) == [] and not asks(rig, iid) and rig.cad.full(iid)["auto"]["close_pending"] is None
+    assert all(rig.status(n) == "AV" for n in before)
+    line = next(t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if t.startswith("Closed: "))
+    assert "in service" in line and all(n in line for n in before)
+    # the county's end time, no made-up on scene or return
+    for a in assignments(rig, iid).values():
+        assert a["cleared_at"] == T0 + 590 and a["onscene_at"] is None
+    undo(rig, iid, steps(rig, iid, "close")[0])
+    assert status(rig, iid) == "active" and on_call(rig, iid) == sorted(before)
+    assert {n: rig.status(n) for n in before} == before
+
+
+def test_a_person_moved_after_the_countys_time_still_comes_off(rig):
+    iid = own_call(rig)
+    rig.at(595)
+    by_hand(rig, "R40", "OL")
+    county_close(rig)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == [] and rig.status("R40") == "AV"
+
+
+def test_full_department_assumed_and_placeholder_come_off_and_go_back(rig):
+    full(rig)
+    rig.at(100)
+    county_close(rig)
+    iid = rig.iid()
+    assert status(rig, iid) == "closed" and rig.on_call() == []
+    undo(rig, iid, rig.step("close"))
+    assert rig.rigs() == sorted(PC)
+
+
+def test_a_question_waiting_from_before_goes_away(rig):
+    iid = own_call(rig)
+    rig.cad.auto._step(iid, "close?", "county", "County in service: close?", T0 + 50, ref="ask:units:1", own_event=True)
+    county_close(rig)
+    assert status(rig, iid) == "closed" and rig.cad.full(iid)["auto"]["close_pending"] is None
+
+
+def test_a_placeholder_also_on_another_call_keeps_that_one(rig):
+    rig.county(units=("DPT239",))
+    rig.at(50)
+    rig.county(units=("DPT239",), eid="B1", location="88 Invented Avenue")
+    a, b = rig.iid(), rig.iid("B1")
+    assert a != b and "DPT239" in on_call(rig, a) and "DPT239" in on_call(rig, b)
+    county_close(rig)
+    assert status(rig, a) == "closed" and "DPT239" in on_call(rig, b) and rig.status("DPT239") != "AV"
+
+
+# -- only a real close --------------------------------------------------------------------------------------------------------
+
+
+def test_dropped_off_the_list_asks_and_releases_nothing(rig):
+    iid = own_call(rig)
+    rig.at(600)
+    rig.change_(closed=True, extra=GONE)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
+    assert [t for t in asks(rig, iid) if "no longer lists it" in t] and len(asks(rig, iid)) == 1
+    rig.at(700)
+    rig.change_(comments=((T0 + 690, "still here"),))
+    assert len(asks(rig, iid)) == 1 and status(rig, iid) == "active"
+    county_opens(rig, 800, extra={})
+    county_close(rig, 900, extra={})
+    assert status(rig, iid) == "closed"
+
+
+def test_gone_then_listed_closed_is_a_real_close(rig):
+    iid = own_call(rig)
+    rig.at(600)
+    rig.change_(closed=True, extra=GONE)
+    county_close(rig, 900, extra={})
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+
+
+def test_a_failed_read_or_an_empty_one_closes_nothing(rig):
+    iid = own_call(rig)
+    rig.feed.outage(raise_=True)
+    wait(rig, 1500)
+    rig.feed.recover()
+    rig.feed.events.clear()
+    wait(rig, 1500)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
+
+
+def test_first_seen_over_is_asked_and_a_missed_end_closes(rig):
+    iid = own_call(rig)
+    rig.at(100)
+    rig.put_on(iid, "E62")
+    restart(rig)                                            # the hub down; the county ended it meanwhile
+    county_close(rig, 3 * 3600)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+
+
+def test_another_report_first_seen_over_is_only_asked(rig):
+    iid = own_call(rig)
+    auto = rig.cad.auto
+    assert auto._seen_open(iid, "county", {"event_id": "A1", "times": {"dispatched": T0}})
+    assert not auto._seen_open(iid, "county", {"event_id": "Z9", "closed": True,
+                                               "times": {"dispatched": T0, "in_service": T0 + 50}})
+
+
+# -- reopened -----------------------------------------------------------------------------------------------------------------
+
+
+def test_reopened_by_a_person_only_a_newer_close_closes_again(rig):
+    iid = own_call(rig)
+    county_close(rig)
+    rig.at(700)
+    rig.cad.reopen(iid, WHO)
+    rig.put_on(iid, "E62")
+    rig.at(720)
+    rig.change_(comments=((T0 + 710, "more"),))
+    wait(rig, 300)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E62"]
+    county_opens(rig, 1100)
+    county_close(rig, 1300)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+
+
+def test_reopened_by_a_person_a_later_in_service_time_closes(rig):
+    iid = own_call(rig)
+    county_close(rig)
+    rig.at(700)
+    rig.cad.reopen(iid, WHO)
+    county_close(rig, 900)
+    assert status(rig, iid) == "closed"
+
+
+def test_the_county_showing_it_open_again_reopens_it_once(rig):
+    iid = own_call(rig)
+    county_close(rig)
+    county_opens(rig, 700)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
+    county_close(rig, 900)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+    county_opens(rig, 1000)
+    assert status(rig, iid) == "closed"
+
+
+def test_the_county_showing_it_open_again_never_undoes_a_persons_close(rig):
+    iid = own_call(rig)
+    rig.cad.close(iid, {"disposition": "COMPLETE", **WHO})
+    county_close(rig)
+    county_opens(rig, 700)
+    assert status(rig, iid) == "closed"
+
+
+# -- two towns --------------------------------------------------------------------------------------------------------------
+
+
+def test_two_towns_only_every_run_over_closes(rig):
+    iid = two_towns(rig, ("R40",), ("E60",))
+    rig.put_on(iid, "E62")
+    county_close(rig, 600, "C1")
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "E62"]
+    county_close(rig, 900, "C2")
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+
+
+def test_two_towns_a_run_that_dropped_off_releases_nothing_and_never_closes_alone(rig):
+    iid = two_towns(rig, ("R40",), ("E60",))
+    rig.at(600)
+    rig.change_("C1", closed=True, extra=GONE)
+    assert on_call(rig, iid) == ["E60", "R40"]
+    county_close(rig, 900, "C2")
+    assert status(rig, iid) == "active" and "R40" in on_call(rig, iid)
+    assert any("no longer lists it" in t for t in asks(rig, iid))
+
+
+# -- PCFD dispatching -----------------------------------------------------------------------------------------------------
+
+
+def test_pcfd_mode_never_closes_releases_or_asks(rig):
+    iid = mixed(rig)
+    rig.mode("pcfd")
+    county_close(rig)
+    wait(rig, 1500)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "E61", "E62", "E64", "R40"] and not asks(rig, iid)
+
+
+def test_closed_in_pcfd_mode_is_not_closed_later_by_the_old_close(rig):
+    iid = mixed(rig)
+    rig.mode("pcfd")
+    county_close(rig)
+    rig.at(700)
+    rig.mode("60control")
+    rig.change_(comments=((T0 + 690, "more"),))
+    restart(rig)
+    wait(rig, 1500)
+    assert status(rig, iid) == "active" and len(on_call(rig, iid)) == 5 and not asks(rig, iid)
+    county_opens(rig, 3000)
+    county_close(rig, 3200)                                 # a new close, under 60 Control
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+
+
+def test_a_call_begun_under_60_control_closed_under_it_after_a_spell_of_pcfd(rig):
+    iid = mixed(rig)
+    rig.mode("pcfd")
+    rig.at(200)
+    rig.mode("60control")
+    county_close(rig)
+    assert status(rig, iid) == "closed"
+
+
+def test_a_call_begun_in_pcfd_mode_stays_a_persons(rig):
+    rig.mode("pcfd")
+    rig.county(units=("R40",))
+    iid = rig.iid()
+    rig.cad.accept(iid, {"type": "STRU", **WHO})
+    rig.put_on(iid, "E62")
+    rig.at(100)
+    rig.mode("60control")
+    county_close(rig)
+    wait(rig, 1500)
+    assert status(rig, iid) == "active" and "E62" in on_call(rig, iid) and not asks(rig, iid)
+
+
+def test_a_mode_that_cant_be_read_does_nothing(rig):
+    iid = mixed(rig)
+    rig.cad.store.db.execute("INSERT OR REPLACE INTO settings_overrides (section, key, value, updated_at, operator) VALUES "
+                             "('dispatch_mode', 'mode', 'not json', 0, '')")
+    county_close(rig)
+    assert status(rig, iid) == "active" and {"E61", "E62", "E64"} <= set(on_call(rig, iid)) and not asks(rig, iid)
+
+
+# -- questions pending at the update --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("why", ["closed", "open", "gone", "pcfd"])
+def test_a_question_pending_at_the_update(rig, why):
+    iid = own_call(rig)
+    rig.put_on(iid, "E62")
+    if why != "open":
+        rig.feed.change("A1", closed=True, extra=GONE if why == "gone" else {},
+                        times={} if why == "gone" else {"in_service": T0 + 500})
+        data = json.dumps(rig.feed.events["A1"].as_dict())  # processed by the hub as it was before this rule
+        rig.cad.store.db.execute("UPDATE source_reports SET data = ? WHERE source != ? AND ref = 'A1'", (data, PAGING))
+        rig.cad.store.db.execute("UPDATE auto_incidents SET seen = ? WHERE incident_id = ?", (data, iid))
+        rig.cad.store.db.execute("ALTER TABLE auto_incidents DROP COLUMN ended")         # the hub before the update
+    rig.cad.auto._step(iid, "close?", "county", "County in service: close? (still on it: E62)", T0 + 500, ref=str(T0 + 500),
+                       own_event=True)
+    if why == "pcfd":
+        rig.mode("pcfd")
+    restart(rig)
+    for _ in range(8):
+        rig.at(rig.clock.t - T0 + 10)
+        rig.tick()
+    closed = why == "closed"
+    assert status(rig, iid) == ("closed" if closed else "active")
+    if why == "pcfd":
+        rig.mode("60control")
+        wait(rig, 200)
+        assert status(rig, iid) == "active"
+
+
+# -- an emergency on it ----------------------------------------------------------------------------------------------------
+
+
+def test_an_active_emergency_stays_up_for_a_person(rig):
+    iid = own_call(rig)
+    rig.at(100)
+    a = rig.cad.alarms.on_traffic(alarm_tx("em-1", source="Fire/EMS 15", talkgroup=307, rig="R40", unit="R40",
+                                           radio_id="2391001", emergency=True, at=rig.clock.t))
+    assert a["incident_id"] == iid
+    county_close(rig)
+    assert status(rig, iid) == "closed"
+    assert [x["id"] for x in rig.cad.state()["alarms"]["open"]] == [a["id"]]            # the banner
+    rig.cad.alarms.acknowledge(a["id"], WHO)
+    assert [x["id"] for x in rig.cad.alarms.unresolved()] == [a["id"]]                  # the app, until All clear
+    rig.cad.alarms.all_clear(a["id"], WHO)
+    assert rig.cad.alarms.unresolved() == []
+
+
+def test_a_close_applied_before_the_update_is_never_applied_again(rig):
+    iid = mixed(rig)
+    rig.mode("pcfd")
+    county_close(rig)
+    rig.cad.store.db.execute("ALTER TABLE auto_incidents DROP COLUMN ended")
+    restart(rig)
+    rig.mode("60control")
+    rig.change_(comments=((T0 + 690, "more"),))
+    wait(rig, 200)
+    assert status(rig, iid) == "active" and len(on_call(rig, iid)) == 5
+
+
+# -- held open: a notice up until its time ----------------------------------------------------------------------------------
+
+
+def notice(rig, until=None, units=("E60",), **kw) -> int:
+    rig.county(units=units, kind="NOTIF", **kw)
+    iid = rig.iid()
+    if until is not None:
+        rig.cad.update(iid, {"until_at": T0 + until, **WHO})
+    assert status(rig, iid) in ("pending", "active")
+    return iid
+
+
+def held_lines(rig, iid):
+    return [e["text"] for e in rig.cad.full(iid)["events"] if "kept open" in e["text"]]
+
+
+def test_a_notice_with_its_until_ahead_stays_up_and_the_until_closes_it(rig):
+    iid = notice(rig, until=4 * 3600)
+    rig.put_on(iid, "E62")                                  # sent: the Until still closes it afterwards
+    county_close(rig, 60)
+    assert status(rig, iid) in ("pending", "active") and on_call(rig, iid) == [] and not asks(rig, iid)
+    assert rig.status("E62") == "AV" and len(held_lines(rig, iid)) == 1 and "kept open until " in held_lines(rig, iid)[0]
+    rig.at(90)
+    rig.change_(comments=((T0 + 80, "still out"),))
+    rig.put_on(iid, "E64")                                  # put on since: the same close never takes it off
+    rig.change_(comments=((T0 + 80, "still out"), (T0 + 85, "more")))
+    assert on_call(rig, iid) == ["E64"] and len(held_lines(rig, iid)) == 1
+    by_hand(rig, "E64")
+    rig.at(4 * 3600 + 60)
+    rig.cad.expire_until()
+    assert status(rig, iid) == "closed"
+
+
+@pytest.mark.parametrize("until", [None, 300])
+def test_a_notice_with_no_until_or_a_past_one_is_closed(rig, until):
+    iid = notice(rig, until=until)
+    county_close(rig, 600)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == [] and not held_lines(rig, iid)
+
+
+def test_a_regular_call_with_an_until_is_closed(rig):
+    iid = own_call(rig)
+    rig.cad.update(iid, {"until_at": T0 + 4 * 3600, **WHO})
+    county_close(rig)
+    assert status(rig, iid) == "closed"
+
+
+def test_an_until_taken_off_lets_the_countys_close_through(rig):
+    iid = notice(rig, until=4 * 3600)
+    county_close(rig, 60)
+    rig.cad.update(iid, {"until_at": None, **WHO})
+    rig.at(90)
+    rig.change_(comments=((T0 + 80, "done"),))
+    assert status(rig, iid) == "closed"
+
+
+def test_a_notice_that_drops_off_the_list_is_not_asked_while_held(rig):
+    iid = notice(rig, until=4 * 3600)
+    rig.at(60)
+    rig.change_(closed=True, extra=GONE)
+    assert not asks(rig, iid) and "no longer lists it: kept open until" in held_lines(rig, iid)[0]
+
+
+def test_a_notice_in_pcfd_mode_is_left_alone(rig):
+    iid = notice(rig, until=4 * 3600)
+    rig.put_on(iid, "E62")
+    rig.mode("pcfd")
+    county_close(rig, 60)
+    assert status(rig, iid) in ("pending", "active") and "E62" in on_call(rig, iid) and not held_lines(rig, iid)

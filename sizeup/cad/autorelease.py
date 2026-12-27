@@ -25,7 +25,8 @@ RELEASE. Each one a step of its own on the timeline, with its source and its und
 CLOSE, COMPLETE, with one undo (_do_close), from stored times on the sources' ticker. Only when every rig that was on the
 call is accounted for and nothing contradicts it; else asked, or nothing:
     mutual aid the last of our units off (by the above or by hand) and none on, assumed ones too, for MA_CLOSE_S
-    our own    at the county's in service (automode._close). When the county never says it: OWN_CLOSE_S after the last
+    our own    at the county's in service (automode._close: at once, everything on it released, whatever else this head
+               says; a mutual aid call too). When the county never says it: OWN_CLOSE_S after the last
                unit was freed by the radio or the feed and after the last transmission on the call, no outside unit on it
     asked      "close?", one click, after the same quiet time, when not sure: an open county report still lists a unit of
                ours with no in-service time; only assumed rigs or a placeholder are left; a person took the last unit off
@@ -633,6 +634,10 @@ class AutoRelease:
         except Exception as e:  # noqa: BLE001 - the console is shown whatever this does
             self.auto.log(f"CAD: automatic close: {type(e).__name__}")
             return False
+
+    def settled(self) -> bool:
+        """SETTLE_S of sweeping since a start, a takeover or a stall."""
+        return self._swept is not None and self._swept - self._since >= SETTLE_S
 
     def sweep(self) -> None:
         """Under AutoDispatch's lock, on the sources' ticker and after anything that may change a call."""

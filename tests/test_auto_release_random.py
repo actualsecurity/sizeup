@@ -32,6 +32,7 @@ class Run:
     def __init__(self, tmp_path, seed):
         self.r, self.rig, self.log, self.t, self.n = random.Random(seed), R(tmp_path), [], 0.0, 0
         self.closed, self.wrong = [], []
+        self.county = {"closed": 0, "pcfd": 0}
         self.rig.cad.source_rows = lambda: ROWS
         self.guard()
 
@@ -59,6 +60,24 @@ class Run:
                 self.closed.append(iid)
             return real(iid, t, op, label, released, source, text)
         auto._do_close = close
+        end, listed = auto._end_call, auto._release_listed
+
+        def county_may(what, iid):                  # the county's close: 60 Control only, and only a real one
+            if auto.mode() != "60control":
+                self.wrong.append((what, "in PCFD mode"))
+            d = auto._best(iid)[0] or {}
+            if not auto._ended(d):
+                self.wrong.append((what, "the county never closed it", d.get("closed"), d.get("times")))
+
+        def end_call(iid, t, op, source, text, released=(), why=""):
+            if why:                                  # (the county's close itself; a question's or a timer's has none)
+                county_may("closed", iid)
+            return end(iid, t, op, source, text, released, why)
+
+        def release_listed(iid, t, op, label, names):
+            county_may("released", iid)
+            return listed(iid, t, op, label, names)
+        auto._end_call, auto._release_listed = end_call, release_listed
 
     def to(self, dt):
         self.t += dt
@@ -193,3 +212,87 @@ def test_the_random_orders_reach_the_timed_close_and_the_question(tmp_path):
         closes += len(run.closed)
         asks += run.rig.cad.store.one("SELECT COUNT(*) AS n FROM auto_steps WHERE kind = 'close?' AND source = ?", (TIMED,))["n"]
     assert closes >= 3 and asks >= 3, (closes, asks)
+
+
+def on_it(rig, iid):
+    return sorted(x["name"] for x in rig.cad.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
+                                                     "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,)))
+
+
+def county_step(run, iid, what):
+    """The county's side of the close, and a person's and the mode's around it. After a real close applied in 60
+    Control mode nothing is on the call and it is closed; in PCFD mode it changes nothing."""
+    rig, auto = run.rig, run.rig.cad.auto
+    ev = rig.feed.events.get("A1")
+    if ev is None:
+        return
+    run.log.append((round(run.t), what))
+    if what == "switch":
+        rig.mode("pcfd" if auto.mode() == "60control" else "60control")
+    elif what == "reopen":
+        try:
+            rig.cad.reopen(iid, WHO)
+        except Exception as e:  # noqa: BLE001 - not closed
+            run.log.append(str(e))
+    elif what == "opens":
+        ev.times.pop("in_service", None)
+        rig.change_(closed=False, extra={})
+    elif what == "gone":
+        before = (status(rig, iid), on_it(rig, iid))
+        if not ev.closed and "in_service" not in ev.times:
+            rig.change_(closed=True, extra={"gone": True})
+            after = (status(rig, iid), on_it(rig, iid))
+            assert after[0] == before[0] or after[0] != "closed", run.log
+    elif what == "close":
+        run.to(2)                                       # a time of its own
+        ev.times.pop("in_service", None)
+        rig.change_(closed=False, extra={})             # open, so what follows is a new close
+        before = (status(rig, iid), on_it(rig, iid))
+        run.to(3)
+        t = T0 + run.t - 1
+        row = auto._tracking(iid)
+        marked = auto._marked_at(iid, "close")
+        new = before[0] in ("pending", "active") and (row["ended"] is None or t > row["ended"]) \
+            and (marked is None or t > marked)
+        sixty = auto.mode() == "60control"
+        rig.change_(closed=True, times={"in_service": t})
+        run.county["closed" if sixty and new else "pcfd"] += not sixty or new
+        if not sixty:
+            assert (status(rig, iid), on_it(rig, iid)) == before, run.log
+        elif new:
+            assert status(rig, iid) == "closed" and on_it(rig, iid) == [], (on_it(rig, iid), run.log)
+    assert not run.wrong, (run.wrong, run.log)
+
+
+def county_run(tmp_path, seed):
+    run = Run(tmp_path, seed)
+    rig, r = run.rig, run.r
+    rig.county(units=r.choice([("DPT239",), ("DPT239", "R40"), ("R40", "2393", "E9901"), ("E60", "R40", "L31")]),
+               kind=r.choice(["ALARM/COMM", "MA/FIRE"]))
+    if r.random() < 0.7:
+        run.to(34)
+        rig.paged()
+    iid = rig.iid()
+    if status(rig, iid) == "queued":
+        rig.cad.accept(iid, {"type": "STRU", **WHO})
+    for _ in range(30):
+        if r.random() < 0.3:
+            county_step(run, iid, r.choice(["close", "close", "switch", "reopen", "opens", "gone"]))
+        else:
+            run.step(iid)
+        assert not run.wrong, (run.wrong, run.log)
+    return run
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_the_countys_close_is_the_last_word_only_under_60_control(tmp_path, seed):
+    county_run(tmp_path, 4000 + seed)
+
+
+def test_the_random_orders_reach_both_modes_closes(tmp_path):
+    reached = {"closed": 0, "pcfd": 0}
+    for seed in range(20):
+        (tmp_path / str(seed)).mkdir()
+        for k, n in county_run(tmp_path / str(seed), 4000 + seed).county.items():
+            reached[k] += n
+    assert reached["closed"] >= 10 and reached["pcfd"] >= 10, reached

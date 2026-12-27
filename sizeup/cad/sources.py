@@ -146,7 +146,9 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
     closed     the feed closed an event (its in-service or cleared time): a queued incident only that event made, and
                nobody touched, is dismissed; any other gets the timeline line. A page's own card still queued for that
                call moves onto it and is dismissed (#365, _sweepable): untouched, no "possibly the same" note on
-               another open incident, and its page matched again now takes this incident, for the same call
+               another open incident, and its page matched again now takes this incident, for the same call. In 60 Control
+               mode it also closes a tracked call and releases everything on it (sizeup/cad/automode.py "close"); a report
+               closed only because it dropped off the list (extra "gone") is not the county's close
     stale      the station sends the ids still in each feed's snapshot ("source_seen"): an open report the feed no
                longer lists is noted once on its incident and flagged in Settings > Station > Health; a 60 Control call
                with no live run still listed asks "close?" (automode.on_gone)
