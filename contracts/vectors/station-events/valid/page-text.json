@@ -42,7 +42,9 @@
           "location": "12 example avenue",
           "qualifier": "",
           "cross_street": "sample road",
-          "time_out": ""
+          "time_out": "",
+          "by_kind": [],
+          "town": ""
         },
         "history": [],
         "rerun_at": null,

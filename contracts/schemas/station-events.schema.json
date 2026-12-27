@@ -4,7 +4,7 @@
   "title": "Station events post",
   "description": "The body of POST /api/station/events, as the station sends it today (StationLink._forward, sizeup/cloud/station.py): the oldest rows of its outbox, in order. Everything the station hears that must not be lost goes this way: pages, transmissions with their clips, new words, radio ids, the incident sources' events. Plain JSON, never gzipped, with a Content-Length; the hub takes at most 32 MiB. A batch is the oldest rows up to 200 events and 4 MiB of data and clips before base64, and always at least one (so one event over 4 MiB goes alone). The hub answers `station-events-answer` with its cursor, and the station then deletes every row up to it; on any other answer it sends the same batch again. Delivery is at least once and in order: the cursor rules are in contracts/README.md and contracts/events/cursor.json. Times are Unix seconds, never milliseconds.",
   "x-status": "as-built",
-  "x-version": 2,
+  "x-version": 3,
   "x-complete": true,
   "type": "object",
   "required": ["epoch", "station", "events"],
@@ -486,7 +486,13 @@
         "location": {"type": "string", "description": "The address, lower case as parsed; \"\" when none."},
         "qualifier": {"type": "string", "description": "From #837 on: where at the location, as said in front of it (\"across from\"): its location_qualifiers code (\"ACROSS\"); \"\" when none. Never part of location."},
         "cross_street": {"type": "string", "description": "The cross street, lower case; \"\" when none."},
-        "time_out": {"type": "string", "description": "The time spoken at the end, HH:MM; \"\" when none."}
+        "time_out": {"type": "string", "description": "The time spoken at the end, HH:MM; \"\" when none."},
+        "by_kind": {
+          "type": "array",
+          "items": {"type": "array", "items": {"type": "string"}, "description": "A department (\"\" when the words name none) and a kind of rig (\"rescue\", \"engine\")."},
+          "description": "From #1410 on: rigs the words ask one of our departments for by kind; [] when none. A station from before leaves it out."
+        },
+        "town": {"type": "string", "description": "From #1410 on: another town the words say the call is in, read only beside by_kind; \"\" when none. A station from before leaves it out."}
       }
     },
     "earlier_text": {

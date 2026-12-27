@@ -135,7 +135,7 @@ class Premise:
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = addrkey.building_rows(self.store.q, "premise_notes", bldg_key)
+        rows = addrkey.building_rows(self.store.q, "premise_notes", bldg_key, also=self.cad.own_buildings.keys(bldg_key))
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             seen = {r["id"] for r in rows}
@@ -174,7 +174,7 @@ class Premise:
             a = acks.get(n["id"])
             s["ack"] = {"at": a["at"], "by": who(a["operator"])} if a and a["at"] >= n["updated_at"] else None
             # shown by its point, not its building: the card says whose it is ("nearby" and the note's own address)
-            s["nearby"] = not (inc.get("bldg_key") and addrkey.same_building(n["bldg_key"], inc.get("bldg_key")))
+            s["nearby"] = not (inc.get("bldg_key") and self.cad.own_buildings.same(inc["bldg_key"], n["bldg_key"]))
             out.append(s)
         return out
 
@@ -199,7 +199,8 @@ class Premise:
         if where:
             k = self._key_text(where)
             like = "%" + where.lower().replace("%", "") + "%"
-            ids = ([r["id"] for r in addrkey.building_rows(self.store.q, "premise_notes", k.bldg_key, False)]
+            ids = ([r["id"] for r in addrkey.building_rows(self.store.q, "premise_notes", k.bldg_key, False,
+                                                           self.cad.own_buildings.keys(k.bldg_key))]
                    if k.bldg_key else [])
             conds.append("(lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
             args += [like] + ids                          # (the building's: a range and each of its numbers)

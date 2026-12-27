@@ -1113,12 +1113,38 @@ def halved_number(num: str) -> int | None:
     return int(n[:2])
 
 
+def house_exists(gaz: Gazetteer, towns=()):
+    """exists(number, street words) for dispatch.rejoin: a street said that way has that number (its own or between two
+    of its own), in one of towns when the street is in any of them."""
+    def exists(num: int, street: str) -> bool:
+        heard = spaceless(tokenize(street))
+        local = gaz.local_addresses()
+        for idx, _sim in gaz._lookup(heard, "street", None, 0.9):
+            sid = gaz._entries[idx][2]
+            have = gaz.address_towns(sid, local)
+            for muni in [m for m in have if m in towns] or ([] if towns else have):
+                res = gaz.locate_at(sid, muni, num, "", "", local)
+                if res is not None and res[3] != "approximate":
+                    return True
+        return False
+    return exists
+
+
+def page_house_exists(gaz: Gazetteer, text: str, departments=()):
+    """house_exists held to the town the page says (another town: mutual aid), else its tones' towns."""
+    from sizeup.dispatch import _norm, other_town
+    said = other_town(_norm(text or ""))
+    towns = (said,) if said else (tuple(dict.fromkeys((*home_towns(departments), *DISTRICT))) if departments else ())
+    return house_exists(gaz, towns)
+
+
 def locate_page(gaz: Gazetteer, text: str, departments=()) -> PageGeo:
     """A page's location, held to the towns of its tones (``departments``: the tone names of ours; one that names no
     town, "PCFD", holds it to the DISTRICT). No departments: no town to hold it to. A house number said twice and
     heard run together ("412412 Sample Road") is read once (sizeup/dispatch.py undouble)."""
-    from sizeup.dispatch import undouble
-    return locator(gaz).locate(undouble(text), home_towns(departments) or (DISTRICT if departments else ()))
+    from sizeup.dispatch import engine_address, rejoin, undouble
+    text = engine_address(rejoin(undouble(text), page_house_exists(gaz, text, departments)))
+    return locator(gaz).locate(text, home_towns(departments) or (DISTRICT if departments else ()))
 
 
 # ------------------------------------------------------------------ a typed location's block (#204)
