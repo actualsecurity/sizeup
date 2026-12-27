@@ -316,8 +316,13 @@ def test_with_many_waiting_the_newest_is_in_view_and_the_count_shown(engine, sit
     held_rows(pg).first.wait_for()
     assert pg.inner_text(".alarm-held-count") == "12 not cleared"
     assert "E71" in held_rows(pg).first.inner_text()
-    top, box = pg.locator(".alarm-held-list").bounding_box(), held_rows(pg).first.bounding_box()
-    assert box["y"] >= top["y"] - 1 and box["y"] + box["height"] <= top["y"] + top["height"] + 1
+    # both boxes in one go: the strip hangs under the header, which can still be changing height (a phone's wraps)
+    top, bottom, row_top, row_bottom = pg.evaluate("""() => {
+      const list = document.querySelector('.alarm-held-list');
+      const a = list.getBoundingClientRect(), b = list.querySelector('.alarm-held').getBoundingClientRect();
+      return [a.top, a.bottom, b.top, b.bottom];
+    }""")
+    assert row_top >= top - 1 and row_bottom <= bottom + 1
 
 
 def test_a_button_that_is_not_pushed_says_so_on_its_card(engine, site):

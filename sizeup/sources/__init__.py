@@ -48,6 +48,14 @@ A factory is `factory(ctx: SourceContext) -> Adapter | Iterable[Adapter]`. An ad
                          raising. A bad event is skipped on its own; the others still go
     health() -> Health   how the feed is doing now; asked after every poll() (a local_poll adapter: at most every
                          MIN_POLL_S, and after a poll() that raised)
+    set_wake(wake: Callable[[], None]) -> None
+                         optional, and only ever called for a memory-read adapter (local_poll above): the runner hands
+                         it wake once, before its first poll(). Call wake() after publishing a changed snapshot and the
+                         runner reads it at once instead of at the next poll_s. wake() only flags the adapter's own
+                         runner thread: it never raises, never blocks, takes no lock of the adapter's, and is safe
+                         from any thread, before start and after stop. It is a hint: poll() still comes every poll_s
+                         without it. Many calls close together make one read (reads it causes are at least WAKE_GAP_S
+                         apart), and it never cuts short the back-off after a poll() that raised
     close() -> None      optional: called once when the station stops
     logon_budget         optional, (count, window_s): at most count log-ons to its source per window_s, when each start
                          of the adapter may log on (#1112). The station keeps its start times across restarts and holds
@@ -135,6 +143,7 @@ RESERVED = ("paging",)
 MIN_POLL_S = 30.0                      # gentle polling: never more often than this, whatever poll_s says
 SNAPSHOT_MIN_S = 1.0                   # ... except an adapter whose poll() only reads memory (local_poll): this floor
 SNAPSHOT_RECHECK_S = 2.0               # ... which is read again this soon after its poll_now() (what that fetched)
+WAKE_GAP_S = 0.25                      # a read asked for by wake() (set_wake) comes no sooner after the last one
 FIRST_SEEN_MAX_S = 900.0               # an event's own first_seen older than this at its first hand-off: not believed
 MAX_BACKOFF_S = 300.0
 RAISE_FAILING_AFTER = 3                # poll() raising: "backing_off" until this many in a row, then "failing"
@@ -308,7 +317,8 @@ class Adapter(Protocol):
     def health(self) -> Health: ...
 
     # Optional, so not in the Protocol (an adapter without them is still one): close() -> None, reset() -> None,
-    # poll_now(reason: str) -> None, local_poll: bool, logon_budget: (int, float). See the module's docstring.
+    # poll_now(reason: str) -> None, local_poll: bool, set_wake(wake) -> None, logon_budget: (int, float). See the
+    # module's docstring.
 
 
 Factory = Callable[[SourceContext], "Adapter | Iterable[Adapter]"]

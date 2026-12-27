@@ -768,8 +768,14 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
          "sound": {"critical": 1, "name": "default", "volume": 1.0},
          "interruption-level": "critical", "thread-id": "dispatch", "content-available": 1},
  "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
-            "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
+            "at": 1767225600.0, "sent_at": 1767225600.412, "expires_at": 1767226200.0, "drill": false, "test": false}}
 ```
+
+`sent_at` (optional: an older hub's payload has none) is when the hub handed that send to Amazon SNS, epoch seconds with
+milliseconds, new on every attempt. `at` is unchanged. It says nothing about delivery.
+
+**When it leaves.** The hub looks for what to send as soon as the CAD commits it (the commits of one step, and a burst,
+are read together: 0.15 s of quiet, 0.6 s at most), and once a second whether or not anything told it to.
 
 | | New alert | Change | End |
 |---|---|---|---|
@@ -836,6 +842,12 @@ sound). A notice that becomes an alarm sounds then. When the CAD merges one inci
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
 what the phone heard of either one counts: it is silent for a phone that has heard either as loudly as the survivor now
 calls for, and sounds for one that has not.
+
+**A silent update never follows a sound closely.** For a phone briefly out of reach Apple keeps only the newest
+notification of a collapse id, so a silent one sent straight after could take the place of the one that sounds. A send
+without a sound therefore waits until 3 s after SNS took the last send with a sound of that alert to that phone (one
+whose outcome is not known counts, from when that was known), then goes once, as the alert stands by then: an ending or an All clear waits no
+longer than that. A send with a sound never waits; other alerts and phones are not held up.
 
 **Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
 non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
@@ -2357,6 +2369,22 @@ test, or offline with no end given. The county closes its event at once; the hub
 - **It informs only**: no route, recommendation or alert changes by it.
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
+
+**Names beside codes (#1440).** The lists are edited in Settings, so the app takes names from the hub, not from a list
+of its own: `type_name`, `subtype_name`, `disposition_name` and `received_via_name` on an incident (list, snapshot,
+detail), the first three on an earlier call and `type_name` in its by-type counts, and `status_name` and `status_role`
+on a unit and on a unit on a call. A retired item keeps its name. A code with no name has no field: the app then shows
+the code (or a built-in name, for an older hub). `status_role` "" is a status with no role, not an unknown one.
+
+A rename or a new item needs no restart and no app update: the next read says it. Because the names are in the revs, an
+edit also reaches open screens as ordinary `change` entries for the listed calls and the units whose answer it changed
+(none for an edit nothing listed uses). The app only rings on these and reads once; a rename of a status that most of the
+board is in can exceed one stream's queue (256), which ends that stream, and the app reconnects and reads once, as after
+a deploy.
+
+Sent by name already: ranks, qualifications, companies and app roles (10.5), an incoming page's `type_name`, channel
+names. Left as codes because no one edits them in Settings: an incident's `status` and `source`, unit, rig and point
+kinds, document kinds, premise categories, boards, `response`, radio `service`.
 
 ### 10.2 The size-up as built (#1215)
 
