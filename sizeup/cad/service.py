@@ -473,6 +473,7 @@ class Cad:
         # street_source() -> {town: [street name]}: the gazetteer's streets, for a page's misheard street (Sources:
         # snap_street, read once). None: no street list, no snapping.
         self.street_source: Callable[[], dict] | None = None
+        self.ground_source = None        # the gazetteer itself: which two of those streets are one (sources.TWINS)
         self._cross_lock = threading.Lock()      # its own: the PlaceIndex is built with it (under _place_lock)
         self._details: dict[tuple, dict] = {}
         self._place_lock = threading.Lock()

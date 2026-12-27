@@ -64,6 +64,8 @@ PLACES_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE places"):]
 LAT0, LON0 = 41.0, -73.68
 M_PER_DEG_LAT = 110_574.0
 M_PER_DEG_LON = 111_320.0 * math.cos(math.radians(41.02))
+TWIN_NEAR_M = 60.0      # two names' points this close lie on each other (an address point's set-back from its road)
+TWIN_SHARE = 0.9        # ... and this share of one name's points at least do: the same ground (same_ground)
 RANGE_MID_M = 60.0      # a building's range ("14-16"): the point between its ends' own points when this close at most
 
 # Tokens that can never be part of a street name span.
@@ -869,6 +871,28 @@ class Gazetteer:
         tolerated: numbers after such words are never taken as house numbers.
         """
         return self.geocode(transcript, min_confidence)
+
+    def _points_in(self, town: str, names) -> np.ndarray:
+        """The centreline samples and address points, in town, of the streets written so."""
+        out = [np.empty((0, 2))]
+        for sid in {self.street_id(n) for n in names} - {None}:
+            st = self.streets[sid]
+            if st.xy is not None:
+                out.append(st.xy[np.array([m == town for m in st.xy_muni], dtype=bool)])
+        return np.concatenate(out)
+
+    def same_ground(self, town: str, a, b) -> bool:
+        """Two streets (each as its written names) lie on each other in town: TWIN_SHARE of one's points at least are
+        within TWIN_NEAR_M of the other's. One's, not both: a name may run on a part of the other's centreline only."""
+        pa, pb = self._points_in(town, a), self._points_in(town, b)
+        if not len(pa) or not len(pb):
+            return False
+        near = np.hypot(pa[:, None, 0] - pb[None, :, 0], pa[:, None, 1] - pb[None, :, 1]) <= TWIN_NEAR_M
+        return max(near.any(axis=1).mean(), near.any(axis=0).mean()) >= TWIN_SHARE
+
+    def address_points(self, town: str, names) -> int:
+        """How many address points (the county's) the streets written so have in town."""
+        return sum(len(self.streets[sid].addrs.get(town, ())) for sid in {self.street_id(n) for n in names} - {None})
 
     def street_names(self) -> list[str]:
         return sorted({st.name for st in self.streets.values()})

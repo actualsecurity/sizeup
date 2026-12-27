@@ -408,6 +408,13 @@ def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None
             "full": next((s[ALL] for s in c["slots"] if s.get(ALL)), ""), "remarks": c.get("remarks", "")}
 
 
+# "CO alarm negative symptoms" / "no symptoms" / "with symptoms", on from_page's normalised text (the negatives first)
+CO_NO_SYMPTOMS = re.compile(r" (?:(?:negative|no|without(?: any)?)(?: reported)?(?: signs? (?:or|and))? symptoms|"
+                            r"negative for symptoms|symptoms negative|asymptomatic) ")
+CO_SYMPTOMS = re.compile(r" (?:(?:with|positive|reporting|having)(?: co)? symptoms|positive for symptoms|"
+                         r"symptoms positive|symptomatic) ")
+
+
 def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, str]:
     """A 60 Control page's parsed type (sizeup/dispatch.py vocabulary) -> (TYPE, SUBTYPE, note).
     Only the obvious ones are mapped; where the page doesn't say (commercial or residential? ALS
@@ -429,6 +436,10 @@ def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, s
             return "ALARM", "COMM", ""
         return "ALARM", "", "commercial or residential not stated on the page"
     if incident_type == "CO alarm":
+        if CO_NO_SYMPTOMS.search(t):              # said of the people there: the county's own two types
+            return "INVEST", "CO-NO", ""
+        if CO_SYMPTOMS.search(t):
+            return "INVEST", "CO-YES", ""
         if has("commercial"):
             return "ALARM", "CO-COMM", ""
         if has("residential", "residence"):
