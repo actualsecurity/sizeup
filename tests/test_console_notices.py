@@ -54,6 +54,22 @@ def site(keys, hub, tmp_path):  # noqa: F811
     return Site(keys, hub, tmp_path)
 
 
+def only_reader(site, monkeypatch):
+    """Nothing but this test writes the CAD or reads its state, so "the same object" means "not made again":
+    - the hub's ticker: its first pass, 5 s after the start, writes once (auto-release's start time), and the state
+      is made again. A slow machine's test gets that far.
+    - the hub's push thread reads the state every second: a build of its own landing between two reads here replaces
+      the cached one (same rows, new object).
+    - the minute turning makes it again too."""
+    site.cad.sources.stop(10.0)
+    push = site.hub.server.cad_broadcaster
+    monkeypatch.setattr(push, "state_fn", lambda: {})
+    with push._building:          # a build already under way has finished
+        pass
+    now = site.cad.clock()
+    monkeypatch.setattr(site.cad, "clock", lambda: now)
+
+
 # -- the route and the state --------------------------------------------------------------------------------------
 
 def test_the_signed_in_persons_own_and_the_phones_see_it_at_once(site):
@@ -72,7 +88,8 @@ def test_the_signed_in_persons_own_and_the_phones_see_it_at_once(site):
     assert site.read(VAL, "/api/cad/whoami")["person"] == site.ids["Val"]
 
 
-def test_the_phones_acknowledgement_is_in_the_console_state(site):
+def test_the_phones_acknowledgement_is_in_the_console_state(site, monkeypatch):
+    only_reader(site, monkeypatch)
     a = site.notice()
     first = site.cad.state()["notice_acks"]
     assert site.cad.state()["notice_acks"] is first                      # unchanged: the same object, not made again

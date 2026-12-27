@@ -773,10 +773,13 @@ def test_the_hub_counts_its_threads_and_requests_and_says_nothing_of_anyone(keys
     stop = threading.Event()
     t = threading.Thread(target=burner, args=(stop,), name=f"ntfy-{TOPIC}", daemon=True)
     t.start()
+    # made-up ids longer than any count or line number (9 digits, the most the route takes): a short one ("9001") turns
+    # up inside a sample count (900195)
+    asked = [987654321 + i for i in range(5)]
     try:
-        for i in range(5):
+        for iid in asked:
             assert req(h.url + f"/api/cad/state?{QUERY}", headers=admin)[0] == 200
-            req(h.url + f"/api/cad/incident/{9000 + i}?{QUERY}", headers=admin)
+            req(h.url + f"/api/cad/incident/{iid}?{QUERY}", headers=admin)
         req(h.url + f"/{STREET.replace(' ', '%20')}", headers=admin)
         code, prof = req(h.url + "/api/cad/perf/profile", "POST", {"seconds": 1, "hz": 100}, admin)
         assert code == 200
@@ -809,9 +812,9 @@ def test_the_hub_counts_its_threads_and_requests_and_says_nothing_of_anyone(keys
     assert {"http", "broadcast", "ntfy"} <= names or ThreadClock().kind == "none"
     if ThreadClock().kind != "none":
         assert prof["threads"][0]["thread"] == "ntfy" and prof["self"][0]["fn"].startswith("spin (tests/test_profiler.py:")
-    # the words and whole numbers said: a float's digits (a time, a duration) can spell anything, "9001" included
+    # the words and whole numbers said (a float's digits, a time or a duration, can spell anything)
     said = json.dumps(without_floats([prof, table, last])) + folded.decode()
-    for secret in (TOPIC, "s3cr3t", "token=", "q=12", STREET, "Elm", CASEY, CASEY.lower(), JORDAN, "9001", "?", "Cf-Access",
+    for secret in (TOPIC, "s3cr3t", "token=", "q=12", STREET, "Elm", CASEY, CASEY.lower(), JORDAN, *map(str, asked), "?", "Cf-Access",
                    str(Path.home())):
         assert secret not in said, secret
     assert not re.search(r"[\w.+-]+@[\w-]+\.\w+", said)                 # nobody's address
