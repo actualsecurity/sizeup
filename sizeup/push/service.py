@@ -62,6 +62,7 @@ UPDATE_MIN_S = 120                                    # a change or ending lives
 # A silent send waits until this long after the last send with a sound of the same alert to the same phone: Apple keeps
 # only the newest per collapse id for a phone out of reach, so one straight after would take the sound's place
 QUIET_AFTER_LOUD_S = 3.0
+READER_NAMES = {read.__name__ for read in sources.READERS}
 WORDS_EVERY_S = 60.0                                  # an airport alert's newer words: silently, this often at most,
 MAX_WORDS = 10                                        # this many times after each sound,
 WORDS_AFTER_LOUD_S = 300.0                            # and this long after one (as QUIET_AFTER_LOUD_S, for what can wait)
@@ -175,6 +176,7 @@ class PushService:
         self._thread: threading.Thread | None = None
         self.problem = ""                              # the last thing that went wrong, for Health
         self.problem_at = 0.0
+        self._unread: dict[str, float] = {}            # rows that could not be read, already told -> when
         self._pruned = 0.0
         self._looked: dict[str, float] = {}            # per reader: its last look at the CAD that read everything
         self._looked_saved: dict[str, float] = {}
@@ -492,11 +494,11 @@ class PushService:
         alerts, failed = sources.current(self.cad, now, lambda name: self._since(name, now))
         held = {f.split(":")[0] for f in failed}
         if failed:
-            what = "not read: " + "; ".join(failed)
-            if what == self.problem:                   # (a bad row stays for hours: said once, and kept in Health)
-                self.problem_at = now
-            else:
-                self._fail(what)
+            # (a bad row stays for hours: told once, so it never hides what goes wrong after it)
+            new = [f for f in failed if f not in self._unread]
+            self._unread.update((f, now) for f in new if f.split(":")[0] not in READER_NAMES)
+            if new:
+                self._fail("not read: " + "; ".join(new[:5]) + (" …" if len(new) > 5 else ""))
         alerts = [dataclasses.replace(a, skip="") if a.skip == "not_ours" and self._was_due(a.id) else a for a in alerts]
         # merges undone first, then merges (before their survivors are looked at): so nothing is carried to where a
         # call no longer is
@@ -521,6 +523,7 @@ class PushService:
         self.store.run("UPDATE push_outbox SET state = 'expired', updated = ? WHERE state = 'queued' AND expires <= ?",
                        (now, now))
         self._pick()
+        self._unread = {f: at for f, at in self._unread.items() if now - at < KEEP_S}
         if now - self._pruned > 3600:
             self._pruned = now
             self._prune(now)
@@ -680,6 +683,10 @@ class PushService:
                     self._forget(a.id)
                     self._new(dataclasses.replace(a, at=now if again else fresh), phones, now)
             return
+        if a.poor and not a.ended and not rec["ended"] and set(self._marks(a.title)) <= set(self._marks(rec["title"])):
+            # (it can't be read any more: the better words it was told in stay)
+            a = dataclasses.replace(a, title=rec["title"], body=rec["body"], matter=rec.get("matter") or "",
+                                    drill=a.drill or bool(rec["drill"]))
         if a.matter and a.ended == bool(rec["ended"]) and not news and self._only_words(a, rec, now):
             return
         # (an airport alert that comes this far has something to send, though its words may be kept already)
@@ -713,6 +720,11 @@ class PushService:
                             a.born, expires, a.matter, now, words, a.id))
 
     @staticmethod
+    def _marks(title: str) -> list[str]:
+        """What a title says of how it stands: the alert level, acknowledged."""
+        return re.findall(r"level \d|^(?:DRILL: )?Acknowledged", title)
+
+    @staticmethod
     def _head(matter: str | None) -> str:
         return (matter or "").partition("/")[0]
 
@@ -720,7 +732,8 @@ class PushService:
         """An alert whose words move all the time (Alert.matter), neither ended nor opened since: True when nothing is
         sent for it now; its newest words are kept for a phone still to be sent it. Another title (the level) goes at
         once. Anything else waits until WORDS_AFTER_LOUD_S after the last sound, whose notification it would take the
-        place of on a phone out of reach; and what is only words, for WORDS_EVERY_S, MAX_WORDS times."""
+        place of on a phone out of reach, and WORDS_EVERY_S after the last send; what is only words goes MAX_WORDS
+        times."""
         was, matter = rec.get("matter") or "", a.matter    # (no such column before this release's first write)
         if matter.endswith("/") and was:               # (the words last sent for were pushed out by ordinary talk)
             matter += was.rpartition("/")[2]
@@ -731,9 +744,10 @@ class PushService:
             if a.title != rec["title"]:
                 return False
             loud = (self.store.one("SELECT MAX(loud_at) AS at FROM push_given WHERE call = ?", (a.id,)) or {}).get("at") or 0.0
-            wait = 0 <= now - loud < WORDS_AFTER_LOUD_S                    # (a clock set back never holds it longer)
+            # (a clock set back never holds it longer)
+            wait = 0 <= now - loud < WORDS_AFTER_LOUD_S or 0 <= now - rec["matter_at"] < WORDS_EVERY_S
             if self._head(matter) == self._head(was):
-                wait = wait or 0 <= now - rec["matter_at"] < WORDS_EVERY_S or rec["words"] >= MAX_WORDS
+                wait = wait or rec["words"] >= MAX_WORDS
             if not wait:
                 return False
             matter = was                               # (still to be sent: a later look finds it)

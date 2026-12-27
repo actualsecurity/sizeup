@@ -819,14 +819,15 @@ canceled 17:22", "Dismissed 17:22"), never who dismissed it or the reason typed.
 
 An open one is sent again, silently, when it has something new: another level at once (a higher one sounds, as before);
 "not dispatched" gone, or new words matched on the radio, its aircraft or place, not before 5 minutes after the last sound,
-whose notification it would replace on a phone out of reach. Words go at most once in 60 s and 10 times after each sound.
+whose notification it would replace on a phone out of reach, and at most once in 60 s; words, 10 times after each sound.
 Its position, talk with nothing matched in it, and a level read back with no new fact send nothing; the next send has the
 newest of them. "Not dispatched" is not said while any call at the airport is being run. After its end only the end is
 sent. "Aircraft landed" is said only when a safe landing of the alert's own aircraft was heard (the airport watch's rule), or
-its ADS-B says so; else "Alert canceled". A pre-alert that cannot be read whole is told as "Airport pre-alert", and Health says so.
+its ADS-B says so; else "Alert canceled". A pre-alert that cannot be read whole is told by its level, or
+as "Airport pre-alert" when that cannot be read either, and Health says so. One already told keeps its better words.
 
 A mayday or an emergency button whose details cannot be read is told as "Radio emergency", at its usual level and with its
-usual sound, and Health says so. The CAD's rule still decides whose it is, and when it cannot tell, the answer is yes. If its
+usual sound, and Health says so; one already told keeps its better words. The CAD's rule still decides whose it is, and when it cannot tell, the answer is yes. If its
 time, its level or its All clear cannot be read, only Health says so.
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.

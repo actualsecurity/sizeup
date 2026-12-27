@@ -25,6 +25,7 @@ from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import pagenest
 from sizeup.cad import worse
 from sizeup.cad.airport import ALERTS as airport_codes
+from sizeup.cad.airport import _NATURES as airport_natures
 from sizeup.cad.airport import _norm as _airport_norm
 from sizeup.cad.airport import fields as airport_fields
 from sizeup.cad.airport_alerts import told as airport_told
@@ -78,6 +79,7 @@ class Alert:
     # dispatched"; what else it says; the newest words that said something new, empty when there are none (any more).
     # "": any word is
     matter: str = ""
+    poor: bool = False                  # not read whole: in fewer words, which never replace better ones (service.py)
 
     @property
     def expires(self) -> float:
@@ -390,7 +392,8 @@ def _alarm(cad, r: dict, out: Read) -> Alert:
             if (why := f"alarm {r['id']}: {type(e).__name__}") not in out.faults:
                 out.faults.append(why)
             return instead
-    what, body, mayday = read(lambda: _alarm_words(cad, r, at), ("Radio emergency", "See the app", False))
+    words = read(lambda: _alarm_words(cad, r, at), None)
+    what, body, mayday = words or ("Radio emergency", "See the app", False)
     drill = read(lambda: bool(int(r["drill"] or 0)), False)
     if ended:
         what = f"All clear: {what}"
@@ -404,7 +407,8 @@ def _alarm(cad, r: dict, out: Read) -> Alert:
                  skip="notice" if r["level"] == "notice" else
                  "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
                  heard=read(lambda: float(r["at"] or at), at) if r["open_heard"] and not drill else 0.0,
-                 tell=has_words(cad, f"emergency:{r['id']}"), first_until=_first_until(r))
+                 tell=has_words(cad, f"emergency:{r['id']}"), first_until=_first_until(r),
+                 poor=words is None)
 
 
 def _alarm_words(cad, r: dict, at: float) -> tuple[str, str, bool]:
@@ -456,9 +460,12 @@ _LEVEL_HIT = re.compile(r"alert level (\d)")
 
 
 def _facts(text: str) -> dict[str, set[str]]:
-    """What a transmission on an alert level says of the aircraft, as sets of words."""
-    f = airport_fields(text)
-    found = {**airport_watch.facts(_airport_norm(text)), **{k: f.get(k) for k in ("acft_eta", "acft_souls", "acft_fuel", "acft_cargo")}}
+    """What a transmission on an alert level says of the aircraft, as sets of words: every problem named, not the first."""
+    f, norm = airport_fields(text), _airport_norm(text)
+    problems = [name for rx, name in airport_watch.PROBLEM_60 if rx.search(norm)]
+    problems += [name for rx, name, _ in airport_natures                   # (none that is one of those in other words)
+                 if (m := rx.search(norm)) and not any(p.search(m.group(0)) for p, _ in airport_watch.PROBLEM_60)]
+    found = {**airport_watch.facts(norm), "problem": " ".join(problems), **{k: f.get(k) for k in ("acft_eta", "acft_souls", "acft_fuel", "acft_cargo")}}
     return {k: set(str(v).casefold().split()) for k, v in found.items() if v not in (None, "")}
 
 
@@ -573,6 +580,16 @@ def _airport_title(cad, r: dict, level: dict) -> str:
     return _drill(r, f"Airport alert level {n}" + (f" ({_line(means.group(1), 40)})" if means else ""))
 
 
+def _airport_level(cad, r: dict) -> str:
+    """The title of one that can't be read whole: its level, if that can be, from what was declared or its own title."""
+    of = r["data"].get("alert_level")
+    said = re.match(r"HPN Alert ([123])\b", str(r["title"]))
+    for n in (of.get("level") if isinstance(of, dict) else None, said and said.group(1)):
+        if str(n) in airport_codes:
+            return _airport_title(cad, r, {"level": n})
+    return _drill(r, "Airport pre-alert")
+
+
 def airport(cad, now: float, since: float) -> list[Alert]:
     """The airport pre-alerts that are to be told (airport_due, whether or not ntfy took them), with what ntfy says of
     them and, once over, how it ended. What changes in an open one is sent silently and not often (Alert.matter,
@@ -617,10 +634,10 @@ def _airport_alert(cad, r: dict, told: dict | None, busy: bool, out: Read) -> Al
             bad = type(e).__name__
     if bad:
         out.faults.append(f"airport {r['id']}: {bad}")
-        title, body = _drill(r, "Airport pre-alert"), " · ".join(x for x in ("HPN", _alone(r, busy)) if x)
+        title, body = _airport_level(cad, r), " · ".join(x for x in ("HPN", _alone(r, busy)) if x)
         matter = _matter(title + body)
     return Alert(f"aircraft:{r['id']}", "aircraft", title, body, float(told["at"] if told else r["at"]), r["status"] != "open",
-                 drill=bool(data.get("drill")), born=float(r["at"]), matter=matter,
+                 drill=bool(data.get("drill")), born=float(r["at"]), matter=matter, poor=bool(bad),
                  escalation=int(told["n"] if told else 0), raised=float(told["at"] if told else 0))
 
 
