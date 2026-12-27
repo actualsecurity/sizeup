@@ -410,11 +410,24 @@ def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None
             "full": next((s[ALL] for s in c["slots"] if s.get(ALL)), ""), "remarks": c.get("remarks", "")}
 
 
-# "CO alarm negative symptoms" / "no symptoms" / "with symptoms", on from_page's normalised text (the negatives first)
-CO_NO_SYMPTOMS = re.compile(r" (?:(?:negative|no|without(?: any)?)(?: reported)?(?: signs? (?:or|and))? symptoms|"
-                            r"negative for symptoms|symptoms negative|asymptomatic) ")
-CO_SYMPTOMS = re.compile(r" (?:(?:with|positive|reporting|having)(?: co)? symptoms|positive for symptoms|"
-                         r"symptoms positive|symptomatic) ")
+# "CO alarm negative symptoms" / "no symptoms" / "with symptoms", on from_page's normalised text: the negatives are taken
+# out first, and any mention of symptoms left is a positive one ("negative symptoms ... now one with symptoms")
+CO_NO_SYMPTOMS = re.compile(r" (?:(?:no|nobody|none|not|negative|without|denies|denying)(?: (?:one|is|are|anyone|any|"
+                            r"other|reported|patients?|persons?|occupants?|residents?|co|signs?|or|and|of|for|with|"
+                            r"reporting|having|experiencing)){0,4} (?:symptoms|symptomatic)|symptoms negative|"
+                            r"asymptomatic|unknown symptoms|symptoms unknown)(?= )")
+CO_SYMPTOMS = re.compile(r" (?:symptoms|symptomatic) ")
+CO_UNKNOWN = re.compile(r" (?:unknown symptoms|symptoms unknown)(?= )")
+
+
+def co_symptoms(t: str) -> str:
+    """"CO-YES", "CO-NO" or "" (not said) from from_page's normalised text. Any positive statement wins."""
+    rest, no = CO_NO_SYMPTOMS.subn(" |", t)
+    if CO_SYMPTOMS.search(rest):
+        return "CO-YES"
+    return "CO-NO" if no > len(CO_UNKNOWN.findall(t)) else ""
+
+
 CO_TYPE, CO_SUBTYPES = "INVEST", ("CO-NO", "CO-YES")
 
 
@@ -455,10 +468,8 @@ def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, s
             return "ALARM", "COMM", ""
         return "ALARM", "", "commercial or residential not stated on the page"
     if incident_type == "CO alarm":
-        if CO_NO_SYMPTOMS.search(t):              # said of the people there: the county's own two types
-            return "INVEST", "CO-NO", ""
-        if CO_SYMPTOMS.search(t):
-            return "INVEST", "CO-YES", ""
+        if said := co_symptoms(t):                # said of the people there: the county's own two types
+            return "INVEST", said, ""
         if premises := co_premises(t):
             return "ALARM", premises, ""
         return "ALARM", "", "CO alarm: commercial or residential not stated on the page"
