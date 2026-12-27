@@ -138,9 +138,9 @@ def test_a_settings_file_with_rules_is_checked(cad):
 def test_no_rule_in_the_repo_and_the_seeded_sub_types(cad):
     assert cad.notif.cfg()["rules"] == []                                         # the admins enter them
     assert [k["name"] for k in cad.lists.notification_kinds] == [
-        "Hydrants OOS", "Hydrants back in service", "Road closure", "Water main", "Other"]
+        "Hydrants OOS", "Hydrants back in service", "Road closure", "Water main", "Alarm offline", "Coverage", "Other"]
     lst = cad.settings.page()["lists"]["notification_kinds"]["items"]
-    assert [x["code"] for x in lst] == ["HYD-OOS", "HYD-IS", "ROAD", "WATER-MAIN", "OTHER"]
+    assert [x["code"] for x in lst] == ["HYD-OOS", "HYD-IS", "ROAD", "WATER-MAIN", "ALARM-OFF", "COVERAGE", "OTHER"]
     post(cad, "notification_kinds", action="add", code="GAS-MAIN", item={"name": "Gas main"})
     assert cad.lists.name("notification_kinds", "GAS-MAIN") == "Gas main"
     assert "notification_kinds" in cad.lists.public()

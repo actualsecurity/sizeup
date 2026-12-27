@@ -1075,6 +1075,8 @@ class AutoDispatch:
         n = notif.held(iid) if notif is not None else 0
         if not n and not why:
             return False
+        if why:
+            notices.hold(iid)
         text = f"{label} in service {_hm(t)}: kept open " + (why or f"({n} hydrant{'' if n == 1 else 's'} OOS)")
         if not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text = ?", (iid, text)):
             with self.store.tx() as db:

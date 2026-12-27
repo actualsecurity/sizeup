@@ -756,8 +756,8 @@ function fillQueueItem(li, inc) {
     if (mo && !BOARD && canDo("dispatch")) li.append(mergeRow(inc, "qs q-merge"));
     else li.append(el("div", "qs dim", mo ? `Same call as ${mo.ref}?` : "Accept or Dismiss"));
   } else if (!inc.emergency && isOpen(inc)) {
-    const u = !(inc.notice && inc.notice_info) && untilInfo(inc);    // (its title says it)
-    if (u) li.append(Object.assign(el("div", u.warn ? "qs warn" : "qs dim", `Until ${u.text}`), { title: u.tip }));
+    const u = untilInfo(inc);
+    if (u && !(inc.notice && inc.notice_info)) li.append(Object.assign(el("div", u.warn ? "qs warn" : "qs dim", `Until ${u.text}`), { title: u.tip }));
   } else if (!isOpen(inc)) {
     const foot = el("div", "qs dim closed-foot");
     foot.append(el("span", "", inc.status === "dismissed" ? "Dismissed" : nameOf("dispositions", inc.disposition) || "Closed"));
@@ -1276,7 +1276,8 @@ function renderDetail() {
   renderAddUnit(inc);
   // Attach: a notice's own units, no dispatch. Other agencies (EMS, PD, utilities, keyholders) are added from
   // Assigned > Add unit, on any event (PCFD, 2026-11-17): no Other agencies card; the ones on it show in Assigned.
-  show($("#d-attach"), open && inc.status !== "queued" && !!inc.notice && !kept);
+  show($("#d-attach"), open && inc.status !== "queued" && !!inc.notice);
+  if (kept) show($("#d-attach"), false);
   show($("#d-assigned"), !kept || openAssignments(inc).length > 0);
   if (kept) show($("#d-feed"), false);                 // the feed's run numbers: folded away (the Timeline has them)
   renderAttach(inc);

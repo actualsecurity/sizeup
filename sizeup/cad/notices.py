@@ -26,6 +26,10 @@ ASK_AFTER_S = 12 * 3600.0
 AUTO = "Notice · auto"
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS notice_held (     -- the feed's close left it up (hold)
+  incident_id INTEGER PRIMARY KEY,
+  after_event INTEGER NOT NULL            -- the last timeline entry then: a reopen after it is a person's say
+);
 CREATE TABLE IF NOT EXISTS notice_reads (
   incident_id INTEGER PRIMARY KEY,
   what TEXT NOT NULL DEFAULT '',          -- "Alarm offline" ('' : only an end was read)
@@ -202,6 +206,14 @@ class Notices:
         return [{"incident_id": n, "title": self._info(r, now)["title"]} for n, r in sorted(self.up().items())
                 if key and r["tied"] and r["bldg_key"] and self.cad.own_buildings.same(key, r["bldg_key"])]
 
+    def hold(self, iid: int) -> None:
+        """Remembered: the feed closed it and it stayed up (sweep lets it go once nothing keeps it)."""
+        if self.store.one("SELECT 1 AS x FROM notice_held WHERE incident_id = ?", (iid,)):
+            return
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO notice_held (incident_id, after_event) SELECT ?, COALESCE(MAX(id), 0) "
+                       "FROM events", (iid,))
+
     def holds_queued(self, iid: int) -> str:
         """Why a queued notice the feed closed is not dismissed: it is out (why_held), or its Until, a person's too, is
         ahead. '' when neither."""
@@ -217,6 +229,7 @@ class Notices:
         if self.cad.auto.mode() != "60control":
             return
         why, op = self.holds_queued(iid), f"{label} · auto"
+        self.hold(iid)
         self.store.accept(iid, op)
         with self.store.tx() as db:
             self.store._event(db, iid, "auto", f"{label} closed it: kept open {why}", op, at=self.cad.clock())
@@ -247,14 +260,13 @@ class Notices:
                 self._close(iid)
 
     def _let_go(self, iid: int) -> bool:
-        """60 Control: the feed closed it, it was kept open, and nothing keeps it now (a person took its Until off): the
-        feed may never report it again. Not one a person reopened since."""
-        line = self.store.one("SELECT MAX(id) AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text LIKE "
-                              "'%: kept open %'", (iid,))["x"]
-        return (line is not None and self.cad.auto.mode() == "60control" and not self.why_held(iid)
+        """60 Control: the feed closed it, it was kept up (hold), and nothing keeps it now (a person took its Until off):
+        the feed may never report it again. Not one a person reopened since."""
+        held = self.store.one("SELECT after_event AS x FROM notice_held WHERE incident_id = ?", (iid,))
+        return (held is not None and self.cad.auto.mode() == "60control" and not self.why_held(iid)
                 and self._closed_in_feed(iid)
                 and not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'reopened' AND id > ?",
-                                       (iid, line)))
+                                       (iid, held["x"])))
 
     def _close(self, iid: int) -> None:
         if not self.store.notice(iid) or self.cad.notif.held(iid):

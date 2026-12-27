@@ -379,10 +379,10 @@ def test_a_queued_one_with_a_persons_until_is_not_dismissed_and_expires(rig):
     until = (rig.clock.t + 3 * 3600) // 60 * 60
     rig.cad.update(n, {"until_at": until, "operator": "Lt. Test"})
     county_close(rig)
-    assert inc(rig, n)["status"] == "pending"
+    assert inc(rig, n)["status"] == "queued"                 # a person's edit: theirs to accept or dismiss
     rig.clock.t = until + 1
     tick(rig)
-    assert rig.cad.store.incident(n)["status"] == "closed"
+    assert rig.cad.store.incident(n)["status"] == "dismissed"
 
 
 def test_taking_the_until_off_a_held_one_closes_it(rig):
