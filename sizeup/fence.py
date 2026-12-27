@@ -111,6 +111,9 @@ _ENDS = frozenset(("COMMIT", "END", "RELEASE"))     # RELEASE: of the outermost 
 _NOISE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/", re.S)
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z_0-9]*|[()]")
 _MAIN = frozenset(("SELECT", "VALUES", "INSERT", "UPDATE", "DELETE", "REPLACE"))
+# the table a write names (GuardedConnection.watch)
+_TARGET = re.compile(r"\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+"
+                     r"[\"`\[]?(\w+)", re.I)
 _TEMP = re.compile(r"\s*CREATE\s+(?:TEMP|TEMPORARY)\s", re.I)
 # PRAGMAs that write the file without "=", and those that do with it (the connection's own settings, busy_timeout,
 # foreign_keys, query_only ..., change nothing on disk)
@@ -194,7 +197,10 @@ class GuardedConnection(sqlite3.Connection):
     A transaction that had a write refused or skipped is tainted: whatever ends it (COMMIT, END, RELEASE, commit(),
     `with conn:`, executescript's implied COMMIT) rolls it back and refuses, even if may_write() says True again by
     then: never half a transaction. cursor() hands out a GuardedCursor: the same rules. may_write is asked only for a
-    write or an end: a read costs nothing more. log: told at most once a minute (the first words, never the values)."""
+    write or an end: a read costs nothing more. log: told at most once a minute (the first words, never the values).
+    watch: (table names, fn): fn() right after a commit that changed a row of one of those tables, a transaction's COMMIT
+    or an autocommit write (the app's alerts, sizeup/push). fn only sets an event: it runs on the writer's thread, under
+    the writer's lock, and whatever it raises is dropped."""
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -206,6 +212,8 @@ class GuardedConnection(sqlite3.Connection):
         self.dirty = False                     # a write (not bookkeeping) not yet committed or rolled back (#1100)
         self._said = -1e18
         self.close_lock: threading.RLock | None = None
+        self.watch: tuple[frozenset[str], Callable[[], object]] | None = None
+        self._watched = False                  # a watched table changed, not yet committed or rolled back
 
     def close(self) -> None:
         """Closed under close_lock when its owner set one (the CAD store's lock, #740). CPython's sqlite3 isn't safe
@@ -251,7 +259,7 @@ class GuardedConnection(sqlite3.Connection):
         """An end of the open transaction that mustn't commit (tainted, or not ours): rolled back, then refused."""
         if not self.in_transaction or not (self.tainted or not self.may_write()):
             return False
-        self.dirty = False
+        self.dirty = self._watched = False
         super().rollback()
         self.tainted = False
         return self._refuse(sql, end=True)
@@ -265,14 +273,19 @@ class GuardedConnection(sqlite3.Connection):
             return False
         return is_write(sql) and not self.may_write() and self._refuse(sql)
 
-    def _ran(self, sql: str) -> None:
+    def _ran(self, sql: str, rows: int = -1) -> None:
         """A statement ran (no error): a write outside a transaction landed (counted); one in a transaction marks the
         connection dirty until its end (_after: committed, counted) or a ROLLBACK (not ROLLBACK TO: cleared)."""
         word = _first(sql)
         if word == "ROLLBACK":
             if not re.match(r"\s*ROLLBACK\s+(?:TRANSACTION\s+)?TO\b", sql, re.I):
-                self.dirty = False
-        elif not in_bookkeeping() and is_write(sql):
+                self.dirty = self._watched = False
+            return
+        if self.watch is not None and rows != 0 and word not in _READS and word not in _ENDS:
+            m = _TARGET.search(sql)
+            if m and m.group(1).lower() in self.watch[0]:
+                self._watched = True           # told once it is committed (_after)
+        if not in_bookkeeping() and is_write(sql):
             if self.in_transaction:
                 self.dirty = True              # lands with the COMMIT (_after)
             else:
@@ -284,13 +297,19 @@ class GuardedConnection(sqlite3.Connection):
             if self.dirty:                     # ... with a write of its own in it, so committed (#1100)
                 self.dirty = False
                 _tl.committed = committed() + 1
+            if self._watched:
+                self._watched = False
+                try:
+                    self.watch[1]()
+                except Exception:  # noqa: BLE001 - never the writer's error
+                    pass
 
     def execute(self, sql, parameters=(), /):
         if self._gate(sql):
             return SKIPPED
         try:
             cur = super().execute(sql, parameters)
-            self._ran(sql)
+            self._ran(sql, cur.rowcount)
             return cur
         finally:
             self._after()
@@ -300,7 +319,7 @@ class GuardedConnection(sqlite3.Connection):
             return SKIPPED
         try:
             cur = super().executemany(sql, parameters)
-            self._ran(sql)
+            self._ran(sql, cur.rowcount)
             return cur
         finally:
             self._after()
@@ -323,7 +342,7 @@ class GuardedConnection(sqlite3.Connection):
         self._after()
 
     def rollback(self) -> None:
-        self.dirty = False
+        self.dirty = self._watched = False
         super().rollback()
         self.tainted = False
 
@@ -331,7 +350,7 @@ class GuardedConnection(sqlite3.Connection):
         if et is None and self._end_refused("COMMIT"):   # `with conn:` never commits half a transaction either
             return False
         if et is not None:
-            self.dirty = False                 # rolled back
+            self.dirty = self._watched = False # rolled back
         try:
             return super().__exit__(et, ev, tb)
         finally:
@@ -349,7 +368,7 @@ class GuardedCursor(sqlite3.Cursor):
             return SKIPPED
         try:
             cur = super().execute(sql, parameters)
-            self.connection._ran(sql)
+            self.connection._ran(sql, cur.rowcount)
             return cur
         finally:
             self.connection._after()
@@ -359,7 +378,7 @@ class GuardedCursor(sqlite3.Cursor):
             return SKIPPED
         try:
             cur = super().executemany(sql, parameters)
-            self.connection._ran(sql)
+            self.connection._ran(sql, cur.rowcount)
             return cur
         finally:
             self.connection._after()
