@@ -456,7 +456,7 @@ window.Preplan = (() => {
     const f = el("form", "pp-form card");
     f.autocomplete = "off";
     const head = el("div", "pp-form-head");
-    head.append(el("b", "", p ? `Edit ${KINDS[p.kind] || "point"}` : "Pre-plan point"));
+    head.append(el("b", "", p ? `Edit ${KINDS[p.kind] || "point"}` : "Point"));
     const hint = el("span", "dim small", p ? "" : "Tap the map to place");
     head.append(hint);
     const kinds = el("div", "pp-kinds");
