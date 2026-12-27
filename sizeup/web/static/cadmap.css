@@ -709,7 +709,7 @@
 
   /* ---- Site information (bldg-edit.js, site-info.js, #1181, #1448): Search's tab; its bar on any view --- */
   .be-bar:not([hidden]) { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
-  .be { display: flex; gap: var(--s-2); min-inline-size: 0; block-size: max(var(--map-h), 28rem); }
+  .be { display: flex; gap: var(--s-2); min-inline-size: 0; block-size: calc(var(--map-h) * 1.25); }
   /* open for editing: marked */
   .be.be-editing { border: var(--bw-mark) solid var(--warn); border-radius: var(--radius); padding: var(--s-2); }
   .be-mapbox { position: relative; flex: 1 1 auto; min-inline-size: 0; border-radius: var(--radius); overflow: hidden; border: var(--bw) solid var(--line); }
@@ -764,7 +764,7 @@
   /* a building's page (not the editor, not the list) runs as long as it is: no section hidden below a scroll of its own */
   @media (min-width: 1101px) {
     .be:has(.si-more:not([hidden])) { block-size: auto; align-items: flex-start; }
-    .be:has(.si-more:not([hidden])) .be-mapbox { position: sticky; inset-block-start: 0; block-size: max(var(--map-h), 28rem); }
+    .be:has(.si-more:not([hidden])) .be-mapbox { position: sticky; inset-block-start: 0; block-size: calc(var(--map-h) * 1.25); }
     .be:has(.si-more:not([hidden])) .be-col { overflow: visible; }
   }
   @media (max-width: 1100px) {

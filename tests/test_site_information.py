@@ -103,6 +103,7 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
             pg.wait_for_function("document.querySelector('#be-side').innerText.includes('Type an address')")
         else:
             pg.wait_for_selector("#be-side .si-row")
+        assert pg.is_visible("#sv-pp-csv") is (role == "admin" and value == "preplan")          # the pre-plan export
         if role == "admin":
             shot(pg, f"41-list-{value}")
     pg.select_option("#be-filter", "notes")
