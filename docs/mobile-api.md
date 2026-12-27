@@ -41,7 +41,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
-  - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
+  - for a person an admin has given **Add site information** (a permission of the person, whatever their role),
     a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
     2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
 
@@ -1394,10 +1394,11 @@ other value is 404, and the app can use `lat` and `lon`.
   merge into another or an undo. One whose building was split or retired, or that the hub cannot tie to one building, is
   409 `building_changed`. The
   outlines are read in one place (`sizeup/cad/buildings.py`), where our own buildings (#1181) go.
-- **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
-  lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
-  changes and removes only what they added. The permission gives nothing on the website. A kind or document a person may
-  not see is for them not there at all.
+- **Who may read:** every active member, as on the console. **Who may write from the app:** only a person given **Add
+  site information** (Settings > Users, the person's page, off by default), whatever their role. With it a dispatcher or
+  admin changes and removes anyone's items, anyone else only what they added; without it nobody adds, changes or removes.
+  The permission neither gives nor takes anything on the website, whose editing is by role. A kind or document a person
+  may not see is for them not there at all.
 - **A retry never adds twice:** a new item is a `PUT` under a UUID the app makes, per person.
 - **Nobody overwrites anybody:** every item has a `version`, raised by every change, the website's too. A change or
   removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.

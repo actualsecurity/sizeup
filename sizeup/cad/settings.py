@@ -4372,9 +4372,9 @@ class Editor:
         r = self.store.one("SELECT can_page FROM operators WHERE id = ?", (who["id"],))
         return who if r and r["can_page"] == 1 else None
 
-    # "Add site information" (#1327, sizeup/api/v1/site.py): a permission of a person who is not a dispatcher or admin, to
-    # add points, photos and documents from the app. Off until an admin turns it on; only shown where the app's
-    # `site_info` feature is on.
+    # "Add site information" (#1327, sizeup/api/v1/site.py): a person's permission to add points, photos and documents from
+    # the app, needed whatever their role (the website's editing is by role). Off until an admin turns it on; only shown
+    # where the app's `site_info` feature is on.
 
     def site_button(self) -> bool:
         return bool(getattr(self.cad, "site_info", False))
