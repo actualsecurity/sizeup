@@ -163,7 +163,7 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
             assert r.role in ROLES, (r.method, r.path)                              # and the least role
     assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "around",
                              "lookup", "listen", "documents", "site_info", "auto_answers", "profiles", "area",
-                             "dispatching", "listen_clips"}
+                             "dispatching", "listen_clips", "response_location"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------

@@ -305,7 +305,9 @@ def test_a_close_waiting_for_a_unit_still_goes_ahead_when_the_feed_stops_listing
     from sizeup.sources.runner import SEEN_EVERY_S
     rig.created()
     rig.at(300)
-    rig.change(units=("E60",))                                  # L31 dropped by the county: still on the call here
+    rig.change(units=("E60",))                                  # L31 dropped by the county, ...
+    rig.at(310)
+    rig.cad.unit_status(rig.uid("L31"), {"status": "OL", "operator": "Lt. Test"})     # ... kept on by a person since (#1385)
     rig.at(900)
     rig.change(times={"in_service": T0 + 890})                  # in service, not closed: "close? (still on it: L31)"
     assert rig.inc()["status"] == "active" and rig.here("L31")

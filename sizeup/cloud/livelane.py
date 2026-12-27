@@ -22,16 +22,29 @@ Priority on the uplink: events > live > STT inputs.
                 live POST go first. A pre-alert / fireground input (PRE, FIRE) waits for the one POST in flight only;
                 the others yield, but still get a POST every STT_MIN_EVERY_S
 
+Phones (#1291): live_want.phone names the keys among `channels` only the app's listens want, phone_first ours among them
+(a hub sends them to a station whose caps have "live_phone", sizeup/cloud/station.py).
+
 The cap (#1036 PR 4): MAX_STREAMS concurrent streams with audio still flowing. A stream `closed` (its audio over, its end
 pending: close()) holds no slot, and neither does an ended one. Only a key the hub wants now is admitted. At the cap a
 stream ranks by (level, kind), as the hub's does (sizeup/cloud/liveaudio.py _rank), from the want at each decision:
-    level   PRIORITY if a listener holds its key at Priority (live_want.priority), else NORMAL. An emergency (the
-            stream's `emergency`: a P25 emergency call) ranks as PRIORITY, but only on a wanted key (the admin, #1036):
-            an emergency on a key nobody wants is never streamed
+    level   PRIORITY if a listener holds its key at Priority (live_want.priority), else NORMAL; under both, a phones'
+            key: PHONE_FIRST, else PHONE. An emergency (the stream's `emergency`: a P25 emergency call) ranks as
+            PRIORITY, but only on a key a console wants (the admin, #1036): an emergency on a key nobody wants is never
+            streamed; on a phones' key it ranks above every other phones' stream, under every console's
     kind    TIERS: paging > fire traffic = P25 > airband
 A new stream of a higher rank takes the place of the newest of the lowest rank (its end goes as "lost": the listener
 falls back to the clip; it is never marked closed, #1063); at an equal rank the running ones stay and the new one is
 refused.
+A slow uplink is the phones' to give way on, while a console wants any channel (a key at Normal or above): after one
+POST over SLOW_POST_S no new phones' stream is admitted and the lowest one is cut, one more after each POST that took
+POST_EVERY_S longer than the one before (the backlog grows), until one is under DRAINED_POST_S or SLOW_AGAIN_S pass
+with none over SLOW_POST_S. After a failed POST, one over STRICT_POST_S or a second slow one within
+SLOW_AGAIN_S, and at once for a console that starts wanting something in such a spell, every phones' stream is cut
+(`lost`: its recording comes as usual) and none is admitted for PHONE_HOLD_S after the last; then one, and one more
+every PHONE_RAMP_S, so an uplink that carries few of them loses little finding out. With no console wanting anything
+the phones' streams only meet the pause, as any stream. A console's stream that finds new streams paused takes the
+lowest phones' one's place.
 
 The uplink at the cap (measured, tests/test_livelane_tiers.py): 8 streams of 16-bit PCM are ~180 KB/s (~1.45 Mbit/s)
 in the POSTs' JSON with base64, ~45 KB a POST; the worst POST (every queue full after a 2 s stall) ~350 KB, built in
@@ -67,6 +80,7 @@ SLOW_POST_S = 1.0               # a POST this slow pauses new streams
 EVENT_YIELD_S = 1.0             # an event waiting this long in the outbox: live holds
 MAX_STREAMS = 8                 # (#1036) streams with audio flowing; closed ones hold no slot. P25 peaks 7-10 at once
 STREAM_CHUNKS = 8               # 2 s per stream
+GAVE_WAY = 64                   # (#1291) sids of phones' streams cut, remembered for the capture
 REV_MAX = 2 ** 53 - 1           # the schema's bound on a rev
 MAX_CHANNELS = 256              # the schema's bound on a want's channels (the rest are ignored)
 MAX_STOP = 64                   # the schema's bound on an answer's stop list
@@ -74,6 +88,10 @@ LEASE_MAX_S = 60.0              # a lease the hub sends longer than this is take
 STT_MIN_EVERY_S = 1.0           # the STT lane's floor under a live backlog
 TIERS = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # the kind, at the cap after the level (the hub's KIND_RANK)
 PRIORITY, NORMAL = 2, 1         # a wanted key's level (live_want.priority, or an emergency on it); 0: not wanted
+PHONE_EMERGENCY, PHONE_FIRST, PHONE = 0.9, 0.75, 0.5    # (#1291) a key only phones want (an emergency on it first)
+PHONE_HOLD_S, PHONE_RAMP_S = 10.0, 3.0      # phones' streams all off this long; then one more every PHONE_RAMP_S
+STRICT_POST_S, SLOW_AGAIN_S = 3.0, 10.0     # a POST over the one, or a second slow one within the other: all of them
+DRAINED_POST_S = 2 * POST_EVERY_S           # after one slow POST: one under this, the backlog is gone
 WANT_LOG_WINDOW_S, WANT_LOG_BURST = 60.0, 6    # LiveWant's log lines: at most this many of a kind a minute
 WANT_LOG_KEYS = 12              # ... and the first this many channels of a change
 
@@ -88,7 +106,8 @@ class LiveWant:
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self.clock = clock
         self.rev: int | None = None
-        self._set: tuple[frozenset, float, frozenset] = (frozenset(), 0.0, frozenset())  # (keys, until, priority): swapped whole
+        # (keys, until, priority, {phones' key: its level}): swapped whole
+        self._set: tuple[frozenset, float, frozenset, dict] = (frozenset(), 0.0, frozenset(), {})
         self.ignored = 0                                            # answers with a lower rev
         self._lock = threading.Lock()                               # (answers come on three threads)
         self.on_change: Callable[[], None] | None = None
@@ -100,7 +119,8 @@ class LiveWant:
     def update(self, doc) -> bool:
         """One answer's live_want. True if taken. Absent / malformed: nothing changes (the lease runs down). Its optional
         `priority` (#1036, contract #1037): the keys among `channels` a listener holds at Priority; malformed, or a key
-        not in `channels`: not Priority (the set is still taken)."""
+        not in `channels`: not Priority (the set is still taken). `phone` and `phone_first` (#1291) are read the same
+        way; a key in neither is a console's."""
         if not isinstance(doc, dict):
             return False
         rev, lease, chans = doc.get("rev"), doc.get("lease_s"), doc.get("channels")
@@ -108,8 +128,11 @@ class LiveWant:
                 or not isinstance(chans, list) or not all(isinstance(c, str) for c in chans):
             return False
         chans = chans[:MAX_CHANNELS]
-        prio = doc.get("priority")
-        prio = frozenset(k for k in prio[:MAX_CHANNELS] if isinstance(k, str)) if isinstance(prio, list) else frozenset()
+        def listed(name: str) -> frozenset:
+            v = doc.get(name)
+            return frozenset(k for k in v[:MAX_CHANNELS] if isinstance(k, str)) if isinstance(v, list) else frozenset()
+
+        prio, phone, first = listed("priority"), listed("phone"), listed("phone_first")
         with self._lock:
             if self.rev is not None and rev < self.rev:
                 self.ignored += 1
@@ -120,7 +143,8 @@ class LiveWant:
                 was = self._set[0]
                 self.rev = rev
                 keys = frozenset(chans)
-                self._set = (keys, self.clock() + min(float(lease), LEASE_MAX_S), prio & keys)
+                low = {k: PHONE_FIRST if k in first else PHONE for k in (phone | first) & keys - prio}
+                self._set = (keys, self.clock() + min(float(lease), LEASE_MAX_S), prio & keys, low)
                 now = self._set[0]
         if stale:
             self._say("ignored", f"live want: an answer's want ignored (rev {rev} under the held {held})")
@@ -158,36 +182,48 @@ class LiveWant:
         except Exception:  # noqa: BLE001 - a log line is never in the way
             pass
 
-    def set(self, channels, lease_s: float, rev: int | None = None, priority=()) -> bool:
-        """The adapter's form: these channels for lease_s (rev: the next one when not given), `priority` among them."""
+    def set(self, channels, lease_s: float, rev: int | None = None, priority=(), phone=(), phone_first=()) -> bool:
+        """The adapter's form: these channels for lease_s (rev: the next one when not given), `priority`, `phone` and
+        `phone_first` among them."""
         return self.update({"rev": (self.rev or 0) + 1 if rev is None else rev, "lease_s": lease_s,
-                            "channels": list(channels), "priority": list(priority)})
+                            "channels": list(channels), "priority": list(priority),
+                            "phone": list(phone), "phone_first": list(phone_first)})
+
+    def has_phones(self) -> bool:
+        return bool(self._set[3])
+
+    def has_console(self) -> bool:
+        """A console wants some channel now (a key at Normal or above)."""
+        keys, until, _prio, low = self._set
+        return len(keys) > len(low) and self.clock() < until
 
     def wants(self, key: str) -> bool:
-        keys, until, _prio = self._set
+        keys, until = self._set[:2]
         return key in keys and self.clock() < until
 
-    def level(self, key: str) -> int:
-        """(#1036) PRIORITY: a listener holds the key at Priority; NORMAL: wanted; 0: not wanted (or the lease ran out)."""
-        keys, until, prio = self._set
+    def level(self, key: str) -> float:
+        """(#1036) PRIORITY: a listener holds the key at Priority; NORMAL: wanted; PHONE_FIRST, PHONE: by phones alone
+        (#1291); 0: not wanted (or the lease ran out)."""
+        keys, until, prio, low = self._set
         if key not in keys or self.clock() >= until:
             return 0
-        return PRIORITY if key in prio else NORMAL
+        return PRIORITY if key in prio else low.get(key, NORMAL)
 
     def any(self) -> bool:
-        keys, until, _prio = self._set
+        keys, until = self._set[:2]
         return bool(keys) and self.clock() < until
 
     def snapshot(self) -> tuple[frozenset, float]:
         """(the keys wanted, seconds the lease has left): nothing once it ran out (the P25 wanted file, #1036)."""
-        keys, until, _prio = self._set
+        keys, until = self._set[:2]
         left = until - self.clock()
         return (keys, left) if keys and left > 0 else (frozenset(), 0.0)
 
     def state(self) -> dict:
-        keys, until, prio = self._set
+        keys, until, prio, low = self._set
         left = max(0.0, until - self.clock())
         return {"rev": self.rev, "channels": sorted(keys) if left else [], "priority": sorted(prio) if left else [],
+                "phone": sorted(low) if left else [],
                 "left_s": round(left, 1)}
 
 
@@ -221,6 +257,12 @@ class LiveLane:
         self._streams: dict[str, _S] = {}
         self._inflight: float | None = None
         self._slow = False
+        self._phones_from: float | None = None    # phones' streams are held off until then (None: never were)
+        self._gave_way: dict[str, None] = {}      # sids cut or stopped while phones' (GAVE_WAY at most)
+        self._slow_at: float | None = None        # the last POST that was slow or failed
+        self._mild = False                        # one slow POST beside a console (_easing)
+        self._took = 0.0                          # the last answered or failed POST's time
+        self._console = False                     # a console wanted something when last looked
         self.off = False                # the hub answered 404: no route (until the caps change)
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
                        "refused_paused": 0, "refused_unwanted": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
@@ -246,11 +288,117 @@ class LiveLane:
         f = self._inflight
         return self._slow or (f is not None and self.clock() - f > SLOW_POST_S)
 
-    def _rank(self, meta: dict, tier: int) -> tuple[int, int]:
+    def standing(self, key: str) -> float:
+        """The key's level now (LiveWant.level): the capture's, to see a console take up a phones' channel."""
+        return self.want.level(key)
+
+    def blames_phones(self) -> bool:
+        """A refusal now may be the phones' doing (the uplink was slow while they were wanted): worth asking again."""
+        return self.want.has_phones() and self._slow_spell()
+
+    def _phones_slots(self) -> int:
+        """How many phones' streams may flow now."""
+        if self._phones_from is None:
+            return MAX_STREAMS
+        since = self.clock() - self._phones_from
+        return 0 if since < 0 else min(MAX_STREAMS, 1 + int(since / PHONE_RAMP_S))
+
+    def gave_way(self, sid: str) -> bool:
+        """This stream was cut or stopped while its key was the phones' (a console may have taken it up since)."""
+        return sid in self._gave_way
+
+    def _note_cut(self, sid: str, s: _S) -> None:
+        """(lock held)"""
+        if self._is_phones(s.meta):
+            self._gave_way[sid] = None
+            while len(self._gave_way) > GAVE_WAY:
+                del self._gave_way[next(iter(self._gave_way))]
+
+    def _is_phones(self, meta: dict) -> bool:
+        key = meta.get("key")
+        return isinstance(key, str) and 0 < self.want.level(key) < NORMAL
+
+    def _cut(self, s: _S) -> None:
+        """(lock held) The lane takes this stream's place: it ends `lost`, its queued chunks go."""
+        self._note_cut(s.meta.get("sid"), s)
+        s.cut, s.end, s.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
+        self._discard(s, len(s.q))
+        s.q.clear()
+        self.counts["cut"] += 1
+
+    def _easing(self) -> bool:
+        """After one slow POST: no new phones' stream. It runs out SLOW_AGAIN_S after the last slow POST (a link whose
+        round trip alone is over DRAINED_POST_S would otherwise never end it)."""
+        if self._mild and (self._slow_at is None or self.clock() - self._slow_at >= SLOW_AGAIN_S):
+            self._mild = False
+        return self._mild
+
+    def _slow_spell(self) -> bool:
+        return self.paused() or (self._slow_at is not None and self.clock() - self._slow_at < SLOW_AGAIN_S)
+
+    def _look_for_console(self) -> None:
+        """(lock held) None wanting anything: the phones' streams are held to nothing. One coming on in a slow spell:
+        all of them go at once."""
+        has = self.want.has_console()
+        came, self._console = has and not self._console, has
+        if not has:
+            self._phones_from, self._mild = None, False
+        elif came and self._slow_spell():
+            self._congested()
+
+    def _posted(self, took: float, failed: bool) -> None:
+        """(lock held) What a POST's time says about the phones' streams."""
+        self._look_for_console()
+        now, slow = self.clock(), failed or took > SLOW_POST_S
+        before, self._took = self._took, took
+        again = self._slow_at is not None and now - self._slow_at < SLOW_AGAIN_S
+        if slow:
+            self._slow_at = now
+        if not self._console:
+            return
+        if failed or took > STRICT_POST_S or (slow and again):
+            self._congested()
+        elif slow:
+            self._mild = True
+            self._cut_lowest_phones()
+        elif self._easing():
+            if took <= DRAINED_POST_S:
+                self._mild = False
+            elif took > before + POST_EVERY_S:
+                self._cut_lowest_phones()
+
+    def _cut_lowest_phones(self) -> bool:
+        """(lock held) The lowest ranked phones' stream with audio flowing (its newest) is cut."""
+        up = [s for s in self._streams.values() if self._holds_slot(s) and self._is_phones(s.meta)]
+        if not up:
+            return False
+        self._cut(min(up, key=lambda s: (self._rank(s.meta, s.tier), -s.since)))
+        return True
+
+    def _congested(self) -> None:
+        """(lock held) Every phones' stream gives way, and they stay off for PHONE_HOLD_S."""
+        self._phones_from, self._mild = self.clock() + PHONE_HOLD_S, False
+        self._cut_phones()
+
+    def _cut_phones(self) -> None:
+        """(lock held)"""
+        for s in self._streams.values():
+            if s.silent or not self._is_phones(s.meta):
+                continue
+            if self._holds_slot(s):
+                self._cut(s)
+            elif s.q or (s.end is None and s.closed_at is None):    # (ended or closed, its audio not all gone yet)
+                self._discard(s, len(s.q))
+                s.q.clear()
+                s.end, s.end_at = {"outcome": "lost", "clips": []}, self.clock()
+
+    def _rank(self, meta: dict, tier: int) -> tuple[float, int]:
         """(#1036) A stream's place at the cap, from the want now: (its key's level, its kind's tier). An emergency
         ranks as PRIORITY only on a wanted key (an unwanted one is 0, never admitted)."""
         level = self.want.level(meta.get("key")) if isinstance(meta.get("key"), str) else 0
-        return (PRIORITY if level and meta.get("emergency") is True else level, tier)
+        if level and meta.get("emergency") is True:
+            level = PRIORITY if level >= NORMAL else PHONE_EMERGENCY
+        return (level, tier)
 
     def _holds_slot(self, s: _S) -> bool:
         """Audio still flowing: not ended, not `closed` (#1036: a stream waiting for its end holds no slot)."""
@@ -278,13 +426,25 @@ class LiveLane:
                 self.counts["refused_unwanted"] += 1
                 self.last_refusal = "its key is not wanted now"
                 return False
-            if self._slow and self._inflight is None and not self._will_post():
-                self._slow = False      # (nothing left to post: no quick POST would ever come to lift the pause)
+            if (self._slow or self._mild) and self._inflight is None and not self._will_post():
+                self._slow = self._mild = False     # (nothing left to post: no quick POST would ever come to lift them)
+            self._look_for_console()
             if self.paused():
-                self.counts["refused_paused"] += 1
-                self.last_refusal = "a slow uplink: new streams paused"
-                return False
+                # (only a console's is let in, and only in a phones' one's place: the uplink carries no more)
+                if mine[0] < NORMAL or not self._cut_lowest_phones():
+                    self.counts["refused_paused"] += 1
+                    self.last_refusal = "a slow uplink: new streams paused"
+                    return False
             active = [s for s in self._streams.values() if self._holds_slot(s)]
+            if mine[0] < NORMAL and self._easing():
+                self.counts["refused_paused"] += 1
+                self.last_refusal = "a slow uplink: phones' streams held off"
+                return False
+            if mine[0] < NORMAL and sum(self._is_phones(s.meta) for s in active) >= self._phones_slots():
+                if self._phones_slots() < MAX_STREAMS:
+                    self.counts["refused_paused"] += 1
+                    self.last_refusal = "a slow uplink: phones' streams held off"
+                    return False
             if len(active) >= MAX_STREAMS:
                 ranked = [(self._rank(s.meta, s.tier), -s.since, s) for s in active]
                 lower = [x for x in ranked if x[0] < mine]
@@ -292,11 +452,7 @@ class LiveLane:
                     self.counts["refused_cap"] += 1
                     self.last_refusal = f"the stream cap: {len(active)} streams up"
                     return False
-                v = min(lower, key=lambda x: x[:2])[2]                  # the lowest rank, its newest
-                v.cut, v.end, v.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
-                self._discard(v, len(v.q))
-                v.q.clear()
-                self.counts["cut"] += 1
+                self._cut(min(lower, key=lambda x: x[:2])[2])            # the lowest rank, its newest
             self._streams[meta["sid"]] = _S(dict(meta), tier, self.clock())
         self._wake.set()
         return True
@@ -396,6 +552,9 @@ class LiveLane:
                     self._discard(s, 1)
                 if s.end is not None and now - s.end_at > END_KEEP_S:
                     del self._streams[sid]
+            self._look_for_console()
+            if self._phones_from is not None and now < self._phones_from:
+                self._cut_phones()          # (one a console left to the phones since)
             if waited > EVENT_YIELD_S:
                 self.counts["yielded"] += 1
                 return None, []
@@ -429,6 +588,7 @@ class LiveLane:
                 s = self._streams.get(sid) if isinstance(sid, str) else None
                 if s is None or s.end is not None:
                     continue
+                self._note_cut(sid, s)
                 s.cut, s.end, s.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
                 s.silent = True
                 self._discard(s, len(s.q))      # (silent: nothing is sent; this keeps `closed` from any later post)
@@ -456,6 +616,9 @@ class LiveLane:
             self._inflight = None
             self._idle.set()
             self._slow = took > SLOW_POST_S
+            if getattr(e, "status", None) != 404:
+                with self._lock:
+                    self._posted(took, True)
             self.counts["failed"] += n
             self.counts["post_errors"] += 1
             if getattr(e, "status", None) == 404:
@@ -466,6 +629,8 @@ class LiveLane:
         self._inflight = None
         self._idle.set()
         self._slow = took > SLOW_POST_S
+        with self._lock:
+            self._posted(took, False)
         self.last_post_s = took
         self.counts["posts"] += 1
         self.counts["sent"] += n

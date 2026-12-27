@@ -1,12 +1,15 @@
 // Dispatch modes (#311, sizeup/cad/automode.py). The state push carries "dispatch_mode": {mode, label, short, modes,
 // at, by}; each incident "auto": {tracked, paged_at, steps: [{id, at, kind, source, unit, status, text, event_id, undone,
-// undo}]}.
+// undo}], close_pending, release_pending: {id, at, source, units, text}}.
 //
 //   DispatchMode.header(node, st, deps)        the header's switch: 60 Control | PCFD (dispatchers and admins)
 //   DispatchMode.pill(node, st)                the wall board's (/monitor) read-only pill: "60 Control dispatching"
 //   DispatchMode.eventChip(inc, e, deps)       a Timeline entry an automatic step made: its source, ✕ undoes it
 //   DispatchMode.unitChip(inc, a, deps)        a unit on the incident whose status automation set: the same
-//   DispatchMode.closeRow(inc, deps)           the queue card's "County in service · close?" (one click), while pending
+//   DispatchMode.closeRow(inc, deps)           the queue card's "County in service · close?", "All units back · close?" or
+//                                              "Units heard are back · close?"
+//                                              (one click), while pending
+//   DispatchMode.releaseRow(inc, deps)         "Mutual aid returned: release R40?" (Release, ✕), while pending
 //   DispatchMode.sig(inc, key)                 what to redraw on (the step's undo state)
 "use strict";
 
@@ -66,11 +69,13 @@ window.DispatchMode = (() => {
   }
 
   const steps = (inc) => (inc && inc.auto && inc.auto.steps) || [];
+  const FROM = { county: "County feed", radio: "radio", units: "units back" };     // a step's source, on hover
 
   function chip(inc, s, deps) {
     if (s.ask_close) return askClose(inc, s, deps);
+    if (s.ask_release) return askRelease(inc, s, deps);
     const c = el("span", `auto-src ${s.source}${s.undone ? " undone" : ""}`, s.source);
-    c.title = `${s.undone ? "Undone: " : "Automatic: "}${s.text} (${s.source === "county" ? "County feed" : "radio"}, ${deps.time(s.at)})`;
+    c.title = `${s.undone ? "Undone: " : "Automatic: "}${s.text} (${FROM[s.source] || s.source}, ${deps.time(s.at)})`;
     if (!s.undo || deps.readonly || !deps.canDo("dispatch")) return c;
     const x = el("button", "mini auto-undo", "✕");
     x.type = "button";
@@ -92,10 +97,10 @@ window.DispatchMode = (() => {
     return w;
   }
 
-  // "County in service: close?" (a unit still on it): one click closes it, Complete
+  // "County in service: close?" (a unit still on it), "All units back: close?": one click closes it, Complete
   function askClose(inc, s, deps) {
     const c = el("span", `auto-src ${s.source}`, s.source);
-    c.title = `${s.text} (County feed, ${deps.time(s.at)})`;
+    c.title = `${s.text} (${FROM[s.source] || s.source}, ${deps.time(s.at)})`;
     const open = inc.status === "pending" || inc.status === "active";
     if (!open || deps.readonly || !deps.canDo("dispatch")) return c;
     const b = el("button", "mini", "Close");
@@ -119,6 +124,34 @@ window.DispatchMode = (() => {
     return w;
   }
 
+  // "Mutual aid returned: release R40?": Release puts those units in service, ✕ drops the question for good
+  function askRelease(inc, s, deps) {
+    const c = el("span", `auto-src ${s.source}`, s.source);
+    c.title = `${s.text} (${deps.time(s.at)})`;
+    const p = inc.auto && inc.auto.release_pending;
+    if (!p || p.id !== s.id || deps.readonly || !deps.canDo("dispatch")) return c;
+    const w = el("span", "auto-step");
+    w.append(c, ...[[true, "Release", "mini", p.text], [false, "✕", "mini auto-undo", "Dismiss"]].map(([release, text, cls, tip]) => {
+      const b = el("button", cls, text);
+      b.type = "button";
+      b.title = tip;
+      b.setAttribute("aria-label", tip);
+      b.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        b.disabled = true;
+        try {
+          await deps.api("POST", `/api/cad/incident/${inc.id}/ma-return`, { step: s.id, release, operator: deps.operator() });
+          deps.toast(release ? `Released ${p.units.join(", ")}` : "Dismissed", "ok");
+        } catch (err) {
+          b.disabled = false;
+          deps.toast(`Not done: ${err.message}`, "err");
+        }
+      });
+      return b;
+    }));
+    return w;
+  }
+
   function eventChip(inc, e, deps) {
     const s = steps(inc).find((x) => x.event_id === e.id);
     return s ? chip(inc, s, deps) : null;
@@ -139,7 +172,8 @@ window.DispatchMode = (() => {
 
   function sig(inc, key) {
     const s = typeof key === "number" ? steps(inc).find((x) => x.event_id === key) : unitStep(inc, key);
-    return s ? `${s.id}${s.undone ? "u" : ""}${inc.status}` : "";
+    const p = s && s.ask_release && inc.auto.release_pending;
+    return s ? `${s.id}${s.undone ? "u" : ""}${inc.status}${p ? p.units.join() : ""}` : "";
   }
 
   // The queue card (console and wall board): "County in service · close?" with one click, while one is pending
@@ -147,7 +181,7 @@ window.DispatchMode = (() => {
     const s = inc.auto && inc.auto.close_pending;
     if (!s) return null;
     const row = el("div", "qs warn auto-close");
-    row.append(el("span", "", "County in service · close?"));
+    row.append(el("span", "", s.source === "units" ? `${s.text.startsWith("Units heard") ? "Units heard are back" : "All units back"} · close?` : "County in service · close?"));
     row.title = s.text;
     const w = askClose(inc, s, deps);
     const btn = w.querySelector && w.querySelector("button");
@@ -155,5 +189,16 @@ window.DispatchMode = (() => {
     return row;
   }
 
-  return { header, pill, eventChip, unitChip, sig, closeRow };
+  // The queue card: the same question, while pending
+  function releaseRow(inc, deps) {
+    const p = inc.auto && inc.auto.release_pending;
+    if (!p) return null;
+    const row = el("div", "qs warn auto-close");
+    row.append(el("span", "", p.text));
+    const w = askRelease(inc, p, deps);
+    if (w.querySelectorAll) row.append(...w.querySelectorAll("button"));
+    return row;
+  }
+
+  return { header, pill, eventChip, unitChip, sig, closeRow, releaseRow };
 })();

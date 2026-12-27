@@ -100,6 +100,14 @@ SCHEMA = (
     "received_at REAL NOT NULL, applied INTEGER NOT NULL, body TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS responder_changes_phone ON responder_changes (person, device, thing, seq)",
     "CREATE INDEX IF NOT EXISTS responder_changes_thing ON responder_changes (thing, person, id)",
+    # location from the rig choice (#1380, follow.py): each phone's yes or no, the marks of one seen at a firehouse or
+    # in the rig, and "not in the rig". Times and ids, never a place
+    "CREATE TABLE IF NOT EXISTS responder_rig_sharing (person TEXT NOT NULL, device TEXT NOT NULL, sharing TEXT NOT "
+    "NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
+    "CREATE TABLE IF NOT EXISTS responder_follow (person TEXT NOT NULL, device TEXT NOT NULL, doc TEXT NOT NULL, "
+    "PRIMARY KEY (person, device))",
+    "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
+    "PRIMARY KEY (person, unit, incident))",
     # cards that have been one call (the made columns: each incident's created_at, so a reused id is not it)
     "CREATE TABLE IF NOT EXISTS responder_linked (card INTEGER NOT NULL, card_made REAL NOT NULL, call INTEGER NOT NULL, "
     "call_made REAL NOT NULL, PRIMARY KEY (card, card_made, call, call_made))",
@@ -1054,6 +1062,20 @@ class Responders:
         return out
 
     # -- for a screen nobody is "me" on (the web console) ----------------------------------------------------------
+
+    def standing(self, iid: int) -> dict[str, dict]:
+        """person -> their answer that counts on this call, with the phone that gave it: {device, acted_at, body}."""
+        scope = self._call(iid)
+        things = [*scope.since, *scope.stood]
+        marks = ",".join("?" * len(things))
+        ids = [r[0] for r in self._rows(f"SELECT DISTINCT person FROM responder_changes WHERE applied = 1 AND thing IN "
+                                        f"({marks})", things)]
+        if not ids:
+            return {}
+        with self.mdb._lock:
+            rows = {p: self._current(self.mdb.db, p, scope.since, scope.call.closed_at, scope.cuts, scope.stood)
+                    for p in ids}
+        return {p: r for p, r in rows.items() if r is not None}
 
     def version(self) -> int:
         """Moves with every change to an answer or to duty, automatic duty's too (none of them moves the CAD's rev)."""

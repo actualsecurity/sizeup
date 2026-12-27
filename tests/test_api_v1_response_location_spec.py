@@ -5,13 +5,13 @@ from __future__ import annotations
 from tests import openapi_spec as oas
 from tests.test_api_v1_responders_spec import check, errors, load
 
-PENDING = {"/api/v1/me/rig/sharing": "me-rig-sharing"}
+SERVED = {"/api/v1/me/rig/sharing": "me-rig-sharing"}
 PHASES = ["on_way", "at_firehouse", "left", "in_rig"]
 
 
 def test_the_spec_is_valid_and_its_examples_fit():
-    assert not set(PENDING) & set(oas.spec()["paths"])            # not served yet, so not in openapi.yaml
-    check(PENDING)
+    assert set(SERVED) <= set(oas.spec()["paths"])
+    check(SERVED)
 
 
 def test_the_consent_is_a_yes_or_no_and_nothing_else():

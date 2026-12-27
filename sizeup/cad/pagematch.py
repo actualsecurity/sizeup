@@ -402,21 +402,22 @@ def _by_units(evs: list[Evidence]) -> Evidence | None:
     return e
 
 
-def exact_street(a: tuple, b: tuple, mapped=()) -> bool:
+def exact_street(a: tuple, b: tuple, mapped=(), twin: bool = False) -> bool:
     """(pre, suffix, name, post) twice, strictly: the same name, the same directions and the same suffix said on both
     ("Sample Rd" is never "Sample", nor "N Sample Rd"). Two things speech-to-text does are no difference: a direction
     said at the other end ("Sample Rd W" for the feed's "W SAMPLE RD": the same direction, the same road) and the
     name's words split, joined or in another order ("Park View" for "Parkview": the same letters). Neither when a town's
-    street list (mapped: per town, its streets as these tuples) has BOTH: then they are two streets."""
+    street list (mapped: per town, its streets as these tuples) has BOTH: then they are two streets. twin: the two
+    names are one street's two spellings (sources.twin_names): the same, though the list has both."""
     if not (a[1] and a[1] == b[1]):
         return False
     if (a[0] | a[3]) != (b[0] | b[3]):
         return False
     if (a[0], a[3]) != (b[0], b[3]) and ((a[0] and a[3]) or (b[0] and b[3])):
         return False                                     # a direction at each end: no guessing which
-    if not (a[2] == b[2] or spellings(a[2]) & spellings(b[2])):
+    if not (a[2] == b[2] or twin or spellings(a[2]) & spellings(b[2])):
         return False
-    return a == b or not any(a in streets and b in streets for streets in mapped)
+    return a == b or twin or not any(a in streets and b in streets for streets in mapped)
 
 
 MUTUAL = re.compile(r"\bmutual\s*aid\b", re.I)

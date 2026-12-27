@@ -475,6 +475,7 @@ class Cad:
         # street_source() -> {town: [street name]}: the gazetteer's streets, for a page's misheard street (Sources:
         # snap_street, read once). None: no street list, no snapping.
         self.street_source: Callable[[], dict] | None = None
+        self.ground_source = None        # the gazetteer itself: which two of those streets are one (sources.TWINS)
         self._cross_lock = threading.Lock()      # its own: the PlaceIndex is built with it (under _place_lock)
         self._details: dict[tuple, dict] = {}
         self._place_lock = threading.Lock()
@@ -701,6 +702,7 @@ class Cad:
         self.outside.heard(tid)                           # a mutual-aid unit's radio on one of our calls
         try:
             self.auto.on_hints(self.hints.consider(tid))
+            self.auto.on_radio_text(tid)                  # 60 Control sends mutual aid back: offered (mareturn.py)
         finally:
             try:
                 self.sources.consider_radio(tid)
@@ -784,6 +786,16 @@ class Cad:
         if isinstance(sid, bool) or not isinstance(sid, int):
             raise CadError("step: a number")
         return self.auto.undo(iid, sid, _text(body, "operator", OPERATOR_MAX))
+
+    def ma_return(self, iid: int, body: dict) -> dict:
+        """POST /api/cad/incident/<id>/ma-return {step, release: true | false, operator}: "Mutual aid returned:
+        release?" answered. release is required: without it nothing is dismissed."""
+        sid, release = body.get("step"), _bool(body, "release")
+        if isinstance(sid, bool) or not isinstance(sid, int):
+            raise CadError("step: a number")
+        if release is None:
+            raise CadError("release: true or false")
+        return self.auto.ma_return(iid, sid, release, _text(body, "operator", OPERATOR_MAX))
 
     def _recheck_from(self, iid: int, units: list[dict]) -> None:
         """Units moved here from other calls: a call of theirs waiting to close goes ahead once its last unit is off (#311)."""
@@ -1372,8 +1384,8 @@ class Cad:
             # with every accept: the same type and subtype back is not an edit, and the feed keeps its authority
             if any(before[k] != after[k] for k in ("type", "subtype")):
                 self.sources.mark_manual(iid, ["type"], op)
-        out = self.store.accept(iid, op)
-        self.auto.accepted(iid)                               # #311: listed units dispatched, nothing replayed
+        out = self.store.accept(iid, op, also=self.auto.note_early)   # (before the feed: tracked when it comes)
+        self.auto.accepted(iid)                              # #311: listed units dispatched, nothing replayed
         self.outside.sync(iid)                                # another department's units its feeds list
         try:
             self.opchan.after_outside(iid)
@@ -1502,9 +1514,21 @@ class Cad:
         typ = _text(body, "type", 24) or inc["type"]
         sub = _text(body, "subtype", 24) if "type" in body else inc["subtype"]
         r = runcards.recommend(self.store, typ, sub, iid, where=self.locations(), params=self.eta,
-                               road=self.routes.to_one if self.routes is not None else None)
+                               road=self.routes.to_one if self.routes is not None else None,
+                               read_as=self._co_read_as(inc, typ, sub))
         return dict(r, units=[{k: u[k] for k in ("id", "name", "kind", "spare", "status", "slot", "eta_s", "eta", "reason")} | {"how": u.get("how", "")}
                               for u in r["units"]])
+
+    def _co_read_as(self, inc: dict, typ: str, sub: str) -> tuple[str, str] | None:
+        """The card a CO page's own type is read by (runcards.co_stand_in). None for a type a feed gave or a person
+        set: theirs is read as it is."""
+        if (typ, sub) != (inc["type"], inc["subtype"]) or typ != runcards.CO_TYPE or "type" in self.sources.manual(inc["id"]):
+            return None
+        if any(self.sources.feed_type(json.loads(r["data"] or "{}"), r["label"])[0] for r in self.store.q(
+                "SELECT label, data FROM source_reports WHERE incident_id = ? AND source != ?", (inc["id"], PAGING))):
+            return None
+        words = self.sources.page_said(inc["id"])
+        return runcards.co_stand_in(self.store, typ, sub, words) if words else None
 
     def full(self, iid: int) -> dict:
         inc = self._decorate_auto(self._with_radio([self.store.full(iid)], limit=1000))[0]
@@ -2006,17 +2030,28 @@ class Cad:
         status = _text(body, "status", 40) if body.get("status") is not None else ""
         if body.get("status") is not None and status not in self.lists.status_ids:   # '' or unknown
             self._add_check(iid, [], status)                     # "status: RS (Responding) or OL (On location)"
+        with self.auto._lock:                            # never between automation's look and its write (#1385)
+            return self._attach(iid, body, status, [self.store.unit(u["id"]) for u in units])
+
+    def _attach(self, iid: int, body: dict, status: str, units: list[dict]) -> dict:
         here = [u["name"] for u in units if iid in u["incident_ids"]]
-        if status and here:
-            raise CadError(f"Already on this event: {', '.join(here)}")
+        raced = [u for u in units if status and iid in u["incident_ids"] and u["response"] != "agency"
+                 and not u["placeholder"] and self.auto.just_put(iid, u["id"])]   # automation had it a moment before
+        if status and len(raced) != len(here):
+            raise CadError(f"Already on this event: {', '.join(n for n in here if n not in {u['name'] for u in raced})}")
+        if raced:
+            self._add_check(iid, raced, status)                  # Responding / On location only
         units = [u for u in units if u["name"] not in here]    # a plain attach: one already on it stays as it is
         start = {u["id"]: self._agency_start(u, status) for u in units if u["response"] == "agency"}
         if status and any(u["id"] not in start for u in units):
             self._add_check(iid, [u for u in units if u["id"] not in start], status)   # ours: Responding / On location only
         op = _text(body, "operator", OPERATOR_MAX, required=bool(status))
-        self._by_hand(iid, [u["id"] for u in units], op)
+        self._by_hand(iid, [u["id"] for u in [*units, *raced]], op)
         ours = [u["id"] for u in units if u["id"] not in start]
         moved, out = [], {}
+        for u in raced:
+            self.auto.add_heard(iid, u["id"], status, op)
+            out[u["name"]] = status
         if ours:
             moved += self.store.assign(iid, ours, op, attach=not status, status=status, by=PERSON)
             out.update({u["name"]: status for u in units if u["id"] in ours and status})
@@ -3509,6 +3544,10 @@ class Cad:
             fill = {"type": typ, "subtype": sub, "type_note": f.get("type_note") or ""}
         elif typ and sub and typ == cur["type"] and not cur["subtype"]:
             fill = {"subtype": sub, "type_note": ""}
+        elif typ == runcards.CO_TYPE and sub in runcards.CO_SUBTYPES and cur["type"] == "ALARM" and not cur["subtype"]:
+            # a bare alarm and a CO page saying the place: its CO alarm subtype, as for one saying nothing of symptoms
+            if premises := runcards.co_premises(" ".join(inc.page_text)):
+                fill = {"subtype": premises, "type_note": ""}
         elif cur["type"] and not cur["subtype"] and (not typ or typ == cur["type"]):
             # the feed's type with no subtype, the page's words naming exactly one of that type's subtypes ("... for a
             # sprinkler" on a Service call); never another type's

@@ -10,7 +10,8 @@ gets, so automation puts them on, as dispatched.
     when    the call's page is a full department with that department's own tones (not a role's alone); with no page for
             it, SILENT_S after its run's dispatch, a report listing only its placeholder. Within MAX_AGE_S of that
             dispatch, on a call opened while 60 Control mode and the switch were on, with no rig put on by hand before.
-            Never on a non-emergency event, a drill, mutual aid (the county's words or a page's) or a call with no type;
+            Never on a non-emergency event, a drill, mutual aid (the county's type or words, even under a person's
+            type, or a page's) or a call with no type;
             never once the county has it over
     pages   within REPEAT_S of the call's first page (that page, read again by the other speech engine, or repeated)
             the latest reading of a department decides, both ways: rigs named take its set off, a full department puts
@@ -530,9 +531,11 @@ class FullDept:
             done = [d for d in done if d not in off]
         if off or gone != away:
             self._save(iid, "on" if done else "narrowed", done, gone)
-        if done:
-            self._pairs(iid, done)
-            self._spare(iid, done)
+        county_ma = self._county_ma(iid, runs)   # (the full set only: whatever type a person picked, #1385)
+        ours = [d for d in done if not county_ma(d)]
+        if ours and not self.auto.rel.sent_back(iid):
+            self._pairs(iid, ours)
+            self._spare(iid, ours)
         if away_from or (pages and pages["mutual"]):
             return                               # mutual aid said on a page: we go with what is asked for
         want: dict[str, str] = {}
@@ -545,6 +548,7 @@ class FullDept:
                 want.setdefault(d, "county")
             else:
                 self._due = min(self._due, t + SILENT_S)
+        want = {d: src for d, src in want.items() if not county_ma(d)}
         sets = self._sets()
         first = min((r["at"] for r in runs if r["at"]), default=inc["created_at"])
         times = {}
@@ -564,8 +568,22 @@ class FullDept:
             self._add(iid, times, src, reports[0], back=any(d in away for d in times))
             self._save(iid, "on", [*done, *times])
 
+    def _county_ma(self, iid: int, runs: list):
+        """department -> does the ruling feed type its run mutual aid: the run that lists it, else every run. Another
+        feed's type never counts, nor another town's run."""
+        rows = self.auto.ma.ruling(iid)
+        says = {(r["source"], r["ref"]): r["says"] == "MA" for r in rows}
+
+        def ma(d: str) -> bool:
+            r = self._mention(runs, d)
+            return says.get((r["source"], r["ref"]) if r else None, bool(says) and all(says.values()))
+        return ma
+
     def _engines(self, iid: int, inc: dict, pages: dict | None, runs: list, reports: list[dict]) -> None:
-        """Every engine of a department a page asked for its engine(s): put on once, assumed as the full set is."""
+        """Every engine of a department a page asked for its engine(s): put on once, assumed as the full set is. Nothing
+        once all mutual aid was sent back (autorelease.py): a late reading of the page sends nobody."""
+        if self.auto.rel.sent_back(iid):
+            return
         had = self.snap().engines.get(iid, [])
         asked = (pages or {}).get("engines", set())
         if not had and not asked:
@@ -838,23 +856,24 @@ class FullDept:
 
     # -- the end, and a person ----------------------------------------------------------------------------------
 
-    def release(self, iid: int, t: float, op: str, label: str) -> list[int]:
-        """The county has the call in service: the rigs still assumed come off (undoing the close puts them back).
-        -> their steps."""
+    def release(self, iid: int, t: float, op: str, label: str, said: str = "") -> list[int]:
+        """The county has the call in service (or said: what else ends it, autorelease.py): the rigs still assumed come
+        off (undoing the close puts them back). -> their steps."""
+        said = said or f"{label} in service"
         steps, names = [], []
         for r in self.store.q(f"SELECT u.id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
                               f"a.incident_id = ? AND a.cleared_at IS NULL AND {assumed('a')} ORDER BY a.id", (iid,)):
             if self.auto._manual(iid, f"unit:{r['name']}"):
                 continue
             prev = self.store.unit(r["id"])["status"]
-            if self.store.full_off(iid, r["id"], op, f"{label} in service", ""):
+            if self.store.full_off(iid, r["id"], op, said, ""):
                 u = self.store.unit(r["id"])
                 steps.append(self.auto._step(iid, "status", "county", f"{r['name']} released", t, unit=u, prev=prev,
                                              status=u["status"], ref="in_service"))
                 names.append(r["name"])
         if names:
             with self.store.tx() as db:
-                self.store._event(db, iid, "auto", f"{label} in service: {', '.join(names)} released", op, at=t)
+                self.store._event(db, iid, "auto", f"{said}: {', '.join(names)} released", op, at=t)
         return steps
 
     def undo(self, iid: int, s: dict, operator: str) -> None:
@@ -900,7 +919,7 @@ class FullDept:
             db.execute("INSERT OR REPLACE INTO auto_engines (incident_id, depts) VALUES (?, ?)",
                        (iid, json.dumps(list(dict.fromkeys([*e.get(iid, []), *e[old]])))))
             db.execute("UPDATE auto_incidents SET full_ok = 1 WHERE incident_id = ?", (iid,))
-        db.execute("UPDATE auto_steps SET incident_id = ? WHERE incident_id = ? AND kind IN ('full', 'swap', 'assign')",
+        db.execute("UPDATE auto_steps SET incident_id = ? WHERE incident_id = ? AND kind IN ('full', 'swap', 'assign', 'release?')",
                    (iid, old))
         # a unit on both calls: really on the old one, it is really on the kept one
         db.execute("UPDATE full_rigs SET firm_at = ? WHERE firm_at IS NULL AND assignment_id IN (SELECT k.id FROM "

@@ -1149,13 +1149,33 @@ stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 t
 task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
 
 **Dispatch first on the station.** The station streams only so many transmissions at once (`sizeup/cloud/livelane.py`
-`MAX_STREAMS`, read from there) and cannot tell a phone's channel from a console's. So the hub asks for a channel that
-only phones want only while the whole set stays within that number, and drops it as the consoles take more. Channels a
-console hears are never changed by phones, and count no phone's Priority. When not all phone-only channels fit: our fire
-and EMS dispatch and fireground first, then the channel with the most listeners, then the one that has streamed longest,
-so it does not flip back and forth. One left out is in `waiting` on the `listen` and `status` lines: the app says "Not
-live right now", and its recordings come as usual. If the consoles often hold that many, the later improvement is a
-station change (#1291): it ranks phone-only channels below Normal, so phones use any idle room and always lose to a console.
+`MAX_STREAMS`: a cap on streams with audio flowing, not on channels). So the hub asks it for every channel its listeners
+want, and names those only phones want in `live_want.phone` (our fire and EMS dispatch and fireground among them in
+`phone_first` as well). The station ranks them under every console's, Priority or Normal, emergencies too (an emergency
+on one ranks above the rest of the phones'): phones use any idle slot and always lose to a console (#1291). Channels a
+console hears are never changed by phones, and count no phone's Priority. A console that asks for a channel while its
+transmission was refused or cut as a phones' gets it from that moment. A phones' transmission that gets no slot, or
+loses it, comes as its recording.
+
+**A slow uplink is the phones' first, beside a console.** While a console wants any channel: after one post over 1 s the
+station admits no new phones' stream and cuts the lowest until the backlog is gone; after a failed post, one over 3 s or
+a second slow one within 10 s (and at once for a console that starts listening in such a spell) it cuts every phones'
+stream, admits none for 10 s, then one, and one more every 3 s. A stream cut is heard as its recording, and `waiting`
+does not say so: the hub does not see it. With no console listening, phones' streams only meet the lane's ordinary pause
+of new streams.
+
+**`waiting`.** The station refuses such a transmission before it sends anything, so the hub judges by the streams it
+has. A channel is named only once, for 8 s without a break, all the station's slots have had audio flowing, none of them
+this channel's and none ranked under it. It stays named until a slot could be had for it for 5 s without a break. So a
+name never comes or goes with one transmission, and one transmission lost in a short burst is never named. A channel
+named may be quiet at that moment: a transmission on it would find no slot. The app says "Not live right now", and its
+recordings come as usual. Nothing is named before the station's first status to this hub process (what it can do is not
+known), nor an FM channel whose kind (traffic or paging) the hub has not got: paging outranks the rest.
+
+**A station from before #1291** (no `live_phone` in its status' caps) cannot tell a phone's channel from a console's.
+For it the hub asks for a channel that only phones want only while the whole set stays within `MAX_STREAMS`, and drops
+it as the consoles take more: our fire and EMS dispatch and fireground first, then the channel with the most listeners,
+then the one asked longest, so it does not flip back and forth. One left out is in `waiting` at once.
 
 Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
 fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's
@@ -1510,7 +1530,7 @@ straight-line estimate.
 ### 6.2 Location from the rig choice (#1380)
 
 Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
-rig, stands for the rig as a tied phone does (6.1). **Spec only.**
+rig, stands for the rig as a tied phone does (6.1). The console's marker for people on the way is not built yet.
 
 **Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
 the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
@@ -1574,7 +1594,8 @@ asked. A phone that has been seen there is `in_rig` only once it is away from it
   only: on scene with none recorded never does this by itself). Not for one that got there after the rig had gone, or
   stayed (also when an en route time entered later shows it); and not for a departure the hub didn't see (more than 2
   minutes without a fix, or a handover in between);
-- or by the person's own `in_rig: true`, made after being seen there and once the rig is out.
+- or by the person's own `in_rig: true`, made after being seen there, and either once the rig is out or once the phone
+  is away (`left`: it answers the question, and feeds nothing until the unit shares).
 
 **The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
 `reason` not `standby`, no tap of theirs), the app raises a notification of its own, "You're shown as <rig>", with a
@@ -1590,6 +1611,9 @@ asked. A phone that has been seen there is `in_rig` only once it is away from it
   shares again (the status set right, or another call).
 
 A yes after that is the person's word: the same report is not held against them again.
+
+**A yes given before the rig is out** is looked at again when the unit is dispatched: a phone then more than 1 km from
+both its station and the call is not used and is asked again. A yes given with the rig out is taken as said.
 **"Are you in <rig>?"** (`ask: true`). The hub never guesses. Of a phone it has seen at the firehouse, it asks when:
 
 - the phone has left and no en route or on scene status came within 3 minutes, or the rig had been out longer than that
@@ -1620,7 +1644,8 @@ taken and for when the unit shares (`on_call`, `returning`, ended by two fixes a
 **Ends.** Before `in_rig`: not coming, to the scene, Undo (`withdrawn`), another rig (starts over), the call closed or
 dismissed, the rig out of service, `on_way` 45 minutes after the pick, and every phase 60 minutes after it.
 Once `in_rig`, those times and the call's close no longer apply (also while asked about another call): the rig's own
-ends above do, a changed answer, and "Not in the rig"; closing the call starts the way back.
+ends above do, a changed answer (saying they arrived is not one), and "Not in the rig"; closing the call starts the way
+back.
 Always: the sharing taken back, either switch off, the person deactivated, the phone signed out or revoked. When a
 choice no longer stands, `my_rig` is null and the position answer is `share` false.
 
@@ -1641,7 +1666,8 @@ and reaches no recommendation, unit status, route, arrival time or chronology. I
 **What is kept.** The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
 logs, activity, audit, the change log, pushes or machine feeds, and it is dropped when its phase ends. In `hub.sqlite`:
 the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the marks "seen at the firehouse" and
-"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends.
+"in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends; what stays
+says only that it ended (rig, call, when), so that the same answer does not start it again.
 
 **Handover.** Choices, taps and two marks survive, "seen at the firehouse" and "in the rig" (person, phone, rig, call,
 since when); places do not. A deploy during a call does not ask the crew again: a phone marked in the rig is `in_rig`
@@ -1667,6 +1693,7 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_ASK_S` | 15 min | an unanswered question after leaving |
 | `FOLLOW_APART_M` | 300 m | two phones in one rig too far apart |
 | `FOLLOW_SCENE_M` | 500 m | from the call with the rig on scene |
+| `FOLLOW_YES_M` | 1 km | a yes given before the rig was out: from both its station and the call |
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.

@@ -7,8 +7,9 @@ get:
     streams those channels. Nothing is stored: the recording is the clip.
 
     The lease is renewed by `/api/v1/listen/{listen_id}/keep`, every `keep_every_s`. It lapses `lease_s` after the last
-    renewal, and `lease_s` after the connection drops. Dispatch comes first: a channel only phones are listening to is
-    streamed only while the station has room beside what the consoles hear; else it is named in `waiting`. A device has one listen: opening another ends the older one
+    renewal, and `lease_s` after the connection drops. Dispatch comes first: the station streams only so many
+    transmissions at once, and a channel only phones are listening to ranks under every one a console hears. One that
+    has had no slot to get for a while is named in `waiting`. A device has one listen: opening another ends the older one
     (`close`, `superseded`), which is how channels are changed and how a new network takes over. A person has at most 2,
     the hub at most 60 (429 `too_many_streams`). A hub short of memory refuses new listens (503 `busy`) and drops none. A HEAD opens nothing. No line for 12 seconds means the connection is dead.
 

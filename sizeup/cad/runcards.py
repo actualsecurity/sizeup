@@ -315,7 +315,8 @@ def estimates(units: list[dict], where: dict | None, inc: dict | None, params: e
 
 
 def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None = None,
-              where: dict | None = None, params: eta.Params | None = None, road=None) -> dict:
+              where: dict | None = None, params: eta.Params | None = None, road=None,
+              read_as: tuple[str, str] | None = None) -> dict:
     """{"units": [unit + "slot", "eta_s", "eta", "reason"], "unfilled": ["no ladder/tower available"],
     "card": key or None, "order": {by: nearest|card, note}, "others": {unit id: estimate} (the other free
     units with an estimate: hints for adding one by hand), "full": the department a full-department slot
@@ -324,10 +325,11 @@ def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None
     No card for the type: no units and a note, never an error (the operator adds units by hand).
     where: unit code -> mapview.locate() (None: nobody's place is known: board order);
     params: the ETA settings (eta.Params; its order "card" keeps board order, estimates still shown);
-    road: estimates by road where there is a way (estimates(), #360)."""
+    road: estimates by road where there is a way (estimates(), #360);
+    read_as: the TYPE/SUBTYPE whose card is read, where not the event's own (co_stand_in)."""
     L = store.lists
     p = params or eta.Params()
-    c = resolve(store, typ, subtype)
+    c = resolve(store, *(read_as or (typ, subtype)))
     units = [u for u in store.units() if not u.get("placeholder")]    # a department placeholder: never on a card
     # a rig only assumed on another call (fulldept.py) is free for this one
     units = [dict(u, incident_id=None, status=L.free_for(u["name"], u["board"]))
@@ -408,6 +410,49 @@ def recommend(store: Store, typ: str, subtype: str = "", incident_id: int | None
             "full": next((s[ALL] for s in c["slots"] if s.get(ALL)), ""), "remarks": c.get("remarks", "")}
 
 
+# "CO alarm negative symptoms" / "no symptoms" / "with symptoms". A negation counts only directly before the symptoms
+# word, in the same clause, and alone ("not negative symptoms" is none); every other mention of symptoms is a positive one
+_NOT = r"(?:no|nobody|none|not|negative|without|denies|denying)"
+CO_NEGATED = re.compile(rf"\b{_NOT}(?: (?:one|is|are|has|have|any|anyone|other|reported|reporting|having|experiencing|with|"
+                        r"for|of|co|patients?|persons?|occupants?|residents?|signs? (?:or|and|of)))* $")
+CO_MENTION = re.compile(r"\b(?:a?symptomatic|symptoms( negative$)?)\b")
+
+
+def co_symptoms(text: str) -> str:
+    """"CO-YES", "CO-NO" or "" (no word of symptoms) from a page's words. Any positive mention wins."""
+    no = False
+    for clause in re.split(r"[,.;:!?]+", (text or "").lower()):
+        clause, at = " ".join(clause.split()), 0
+        for m in CO_MENTION.finditer(clause):
+            before, at = clause[at:m.start()], m.end()
+            neg = CO_NEGATED.search(before)
+            said = before[:neg.start()] if neg else before
+            negations = bool(neg) + bool(m.group(1)) + m.group(0).startswith("asymptomatic")
+            if negations != 1 or re.search(rf"\b{_NOT}\b", said):
+                return "CO-YES"
+            no = True
+    return "CO-NO" if no else ""
+
+
+CO_TYPE, CO_SUBTYPES = "INVEST", ("CO-NO", "CO-YES")
+
+
+def co_premises(text: str) -> str:
+    """The ALARM subtype for the place a CO alarm's words say: "CO-COMM", "CO-RESD", "" (neither said)."""
+    t = " " + " ".join((text or "").lower().replace(",", " ").replace(".", " ").split()) + " "
+    has = lambda *ws: any(f" {w} " in t for w in ws)
+    return "CO-COMM" if has("commercial") else "CO-RESD" if has("residential", "residence") else ""
+
+
+def co_stand_in(store: Store, typ: str, subtype: str, text: str) -> tuple[str, str] | None:
+    """A CO page's type by its symptoms with no run card of its own: the ALARM TYPE/SUBTYPE whose card a "CO alarm"
+    page gets (text: the page's words), so it never recommends fewer rigs than one. None: the type's own reading
+    (any other type; the department has a card for this one). Which rigs go on CO is the admin's to set."""
+    if typ != CO_TYPE or subtype not in CO_SUBTYPES or card(store, key(typ, subtype)):
+        return None
+    return "ALARM", co_premises(text)
+
+
 def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, str]:
     """A 60 Control page's parsed type (sizeup/dispatch.py vocabulary) -> (TYPE, SUBTYPE, note).
     Only the obvious ones are mapped; where the page doesn't say (commercial or residential? ALS
@@ -429,10 +474,10 @@ def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, s
             return "ALARM", "COMM", ""
         return "ALARM", "", "commercial or residential not stated on the page"
     if incident_type == "CO alarm":
-        if has("commercial"):
-            return "ALARM", "CO-COMM", ""
-        if has("residential", "residence"):
-            return "ALARM", "CO-RESD", ""
+        if said := co_symptoms(text):             # said of the people there: the county's own two types
+            return "INVEST", said, ""
+        if premises := co_premises(t):
+            return "ALARM", premises, ""
         return "ALARM", "", "CO alarm: commercial or residential not stated on the page"
     if incident_type == "Gas leak":           # odor of gas inside / a leak: the department's HAZARD/GAS ("Odor of gas
         return "HAZARD", "GAS", ""            # inside" before the sheet's vocabulary, store.V1_TYPES; its run card)

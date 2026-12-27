@@ -18,6 +18,7 @@ import time
 from typing import Mapping
 
 from sizeup.area_blob import S3AreaBlob
+from sizeup.follow import Follow
 from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
@@ -94,6 +95,10 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     service.consoled = answers
     cad.responders = service
+    if answers and switches.allows("response_location"):        # location from the rig choice (#1380)
+        follow = cad.follow = cad.rigs.choice = Follow(responders, cad)
+        if auth is not None:
+            auth.add_revoke_hook(lambda d: follow.device_revoked(d["id"]))
     if auth is not None and area:
         auth.add_revoke_hook(lambda d: responders.device_revoked(d["id"]))
     threading.Thread(target=service.run, args=(app._stopping,), name="responders", daemon=True).start()

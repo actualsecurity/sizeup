@@ -1503,11 +1503,17 @@ intel and the archive come from the complete recording posted at the close, exac
   resent for up to 10 s. Only a key the hub wants now is streamed. The cap is 8 streams with audio flowing (a `closed`
   one, its end pending, holds no slot; 8 x 128 kbit/s of 16-bit PCM, ~180 KB/s in the POSTs), ranked by the key's level
   (Priority in `live_want.priority`, else Normal; an emergency ranks as Priority, but only on a wanted key: an
-  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A higher rank cuts the
+  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A key only the app's listens
+  want (`live_want.phone`, ours also in `phone_first`, #1291) ranks under Normal, emergencies too (above the other
+  phones' ones); while a console wants any channel, a slow or failed POST cuts phones' streams (one slow POST: the lowest, for at most 10 s without another; worse: all, back one at a time), and a stream
+  refused or cut as a phones' is offered again once a console asks for its channel; the hub sends these
+  only to a station with `live_phone` in its caps, and asks an older one for phones' keys only while the whole set stays
+  within 8. A higher rank cuts the
   lowest rank's newest stream (`lost`: the clip plays); at an equal rank the new one is refused. A POST over 1 s
-  pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
+  pauses new streams (a console's takes the lowest phones' one's place). It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
+  A console that joins a P25 transmission late may hear its tail again in the clip, as late FM joins do.
 - **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station
   cuts each at once (nothing more encoded, queued chunks dropped) and sends nothing more for it, not even an end. A
   hub without `stop` changes nothing.
@@ -2453,9 +2459,9 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   dispatching. It is never exported and is kept through an import. The wall board (`/monitor`) shows it as a read-only
   pill.
 - **60 Control dispatching:** a feed incident first reported while queued in this mode is tracked. One already accepted
-  at the feed's first report (from before the deploy, or a page a person took first) stays manual: that report is only
-  its baseline. When another feed's report starts to rule an incident, its times and statuses are the new baseline;
-  its listed units are still dispatched and its in service still closes the call.
+  at the feed's first report stays manual (that report is only its baseline), except a 60 Control page a person accepted
+  in this mode before that report: tracked like any other (#1385). When another feed's report starts to rule an incident, its times
+  and statuses are the new baseline; its listed units are still dispatched and its in service still closes the call.
   - It is accepted only when the feed lists one of our units (exact board codes, spoken names or the data file's
     `feed_unit_aliases`) or a page attached, and never while it is "possibly the same as" an open accepted incident.
     When a person accepts one that waited, the units the feed lists then are dispatched (no times replayed).
@@ -2464,14 +2470,36 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     back a unit that was on the call and cleared. The radio places a unit on no call only by a "responding" said on
     its own identified rig (never 60 Control or another rig), when exactly one incident is open from the last 20
     minutes and it is tracked.
-  - The feed's in service releases the units it lists that no person marked, then closes the call when none is left;
-    otherwise "County in service: close?" with one click.
+  - The feed's in service releases the units it lists, also one a person marked when the news is newer than what the
+    person did, then closes the call when none is left; otherwise "County in service: close?" with one click.
+  - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
+    it is returning, in service or available, one 60 Control clears by name, one the feed gives an in-service time or
+    has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
+    all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
+    returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.
+  - Closed by themselves, Complete, with one undo, only when every rig that was on the call is accounted for: a mutual aid
+    call 2 minutes after our last unit came off; our own call the county never put in service, 10 minutes after the radio
+    or the feed freed the last unit and the last thing said about it. Asked instead ("All units back · close?") after the
+    same time: an open county report still lists one of our units with no in-service time, only assumed rigs or a
+    placeholder are left ("Units heard are back · close?"), a person cleared the last unit of our own call, it was paged
+    again since, automation reopened it before, or it was empty since before the last mode switch or the first start of
+    this version. Never with a unit on it, a call that had none of ours, one a person reopened, a notice, or in the first
+    30 s after a start. A unit the county gives a dispatch time newer than its release always
+    goes back on, once per time. Merely listed anew: one the county's list alone took off goes back on, at most twice per
+    call; one the radio, a person or "mutual aid returned" freed once per call, and only after 5 minutes off the list.
+    Otherwise one timeline line, "County lists R40 again", and the close is asked as above. One only the list took off is
+    never left off while the county lists it: after 2 steady minutes it goes back on and the list takes it off no more on
+    this call. Going back on reopens a call its timer closed, once. A unit whose dispatch a person undid, or that a person
+    touched after its release, stays off: a newer dispatch time is then its own line, "County dispatched R40 again
+    14:12:05: left off", as on a call that may not reopen. One the county merely goes on listing 2 minutes after the radio
+    freed it is one line too: "County still lists R40".
   - Only a feed whose report was seen open here at least once releases units or closes a call. A report first seen
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
     (`POST /api/cad/incident/<id>/auto-undo`); undoing a close puts back the units it released.
 - **A person wins:** a unit a person touches on an incident (marked before the change), and an incident a person reopens,
-  are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`).
+  are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`), but for a release newer than what
+  the person did with the unit (above).
 - **PCFD dispatching:** feed incidents are queued only. A switch affects only what comes after it.
 - **Out of service is a person's to end (`sizeup/cad/oos.py`).** Every unit status write and every put-on-a-call goes
   through the store's gate (`set_unit_status`, `set_unit_status_on`, `assign`, `return_to_incident`), which says who

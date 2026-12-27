@@ -258,7 +258,9 @@ def test_one_click_undo_and_the_feed_does_not_redo_it(rig):
     rig.change(unit_times={"L31": {"responding": T0 + 195}})
     assert rig.here("L31") is None                                                 # not sent again
     rig.change(unit_times={"E60": {"responding": T0 + 55, "on_location": T0 + 190, "in_service": T0 + 880}})
-    assert rig.here("E60")                                                         # the person's: the feed doesn't clear it
+    assert rig.here("E60") is None                                                 # its in service, newer than the undo (#1385)
+    rig.at(895)
+    rig.put_on(rig.iid(), "E60", "OL")                                             # put back on by a person, after that
     rig.at(900)
     rig.change(times={"in_service": T0 + 890})
     assert rig.inc()["status"] == "active" and rig.step("close?")                  # a person's unit on it: asked, not closed

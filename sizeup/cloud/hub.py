@@ -386,7 +386,11 @@ class Hub:
         if liveaudio.enabled():
             self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+            # (#1291) by its last status, connected or not: a short gap must not move phones back to the reservation
+            self.relay.want.ranks_phones = lambda: liveaudio.PHONE_CAP in (_part(self.status, "caps", list) or ())
             self.relay.name_of = self._live_name
+            self.relay.status_known = lambda: self.status is not None      # (this process's: never kept)
+            self.relay.kind_of = self._live_kind
 
     def end_worker_polls(self) -> None:
         """Draining (WebServer.drain): the GPU workers' claims and watches return now (#1377)."""
@@ -402,6 +406,11 @@ class Hub:
                 if isinstance(r, dict) and r.get("tg") == got[1] and (r.get("system") or sourcekeys.COUNTY) == got[0]:
                     return str(r.get("name") or r.get("label") or channel)
         return liveaudio.channel_name(channel)
+
+    def _live_kind(self, channel: str) -> str | None:
+        """An fm: channel's configured kind (traffic, paging); None when the hub has none for it."""
+        kinds = getattr(getattr(self.app, "cad", None), "fm_kinds", None)
+        return kinds().get(channel[3:]) if kinds is not None else None
 
     def _live_known(self, channel: str) -> bool:
         """A live channel key this hub has: one of its FM (traffic, paging) or airband channels, or a talkgroup the
