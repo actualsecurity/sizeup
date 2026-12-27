@@ -22,7 +22,7 @@ window.SearchView = (() => {
   const KEYS = ["where", "text", "type", "unit", "disposition", "from", "to"];
   const INPUT = { where: "#sv-where", text: "#sv-text", type: "#sv-type", unit: "#sv-unit", disposition: "#sv-disp",
                   from: "#sv-from", to: "#sv-to" };
-  const st = { q: {}, page: 0, list: "", tab: "calls", seq: 0, data: null, map: null, mapReady: false, listsSig: "", notes: null, hyTimer: null,
+  const st = { q: {}, page: 0, list: "", tab: "calls", seq: 0, data: null, map: null, mapReady: false, listsSig: "", hyTimer: null,
                intel: false, iseq: 0, idata: null, isig: "", ipins: null, iq: null, paging: false };
   const IKEY = "sizeup.searchIntel";
   const TABS = ["site", "hydrants"];

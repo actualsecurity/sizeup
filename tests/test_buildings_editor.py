@@ -229,7 +229,8 @@ def test_anyone_signed_in_looks_and_only_an_admin_edits(browser, site):
     offered = pg.eval_on_selector_all("#be-filter option:not([hidden])", "(els) => els.map((e) => e.value)")
     assert offered == ["notes", "preplan", "docs", "ours"] and not pg.is_visible("#be-add")
     pg.fill("#sv-where", "standpipe")                                    # by its notes
-    pg.wait_for_function("document.querySelector('#sv-count').textContent === '1 building'")
+    pg.wait_for_function("BldgEdit.state.q === 'standpipe'")             # (searched as typed, a moment later)
+    assert pg.inner_text("#sv-count") == "1 building"
     pg.click("#be-side .be-pick >> nth=0")
     pg.wait_for_selector("#be-side .be-facts")
     text = side(pg)

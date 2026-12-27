@@ -1,7 +1,7 @@
 # Our own buildings: the console's API (#1181)
 
 A layer over the county's footprints (`sizeup/cad/ownbuildings.py`). Everyone signed in reads; app admins change.
-The console's one place for them is Search, **Buildings** (`/cad#search?tab=buildings`, `static/bldg-edit.js`).
+The console's one place for them is Search, **Site information** (`/cad#search?tab=site`, `static/bldg-edit.js`).
 Ours have the outline id `buildings/own-<id>`; a county one is named by its `ref` (from `at`, or an earlier read).
 The map's `buildings` layer (`/api/cad/gis/buildings`) is already merged: ours have feature id `own-<id>` and the
 properties `ACTUAL_HEIGHT` (feet), `NAME`, `FLOORS`. The layer has no roof type, so none is stored.
