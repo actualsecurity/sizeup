@@ -47,7 +47,11 @@ SCHEMA = (
 )
 # columns added since a table was first made: (table, column, its declaration), added before the first write
 # push_given.loud_at: when a send with a sound was last made to the phone (accepted, or not known), 0: never
-ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),)
+# push_alerts.matter, matter_at: what an alert whose words move all the time was last sent for (sources.py Alert.matter)
+# and when; '': an alert of another kind, or one from a release before this
+ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),
+         ("push_alerts", "matter", "TEXT NOT NULL DEFAULT ''"),
+         ("push_alerts", "matter_at", "REAL NOT NULL DEFAULT 0"))
 
 
 class Store:
