@@ -149,6 +149,7 @@ HAND_DISPATCH = "pcfd"            # the one mode a person dispatches in from thi
 NOT_HERE = "60 Control dispatching: switch to PCFD to dispatch"
 SECTION, KEY = "dispatch_mode", "mode"
 ASSIGN_WINDOW_S = 20 * 60.0
+OPEN_AGAIN_S = 1800.0             # open again within this of the close: its units come back
 JUST_S = 60.0                    # automation put it on this long ago: a person's "Add unit" raced it (add_heard)
 SOURCES = ("county", "radio")
 RANK = {"dispatched": 1, "enroute": 2, "onscene": 3}
@@ -1671,8 +1672,8 @@ class AutoDispatch:
         """An automatic close undone: the units its in service released back on the call at the status they had (their
         assignment reopened, its times kept; each release step undone too), and those the close itself released back
         as they were, each when still free and on no other call. person False (the county shows it open again,
-        _shown_open): nothing is marked a person's, an assumed rig stays assumed, and a unit a person has changed since
-        the close, or in skip, stays off."""
+        _shown_open): nothing is marked a person's, an assumed rig stays assumed, and a unit that did anything since
+        the close (its history, a person's mark), or is in skip, stays off; all of them past OPEN_AGAIN_S."""
         try:
             ref = json.loads(s["ref"] or "[]")
         except ValueError:
@@ -1683,9 +1684,13 @@ class AutoDispatch:
         L = self.store.lists
         now = self.clock()
         why = "automatic close undone" if person else "the county shows it open again"
+        late = now - s["made_at"] > OPEN_AGAIN_S         # open again only long after: without its units
 
         def stays(u) -> bool:
-            return not person and (u["id"] in skip or (self._marked_at(iid, f"unit:{u['name']}") or 0) > s["made_at"])
+            return not person and (late or u["id"] in skip
+                                   or (self._marked_at(iid, f"unit:{u['name']}") or 0) > s["made_at"]
+                                   or self.store.one("SELECT 1 AS x FROM unit_history WHERE unit_id = ? AND at > ?",
+                                                     (u["id"], s["made_at"])) is not None)
 
         def kept(db, aid: int) -> None:
             if person:

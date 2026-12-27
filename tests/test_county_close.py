@@ -728,3 +728,30 @@ def test_the_same_event_under_another_id_is_still_the_same_card(rig):
     rig.county(eid="B1", units=(), kind="NOBODYS", aliases=("A1",))
     assert rig.iid("B1") == iid and status(rig, iid) == "queued" and closed_text(rig, iid) is None
     assert len(rig.incidents()) == 1
+
+
+# -- open again: only units that did nothing since, and only soon after the close ---------------------------------------------
+
+
+@pytest.mark.parametrize("did", ["another-call", "in-quarters"])
+def test_open_again_leaves_a_unit_that_did_something_else_since(rig, did):
+    iid = own_call(rig)
+    county_close(rig)
+    rig.at(700)
+    if did == "another-call":
+        rig.county(units=("R40",), eid="B1", location="88 Invented Avenue")
+        county_close(rig, 900, eid="B1")
+        assert status(rig, rig.iid("B1")) == "closed"
+    else:
+        rig.person("R40", "OS")
+        rig.person("R40", "AV")
+    county_opens(rig, 1000)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60"] and rig.status("R40") == "AV"
+
+
+@pytest.mark.parametrize("after,back", [(29 * 60, ["E60", "R40"]), (31 * 60, [])])
+def test_open_again_puts_units_back_only_within_30_minutes_of_the_close(rig, after, back):
+    iid = own_call(rig)
+    county_close(rig)
+    county_opens(rig, 600 + after)
+    assert status(rig, iid) in ("pending", "active") and on_call(rig, iid) == back
