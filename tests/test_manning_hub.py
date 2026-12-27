@@ -14,10 +14,15 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.api.v1.wire import make_responders
+from sizeup import responders as R
+from sizeup.cad import profiles
 from sizeup.cloud.hubstore import MonitorDb
+from sizeup.manning import FAIL_S, Manning
 from tests.test_api_v1_rigs import fits
-from tests.test_responders import Blob
-from tests.test_rig_location import CALL, add, make, person, uid
+from tests.test_follow import AVA, P1
+from tests.test_follow import Hub as FollowHub
+from tests.test_responders import Blob, _two_cards
+from tests.test_rig_location import CALL, add, call, make, person, uid
 
 HQ = "PCFD Headquarters"
 
@@ -199,3 +204,179 @@ def test_the_reads_one_look_takes_with_60_people_and_20_answers(hub):
     warnings.warn(f"manning reads: one look {a_look}, a turn with nothing new {an_idle_turn}, a get {a_get}")
     assert a_get == 0 and an_idle_turn <= 6
     assert a_look <= 400
+
+
+# -- after the review: how the answers are gathered -----------------------------------------------------------------
+
+
+def states(hub, kept=None):
+    hub.clock.t += 2
+    (kept or hub.kept).turn()
+    names = {str(u["id"]): u["name"] for u in hub.cad.store.units()}
+    return {names[k]: v["state"] for k, v in (kept or hub.kept).current().items()}
+
+
+def test_an_answer_on_a_pages_card_still_counts_once_it_is_merged_into_the_countys_call(tmp_path):
+    rig, hub, page, county = _two_cards(tmp_path)
+    val = int(hub.id["val"])
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'E61' WHERE id = ?", (val,))
+    kept = Manning(hub.r, hub.cad, counted=lambda store, companies, rows=None: {val: "E61"})
+    hub.duty(who="val")
+    hub.answer(page, "val", to="scene")
+    assert states(hub, kept) == {}
+    rig.cad.sources.merge_page(page, county, "Lt. Test")
+    assert hub.listed(county) == [("Val", "responding")]
+    assert states(hub, kept) == {}                                 # still going to the scene, not at the firehouse
+
+
+def test_not_coming_to_a_second_call_leaves_the_first_answer_standing(hub):
+    ava = hub.member("Ava Sample", "E60")
+    hub.duty(ava)
+    first, second = hub.call(), hub.call()
+    hub.answer(ava, first, to="scene")
+    assert states(hub) == {}
+    hub.clock.t += 300
+    hub.answer(ava, second, status="not_coming")
+    assert states(hub) == {}
+    hub.answer(ava, first, status="not_coming")                    # to the first too: back to what duty says
+    assert states(hub) == {"E60": "manned"}
+
+
+def test_two_open_calls_and_a_pick_that_outlasts_a_not_coming_elsewhere(hub):
+    ava = hub.member("Ava Sample", "E60")
+    first, second = hub.call(), hub.call()
+    hub.answer(ava, first, to="station", place=hub.house, rig=str(uid(hub.cad, "E60")))
+    hub.clock.t += 60
+    hub.answer(ava, second, status="not_coming")
+    assert states(hub) == {"E60": "coming"}
+
+
+def test_an_answer_and_the_area_run_out(hub):
+    ava, ben = hub.member("Ava Sample", "E60"), hub.member("Ben Sample", "E61")
+    inc = hub.call()
+    hub.answer(ava, inc, to="station", place=hub.house, rig=str(uid(hub.cad, "E60")))
+    hub.in_area(ben)
+    assert states(hub) == {"E60": "coming", "E61": "could_be"}
+    hub.clock.t += max(R.RESPONDING_S, R.AREA_S)
+    assert states(hub) == {}
+
+
+def test_a_returning_rig_shows_nothing_for_an_hour_and_one_that_never_set_out_is_not_returning(hub):
+    ava = hub.member("Ava Sample", "E60")
+    e60 = uid(hub.cad, "E60")
+    hub.duty(ava)
+    home = hub.cad.eta.quarters_status
+    for set_out in (False, True):
+        inc = call(hub.cad, "E60")
+        hub.clock.t += 60
+        if set_out:
+            hub.cad.unit_status(e60, {"status": "RS"})
+            hub.clock.t += 60
+        hub.cad.unit_status(e60, {"status": "AV"})
+        assert hub.cad.store.unit(e60)["status"] != home
+        assert states(hub) == ({} if set_out else {"E60": "manned"}), set_out
+        hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
+    hub.clock.t += 3600
+    assert states(hub) == {"E60": "manned"}
+
+
+def test_a_failing_look_goes_on_without_the_area_and_in_the_end_serves_nothing(hub):
+    ava, ben = hub.member("Ava Sample", "E60"), hub.member("Ben Sample", "E61")
+    hub.duty(ava)
+    hub.in_area(ben)
+    assert states(hub) == {"E60": "manned", "E61": "could_be"}
+    hub.r.blob.fail = True                                          # the area store: the rest is still worked out
+    hub.clock.t += R.BLOB_RELOAD_S
+    hub.duty(ava, on=False)
+    assert states(hub) == {}
+    assert [x for x in hub.log if x.startswith("manning: the area")] == ["manning: the area: Unavailable"]
+    hub.r.blob.fail = False
+    hub.duty(ava)
+    hub.clock.t += 20
+    assert states(hub) == {"E60": "manned", "E61": "could_be"}
+
+    hub.kept._work = lambda now: (_ for _ in ()).throw(OSError("down"))      # nothing can be worked out
+    told = len(hub.told)
+    hub.duty(ava, on=False)
+    for step in (2, FAIL_S):
+        hub.clock.t += step
+        with pytest.raises(OSError):
+            hub.kept.turn()
+    assert hub.kept.current() == {} and len(hub.told) == told + 1
+
+
+# -- with location: the real "seen", "in the rig" and "Not in the rig" (#1380) --------------------------------------
+
+
+@pytest.fixture
+def rode(tmp_path):
+    hub = FollowHub(tmp_path)
+    hub.cad.driver_lists = True
+    for unit in ("E60", "E61"):
+        hub.cad.settings.post("driver_lists", {"action": "add", "id": int(hub.ava), "unit": unit, "operator": "x"})
+    hub.kept = Manning(hub.r, hub.cad, follow=hub.f)
+    return hub
+
+
+def picked(hub, unit="E61", on="E60"):
+    inc = call(hub.cad, on)
+    hub.clock.t += 5
+    hub.yes()
+    hub.pick(inc, unit)
+    return inc
+
+
+def test_seen_at_the_firehouse_for_this_call_is_manned_and_for_another_call_is_not(rode):
+    picked(rode)
+    assert states(rode)["E61"] == "coming"
+    rode.house()
+    assert states(rode)["E61"] == "manned"
+    second = call(rode.cad, "L31")
+    rode.clock.t += 3600
+    rode.pick(second, "E61")
+    rode.at(3000)
+    assert rode.mine()["phase"] == "on_way"
+    assert states(rode)["E61"] == "coming"
+
+
+def test_in_the_rig_it_has_left_with_them(rode):
+    picked(rode)
+    rode.house()
+    rode.at(400)
+    rode.at(700)
+    rode.f.say(rode.ava, P1, True)
+    assert rode.mine()["phase"] == "in_rig"
+    assert "E61" not in states(rode)
+
+
+def test_not_in_the_rig_is_noticed_at_once_and_is_for_its_own_call_only(rode):
+    first = picked(rode)
+    assert states(rode)["E61"] == "coming"
+    rode.f.say(rode.ava, P1, False)                                 # on the way: nothing else changes
+    assert "E61" not in states(rode)
+    rode.cad.close(first["id"], {"disposition": "COMPLETE", "operator": "x"})
+    rode.clock.t += 30 * 86400
+    picked(rode, "E61", "L31")
+    assert rode.mine()["share"] and states(rode)["E61"] == "coming"
+
+
+# -- real company rigs (#1457) --------------------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not hasattr(profiles, "primary_units"), reason="until #1457 is in")
+def test_with_real_company_rigs(hub):
+    hub.cad.profiles = True
+    ava, ben = hub.member("Ava Sample", "E60", "E61"), hub.member("Ben Sample", "E60", "E61")
+    post = lambda section, **body: hub.cad.settings.post(section, {"operator": "x", **body})
+    post("profiles", action="add", list="companies", name="Example Engine Co.", firehouse=hub.house)
+    company = hub.cad.settings.profile_lists()["companies"][-1]["id"]
+    for code in ("E60", "E61"):
+        post("profiles", action="add_rig", list="companies", id=company, rig=code)
+        hub.cad.unit_station(uid(hub.cad, code), {"station": HQ})
+    for who in (ava, ben):
+        post("profiles", action="assign", id=int(who.id), company=company, rank="", quals=[])
+    hub.duty(ava)
+    assert states(hub) == {"E60": "manned", "E61": "could_be"}
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OS", "note": "x", "operator": "x"})
+    assert states(hub) == {"E61": "manned"}

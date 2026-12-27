@@ -2906,11 +2906,11 @@ the name, rank first, the full names and the company on hover. The wall board ha
 ### 10.6 Which rigs are manned (#1441)
 
 The Units list, in the app and on the website, says which rigs have somebody at the firehouse for them and which could.
-**It only informs.** Feature `manning`, off by default. Spec only so far.
+**It only informs.** Feature `manning`, off by default.
 
-**Never read by** recommendations and run cards, dispatch, paging, alarms or pushes, any automation (the automatic mode
-and release, automatic answers, a chief's car, the rig choice and what it offers), any status write, or the full
-department rule. The handler's PR holds that with a test of what imports it.
+**Never read by** recommendations and run cards, dispatch, paging, alarms or pushes, any automation (the automatic
+mode and release, automatic answers, a chief's car, the rig choice and what it offers), any status write, or the full
+department rule. A test holds that, over what imports it and what reads what it keeps.
 
 **The object.** `Unit.manning`: `{state, by, coming, area, crew, crew_coming}`. `state` is an open string: `manned`
 ("Manned"), `coming` ("Driver coming"), `could_be` ("Could be manned") or `crew_coming` ("1 coming, no driver yet").
@@ -2946,7 +2946,8 @@ a driving qualification counts for the unit they count for and for no other. A p
 | a chief only in the area | `could_be` | `could_be` |
 | on a call, or their rig has left | nothing | nothing |
 
-**An answer to an open call counts too,** as the call's list shows it (the latest one, where there are several):
+**An answer to an open call counts too,** as the call's list shows it (the latest one, where there are several; "not
+coming" never takes the place of an answer to another call):
 
 | The answer | Counts for | State until there | Once there |
 |---|---|---|---|
@@ -2955,7 +2956,8 @@ a driving qualification counts for the unit they count for and for no other. A p
 | to the scene | nothing: they are on a call | | |
 
 - **There:** they said they arrived, their phone was seen at the firehouse (6.2's finding, which a chief's car already
-  goes by), or they are on duty at that firehouse (the one answered for, else where the rig is kept). Then `manned`.
+  goes by), or they are on duty at that firehouse (the one answered for; else where the rig is kept or, for the unit
+  they count for, their company's home). Then `manned`.
 - **A pick wins** over duty and the primary unit while that call is open. An answer with no rig changes nothing duty
   already says: on duty at the rig's firehouse stays `manned`.
 - **`coming` ends with nobody there** when they cancel ("not coming", withdrawn) or change to "to the scene", when the
@@ -2963,7 +2965,8 @@ a driving qualification counts for the unit they count for and for no other. A p
   the rig is back to what duty says. "Not in the rig" (6.2) cancels the pick. Location that stops arriving ends
   nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or
-  by duty at that firehouse. **Never by time:** an ETA passing changes nothing.
+  by duty at that firehouse. **Never by time:** an ETA passing changes nothing. "Arrived" that names no firehouse
+  (none was said before it either) counts for nothing until they say more: they may be at the scene.
 - **A pick by someone who does not drive that rig** (an officer) still counts for that rig, and for nothing else
   meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
   state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
@@ -2981,10 +2984,13 @@ a driving qualification counts for the unit they count for and for no other. A p
 - **Two drivers for one rig:** one object, both in `by`. A rig is `manned` if anyone mans it; `by` then names only
   those.
 - **On a call, or left:** they answered an open call as going to the scene; or they are in a rig; or their chief's
-  car, their picked rig, or with no pick the unit they count for, has left (above). A rig only dispatched has not
-  left.
-- **`crew`:** others on duty at the firehouses where those in `by` are (with nobody in `by`, at the rig's own). None
-  on a chief's car. **`area`:** those who drive it, in the area (10.4) and not on duty.
+  car, their picked rig, or with no pick the unit they count for, has left (above). Also when the rig their phone is
+  tied to has left. With no unit to count for, when the only rig on their list at the firehouse they are on duty at
+  has left, they count for none elsewhere. None of these is anybody's `crew`. A rig only dispatched has not left.
+- **`crew`:** others on duty at the firehouses where those in `by` are (with nobody in `by`, at the rig's own);
+  somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
+  those who drive it, in the area (10.4) and not on duty. Somebody shown as coming is in neither `area` nor
+  `could_be`.
 
 **Names.** Everyone signed in already sees who is coming to a call, with the time and ETA, and who is on duty, so those
 names stand here too.
@@ -2995,8 +3001,9 @@ Manning}`, where `people` carries each person's counted unit, the rigs they driv
 
 **Cost.** Worked out on the responders' thread when something it reads has changed (units and calls, duty, answers,
 what 6.2 has found of a picked rig's phone, the area, people and company rigs) or the next duty, area value or
-returning hour runs out: at once on the first change, then at most once a second. The whole of it takes a fixed number
-of reads, whatever the number of units, and every `GET` answers from memory.
+returning hour runs out: at once on the first change, then at most once a second. The number of reads does not grow
+with the number of units (it does with open calls and the people who answered them), and every `GET` answers from
+memory.
 
 **How it changes.** An answer, an arrival and a call closing change it as duty does. A stream event `manning`, with no
 data and no `id`, **never in the change log** (as `area`: a log of it would be a history of who came and went). It is
@@ -3007,7 +3014,8 @@ coming to the foreground. `Unit.rev` does not cover `manning`, so no `unit` chan
 not woken; the list's `ETag` and the snapshot's `rev` do. Duty that runs out, or an area left or expired, takes it off
 by the hub's timer, with no action. An app with no live stream hides `manning` from a list fetched more than 5 minutes
 ago. Duty is read as the duty list has it, so an automatic one still counts for the time it stays listed after the
-person leaves (10.3): taking it off sooner would tell when they left.
+person leaves (10.3): taking it off sooner would tell when they left. While the area can't be read the rest is worked
+out without it; when nothing can be worked out for 30 s, no unit has `manning` and the event says so.
 
 **How many requests.** An event costs each phone with a live stream at most one `GET` of the units (more only if the
 list runs to more pages), so with 60 phones at most 60, those showing Units all at once and each answered from memory

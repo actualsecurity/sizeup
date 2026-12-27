@@ -22,8 +22,8 @@ def car(name="99X", **kw):
     return unit(name, None, car=True, **kw)
 
 
-def who(counts=None, drives=(), qualified=False, home=None):
-    return {"counts": counts, "drives": set(drives), "qualified": qualified, "home": home}
+def who(counts=None, drives=(), qualified=False, home=None, tie=None):
+    return {"counts": counts, "drives": set(drives), "qualified": qualified, "home": home, "tie": tie}
 
 
 def answer(to="station", rig=None, place=None, status="responding", at=100.0, **kw):
@@ -191,6 +191,44 @@ def test_a_rig_somebody_is_in_has_left_with_them():
     assert "E99" not in got
 
 
+def test_the_tied_rig_having_left_takes_them_too():
+    """Their company's rig is in quarters; the one their phone is tied to has gone, and may have them."""
+    got = run({"a": who("E99", ["E99", "E98"], tie="E98")}, units=[unit("E99"), unit("E98", left=True)],
+              duty={"a": H1})
+    assert got == {}
+
+
+def test_their_companys_home_is_not_where_another_rig_is_kept():
+    pick = {"a": answer(rig="E98")}
+    got = run({"a": AVA}, duty={"a": H2}, answers=pick)          # on duty at home; E98, picked, is kept at H1
+    assert got["E98"]["state"] == "coming"
+    assert run({"a": AVA}, duty={"a": H2}, answers={"a": answer(rig="E99")})["E99"]["state"] == "manned"
+
+
+def test_somebody_coming_is_not_in_the_area_or_could_be_as_well():
+    got = run({"a": AVA}, area={"a"}, answers={"a": answer(place=H1)})
+    assert got == {"E99": {"state": "coming", "coming": [{"person": "a", "at": 100.0}]}}
+
+
+def test_crew_is_where_they_answered_for_before_where_they_are_on_duty():
+    got = run({"a": AVA, "b": who(), "c": who(), "d": who()}, duty={"a": H2, "b": H1, "c": H2, "d": H2},
+              answers={"a": answer(rig="E99", place=H1, status="arrived")})
+    assert got["E99"]["state"] == "manned" and got["E99"]["crew"] == 1        # b, at H1; not c or d, at H2
+
+
+def test_their_only_rig_there_having_left_they_count_for_none_elsewhere_nor_as_crew():
+    units = [unit("E99", H1, left=True), unit("E98", H2)]
+    got = run({"a": who(None, ["E99", "E98"]), "b": who("E98", ["E98"])}, units=units, duty={"a": H1, "b": H2})
+    assert got == {"E98": {"state": "manned", "by": ["b"]}}
+    assert run({"a": who(None, ["E99", "E98"])}, units=units, duty={"a": H1}) == {}
+
+
+@pytest.mark.parametrize("to", [None, "station"])
+def test_arrived_without_a_place_counts_for_nothing(to):
+    got = run({"a": AVA}, duty={"a": H1}, answers={"a": answer(to, rig="E99", status="arrived")})
+    assert got == {}
+
+
 # -- what the hub does with it -----------------------------------------------------------------------------------------
 
 
@@ -241,10 +279,13 @@ def test_the_feature_needs_responders(tmp_path):
 
 
 def test_only_the_wiring_reads_it():
-    """It only informs: nothing that recommends, dispatches, automates or writes a status imports it."""
+    """It only informs: nothing that recommends, dispatches, automates or writes a status imports it or reads what it
+    keeps (cad.manning, service.manning)."""
+    import re
     from pathlib import Path
 
     import sizeup
+    reads = re.compile(r"sizeup\.manning|from sizeup import [^\n]*\bmanning\b|\.manning\b|getattr\([^)\n]*[\"']manning[\"']")
     users = sorted(p.name for p in Path(sizeup.__file__).parent.rglob("*.py")
-                   if "from sizeup.manning import" in p.read_text())
-    assert users == ["wire.py"]
+                   if p.name != "manning.py" and reads.search(p.read_text()))
+    assert users == ["reads.py", "responding.py", "server.py", "wire.py"]
