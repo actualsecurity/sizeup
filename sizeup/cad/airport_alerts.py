@@ -482,12 +482,12 @@ class AirportAlerts:
         return self.get(r["id"])
 
     def _link(self, ids: list[int], iid: int, number: str) -> None:
-        now = self.clock()
         with self.store.tx() as db:
             for pid in ids:
                 p = db.execute("SELECT at, title FROM airport_alerts WHERE id = ?", (pid,)).fetchone()
                 db.execute("UPDATE airport_alerts SET incident_id = ? WHERE id = ? AND incident_id IS NULL", (iid, pid))
-                self._event(db, f"Airport pre-alert {_hms(p['at'])} on this event: {p['title']}", iid=iid, at=now)
+                # on the timeline when it happened, not when it joined the event
+                self._event(db, f"Airport pre-alert: {p['title']}", iid=iid, at=p["at"])
         self.log(f"airport pre-alert: {len(ids)} on {number or f'event {iid}'}")
 
     def match(self, inc: dict | None) -> list[int]:

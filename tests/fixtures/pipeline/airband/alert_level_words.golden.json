@@ -134,9 +134,9 @@
     },
     {
      "incident": "I1",
-     "at": 30.0,
+     "at": 26.0,
      "kind": "prealert",
-     "text": "Airport pre-alert 12:00:26 on this event: HPN Alert 2 · King Air · RWY 16",
+     "text": "Airport pre-alert: HPN Alert 2 · King Air · RWY 16",
      "operator": ""
     }
    ],

@@ -22,6 +22,7 @@ import pytest
 
 from sizeup import prealert as prealert_mod
 from sizeup.app import App, make_app
+from sizeup.cad.airport_alerts import AirportAlert
 from sizeup.cad.api import CadApi, needs
 from sizeup.config import ConfigError, load
 from sizeup.prealert import NtfyStream, PreAlerts, parse_ring, parse_status
@@ -364,8 +365,7 @@ def test_a_60_control_page_for_port_chester_matches_the_ring(tmp_path):
     got = pa.get(p["id"])
     assert (got["status"], got["incident_id"], got["outcome_at"]) == ("matched", q["id"], clock.t)
     assert pa.get(test["id"])["status"] == "open"             # a test is never a call
-    assert chron(cad, q["id"]) == [f"Phone pre-alert {prealert_mod._hms(p['at'])} matched: Tapout HQ phone rang "
-                                   f"95 s before this event (60 Control page)"]
+    assert chron(cad, q["id"]) == ["Phone pre-alert: HQ phone rang, 95 s before this event"]
     # numbered later, the CSV says which event
     cad.accept(q["id"], {"type": "ALARM", "subtype": "COMM", "operator": "Lt. Ruiz"})
     num = cad.store.incident(q["id"])["number"]
@@ -385,7 +385,7 @@ def test_a_new_emergency_event_matches_a_non_emergency_one_does_not(tmp_path):
     assert not ne["emergency"] and pa.get(p["id"])["status"] == "open"
     inc = cad.create({"type": "STRU", "address": "209 Westchester Ave", "operator": "JD"})
     assert (pa.get(p["id"])["status"], pa.get(p["id"])["incident_id"]) == ("matched", inc["id"])
-    assert "30 s before this event (event)" in chron(cad, inc["id"])[0]
+    assert "30 s before this event" in chron(cad, inc["id"])[0]
     # after the window: no match (it expired first)
     q = pa.ring(ring_msg("r2", at=clock.t))
     clock.t += 6 * 60
@@ -405,6 +405,72 @@ def test_a_ring_just_after_the_page_matches_it_at_once(tmp_path):
     assert "40 s after this event" in chron(cad, q["id"])[0]
     clock.t += 1
     assert pa.ring(ring_msg("r2", at=clock.t))["status"] == "open"     # that page is taken
+
+
+def timeline(cad, iid):
+    """The event's timeline as the console and the app get it: (at, kind, text), in the order shown."""
+    return [(e["at"], e["kind"], e["text"]) for e in cad.store.full(iid)["events"]]
+
+
+def test_the_pre_alert_stands_on_the_timeline_when_the_phone_rang_not_when_the_event_was_made(tmp_path):
+    clock = Clock()
+    cad = make_cad(tmp_path, clock=clock)
+    cad.prealert = pa = offline(cad)
+    rang = clock.t
+    p = pa.ring(ring_msg(at=rang))
+    clock.t += 108
+    inc = cad.create({"type": "STRU", "address": "1 Sample Way", "operator": "JD"})
+    lines = timeline(cad, inc["id"])
+    assert lines[0] == (rang, "prealert", "Phone pre-alert: HQ phone rang, 108 s before this event")
+    assert all(at >= inc["created_at"] for at, _, _ in lines[1:])
+    after = cad.store.incident(inc["id"])
+    assert (after["created_at"], after["accepted_at"]) == (inc["created_at"], inc["accepted_at"])
+    assert pa.get(p["id"])["outcome_at"] == clock.t              # when it was matched stays on the pre-alert
+
+
+def test_two_pre_alerts_stand_each_at_its_own_time(tmp_path):
+    clock = Clock()
+    cad = make_cad(tmp_path, clock=clock)
+    cad.prealert = pa = offline(cad)
+    first = clock.t
+    pa.ring(ring_msg(at=first))
+    clock.t += 60
+    pa.ring(ring_msg("r2", at=clock.t))
+    clock.t += 30
+    inc = cad.create({"type": "STRU", "address": "1 Sample Way", "operator": "JD"})
+    assert timeline(cad, inc["id"])[:2] == [
+        (first, "prealert", "Phone pre-alert: HQ phone rang, 90 s before this event"),
+        (first + 60, "prealert", "Phone pre-alert: HQ phone rang, 30 s before this event")]
+
+
+def test_a_ring_that_arrives_after_the_event_stands_when_it_rang_and_reaches_an_open_page(tmp_path):
+    clock = Clock()
+    cad = make_cad(tmp_path, clock=clock)
+    cad.prealert = pa = offline(cad)
+    changed = []
+    pa.on_change = lambda: changed.append(True)
+    rang = clock.t
+    clock.t += 30
+    inc = cad.create({"type": "STRU", "address": "1 Sample Way", "operator": "JD"})
+    have = {e["id"] for e in next(i for i in cad.state()["incidents"] if i["id"] == inc["id"])["events"]}
+    rev = cad.store.state_rev
+    clock.t += 20
+    pa.ring(ring_msg(at=rang))                                    # delivered late
+    assert changed and cad.store.state_rev != rev                 # the page is told, and its state is built again
+    events = next(i for i in cad.state()["incidents"] if i["id"] == inc["id"])["events"]
+    assert (events[0]["at"], events[0]["text"]) == (rang, "Phone pre-alert: HQ phone rang, 30 s before this event")
+    assert events[0]["id"] not in have and events[0]["id"] > max(have)     # older in time, the newest id
+
+
+def test_an_airport_pre_alert_joining_an_event_stands_when_it_happened(tmp_path):
+    clock = Clock()
+    cad = make_cad(tmp_path, clock=clock)
+    heard = clock.t
+    cad.airport_alerts.raise_alert(AirportAlert(source="adsb", kind="squawk", subject="N00000",
+                                                title="Squawk 7700", at=heard, push=False, join_event=True))
+    clock.t += 240
+    inc = cad.create({"type": "AIRPORT", "address": "Airport Rd", "operator": "JD"})
+    assert timeline(cad, inc["id"])[0] == (heard, "prealert", "Airport pre-alert: Squawk 7700")
 
 
 def test_dismiss_is_for_dispatchers_and_admins_and_is_in_their_activity(tmp_path):

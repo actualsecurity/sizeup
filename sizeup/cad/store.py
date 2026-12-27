@@ -380,7 +380,8 @@ CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   company TEXT NOT NULL DEFAULT '',          -- their profile (#1273, profiles.py): ids from the admins' lists
   rank TEXT NOT NULL DEFAULT '',
   quals TEXT NOT NULL DEFAULT '',            -- comma-joined
-  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
+  app_role TEXT NOT NULL DEFAULT '',         -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
+  rigs TEXT NOT NULL DEFAULT ''              -- the rigs they drive (#1393, driverlists.py): board codes, comma-joined
 );
 """
 
@@ -807,7 +808,7 @@ class Store:
                           ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
-        for col in ("company", "rank", "quals", "app_role"):   # profiles (#1273): old rows ''; not in migrated
+        for col in ("company", "rank", "quals", "app_role", "rigs"):   # profiles (#1273), driver lists (#1393): old rows ''
             if col not in cols:
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")

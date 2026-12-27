@@ -1532,7 +1532,7 @@ straight-line estimate.
 ### 6.2 Location from the rig choice (#1380)
 
 Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
-rig, stands for the rig as a tied phone does (6.1). The console's marker for people on the way is not built yet.
+rig, stands for the rig as a tied phone does (6.1). The console's maps draw people on the way too (below).
 
 **Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
 the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
@@ -1655,11 +1655,13 @@ choice no longer stands, `my_rig` is null and the position answer is `share` fal
 **People on the way, for the map.** `GET /api/v1/rigs` gains `people`, a list of its own, **never among `items`**:
 the person (name, callsign), the rig they are getting, the call, the firehouse, `on_way` or `at_firehouse`, and for
 `on_way` the place and when it was true. Stale after 60 s; off the list after 300 s without a fix. `rev` covers it. The
-console's map gets the same list in the answer it already reads for live rig places, only while the feature is on; its
-marker is a person's, not a unit's.
+console's maps get the same list from `GET /api/cad/rigs/people` (only while the feature is on; a signed-in, active
+person), never in the state push, which everyone shares; asked every 5 s while a map is on screen. Its marker is a
+person's, not a unit's, with a "People to the firehouse" switch in the map's Layers, on by default.
 
 **Following changes.** Nothing new on the change stream or in the change log: a map on screen already asks for
-`/api/v1/rigs` every 5 s with `If-None-Match`, and nothing else shows these people. The phone sharing learns its phase
+`/api/v1/rigs` every 5 s with `If-None-Match` (the console: `/api/cad/rigs/people`), and nothing else shows these
+people. The phone sharing learns its phase
 from each position answer, and from the snapshot it reads anyway.
 
 **No effect on dispatch.** A place of someone `on_way`, `at_firehouse` or `left` is held apart from `Cad.positions`
@@ -1681,7 +1683,8 @@ next fix.
 
 **Limits.** As 6.1: every 5 to 10 s moving, 30 s stopped, at most 10 fixes a request, nothing older than 300 s or less
 accurate than 100 m, at most one in 2 s for a phone, a jump refused once. The numbers of this section are **first
-guesses, to be set after real calls,** and the hub holds them as named constants in one place (6.1 uses the same):
+guesses, to be set after real calls,** and the hub holds them as named constants in one place (6.1 uses the same;
+[#1401](#in-the-rig-until-they-arent-1401) adds two):
 
 | Constant | Value | What |
 |---|---|---|
@@ -1700,6 +1703,72 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
+
+#### In the rig until they aren't (#1401)
+
+A crew takes a rig out (a drill, fuel, errands), or is on one call and is sent to another. The
+rule: **a person is in a rig until they aren't.** Nobody is asked to say it again.
+
+**Behind the `rig_follow` feature,** which needs `response_location`. A tied phone and a picked one are treated alike.
+Where this differs from 6.1 and 6.2 above, this holds with the feature on.
+
+**In**, two ways only:
+
+1. As now: the phone was at the firehouse and left it with the rig (6.1, 6.2).
+2. **"Responding with the rig"**, the person's own answer on the call: `{status: responding, to: scene, rig}`. Offered
+   when `rig_choice.scene_rigs` is there: of their driver list (#1393, else of all the apparatus), those available, in
+   quarters or already on this call, out or not. No new status or
+   destination: older apps and the console show "to scene" with the rig beside it, as the console's list does today.
+   - The answer is saved as any other. **The phone is in the rig** when location is allowed on it (`rig_sharing` `on`;
+     for a tie, the chosen phone) and its first place taken after the tap, reaching the hub within 2 minutes of it, is
+     within 15 km of the call or the district (`FOLLOW_NEAR_M`). Until then `my_rig` has `share` true, so the app sends.
+   - Farther: `share` false, `too_far`. No place in time: `no_place`. Either way the answer stands, the rig is not
+     moved, and they tap again to try again.
+
+**While in it, they go where it goes.** The rig is put on another call (by the county, a page or the console; a rig only
+assumed by the full department rule does not count) while redirected, on scene, returning or just cleared:
+
+- The pick moves to that call (`incident_id`) and the place goes on without a gap.
+- Their answer there becomes responding, to the scene, with that rig, `by_hub`. An answer they have already given by
+  hand on that call stands; a later tap of theirs replaces the hub's as any answer does.
+- On the call they leave, if it is still open: where they had arrived, or the rig was on scene, their answer is
+  `arrived`; otherwise it is withdrawn, so they are not listed. A closed call is left as it was.
+- The app raises one quiet notification, "Responding with <rig>", with **Not in the rig**. No push.
+
+**How long, and the location between calls.** As long as the rig's share goes on, which is no longer than today: on the
+call, then back until the in-quarters status, two fixes at its station, the estimated drive home or 60 minutes after
+clearing (6.1). The phone goes on sending meanwhile, so a call in that time takes them with no gap. When the share
+ends the app stops reading the location and they are out of the rig; iOS does not let it start again by itself, so a
+later call takes a new answer: one tap.
+
+**Out**, three ways, besides the ends that exist (out of service, sharing taken back, a switch off, sign-out,
+deactivation):
+
+1. **The share ends** (above; the rig back in quarters).
+2. **"Not in the rig"**, which always wins, or a changed answer by hand on the rig's call (not coming, another rig, no
+   rig; "Arrived" is not one).
+3. **The phone and the rig are clearly apart:** the rig is on scene and two fixes are more than 500 m from the call; or
+   it is en route to another call and 3 minutes later the phone has not moved 100 m (`FOLLOW_STAYED_S`,
+   `FOLLOW_MOVED_M`: they stayed, another crew took it); or two phones in one rig are more than 300 m apart. **The
+   place stops feeding the rig first**, then the app asks "Still in <rig>?" (`ask`). This is the only time it asks.
+   Yes: in again. No, or no answer in 15 minutes: out, and an answer the hub made goes with it.
+
+**This replaces, with the feature on:** 6.2's "Are you in <rig>?" after leaving with no en route (the phone stays
+`left`, with the quiet "I'm in the rig"), and when the rig is put on a call other than the one picked (it follows).
+With #1422's chief cars, a picked rig left Dispatched is therefore said Responding by "I'm in the rig", or by the radio,
+county or console: no question comes.
+
+**Holds always.** A phone far from the call and the district never puts a rig anywhere. Nothing happens without the
+person's yes to sharing. A duty alone never moves a rig. "Not in the rig" wins. No effect on dispatch beyond the
+rig's place.
+
+**"Responding with the rig" puts the rig on the call when nobody has,** for everyone it is offered to. It is put on
+as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
+the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
+the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
+radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it; a
+rig out of service or on another open call is not moved, and the answer stands. "Not in the rig" or a changed answer by
+hand takes off what the app put on.
 
 ---
 
@@ -2210,6 +2279,24 @@ name), for every account with the `read` role, the person taken from the token.
   drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
   again.
 
+**A notice that stays up.** Some notices say how long something is out: a building's alarm offline until 18:00, on
+test, or offline with no end given. The county closes its event at once; the hub keeps the notice up.
+
+- **While it is up** the event keeps `notice: true` and stays in the open list, though the county has closed it. It can
+  be acknowledged as any open notice can (a closed one still answers 409 `call_closed`).
+- **`notice_info`** (`schemas/NoticeInfo.yaml`), on the notice: `what`, `title`, `until_at`, `open_ended`. `until_at` is
+  epoch seconds on the hub's clock, as the other times, or null with `open_ended` true. Show `title` as the event's
+  title. It is absent on a notice that says nothing of this kind, and is dropped when the notice ends or becomes a call.
+- **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
+  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. A notice whose address is only
+  a street or a crossing is on no other event, and neither is one about the department (another's rigs covering).
+- **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
+  notice and of each event at that building, and the change stream announces them.
+- **The same in every answer** that carries an incident: the list, the snapshot, the detail.
+- **No alert changes.** A notice's alerts stay quiet, a changed time sends none, and the county's comment is in no push.
+  It is read only where comments already are.
+- **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
@@ -2355,15 +2442,17 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
 - An unknown id, or one from a person who isn't asked, is left out and the answer stands. A rig that left after the tap
   still counts. `arrived` keeps both; to the scene and not coming drop them.
 - `Response.place` and `Response.rig` go to everyone who reads the list. Nothing changes the unit, its status or the
-  call's units, with the one exception of a chief's car, below.
+  call's units, with two exceptions: a chief's car, below, and "Responding with the rig"
+  ([#1401](#in-the-rig-until-they-arent-1401)).
 - With `driver_lists`, a person with a list of the rigs they drive is offered only those
   ([§10.5](#105-profiles-and-titles-1273)).
 
 #### A chief's answer puts a unit on the call (#1422)
 
 **Behind the `chief_cars` feature, off by default,** which needs `response_location` (and so `rigs`, `rig_choice` and
-`responders`). It is the only case in which an answer writes to the call, and only for a person **tied to a unit of the
-chief officer kind** (6.1's tie, in Settings > Users: one person a car, one car a person). Nobody else's answer changes
+`responders`). Apart from "Responding with the rig" (#1401) it is the only case in which an answer writes to the call,
+and only for a person **tied to a unit of the
+chief officer kind** (6.1's tie, in Settings > Users: one person a car, one car a person). Under it nobody else's answer changes
 anything, a driver's pick included. No request changes: the answer is the same `PUT`, and `my_unit` in its result and in
 `ResponseList` says what became of it.
 

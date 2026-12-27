@@ -2293,7 +2293,7 @@ same header badge and the open pre-alerts, read-only, above its 60 Control feed.
 
 | outcome | when |
 |---|---|
-| matched | a 60 Control page for Port Chester (`Cad.from_monitor`) or a new emergency event (`Cad.create`) is made while it is open (within `expire_min`), or up to 2 min before the ring. Every open pre-alert is linked to that event, whose chronology says "Phone pre-alert 14:03:21 matched: Tapout HQ phone rang 95 s before this event (60 Control page)". Notices don't match. |
+| matched | a 60 Control page for Port Chester (`Cad.from_monitor`) or a new emergency event (`Cad.create`) is made while it is open (within `expire_min`), or up to 2 min before the ring. Every open pre-alert is linked to that event, whose chronology says "Phone pre-alert: HQ phone rang, 95 s before this event", stamped when the phone rang (an incoming page nobody's phone rang for: when it was sent), so it stands there in time order, however late the event was made or the ring arrived. When it was matched stays on the pre-alert (`outcome_at`, the CSV). An airport pre-alert joining an event is stamped the same way. Notices don't match. |
 | dismissed | `POST /api/cad/prealert/<id>/dismiss {reason?}`: dispatchers and admins (hub with Access: enforced, the person's activity says "Dismissed the phone pre-alert of 14:03:21") |
 | expired | nothing within `expire_min` (5) |
 

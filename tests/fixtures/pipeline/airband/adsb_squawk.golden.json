@@ -483,16 +483,16 @@
     },
     {
      "incident": "I1",
-     "at": 40.0,
+     "at": 36.0,
      "kind": "prealert",
-     "text": "Airport pre-alert 12:00:36 on this event: HPN Alert 2 · Citation · RWY 34",
+     "text": "Airport pre-alert: HPN Alert 2 · Citation · RWY 34",
      "operator": ""
     },
     {
      "incident": "I1",
-     "at": 40.0,
+     "at": 5.0,
      "kind": "prealert",
-     "text": "Airport pre-alert 12:00:05 on this event: AIRCRAFT EMERGENCY · N123AB · general emergency",
+     "text": "Airport pre-alert: AIRCRAFT EMERGENCY · N123AB · general emergency",
      "operator": ""
     }
    ],

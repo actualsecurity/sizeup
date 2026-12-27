@@ -317,9 +317,9 @@
     },
     {
      "incident": "I1",
-     "at": 2000.0,
+     "at": 1996.0,
      "kind": "prealert",
-     "text": "Airport pre-alert 12:33:16 on this event: HPN Alert 2 · King Air · gear · RWY 34",
+     "text": "Airport pre-alert: HPN Alert 2 · King Air · gear · RWY 34",
      "operator": ""
     }
    ],
