@@ -221,7 +221,9 @@ def test_60_control_a_close_waiting_holds_it_active(rig):
     rig.created()
     rig.put_on(rig.iid(), "E62")                                                   # a person's unit keeps it open
     rig.at(900)
-    rig.change(times={"in_service": T0 + 890})
+    # The county's in service closes the call now: a close still waiting is only one the hub asked about before that rule
+    rig.cad.auto._step(rig.iid(), "close?", "county", "County feed in service: close? (still on it: E62)", T0 + 890,
+                       ref=str(T0 + 890), own_event=True)
     assert rig.inc()["status"] == "active" and rig.step("close?")
     with rig.cad.store.tx() as db:                                                 # (E62 gone without a recheck)
         db.execute("UPDATE assignments SET cleared_at = ? WHERE cleared_at IS NULL", (rig.clock.t,))

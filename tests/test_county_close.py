@@ -961,6 +961,96 @@ def test_a_60_control_card_folds_as_before(rig):
     assert status(rig, iid) == "dismissed"
 
 
+def test_a_card_a_60_control_kept_card_folds_into_is_kept_too(rig):
+    iid = queued_card(rig, came="60control")
+    rig.mode("pcfd")
+    county_close(rig, 100)                                   # closed while PCFD dispatches: kept
+    rig.at(200)
+    rig.mode("60control")
+    other = other_card(rig)
+    folds(rig)
+    assert status(rig, iid) == "dismissed" and status(rig, other) == "queued"
+    county_close(rig, 1200, eid="B1")
+    assert status(rig, other) == "queued"
+
+
+def test_a_call_dispatched_by_pcfd_but_made_after_the_switch_is_marked_at_the_update(rig):
+    rig.at(100)
+    rig.county(units=("R40",), times={"dispatched": T0 + 40})
+    iid = rig.iid()
+    rig.cad.accept(iid, {"type": "STRU", **WHO}) if status(rig, iid) == "queued" else None
+    rig.at(600)
+    rig.change_(closed=True, times={"dispatched": T0 + 40, "in_service": T0 + 590})
+    assert status(rig, iid) == "closed"                       # the hub before this rule
+    pcfd_before(rig)
+    rig.cad.store.db.execute("DROP TABLE IF EXISTS auto_pcfd")
+    restart(rig)
+    county_opens(rig, 630)
+    assert status(rig, iid) == "active"
+    county_close(rig, 900)
+    assert status(rig, iid) == "active"
+
+
+def asked_before_the_update(rig, iid, units="R40"):
+    rig.cad.auto._step(iid, "close?", "county", f"County in service: close? (still on it: {units})", T0 + 200,
+                       ref=str(T0 + 200), own_event=True)
+
+
+def test_a_question_from_before_on_a_pcfd_call_never_closes_it(rig):
+    iid = pcfd_call(rig)
+    asked_before_the_update(rig, iid)
+    rig.at(200)
+    for name in ("R40", "E60"):
+        by_hand(rig, name)
+    wait(rig, 600)
+    assert status(rig, iid) in ("pending", "active") and not steps(rig, iid, "close")
+
+
+def test_a_question_from_before_on_a_pcfd_call_the_county_shows_over_stays_a_question(rig):
+    iid = pcfd_call(rig)
+    rig.at(600)
+    rig.change_(closed=True, times={"dispatched": T0 + 50, "in_service": T0 + 590})
+    asked_before_the_update(rig, iid)
+    restart(rig)
+    wait(rig, 600)
+    assert status(rig, iid) in ("pending", "active") and set(on_call(rig, iid)) == {"R40", "E60"}
+
+
+def test_a_pcfd_call_dropped_from_the_list_without_a_word_is_not_asked_about(rig):
+    iid = pcfd_call(rig)
+    rig.at(200)
+    del rig.feed.events["A1"]
+    wait(rig, 1800)
+    assert not asks(rig, iid) and status(rig, iid) in ("pending", "active")
+
+
+def test_a_pcfd_call_first_seen_late_is_not_asked_about_when_it_closes(rig):
+    rig.mode("pcfd")
+    rig.at(100)
+    rig.mode("60control")
+    rig.at(3000)
+    rig.county(units=("R40",), times={"dispatched": T0 + 50})
+    iid = rig.iid()
+    rig.cad.accept(iid, {"type": "STRU", **WHO}) if status(rig, iid) == "queued" else None
+    rig.at(3300)
+    rig.change_(closed=True, times={"dispatched": T0 + 50, "in_service": T0 + 3290})
+    assert rig.cad.auto.tracked(iid) and not asks(rig, iid) and status(rig, iid) in ("pending", "active")
+
+
+def test_a_run_over_alone_releases_nothing_on_a_call_with_a_pcfd_card_merged_in(rig):
+    iid = two_towns(rig, ("R40", "DPT239"), ("E60",))
+    rig.at(100)
+    rig.mode("pcfd")
+    rig.paged(pid="p9", text="Port Chester Fire Department, respond to a fire alarm, 7 Made Up Lane.")
+    [card] = [i["id"] for i in rig.incidents() if i["id"] != iid]
+    rig.cad.sources.merge_page(card, iid, "Lt. Test")
+    rig.at(200)
+    rig.mode("60control")
+    before = on_call(rig, iid)
+    county_close(rig, 600, "C1")
+    assert on_call(rig, iid) == before and "DPT239" in before
+
+
 def pcfd_call(rig, units=("R40", "E60"), kind="ALARM/COMM") -> int:
     """Begun under PCFD (the county's dispatched time), first seen under 60 Control: tracked."""
     rig.mode("pcfd")
