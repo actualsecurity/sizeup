@@ -595,6 +595,60 @@ def test_unrelated_fire_radio_never_ends_or_changes_an_open_alert(text):
     assert len(t.open()) == 1 and [i["subtype"] for i in w.incidents()] == ["ALERT-2"]
 
 
+@pytest.mark.parametrize("text", [
+    "the aircraft has not landed safely, still circling",
+    "the aircraft hasn't landed safely yet",
+    "aircraft has not, landed safely",
+    "the aircraft should be down safely in two minutes",
+    "the plane will be on the ground safely shortly",
+    "we expect the aircraft to be down safely in five minutes",
+    "the pilot is trying to get down safely",
+    "we'll let you know once the aircraft is down safely",
+    "stand by until the plane is safely on the ground",
+    "has the aircraft landed safely?",
+    "is the aircraft down safely?",
+    "do not cancel the alert, the aircraft is on a two mile final",
+    "don't cancel the alert for the aircraft",
+    "cancel the alert once the aircraft is on the ground",
+    "the alert for the aircraft has not been canceled",
+    "alert level one has not been canceled",
+    "has the airport alert been canceled?",
+    "do you want us to cancel the alert for the aircraft?",
+    "alert level one is still in effect, the aircraft has not landed safely",
+])
+def test_an_alert_is_not_ended_by_the_opposite_a_question_or_what_is_still_to_come(text):
+    w = World()
+    a = w.radio(0, DECLARE)
+    w.radio(120, f"60 Control, car 9901, {text}")
+    assert [(x["id"], x["title"]) for x in w.open()] == [(a["id"], a["title"])] and len(w.push.sent) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "alert level one is canceled, aircraft landed without incident",
+    "alert level one. Is canceled. Aircraft landed",
+    "cancel the alert, the aircraft is down safely",
+    "we'll cancel the alert, aircraft is on the ground",
+    "you can cancel the alert level one",
+    "the aircraft is now down safely, units are not needed",
+    "units not needed, the aircraft landed safely",
+    "units are not needed the aircraft landed safely",
+    "the aircraft did not need assistance, landed without incident, alert one canceled",
+    "the aircraft has landed safely, we will be returning",
+    "the plane is safely on the ground on runway 16",
+    "airport alert terminated",
+])
+def test_a_real_cancel_or_landing_still_ends_the_alert(text):
+    w = World()
+    a = w.radio(0, DECLARE)
+    c = w.radio(120, f"60 Control, car 9901, {text}")
+    assert c is not None and c["id"] == a["id"] and c["status"] == "ended" and w.open() == []
+
+
+def test_asking_about_an_alert_that_is_over_raises_none():
+    w = World()
+    assert w.radio(0, "60 Control, when was the alert level one canceled for the aircraft?") is None and w.open() == []
+
+
 def test_a_cancel_said_with_an_upgrade_is_the_upgrade():
     w = World()
     a = w.radio(0, DECLARE)

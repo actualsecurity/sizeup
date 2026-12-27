@@ -74,7 +74,9 @@ mostly without a callsign. This watch keeps a short memory per aircraft instead.
     canceled        "alert (level 1) canceled", "landed without incident", "down safely", "on the ground safely", with the
                     open alert's level or the aircraft / airport in it ("the alarm company's alert was canceled", "the
                     patient is down safely": never); a declaration in it is read first ("cancel the alert 1, upgrading
-                    to an alert level 2"). After a cancel, a new declaration is a new alert
+                    to an alert level 2"). Not when it says the opposite, asks, or is still to come ("has not landed
+                    safely", "should be down safely in two minutes", "don't cancel the alert"): it stays open. After a
+                    cancel, a new declaration is a new alert
     per level       the department: Alert 1 PCFD doesn't respond to but stands by for: a STANDBY pre-alert, never an
                     incident ("HPN Alert 1 · standby · ..."). Alert 2 and 3 PCFD responds to: the pre-alert and a QUEUED
                     Airport incident at the airport (never dispatched), which the county's event or the 60 Control page
@@ -626,6 +628,39 @@ CANCEL = re.compile(r"\balert\b(?:\s+\w+){0,3}?\s+(?:is\s+|has been\s+|been\s+|w
 # a cancel is the airport's only with the aircraft or the airport in it (or the open alert's own level)
 CANCEL_CONTEXT = re.compile(r"\b(?:aircraft|airplane|plane|jet|helicopter|pilot|flight|hpn|airport|westchester|runway|"
                             r"tower|arff)\b")
+# ... and not when it says the opposite or asks: not, not yet, once / when / until, a question ("the aircraft has not
+# landed safely", "don't cancel the alert", "has the alert been canceled?"); a landing not when it is still to come
+# ("should be down safely in two minutes"; "we'll cancel the alert" is a cancel). In doubt the alert stays open.
+_NOT_SO = re.compile(r"\b(?:not(?! (?:needed|required|necessary))|\w+n t|never|cannot|unable|until|unless|once|when|if|before|"
+                     r"after|as soon as|unknown|unsure|whether|waiting|should we|want (?:us|me|you) to|"
+                     r"(?:has|is|was|are|did|does|do) (?:the|that|this|your|it|he|she|they|we|you))\b")
+_TO_COME = re.compile(r"\b(?:will|ll|would|should|could|might|may|must|going to|about to|trying|attempt\w*|expect\w*|"
+                      r"hop(?:e|es|ing)|needs? to|to (?:be|get)|gets?|getting)\b")
+_LATER = re.compile(r"^(?: \w+){0,3}? (?:once|when|until|unless|if|as soon as|after|yet)\b")
+_CLAUSE = re.compile(r"[,;:!?]|\.(?!\d)")
+
+
+def canceled(text: str) -> bool:
+    """60 Control says the alert is over: a CANCEL phrase that is meant (see _NOT_SO), in its own part of the sentence."""
+    norm, starts = "", []
+    for clause in _CLAUSE.split(text):
+        words = airport._norm(clause).strip()
+        if words:
+            starts.append(len(norm))
+            norm += words + " "
+    for m in CANCEL.finditer(norm):
+        at = max(s for s in starts if s <= m.start())
+        end = min((s for s in starts if s >= m.end()), default=len(norm))
+        said = m.group(0)
+        landing = "cancel" not in said and "terminated" not in said and "called off" not in said
+        last = norm[:at].split()[-1:]                      # "has not, landed safely": the pause is speech-to-text's
+        before = " ".join([*(last if last and _NOT_SO.fullmatch(last[0]) else []), *norm[at:m.start()].split()][-8:]) + " " + said
+        if _NOT_SO.search(before) or _LATER.search(" " + norm[m.end():end].strip()) or (landing and _TO_COME.search(before)):
+            continue
+        return True
+    return False
+
+
 CAR = re.compile(r"\bcar (\d{2,5})\b")                 # the airport car that declares it ("car 9901")
 DRILL = re.compile(r"\b(?:drill|exercise|tabletop|simulated|this is a test)\b")
 OTHER_AIRPORTS = re.compile(r"\b(?:danbury|teterboro|laguardia|la guardia|kennedy|jfk|newark|stewart|bradley|islip|macarthur|"
@@ -1264,7 +1299,8 @@ class AirportWatch:
             lv = levels(norm, loose=ctx)
             n = None
             car = CAR.search(norm)
-            if lv and (change or not CANCEL.search(norm)):
+            over = canceled(text)
+            if lv and (change or not CANCEL.search(norm) or (cur is not None and not over)):
                 n = lv[-1] if change else lv[0]
                 # with nothing about the airport in it: only a change of the open alert or its readback, said by the
                 # car that declared it or by 60 Control ("alert level 2 heat advisory", "county alert two": never)
@@ -1281,8 +1317,8 @@ class AirportWatch:
                 out = self._declared(t, text, at, d, change)
                 self._remember(tid, out, n, change, at)
                 return out
-            if CANCEL.search(norm) and ((cur is not None and lv and lv[0] == prev)
-                                        or CANCEL_CONTEXT.search(norm) or airport._TYPES.search(norm)):
+            if over and ((cur is not None and lv and lv[0] == prev)
+                         or CANCEL_CONTEXT.search(norm) or airport._TYPES.search(norm)):
                 return self._cancel(t, text, at)
             return None
 
