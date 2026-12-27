@@ -2,6 +2,13 @@ type: object
 description: The firehouses, and the rigs still there to be taken.
 required: [places, rigs]
 properties:
+  scene_rigs:
+    type: array
+    description: >
+      Only with the `rig_follow` feature (#1401): the rigs this person can answer "Responding with the rig" for, to the
+      scene: their driver list, else `rigs`. Left out: the app doesn't offer it.
+    items:
+      $ref: ./RigOption.yaml
   places:
     type: array
     description: In the order to show them. One with no rig in `rigs` can still be gone to.
