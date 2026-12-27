@@ -168,6 +168,25 @@ def test_an_early_switch_is_found_under_any_amount_of_traffic(site, monkeypatch)
     assert r["moved"] and r["moved"]["channel"] == "Fire/EMS 31" and r["following"]["channel"] == "Fire/EMS 31"
 
 
+@pytest.mark.parametrize("before, kept, capped", [(0, 1, False), (100, cb.CAP["radio"], True)])
+def test_what_came_before_a_switch_is_kept_whatever_came_after_it(site, monkeypatch, before, kept, capped):
+    cad, clock = site
+    monkeypatch.setattr(cad.opchan, "names", lambda: {9031: "Fire/EMS 31"})
+    a = raise_alert(cad, clock)
+    for i in range(before):
+        say(cad, f"n{i:03d}", f"Sample traffic number {i}", T0 + 1 + i)
+    say(cad, "sw", "Airport units switch to fire 31", T0 + 110)
+    for i in range(100):                                                # the old channel goes on with other calls
+        say(cad, f"z{i:03d}", f"Other traffic number {i}", T0 + 120 + i)
+    clock.t = T0 + 300
+    r = radio(cad, a)
+    later = [t["id"] for t in r["items"] if not t["evidence"]]
+    assert r["moved"]["channel"] == "Fire/EMS 31" and later[-1] == "sw" and len(later) == kept
+    assert r["capped"] is capped and not [t for t in later if t.startswith("z")]
+    if before:
+        assert later[:2] == ["n000", "n001"] and later[-2] == "n099"
+
+
 # ---- More info follows ---------------------------------------------------------------------------------------------------
 
 

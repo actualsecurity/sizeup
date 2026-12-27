@@ -504,28 +504,26 @@ def _follow(cad, at: float, snips: list[dict], found: dict, ch: dict | None, end
     end_at = None if end is None else float(end["at"] or at)
     inc = _incident(cad, iid)
     until = min(now if end_at is None else end_at + RADIO_TAIL_S, at + RADIO_MAX_S)
-    capped = False
+    capped = capped_heard = False
     moves = []
 
-    def read(where: list, args: list) -> list[dict]:
-        """Oldest first: all of them, or the first RADIO_HEAD and the newest after them."""
-        nonlocal capped
+    def read(where: list, args: list) -> tuple[list[dict], bool]:
+        """(Oldest first: all of them, or the first RADIO_HEAD and the newest after them; was cut)."""
         keep = CAP["radio"] + CAP["trigger"]                    # (the pre-alert's own are among them)
         rows = _rows(cad, where, args, keep + 1)                # newest first
         if len(rows) <= keep:
-            return list(reversed(rows))
-        capped = True
+            return list(reversed(rows)), False
         first = _fetch_asc(cad, where, args, RADIO_HEAD + CAP["trigger"])
         have = {r["id"] for r in first}
-        return first + [r for r in reversed(rows[:CAP["radio"] - RADIO_HEAD]) if r["id"] not in have]
+        return first + [r for r in reversed(rows[:CAP["radio"] - RADIO_HEAD]) if r["id"] not in have], True
 
     heard: list[dict] = []
     if ch is not None:
         col, val = ("t.source = ?", ch["source"]) if ch["source"] else ("t.channel = ?", ch["label"])
         where, args = [col, "t.start >= ? AND t.start <= ?"], [val, at, until]
-        heard = read(where, args)
+        heard, capped_heard = read(where, args)
         # the switch: oldest first over the whole window, not only what is kept
-        said = _said_move(cad, _fetch_asc(cad, where, args, RADIO_SCAN) if capped else heard, ch, set(evidence))
+        said = _said_move(cad, _fetch_asc(cad, where, args, RADIO_SCAN) if capped_heard else heard, ch, set(evidence))
         if said:
             moves.append(said)
     event: list[dict] = []
@@ -547,13 +545,18 @@ def _follow(cad, at: float, snips: list[dict], found: dict, ch: dict | None, end
                 moves.append({"channel": radionames.short(other), "source": other.get("source") or "", "at": float(other["start"]), "how": "event",
                               "talkgroup": other.get("talkgroup")})
     moved = min(moves, key=lambda m: m["at"]) if moves else None
+    if moved is not None and capped_heard:                      # cut with what came after the move: only up to it
+        heard, capped_heard = read(where, [val, at, min(until, moved["at"])])
+    capped = capped or capped_heard
     got: dict[str, tuple[dict, str]] = {}
     for r in heard:
         if moved is None or r["start"] <= moved["at"]:
             got[r["id"]] = (r, "heard")
     if moved is not None and moved["how"] == "said":
-        for r in read(["t.talkgroup = ?", "t.system IN ('', ?)", "t.start > ? AND t.start <= ?"],
-                      [moved["talkgroup"], sourcekeys.COUNTY, moved["at"], until]):
+        there, more = read(["t.talkgroup = ?", "t.system IN ('', ?)", "t.start > ? AND t.start <= ?"],
+                           [moved["talkgroup"], sourcekeys.COUNTY, moved["at"], until])
+        capped = capped or more
+        for r in there:
             got.setdefault(r["id"], (r, "moved"))
     for r in event:
         got.setdefault(r["id"], (r, "event"))
