@@ -905,7 +905,7 @@ def pcfd_call(rig, units=("R40", "E60"), kind="ALARM/COMM") -> int:
     iid = rig.iid()
     if status(rig, iid) == "queued":
         rig.cad.accept(iid, {"type": "STRU", **WHO})
-    assert rig.cad.auto.tracked(iid) and set(units) <= set(on_call(rig, iid))
+    assert rig.cad.auto.tracked(iid) and set(units) - {"E9901"} <= set(on_call(rig, iid))     # (E9901: another town's)
     return iid
 
 

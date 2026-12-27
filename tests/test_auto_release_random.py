@@ -291,6 +291,8 @@ class County:
             rig.paged(pid="p9", text="Port Chester Fire Department, respond to a fire alarm, 7 Made Up Lane.")
             [card] = [i["id"] for i in rig.incidents() if i["id"] != iid]
             rig.cad.sources.merge_page(card, iid, "Lt. Test")
+            self.t = 101                                  # (not the same instant as the switch to PCFD)
+            rig.at(self.t)
             rig.mode("60control")
         else:
             rig.county(units=("R40", "E60"))
