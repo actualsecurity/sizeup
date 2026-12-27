@@ -61,7 +61,7 @@ anything weaker is only a button for a person.
                 pagerequests.py: "<town>, one engine", "<town>, your tower ladder", "<town> full response" against the
                 event's requirement codes and units): REQUESTS_MIN at least of a rig's kind ("full response" is on
                 nearly every page of our own, and never counts), every request listed, no place stated or one that agrees in part with the
-                call's (its house number, or a street like it: Sources._same_place), the only open
+                call's (a street like it, with no other house number or suffix: Sources._same_place), the only open
                 county call dispatched within STRONG_S of the page, itself within REQUESTS_S (heard about as the county
                 dispatches; a later page may be the next call, whose event is not listed yet), no page on it, the feed
                 fresh, and nothing that says another call (Sources._asked: another address on the map, another town or

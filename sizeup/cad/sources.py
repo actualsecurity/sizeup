@@ -359,6 +359,7 @@ ABBR = {"street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr
         "north": "n", "south": "s", "east": "e", "west": "w", "saint": "st", "mount": "mt", "circle": "cir"}
 SUFFIXES = {"st", "ave", "rd", "dr", "ln", "pl", "ct", "blvd", "ter", "pkwy", "hwy", "cir", "way", "sq", "plz", "lndg"}
 LANDING = ("landing", "ldg")        # "lndg", a street's suffix only as its last word ("Sample Landing Rd" is a Road)
+OWN_HOUSE_AT = re.compile(r"\bat\b[^.,;:!?]*\b(?:headquarters|firehouse|fire house|station)\b")
 DIRECTIONS = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
 NOISE = {"the", "of"}
 INTERSECTION = re.compile(r"\s(?:&|and|/|at)\s|&|/", re.I)
@@ -3957,17 +3958,24 @@ class Sources:
         return pagematch.Evidence(inc=inc, taken=e.taken, asked=got, unlisted=unlisted)
 
     def _same_place(self, inc: dict, d: dict, location: str, lines: list[str], departments) -> bool:
-        """The page states no place, or one that agrees in part with this county call's: its house number, or a street
-        like it. Requests alone never outvote a place the page states, and a place may be any words (a business, a
+        """The page states no place, or one that agrees in part with this county call's: a street like it, neither its
+        house number nor its suffix another (a house number alone is no agreement). Requests alone never outvote a place the page states, and a place may be any words (a business, a
         name): with no address read, every word must be a request's, a town's or the call's own kind's."""
         streets = self._call_streets(inc, d)
         kp = place_key(location)
         if kp is not None and kp[0] in ("addr", "x"):
             said = [kp[4]] if kp[0] == "addr" else [x[2] for x in kp[1]]
-            return (kp[0] == "addr" and self._number_fit_of(inc, d, location) in ("exact", "doubled", "range")) or \
-                any(self._like_street(a, b) for a in said for b in streets)
+            suffixes = {kp[3]} if kp[0] == "addr" else {x[1] for x in kp[1]}
+            keys = [k for k in map(place_key, self._call_addresses(inc, d)) if k is not None and k[0] == "addr"]
+            theirs = [k[3] for k in keys]
+            if self._number_fit_of(inc, d, location) == "other" or \
+                    (any(suffixes) and theirs and all(theirs) and not suffixes & set(theirs)):
+                return False
+            return any(self._like_street(a, b) for a in said for b in streets)
         known = {w for st in streets for w in st}
         for line in lines:
+            if OWN_HOUSE_AT.search(_norm(line)):              # a call at a firehouse: a place, in words all plain
+                return False
             rest = pagerequests.read(line, departments)[1]
             left = pagenest.explained(_after_opening(rest), inc["type"], inc["subtype"], self._is_unit,
                                       set(streets), [inc["place"] or ""])[1]

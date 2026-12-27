@@ -127,7 +127,7 @@ SUFFIX = (r"(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|place|pl|court|ct|b
 _NOT_NAME = (r"(?:emergency|forced|crash|hard|rough|safe|gear|aircraft|plane|jet|helicopter|chopper|engines?|unit|units|"
              r"make|makes|making|made|attempting|on|at|of|a|an|the|for|in|after|before|upon|is|was|and|with|to|its|"
              r"their|his|floor|stairs?|stairwell|flight|until|priority|expected|stat|medevac|minutes|souls|"
-             r"clear|cleared|clearance|cle|final|full|stop|requesting|patrol|approach|runway)")
+             r"clear|cleared|clearance|cle|final|full|stop|requesting|patrol|approach|runway|story|storey|building)")
 LANDING = rf"(?:(?!{_NOT_NAME}\b)[a-z]+\s+){{1,2}}?landing(?!\s+(?:gear|zone|strip|area|pattern|light)s?\b)"
 ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+((?:[a-z]+\s+){{0,4}}?{SUFFIX}|{LANDING})\b")
 # "One Sample Landing": a house number said as one word (two or more in a row are _spoken_digits')
@@ -867,16 +867,23 @@ _RESPONSE = re.compile(r"\brespon(?:se|d)\s*[.,;:!?]*$")
 
 
 def _after_opening(t: str) -> str:
-    """A page's words from after its opening: the clauses up to the last of the first three that is "... response"
-    (six words at most) after the call sign, or saying "full" or "all response", and any more with the call sign. No
-    such clause: all the words (a call sign alone is not taken off: what is left of radio talk is no place)."""
+    """A page's words without its opening: each "... response" clause of the first three (six words at most, after the
+    call sign or saying "full" or "all response"; not "at ..." nor one with a place's word, "sample towers full
+    response") and the call-sign clauses by it. Any other clause stays:
+    a place may be said first. No such clause: all the words (a call sign alone is not taken off: what is left of radio
+    talk is no place)."""
     parts = re.split(r"(?<=[.,;:!?])\s+", t)
     signed = bool(parts) and _CALL_SIGN.search(parts[0]) is not None
-    cut = max((i + 1 for i, p in enumerate(parts[:3]) if len(p.split()) <= 6 and _RESPONSE.search(p)
-               and (signed or _FULL_SAID.search(p))), default=0)
-    while cut and cut < len(parts) and len(parts[cut].split()) <= 3 and _CALL_SIGN.search(parts[cut]):
-        cut += 1
-    return " ".join(parts[cut:])
+    drop = {i for i, p in enumerate(parts[:3]) if len(p.split()) <= 6 and _RESPONSE.search(p)
+            and (signed or _FULL_SAID.search(p)) and not p.startswith("at ")
+            and not PLACE_WORDS & set(re.findall(r"[a-z]+", p))}
+    if drop:
+        last = max(drop) + 1
+        for i, p in enumerate(parts):
+            if i <= last and len(p.split()) <= 3 and _CALL_SIGN.search(p):
+                drop.add(i)
+                last = max(last, i + 1)
+    return " ".join(p for i, p in enumerate(parts) if i not in drop)
 
 
 def addresses(text: str) -> list[str]:
@@ -1019,6 +1026,8 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
                 rest, located = rest[q.end():], True
                 d.qualifier = dict(quals)[q.group(1)]
         d.location = place_clause(rest, located, named)
+        if rest != t and not start and not place_clause(t, located, named):
+            d.location = ""                                # without its opening, chatter must not turn into a place
         if not d.location:
             d.qualifier = ""
         c = re.search(r"\b(?:cross(?:\s+street)?s?(?:\s+of|\s+is)?|between)\s+(.+?)(?:[.,;]|\s+(?:time|port chester|rye brook)\b|$)", t)

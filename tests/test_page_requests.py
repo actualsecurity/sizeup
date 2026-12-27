@@ -25,7 +25,7 @@ ASKED = "Sampletin, one engine. Modelville, one engine. Specimen Falls near ladd
 CODES = ("901_Eng", "902_Twl", "903_Eng")
 
 
-def say(asked: str = ASKED, where: str = "One specimen landing", tail: str = "Caller reports a buzzing lamp") -> str:
+def say(asked: str = ASKED, where: str = "", tail: str = "Activated smoke alarm") -> str:
     return f"Nine control, sample all response. {asked} {where}. {tail}."
 
 
@@ -107,7 +107,7 @@ def test_the_place_after_the_opening_is_still_read():
 
 
 def test_a_house_number_said_as_a_word_before_a_landing():
-    assert parse(say()).location == "1 specimen landing"
+    assert parse(say(where="One specimen landing")).location == "1 specimen landing"
     assert addresses("One specimen landing, one specimen landing") == ["1 specimen landing"]
     assert parse("47 Sample Cove Landing").location == "47 sample cove landing"
 
@@ -305,7 +305,7 @@ def test_another_place_with_one_of_two_listed_has_its_own_alert(tmp_path):
     n.own_alert(a, p)
 
 
-@pytest.mark.parametrize("where", ["", "1 Specimen Landing.", "Patternwood Landing."])
+@pytest.mark.parametrize("where", ["", "Patternwood Landing."])
 def test_no_place_or_one_that_agrees_still_joins(tmp_path, where):
     rig = rig_of(tmp_path)
     a = county(rig)
@@ -360,3 +360,53 @@ def test_a_landing_that_is_no_street(text, where):
     got = parse(text).location
     assert (got == where) if where else "landing" not in got
     assert not any("landing" in x for x in addresses(text))
+
+
+# -- an address that contradicts the call's is another place -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("fed, where", [
+    (FEED_AT, "1 Nowhere Avenue."),                      # the house number alone
+    (FEED_AT, "1 Nowhere Landing."),
+    (FEED_AT, "1 Specimen Landing."),                    # the same suffix too: still the number alone
+    (FEED_AT, "47 Patternwood Way."),                    # a like street, another number
+    (FEED_AT, "Patternwood Avenue."),                    # another suffix
+    ("1 MYSTERY RD", "47 Mystery Road."),                # another number on an unlisted street
+    ("1 PATTERNWOOD RD", "1 Patternwood Avenue."),
+    (FEED_AT, "At the Port Chester Fire Headquarters. Activated alarm."),
+    (FEED_AT, "At headquarters. Activated alarm."),
+    (FEED_AT, "Activated alarm at the firehouse."),
+    (FEED_AT, "At the station. Activated alarm."),
+])
+def test_a_contradicting_address_is_not_joined_by_its_requests(tmp_path, fed, where):
+    rig = rig_of(tmp_path)
+    units = ("901_Eng", "902_Twl", "903_Eng")
+    a = county(rig, units=units, location=fed)
+    p = paged(rig, f"{ASKED} {where}", dt=60)
+    assert p != a and not joined(rig, a) and paging_on(rig) == p
+    e = rig.cad.sources._asked(rig.cad.store.incident(a), {"location": fed, "units": list(units)},
+                               parse(f"{ASKED} {where}").location, {"lines": [f"{ASKED} {where}"]})
+    assert e is None
+
+
+def test_an_address_that_agrees_still_joins(tmp_path):
+    rig = rig_of(tmp_path)
+    a = county(rig)
+    assert paged(rig, f"{ASKED} 1 Patternwood Landing.", dt=60) == a and paging_on(rig) == a
+
+
+@pytest.mark.parametrize("text, has", [
+    ("Sample Towers, full response", "sample towers"),
+    ("At Sample Towers, full response", "sample towers"),
+    ("Sample Manor, full response. Person on the floor.", "sample manor"),
+    ("Sample Towers, respond", "sample towers"),
+    ("Sample Gardens, full assignment respond", "sample gardens"),
+    ("At Sample Towers full response.", "sample towers"),
+    ("Sample Towers full response.", "sample towers"),
+])
+def test_a_place_said_before_response_is_still_read(text, has):
+    assert has in parse(text).location
+
+
+def test_a_buildings_landing_is_no_address():
+    assert not addresses("3 story building landing")
