@@ -51,7 +51,8 @@ VAGUE = re.compile(r"^[\s:,~]*(?:(?:APPROX(?:IMATELY)?|ABOUT|AROUND|AT|THE|THIS|
 UNTIL = re.compile(r"\b(?:UNTILL?|TILL?|THRU|THROUGH)\b|'TIL\b")
 FURTHER = re.compile(r"\bUFN\b|\bFURTHER NOTICE\b|\bINDEFINITELY\b")
 BACK_AT = re.compile(r"\b(?:WILL|SHOULD|EXPECTED TO|TO)\b[^.;,]{0,20}?\bBACK (?:ONLINE|IN SERVICE)\s+(?:AT|BY)\b")
-END = re.compile(r"\b(?:NOT|NO LONGER) OFFLINE\b|\bBACK ONLINE\b|\bBACK IN SERVICE\b|\bALL CLEAR\b|\bOFF TEST(?:ING)?\b")
+END = re.compile(r"\b(?:NOT|NO LONGER) OFFLINE\b|\bBACK ONLINE\b|\bBACK IN SERVICE\b|\bALL CLEAR\b|\bOFF TEST(?:ING)?\b|"
+                 r"\b(?:RESTORED|RETURNED) TO (?:NORMAL|SERVICE)\b")
 UNIT_IS = re.compile(r"\b[A-Z]{1,3}\d{1,3}\b[^.;,]{0,10}\bI/S\b")
 # whose "back in service" it is (_ends)
 ALARM_WORDS = re.compile(r"\b(?:ALARMS?|SYSTEMS?|PANEL|SPRINKLERS?)\b")
@@ -64,8 +65,10 @@ AFTER_OTHER = re.compile(r"^[\s:,-]*(?:(?:ON|FOR)\s+)?(?:(?P<hyd>HYDRANTS?\b|HYD
 NOT_YET = re.compile(r"\b(?:NOT|WILL|SHOULD|UNTIL|TIL|TILL|WHEN|ONCE|EXPECTED|IF|UNABLE|CANNOT|CAN'?T|WON'?T|AWAITING|"
                      r"BEFORE|TO BE)\b[^.;,]{0,28}$")
 # ... or it is asked for, told to be done, or only partly so (when in doubt: not ended, and it runs to its time)
-ASKED = re.compile(r"\b(?:TO(?!\s+NORMAL)|PLEASE|PLS|PLZ|MUST|NEEDS?|ASK(?:ED|ING)?|REQUEST(?:ED|ING|S)?|TRYING|"
-                   r"PARTIAL(?:LY)?|PART OF|SOME|ONLY)\b|^\W*(?:PUT|PLACE|RESTORE|RESET AND|CALL|NOTIFY|ADVISE)\b")
+_DO = r"(?:PUT|PLACE|RESTORE|RESET|GET|BRING|RETURN|HAVE)\b"
+ASKED = re.compile(rf"\b(?:TO\s+{_DO}|(?:PLEASE|PLS|PLZ)\s+(?:{_DO}|CALL\b)|MUST|NEEDS?|ASK(?:ED|ING)?|"
+                   r"REQUEST(?:ED|ING|S)?|TRYING|PARTIAL(?:LY)?|PART OF|SOME|ONLY)\b|"
+                   r"^\W*(?:PUT|PLACE|RESTORE|RESET AND)\b")
 IN_PART = re.compile(r"\b(?:PARTIAL(?:LY)?|EXCEPT|BUT|ONLY)\b")
 CLAUSE = re.compile(r"[.;,]|\s-\s")
 OFFLINE = re.compile(r"\bOFFLINE\b")
@@ -209,12 +212,18 @@ def _done(s: str, m: re.Match) -> bool:
                 or re.match(r"[^.;,]{0,40}\?", s[m.end():]))             # ... nor a question
 
 
+_ALARM = r"(?:FIRE )?(?:ALARMS?|PANEL)(?: SYSTEMS?)?"
+_SPR = r"SPRINKLERS?(?: SYSTEMS?)?"
+_AND = r"\s*(?:\bAND\b|&|\+|/)\s*(?:THE )?"
+BOTH = re.compile(rf"\b(?:{_ALARM}{_AND}{_SPR}|{_SPR}{_AND}{_ALARM})\b")
+
+
 def _named_in(s: str, m: re.Match) -> str:
     """What the ending words name: their clause, else one before it that says nothing else."""
     after = CLAUSE.split(s[m.end():])[0]
     for i, part in enumerate(reversed(CLAUSE.split(s[:m.start()]))):
         words = f"{part} {m[0]} {after}" if not i else part
-        name = next((n for n, rx in SUBJECTS if rx.search(words)), "")
+        name = "System" if BOTH.search(words) else next((n for n, rx in SUBJECTS if rx.search(words)), "")
         if name or re.search(r"[A-Z0-9]", NOT_SUBJECT.sub(" ", part)):
             return name
     return next((n for n, rx in SUBJECTS if rx.search(after)), "")

@@ -8,6 +8,7 @@ from datetime import datetime
 import pytest
 from jsonschema import Draft202012Validator
 
+from sizeup.cad.autorelease import TIMED
 from sizeup.cad.store import EXPIRED, TZ, CadError
 from sizeup.push import sources as push_sources
 from tests.openapi_spec import spec
@@ -993,3 +994,57 @@ def test_a_reopened_one_has_its_title_and_building_line_again(rig, first):
     rig.cad.note(n, {"text": "alarm back online", "operator": "Lt. Test"})     # said after the reopen: ends it
     tick(rig)
     assert status(rig, n) == ("closed" if "ALARM" in first else "pending")
+
+
+@pytest.mark.parametrize("kind", ["ALARM", "SPRINKLER"])
+def test_alarm_and_sprinkler_named_together_end_either(rig, kind):
+    n = put(rig, comments=(f"{kind} OFFLINE",))
+    county_close(rig)
+    rig.clock.t += 600
+    put(rig, "N2", comments=("FIRE ALARM AND SPRINKLER BACK ONLINE",))
+    tick(rig)
+    assert status(rig, n) == "closed"
+
+
+def closed_by_its_end(rig):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    rig.clock.t += 60
+    rig.cad.note(n, {"text": "back online", "operator": "Lt. Test"})
+    tick(rig)
+    assert status(rig, n) == "closed"
+    return n
+
+
+def close_step(rig, n, source):
+    with rig.cad.store.tx() as db:
+        return db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, text) VALUES (?, ?, ?, 'close', ?, "
+                          "'closed')", (n, rig.clock.t, rig.clock.t, source)).lastrowid
+
+
+def assert_on_again(rig, n):
+    for _ in range(2):
+        assert title_of(rig, n) == "Alarm offline, no end time given"
+        rig.cad.note(n, {"text": "checked", "operator": "Lt. Test"})
+        tick(rig)
+    assert status(rig, n) in ("pending", "active")
+
+
+def test_undoing_an_automatic_close_reopens_the_notice_too(rig):
+    n = closed_by_its_end(rig)
+    step = close_step(rig, n, "county")
+    rig.clock.t += 60
+    rig.cad.auto_undo(n, {"step": step, "operator": "Lt. Test"})
+    assert_on_again(rig, n)
+
+
+def test_automation_opening_it_again_does_too(rig, monkeypatch):
+    n = closed_by_its_end(rig)
+    close_step(rig, n, TIMED)
+    rig.clock.t += 60
+    rel = rig.cad.auto.rel
+    monkeypatch.setattr(rig.cad.auto, "tracked", lambda iid: True)
+    monkeypatch.setattr(rel, "_goes", lambda *a: True)
+    monkeypatch.setattr(rel, "_put", lambda *a: None)
+    rel._again(n, "CAD", {}, [(rig.cad.store.unit(unit(rig)), "E60")], rig.clock.t)
+    assert_on_again(rig, n)

@@ -287,3 +287,30 @@ def test_an_instruction_or_a_part_restore_ends_nothing(text):
 def test_whether_the_ending_words_name_the_alarm(text, names):
     got = read(text)
     assert got.ended and bool(got.alarm) == names
+
+
+@pytest.mark.parametrize("text", [
+    "ALARM CO CALLED TO ADVISE SYSTEM BACK ONLINE", "KEYHOLDER CALLED TO SAY ALARM IS BACK IN SERVICE",
+    "PER PHONE CALL TO 60 CONTROL ALARM BACK ONLINE", "SPOKE TO KEYHOLDER ALARM BACK ONLINE", "ADVISE ALARM BACK IN SERVICE",
+    "PLEASE NOTE ALARM BACK ONLINE", "CALL FROM KEYHOLDER ALARM BACK ONLINE", "ALARM RESTORED TO NORMAL",
+    "ALARM RETURNED TO SERVICE", "SYSTEM HAS BEEN RESTORED TO SERVICE",
+])
+def test_wordings_that_say_it_has_happened(text):
+    assert read("ALARM OFFLINE", text).ended
+
+
+@pytest.mark.parametrize("text", [
+    "KEYHOLDER TO PUT ALARM BACK IN SERVICE", "PLEASE CALL BACK TO PLACE SYSTEM BACK ONLINE", "PARTIAL SYSTEM BACK ONLINE",
+    "PLEASE PUT ALARM BACK IN SERVICE", "KEYHOLDER TO HAVE ALARM RESTORED TO NORMAL", "ALARM CO TO GET SYSTEM BACK ONLINE",
+    "ALARM WILL BE RETURNED TO SERVICE", "PLEASE HAVE SYSTEM RESTORED TO SERVICE",
+])
+def test_wordings_that_ask_for_it(text):
+    assert not read("ALARM OFFLINE", text).ended
+
+
+@pytest.mark.parametrize("text, names", [
+    ("FIRE ALARM AND SPRINKLER BACK ONLINE", "System"), ("SPRINKLER & ALARM SYSTEMS BACK IN SERVICE", "System"),
+    ("SPRINKLER SYSTEM BACK ONLINE", "Sprinkler"), ("FIRE ALARM BACK ONLINE", "Alarm"),
+])
+def test_both_named(text, names):
+    assert read(text).alarm == names

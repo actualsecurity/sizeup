@@ -1281,6 +1281,7 @@ class AutoDispatch:
                 if inc["status"] != "closed":
                     raise CadError(f"event is {inc['status']}")
                 self.store.reopen(iid, operator)
+                self.cad.notices.reopened(iid)
                 self.mark(iid, ["close"], operator)
                 self._restore(iid, s, operator)
                 self.store.staffed(iid, operator)        # reopened pending; its units back on it: active
