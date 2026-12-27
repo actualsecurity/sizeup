@@ -1035,7 +1035,12 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
   so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
   `ended_at`, `end_code` with fixed `end_text` (an airport one's are `context_bundle.ended`'s, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
-- **Above the calls**: `status` is `open` and `incident_id` is null.
+- **Above the calls**: `status` is `open` and `incident_id` is null. Only a call made from it takes it over, and only
+  while that call goes on: when the call is dismissed (a duplicate) or closed, the open pre-alert is back on top; when it is
+  merged, `incident_id` is the call it went into. `near_incident_id` says a call of ours is at its place; such a pre-alert
+  stands above the calls like any other.
+- **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to
+  the row by `alarm_id`; the detail answers that id too while the pre-alert is listed.
 - **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
   facts, the place, the aircraft in words as last known, and its radio, oldest first: `evidence` (what raised it) or what
   came after, `phase`, and the clip's id where there is audio (`/api/v1/clips/{id}/audio`). `following` is the channel to
@@ -1052,9 +1057,10 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   to the detail; clients must ignore fields they don't know.
 - **No switch of its own**: on with `reads`.
 - **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
-  queries without the JSON, and a third for the rows that changed. A detail is shared for up to 5 s. Measured
-  with 50 rows on a Mac, a small database in memory: the list 1.3 ms and 3 queries the first time, 0.24 ms and 2 when
-  nothing in it changed, none from the cache; a detail with 31 transmissions 2.3 ms and 16 queries.
+  queries without the JSON, one for the calls they are tied to, and one for the rows that changed. A detail is shared for up to 5 s. Measured
+  with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
+  time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
+  call, 2.3 ms and 16 queries.
 
 ## 5. Audio, video and maps
 

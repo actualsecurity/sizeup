@@ -161,6 +161,51 @@ def test_a_call_that_comes_takes_it_over_and_it_leaves_the_list_a_day_after_it_e
     assert one(w.cad, row["id"])["status"] == "dismissed"                  # (its alert still opens it)
 
 
+@pytest.mark.parametrize("gone", ("dismissed", "closed", "merged"))
+def test_an_open_one_is_back_on_top_when_its_call_is_gone_and_follows_a_merge(level, gone):
+    w = level
+    a = w.radio(20, "60 Control, car 9901, declaring an alert level 2 for a Citation, runway 34")
+    iid, by = w.incidents()[0]["id"], {"operator": "Lt. Example"}
+    [before] = listed(w.cad)
+    assert before["incident_id"] == str(iid)
+    want = None
+    if gone == "dismissed":
+        w.cad.dismiss(iid, {**by, "reason": "duplicate"})
+    elif gone == "closed":
+        with w.cad.store.tx() as db:
+            db.execute("UPDATE incidents SET status = 'closed', closed_at = ? WHERE id = ?", (w.clock(), iid))
+    else:
+        want = w.cad.create({"type": "AIRPORT", "address": "100 Example Ave", **by})["id"]
+        with w.cad.store.tx() as db:                                  # (as Store.dismiss writes it for a folded card)
+            db.execute("UPDATE incidents SET status = 'dismissed' WHERE id = ?", (iid,))
+            db.execute("INSERT INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, want, w.clock()))
+    assert w.alerts.get(a["id"])["status"] == "open"
+    [row] = listed(w.cad)
+    assert row["status"] == "open" and row["incident_id"] == (str(want) if want else None) and row["rev"] != before["rev"]
+    assert one(w.cad, row["id"])["incident_id"] == row["incident_id"]
+    if gone == "merged":
+        with w.cad.store.tx() as db:                                  # the one it went into closes too: nothing left
+            db.execute("UPDATE incidents SET status = 'closed', closed_at = ? WHERE id = ?", (w.clock(), want))
+        assert listed(w.cad)[0]["incident_id"] is None
+
+
+def test_merges_in_a_ring_end(level):
+    w = level
+    a, b = (w.cad.create({"type": "MVA", "address": f"{n} Example Ave", "operator": "Lt. Example"})["id"] for n in (100, 200))
+    with w.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'dismissed'")
+        db.executemany("INSERT INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, 1)", [(a, b), (b, a)])
+    assert set(w.alerts.calls([a, b, 999])) == {a, b} and w.alerts.calls([]) == {}
+
+
+def test_an_ads_b_emergencys_push_id_opens_it(level):
+    w = level
+    a, _ = w.alerts.raise_alert(AirportAlert("adsb", "squawk", "a0b1c2", "ADS-B: 7700", alarm_id=7, push=False))
+    [row] = listed(w.cad)
+    assert row["alarm_id"] == "7" and one(w.cad, "aircraft:squawk-7")["id"] == row["id"] == f"aircraft:{a['id']}"
+    assert one(w.cad, "aircraft:squawk-8") is None
+
+
 def test_one_nobody_answers_runs_out_by_itself_and_a_read_writes_nothing(tower):
     cad, say, clock, kept = tower
     a = say(3, SMOKE, 5)
@@ -260,6 +305,13 @@ def test_a_bundle_without_that_radio_still_has_what_raised_it(tower, monkeypatch
     assert d["radio_open"] is True and d["following"]["channel_key"] == "air:HPN Tower" and "moved" not in d
 
 
+def test_evidence_with_no_time_does_not_let_earlier_radio_in():
+    tx = lambda i, **kw: {"id": i, "source": "", "channel": "Tower", "text": i, **kw}  # noqa: E731
+    got = prealerts._radio({"radio": None, "trigger": {"items": [tx("gone", start=None), tx("own", start=100.0)]},
+                            "before_after": {"items": [tx("before", start=50.0), tx("after", start=150.0)]}})
+    assert [x["t"]["id"] for x in got] == ["gone", "own", "after"]
+
+
 # -- radio intel ----------------------------------------------------------------------------------------------------------
 
 def test_radio_intel_is_only_for_whom_the_radio_alerts_are_allowed(intel):  # noqa: F811
@@ -278,6 +330,39 @@ def test_radio_intel_is_only_for_whom_the_radio_alerts_are_allowed(intel):  # no
     cad.settings.post("notify", {"key": "devices", "action": "set", "policy": {"radio": {"min_role": "viewer"}},
                                  "operator": "Casey"})
     assert [r["id"] for r in listed(cad, "val")] == [pid] and one(cad, pid, "val")["id"] == pid
+
+
+def test_an_intel_one_is_taken_over_by_the_call_made_from_it_and_not_by_one_near_it(intel):  # noqa: F811
+    cad, ev, old = intel
+    call = cad.create({"type": "MVA", "address": "Sample St & Test Rd", "lat": 41.01, "lon": -73.67, "operator": "Lt. Example"})
+    by = {"operator": "Lt. Example"}
+
+    def tie(**kw):
+        with cad.store.tx() as db:
+            db.execute("UPDATE intel_events SET " + ", ".join(f"{k} = ?" for k in kw), tuple(kw.values()))
+        cad.clock.t += 5
+        return listed(cad, "casey")[0]
+    row = tie(near_incident=call["id"])
+    assert (row["status"], row["incident_id"], row["near_incident_id"]) == ("open", None, str(call["id"]))
+    row = tie(incident_id=call["id"])
+    assert row["incident_id"] == str(call["id"]) and "near_incident_id" not in row
+    cad.close(call["id"], {"disposition": "COMPLETE", **by})
+    row = tie(near_incident=old["id"])
+    assert row["status"] == "open" and row["incident_id"] is None and "near_incident_id" not in row
+
+
+def test_the_place_is_no_more_exact_than_its_push(intel):  # noqa: F811
+    cad, ev, old = intel
+    with cad.store.tx() as db:
+        db.execute("UPDATE intel_events SET label_full = '123 Example Ave', precision = 'address', confirmed = 0")
+    cad.clock.t += 5
+    [row] = listed(cad, "casey")
+    d = one(cad, row["id"], "casey")
+    assert d["place"]["label"] == row["about"] == "Example Ave, 100 blk (unconfirmed)" and "123 Example" not in json.dumps(d)
+    with cad.store.tx() as db:
+        db.execute("UPDATE intel_events SET confirmed = 1")
+    cad.clock.t += 5
+    assert one(cad, row["id"], "casey")["place"]["label"] == "123 Example Ave"
 
 
 def test_an_intel_event_nobody_was_told_of_is_not_there(intel):  # noqa: F811

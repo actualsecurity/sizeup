@@ -658,6 +658,16 @@ class AirportAlerts:
             r["source_name"] = SOURCES.get(r["source"], r["source"])
         return rows
 
+    def calls(self, ids: list[int]) -> dict[int, tuple[int, str]]:
+        """{incident: (the call it is now, that one's status)}: itself, or the one it was folded into, followed to the end
+        (incident_merges; the push's rule, sizeup/push/sources.py _survivor). One read, by primary keys."""
+        rows = self.store.q(
+            "WITH RECURSIVE f(id, now, n) AS (SELECT value, value, 0 FROM json_each(?) UNION SELECT f.id, m.into_id, f.n + 1 "
+            "FROM f JOIN incident_merges m ON m.incident_id = f.now JOIN incidents i ON i.id = f.now "
+            "WHERE i.status IN ('dismissed', 'closed') AND f.n < 10) "
+            "SELECT f.id, f.now, i.status FROM f JOIN incidents i ON i.id = f.now ORDER BY f.n", (json.dumps(ids),)) if ids else []
+        return {r["id"]: (r["now"], r["status"]) for r in rows}
+
     def details(self, ids: list[int]) -> dict[int, dict]:
         """{id: its data} (the module doc) of these pre-alerts."""
         out = {}

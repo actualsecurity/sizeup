@@ -38,6 +38,7 @@ DETAIL_AGE_S = 5.0                 # ... and at most this long when nothing was 
 DETAILS_KEPT = 8
 AIRPORT, INTEL = "aircraft", "radio"          # the id's first part, as the push's
 ID = re.compile(rf"({AIRPORT}|{INTEL}):([0-9]{{1,12}})")
+SQUAWK_ID = re.compile(rf"{AIRPORT}:squawk-([0-9]{{1,12}})")       # an ADS-B emergency's push: its alarm's id
 LIVE_EVENT = ("queued", "pending", "active")
 # the facts of an airport pre-alert the app shows, by the console's own label (sizeup/airport_watch.py,
 # sizeup/cad/airport_alerts.py). A label not listed is not sent (Operator, Source, Event ...)
@@ -92,14 +93,21 @@ def _json(raw, empty):
 
 
 def _row(key: str, source: str, kind: str, source_name: str, title: str, about: str, at, status: str, ended_at,
-         code: str, incident_id, more: dict) -> dict:
+         code: str, call, more: dict) -> dict:
     ended = {} if status == "open" else {"ended_at": ended_at, "end_code": code, "end_text": ENDS[code]}
     return with_rev({"id": key, "source": source, "kind": kind, "source_name": source_name, "title": scrub(title),
-                     "about": scrub(about), "at": at, "status": status, "incident_id": sid(incident_id), **ended, **more})
+                     "about": scrub(about), "at": at, "status": status, "incident_id": sid(call), **ended, **more})
 
 
-def airport_row(r: dict, d: dict, status: str, ended_at) -> dict:
-    """r: AirportAlerts.recent's; d: its data."""
+def _call(iid, status: str, calls: dict) -> int | None:
+    """The call a pre-alert is tied to, as it is now (AirportAlerts.calls). While the pre-alert is open only one still
+    going: a duplicate dismissed, or a call closed, takes no pre-alert off the top."""
+    now, going = calls.get(iid) or (iid, "")
+    return now if status != "open" or going in LIVE_EVENT else None
+
+
+def airport_row(r: dict, d: dict, status: str, ended_at, call) -> dict:
+    """r: AirportAlerts.recent's; d: its data; call: _call's."""
     from sizeup.airport_watch import level_title
     level = d.get("alert_level") or {}
     title, planes = r["title"], [x for x in d.get("aircraft") or [] if isinstance(x, dict)]
@@ -112,7 +120,7 @@ def airport_row(r: dict, d: dict, status: str, ended_at) -> dict:
     more = {**({"drill": True} if d.get("drill") else {}),
             **({"alarm_id": sid(d["alarm_id"])} if d.get("alarm_id") is not None else {})}
     return _row(f"{AIRPORT}:{r['id']}", "airport", r["kind"], r["source_name"], title, about, r["at"],
-                status, ended_at, airport_end(status, r["note"]), r["incident_id"], more)
+                status, ended_at, airport_end(status, r["note"]), call, more)
 
 
 def intel_words(pack, r: dict) -> tuple[str, str]:
@@ -122,15 +130,18 @@ def intel_words(pack, r: dict) -> tuple[str, str]:
     return name, category_label((pack.category(r["category"]) if pack else None) or {}, name, r["category"])
 
 
-def intel_row(r: dict, name: str, what: str, status: str, ended_at) -> dict:
-    """r: SqlEvents.told's. The pack's and the category's names, the town, the place as the push words it."""
+def intel_where(r: dict) -> str:
+    """The place as the push words it: the exact address only once confirmed. "": none was heard."""
     from sizeup.intel.push import where_text
-    where = where_text(SimpleNamespace(**{**r, "confirmed": bool(r["confirmed"])})) if r["precision"] != "none" else ""
-    # the call it is: one made from it, or ours at its place (not one the fire department had cleared before)
-    call = r["incident_id"] or (r["near_incident"] if r["fd"] != "cleared" else None)
+    return where_text(SimpleNamespace(**{**r, "confirmed": bool(r["confirmed"])})) if r["precision"] != "none" else ""
+
+
+def intel_row(r: dict, name: str, what: str, status: str, ended_at, call, near) -> dict:
+    """r: SqlEvents.told's. The pack's and the category's names, the town, the place. call: the one made from it; near: ours
+    at its place, which takes nothing over (_call's, both)."""
     return _row(f"{INTEL}:{r['id']}", "intel", r["category"], name, _join(name, what, r["town"]),
-                _join(where or "Location not heard", _plane(_json(r["aircraft"], {}))), r["first_at"], status, ended_at,
-                intel_end(status, r["note"]), call, {})
+                _join(intel_where(r) or "Location not heard", _plane(_json(r["aircraft"], {}))), r["first_at"], status, ended_at,
+                intel_end(status, r["note"]), call, {"near_incident_id": sid(near)} if near and near != call else {})
 
 
 # -- the detail ---------------------------------------------------------------------------------------------------------
@@ -165,7 +176,7 @@ def _radio(b: dict) -> list[dict]:
         return [{"t": t, "at": t.get("at"), "name": t.get("channel_name") or t.get("channel"), "words": t.get("words"),
                  "evidence": bool(t.get("evidence")), "phase": str(t.get("phase") or "heard")} for t in kept if t.get("id")]
     own = {t["id"]: t for t in b["trigger"]["items"] if t.get("id")}
-    first = min((t.get("start") or 0.0 for t in own.values()), default=0.0)
+    first = min((t["start"] for t in own.values() if t.get("start")), default=0.0)
     after = [t for t in b["before_after"]["items"] if t["id"] not in own and (t.get("start") or 0.0) >= first]
     return [{"t": t, "at": t.get("start"), "name": radionames.short(t) if t.get("source") else t.get("channel"),
              "words": t.get("shown") or t.get("text"), "evidence": t["id"] in own, "phase": "heard"}
@@ -202,16 +213,17 @@ def _followed(b: dict, row: dict, said: list[dict], heard) -> dict:
     return out
 
 
-def _place(b: dict) -> dict | None:
+def _place(b: dict, where: str) -> dict | None:
+    """where: intel's place as its row and its push say it, never the bundle's exact address before it is confirmed."""
     p = b["place"]
-    point = p.get("point") or {}
-    if not point and not p.get("label"):
+    point, label = p.get("point") or {}, where or p.get("label")
+    if not point and not label:
         return None
-    return {"label": scrub(p.get("label")), "town": p.get("town") or "", "lat": point.get("lat"), "lon": point.get("lon"),
+    return {"label": scrub(label), "town": p.get("town") or "", "lat": point.get("lat"), "lon": point.get("lon"),
             "radius_m": point.get("radius_m"), "approximate": bool(point.get("approx", True))}
 
 
-def detail(row: dict, b: dict, planes: list[dict], heard) -> dict:
+def detail(row: dict, b: dict, planes: list[dict], heard, where: str = "") -> dict:
     """The bundle's parts the app shows, each named here (no rev yet: the row's is left out). How it ended is the row's:
     the bundle's words for it are the same."""
     said = [_transmission(x, heard) for x in _radio(b) if x["words"] or x["t"].get("transcript_kept")]
@@ -219,7 +231,7 @@ def detail(row: dict, b: dict, planes: list[dict], heard) -> dict:
              if k in FACTS]
     if b["outcome"].get("fd"):
         facts.append({"label": "Fire department", "text": scrub(b["outcome"]["fd"])})
-    return {**{k: v for k, v in row.items() if k != "rev"}, "facts": facts, "place": _place(b),
+    return {**{k: v for k, v in row.items() if k != "rev"}, "facts": facts, "place": _place(b, where),
             "aircraft_words": [w for w in (_aircraft(x) for x in planes) if w["callsign"] or w["type"]],
             "transmissions": said, **_followed(b, row, said, heard)}
 
@@ -254,6 +266,9 @@ class Prealerts:
         """Moves when a row may have changed."""
         return self._cad.store.state_rev, getattr(self._events(), "list_rev", 0)
 
+    def _calls(self, rows: list[dict], *names: str) -> dict:
+        return self._cad.airport_alerts.calls(sorted({r[n] for r in rows for n in names if r[n]}))
+
     def _airport(self, rows: list[dict], now: float) -> list[tuple[dict, float | None]]:
         alerts, out, todo = self._cad.airport_alerts, [], []
         for r in rows:
@@ -266,7 +281,7 @@ class Prealerts:
             if hit is None or hit[0][0] != r:
                 todo.append(r["id"])
             out.append([key, r, status, ended_at, quiet])
-        data = alerts.details(todo)
+        data, calls = alerts.details(todo), self._calls(rows, "incident_id")
         rows_out = []
         for key, r, status, ended_at, quiet in out:
             hit = self._made.get(key)
@@ -274,22 +289,25 @@ class Prealerts:
             stays = level and r["event"] in LIVE_EVENT      # (an alert level stays while its event is open)
             if status == "open" and quiet <= now and not stays:
                 status, ended_at = "expired", quiet
-            if hit is None or hit[0] != (r, status):
+            made_of = (r, status, call := _call(r["incident_id"], status, calls))
+            if hit is None or hit[0] != made_of:
                 d = data.get(r["id"]) or alerts.details([r["id"]]).get(r["id"]) or {}
-                hit = self._made[key] = ((r, status), airport_row(r, d, status, ended_at), level)
+                hit = self._made[key] = (made_of, airport_row(r, d, status, ended_at, call), level)
             rows_out.append((hit[1], quiet if status == "open" and not stays else None))
         return rows_out
 
     def _intel(self, rows: list[dict], now: float) -> list[tuple[dict, float | None]]:
-        out = []
+        out, calls = [], self._calls(rows, "incident_id", "near_incident")
         for r in rows:
             status = "expired" if r["status"] == "open" and r["until"] <= now else r["status"]
             ended_at = min(r["updated_at"], r["until"]) if status != "expired" else r["until"]
             name, what = intel_words(self._cad.intel.pack(r["pack"]), r)
-            key, made_of = f"{INTEL}:{r['id']}", (r, status, name, what)
+            call = _call(r["incident_id"], status, calls)
+            near = _call(r["near_incident"], status, calls) if r["fd"] != "cleared" else None     # (cleared before it: not it)
+            key, made_of = f"{INTEL}:{r['id']}", (r, status, name, what, call, near)
             hit = self._made.get(key)
             if hit is None or hit[0] != made_of:
-                hit = self._made[key] = (made_of, intel_row(r, name, what, status, ended_at))
+                hit = self._made[key] = (made_of, intel_row(r, name, what, status, ended_at, call, near))
             out.append((hit[1], r["until"] if status == "open" else None))
         return out
 
@@ -317,8 +335,12 @@ class Prealerts:
     # -- one ----------------------------------------------------------------------------------------------------------------
 
     def one(self, raw_id: str, standing) -> dict | None:
-        """The detail with its rev; None: no such pre-alert, or not this person's."""
-        m = ID.fullmatch(unquote(raw_id))
+        """The detail with its rev; None: no such pre-alert, or not this person's. An ADS-B emergency's push names its
+        alarm: that id is answered too, with the pre-alert it is, while that one is listed."""
+        raw_id = unquote(raw_id)
+        if (alarm := SQUAWK_ID.fullmatch(raw_id)) is not None:
+            raw_id = next((r["id"] for r in self.build()[0] if r.get("alarm_id") == alarm[1]), "")
+        m = ID.fullmatch(raw_id)
         if m is None or (m[1] == INTEL and not self.allowed(standing())):
             return None
         key = m[0] if m[2] == str(int(m[2])) else ""
@@ -353,4 +375,5 @@ class Prealerts:
             except context_bundle.NotFound:
                 return None
             planes = (b["now"]["aircraft"]["items"] if kind == AIRPORT else [p for p in [_json(raw[0]["aircraft"], {})] if p])
-            return with_rev(detail(got[0][0], b, planes, audio.Heard(self._cad)))
+            return with_rev(detail(got[0][0], b, planes, audio.Heard(self._cad),
+                                   intel_where(raw[0]) if kind == INTEL else ""))
