@@ -2209,6 +2209,24 @@ name), for every account with the `read` role, the person taken from the token.
   drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
   again.
 
+**A notice that stays up.** Some notices say how long something is out: a building's alarm offline until 18:00, on
+test, or offline with no end given. The county closes its event at once; the hub keeps the notice up.
+
+- **While it is up** the event keeps `notice: true` and stays in the open list, though the county has closed it. It can
+  be acknowledged as any open notice can (a closed one still answers 409 `call_closed`).
+- **`notice_info`** (`schemas/NoticeInfo.yaml`), on the notice: `what`, `title`, `until_at`, `open_ended`. `until_at` is
+  epoch seconds on the hub's clock, as the other times, or null with `open_ended` true. Show `title` as the event's
+  title. It is absent on a notice that says nothing of this kind, and is dropped when the notice ends or becomes a call.
+- **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
+  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. A notice whose address is only
+  a street or a crossing is on no other event, and neither is one about the department (another's rigs covering).
+- **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
+  notice and of each event at that building, and the change stream announces them.
+- **The same in every answer** that carries an incident: the list, the snapshot, the detail.
+- **No alert changes.** A notice's alerts stay quiet, a changed time sends none, and the county's comment is in no push.
+  It is read only where comments already are.
+- **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
