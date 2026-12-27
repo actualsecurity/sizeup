@@ -72,6 +72,8 @@ WINDOW_S = {"atc": 300.0, "radio": 300.0, "adsb": 600.0, "intel": 600.0}
 # the radio after an airport pre-alert (radio_after): the channel it was heard on until this long after it ended, never
 # past this long after it was raised; its event's radio while the event is open, never past RADIO_EVENT_MAX_S
 RADIO_TAIL_S = 300.0
+RADIO_HEAD = 20          # when more came after it than are kept: the first this many, and the newest
+RADIO_SCAN = 2000        # ... and this many read, oldest first, for the switch
 RADIO_MAX_S = 2 * 3600.0
 RADIO_EVENT_MAX_S = 6 * 3600.0
 CAP = {"radio": 60, "trigger": 12, "before": 30, "after": 30, "site_calls": 10, "comments": 5, "site_prealerts": 10, "notes": 10,
@@ -374,15 +376,27 @@ def _now(cad, lat, lon, airport: bool, now: float) -> dict:
 # how a pre-alert ended: a fixed code and fixed words (never the operator or a note's free text)
 ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
          "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
-         "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
+         "cleared": "Emergency cleared",
+         "called_off": "Called off", "lost": "Signal lost", "ended": "Ended"}
 
 
 def ended(a: dict) -> dict | None:
     """{code (a key of ENDED), words, at}: how an airport_alerts row ended, from its status and the note end() / end_id()
-    keep, whose own words never get out; None: open. The one reading of it: the page's, the app's and the push's."""
+    keep, whose own words never get out; None: open. The one reading of it: the page's, the app's and the push's.
+    An intel event's row too (it has "pack"; {pack, category, status, note, updated_at}: the engine's own fixed notes,
+    never what a person typed)."""
     st = a.get("status")
     if st == "open":
         return None
+    if a.get("pack"):
+        code = {"dismissed": "dismissed", "expired": "expired"}.get(st, "ended")
+        note = str(a.get("note") or "")
+        if code == "ended" and a.get("category") == "squawk":     # (intel/airport.py end_words: never "cleared" unsaid)
+            code = "lost" if "no longer reported" in note.lower() else \
+                "cleared" if note.lower().startswith(("squawk cleared", "emergency cleared")) else "ended"
+        elif code == "ended" and note in ("", "possibly cancelled"):   # ("disregard", "unfounded": intel/engine.py)
+            code = "called_off"
+        return {"code": code, "words": ENDED[code], "at": a.get("updated_at") or a.get("last_at")}
     if st != "ended":                                  # (a dismissal's note is what a person typed)
         code = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}.get(st, "ended")
     elif str(a.get("note") or "").startswith("60 Control:"):
@@ -394,6 +408,13 @@ def ended(a: dict) -> dict | None:
             ("ads-b: squawk ended", "cleared"), ("ads-b: emergency ended", "cleared"),
             ("ads-b: no longer reported", "lost")) if note.startswith(start)), "ended")
     return {"code": code, "words": ENDED[code], "at": a.get("outcome_at")}
+
+
+def _ends(xs: list) -> tuple[list, bool]:
+    """(xs, oldest first, as kept: all of them, or the first RADIO_HEAD and the newest, CAP["radio"] in all; was cut)."""
+    if len(xs) <= CAP["radio"]:
+        return xs, False
+    return xs[:RADIO_HEAD] + xs[-(CAP["radio"] - RADIO_HEAD):], True
 
 
 def _channel_of(cad, snips: list[dict], found: dict) -> dict | None:
@@ -437,7 +458,7 @@ def radio_after(cad, a: dict, now: float | None = None) -> dict:
     it and what came after. Pure reading, bounded; the CAD's More info and the app's API both use this shape (the bundle's
     "radio", for an intel pre-alert too: radio_intel).
 
-        items      oldest first (newest last): at most CAP["trigger"] evidence and the newest CAP["radio"] after them.
+        items      oldest first (newest last): at most CAP["trigger"] evidence and CAP["radio"] after them.
                    Each: id (the traffic id: its audio is /api/audio/<id>.wav), at (unix s), channel (the radio log's
                    label), channel_name (as shown), words (the transcript as shown), evidence (True: one of the
                    pre-alert's own; False: came after), has_audio, audio_gone (True: the audio is no longer kept),
@@ -447,9 +468,9 @@ def radio_after(cad, a: dict, now: float | None = None) -> dict:
                    channel followed now; None once nothing more can come
         moved      {channel (name), source (as following's), at, how: "said" | "event"} | None: where it went from the channel it was heard on
         ended      {code, words, at} | None while open. code -> words: ENDED (event, dismissed, expired, landed,
-                   canceled, misheard, left, cleared, lost, ended)
+                   canceled, misheard, left, cleared, called_off, lost, ended)
         open       more may still come (read it again)
-        capped     older transmissions after it were left out
+        capped     some were left out: the ones after it kept are the first RADIO_HEAD and the newest
         empty      why there are no items ("" when there are)
 
     Which: the channel it was heard on (_channel_of), from when it was raised until RADIO_TAIL_S after it ended (at most
@@ -472,11 +493,7 @@ def radio_intel(cad, e: dict, now: float | None = None) -> dict:
     found = _by_ids(cad, ids)
     ids = sorted(ids, key=lambda t: (t in found, float(found[t]["start"]) if t in found else 0.0))[-CAP["trigger"]:]
     snips = [{"id": t, "at": e["first_at"], "channel": "", "text": ""} for t in ids]
-    end = None
-    if e.get("status") != "open":
-        code = {"dismissed": "dismissed", "expired": "expired"}.get(
-            e.get("status"), "cleared" if e.get("category") == "squawk" else "ended")
-        end = {"code": code, "words": ENDED[code], "at": e.get("updated_at") or e.get("last_at")}
+    end = ended({**e, "pack": e.get("pack") or "intel"})
     return _follow(cad, float(e["first_at"]), snips, found, _channel_of(cad, snips, found), end, e.get("incident_id"), now)
 
 
@@ -491,26 +508,34 @@ def _follow(cad, at: float, snips: list[dict], found: dict, ch: dict | None, end
     moves = []
 
     def read(where: list, args: list) -> list[dict]:
+        """Oldest first: all of them, or the first RADIO_HEAD and the newest after them."""
         nonlocal capped
-        rows = _rows(cad, where, args, CAP["radio"] + 1)        # newest first
-        capped = capped or len(rows) > CAP["radio"]
-        return list(reversed(rows[:CAP["radio"]]))
+        keep = CAP["radio"] + CAP["trigger"]                    # (the pre-alert's own are among them)
+        rows = _rows(cad, where, args, keep + 1)                # newest first
+        if len(rows) <= keep:
+            return list(reversed(rows))
+        capped = True
+        first = _fetch_asc(cad, where, args, RADIO_HEAD + CAP["trigger"])
+        have = {r["id"] for r in first}
+        return first + [r for r in reversed(rows[:CAP["radio"] - RADIO_HEAD]) if r["id"] not in have]
 
     heard: list[dict] = []
     if ch is not None:
         col, val = ("t.source = ?", ch["source"]) if ch["source"] else ("t.channel = ?", ch["label"])
-        heard = read([col, "t.start >= ? AND t.start <= ?"], [val, at, until])
-        said = _said_move(cad, heard, ch, set(evidence))
+        where, args = [col, "t.start >= ? AND t.start <= ?"], [val, at, until]
+        heard = read(where, args)
+        # the switch: oldest first over the whole window, not only what is kept
+        said = _said_move(cad, _fetch_asc(cad, where, args, RADIO_SCAN) if capped else heard, ch, set(evidence))
         if said:
             moves.append(said)
     event: list[dict] = []
     if inc is not None:
         stop = min(at + RADIO_EVENT_MAX_S, float(inc["closed_at"]) + RADIO_TAIL_S if inc.get("closed_at") else now)
-        linked = cad.store.q("SELECT t.id FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id WHERE "
-                             "l.incident_id = ? AND l.why != 'page' AND t.start >= ? AND t.start <= ? "
-                             "ORDER BY t.start DESC LIMIT ?", (inc["id"], at, stop, CAP["radio"] + 1))
-        capped = capped or len(linked) > CAP["radio"]
-        event = sorted(_by_ids(cad, [r["id"] for r in linked[:CAP["radio"]]]).values(), key=lambda r: r["start"])
+        linked = [r["id"] for r in cad.store.q(
+            "SELECT t.id FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id WHERE l.incident_id = ? AND "
+            "l.why != 'page' AND t.start >= ? AND t.start <= ? ORDER BY t.start LIMIT ?", (inc["id"], at, stop, RADIO_SCAN))]
+        event = sorted(_by_ids(cad, _ends(linked)[0]).values(), key=lambda r: r["start"])
+        capped = capped or _ends(linked)[1]
         op = getattr(cad, "opchan", None)
         for c in (op.of([inc["id"]])[inc["id"]] if op is not None else [])[:1]:
             moves.append({"channel": c["name"], "source": sourcekeys.p25(sourcekeys.COUNTY, c["tg"]), "at": max(at, float(c["since"])), "how": "event", "talkgroup": c["tg"]})
@@ -533,7 +558,8 @@ def _follow(cad, at: float, snips: list[dict], found: dict, ch: dict | None, end
     for r in event:
         got.setdefault(r["id"], (r, "event"))
     later = sorted((v for k, v in got.items() if k not in evidence), key=lambda v: (v[0]["start"], v[0]["id"]))
-    capped = capped or len(later) > CAP["radio"]
+    later, cut = _ends(later)
+    capped = capped or cut
 
     def item(t: dict, r: dict | None, when, phase: str, ev: bool) -> dict:
         label = (r or t).get("channel") or ""
@@ -548,7 +574,7 @@ def _follow(cad, at: float, snips: list[dict], found: dict, ch: dict | None, end
         t = _tx(cad, r) if r else {"id": tid, "start": s.get("at"), "channel": s.get("channel") or "",
                                    "text": s.get("text") or "", "has_audio": bool(tid) and bool(cad.has_clip(tid))}
         items.append(item(t, r, r["start"] if r else s.get("at"), (got.get(tid) or (None, "heard"))[1], True))
-    items += [item(_tx(cad, r), r, r["start"], phase, False) for r, phase in later[-CAP["radio"]:]]
+    items += [item(_tx(cad, r), r, r["start"], phase, False) for r, phase in later]
     items.sort(key=lambda t: (t["at"] or 0, t["id"] or ""))
     channel_open = ch is not None and (end_at is None or now <= end_at + RADIO_TAIL_S) and now < at + RADIO_MAX_S
     event_open = inc is not None and inc["status"] in OPEN and now < at + RADIO_EVENT_MAX_S
@@ -584,6 +610,17 @@ def _airport_aircraft(a: dict) -> dict:
             "unid": False, "candidates": [], "picked": None, "live": False, "squawk": a.get("kind") == "squawk"}
 
 
+def _pushed_at(a: dict) -> float | None:
+    """When an airport pre-alert was pushed (airrows.py's rule): the alert level's own time, else when it was raised."""
+    d = a.get("data") or {}
+    level = (d.get("alert_level") or {}).get("pushed_at")
+    if level:
+        return float(level)
+    if d.get("pushed") is not None or (a.get("source") == "adsb" and d.get("alarm_id") is not None):
+        return a["at"]
+    return None
+
+
 def _fallback_point(pts: list[dict]) -> dict:
     """No place in the words: where an airport intel event would put it, the aircraft's position, else the airport."""
     from sizeup.cad.airport import ADDRESS_LL
@@ -598,7 +635,7 @@ def _twin(cad, a: dict) -> int | None:
     """The intel event of the same thing (intel/airrows.py twins): its votes and notes are the pre-alert's."""
     try:
         from sizeup.intel import airrows
-        return next((e for pid, e, own in airrows.twins(cad.store.q, a["at"] - 1) if pid == a["id"] and own), None)
+        return next((e for pid, e, own in airrows.twins(cad.store.q, a["at"] - 3600) if pid == a["id"] and own), None)
     except Exception:  # noqa: BLE001 - the bundle never fails on it
         return None
 
@@ -673,9 +710,8 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
                                      "(pos_at); the traffic around it is not kept"}},
         "outcome": {"status": a["status"], "at": a["outcome_at"], "by": a["operator"], "note": a["note"],
                     "acknowledged": d.get("acknowledged"), "incident": _incident(cad, a["incident_id"]),
-                    "near_incident": None, "feedback": [], "pushed": d.get("pushed") is not None,
-                    "pushed_at": a["at"] if d.get("pushed") is not None or (d.get("alert_level") or {}).get("pushed_at")
-                    else None},
+                    "near_incident": None, "feedback": [], "pushed": _pushed_at(a) is not None,
+                    "pushed_at": _pushed_at(a)},
     }
     rev = [a["updated_at"], a["status"], a["outcome_at"], a["incident_id"]]
     return out, rev

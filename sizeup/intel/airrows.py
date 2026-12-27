@@ -8,9 +8,11 @@ pages, counts and maps both as one table. Reads only: nothing here touches how a
     place         the words' point, else the aircraft's position, else the airport (as an airport intel event's)
     aircraft      its first aircraft, in intel/airport.py's SHOWN fields (and "fix": where it was)
 
-One event in both tables is one row: an intel event of the airport pack sharing a matched transmission (a squawk: the
-aircraft, within TWIN_S) is the pre-alert's "twin". The pre-alert's row shows, with the twin's votes and notes; only
-when the pre-alert never pushed and the twin did does the intel row show instead."""
+One thing in both tables is one row: an intel event of the airport pack sharing a matched transmission (a squawk: the
+aircraft, within TWIN_S) may be a pre-alert's "twin": at most one per pre-alert, and no event twice; every other event
+is a row of its own. The pre-alert's row shows, with the twin's votes and notes; only when the pre-alert never pushed
+and the twin did does the intel row show instead. A row is left out only while the one standing for it is in the same
+filtered list (eventlog.py)."""
 
 from __future__ import annotations
 
@@ -53,7 +55,7 @@ EXPR = {
     "town": "''",
     "confirmed": "0",
     "mode": f"CASE WHEN {_PUSHED} THEN 'push' ELSE 'map' END",
-    "pushed_at": f"CASE WHEN {_PUSHED} THEN a.at END",
+    "pushed_at": f"CASE WHEN {_PUSHED} THEN COALESCE({_J('alert_level.pushed_at')}, a.at) END",
     "suppressed": "''",
     "near_incident": "NULL",
     "incident_id": "a.incident_id",
@@ -90,16 +92,24 @@ def aircraft_of(a: dict) -> dict:
 
 
 def twins(q, floor: float) -> list[tuple[int, int, bool]]:
-    """[(pre-alert id, intel event id, the pre-alert's row is the one shown)] for pre-alerts raised since floor. q: the
-    store's read. CROSS JOIN: the pre-alerts first (a few), each one's events by intel_events_first."""
+    """[(pre-alert id, intel event id, the pre-alert's row is the one shown)] for pre-alerts raised since floor, one to
+    one: each pre-alert's twin is a pushed event before an unpushed one, then the nearest in time. q: the store's read.
+    CROSS JOIN: the pre-alerts first (a few), each one's events by intel_events_first."""
     join = (f"FROM airport_alerts a CROSS JOIN intel_events e ON e.first_at BETWEEN a.at - {TWIN_S!r} AND "
             f"a.updated_at + {TWIN_S!r} AND e.pack = 'airport' WHERE a.at >= :floor AND json_valid(a.data) AND ")
-    cols = (f"SELECT a.id AS a, e.id AS e, ({_PUSHED} OR {_J('alert_level')} IS NOT NULL OR e.pushed_at IS NULL) AS own ")
+    cols = (f"SELECT a.id AS a, e.id AS e, ({_PUSHED} OR {_J('alert_level')} IS NOT NULL OR e.pushed_at IS NULL) AS own, "
+            "e.pushed_at IS NULL AS quiet, ABS(e.first_at - a.at) AS gap ")
     rows = q(cols + join + "EXISTS (SELECT 1 FROM json_each(a.data, '$.snippets') s, json_each(e.traffic_ids) t WHERE "
              "t.value = json_extract(s.value, '$.id') AND NOT COALESCE(json_extract(s.value, '$.context'), 0)) "
              "UNION " + cols + join + "a.source = 'adsb' AND e.category = 'squawk' AND json_valid(e.aircraft) AND "
              f"json_extract(e.aircraft, '$.hex') = {_J('aircraft[0].hex')}", {"floor": floor})
-    return sorted((r["a"], r["e"], bool(r["own"])) for r in rows)
+    out, alerts, events = [], set(), set()
+    for r in sorted(rows, key=lambda r: (r["a"], r["quiet"], r["gap"], r["e"])):
+        if r["a"] not in alerts and r["e"] not in events:
+            alerts.add(r["a"])
+            events.add(r["e"])
+            out.append((r["a"], r["e"], bool(r["own"])))
+    return out
 
 
 def rows(q, ids: list[int]) -> dict[int, dict]:

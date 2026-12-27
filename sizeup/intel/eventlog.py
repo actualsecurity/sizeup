@@ -389,6 +389,8 @@ class IntelLog:
         self._facets: tuple | None = None          # (key, facets): the range's choices, again only on a new revision
         self._totals: dict = {}                     # filters -> (revision, total): a poll's count, again only then
         self._olders: dict = {}                     # (filters, revision, range bucket) -> (older, more)
+        self._twin_memo: tuple | None = None        # (key, airrows.twins)
+        self._air_seen, self._air_moves = None, 0   # the pre-alerts' revision as last listed, and its changes
 
     def _rev(self) -> int:
         """The events' revision for what the list shows (events.py list_rev: an event saved, dismissed, voted on or
@@ -529,53 +531,116 @@ class IntelLog:
         if upto is not None:
             snap = " AND e.id <= :upto"
             args["upto"] = upto
-        # the airport pre-alerts, one row with their twin event (the notes' filters are an event's own: no twin hidden)
+        # the airport pre-alerts, listed beside the events (never a UNION: the events keep their index's order) and one row
+        # with their twin: a row is left out only while the one standing for it passes the same filters (_fold)
+        outer = " AND ".join(where) or "1"
         twins = self._twins(until - span) if air else None
+        base = head
         upto_air = None
         if twins is not None:
-            noted_by = bool(text or tags or review)
-            args["hide_e"] = json.dumps([] if noted_by else [e for _a, e, own in twins if own])
-            args["hide_a"] = json.dumps([a for a, _e, own in twins if not own])
-            head = head.replace(" WHERE ", " WHERE e.id NOT IN (SELECT value FROM json_each(:hide_e)) AND ")
             upto_air = one("upto_air", 18)
             upto_air = int(upto_air) if upto_air.isdigit() else None
             args["upto_air"] = 2 ** 62 if upto_air is None else upto_air
-
-        def both(events: str, when: str) -> str:
-            if twins is None:
-                return events
-            return events + " UNION ALL " + airrows.select(COLS, f"{when} AND a.id <= :upto_air AND a.id NOT IN "
-                                                                 "(SELECT value FROM json_each(:hide_a))")
-        inner = both(head + ("1" if review else "e.first_at >= :since AND e.first_at < :until") + snap,
-                     "1" if review else "a.at >= :since AND a.at < :until")
+        when_e = "1" if review else "e.first_at >= :since AND e.first_at < :until"
+        when_a = "1" if review else "a.at >= :since AND a.at < :until"
+        older = older_air = None
         # the filters' events kept before since (what a longer range adds): none for the review queue (every date)
-        older = None
-        if not review and since > until - span:
-            older = both(head + "e.first_at >= :floor AND e.first_at < :since" + snap, "a.at >= :floor AND a.at < :since")
+        wider = not review and since > until - span
+        if wider:
             args["floor"] = until - span
-        return {"inner": inner, "outer": " AND ".join(where) or "1", "args": args, "since": since, "until": until,
-                "page": page, "size": size, "now": now, "range": applied, "older": older, "upto": upto,
-                "twins": twins or [], "air": twins is not None, "upto_air": upto_air}
+        alerts = None
+        if twins is not None:
+            hide_e, hide_a = self._fold(twins, base, snap, when_e, when_a, outer, args)
+            args.update(hide_e=json.dumps(hide_e), hide_a=json.dumps(hide_a))
+            head = head.replace(" WHERE ", " WHERE e.id NOT IN (SELECT value FROM json_each(:hide_e)) AND ")
+            alerts = self._alerts(f"{when_a} AND a.id NOT IN (SELECT value FROM json_each(:hide_a))")
+        inner = head + when_e + snap
+        if wider:
+            older = head + "e.first_at >= :floor AND e.first_at < :since" + snap
+            if twins is not None:          # (folded as the longer list would: the other half anywhere in it)
+                hide_e, hide_a = self._fold(twins, base, snap, "e.first_at >= :floor AND e.first_at < :until",
+                                            "a.at >= :floor AND a.at < :until", outer, args)
+                args.update(hide_e_old=json.dumps(hide_e), hide_a_old=json.dumps(hide_a))
+                older = older.replace(":hide_e)", ":hide_e_old)")
+                older_air = self._alerts("a.at >= :floor AND a.at < :since AND a.id NOT IN (SELECT value FROM "
+                                         "json_each(:hide_a_old))")
+        return {"inner": inner, "alerts": alerts, "outer": outer, "args": args, "since": since, "until": until,
+                "page": page, "size": size, "now": now, "range": applied, "older": older, "older_air": older_air,
+                "upto": upto, "twins": twins or [], "air": twins is not None, "upto_air": upto_air}
+
+    @staticmethod
+    def _alerts(where: str) -> str:
+        return airrows.select(COLS, f"{where} AND a.id <= :upto_air")
+
+    def _fold(self, twins: list, head: str, snap: str, when_e: str, when_a: str, outer: str, args: dict) -> tuple:
+        """(event ids, pre-alert ids) left out of a list: a twin's half whose other half is in it (its time and filters)."""
+        stand_a = [a for a, _e, own in twins if own]
+        stand_e = [e for _a, e, own in twins if not own]
+        args = {**args, "stand_a": json.dumps(stand_a), "stand_e": json.dumps(stand_e)}
+        got_a = got_e = set()
+        if stand_a:
+            sql = self._alerts(f"{when_a} AND a.id IN (SELECT value FROM json_each(:stand_a))")
+            got_a = {-r["id"] for r in self.cad.store.q(f"SELECT id FROM ({sql}) WHERE {outer}", args)}
+        if stand_e:
+            sql = f"{head}{when_e}{snap} AND e.id IN (SELECT value FROM json_each(:stand_e))"
+            got_e = {r["id"] for r in self.cad.store.q(f"SELECT id FROM ({sql}) WHERE {outer}", args)}
+        return ([e for a, e, own in twins if own and a in got_a],
+                [a for a, e, own in twins if not own and e in got_e])
 
     # -- the airport pre-alerts (airrows.py): never in the way of the events --------------------------------------------
 
     def _air_rev(self) -> tuple | None:
-        """What changes when a pre-alert does; None: none kept (or none readable): the events alone, as before."""
+        """What changes when a pre-alert does (raised, moved, pushed, ended, joined to an event): sums over its few
+        rows. None: none kept (or none readable): the events alone, as before."""
         try:
-            r = self.cad.store.one("SELECT TOTAL(1) AS n, MAX(rowid) AS i, MAX(updated_at) AS u, MAX(outcome_at) AS o, "
-                                   "TOTAL(incident_id IS NOT NULL) AS e FROM airport_alerts")
+            r = self.cad.store.one("SELECT TOTAL(1) AS n, MAX(rowid) AS i, TOTAL(updated_at) AS u, TOTAL(outcome_at) AS o, "
+                                   "TOTAL(incident_id) AS e, TOTAL(LENGTH(data)) AS d, TOTAL(LENGTH(status)) AS s "
+                                   "FROM airport_alerts")
         except sqlite3.Error:
             return None
         if not r["n"]:
             return None
-        return (r["n"], r["i"] or 0, r["u"], r["o"], r["e"])
+        return (r["n"], r["i"] or 0, r["u"], r["o"], r["e"], r["d"], r["s"])
 
     def _twins(self, floor: float) -> list | None:
+        """airrows.twins, read again only when an event or a pre-alert changed (the floor by the hour)."""
+        floor = floor // 3600 * 3600
+        key = (self._rev(), self._air_rev(), floor)
+        if self._twin_memo is not None and self._twin_memo[0] == key:
+            return self._twin_memo[1]
         try:
-            return airrows.twins(self.cad.store.q, floor)
+            out = airrows.twins(self.cad.store.q, floor)
         except sqlite3.Error as e:
             self.cad.log(f"CAD: Intel page: airport pre-alerts not read ({type(e).__name__})")
             return None
+        self._twin_memo = (key, out)
+        return out
+
+    def _air_rows(self, sql: str | None, f: dict, cols: str = "*") -> list:
+        """The filtered pre-alert rows (all of them: a few), newest first; none when they can't be read."""
+        if sql is None:
+            return []
+        try:
+            return self.cad.store.q(f"SELECT {cols} FROM ({sql}) WHERE {f['outer']} ORDER BY first_at DESC, id DESC",
+                                    f["args"])
+        except sqlite3.Error as e:
+            self.cad.log(f"CAD: Intel page: airport pre-alerts not read ({type(e).__name__})")
+            return []
+
+    def _page_rows(self, f: dict, air: list) -> list:
+        """A page of events and pre-alerts together, newest first."""
+        off, size = f["page"] * f["size"], f["size"]
+        sql = f"SELECT * FROM ({f['inner']}) WHERE {f['outer']} ORDER BY first_at DESC, id DESC LIMIT :lim OFFSET :off"
+        if not air:
+            return self.cad.store.q(sql, {**f["args"], "lim": size, "off": off})
+        start = max(0, off - len(air))          # the events that can be on the page, however the pre-alerts fall
+        events = self.cad.store.q(sql, {**f["args"], "lim": size + len(air), "off": start})
+        newest = lambda r: (r["first_at"], r["id"])         # noqa: E731
+        ahead = sum(newest(a) > newest(events[0]) for a in air) if start and events else 0
+        if start and not events:
+            return []
+        rows = sorted([*events, *air[ahead:]], key=newest, reverse=True)
+        return rows[off - start - ahead:][:size]
 
     def list(self, q: dict, operator: str = "") -> dict:
         store = self.cad.store
@@ -590,18 +655,18 @@ class IntelLog:
             q = {**q, "upto": [str(int(store.one("SELECT COALESCE(MAX(id), 0) AS n FROM intel_events", {})["n"]))]}
         f = self.query(q, air=air_rev is not None)
         inner, outer, args, page, size, upto = f["inner"], f["outer"], f["args"], f["page"], f["size"], f["upto"]
+        air = self._air_rows(f["alerts"], f)
         # a poll (the page's own, ?poll=1) counts again only when the events changed: the same filters, the same total
         hit = self._totals.get(fkey)
         if str((q.get("poll") or [""])[0]) == "1" and hit is not None and hit[0] == rev:
             total = hit[1]
         else:
-            total = store.one(f"SELECT COUNT(*) AS n FROM ({inner}) WHERE {outer}", args)["n"]
+            total = store.one(f"SELECT COUNT(*) AS n FROM ({inner}) WHERE {outer}", args)["n"] + len(air)
             if len(self._totals) > 64:
                 self._totals.clear()
             self._totals[fkey] = (rev, total)
         older, older_more = self._older(f, fkey, rev, total) if f["older"] else (0, False)
-        rows = store.q(f"SELECT * FROM ({inner}) WHERE {outer} ORDER BY first_at DESC, id DESC LIMIT :lim OFFSET :off",
-                       {**args, "lim": size, "off": page * size})
+        rows = self._page_rows(f, air)
         names = source_names(self.cad)
         ids = [r["id"] for r in rows]
         # a pre-alert's row votes and carries notes through its twin event, when it has one
@@ -630,7 +695,14 @@ class IntelLog:
                 **({"upto_air": f["upto_air"]} if f["air"] else {}),
                 "facets": self.facets(f["since"], f["until"], names, f), "held": held_options(),
                 "levels": list(LEVELS), "decided": list(DECIDED), "statuses": list(STATUSES), "tags": list(TAGS),
-                "review_tags": list(REVIEW_TAGS), "map_rev": int(getattr(self.engine.events, "map_rev", rev))}
+                "review_tags": list(REVIEW_TAGS), "map_rev": self._map_rev(air_rev, rev)}
+
+    def _map_rev(self, air_rev, rev) -> int:
+        """The events' map revision, moved on too whenever a pre-alert changes (it only ever grows)."""
+        if air_rev != self._air_seen:
+            self._air_seen = air_rev
+            self._air_moves += 1
+        return int(getattr(self.engine.events, "map_rev", 0) or 0) + self._air_moves
 
     def _air_extra(self, pids: list[int], twin: dict) -> dict[int, dict]:
         """A pre-alert row's own fields: kind, pid, intel_id (its twin event), label, how it ended (fixed words; the
@@ -665,7 +737,7 @@ class IntelLog:
         hit = self._olders.get(key)
         if hit is None:
             n = self.cad.store.one(f"SELECT COUNT(*) AS n FROM (SELECT 1 FROM ({f['older']}) WHERE {f['outer']} "
-                                   f"LIMIT {OLDER_MAX + 1})", f["args"])["n"]
+                                   f"LIMIT {OLDER_MAX + 1})", f["args"])["n"] + len(self._air_rows(f["older_air"], f, "id"))
             hit = (min(n, OLDER_MAX), n > OLDER_MAX)
             if len(self._olders) > 64:
                 self._olders.clear()
@@ -678,13 +750,18 @@ class IntelLog:
         f = self.query(q, air=self._air_rev() is not None)
         inner, outer, args = f["inner"], f["outer"], f["args"]
         store = self.cad.store
+        air = self._air_rows(f["alerts"], f)
         n = store.one(f"SELECT COALESCE(SUM(CASE WHEN {PLACED} THEN 1 ELSE 0 END), 0) AS placed, "
                       f"COALESCE(SUM(CASE WHEN {PLACED} THEN 0 ELSE 1 END), 0) AS unplaced FROM ({inner}) WHERE {outer}",
                       args)
-        rows = store.q(f"SELECT id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, "
-                       f"(aircraft LIKE '%\"hex\": \"%') AS air "
-                       f"FROM ({inner}) WHERE ({outer}) AND {PLACED} ORDER BY first_at DESC, id DESC LIMIT :lim",
+        cols = ("id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, first_at, "
+                "(aircraft LIKE '%\"hex\": \"%') AS air")
+        rows = store.q(f"SELECT {cols} FROM ({inner}) WHERE ({outer}) AND {PLACED} ORDER BY first_at DESC, id DESC LIMIT :lim",
                        {**args, "lim": MAP_MAX})
+        if air:                                         # the pre-alerts' pins among them
+            pins_air = store.q(f"SELECT {cols} FROM ({f['alerts']}) WHERE ({outer}) AND {PLACED}", args)
+            rows = sorted([*rows, *pins_air], key=lambda r: (r["first_at"], r["id"]), reverse=True)[:MAP_MAX]
+            n = {"placed": n["placed"] + len(pins_air), "unplaced": n["unplaced"] + len(air) - len(pins_air)}
         from sizeup.intel.push import category_label
         labels: dict = {}
         pins = []
@@ -702,10 +779,15 @@ class IntelLog:
                          # an airport event with an aircraft on ADS-B: its trail when selected (airtrail.py)
                          **({"air": True} if r["air"] else {})})
         fixed: dict = {}                                # the latest picked place of each (updated_at order)
+        # (a folded event's picked place shows as its pre-alert's)
+        hidden = set(json.loads(args.get("hide_e", "[]")))
+        shown_as = {e: -a for a, e, own in f["twins"] if own and e in hidden}
         for r in store.q(f"SELECT event_id, corrected_lat, corrected_lon, corrected_label, corrected_precision FROM "
-                         f"intel_notes WHERE corrected_lat IS NOT NULL AND corrected_lon IS NOT NULL AND event_id IN "
-                         f"(SELECT id FROM ({inner}) WHERE {outer}) ORDER BY updated_at, id", args):
-            fixed[r["event_id"]] = {"id": r["event_id"], "lat": round(r["corrected_lat"], 6),
+                         f"intel_notes WHERE corrected_lat IS NOT NULL AND corrected_lon IS NOT NULL AND (event_id IN "
+                         f"(SELECT id FROM ({inner}) WHERE {outer}) OR event_id IN (SELECT value FROM json_each(:folded))) "
+                         "ORDER BY updated_at, id", {**args, "folded": json.dumps(list(shown_as))}):
+            rid = shown_as.get(r["event_id"], r["event_id"])
+            fixed[rid] = {"id": rid, "lat": round(r["corrected_lat"], 6),
                                     "lon": round(r["corrected_lon"], 6), "label": r["corrected_label"],
                                     "precision": r["corrected_precision"]}
         corrected = sorted(fixed.values(), key=lambda c: -c["id"])[:MAP_MAX]
@@ -733,7 +815,7 @@ class IntelLog:
             "e.radius_m, e.confirmed, e.label_full, e.town, e.talker_town, e.handoff, e.traffic_ids FROM intel_events e "
             "WHERE e.first_at >= :since AND e.first_at < :until ORDER BY e.first_at DESC, e.id DESC LIMIT :scan",
             {"since": since, "until": until, "scan": SEARCH_SCAN + 1})
-        rows, alerts = self._search_air(rows, since, until)
+        rows, alerts, twins = self._search_air(rows, since, until)
         capped = len(rows) > SEARCH_SCAN
         rows = rows[:SEARCH_SCAN]
         scanned = len(rows)
@@ -784,6 +866,9 @@ class IntelLog:
                     more = i + WORD_CHUNK < len(rows)
                     break
             rows = keep
+        ids = {r["id"] for r in rows}             # a twin's other half among the matches: one row
+        folded = {e if own else -a for a, e, own in twins if (-a if own else e) in ids}
+        rows = [r for r in rows if r["id"] not in folded]
         out = []
         page = rows[:SEARCH_MAX]
         helds = {}
@@ -814,24 +899,20 @@ class IntelLog:
                 "scanned": scanned, "capped": capped, "since": since,
                 "until": until}
 
-    def _search_air(self, rows: list, since: float, until: float) -> tuple[list, set]:
-        """Search's events with the airport pre-alerts among them (one row with its twin, as the list's), newest first,
-        and the pre-alerts' ids; the events alone when the pre-alerts can't be read."""
+    def _search_air(self, rows: list, since: float, until: float) -> tuple[list, set, list]:
+        """Search's events with the airport pre-alerts among them, newest first, the pre-alerts' ids and the twins (folded
+        once the words have matched); the events alone when the pre-alerts can't be read."""
         twins = self._twins(since) if self._air_rev() is not None else None
         if twins is None:
-            return rows, set()
+            return rows, set(), []
         try:
-            hide_e = {e for _a, e, own in twins if own}
-            alerts = self._rq(airrows.select(COLS, "a.at >= :since AND a.at < :until AND a.id NOT IN (SELECT value FROM "
-                                                   "json_each(:hide_a)) ORDER BY a.at DESC LIMIT :scan"),
-                              {"since": since, "until": until, "scan": SEARCH_SCAN + 1,
-                               "hide_a": json.dumps([a for a, _e, own in twins if not own])})
+            alerts = self._rq(airrows.select(COLS, "a.at >= :since AND a.at < :until ORDER BY a.at DESC LIMIT :scan"),
+                              {"since": since, "until": until, "scan": SEARCH_SCAN + 1})
         except sqlite3.Error as e:
             self.cad.log(f"CAD: Intel search: airport pre-alerts not read ({type(e).__name__})")
-            return rows, set()
-        got = [r for r in rows if r["id"] not in hide_e] + list(alerts)
-        got.sort(key=lambda r: (r["first_at"], r["id"]), reverse=True)
-        return got[:SEARCH_SCAN + 1], {r["id"] for r in alerts}
+            return rows, set(), []
+        got = sorted([*rows, *alerts], key=lambda r: (r["first_at"], r["id"]), reverse=True)
+        return got[:SEARCH_SCAN + 1], {r["id"] for r in alerts}, twins
 
     # -- the other calls in an event's window ------------------------------------------------------------------------
 
@@ -1050,13 +1131,21 @@ class IntelLog:
         args = {"since": since, "until": until}
         got = None
         if f is not None and f["air"]:
-            args.update({k: f["args"][k] for k in ("hide_e", "hide_a", "upto_air")})
-            alerts = airrows.select(COLS, "a.at >= :since AND a.at < :until AND a.id <= :upto_air AND a.id NOT IN "
-                                          "(SELECT value FROM json_each(:hide_a))")
-            got = (self.cad.store.q(sql.format(hide=" AND id NOT IN (SELECT value FROM json_each(:hide_e))"), args)
-                   + self.cad.store.q(f"SELECT pack, category, source_key, system, COUNT(*) AS n FROM ({alerts}) "
-                                      "GROUP BY pack, category, source_key, system", args))
-            names = {**names, "adsb": "ADS-B"}
+            try:
+                args.update(self.classes(), upto_air=f["args"]["upto_air"])
+                head = (f"SELECT {', '.join('e.' + c.strip() for c in COLS.split(','))}, {HELD_SQL} AS held, "
+                        f"{DECIDED_SQL} AS decided FROM intel_events e WHERE ")
+                hide_e, hide_a = self._fold(f["twins"], head, "", "e.first_at >= :since AND e.first_at < :until",
+                                            "a.at >= :since AND a.at < :until", "1", args)
+                args.update(hide_e=json.dumps(hide_e), hide_a=json.dumps(hide_a))
+                alerts = self._alerts("a.at >= :since AND a.at < :until AND a.id NOT IN (SELECT value FROM "
+                                      "json_each(:hide_a))")
+                got = (self.cad.store.q(sql.format(hide=" AND id NOT IN (SELECT value FROM json_each(:hide_e))"), args)
+                       + self.cad.store.q(f"SELECT pack, category, source_key, system, COUNT(*) AS n FROM ({alerts}) "
+                                          "GROUP BY pack, category, source_key, system", args))
+                names = {**names, "adsb": "ADS-B"}
+            except sqlite3.Error as e:
+                self.cad.log(f"CAD: Intel page: airport pre-alerts not counted ({type(e).__name__})")
         for g in got if got is not None else self.cad.store.q(sql.format(hide=""), args):
             cats[g["category"]] = cats.get(g["category"], 0) + g["n"]
             if g["source_key"]:

@@ -44,17 +44,22 @@ window.PrealertInfo = (() => {
       const d = await api("GET", `/api/cad/prealerts/${p.kind}/${p.id}`);
       if (seq === st.seq) render(d);
     } catch (e) {
-      if (seq === st.seq) fail(e.message);
+      if (seq !== st.seq) return;
+      fail(e.message);
+      if (st.data) follow(st.data);               // a failed re-read is tried again
     }
   }
   function close() { st.seq++; stopPoll(); stopFollow(); }
   // the radio after an airport pre-alert: read again while more may come and the page is on screen
-  const FOLLOW_MS = 15000;
+  const FOLLOW_MS = 15000, HEAD = 20;
   function stopFollow() { if (st.follow) { clearTimeout(st.follow); st.follow = 0; } }
   function follow(d) {
-    stopFollow();
-    if (!(st.key && d.radio && d.radio.open)) return;           // (only the page opened on one: reload() reads it)
-    st.follow = setTimeout(() => { if (document.hidden || $("#prealert-view").hidden) follow(d); else reload(); }, FOLLOW_MS);
+    if (!(st.key && d.radio && d.radio.open)) { stopFollow(); return; }   // (only the page opened on one: reload() reads it)
+    if (st.follow) return;                        // one pending: a redraw (a live trail's, every 2 s) never puts it off
+    st.follow = setTimeout(() => {
+      st.follow = 0;
+      if (document.hidden || $("#prealert-view").hidden) follow(d); else reload();
+    }, FOLLOW_MS);
     if (st.follow && st.follow.unref) st.follow.unref();      // (under node: never what keeps it running)
   }
   function reload() { if (st.key) open(st.key); }
@@ -148,14 +153,18 @@ window.PrealertInfo = (() => {
     const bits = [`${items.length} tx`];
     if (r.following && !r.ended) bits.push(`following ${r.following.channel}`);
     if (r.ended) bits.push(`${r.ended.words} ${tm(r.ended.at)}`);
-    if (r.capped) bits.push("newest");
+    if (r.capped) bits.push("cut");
     const kids = [head("Since", bits.join(" · "), "Heard after it was raised: on its channel until it ended or moved, and its event's radio")];
     if (r.moved) {
       const m = el("div", "pi-sibs small", `Moved to ${r.moved.channel} ${tm(r.moved.at)}`);
       m.title = HOW[r.moved.how] || "";
       kids.push(m);
     }
-    kids.push(items.length ? txList(items, "pi-after") : none("Nothing since"));
+    if (r.capped && items.length > HEAD) {                      // the cut, where it is (context_bundle RADIO_HEAD)
+      const cut = el("div", "dim small pi-cut", "… earlier ones left out …");
+      cut.title = `The first ${HEAD} after it and the newest are shown`;
+      kids.push(txList(items.slice(HEAD), "pi-after"), cut, txList(items.slice(0, HEAD), "pi-after-first"));
+    } else kids.push(items.length ? txList(items, "pi-after") : none("Nothing since"));
     return kids;
   }
   const SECTIONS = ["pi-after", "pi-why", "pi-trigger", "pi-around", "pi-site", "pi-aircraft", "pi-place", "pi-now", "pi-outcome"];
@@ -231,7 +240,7 @@ window.PrealertInfo = (() => {
   function place(d) {
     const p = d.place;
     const kids = [head("Place")];
-    if (!p.point) kids.push(none(p.empty));
+    if (p.empty) kids.push(none(p.empty));             // (a point may still show: the airport's or the aircraft's)
     const pt = p.point;
     const c = p.corrected;                            // a note's picked place (intel-notes.js): apart from the engine's
     kids.push(dl([

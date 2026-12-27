@@ -151,3 +151,103 @@ def test_who_sees_the_airport_rows_and_the_mark_they_keep(site):
     assert code == 200 and {e.get("kind") for e in d["events"]} == {"airport"}
     code, info = get(api, f"/api/cad/prealerts/airport/{-d['events'][0]['id']}", VAL)
     assert code == 200 and info["event"]["kind"] == "airport"
+
+
+def bird(cad, tid="t1", at=T0, **kw):
+    base = dict(pack="airport", category="bird", subject=f"airport:bird:{at}:{kw.get('mode', '')}", source_key="air:HPN Tower",
+                first_at=at, last_at=at, traffic_ids=[tid], mode="log", pushed_at=None)
+    base.update(kw)
+    return save(cad, **base)
+
+
+def ids(cad, **q):
+    return [e["id"] for e in listing(cad, **q)["events"]]
+
+
+@pytest.mark.parametrize("pushed", [None, T0])
+def test_a_prealert_folds_one_event_only_and_the_other_stays(site, pushed):
+    cad, clock = site
+    a = atc(cad, clock, tid="t1")
+    one = bird(cad)
+    two = bird(cad, at=T0 + 5, mode="push" if pushed else "log", pushed_at=pushed)
+    got = ids(cad)
+    # only intel pushed it: its row stands, not the pre-alert's; the event that isn't folded is a row of its own
+    want = [two.id, one.id] if pushed else [-a["id"], two.id]
+    assert sorted(got) == sorted(want) and listing(cad)["total"] == 2
+
+
+def test_a_row_hides_only_behind_one_in_the_same_list(site):
+    cad, clock = site
+    a = atc(cad, clock, tid="t1")
+    e = bird(cad, source_key="air:NY Approach", category="emergency", precision="landmark", lat=41.07, lon=-73.71)
+    assert ids(cad) == [-a["id"]]
+    assert ids(cad, category="emergency") == [e.id]        # the pre-alert is not of it: the event is
+    assert ids(cad, source="air:NY Approach") == [e.id]
+    assert ids(cad, held="card_only") == [-a["id"]]
+    assert [p["id"] for p in cad.intel_admin.listing({"map": ["1"], "category": ["emergency"]})["pins"]] == [e.id]
+
+
+def test_an_event_in_range_stays_when_its_prealert_is_before_it(site):
+    cad, clock = site
+    atc(cad, clock, tid="t1")
+    e = bird(cad, at=T0 + 600)
+    clock.t = T0 + 86400 + 300                             # the pre-alert is now before the 24 h, the event in them
+    assert ids(cad) == [e.id]
+    assert listing(cad)["older"] == 1                       # ... and a longer range folds them: one row
+
+
+def test_a_folded_events_corrected_place_is_still_on_the_map(site):
+    cad, clock = site
+    a = atc(cad, clock, tid="t1")
+    e = bird(cad)
+    with cad.store.tx() as db:
+        db.execute("INSERT INTO intel_notes (event_id, author, created_at, updated_at, corrected_lat, corrected_lon, "
+                   "corrected_label, corrected_precision) VALUES (?, 'Sample', ?, ?, 41.08, -73.72, 'Sample Rd', 'address')",
+                   (e.id, T0, T0))
+    assert [c["id"] for c in cad.intel_admin.listing({"map": ["1"]})["corrected"]] == [-a["id"]]
+
+
+def test_the_maps_revision_moves_with_a_prealert(site):
+    cad, clock = site
+    a = atc(cad, clock, tid="t1")
+    atc(cad, clock, tid="t2", kind="fire_off")
+    seen = [listing(cad)["map_rev"]]
+    cad.airport_alerts.update_id(a["id"], data={"location": {"lat": 41.07, "lon": -73.71, "radius_m": 9, "basis": "off 16"}})
+    seen.append(listing(cad)["map_rev"])
+    cad.airport_alerts._pushed(cad.airport_alerts.get(a["id"]))
+    seen.append(listing(cad)["map_rev"])
+    cad.airport_alerts.end_id(a["id"], "ADS-B: landed at HPN")
+    seen.append(listing(cad)["map_rev"])
+    assert len(set(seen)) == 4 and listing(cad)["map_rev"] == seen[-1]
+
+
+def test_pages_of_both_kinds_interleaved_are_whole(site):
+    cad, clock = site
+    want = []
+    for i in range(12):
+        clock.t = T0 + i * 100
+        if i % 3 == 0:
+            want.append(save(cad, subject=f"police:x:{i}", first_at=clock.t, last_at=clock.t).id)
+        else:
+            a = AirportAlert(source="atc", kind="bird", subject=f"s:{i}", title="sample", confidence=0.7, channel="HPN Tower",
+                             at=clock.t, push=False, limit=False)
+            want.append(-cad.airport_alerts.raise_alert(a)[0]["id"])
+    want.reverse()
+    first = listing(cad, size=5)
+    rest = [listing(cad, size=5, page=p, upto=first["upto"], upto_air=first["upto_air"]) for p in (1, 2, 3)]
+    assert [e["id"] for d in [first, *rest] for e in d["events"]] == want and first["total"] == 12
+
+
+def test_more_info_says_when_and_whether_it_was_pushed_and_why_it_has_no_place(site):
+    cad, clock = site
+    a = atc(cad, clock)
+    cad.airport_alerts.update_id(a["id"], data={"alert_level": {"level": 1, "pushed_at": T0 + 30}})
+    out = context_bundle.build(cad, "airport", a["id"])
+    assert out["outcome"]["pushed_at"] == T0 + 30 and out["outcome"]["pushed"]
+    assert listing(cad)["events"][0]["pushed_at"] == T0 + 30
+    b = atc(cad, clock, tid="t2", kind="squawk")
+    with cad.store.tx() as db:
+        db.execute("UPDATE airport_alerts SET source = 'adsb', data = json_set(data, '$.alarm_id', 1) WHERE id = ?", (b["id"],))
+    out = context_bundle.build(cad, "airport", b["id"])
+    assert out["outcome"]["pushed"] and out["outcome"]["pushed_at"] == b["at"]
+    assert out["place"]["point"] and out["place"]["empty"] == "not placed: no location words"

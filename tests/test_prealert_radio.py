@@ -9,6 +9,7 @@ from sizeup import context_bundle as cb
 from tests.test_cad import make_cad
 from tests.test_intel import Clock
 from tests.test_intel_page import save
+from tests.test_prealert_info import STATIC, needs_node, run_node
 
 T0 = 1_800_000_000.0
 WORDS = "Alert level one at Westchester County Airport, a King Air with a gear problem"
@@ -130,3 +131,83 @@ def test_an_intel_prealert_has_the_same_shape(site):
     assert r["open"] and r["ended"] is None and r["following"]["since"] == T0
     assert set(r["following"]) == {"channel", "source", "since"} and r["following"]["source"]
     assert set(r) == set(cb.radio_after(cad, raise_alert(cad, clock, "a9")))
+
+
+@pytest.mark.parametrize("note,code", [
+    ("Squawk cleared (now 1200)", "cleared"), ("Emergency cleared", "cleared"), ("Ended: no longer reported", "lost"),
+    ("Ended: left the area", "ended"), ("", "ended")])
+def test_an_ended_squawk_never_reads_cleared_unless_it_was(site, note, code):
+    cad, clock = site
+    cad.comms.context_broadcast = True
+    e = save(cad, pack="airport", category="squawk", subject="airport:squawk:abc123", source_key="adsb", traffic_ids=[],
+             status="ended", note=note, first_at=T0, last_at=T0)
+    assert cb.build(cad, "intel", e.id)["radio"]["ended"]["code"] == code
+
+
+def test_a_long_run_keeps_the_first_and_the_newest(site):
+    cad, clock = site
+    a = raise_alert(cad, clock)
+    for i in range(100):
+        say(cad, f"c{i:03d}", f"Sample traffic number {i}", T0 + 1 + i)
+    clock.t = T0 + 150
+    r = radio(cad, a)
+    later = [t["id"] for t in r["items"] if not t["evidence"]]
+    assert r["capped"] and len(later) == cb.CAP["radio"]
+    assert later[:2] == ["c000", "c001"] and later[cb.RADIO_HEAD - 1] == f"c{cb.RADIO_HEAD - 1:03d}" and later[-1] == "c099"
+
+
+def test_an_early_switch_is_found_under_any_amount_of_traffic(site, monkeypatch):
+    cad, clock = site
+    monkeypatch.setattr(cad.opchan, "names", lambda: {9031: "Fire/EMS 31"})
+    a = raise_alert(cad, clock)
+    say(cad, "sw", "Airport units switch to fire 31", T0 + 30)
+    for i in range(100):
+        say(cad, f"b{i:03d}", f"Sample traffic number {i}", T0 + 40 + i)
+    clock.t = T0 + 200
+    r = radio(cad, a)
+    assert r["moved"] and r["moved"]["channel"] == "Fire/EMS 31" and r["following"]["channel"] == "Fire/EMS 31"
+
+
+# ---- More info follows ---------------------------------------------------------------------------------------------------
+
+
+@needs_node
+def test_the_page_reads_again_through_redraws_and_a_failed_read():
+    """A live trail redraws the page every 2 s: the 15 s read must not start over each time; a failed read is tried again."""
+    bundle = {"event": {"kind": "airport", "id": 1}, "radio": {"open": True, "items": []}}
+    script = r"""
+const timers = [];
+global.setTimeout = (f, ms) => { timers.push({ f, ms, on: true }); return timers.length; };
+global.clearTimeout = (i) => { if (timers[i - 1]) timers[i - 1].on = false; };
+""" + (STATIC / "prealert-info.js").read_text() + r"""
+let fail = false, reads = 0;
+global.api = async () => { reads++; if (fail) throw new Error("no"); return IN; };
+const flush = () => new Promise((r) => setImmediate(r));
+const due = () => timers.filter((t) => t.on && t.ms === 15000);
+(async () => {
+  await PrealertInfo.open("airport/1").catch(() => {});
+  const first = due().length;
+  for (let i = 0; i < 5; i++) { try { PrealertInfo.render(IN); } catch (_) { /* (the stand-in DOM) */ } }
+  const after = { due: due().length, made: timers.filter((t) => t.ms === 15000).length };
+  fail = true;
+  let t = due()[0]; t.on = false; t.f(); await flush(); await flush();
+  const again = due().length;
+  fail = false;
+  t = due()[0]; t.on = false; t.f(); await flush(); await flush();
+  console.log(JSON.stringify({ first, after, again, last: due().length, reads }));
+  process.exit(0);
+})();
+"""
+    out = run_node(script, bundle)
+    assert out == {"first": 1, "after": {"due": 1, "made": 1}, "again": 1, "last": 1, "reads": 3}
+
+
+@pytest.mark.parametrize("status,note,code", [
+    ("ended", "", "called_off"), ("ended", "possibly cancelled", "called_off"), ("ended", "source withdrawn", "ended"),
+    ("ended", "moved", "ended"), ("dismissed", "", "dismissed"), ("expired", "possibly cancelled", "expired")])
+def test_an_intel_prealert_called_off_on_the_radio_says_so(site, status, note, code):
+    cad, clock = site
+    cad.comms.context_broadcast = True
+    e = save(cad, status=status, note=note, first_at=T0, last_at=T0, updated_at=T0 + 5)
+    end = cb.build(cad, "intel", e.id)["radio"]["ended"]
+    assert (end["code"], end["words"]) == (code, cb.ENDED[code])
