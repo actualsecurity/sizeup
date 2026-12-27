@@ -142,6 +142,7 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
+        self._cad.notices.decorate(rows)
         self._acknowledged(rows)
         pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
         out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []))) for i in rows]
@@ -348,6 +349,7 @@ class Reads:
             full = self._cad.store.full(iid)
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
+        self._cad.notices.decorate([full])
         self._acknowledged([full])
         may = self.may(principal)
         _, radio = self._radio_of(iid, principal)

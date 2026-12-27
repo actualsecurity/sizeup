@@ -2195,6 +2195,14 @@ class Sources:
         return self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = '' "
                               "LIMIT 1", (iid, PAGING)) is not None
 
+    def _calls_only(self, rows: list[dict], typ: str = "") -> list[dict]:
+        """rows without the notices kept up (notices.py): one is out for hours or days, and a call or page at its building
+        is never the same call as it. typ: the incoming report's; a notification is matched against them as ever."""
+        notices = getattr(self.cad, "notices", None)
+        if notices is None or typ and self.cad.lists.is_notification(typ):
+            return rows
+        return [r for r in rows if not notices.why_held(r["id"])]
+
     def match(self, source: str, at: float, location: str, units, typ: str = "") -> tuple[dict | None, dict | None]:
         """(the open incident this report may attach to, else the nearest one it is possibly the same as): match_all."""
         best, nears = self.match_all(source, at, location, units, typ)
@@ -2217,7 +2225,7 @@ class Sources:
         hw = highway(location)                               # a highway's mile marker: the marker decides
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(states))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *states))
-        rows = [r for r in rows if r["id"] != exclude]       # the report's own incident (rematch_page)
+        rows = self._calls_only([r for r in rows if r["id"] != exclude], typ)   # not the report's own (rematch_page)
         street = self._on_street(location, at, rows)
         marks = {r["id"]: [h for h in map(highway, [*(x for x in (match_address(r), r["place_address"], r["geo_label"])
                                                           if place_key(x) is not None), *self._feed_locations(r["id"])])
@@ -3354,7 +3362,11 @@ class Sources:
                                      "'remarks', 'tones', 'attach', 'status', 'edit', 'alarm', 'prealert') LIMIT 1", (iid,))
                    or self.store.one("SELECT 1 AS x FROM alarms WHERE incident_id = ? LIMIT 1", (iid,))
                    or self.store.one("SELECT 1 AS x FROM radio_links WHERE incident_id = ? LIMIT 1", (iid,)))
+        notices = getattr(self.cad, "notices", None)
         if touched:
+            return False
+        if notices is not None and notices.holds_queued(iid):          # still out: it stays up (notices.py)
+            notices.stays(iid, label)
             return False
         self.store.dismiss(iid, operator=label, reason=f"closed in {label}")
         self.log(f"incident sources: {label}: event {iid} dismissed (closed in the feed)")
@@ -3598,6 +3610,7 @@ class Sources:
         rec = dict(data, location=location, units=list(units or []), at=at)
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(OPEN))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN))
+        rows = self._calls_only(rows, typ)
         if any(place_key(x) is not None and (same_place(location, x) or same_place_halved(location, x, True, False))
                for r in rows if r["id"] != exclude for x in (match_address(r), r["place_address"], r["geo_label"])):
             return None                                      # another call at this place, still open: the card
@@ -3768,6 +3781,7 @@ class Sources:
                     continue                                 # a person said it is another call than this one
                 others = self.store.q(f"SELECT * FROM incidents WHERE id NOT IN (?, ?) AND status IN "
                                       f"({','.join('?' * len(OPEN))})", (iid, p["id"], *OPEN))
+                others = self._calls_only(others)
                 if any(self._noted(p["id"], o) for o in others):
                     continue                                 # possibly another open call: a person decides
                 d = json.loads(rep["data"] or "{}")
@@ -4424,7 +4438,7 @@ class Sources:
         rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                             "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
         could = []
-        for inc in rows:
+        for inc in self._calls_only(rows):
             if inc["id"] == exclude:
                 continue
             r = self._best_feed(inc["id"])

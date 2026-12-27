@@ -212,6 +212,15 @@
   .d-airport .ap-fact .dim { font-size: var(--fs-xs); line-height: var(--lh-xs); }
   .d-airport .ap-none { color: var(--dim); font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .d-notif { margin-block-start: var(--s-2); }
+  /* a notice that stays up (notif.js) */
+  .nf-places { display: flex; flex-direction: column; align-items: stretch; gap: var(--s-1); margin-block-end: var(--s-2); }
+  .nf-places[hidden], .d-nstat[hidden] { display: none; }
+  .nf-places .nf-place { text-align: start; font-size: var(--fs-xl); font-weight: 700; color: var(--warn); border-color: var(--warn); }
+  .d-nstat { margin-block-start: var(--s-2); }
+  .nf-left { font-size: var(--fs-xl); font-weight: 700; }
+  .nf-ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+  .nf-said { list-style: none; margin: var(--s-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-1); }
+  .nf-said .nf-words { overflow-wrap: anywhere; }
   .d-notif[hidden] { display: none; }
   .d-notif .nf-kind { max-inline-size: 14rem; }
   .d-notif .nf-what { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; column-gap: var(--s-1);

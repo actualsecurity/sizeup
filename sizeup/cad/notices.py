@@ -1,0 +1,290 @@
+"""A notice that stays up: what its comments say is out and until when (sizeup/cad/noticeread.py), applied.
+
+    scan(iid)    a notice's comments read again (Notif.scan calls it: every comment, note and edit). The end time goes
+                 to the incident's Until, with one timeline line; an Until a person set or took off stands.
+                 A notice is never a call: nothing here touches anything that is not a notice.
+    up           while it is out (its Until ahead, or no end given) it stays open though the county closed it
+                 (automode, stays), says what it is about (notice_info) and is on every open event at its building
+                 (place_notices, by the building key: addrkey, ownbuildings). A street or a crossing has no building key
+                 and is tied to nothing; nor is coverage, which is about the department.
+    sweep()      (with Cad.expire_until) closes one that "back online" ended, and takes off the queue one nobody
+                 accepted that is over and closed in the feed.
+    answer()     "Still offline?", asked ASK_AFTER_S after one with no end time: close it or keep it.
+
+The rows (notice_reads) are what was last read, so a replay or a restart writes nothing."""
+from __future__ import annotations
+
+import json
+import threading
+
+from sizeup.cad import noticeread
+from sizeup.cad.store import OPEN, TZ, CadError, _when
+from sizeup.fence import FencedWrite
+from sizeup.logerr import kind as errkind
+
+ASK_AFTER_S = 12 * 3600.0
+AUTO = "Notice · auto"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS notice_reads (
+  incident_id INTEGER PRIMARY KEY,
+  what TEXT NOT NULL DEFAULT '',          -- "Alarm offline" ('' : only an end was read)
+  tied INTEGER NOT NULL DEFAULT 1,        -- 0: about the department (coverage), not the building
+  until REAL,                             -- as read
+  open_ended INTEGER NOT NULL DEFAULT 0,  -- as read: out, no end time given
+  ended INTEGER NOT NULL DEFAULT 0,
+  since REAL,                             -- first said to be out
+  said REAL,                              -- the comment that last changed the end
+  set_until REAL,                         -- the Until written on the incident from here (another one is a person's)
+  kept_by TEXT NOT NULL DEFAULT '',       -- "Still offline?" answered: keep
+  closing INTEGER NOT NULL DEFAULT 0      -- ended while up: sweep() closes it
+);
+"""
+
+
+class Notices:
+    """One per Cad (sizeup/cad/service.py)."""
+
+    def __init__(self, cad):
+        self.cad, self.store = cad, cad.store
+        self._lock = threading.Lock()
+        with self.store.lock:
+            if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
+                self.store.db.executescript(SCHEMA)
+
+    # -- reading -----------------------------------------------------------------------------------------------------
+
+    def texts(self, inc: dict) -> list[tuple[float, str, str]]:
+        """(when, the words, where from) of each comment a feed sent and each note; a typed notice's remarks."""
+        out = [(inc["created_at"], inc["remarks"], "the remarks")] if inc["source"] == "manual" else []
+        for e in self.store.q("SELECT at, kind, text FROM events WHERE incident_id = ? AND kind IN ('feed', 'note') "
+                              "ORDER BY at, id", (inc["id"],)):
+            if e["kind"] == "note":
+                out.append((e["at"], e["text"], "a note"))
+            elif " comment: " in e["text"]:
+                label, words = e["text"].split(" comment: ", 1)
+                out.append((e["at"], words, f"{label} comment"))
+        return out
+
+    def scan(self, iid: int) -> None:
+        """Never raises (a feed report, a note)."""
+        try:
+            self._scan(iid)
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - never the caller's write
+            self.cad.log(f"CAD: notice comments: {errkind(e)}")
+
+    def _scan(self, iid: int) -> None:
+        inc = self.store.incident(iid)
+        if inc["status"] not in OPEN or not self.store.notice(iid):
+            return
+        got = self.texts(inc)
+        r = noticeread.read([(at, words) for at, words, _ in got], TZ)
+        if r is None:
+            return
+        src = got[r.by][2] if r.by >= 0 else ""
+        if r.ended:
+            self.cad.addrs.key_open()                      # its building and the others', to end one there
+        now = self.cad.clock()
+        with self._lock:
+            with self.store.tx() as db:
+                row = db.execute("SELECT * FROM notice_reads WHERE incident_id = ?", (iid,)).fetchone()
+                what = r.what or (row["what"] if row else "")
+                new = (what, int(r.tied), r.until, int(r.open_ended), int(r.ended), r.since, r.said)
+                if row is not None and new == tuple(row[k] for k in
+                                                    ("what", "tied", "until", "open_ended", "ended", "since", "said")):
+                    return
+                cur = db.execute("SELECT until_at FROM incidents WHERE id = ?", (iid,)).fetchone()[0]
+                set_until = row["set_until"] if row else None
+                ours = cur == set_until                    # else a person's Until, or one a person took off
+                closing = row["closing"] if row else 0
+                if r.ended:
+                    if row and row["what"] and not row["ended"] and ours and (row["open_ended"] or cur is not None):
+                        closing = 1
+                        self.store._event(db, iid, "system", f"Ended: from {src}", AUTO, at=now)
+                else:
+                    closing = 0
+                    was = (row["until"], bool(row["open_ended"])) if row else (None, False)
+                    if ours and (r.until, r.open_ended) != was and (r.until is not None or r.open_ended):
+                        if cur != r.until:
+                            db.execute("UPDATE incidents SET until_at = ? WHERE id = ?", (r.until, iid))
+                        set_until = r.until
+                        said = f"Until {_when(r.until, now)}" if r.until is not None else "No end time given"
+                        self.store._event(db, iid, "system", f"{said}: from {src}", AUTO, at=now)
+                db.execute("INSERT OR REPLACE INTO notice_reads (incident_id, what, tied, until, open_ended, ended, since, "
+                           "said, set_until, kept_by, closing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (iid, *new, set_until, row["kept_by"] if row else "", closing))
+                if r.ended:
+                    self._end_others(db, inc, r.said, src, now)
+
+    def _end_others(self, db, inc: dict, said: float, src: str, now: float) -> None:
+        """"Back online" in another notice for the same place ends the ones up there."""
+        here = db.execute("SELECT bldg_key FROM incidents WHERE id = ?", (inc["id"],)).fetchone()[0]
+        if not here:
+            return
+        for n in db.execute("SELECT r.*, i.bldg_key, i.until_at FROM notice_reads r JOIN incidents i ON i.id = "
+                            "r.incident_id WHERE r.ended = 0 AND r.tied = 1 AND r.what != '' AND i.id != ? AND "
+                            "i.status IN ('queued', 'pending', 'active')", (inc["id"],)).fetchall():
+            if n["until_at"] != n["set_until"] or (n["since"] or 0) > said \
+                    or not self.cad.own_buildings.same(here, n["bldg_key"]):
+                continue
+            db.execute("UPDATE notice_reads SET ended = 1, closing = 1 WHERE incident_id = ?", (n["incident_id"],))
+            self.store._event(db, n["incident_id"], "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}",
+                              AUTO, at=now)
+
+    # -- what is up ----------------------------------------------------------------------------------------------------
+
+    def up(self, iid: int | None = None) -> dict[int, dict]:
+        """{id: its row, with the incident's until_at and bldg_key} of the notices up now (iid: that one alone)."""
+        now = self.cad.clock()
+        rows = self.store.q("SELECT r.*, i.until_at, i.bldg_key, i.type, i.subtype, i.emergency FROM notice_reads r JOIN "
+                            "incidents i ON i.id = r.incident_id WHERE r.ended = 0 AND r.what != '' AND i.status IN "
+                            "('queued', 'pending', 'active')" + (" AND i.id = ?" if iid is not None else ""),
+                            () if iid is None else (iid,))
+        rows = [r for r in rows if (r["until_at"] > now if r["until_at"] is not None else r["open_ended"])]
+        marks = [{"id": r["incident_id"], "type": r["type"], "subtype": r["subtype"], "emergency": r["emergency"]}
+                 for r in rows]
+        self.store._mark_notices(marks)                    # one that became a call is no notice
+        are = {m["id"] for m in marks if m["notice"]}
+        return {r["incident_id"]: r for r in rows if r["incident_id"] in are}
+
+    def why_held(self, iid: int) -> str:
+        """Why the county's close leaves it open ("until 18:00", "(no end time given)"), '' when nothing does."""
+        r = self.up(iid).get(iid)
+        if r is None:
+            return ""
+        return "(no end time given)" if r["until_at"] is None else f"until {_when(r['until_at'], self.cad.clock())}"
+
+    def _info(self, r: dict, now: float) -> dict:
+        until = r["until_at"]
+        return {"what": r["what"], "until_at": until, "open_ended": until is None,
+                "title": f"{r['what']}, no end time given" if until is None else f"{r['what']} until {_when(until, now)}"}
+
+    def decorate(self, incs: list[dict]) -> None:
+        """notice_info on each notice that is up (ask: "Still offline?" is due), place_notices on each other open event
+        at its building. Never raises (the state push, the app's lists)."""
+        try:
+            self._decorate(incs)
+        except Exception as e:  # noqa: BLE001 - never the push
+            self.cad.log(f"CAD: notices: {errkind(e)}")
+
+    def _decorate(self, incs: list[dict]) -> None:
+        up = self.up()
+        if not up:
+            return
+        self.cad.addrs.key_open()                          # a call just made: its building now
+        up = self.up()
+        now = self.cad.clock()
+        opened = [i for i in incs if i.get("status") in OPEN]
+        keys = {r["id"]: r["bldg_key"] for r in self.store.q(
+            "SELECT id, bldg_key FROM incidents WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps([i["id"] for i in opened]),))}
+        for inc in opened:
+            mine = up.get(inc["id"])
+            if mine is not None:
+                inc["notice_info"] = self._info(mine, now)
+                if mine["until_at"] is None and not mine["kept_by"] and now - (mine["since"] or now) >= ASK_AFTER_S:
+                    inc["notice_info"]["ask"] = True
+            here = keys.get(inc["id"])
+            if not here:
+                continue
+            others = [{"incident_id": n, **{k: v for k, v in self._info(r, now).items() if k != "what"}}
+                      for n, r in sorted(up.items()) if n != inc["id"] and r["tied"] and r["bldg_key"]
+                      and self.cad.own_buildings.same(here, r["bldg_key"])]
+            if others:
+                inc["place_notices"] = others
+
+    def at_address(self, where: str) -> list[dict]:
+        """The notices up at an address typed in Search (its building's)."""
+        key = self.cad.premise._key_text(where).bldg_key
+        now = self.cad.clock()
+        return [{"incident_id": n, "title": self._info(r, now)["title"]} for n, r in sorted(self.up().items())
+                if key and r["tied"] and r["bldg_key"] and self.cad.own_buildings.same(key, r["bldg_key"])]
+
+    def holds_queued(self, iid: int) -> str:
+        """Why a queued notice the feed closed is not dismissed: it is out (why_held), or its Until, a person's too, is
+        ahead. '' when neither."""
+        why = self.why_held(iid)
+        if why or not self.store.notice(iid):
+            return why
+        until, now = self.store.incident(iid)["until_at"], self.cad.clock()
+        return f"until {_when(until, now)}" if until and until > now else ""
+
+    def stays(self, iid: int, label: str) -> None:
+        """The feed closed a queued notice that is still out: in 60 Control mode taken in (Notices), in PCFD mode left in
+        the queue for the dispatcher. Never dismissed."""
+        if self.cad.auto.mode() != "60control":
+            return
+        why, op = self.holds_queued(iid), f"{label} · auto"
+        self.store.accept(iid, op)
+        with self.store.tx() as db:
+            self.store._event(db, iid, "auto", f"{label} closed it: kept open {why}", op, at=self.cad.clock())
+
+    # -- closing -------------------------------------------------------------------------------------------------------
+
+    def _closed_in_feed(self, iid: int) -> bool:
+        if not self.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'source_reports'"):
+            return False
+        got = [json.loads(r["data"] or "{}") for r in self.store.q(
+            "SELECT data FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,))]
+        return bool(got) and all(d.get("closed") or (d.get("times") or {}).get("in_service") is not None for d in got)
+
+    def sweep(self) -> None:
+        """The leader only; reads decide, so a quiet look writes nothing."""
+        if not self.store.may_write():
+            return
+        now = self.cad.clock()
+        for r in self.store.q("SELECT i.id, i.status, i.until_at, r.ended, r.closing, r.what FROM incidents i LEFT JOIN "
+                              "notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
+                              "AND (r.incident_id IS NOT NULL OR i.until_at <= ?)", (now,)):
+            iid = r["id"]
+            passed = r["until_at"] is not None and r["until_at"] <= now
+            if r["status"] == "queued":
+                if (r["ended"] or passed) and self._closed_in_feed(iid) and self.store.notice(iid):
+                    self.store.dismiss(iid, AUTO, "back online" if r["ended"] else "until passed")
+            elif r["closing"] or r["until_at"] is None and self._let_go(iid):
+                self._close(iid)
+
+    def _let_go(self, iid: int) -> bool:
+        """60 Control: the feed closed it, it was kept open, and nothing keeps it now (a person took its Until off): the
+        feed may never report it again. Not one a person reopened since."""
+        line = self.store.one("SELECT MAX(id) AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text LIKE "
+                              "'%: kept open %'", (iid,))["x"]
+        return (line is not None and self.cad.auto.mode() == "60control" and not self.why_held(iid)
+                and self._closed_in_feed(iid)
+                and not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'reopened' AND id > ?",
+                                       (iid, line)))
+
+    def _close(self, iid: int) -> None:
+        if not self.store.notice(iid) or self.cad.notif.held(iid):
+            return
+        with self.store.lock:
+            if self.store._on_it(self.store.db, iid):
+                return                                     # a unit on it: a person's to close
+        codes = self.store.lists.disposition_codes
+        self.store.close(iid, "COMPLETE" if "COMPLETE" in codes else codes[0], AUTO)
+        if self.store.one("SELECT 1 AS x FROM notice_reads WHERE incident_id = ? AND closing", (iid,)):
+            with self.store.tx() as db:                    # done: one a person reopens stays open
+                db.execute("UPDATE notice_reads SET closing = 0 WHERE incident_id = ?", (iid,))
+
+    def answer(self, iid: int, body: dict) -> dict:
+        """POST /api/cad/incident/<id>/still-offline {action: keep | close}: "Still offline?" answered."""
+        act = str(body.get("action") or "")
+        if act not in ("keep", "close"):
+            raise CadError("action: keep or close")
+        op = str(body.get("operator") or "")[:320]
+        r = self.up(iid).get(iid)
+        if r is None or r["until_at"] is not None:
+            raise CadError("not an open notice with no end time")
+        if act == "keep":
+            with self.store.tx() as db:
+                db.execute("UPDATE notice_reads SET kept_by = ? WHERE incident_id = ?", (op or "?", iid))
+                self.store._event(db, iid, "edit", "Still offline: kept", op, at=self.cad.clock())
+        elif self.store.incident(iid)["status"] == "queued":
+            self.cad.dismiss(iid, {"operator": op, "reason": "no longer offline"})
+        else:
+            codes = self.store.lists.disposition_codes
+            self.cad.close(iid, {"disposition": "COMPLETE" if "COMPLETE" in codes else codes[0], "operator": op,
+                                 "confirm": body.get("confirm")})
+        return {"ok": True}

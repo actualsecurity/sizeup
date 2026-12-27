@@ -120,6 +120,8 @@ DEFAULT_NOTIF_KINDS = (
     {"code": "HYD-IS", "name": "Hydrants back in service"},
     {"code": "ROAD", "name": "Road closure"},
     {"code": "WATER-MAIN", "name": "Water main"},
+    {"code": "ALARM-OFF", "name": "Alarm offline"},
+    {"code": "COVERAGE", "name": "Coverage"},
     {"code": "OTHER", "name": "Other"},
 )
 QUAL_SHORT_MAX, QUAL_SPOKEN_MAX = 12, 40

@@ -249,6 +249,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <button id="sv-go" type="submit" class="primary">Search</button>
         <button id="sv-clear" type="button">Clear</button>
       </form>
+      <div id="sv-notices" class="nf-places" hidden aria-label="Notices at this address"></div>
       <div id="sv-calls" class="sv-body">
         <div id="sv-mapbox" class="sv-mapbox"><div id="sv-map" class="sv-map"></div><div id="sv-nomap" class="nomap dim" hidden>No map points</div>
           <div id="sv-map-h" class="dmap-handle dmap-h"></div></div>
@@ -456,6 +457,8 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
         <div id="d-apart" class="qmerge" hidden></div>
         <div id="d-acks" class="d-acks" hidden></div>
+        <!-- what is out at this building (notif.js): each a link to its notice -->
+        <div id="d-place-notices" class="nf-places" hidden aria-label="Notices at this address" aria-live="polite"></div>
 
         <div id="d-queued" class="warnbox notice" hidden>
           <div id="d-qhead">60 Control page: set type, then Accept or Dismiss</div>
@@ -488,6 +491,8 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
             <div id="d-cross" class="d-cross"></div>
             <div id="d-geo" class="geo"></div>
             <div id="d-geo-alts" class="geo-alts" hidden></div>
+            <!-- a notice that stays up (notif.js): time left, "Still offline?", what the feed said -->
+            <div id="d-nstat" class="d-nstat" hidden></div>
             <div id="d-release"></div>
             <div class="facts">
               <span><span class="dim">Received</span> <b id="d-created"></b></span>
@@ -618,7 +623,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <ol id="d-resp-list" class="list"></ol>
       </div>
 
-      <div class="card">
+      <div id="d-assigned" class="card">
         <div class="card-head"><h2>Assigned</h2><span id="d-cmd" class="dim small"></span><span class="spacer"></span>
           <button id="o-open" type="button" class="sm" hidden title="Units nobody dispatched: heard responding, or on location (one, or several: E60 E62 L31 RBPD). Other agencies: Dispatched; a third party (keyholder, utility, police) never Responding. Nothing said on the air."><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Add unit</button></div>
         <ol id="d-units" class="list on-units"></ol>

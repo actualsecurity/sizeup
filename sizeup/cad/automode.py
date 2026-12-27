@@ -579,8 +579,10 @@ class AutoDispatch:
 
     def _possibly_open(self, iid: int) -> dict | None:
         """An open accepted incident this one is possibly the same as (auto_possibly), else None."""
-        return self.store.one("SELECT i.* FROM auto_possibly p JOIN incidents i ON i.id = p.other_id WHERE p.incident_id = ? "
-                              "AND i.status IN ('pending', 'active') ORDER BY i.id LIMIT 1", (iid,))
+        rows = self.store.q("SELECT i.* FROM auto_possibly p JOIN incidents i ON i.id = p.other_id WHERE p.incident_id = ? "
+                            "AND i.status IN ('pending', 'active') ORDER BY i.id", (iid,))
+        notices = getattr(self.cad, "notices", None)         # a notice kept up is no call already running (notices.py)
+        return next((r for r in rows if notices is None or not notices.why_held(r["id"])), None)
 
     def _apply(self, iid: int, old: dict, new: dict, label: str, live: bool = True, others=None) -> None:
         """others: the other live runs of a co-run call (_on_co_runs): what they list stays; the call closes only when
@@ -1066,12 +1068,14 @@ class AutoDispatch:
 
     def _hydrants_hold(self, iid: int, t: float, op: str, label: str) -> bool:
         """A notification holding hydrants out of service (sizeup/cad/notif.py): the county's in service never closes it
-        nor asks; one line, once ("kept open: 2 hydrants OOS"). Its hydrants back in service close it or ask then."""
-        notif = getattr(self.cad, "notif", None)
+        nor asks; one line, once ("kept open: 2 hydrants OOS"). Its hydrants back in service close it or ask then.
+        Nor a notice that says it is still out (sizeup/cad/notices.py: "kept open until 18:00")."""
+        notif, notices = getattr(self.cad, "notif", None), getattr(self.cad, "notices", None)
+        why = notices.why_held(iid) if notices is not None else ""
         n = notif.held(iid) if notif is not None else 0
-        if not n:
+        if not n and not why:
             return False
-        text = f"{label} in service {_hm(t)}: kept open ({n} hydrant{'' if n == 1 else 's'} OOS)"
+        text = f"{label} in service {_hm(t)}: kept open " + (why or f"({n} hydrant{'' if n == 1 else 's'} OOS)")
         if not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text = ?", (iid, text)):
             with self.store.tx() as db:
                 self.store._event(db, iid, "auto", text, op, at=t)

@@ -302,6 +302,7 @@ class Notif:
     def scan(self, iid: int, operator: str = "") -> dict | None:
         """The rules over an open notification: its sub-type (unless set by hand), a row per hydrant number new to it;
         a rule's auto_apply then applies what matches one hydrant near it. Never raises (a feed report, a note)."""
+        self.cad.notices.scan(iid)                   # ... and what it says is out and until when (notices.py)
         try:
             return self._scan(iid)
         except Exception as e:  # noqa: BLE001 - never the caller's write
