@@ -314,14 +314,25 @@ def has_words(cad, alert: str) -> bool:
     that was resolved, never."""
     num = alert.partition(":")[2]
     r = cad.store.one("SELECT keywords FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
-    return bool(r and json.loads(r["keywords"] or "[]"))
+    try:
+        return bool(r and json.loads(r["keywords"] or "[]"))
+    except (ValueError, TypeError):              # something was heard, though it can't be read (as held_until_clear)
+        return True
 
 
 def button_until(cad, alert: str) -> float:
     """When a button alarm's first alert is too late (first_alert_until, as the alarm stands now), 0: no limit."""
     num = alert.partition(":")[2]
     r = cad.store.one("SELECT * FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
-    return cad_alarms.first_alert_until(r) if r else 0.0
+    return _first_until(r) if r else 0.0
+
+
+def _first_until(r: dict) -> float:
+    """cad_alarms.first_alert_until, counted from when it was raised if the alarm's own times can't be read."""
+    try:
+        return cad_alarms.first_alert_until(r)
+    except (ValueError, TypeError):
+        return float(r["created_at"]) + cad_alarms.MAX_AGE_S * cad_alarms.LATE_FILL_SLACK
 
 
 def is_cleared(cad, alert: str) -> bool:
@@ -340,7 +351,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
     out = Read()
     for r in rows:
         try:
-            a = _squawk(r, out) if r["source"] == "adsb" else _alarm(cad, r)
+            a = _squawk(r, out) if r["source"] == "adsb" else _alarm(cad, r, out)
         except Exception as e:  # noqa: BLE001 - one bad row never costs another its alert
             out.faults.append(f"alarm {r['id']}: {type(e).__name__}")
             continue
@@ -363,13 +374,43 @@ def _squawk(r: dict, out: Read) -> Alert:
                  born=at, matter=_matter(title + body))
 
 
-def _alarm(cad, r: dict) -> Alert | None:
+def _alarm(cad, r: dict, out: Read) -> Alert:
+    """A mayday or an emergency button. One whose details can't be read is told all the same, as a "Radio emergency", at
+    the same level and with the same sound; whose it is stays the CAD's rule (should_alert), which says yes in doubt.
+    Raises when its time, its level or its All clear can't be read (Health says so)."""
     if r["level"] not in ("alarm", "notice"):
-        return None
+        raise ValueError("level")
     at = float(r["created_at"])                  # (one raised late counts from when it was raised, as ntfy sends it)
+    ended = float(r["clear_at"] or 0) > 0
+
+    def read(fn: Callable, instead):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - told without it, and in Health
+            if (why := f"alarm {r['id']}: {type(e).__name__}") not in out.faults:
+                out.faults.append(why)
+            return instead
+    what, body, mayday = read(lambda: _alarm_words(cad, r, at), ("Radio emergency", "See the app", False))
+    drill = read(lambda: bool(int(r["drill"] or 0)), False)
+    if ended:
+        what = f"All clear: {what}"
+    elif read(lambda: float(r["ack_at"] or 0) > 0, False):
+        what = f"Acknowledged: {what}"
+    if drill:
+        what = f"DRILL: {what}"
+    return Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX), body, at, ended,
+                 str(r["incident_id"] or ""), drill, born=at, escalation=int(mayday),
+                 raised=read(lambda: float(r["updated_at"] or 0), at),
+                 skip="notice" if r["level"] == "notice" else
+                 "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
+                 heard=read(lambda: float(r["at"] or at), at) if r["open_heard"] and not drill else 0.0,
+                 tell=has_words(cad, f"emergency:{r['id']}"), first_until=_first_until(r))
+
+
+def _alarm_words(cad, r: dict, at: float) -> tuple[str, str, bool]:
+    """(what, the body, words heard were a mayday). Fixed labels only: never a word heard on the radio."""
     words = [str(k) for k in json.loads(r["keywords"] or "[]")]
     mayday = any(w.replace(" ", "").startswith("mayday") for w in words)
-    # fixed labels only: never a word heard on the radio
     what = " · ".join(x for x in ("MAYDAY" if mayday else "", "Emergency button" if r["emergency"] else "") if x)
     what = what or "Radio emergency"
     units = _units(cad, r)
@@ -377,25 +418,10 @@ def _alarm(cad, r: dict) -> Alert | None:
     place = address_of({"address": r["address"], "address_alert": r["address_alert"], "geo_label": r["geo_label"],
                         "unit": r["place_unit"]}) if r["incident_id"] else ""
     body = " · ".join(x for x in (" ".join(x for x in (units, on) if x), place) if x) or "See the app"
-    ended = bool(r["clear_at"])
-    if ended:
-        what = f"All clear: {what}"
-    elif r["ack_at"]:
-        what = f"Acknowledged: {what}"
     if r["late"]:
         what = f"{what} (raised {max(1, round(float(r['late']) / 60))} min late)"
-    if r["drill"]:
-        what = f"DRILL: {what}"
-    heard = float(r["at"] or at) if r["open_heard"] and not r["drill"] else 0.0
     said = f" · heard {datetime.fromtimestamp(float(r['at'] or at), TZ):%H:%M}" if mayday else ""
-    return Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX),
-                 _line(body, BODY_MAX - len(said)) + said, at, ended,
-                 str(r["incident_id"] or ""), bool(r["drill"]), born=at, escalation=int(mayday),
-                 raised=float(r["updated_at"] or 0),
-                 skip="notice" if r["level"] == "notice" else
-                 "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
-                 heard=heard, tell=bool(words),
-                 first_until=cad_alarms.first_alert_until(r))
+    return what, _line(body, BODY_MAX - len(said)) + said, mayday
 
 
 # How one ended, code -> words. Goes once the same table, ENDED in sizeup/context_bundle.py (#1462), is on main.
@@ -493,8 +519,10 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
         what = what.removesuffix(f" · {who}").removesuffix(f": {who}")
     what, acft[:1] = _cut(what, 70), [_cut(x, 25) for x in acft[:1]]
     if over:
-        ours = [str(x.get("type") or "") for x in (level, *mine)]          # (its types heard or on ADS-B)
-        how = how_ended(r["status"], r["note"], r["outcome_at"], heard[0] if heard else "", [x for x in ours if x.strip()])
+        # (its types and callsigns, heard or on ADS-B)
+        ours = [str(v) for x in (level, *mine) for v in dict.fromkeys(x.get(k) for k in ("type", "callsign", "spoken"))
+                if str(v or "").strip()]
+        how = how_ended(r["status"], r["note"], r["outcome_at"], heard[0] if heard else "", ours)
         # (how a cancel on the radio was said, as ntfy's words were: the first look at whether it was read right)
         words = [how, what, *acft[:1]]
         said = heard[:1] if str(r["note"]).startswith("60 Control:") else []

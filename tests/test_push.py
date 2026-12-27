@@ -892,8 +892,8 @@ def test_how_an_airport_alert_ended_in_fixed_words(status, note, heard, says):
     assert sources.how_ended(status, note, at, heard) == f"{says} 17:22"
 
 
-OURS = ["Citation", "C68A"]
-# what the airport watch's rule (#1471, airport_watch.landed) reads wrong as yet
+OURS = ["Citation", "C68A", "N1EX"]
+# what the airport watch's rule (#1471, airport_watch.landed) reads wrong as yet: a cancel taken back
 RULE = pytest.mark.xfail(reason="#1471's rule", strict=False)
 
 
@@ -901,7 +901,8 @@ RULE = pytest.mark.xfail(reason="#1471's rule", strict=False)
     "the aircraft landed without incident, alert level 1 canceled", "alert canceled, the Citation landed safely",
     "cancel the alert the plane is safely on the ground", "alert canceled, it's down safely",
     "they have now landed safely, cancel the alert", "the aircraft has landed without incident at HPN alert canceled",
-    pytest.param("alert is no longer needed, N1EX is down safely", marks=RULE)])
+    "alert is no longer needed, N1EX is down safely", "alert level one canceled, the aircraft landed",
+    "alert canceled, aircraft is on the ground", "alert canceled, N1EX has landed", "the plane's on the ground, cancel the alert"])
 def test_the_alerts_own_aircraft_down_at_the_airport_is_a_landing(text):
     assert airport_watch.landed(text, OURS)
 
@@ -926,9 +927,9 @@ def test_the_alerts_own_aircraft_down_at_the_airport_is_a_landing(text):
     "waiting for confirmation the plane landed safely", "negative, aircraft down safely",
     "the aircraft landed safely in the reservoir", "the aircraft landed without incident on 684",
     "the plane is on the ground safely and on fire",
-    *(pytest.param(x, marks=RULE) for x in (
-        "the earlier plane landed safely", "one of the two aircraft landed without incident", "the aircraft landed safely?",
-        "the aircraft landed without incident short of the runway", "the plane landed safely gear up")),
+    "the earlier plane landed safely", "one of the two aircraft landed without incident", "the aircraft landed safely?",
+    "the aircraft landed without incident short of the runway", "the plane landed safely gear up",
+    pytest.param("by mistake, the aircraft landed", marks=RULE), "N2EX is on the ground", "will advise when the aircraft is on the ground",
     "the aircraft landed at another field", "the plane is on the ground and on fire", "the plane landed, it is on fire"])
 def test_any_doubt_is_no_landing(text):
     for said in (text, f"alert canceled, {text}", f"alert canceled {text}"):
@@ -1023,6 +1024,68 @@ def test_a_bad_airport_alert_is_still_told_and_costs_no_other(hub, data):
                                             (hub.clock.t, bad["id"]))
     hub.tick(service.QUIET_AFTER_LOUD_S)
     assert alert_of(hub)[0] == "Ended: Airport pre-alert"
+
+
+@pytest.mark.parametrize("column", ["keywords", "spans", "named", "at", "updated_at", "late", "ack_at", "drill", "end"])
+@pytest.mark.parametrize("words", [True, False], ids=("mayday", "button"))
+def test_an_unreadable_mayday_or_button_still_sounds(hub, column, words):
+    hub.phone()
+    (mayday if words else button)(hub)
+    raw(hub, f"UPDATE alarms SET {column} = 'zz'")
+    hub.tick()
+    (_, p, _), = hub.sns.sent
+    title = p["aps"]["alert"]["title"]
+    assert "sound" in p["aps"] and p["aps"]["interruption-level"] == "critical"
+    if column in ("keywords", "late") or column == "at" and words:
+        assert (title, p["aps"]["alert"]["body"]) == ("Radio emergency", "See the app")
+    else:
+        assert title == ("MAYDAY · Emergency button" if words else "Emergency button")
+    if column not in ("spans", "named", "end") and (words or column != "at"):       # (these its words don't need)
+        assert "not read: alarm" in hub.svc.health_row()["why"]
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    hub.tick()
+    assert len(hub.sns.sent) == 1 and sum("push decision" in x or "not read" in x for x in hub.logs) <= 2
+    raw(hub, "UPDATE alarms SET clear_at = ?", (hub.clock.t,))
+    hub.tick()
+    assert titles(hub)[1:] == [f"All clear: {title}"] and sounds(hub) == [True, False]
+
+
+@pytest.mark.parametrize("column", ["created_at", "level", "clear_at"])
+def test_a_mayday_without_a_readable_time_or_state_is_in_health(hub, column):
+    hub.phone()
+    mayday(hub)
+    raw(hub, f"UPDATE alarms SET {column} = 'zz'")
+    mayday(hub, id="t2", start=hub.clock.t + 400, end=hub.clock.t + 403, radio_id="2")
+    hub.tick()
+    assert sounds(hub) == [True] and "not read: alarm" in hub.svc.health_row()["why"]
+
+
+def test_an_unreadable_one_known_to_be_somebody_elses_stays_quiet(hub, monkeypatch):
+    hub.phone()
+    decides(hub, monkeypatch, lambda alarm: False)
+    button(hub)
+    raw(hub, "UPDATE alarms SET updated_at = 'zz', late = 'zz'")
+    hub.tick()
+    assert hub.sns.sent == [] and "not read: alarm" in hub.svc.health_row()["why"]
+
+
+def test_an_unreadable_notice_stays_one(hub):
+    hub.phone()
+    mayday(hub)
+    raw(hub, "UPDATE alarms SET keywords = 'zz', level = 'notice'")
+    hub.tick()
+    assert hub.sns.sent == []
+
+
+def test_the_landing_rule_is_given_the_aircrafts_callsign(hub, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sources.airport_watch, "landed", lambda text, ours=(): seen.append(list(ours)) or False)
+    r = airport(hub)
+    raw(hub, "UPDATE airport_alerts SET status = 'ended', note = '60 Control: canceled', outcome_at = ?, data = ? WHERE id = ?",
+        (hub.clock.t, json.dumps({"aircraft": [{"callsign": "N1EX", "spoken": "one echo xray", "type": "C68A"}],
+                                  "snippets": [{"text": "N1EX is down safely", "hits": ["x"]}]}), r["id"]))
+    sources.airport(hub.cad, hub.clock.t, 0)
+    assert seen and {"N1EX", "one echo xray", "C68A"} <= set(seen[0])
 
 
 def test_a_lone_surrogate_heard_costs_nothing(hub):

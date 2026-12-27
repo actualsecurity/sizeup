@@ -718,6 +718,7 @@ class Alarms:
 
     def __init__(self, cad, log: Callable[[str], None] = print):
         self.cad, self.store, self.log = cad, cad.store, log
+        self._unsure: set[tuple[str, str]] = set()      # push_decision's errors already logged
         self.clock = cad.clock
         self._lock = threading.RLock()
         self.on_change: Callable[[], None] = lambda: None
@@ -1298,7 +1299,10 @@ class Alarms:
                 raise ValueError("neither the button nor words")
             return self._button_decision(a, notice)
         except Exception as e:  # noqa: BLE001 - when in doubt, push
-            self.log(f"alarms: push decision: {type(e).__name__}: {'a notice stays one' if notice else 'pushing'}")
+            why = (str(alarm["id"] if isinstance(alarm, dict) else alarm), type(e).__name__)
+            if why not in self._unsure:                 # (the app's push asks at every look: said once)
+                self._unsure.add(why)
+                self.log(f"alarms: push decision: {why[1]}: {'a notice stays one' if notice else 'pushing'}")
             return PushDecision(False, NOPUSH_NOT_OURS) if notice else PushDecision(True, PUSH_UNSURE)
 
     def _identity(self, a: dict) -> tuple[list[str], bool, bool, bool]:
