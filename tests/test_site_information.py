@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from sizeup import docstore
 from sizeup.cad.api import CadApi
 
 from tests.test_buildings_editor import VIEWER, Site, browser, mid, open_page, shot  # noqa: F401
@@ -30,7 +31,6 @@ def seed(cad, iid=None):
 
 @pytest.fixture
 def parts(tmp_path):
-    from sizeup.cad import docstore
     s = Site(tmp_path)
     s.cad.preplan_docs.store = docstore.FsDocStore(tmp_path / "docs")
     yield s

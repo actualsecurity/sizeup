@@ -407,5 +407,5 @@ window.AddrHistory = (() => {
   $("#d-here-note").addEventListener("click", () => forIncident(""));
   $("#note-premise").addEventListener("click", () => forIncident($("#note-text").value.trim()));
 
-  return { card, noteForm, expire, CATS, PRIO, day, isoDay, peek, peekClose, peekHref };
+  return { card, noteForm, expire, CATS, PRIO, title, day, isoDay, peek, peekClose, peekHref };
 })();
