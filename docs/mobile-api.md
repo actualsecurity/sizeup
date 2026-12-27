@@ -1728,7 +1728,8 @@ offer `ask` or `open`; else it changes nothing and the answer shows how things a
 `already_out` keeps its old meaning everywhere: "Use this phone", set up at home, never moves a rig.
 
 A yes taken is **their word** as `Departures.counts` already knows it, on a mark that did not start at the firehouse.
-The phone is `in_rig` at once (a tied phone counts at once) and everything after is as for any phone in the rig: the
+The phone is `in_rig` at once (a tied phone counts at once) and everything after is as for any phone in the rig (a tied
+one by 6.1): the
 guards of "The rig says otherwise", "Not in the rig", the ends and the handover. One difference: it is not put through
 `FOLLOW_YES_M` when the unit is dispatched, since a crew that is out is far from its station by nature; the 15 km was
 its check.
@@ -1740,10 +1741,10 @@ No answer is the same. Either way the firehouse rule goes on as before.
 **On duty at the rig's own firehouse** (any of ours for a rig without one) stands for having been seen there. Read from
 the person's duty as the hub already has it (on, and where they said), not one ended or with under 15 minutes left;
 nothing new is kept. Duty alone never moves a rig: the phone counts by itself only when, after the unit's en route time
-and at most 3 minutes after it, two fixes in a row at least 5 s apart are within the 15 km, the second at least 100 m
-(`FOLLOW_MOVED_M`) farther from the firehouse than the first. A phone standing still, or coming toward the firehouse,
+and at most 3 minutes after it, fixes within the 15 km get farther from the firehouse one after the other, over at
+least 5 s, the last at least 100 m (`FOLLOW_MOVED_M`, plus their accuracies) farther than the first. A phone standing still, or coming toward the firehouse,
 never does. The app then says "You're in <rig>" with **Not in the rig**, as for any finding of the hub's own. Until
-then it is offered `open`.
+then it is offered as the table says (`open`, or `ask` when the unit was already out).
 
 **Two phones in one rig** are settled as above: within 300 m the first gives the place and the other stands by; farther
 apart, neither is used and both are asked, so a second yes can blank a rig but not move it. A tie or a vendor's feed

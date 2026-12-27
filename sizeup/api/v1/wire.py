@@ -64,8 +64,19 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
     # signed out or revoked: if it was the device chosen for a rig, none is now (#1285); another of theirs: nothing
     svc.add_revoke_hook(lambda d: cad.rigs.free_phone(d.get("email") or "", d.get("id") or ""))
+    cad.rigs.already_out = lambda: switches.allows("rig_already_out")      # a crew already out (#1401)
+    cad.rigs.district = lambda: _district(app)
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")
     return svc
+
+
+def _district(app) -> list[dict]:
+    """The municipal boundaries, else the fire districts: the module takes the one around our first firehouse."""
+    gis = getattr(app, "gis", None)
+    for layer in ("municipalities", "fire_districts") if gis is not None else ():
+        if shapes := [f["geometry"] for f in gis.features(layer) if f.get("geometry")]:
+            return shapes
+    return []
 
 
 def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderService | None:
@@ -80,21 +91,15 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
     bucket = os.environ.get("SIZEUP_AREA_BUCKET", "").strip()
     calls, fleet = CadCalls(cad.store), CadRigs(cad)
 
-    def district() -> list[dict]:
-        """The municipal boundaries, else the fire districts: the module takes the one around our first firehouse."""
-        gis = getattr(app, "gis", None)
-        for layer in ("municipalities", "fire_districts") if gis is not None else ():
-            if shapes := [f["geometry"] for f in gis.features(layer) if f.get("geometry")]:
-                return shapes
-        return []
-
     responders = Responders(mdb, CadPeople(cad.store, cad), calls, blob=S3AreaBlob(bucket) if area and bucket else None,
                             places=lambda: cad.firehouses, rigs=CadRigs(cad) if switches.allows("rig_choice") else None,
-                            auto=lambda: switches.allows("area") and switches.allows("responders"), district=district,
+                            auto=lambda: switches.allows("area") and switches.allows("responders"), district=lambda: _district(app),
                             department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]))
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     service.consoled = answers
     cad.responders = service
+    if answers:
+        cad.rigs.duty = responders.duty_of                  # read for a crew already out (#1401)
     if answers and switches.allows("response_location"):        # location from the rig choice (#1380)
         follow = cad.follow = cad.rigs.choice = Follow(responders, cad)
         if auth is not None:
