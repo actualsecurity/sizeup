@@ -146,11 +146,11 @@ window.SiteInfo = (() => {
   function remap() {
     if (S.place && window.Preplan) Preplan.search(S.place);
   }
-  // the row over the list and the page: what goes with the filter
+  // the list's controls, by its filter; a building's page has none ("Expired too" as set still holds there)
   function head(filter, onPage) {
-    show($("#sv-notes-all").closest("label"), onPage || filter === "notes");
+    show($("#sv-notes-all").closest("label"), !onPage && filter === "notes");
     show($("#sv-note-add"), !onPage && filter === "notes" && may("dispatch"));
-    show($("#sv-pp-csv"), may("app") && (onPage || filter === "preplan"));
+    show($("#sv-pp-csv"), may("app") && !onPage && filter === "preplan");
   }
 
   if (typeof cad !== "undefined" && $("#sv-site")) {

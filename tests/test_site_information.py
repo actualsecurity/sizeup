@@ -85,12 +85,13 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
     pg.wait_for_selector("#si-note-rows .si-row")
     pg.wait_for_selector("#sv-pp-rows .pp-row")
     pg.wait_for_selector("#sv-pp-docs .pp-row")
-    heads = [t.split("\n")[0].strip() for t in pg.locator("#be-side .si-head h3, #si-more h3, #sv-pp-docs .pp-title").all_inner_texts()]
+    heads = [t.split("\n")[0].strip() for t in pg.locator("#be-side .si-head h3, #si-more h3").all_inner_texts()]
     assert [h.split(" (")[0].upper() for h in heads] == ["BUILDING", "NOTES", "PRE-PLAN", "DOCUMENTS"], heads
     assert "Hazard" in pg.inner_text("#si-note-rows") and "Site note" in pg.inner_text("#si-note-rows")
-    add = [pg.is_visible(s) for s in ("#si-note-add", "#sv-pp-add", "#sv-pp-docs >> text=+ Document", "#be-side [data-key='edit']")]
+    add = [pg.is_visible(s) for s in ("#si-note-add", "#sv-pp-add", "#sv-doc-add", "#be-side [data-key='edit']")]
     assert add == {"viewer": [False] * 4, "dispatcher": [True, True, True, False], "admin": [True] * 4}[role]
     assert pg.locator("#si-more .menu-btn, #si-more [aria-haspopup]").count() == 0 if role == "viewer" else True
+    assert not any(pg.is_visible(s) for s in ("#be-filter", "#sv-notes-all", "#sv-pp-csv"))    # the list's, not a building's
     shot(pg, f"40-page-{role}")
     pg.click("#be-side >> text=‹ List")
     options = pg.eval_on_selector_all("#be-filter option:not([hidden])", "(els) => els.map((e) => e.textContent)")
@@ -108,6 +109,36 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
     pg.wait_for_selector("#be-side .si-open")
     pg.click("#be-side .si-open >> nth=0")                               # a row opens its building's page
     pg.wait_for_selector("#si-more", state="visible")
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("role", ["viewer", "dispatcher", "admin"])
+def test_an_address_with_none_still_has_its_sections(browser, parts, role):
+    as_who = None if role == "admin" else VIEWER | {"role": role, "may": role}
+    pg = open_page(browser, parts, who=as_who)
+    held = []
+    pg.route("**/api/cad/preplan/docs?where=*", lambda r: held.append(r))
+    pg.goto(parts.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+    docs = pg.locator("#si-more section[aria-label='Documents']")
+    docs.wait_for()
+    pg.wait_for_function("document.querySelector('#sv-pp-docs').innerText === 'Loading'")          # a late answer
+    assert docs.locator("h3").inner_text().upper() == "DOCUMENTS"
+    for _ in range(100):
+        if held:
+            break
+        pg.wait_for_timeout(50)
+    for r in held:
+        r.fulfill(status=500, json={"error": "no store"})                                          # a failed one
+    pg.wait_for_function("document.querySelector('#sv-pp-docs').innerText.startsWith('Not loaded')")
+    assert docs.is_visible() and pg.is_visible("#sv-doc-add") is (role != "viewer")
+    pg.unroute("**/api/cad/preplan/docs?where=*")
+    pg.goto(parts.url + "/cad")
+    pg.goto(parts.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+    pg.wait_for_function("document.querySelector('#sv-pp-docs').innerText === 'None'")
+    assert docs.is_visible() and pg.is_visible("#sv-doc-add") is (role != "viewer")
+    for rows in ("#si-note-rows", "#sv-pp-rows"):
+        pg.wait_for_function("(s) => document.querySelector(s).innerText === 'None'", arg=rows)
     assert pg.errors == []
     pg.context.close()
 

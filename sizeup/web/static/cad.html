@@ -299,8 +299,10 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
                 <ol id="sv-pp-rows" class="pp-list"></ol>
               </section>
               <section class="si-sec" aria-label="Documents">
+                <div class="si-head"><h3>Documents</h3><span id="si-doc-n" class="dim small"></span><span class="spacer"></span>
+                  <button id="sv-doc-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Document</button></div>
                 <div id="sv-pp-docs-form" class="pp-formhost" hidden></div>
-                <div id="sv-pp-docs" class="pp-box" hidden aria-label="Documents"></div>
+                <div id="sv-pp-docs" class="pp-box"></div>
               </section>
             </div>
           </div>

@@ -865,7 +865,8 @@ window.BldgEdit = (() => {
     $("#be-add").disabled = S.busy;
     renderCounts();
     sel.value = S.filter;
-    SiteInfo.head(S.filter, onPage() && !editing());
+    sel.hidden = onPage();                              // a building open: the list's controls are not its
+    SiteInfo.head(S.filter, onPage());
   }
   function render() {
     if (!S.active) return;

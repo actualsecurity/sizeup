@@ -183,6 +183,8 @@ def press(pg, name):
     kind = next((v for k, v in FILTERS.items() if name == k or name.startswith(f"{k} ") and name[len(k) + 1:].isdigit()), None)
     if kind:
         pg.wait_for_function("([v, t]) => document.querySelector(`#be-filter option[value=${v}]`)?.textContent === t", arg=[kind, name])
+        if not pg.is_visible("#be-filter"):                              # a building open: back to the list
+            pg.click("#be-side >> text=‹ List")
         pg.select_option("#be-filter", kind)
     else:
         pg.locator("#sv-site").get_by_role("button", name=name, exact=True).click()
