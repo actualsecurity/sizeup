@@ -45,6 +45,9 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
     2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
 
+  Its bookkeeping also takes how long an alert took to reach the phone
+  ([§4.3](#how-fast-alerts-reach-the-phone-1431), #1431), and the times it keeps name no person, phone or call.
+
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
   place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257)).
@@ -914,6 +917,47 @@ mute switch on and a Focus active: it sounds; a second test a moment later is a 
 alerts**, phones the push service rejects, sends that failed or expired, and calls not sent (too old or first seen late,
 over a cap, switched off, over before they could be sent), for the last 24 hours, kept across restarts.
 
+#### How fast alerts reach the phone (#1431)
+
+Spec only; no handler yet. The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
+and the phone can be told from our own. The hub adds `sizeup.sent_at` to the payload (unix seconds with milliseconds,
+taken just before each send). An alert without it is never reported.
+
+`PUT /api/v1/me/alert-times`, every member: `clock_offset` (the phone's clock minus the hub's `server_time`, seconds)
+and `items`, 1 to 20 of:
+
+| Field | What it is |
+|---|---|
+| `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
+| `sent_at` | as the payload said, on the hub's clock |
+| `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
+| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, phone's clock |
+
+- **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
+  and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
+  not mean the alert did not arrive.
+- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. There is none for an alert
+  cleared or replaced (a later `rev`) before the app ran, so what is reported leans to alerts left unread. Null does not
+  mean the alert did not arrive.
+
+**Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
+an answer or duty. One item holds all the phone has for a `push_id` and `rev`. What could not be sent is tried again
+later, and dropped after a day.
+
+**The hub** answers 204, whatever it did with the items. It finds an item by the phone, `push_id`, `rev` and `sent_at` in
+its own log of sends (one row per send, with the kind and the level as sent, kept 2 days), as a retry keeps the `rev`
+and has a new `sent_at`. It drops an item it doesn't find, one of a drill or a test, and one with neither time or a time
+that makes no sense once `clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time
+up to 2 s before counts as `sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each
+send counts once, also across a restart.
+
+**Kept, 30 days:** the alert's kind, the times, its level and the app's version (of the sign-in). Not the person,
+the device, the title, the address or the incident. Admins read it on Health: median and slowest per kind, `received_at`
+and `delivered_at` apart, as they do not mean the same.
+
+**Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
+that does not see the flag in `GET /api/v1/meta` sends nothing.
+
 ### 4.4 Device push: as built (#563)
 
 The hub side of 4.3 is `sizeup/push/`, started from #656 by @bentdoug. It is idle until ALL of: the app's sign-in is
@@ -1544,7 +1588,7 @@ straight-line estimate.
 ### 6.2 Location from the rig choice (#1380)
 
 Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
-rig, stands for the rig as a tied phone does (6.1). The console's marker for people on the way is not built yet.
+rig, stands for the rig as a tied phone does (6.1). The console's maps draw people on the way too (below).
 
 **Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
 the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
@@ -1667,11 +1711,13 @@ choice no longer stands, `my_rig` is null and the position answer is `share` fal
 **People on the way, for the map.** `GET /api/v1/rigs` gains `people`, a list of its own, **never among `items`**:
 the person (name, callsign), the rig they are getting, the call, the firehouse, `on_way` or `at_firehouse`, and for
 `on_way` the place and when it was true. Stale after 60 s; off the list after 300 s without a fix. `rev` covers it. The
-console's map gets the same list in the answer it already reads for live rig places, only while the feature is on; its
-marker is a person's, not a unit's.
+console's maps get the same list from `GET /api/cad/rigs/people` (only while the feature is on; a signed-in, active
+person), never in the state push, which everyone shares; asked every 5 s while a map is on screen. Its marker is a
+person's, not a unit's, with a "People to the firehouse" switch in the map's Layers, on by default.
 
 **Following changes.** Nothing new on the change stream or in the change log: a map on screen already asks for
-`/api/v1/rigs` every 5 s with `If-None-Match`, and nothing else shows these people. The phone sharing learns its phase
+`/api/v1/rigs` every 5 s with `If-None-Match` (the console: `/api/cad/rigs/people`), and nothing else shows these
+people. The phone sharing learns its phase
 from each position answer, and from the snapshot it reads anyway.
 
 **No effect on dispatch.** A place of someone `on_way`, `at_firehouse` or `left` is held apart from `Cad.positions`
@@ -2289,6 +2335,41 @@ name), for every account with the `read` role, the person taken from the token.
   drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
   again.
 
+**A notice that stays up.** Some notices say how long something is out: a building's alarm offline until 18:00, on
+test, or offline with no end given. The county closes its event at once; the hub keeps the notice up.
+
+- **While it is up** the event keeps `notice: true` and stays in the open list, though the county has closed it. It can
+  be acknowledged as any open notice can (a closed one still answers 409 `call_closed`).
+- **`notice_info`** (`schemas/NoticeInfo.yaml`), on the notice: `what`, `title`, `until_at`, `open_ended`. `until_at` is
+  epoch seconds on the hub's clock, as the other times, or null with `open_ended` true. Show `title` as the event's
+  title. It is absent on a notice that says nothing of this kind, and is dropped when the notice ends or becomes a call.
+- **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
+  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. One whose address is only a street
+  or a crossing is a street notice (below); one about the department (another's rigs covering) is on no other event.
+- **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
+  notice and of each event at that building, and the change stream announces them.
+- **The same in every answer** that carries an incident: the list, the snapshot, the detail.
+- **No alert changes.** A notice's alerts stay quiet, a changed time sends none, and the county's comment is in no push.
+
+**A street notice** (#1437): a road closed, a water main, work in the road; its address is a street or a crossing.
+
+- **On the same street**: in `place_notices` of each open event on that street, with `why: street` (`building`, or left
+  out, for one at the same building). A crossing counts for both its streets.
+- **On the way**: `route_notices` (`schemas/RouteNotice.yaml`) of an open event has each street notice on the likely
+  route of a rig going to it, with `units`, those rigs. One already in `place_notices` is not repeated.
+- **Who sees which.** Everyone sees `place_notices`. One in `route_notices` is shown only when the rig the person picked,
+  or with none picked the rig or car they are tied to, is in its `units`. So with no rig there is none, and a pick shows
+  it without a new read. Nobody has one for the way in their own car.
+- **A chief's "to the scene"** is their car responding: its route counts as any rig's. It starts from where the car or
+  the chief's shared location is; with neither there is no route, and only the notices of the street show.
+- **`place`**: where it is, in a few words, as "Road closed until 18:00" alone says too little on a call elsewhere. Left
+  out when it is not known. A notice that can't be put on the map is on no route.
+- **Changes.** A rig's notice goes when it has passed it, is on location or is off the call, and does not come back by
+  itself on the same trip. Only a changed list moves the event's `rev`, never a rig's movement alone.
+- **It informs only**: no route, recommendation or alert changes by it.
+  It is read only where comments already are.
+- **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
@@ -2515,7 +2596,8 @@ dispatch, keys no transmitter and raises no push.
   (`too_late`, `call_over`). An automatic answer (`auto`) puts nothing on. An answer from the lock screen is by hand and
   does.
 - **Not moved.** A unit on another open call stays there (`busy`); this call's chronology says the person answered and
-  the unit is still on the other. A rig only assumed by the full department rule may be taken, as by anyone.
+  the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
+  may be taken, as by anyone.
 - **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
   status until that phone is `in_rig`. A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
@@ -2523,14 +2605,18 @@ dispatch, keys no transmitter and raises no push.
   puts it back on this call (`removed`).
 
 **The mark.** An assignment the app made has a row in `cad.sqlite`: `app_units (assignment_id INTEGER PRIMARY KEY,
-person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null:
-`app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
+person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null and
+the assignment has no en route or on location time: `app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
 already on the call gets none.
 
 `confirmed_at` is set once, never cleared, by exactly what makes an assumed rig firm (`Store._firm`): a status from
 the county, the radio or the console, the county listing or a page naming the unit, a person adding it or sending it
 back. Also by the person's own word that they are in that rig and out (`in_rig`). The app's own first write, the car's
 Responding and the rig's Dispatched, does not set it.
+
+The mark goes with the unit's assignment when that gets a new row: an undo of an automatic close or release that puts
+the unit back, and two events merged (where the unit was on both and anything but the app had said so of either, the one
+kept is confirmed). The row stays after the unit is released, so `app_only()` answers for cleared assignments too.
 
 The radio's "returning" takes a chief's car, and any app-put unit, off like any other; the app's own Responding is only
 never the evidence for the quarters and way-back rules.
@@ -2543,9 +2629,12 @@ hasn't closed.
 
 - **The automatic close does not count it.** To the close it is as if the unit were not on the call: no waiting, no
   "close?". Closing the call, by hand or by itself, releases it like any unit.
-- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), as Cancelled enroute,
-  source "app answer". A confirmed one is never taken off by an answer, nor is a unit that was on the call before the
-  answer. "Arrived" changes no status.
+- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), source "app answer":
+  a unit that was Responding as Cancelled enroute; a rig that never left (still Dispatched as the app put it on, with no
+  time) goes back to the status it had before. Not while somebody else's standing answer asks for that unit. The
+  department's placeholder that only the app's Responding released goes back on the call with it. A confirmed one is
+  never taken off by an answer, nor is a unit that was on the call before the answer. "Arrived" changes no status and
+  takes nothing off, whatever destination it names.
 - **For the rest of the CAD it is a unit on the call:** busy to recommendations, on for the full department rule (which
   neither adds it twice nor removes it) and for a pair's swap.
 

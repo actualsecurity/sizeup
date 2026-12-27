@@ -507,7 +507,10 @@ class FakeStation:
 
 
 def test_hub_dispatch_voice_comes_from_the_station_and_falls_back_to_text_without_it(tmp_path, monkeypatch):
-    hub = HubRun(hub_cfg(tmp_path, cloud_offline_s=1.0))
+    # While the station is there, a long silence allowed: connected is "polling, or heard in the last offline_s", and on
+    # a busy machine the fake can be over a second between two polls (answered "offline": text only). Shortened below,
+    # once it has stopped.
+    hub = HubRun(hub_cfg(tmp_path, cloud_offline_s=60.0))
     fake = FakeStation(hub.url)
     try:
         c = hub.app.cad
@@ -538,10 +541,13 @@ def test_hub_dispatch_voice_comes_from_the_station_and_falls_back_to_text_withou
         # No station at all: at once, text only, "station offline"; switches refused with the reason.
         fake.stop.set()
         fake.thread.join(10)
-        assert wait(lambda: not hub.app.hub.connected(), 5)
-        t0 = time.time()
+        assert not fake.thread.is_alive()
+        monkeypatch.setattr(hub.app.hub, "offline_s", 1.0)
+        assert wait(lambda: not hub.app.hub.connected(), 10)
+        asked, put = [], hub.app.hub.jobs.put                                # "at once": no job put, so none waited on
+        monkeypatch.setattr(hub.app.hub.jobs, "put", lambda *a, **kw: (asked.append(a[0]), put(*a, **kw))[1])
         p3 = call(hub.url + f"/api/cad/incident/{inc['id']}/preview", "POST", dict(body, remarks="three cars"), token=None)[1]
-        assert p3["audio_url"] is None and time.time() - t0 < 1.0
+        assert p3["audio_url"] is None and asked == []
         assert p3["audio_note"].startswith("Voice unavailable — station offline")
         code, err = call(hub.url + "/api/mode", "POST", {"mode": "FG1"}, token=None)
         assert code == 400 and "offline" in err["error"]

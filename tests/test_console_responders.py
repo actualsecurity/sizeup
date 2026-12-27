@@ -34,7 +34,7 @@ class Console:
             make_responders(hub_cfg(tmp_path), hub.app, Switches(lambda: True, lambda: on), log=lambda m: None)
             self.r = self.cad.responders.responders
             self.r.places = lambda: [SITE]
-            self.r.rigs.may = lambda person: True               # an officer: asked which house and rig
+            self.r.rigs.asked = lambda person: (True, None)    # an officer: asked which house and rig
 
     def headers(self, email):
         return {"Cf-Access-Jwt-Assertion": jwt(self.keys[0], email=email)}

@@ -48,6 +48,8 @@ window.MapLayers = (() => {
   const POLL_MS = 60000, CAM_REFRESH_MS = 10000, THUMB_REFRESH_MS = 60000;
   const NEAR_KM = 1.5, NEAR_N = 3;
   const LAYERS = [      // key, label, from 511NY?, min zoom, default on
+    // onway.js, cadmap.js (#1405); only on a hub that has them (optional: else no row at all)
+    { key: "onway", label: "People to the firehouse", feed: false, minzoom: 0, on: true, plugin: "OnWay", optional: true },
     { key: "cameras", label: "Cameras", feed: true, minzoom: 0, on: true },
     { key: "incidents", label: "Incidents & closures", feed: true, minzoom: 0, on: true },
     { key: "signs", label: "Message signs", feed: true, minzoom: 11, on: false },
@@ -474,6 +476,7 @@ window.MapLayers = (() => {
     refresh() {
       this.applyVisibility();
       for (const g of this.groups) { try { if (g.refresh) g.refresh(); } catch (e) { console.error(e); } }
+      if (window.OnWay) OnWay.changed();
       if (!this.panel.hidden) this.renderPanel();
     }
 
@@ -523,6 +526,7 @@ window.MapLayers = (() => {
       const list = h("div", "ml-list");
       for (const l of LAYERS) {
         const ok = available(d, l) && !(l.sub && !this.on(l.sub));
+        if (l.optional && !ok) continue;
         const lab = h("label", "check" + (l.sub ? " ml-sub" : ""));
         const cb = h("input");
         cb.type = "checkbox";
