@@ -71,7 +71,7 @@ from sizeup import janitor, logscrub, sttroute, tz
 from sizeup.cad import Cad
 from sizeup.cad.alarms import STUCK_WITHIN_S
 from sizeup.cad.api import CadApi
-from sizeup.dispatch import parse, split_joined
+from sizeup.dispatch import parse, rejoin, split_joined
 from sizeup.incidents import SPLIT_PAGE_S, IncidentStore, Traffic
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
                               pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
@@ -505,6 +505,10 @@ class App:
         gaz = _take_warm("gaz", cfg)
         self.gaz = gaz if gaz is not None else self._load_gazetteer()
         _mark("gazetteer")
+        if self.gaz is not None:           # a town that is also a street of ours needs saying outright (dispatch.py)
+            from sizeup.dispatch import set_local_streets
+            streets = self.gaz.streets_by_town()
+            set_local_streets(n for t in ("Port Chester", "Rye Brook", "Rye") for n in streets.get(t, ()))
         self.keep_s = cfg.keep_hours * 3600
         self._lock = threading.Lock()
         self.storage: dict | None = None
@@ -2969,11 +2973,24 @@ class App:
                 st = self._fm_live[label] = {"since": since}
                 self.live.fm_open(label, since)
 
+    def _rejoined(self, raw: str) -> str:
+        """A house number said twice and run together ("3003 000"), read as the one the map has (dispatch.rejoin)."""
+        gaz = getattr(self, "gaz", None)
+        if gaz is None:
+            return raw
+        try:
+            from sizeup.geo.pagegeo import page_house_exists
+            return rejoin(raw, page_house_exists(gaz, raw, ("Port Chester", "Rye Brook")))
+        except Exception as e:  # noqa: BLE001 - the page as heard
+            log(f"page: house number: {type(e).__name__}")
+            return raw
+
     def _dispatch(self, raw: str):
         cad = getattr(self, "cad", None)              # the location qualifiers as said (Settings > Lists): the CAD's
         quals = cad.lists.qualifier_phrases() if cad is not None and getattr(cad, "lists", None) is not None else None
-        d = parse(raw, self.cfg.unit_departments, quals) if raw else None
-        if d is not None:  # units dispatched name their department ("Engine 61" -> Port Chester FD)
+        d = parse(self._rejoined(raw), self.cfg.unit_departments, quals) if raw else None
+        if d is not None:
+            d.text = raw  # units dispatched name their department ("Engine 61" -> Port Chester FD)
             # "Engine 6158": Engine 61 and Engine 58 run together, split when the roster has both
             d.units = split_joined(d.units, self.cfg.unit_departments)
             named = list(d.units)   # said with the word ("Engine 61"): these name a department

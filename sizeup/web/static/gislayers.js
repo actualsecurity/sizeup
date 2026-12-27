@@ -348,12 +348,13 @@ window.GisLayers = (() => {
         if (this.map.getZoom() < (l.minzoom || 0)) continue;
         const b = this.map.getBounds();
         const w = b.getWest(), s = b.getSouth(), e = b.getEast(), n = b.getNorth();
-        const t = this.tiles[l.key] || (this.tiles[l.key] = { box: null, seq: 0 });
+        const t = this.tiles[l.key] || (this.tiles[l.key] = { box: null, seq: 0, rev: l.rev });
+        if (t.rev !== l.rev) { t.rev = l.rev; t.box = null; }     // changed on the hub (our own buildings, #1181): again
         if (t.box && w >= t.box[0] && s >= t.box[1] && e <= t.box[2] && n <= t.box[3]) continue;
         const dx = (e - w) * PAD, dy = (n - s) * PAD;
         const box = [w - dx, s - dy, e + dx, n + dy].map((x) => Math.round(x * 1e5) / 1e5);
         const seq = ++t.seq;
-        fetch(`/api/cad/gis/${encodeURIComponent(l.key)}?bbox=${box.join(",")}`, { credentials: "same-origin" })
+        fetch(`/api/cad/gis/${encodeURIComponent(l.key)}?bbox=${box.join(",")}&rev=${encodeURIComponent(l.rev)}`, { credentials: "same-origin" })
           .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
           .then((d) => {
             if (seq !== t.seq) return;

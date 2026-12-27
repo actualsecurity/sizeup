@@ -1336,8 +1336,10 @@ other value is 404, and the app can use `lat` and `lon`.
 - **Which building it was** (`building` of `GET /api/v1/site`): `match` (`address`, `inside`, `nearest`, `none`), its
   `outline` to draw before anything is saved, and `choices`: the building found, and "Not on the map". An add may name
   one in `site.choice`. With none named, the building found is taken; a point in no outline is filed by its spot alone,
-  never under the nearest building's address. A point moved from the app stays filed where it was. A choice the hub no
-  longer offers there is 409 `building_changed`. The
+  never under the nearest building's address. A point moved from the app stays filed where it was. An addition can wait on a
+  phone for days: a choice made before our buildings changed (#1181) still files under that building after an edit, a
+  merge into another or an undo. One whose building was split or retired, or that the hub cannot tie to one building, is
+  409 `building_changed`. The
   outlines are read in one place (`sizeup/cad/buildings.py`), where our own buildings (#1181) go.
 - **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
   lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
@@ -1423,7 +1425,7 @@ its own).**
 | `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
 | `PUT /api/v1/me/rig/position` | my rig's newest fixes; the answer says whether to go on |
 | `PUT /api/v1/me/rig/phone` | use this phone for my rig, or "not in the rig" |
-| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392, spec only) |
+| `DELETE /api/v1/me/rig/phone` | stop using a phone for my rig (#1392) |
 | `GET /api/v1/rigs` | where each unit is now, live or estimated |
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
@@ -1468,7 +1470,7 @@ turned on, with 5 s of margin. An earlier one,
 such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the times of the
 last tap and of the switch, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
 
-**Taking the phone off (#1392, spec only).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
+**Taking the phone off (#1392).** "Not in the rig" is for one call. `DELETE /api/v1/me/rig/phone` leaves
 my rig with no phone, at any time, on a call or not, whether the Settings switch is on or off. From the chosen phone it
 takes that one off; from another phone of the same person it takes the chosen one off (a lost or old phone). The place
 it gave goes at once, and so does everything the hub noted of it being at the firehouse: a phone chosen later, the same

@@ -163,6 +163,7 @@ ROUTES: list[Route] = [
     # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
+    Route("DELETE", "/api/v1/me/rig/phone", rigs.delete_phone, "device", "rigs", "read"),
     Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
     # site documents (#1256): the "documents" flag, off until proven; the list is in the size-up, with the same flag
     Route("GET", "/api/v1/documents/{id}/file", reads.document_file, "device", "documents", "read"),

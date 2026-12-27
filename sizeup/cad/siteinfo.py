@@ -34,6 +34,10 @@ POINTS_A_DAY = 200                                   # ... and points added
 UPLOAD_READ_S, UPLOAD_GRACE_S, UPLOAD_PACE = 30.0, 60.0, 8 * 1024
 ID = re.compile(r"[0-9]{1,9}")
 SPOT = "point"                                       # the choice "not on the map"
+
+
+def _choice_id(ref: str | None, bldg_key: str) -> str:
+    return "b" + hashlib.sha256(f"{ref}|{bldg_key}".encode()).hexdigest()[:16]
 # App uploads arriving at once (each to a file on disk, one a person), and the one that is in memory being checked and
 # stored. The console's own two upload slots (preplan_docs.UPLOADS) are never taken.
 RECEIVING = 4
@@ -214,13 +218,29 @@ class SiteInfo:
                      "addr_key": row["addr_key"] if row else None, "label": row["addr_label"] if row else ""}
         return {**found, "lat": lat, "lon": lon}
 
+    def _successor(self, choice: str, found: dict) -> dict | None:
+        """A choice made before our buildings changed (#1181: an addition can wait days on a phone): the building it
+        named, when that is still one building (edited, merged into, or back after an undo); None for one that was split
+        or retired, or anything else (409: never filed under another)."""
+        own = self.cad.own_buildings
+        named = [r for r, refs, keys in own.heirs(found["lat"], found["lon"])
+                 if any(_choice_id(ref, key) == choice for ref in refs for key in keys)]
+        standing = [r for r in named if r["state"] in ("live", "provisional", "retired")]
+        if standing:
+            if len(standing) != 1 or standing[0]["state"] == "retired":
+                return None
+            return own.as_found(standing[0], found)
+        ref = str(found["ref"] or "")
+        if any(r["state"] in ("undone", "released") and own.stood_over(r, ref) for r in named):
+            return found
+        return None
+
     @staticmethod
     def _choices(found: dict) -> list[dict]:
         """Where something added here can be filed: the building found, when there is one, or by the spot alone."""
         out = []
         if found["ref"] or found["bldg_key"]:
-            what = f"{found['ref']}|{found['bldg_key']}".encode()
-            out.append({"id": "b" + hashlib.sha256(what).hexdigest()[:16],
+            out.append({"id": _choice_id(found["ref"], found["bldg_key"]),
                         "label": found["label"] or "Building with no address", "spot": False})
         return [*out, {"id": SPOT, "label": "Not on the map", "spot": True}]
 
@@ -232,7 +252,9 @@ class SiteInfo:
         choices = self._choices(found)
         choice = ref.get("choice")
         if choice is not None and choice not in [c["id"] for c in choices]:
-            raise Refusal(409, "building_changed", "the building there is not as it was: read it again")
+            found = self._successor(str(choice), found)
+            if found is None:
+                raise Refusal(409, "building_changed", "the building there is not as it was: read it again")
         spot = choice == SPOT or (choice is None and (found["match"] == "nearest" or len(choices) == 1))
         at = {"lat": found["lat"], "lon": found["lon"], "spot": spot, "asked": choice == SPOT}
         if spot:
@@ -289,7 +311,8 @@ class SiteInfo:
         points = documents = None
         try:
             rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"]) if preplan.can_see(p, who["may"])])
-            points = [self._point(who, p, not (at["bldg_key"] and pp.addrkey.same_building(p["bldg_key"], at["bldg_key"])))
+            points = [self._point(who, p, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], p["bldg_key"]))
+                                  and not p.get("here"))
                       for p in rows]
         except Exception as e:  # noqa: BLE001 - the other part still answers
             self.log(f"api v1: site points: {type(e).__name__}")
@@ -447,6 +470,10 @@ class SiteInfo:
 
     @_answered
     def upload(self, who: dict, key: str, meta: dict, data: bytes) -> dict:
+        had = self.cad.store.one("SELECT id FROM preplan_docs WHERE author = ? AND client_key = ? AND active != ?",
+                                 (who["email"], key, pd.PENDING))
+        if had:                                 # (sent again: answered whatever became of the building since)
+            return self._shown_doc(who, had["id"])
         at = self._building(meta["site"])
         body = {k: v for k, v in meta.items() if k not in ("site", "lat", "lon", "heading")}
         if "lat" in meta:

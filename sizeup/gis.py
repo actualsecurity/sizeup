@@ -677,6 +677,9 @@ class Gis:
         # on each of its writes) and .apply(key, features) -> the features as the pages get them. The cached file stays
         # the county's; the overlay is applied when served (the whole layer: the hydrants are never tiled).
         self.overlays: dict[str, object] = {}
+        # A layer read merged with our own (#1181: sizeup/cad/ownbuildings.py for "buildings"): key -> an object with
+        # .merged(features, bbox) and .layer_gen(). features() and features_in() are the merged ones; county*() are not.
+        self.merges: dict[str, object] = {}
         # The disk cache read (#251): load=False leaves it to load_cache(), which the app calls from its background
         # loader, so the CAD serves while 28 layers are parsed; until then every layer says "loading".
         self.cache_loaded = False
@@ -969,6 +972,8 @@ class Gis:
         self.rev += 1
         self.status[key]["rev"] = self.rev
         self._bytes.pop(key, None)
+        if key in self.merges:
+            self.merges[key].county_changed()
 
     # -- the disk cache --------------------------------------------------------------------------------------
 
@@ -1115,6 +1120,8 @@ class Gis:
         """The layer's rev as the pages see it: with an overlay, its generation too ("12.1763...")."""
         ov = self._over(key)
         rev = self.status[key]["rev"]
+        if key in self.merges and (ours := self.merges[key].layer_gen()):
+            return f"{rev}.{ours}"
         return f"{rev}.{ov.gen}" if ov is not None else rev
 
     def overlay_changed(self, key: str) -> None:
@@ -1157,6 +1164,8 @@ class Gis:
             if cur is not None and cur[0] == rev:
                 return cur
             feats = list(self.data[key])
+        if key in self.merges:
+            feats = self.merges[key].merged(feats)
         feats, whole = self._served(key, self._marked(key, feats, stations))
         body = json.dumps({"type": "FeatureCollection", "key": key, "rev": rev, "features": feats}, separators=(",", ":")).encode()
         cur = (rev, body, gzip.compress(body, 6))
@@ -1165,6 +1174,15 @@ class Gis:
                 self._bytes[key] = cur
         return cur
 
+    def county(self, key: str) -> list[dict]:
+        """The county's features alone, as fetched."""
+        with self._lock:
+            return list(self.data.get(key) or [])
+
+    def county_in(self, key: str, bbox) -> list[dict]:
+        with self._lock:
+            return [f for f, b in zip(self.data[key], self._boxes[key]) if b and _touches(b, bbox)]
+
     def features(self, key: str) -> list[dict]:
         """The layer's features as served ([] when it isn't loaded, or isn't configured)."""
         if key not in self.layers:
@@ -1172,6 +1190,8 @@ class Gis:
         stations = self._trains_for(key)
         with self._lock:
             feats = list(self.data.get(key) or [])
+        if key in self.merges:
+            feats = self.merges[key].merged(feats)
         return self._marked(key, feats, stations)
 
     def features_in(self, key: str, bbox) -> list[dict]:
@@ -1179,6 +1199,8 @@ class Gis:
         stations = self._trains_for(key)
         with self._lock:
             feats = [f for f, b in zip(self.data[key], self._boxes[key]) if b and _touches(b, bbox)]
+        if key in self.merges:
+            feats = self.merges[key].merged(feats, bbox)
         return self._marked(key, feats, stations)
 
     # -- HTTP -----------------------------------------------------------------------------------------------------
