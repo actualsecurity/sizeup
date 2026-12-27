@@ -2,6 +2,11 @@ type: object
 description: The firehouses, and the rigs still there to be taken.
 required: [places, rigs]
 properties:
+  from_list:
+    type: boolean
+    description: >
+      Only with the `driver_lists` feature. True: an admin gave this person a list of the rigs they drive, and `rigs`
+      holds only those of it that can be taken now, so it may be empty. Left out: false, everyone is offered all.
   places:
     type: array
     description: In the order to show them. One with no rig in `rigs` can still be gone to.
@@ -11,6 +16,7 @@ properties:
     type: array
     description: >
       The department's apparatus that is available or in quarters and on no call, or dispatched to this call and not
-      out yet; those first, spares last. Who else is getting one is in `items`.
+      out yet; those first, spares last. Who else is getting one is in `items`. For a person with a driver list
+      (`from_list`) only those on it (and the unit they are tied to), of any kind of the department's own.
     items:
       $ref: ./RigOption.yaml

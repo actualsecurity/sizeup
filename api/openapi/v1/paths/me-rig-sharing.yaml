@@ -5,7 +5,7 @@ put:
     The consent for location from the rig choice (#1380, docs/mobile-api.md section 6.2). Only on the person's own tap.
     Yes is for the phone that says it; no takes back every phone of the person and ends sharing at once. Sent again it
     changes nothing. A person who is not asked (tied to a unit, or neither a driver nor an officer) gets rig_sharing
-    null and nothing is shared. Served only with the `response_location` feature.
+    null and nothing is shared; with `chief_cars` a person tied to a chief's car is asked (section 10.3). Served only with the `response_location` feature.
   requestBody:
     required: true
     content:

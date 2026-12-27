@@ -30,7 +30,8 @@ properties:
     enum: [unasked, "on", "off"]
     description: >
       Whether this phone shares its location while its person is responding to a rig they picked (#1380). Left out for
-      a person who is not asked which rig or is tied to one, and without the `response_location` feature. unasked: ask
+      a person who is not asked which rig or is tied to one, and without the `response_location` feature. With
+      `chief_cars`, also there for a person tied to a chief's car, whose answers need it (section 10.3). unasked: ask
       once, after the first pick. Read an unknown value as off.
   dispatching:
     description: >
