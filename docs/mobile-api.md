@@ -2815,8 +2815,9 @@ these that gives one:
 It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
 `Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
 write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
-officer's unit as name and number only. It also decides which rig a person counts for on the Units page (#1441), and
-still gives no permission, location, recommendation or status. A unit retired or off the boards is passed over, and is
+officer's unit as name and number only. It also decides which rig a person counts for on the Units page: which rigs are
+manned (#1441) uses the primary unit too, so it isn't only a name to display. It still gives no permission, location,
+recommendation or status. A unit retired or off the boards is passed over, and is
 used again if restored; a deleted one is taken off every company and everyone.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and

@@ -10,8 +10,9 @@ properties:
     description: >
       The unit shown with their name (a board code, such as E99 or a chief's number), as the hub works it out: a chief
       officer's car; else their company's first rig that is not out of service (the first, if all are); else the one an
-      admin set for them; else the one their phone is tied to. It is also which rig they count for on the Units page. It
-      gives no permission, location, recommendation or status. With the `profiles` feature, left out when there is none.
+      admin set for them; else the one their phone is tied to. It is also which rig they count for on the Units page:
+      which rigs are manned (#1441) uses the primary unit too, so it isn't only a name to display. It gives no permission,
+      location, recommendation or status. With the `profiles` feature, left out when there is none.
       It can change without the person changing: a client shows what the last read said. A callsign that says the same is
       not shown twice.
   company:
