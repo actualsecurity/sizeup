@@ -1083,7 +1083,7 @@ def test_a_closed_call_is_not_sent_again_for_other_words(hub):
     hub.tick()
     hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
     hub.tick()
-    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
+    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x", quiet=True)
     hub.tick()
     hub.tick()
     assert titles(hub)[1:] == ["Call closed"]
@@ -1100,7 +1100,7 @@ def test_a_phone_still_to_be_sent_the_closing_gets_it_once_with_the_newest_words
     hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
     hub.tick()                                        # this send fails
     assert len(hub.sns.sent) == 1
-    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
+    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x", quiet=True)
     for _ in range(4):
         hub.tick(10)
     assert titles(hub)[1:] == ["Call closed"] and "14 Example St" in hub.sns.sent[-1][1]["aps"]["alert"]["body"]
