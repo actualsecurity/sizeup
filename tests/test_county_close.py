@@ -896,6 +896,71 @@ def test_unmerging_the_pcfd_card_gives_the_county_its_close_back(rig):
     assert status(rig, iid) == "closed" and on_call(rig, iid) == []
 
 
+@pytest.mark.parametrize("spell", [False, True])
+def test_a_close_that_came_while_a_pcfd_card_was_merged_in_applies_after_the_unmerge(rig, spell):
+    iid, card = merged_pcfd_card(rig)
+    county_close(rig, 600)
+    wait(rig, 300)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"] and not asks(rig, iid)
+    if spell:
+        rig.mode("pcfd")
+        rig.at(rig.clock.t - T0 + 30)
+        rig.mode("60control")
+    rig.cad.store.reopen(card, "Lt. Test")
+    restart(rig)
+    wait(rig, 300)
+    if spell:
+        assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
+    else:
+        assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+        undo(rig, iid, steps(rig, iid, "close")[0])
+        wait(rig, 300)
+        assert status(rig, iid) == "active"                  # once
+
+
+def other_card(rig, at=300) -> int:
+    rig.at(at)
+    rig.county(units=(), eid="B1", location="88 Invented Avenue", kind="NOBODYS")
+    return rig.iid("B1")
+
+
+def folds(rig, at=900):
+    """The county's B1 says A1 was the same event."""
+    rig.at(at)
+    rig.change_("B1", aliases=("A1",))
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_kept_card_is_not_folded_into_a_dismissed_one(rig, closed):
+    iid = queued_card(rig)
+    if closed:
+        county_close(rig, 100)
+    other = other_card(rig)
+    rig.cad.dismiss(other, WHO)
+    assert status(rig, other) == "dismissed"
+    folds(rig)
+    assert status(rig, iid) == "queued"
+
+
+def test_a_card_a_kept_one_folds_into_is_kept_too(rig):
+    iid = queued_card(rig)
+    rig.at(100)
+    rig.mode("60control")
+    other = other_card(rig)
+    folds(rig)
+    assert status(rig, iid) == "dismissed" and status(rig, other) == "queued"
+    county_close(rig, 1200, eid="B1")
+    assert status(rig, other) == "queued"
+
+
+def test_a_60_control_card_folds_as_before(rig):
+    iid = queued_card(rig, came="60control")
+    other = other_card(rig)
+    rig.cad.dismiss(other, WHO)
+    folds(rig)
+    assert status(rig, iid) == "dismissed"
+
+
 def pcfd_call(rig, units=("R40", "E60"), kind="ALARM/COMM") -> int:
     """Begun under PCFD (the county's dispatched time), first seen under 60 Control: tracked."""
     rig.mode("pcfd")

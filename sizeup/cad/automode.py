@@ -210,6 +210,7 @@ CREATE TABLE IF NOT EXISTS auto_possibly (     -- incidents sources.py noted "po
   PRIMARY KEY (incident_id, other_id)
 );
 -- a call that began under PCFD dispatching, or has a part that did: never the county's or a timer's
+CREATE TABLE IF NOT EXISTS auto_waiting (incident_id INTEGER PRIMARY KEY);    -- a close held back (_waited)
 CREATE TABLE IF NOT EXISTS auto_pcfd (incident_id INTEGER PRIMARY KEY);
 """
 
@@ -600,7 +601,7 @@ class AutoDispatch:
                 with self.store.tx() as db:
                     db.execute("UPDATE auto_incidents SET ended = NULL WHERE incident_id = ? AND ended = 0", (iid,))
             return
-        if not had_only and (self.store.incident(iid)["status"] == "queued"
+        if not had_only and (self.store.incident(iid)["status"] == "queued" or self.county_never(iid)
                              or (self._sure_60() and self._hold_reason(iid)[0])):
             return
         t = max((d.get("times") or {}).get("in_service") or 0.0 for d in reports)
@@ -615,6 +616,9 @@ class AutoDispatch:
         """Every run of the call is over in this report: closed (the county's close), asked (never seen open here), or,
         one that only dropped off the list, asked "no longer lists it". alone: see _close."""
         if self.county_never(iid):
+            if all(self._ended(d) for d in reports):     # not had: applied if the card is unmerged (_unapplied)
+                with self.store.tx() as db:
+                    db.execute("INSERT OR IGNORE INTO auto_waiting (incident_id) VALUES (?)", (iid,))
             return
         if not all(self._ended(d) for d in reports):
             self.on_gone(iid, self.clock(), label)
@@ -947,6 +951,7 @@ class AutoDispatch:
                 self.rel.sweep()
                 if self.rel.settled():                   # (what the station sent meanwhile goes first)
                     self._unapplied()
+                    self._waited()
                     self._asked_before()
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: automatic close: {type(e).__name__}")
@@ -977,6 +982,33 @@ class AutoDispatch:
                     self._applied(iid, [json.loads(x["data"] or "{}") for x in rows], had_only=True)
                     continue
                 self._on_feed(iid)
+            except Exception as e:  # noqa: BLE001 - one call's fault never stops the others
+                self.log(f"CAD: automatic close: {type(e).__name__}")
+
+    def _waited(self) -> None:
+        """A close that came while a PCFD card was merged in, the card since unmerged: applied now, once, as a stored
+        close is (not after a spell of PCFD dispatching)."""
+        for r in self.store.q("SELECT a.incident_id AS id FROM auto_waiting w JOIN auto_incidents a ON a.incident_id = "
+                              "w.incident_id JOIN incidents i ON i.id = a.incident_id WHERE a.tracked_at IS NOT NULL AND "
+                              "i.status IN ('pending', 'active')"):
+            iid = r["id"]
+            try:
+                if self.county_never(iid):
+                    continue
+                _, label, src = self._best(iid)
+                rows = self.store.q("SELECT data, updated_at FROM source_reports WHERE incident_id = ? AND source = ? "
+                                    "AND merged_into = ''", (iid, src))
+                reports = [json.loads(x["data"] or "{}") for x in rows]
+                with self.store.tx() as db:
+                    db.execute("DELETE FROM auto_waiting WHERE incident_id = ?", (iid,))
+                if not reports or not all(self._ended(d) for d in reports):
+                    continue
+                if any(self._pcfd_at(x["updated_at"]) or self._pcfd_since(x["updated_at"]) for x in rows):
+                    self._applied(iid, reports, had_only=True)
+                    continue
+                self._county_end(iid, reports, f"{label} · auto", label, self._seen_open(iid, src, reports[0]),
+                                 [n for d in reports for n in d.get("units") or []])
+                self._applied(iid, reports)
             except Exception as e:  # noqa: BLE001 - one call's fault never stops the others
                 self.log(f"CAD: automatic close: {type(e).__name__}")
 

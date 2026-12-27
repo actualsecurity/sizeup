@@ -3119,6 +3119,12 @@ class Sources:
                 fold = (not dismiss and mine and o["status"] in ("pending", "active")
                         and self.store.incident(iid)["status"] in ("pending", "active")
                         and DUPLICATE in self.store.lists.disposition_codes and not self._worked(old))
+            if dismiss and self._must_stay(old, data):   # never gone with nothing left of it
+                if self.store.incident(iid)["status"] not in OPEN:
+                    dismiss = False
+                    self._keep_row(old)
+                elif self.store.incident(iid)["status"] == "queued":
+                    self._keep_row(iid)                  # the card it goes into is kept in its place
             pages: list = []
             rank = self._report(source, ref)["rank"]
             with self.store.tx() as db:
@@ -3405,6 +3411,17 @@ class Sources:
         self.store.dismiss(iid, operator=label, reason=f"closed in {label}")
         self.log(f"incident sources: {label}: event {iid} dismissed (closed in the feed)")
         return True
+
+    def _kept(self, iid: int) -> bool:
+        return self.store.one("SELECT 1 AS x FROM kept_cards WHERE incident_id = ?", (iid,)) is not None
+
+    def _keep_row(self, iid: int) -> None:
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO kept_cards (incident_id) VALUES (?)", (iid,))
+
+    def _must_stay(self, iid: int, data: dict) -> bool:
+        """Kept already, or one the county's word would keep (PCFD dispatching now, or it began under it)."""
+        return self._kept(iid) or (self.keeps_card is not None and self.keeps_card(iid, data))
 
     def _keep_card(self, iid: int, data: dict, label: str) -> None:
         """A queued card the county's close and a drop-off never take off the queue (the admin, 2026-12-27): one that

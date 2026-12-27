@@ -2485,7 +2485,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     - **A call that began under PCFD dispatching is never closed or released by the county or a timer, and never asked
       about, in either mode, also once 60 Control takes over.** It began under PCFD when the event here or the county's
       dispatched time falls under it (by the dispatch mode's audit record; before any record, unknown counts as PCFD),
-      or while a card which did is merged into it (unmerged, the county may close it again). Units the county adds,
+      or while a card which did is merged into it (unmerged, the county may close it again, and a close that came meanwhile applies). Units the county adds,
       their other statuses and everything else go on as for any call; only closing, releasing and asking are left out.
     - Held open, with one line "<feed> in service 14:32:10: kept open until 18:00" and no "close?": a notification
       holding hydrants out of service (the units listed are released), and a notice whose Until is still ahead (every
@@ -2502,7 +2502,8 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
       whose county event is closed or drops off the list while PCFD dispatches, is never dismissed by the county or a
       timer, in either mode from then on. While the county has it closed, the card says "County closed 14:32": no
       "not accepted" reminder, nothing more is pushed about it, and a later event or page at the address is its own
-      (the same event shown again, or its page heard late, still joins the card). Accepted later it is a person's call:
+      (the same event shown again, or its page heard late, still joins the card). When the county folds its event into
+      another, the card goes only into one that is open (which is then kept in its place); else it stays. Accepted later it is a person's call:
       no rigs, no timers, no new alert. A card that came in under 60 Control and closes under it is dismissed as before.
     - A close the hub stored and died before applying is applied once after the restart, under the same rules; not
       after a spell of PCFD dispatching since.
