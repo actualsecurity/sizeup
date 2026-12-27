@@ -865,6 +865,7 @@ def test_an_airport_alert_ended_during_the_restart_is_told_once(hub):
     ("ended", "60 Control: alert level 1 canceled, the aircraft is on the ground", "", "Aircraft landed"),
     ("ended", "60 Control: cancel the alert, the aircraft has not landed", "", "Alert canceled"),
     ("ended", "60 Control: cancel the alert", "cancel the alert, the plane landed", "Aircraft landed"),
+    ("ended", "60 Control: cancel the alert", "Example Hose is on the ground, the plane landed", "Alert canceled"),
     ("ended", "ADS-B: left the area (41 NM out)", "", "Left the area"),
     ("ended", "ADS-B: squawk ended (now 1200)", "", "Emergency cleared"),
     ("ended", "ADS-B: no longer reported", "", "Signal lost"),
@@ -877,6 +878,29 @@ def test_an_airport_alert_ended_during_the_restart_is_told_once(hub):
 def test_how_an_airport_alert_ended_in_fixed_words(status, note, heard, says):
     at = datetime(2026, 1, 2, 17, 22, tzinfo=TZ).timestamp()
     assert sources.how_ended(status, note, at, heard) == f"{says} 17:22"
+
+
+@pytest.mark.parametrize("text,is_landed", [
+    ("the aircraft landed without incident, alert level 1 canceled", True),
+    ("alert canceled, the Citation landed", True),
+    ("alert is no longer needed, N1EX is down safely", True),
+    ("cancel the alert the plane is safely on the ground", True),
+    ("alert canceled, it's on the ground", True),
+    ("alert canceled, the aircraft has not landed", False),
+    ("alert canceled, the aircraft hasn't landed yet", False),
+    ("cancel the alert, the aircraft will be landing in five minutes", False),
+    ("cancel the alert, the aircraft is about to land", False),
+    ("cancel the alert, it will have landed by then", False),
+    ("cancel the alert once the aircraft is on the ground", False),
+    ("cancel the alert, not down safely yet", False),
+    ("cancel the alert, the other aircraft landed without incident", False),
+    ("cancel the alert, another plane landed safely, ours diverted", False),
+    ("cancel the alert, the traffic ahead has landed", False),
+    ("cancel the alert, the King Air landed safely", False),
+    ("cancel the alert, N2EX landed without incident", False),
+    ("cancel the alert, units on the ground are clearing", False)])
+def test_only_the_alerts_own_aircraft_down_is_a_landing(text, is_landed):
+    assert sources.landed(text, ["Citation", "N1EX C68A"]) is is_landed
 
 
 def test_a_dismissed_airport_alert_names_nobody_and_no_reason(hub):

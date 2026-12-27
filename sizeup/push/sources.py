@@ -21,10 +21,12 @@ from types import SimpleNamespace
 from typing import Callable
 
 from sizeup import addrunit
+from sizeup.airport_watch import other_aircraft
 from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import pagenest
 from sizeup.cad import worse
 from sizeup.cad.airport import ALERTS as airport_codes
+from sizeup.cad.airport import _norm as _airport_norm
 from sizeup.cad.airport_alerts import told as airport_told
 from sizeup.cad.alarms import held_until_clear
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING, alert_location
@@ -375,26 +377,46 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
 ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
          "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
          "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
-_LANDED = re.compile(r"\blanded (?:without|safe)|\b(?:is|has|s|aircraft|airplane|plane|jet) (?:now )?(?:landed|on the ground)\b|"
-                     r"\bdown safe|\bon the ground safe|\bsafely on the ground\b", re.I)
+# a landing said on the radio, on airport._norm() words ("hasn t"), and what makes it none, or another aircraft's
+_LANDED = re.compile(r"\blanded\b|\bdown safe|\bsafely (?:down|on the ground)\b|\bon the ground safe|"
+                     r"\b(?:is|s|aircraft|airplane|plane|jet) (?:now )?on the ground\b")
+_NOT_LANDED = re.compile(r"\b(?:not|\w+n t|never|no|nobody|yet|until|unless|once|when|if|before|as soon as|will|ll|would|should|"
+                         r"going to|about to|expect\w*)\b")
+_ANOTHERS = re.compile(r"\b(?:other|another|different|first|second|previous|traffic|ahead|behind)\b")
 
 
-def ended_code(status: str, note: str, heard: str = "") -> str:
+def landed(text: str, ours: list[str]) -> bool:
+    """Does it say that the alert's aircraft has landed? Any doubt is a no: "Alert canceled" is true all the same, and
+    the words are shown. ours: the types and callsigns the alert has for its aircraft."""
+    before: list[str] = []
+    for clause in map(_airport_norm, re.split(r"[,.;:!?]", text)):
+        m = _LANDED.search(clause)
+        near = " ".join([*before, *clause[:m.start()].split()][-8:]) if m else ""
+        if m and not (_NOT_LANDED.search(clause) or _ANOTHERS.search(near)
+                      or any(other_aircraft(x, near) for x in ours)):
+            return True
+        before += clause.split()
+    return False
+
+
+def ended_code(status: str, note: str, heard: str = "", ours: list[str] | None = None) -> str:
     """A key of ENDED, from the status and the note end() / end_id() / aircraft_cleared keep, whose own words never get
     out. heard: the last transmission on it (a note keeps only the start of one)."""
     if status != "ended":                       # (a dismissal's note is what a person typed)
         return {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}.get(status, "ended")
-    note = str(note or "").lower()
-    if note.startswith("60 control:"):
-        return "landed" if _LANDED.search(note) or _LANDED.search(heard) else "canceled"
+    note = str(note or "")
+    if note.startswith("60 Control:"):
+        said = note.removeprefix("60 Control:").strip()
+        return "landed" if landed(heard if heard.startswith(said) else said, ours or []) else "canceled"
+    note = note.lower()
     return next((code for start, code in (
         ("re-heard", "misheard"), ("ads-b: landed", "landed"), ("ads-b: left the area", "left"), ("ads-b: squawk ended", "cleared"),
         ("ads-b: emergency ended", "cleared"), ("ads-b: no longer reported", "lost")) if note.startswith(start)), "ended")
 
 
-def how_ended(status: str, note: str, at, heard: str = "") -> str:
+def how_ended(status: str, note: str, at, heard: str = "", ours: list[str] | None = None) -> str:
     """"Aircraft landed 17:22"."""
-    return f"{ENDED[ended_code(status, note, heard)]} {_hm(at)}".strip()
+    return f"{ENDED[ended_code(status, note, heard, ours)]} {_hm(at)}".strip()
 
 
 def _matter(rest: str, news: str = "") -> str:
@@ -483,7 +505,10 @@ def airport(cad, now: float, since: float) -> list[Alert]:
         r = dict(r, data=data)
         ended = r["status"] != "open"
         last = str(((data.get("snippets") or [{}])[-1]).get("text") or "")
-        body, rest, news = _airport_body(r, how_ended(r["status"], r["note"], r["outcome_at"], last) if ended else "")
+        ours = [str((data.get("alert_level") or {}).get("type") or ""),
+                *(f"{x.get('callsign') or ''} {x.get('type') or ''}" for x in data.get("aircraft") or [])]
+        how = how_ended(r["status"], r["note"], r["outcome_at"], last, [x for x in ours if x.strip()]) if ended else ""
+        body, rest, news = _airport_body(r, how)
         title = _airport_title(cad, r)
         title = _line(("DRILL: " if data.get("drill") else "") + (f"Ended: {title}" if ended else title), TITLE_MAX)
         out.append(Alert(f"aircraft:{r['id']}", "aircraft", title, body, float(told["at"] if told else r["at"]), ended,
