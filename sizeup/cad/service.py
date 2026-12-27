@@ -241,6 +241,7 @@ class Cad:
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
         self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
+        self.driver_lists = False    # the rigs a person drives (#1393): [mobile] features "driver_lists", likewise
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
         self._acks_good: dict | None = None            # the last notice_acks read, and whether reading them fails now
         self._acks_failed = False

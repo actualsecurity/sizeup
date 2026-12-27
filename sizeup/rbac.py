@@ -94,6 +94,7 @@ SECTION_TIER = {
     # people (below platform: see _users_op)
     "users": "app",
     "profiles": "app",                 # companies and titles, and whose they are (#1273): a title gives no permission
+    "driver_lists": "app",             # the rigs a person drives (#1393): offered to them, no permission
     # the hub itself
     "notify": "platform",              # push topics: a topic's name is its secret
     "alert_mutes": "platform",         # which health alerts are silenced
