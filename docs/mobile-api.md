@@ -765,8 +765,14 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
          "sound": {"critical": 1, "name": "default", "volume": 1.0},
          "interruption-level": "critical", "thread-id": "dispatch", "content-available": 1},
  "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
-            "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
+            "at": 1767225600.0, "sent_at": 1767225600.412, "expires_at": 1767226200.0, "drill": false, "test": false}}
 ```
+
+`sent_at` (optional: an older hub's payload has none) is when the hub handed that send to Amazon SNS, epoch seconds with
+milliseconds, new on every attempt. `at` is unchanged. It says nothing about delivery.
+
+**When it leaves.** The hub looks for what to send as soon as the CAD commits it (the commits of one step, and a burst,
+are read together: 0.15 s of quiet, 0.6 s at most), and once a second whether or not anything told it to.
 
 | | New alert | Change | End |
 |---|---|---|---|

@@ -3,7 +3,8 @@
 The rule: a new call, pre-alert or mayday reaches every phone that should get it, with its sound, or an admin can see
 that it did not. A duplicate is better than a miss.
 
-One thread ("push-watch") looks every TICK_S at what the CAD wrote (sources.py) and compares it with push_alerts:
+One thread ("push-watch") looks at what the CAD wrote (sources.py) and compares it with push_alerts. It is woken by
+the commit itself (the CAD connection's `watch`, sizeup/fence.py), and looks every TICK_S whether woken or not:
 
     a new alert             one outbox row for each phone that may have it
     changed, ended, again   the alert rewritten and its rows queued
@@ -49,7 +50,11 @@ DEFAULT_CHOICES = {"dispatch": "critical", "prealert": "critical", "emergency": 
                    "aircraft": "ordinary", "radio": "off"}
 RADIO_ROLES = {"viewer": "read", "dispatcher": "dispatch", "admin": "app"}   # policy min_role -> the level it needs
 MAX_PHONES = 200
-TICK_S = 1.0
+TICK_S = 1.0                                          # a look at least this often, woken or not
+# woken: the look starts once SETTLE_S has passed with no other commit, SETTLE_MAX_S after the first at the latest, so
+# the several commits of one step (a page's card, then put inside its call) are read as one, and a burst as one
+SETTLE_S = 0.15
+SETTLE_MAX_S = 0.6
 POOL = 16                                             # publishes at once ...
 RESERVED = 8                                          # ... and this many more that only an emergency may use
 BACKOFF_S = (1, 2, 5, 10, 20, 30)                     # then every 30 s, until the alert expires
@@ -160,6 +165,7 @@ class PushService:
         self._picking = threading.local()
         self._endpoint_lock = threading.RLock()        # a queued delete never removes a registration made since
         self._stop = threading.Event()
+        self._wake = threading.Event()                 # something was committed (wake)
         self._thread: threading.Thread | None = None
         self.problem = ""                              # the last thing that went wrong, for Health
         self.problem_at = 0.0
@@ -190,6 +196,7 @@ class PushService:
         own kind and need no record."""
         if self.on() and alarm["source"] != "adsb":
             self._due.append((self._due_key(alarm["id"], alarm["created_at"]), self.clock()))
+            self.wake()
 
     @staticmethod
     def _due_key(num, created_at) -> str:      # (with its time: a restored CAD gives an alarm's number out again)
@@ -398,6 +405,7 @@ class PushService:
                            "(?, ?, 'dispatch', 1, ?, ?, 'queued', ?)",
                            (alert, device_id, level, now + sources.TTL["prealert"], now))
             row = {"state": "queued", "test": level}
+            self.wake()
         state = {"sending": "queued"}.get(row["state"], row["state"])
         return {"key": key, "level": row["test"], "state": state}
 
@@ -405,11 +413,31 @@ class PushService:
 
     def start(self) -> None:
         if self._thread is None:
+            db = getattr(getattr(self.cad, "store", None), "db", None)
+            if db is not None:
+                db.watch = (sources.WATCHED, self.wake)
             self._thread = threading.Thread(target=self._run, name="push-watch", daemon=True)
             self._thread.start()
 
+    def wake(self) -> None:
+        """Look soon. Called on the writers' threads: it sets an event and nothing else (no lock of push's)."""
+        self._wake.set()
+
+    def _settle(self) -> None:
+        end = time.monotonic() + SETTLE_MAX_S
+        while not self._stop.is_set():
+            self._wake.clear()
+            left = end - time.monotonic()
+            if left <= 0 or not self._wake.wait(min(SETTLE_S, left)):
+                return
+
     def _run(self) -> None:
-        while not self._stop.wait(TICK_S):
+        while True:
+            if self._wake.wait(TICK_S):
+                self._settle()
+            if self._stop.is_set():
+                return
+            self._wake.clear()                         # before the look: a commit during it means another
             try:
                 self.tick()
             except FencedWrite:
@@ -421,6 +449,7 @@ class PushService:
         """Start nothing new, and give what is in flight a moment to record its answer (daemon threads: a slow SNS
         never holds up the shutdown; the next leader sends again what was not recorded)."""
         self._stop.set()
+        self._wake.set()
         end = time.monotonic() + wait_s
         while self._busy and time.monotonic() < end:
             time.sleep(0.02)
@@ -909,6 +938,7 @@ class PushService:
         try:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
+            view["sent_at"] = round(self.clock(), 3)   # this attempt's own, a retry's too
             self._client().publish(phone["endpoint"], payload.message(view, level, phone["env"]),
                                    payload.attributes(view, level, phone["env"], self.clock()))
         except snsmod.SnsError as e:
