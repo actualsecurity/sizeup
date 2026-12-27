@@ -468,7 +468,7 @@ def test_another_phone_already_in_that_rig_elsewhere_stops_the_offer(hub):
     assert "E60" in hub.f.positions()
     hub.at(ll=rel(hub, 5000))
     assert hub.f.offer(hub.ava, P1) is None
-    hub.at(ll=rel(hub, 3050), after=30)
+    hub.at(ll=rel(hub, 3050), after=100)                  # (as far as a car could have come)
     hub.at(ll=rel(hub, 3050), who=hub.ben, phone=P2, after=1)
     assert hub.f.offer(hub.ava, P1) == "open"
 
