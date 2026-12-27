@@ -817,9 +817,13 @@ give way to the words. This is for airport pre-alerts only: still no county comm
 aircraft's emergency squawk carries ntfy's line about it. An ending says how and when ("Aircraft landed 17:22", "Alert
 canceled 17:22", "Dismissed 17:22"), never who dismissed it or the reason typed.
 
-An open one is sent again, always silently, when something new was matched on the radio, or its aircraft, place or
-"not dispatched" changed: at most once in 60 s (another level at once). Its position, and talk with nothing matched in it, send nothing; the
-next send has the newest of both. After its end only the end is sent.
+An open one is sent again, silently, when it has something new: another level at once (a higher one sounds, as before);
+"not dispatched" gone, or new words matched on the radio, its aircraft or place, not before 5 minutes after the last sound,
+whose notification it would replace on a phone out of reach. Words go at most once in 60 s and 10 times after each sound.
+Its position, talk with nothing matched in it, and a level read back with no new fact send nothing; the next send has the
+newest of them. "Not dispatched" is not said while any call at the airport is being run. After its end only the end is
+sent. "Aircraft landed" is said only when that is what was plainly heard of the alert's own aircraft, or its ADS-B says so;
+else "Alert canceled". A pre-alert that cannot be read whole is told as "Airport pre-alert", and Health says so.
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 

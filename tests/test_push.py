@@ -1028,6 +1028,9 @@ def test_a_bad_squawk_never_costs_a_mayday(hub, column):
     mayday(hub)
     hub.tick()
     assert [t for t in titles(hub) if "MAYDAY" in t] and "not read" in hub.svc.health_row()["why"]
+    if column == "ack_at":                               # and is told in fewer words itself
+        told = [a for a in sources.alarms(hub.cad, hub.clock.t, 0) if a.kind == "aircraft"]
+        assert [(a.title, a.body) for a in told] == [("Aircraft emergency ended", "General emergency")]
 
 
 @pytest.mark.parametrize("text", ["we have smoke in the cabin and " * 12, "é日本🔥 " * 60, "🔥" * 400, 'say "again" \\ \n\t ' * 40,
