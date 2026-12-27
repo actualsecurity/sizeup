@@ -66,6 +66,8 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     svc.add_revoke_hook(lambda d: cad.rigs.free_phone(d.get("email") or "", d.get("id") or ""))
     cad.rigs.already_out = lambda: switches.allows("rig_already_out")      # a crew already out (#1401)
     cad.rigs.district = lambda: _district(app)
+    calls = CadCalls(cad.store)
+    cad.rigs.family = lambda incident: {incident, *calls.family(incident)[1]}
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")
     return svc
 

@@ -74,6 +74,7 @@ class Follow:
         self._scene: dict = {}                         # key -> a run of fixes far from the call
         self._clash: dict[str, float] = {}             # unit -> since when two phones in it are too far apart
         self._picks: tuple | None = None               # (key, {person: pick})
+        self._rigged: dict[tuple, str] = {}            # key -> the unit it was last found giving the place of
 
     # -- what is stored -------------------------------------------------------------------------------------------
 
@@ -353,6 +354,38 @@ class Follow:
         r = self.cad.store.one("SELECT lat, lon FROM incidents WHERE id = ?", (incident,))
         return [r["lon"], r["lat"]] if r and r["lat"] is not None and r["lon"] is not None else None
 
+    def _note(self, key) -> None:
+        """Keeps _rigged as this phone now stands."""
+        st = self._stand(*key)
+        with self._mem:
+            if st is not None and st.phase == "in_rig" and st.mark.get("fed"):
+                self._rigged[key] = st.unit["name"]
+            else:
+                self._rigged.pop(key, None)
+
+    def in_rig(self, unit: str, but: tuple) -> list[dict]:
+        """The places the other phones in that rig give. No phone outside it is looked at."""
+        now = self.cad.clock()
+        with self._mem:
+            held = [(k, v[0]) for k, v in self._here.items() if k != but and self._rigged.get(k) == unit]
+        out = []
+        for key, pos in held:
+            st = self._stand(*key) if now - pos["at"] <= mapview.POSITION_MAX_AGE_S else None
+            if (st is not None and st.share and st.phase == "in_rig" and st.unit["name"] == unit and st.mark.get("fed")
+                    and self._unit_share(st.unit).on):
+                out.append(pos)
+        return out
+
+    def _on_or_out(self, st: Stand) -> bool:
+        """Is the picked rig on this call now, or already out? Else a yes would wait and place it later, wherever the
+        phone was when it was said."""
+        cards = self._family(st.incident)
+        marks = ",".join("?" * len(cards))
+        if self.cad.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL AND "
+                              f"a.incident_id IN ({marks}) AND NOT {assumed('a')}", (st.unit["id"], *cards)):
+            return True
+        return st.unit["status"] in rig.OUT_CODES or self._unit_share(st.unit).on
+
     def offer(self, person: str, device: str) -> str | None:
         if not self.rigs.already_out():
             return None
@@ -361,7 +394,7 @@ class Follow:
             return None
         with self._mem:
             got = self._here.get((person, device))
-        if got is None:
+        if got is None or not self._on_or_out(st):
             return None
         return self.rigs.offer((person, device), person, st.unit, got[0], self._ll(st.incident),
                                self._family(st.incident))
@@ -377,6 +410,7 @@ class Follow:
             _into_rig(mark, self._runs.counts(mark, None), now)
             mark["fed"] = self._unit_share(st.unit).on
             self._save((person, device), mark)
+            self._note((person, device))
 
     # -- fixes in -------------------------------------------------------------------------------------------------
 
@@ -424,6 +458,7 @@ class Follow:
             self._jump.pop(key, None)
             self._here[key] = (pos, now)
         self._advance(key, st, pos, not_before)
+        self._note(key)
         st = self._stand(person, device)
         if st is None:
             self._drop(lambda who: who == key)
@@ -661,6 +696,7 @@ class Follow:
                 del self._here[key]
                 self._jump.pop(key, None)
                 self._scene.pop(key, None)
+                self._rigged.pop(key, None)
         self._runs.drop(whose)
         self.rigs._forget_out(whose)
 

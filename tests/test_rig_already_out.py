@@ -376,3 +376,124 @@ def test_the_flag_is_off_unless_named_and_needs_rigs(tmp_path):
         else:
             with pytest.raises(config.ConfigError, match='needs "rigs"'):
                 config.load(f)
+
+
+# -- review of #1401 --------------------------------------------------------------------------------------------------
+
+
+def automatic(hub, left):
+    """Their automatic duty at headquarters, as the hub holds it; `left`: when the phone left it, or None."""
+    f = next(f for f in hub.cad.firehouses if f["name"] == "PCFD Headquarters")
+    now = hub.clock()
+    record = {"since": now - 3600, "until": now + 3600, "changed": now, "left": left,
+              "place": {"id": f.get("id") or f["name"], "name": f["name"]}}
+    hub.r._auto_of = lambda person: record
+
+
+@pytest.mark.parametrize("left, counts", [(None, True), (1.0, False)])
+def test_automatic_duty_they_have_left_is_not_at_the_firehouse(hub, left, counts):
+    started(hub)
+    automatic(hub, left)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for metres in (300, 500, 700):
+        hub.at(ll=rel(hub, metres))
+    assert (hub.mine()["phase"] == "in_rig") is counts and bool(hub.f.positions()) is counts
+
+
+def test_on_duty_from_kilometres_away_moving_off_counts_nothing(cad):
+    c, clock = cad
+    on_duty(c)
+    call(c, "E60")
+    out(c)
+    for i in range(8):                                  # 4 km out and going farther
+        assert send(c, clock, north(house(c), 4000 + 150 * i)) == "not_at_station"
+    assert not shown(c)
+
+
+def test_no_offer_and_no_yes_before_the_unit_is_on_the_call_or_out(hub):
+    inc = started(hub, "E61")                           # picked E60, which is not on it
+    hub.at(ll=rel(hub, 9000))
+    assert hub.f.offer(hub.ava, P1) is None and "in_rig_offer" not in hub.mine()
+    hub.f.say_already_out(hub.ava, P1)
+    hub.cad.dispatch(inc["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.at(ll=rel(hub, 9000))
+    assert hub.f.positions() == {} and hub.mine()["phase"] == "on_way"
+    assert hub.f.offer(hub.ava, P1) == "open"           # on it now
+
+
+def test_offered_before_dispatch_when_the_unit_is_already_out(hub):
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OA"})
+    hub.clock.t += 60
+    started(hub, "E61")
+    hub.at(ll=rel(hub, 3000))
+    assert hub.f.offer(hub.ava, P1) == "ask"
+
+
+def statements(hub, fn):
+    seen = []
+    dbs = (hub.cad.store.db, hub.mdb.db)
+    for db in dbs:
+        db.set_trace_callback(seen.append)
+    try:
+        fn()
+    finally:
+        for db in dbs:
+            db.set_trace_callback(None)
+    return len(seen)
+
+
+def test_an_offer_costs_the_same_whoever_else_is_sharing(hub):
+    inc = started(hub)
+    hub.at(ll=rel(hub, 3000))
+    look = lambda: hub.f.offer(hub.ava, P1)
+    look()                                              # (what is cached until something changes: read)
+    alone = statements(hub, look)
+    hub.yes(who=hub.ben, phone=P2)
+    hub.pick(inc, unit="L31", who=hub.ben, phone=P2)
+    hub.at(ll=rel(hub, 3000), who=hub.ben, phone=P2)
+    for n in range(30):                                 # thirty more phones with a place held
+        hub.f._here[(f"{1000 + n}", f"phone-{n}")] = hub.f._here[(hub.ben, P2)]
+    look()
+    assert statements(hub, look) <= alone + 2           # (the clock may cross a minute)
+
+
+def test_another_phone_already_in_that_rig_elsewhere_stops_the_offer(hub):
+    inc = started(hub)
+    hub.yes(who=hub.ben, phone=P2)
+    hub.pick(inc, who=hub.ben, phone=P2)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.at(ll=rel(hub, 3000), who=hub.ben, phone=P2)
+    hub.f.say_already_out(hub.ben, P2)
+    assert "E60" in hub.f.positions()
+    hub.at(ll=rel(hub, 5000))
+    assert hub.f.offer(hub.ava, P1) is None
+    hub.at(ll=rel(hub, 3050), after=30)
+    hub.at(ll=rel(hub, 3050), who=hub.ben, phone=P2, after=1)
+    assert hub.f.offer(hub.ava, P1) == "open"
+
+
+@pytest.mark.parametrize("how", ["aged", "share_over"])
+def test_a_place_no_longer_of_use_goes_without_another_fix(cad, how):
+    c, clock = cad
+    call(c, "E60")
+    send(c, clock, OUT)
+    assert c.rigs._unseen
+    if how == "aged":
+        clock.t += 90
+        c.rigs.positions()
+    else:
+        c.unit_status(uid(c, "E60"), {"status": "AQ"})
+        assert c.rigs.offer_tied(RIG, TAB) is None
+    assert not c.rigs._unseen
+
+
+def test_a_move_between_two_cards_of_one_call_is_not_already_out(cad):
+    c, clock = cad
+    first = call(c, "E60")
+    out(c)
+    clock.t += 60
+    second = call(c, "E60")
+    c.rigs.family = lambda iid: {first["id"], second["id"]}
+    send(c, clock, OUT)
+    assert c.rigs.offer_tied(RIG, TAB) == "open"

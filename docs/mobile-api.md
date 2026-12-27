@@ -1691,6 +1691,7 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_YES_M` | 1 km | a yes given before the rig was out: from both its station and the call |
 | `FOLLOW_NEAR_M` | 15 km | #1401: a yes without the firehouse, from the call or from the district |
 | `FOLLOW_MOVED_M` | 100 m | #1401: on duty at the firehouse, how much farther from it the second fix is |
+| `FOLLOW_DUTY_FROM_M` | 1 km | #1401: on duty at the firehouse, how near it the moving off is first seen |
 | `FOLLOW_DUTY_LEFT_S` | 15 min | #1401: a duty with less than this left doesn't count |
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
@@ -1706,9 +1707,11 @@ never moves a rig.
 with all it asks (sharing `on`, a standing "to station" answer with that rig). It goes on with the update that brings
 it. No new route, phase or stored state: one optional field in what the app reads and one in what it says.
 
-**Who it is about.** The phone that may stand for the rig (the tie's chosen one, or the choice's), while the unit has a
-pick or a share on an open call, when that phone has not been seen at the firehouse in it and no "Not in the rig"
-stands. A choice's phone is then `on_way`, or `at_firehouse` by an `arrived` answer.
+**Who it is about.** The phone that may stand for the rig (the tie's chosen one, or the choice's), while the unit is
+**on this call or already out** (on another call, on its way back, "out at" or "enroute to"), when that phone has not
+been seen at the firehouse in it and no "Not in the rig" stands. A choice's phone is then `on_way`, or `at_firehouse`
+by an `arrived` answer. A picked rig that is neither is offered nothing: a yes would wait, and put the rig wherever the
+phone was when it was said once the rig is dispatched.
 
 **`in_rig_offer`**, optional in `my_rig` and in a position answer:
 
@@ -1740,9 +1743,10 @@ No answer is the same. Either way the firehouse rule goes on as before.
 
 **On duty at the rig's own firehouse** (any of ours for a rig without one) stands for having been seen there. Read from
 the person's duty as the hub already has it (on, and where they said), not one ended or with under 15 minutes left;
-nothing new is kept. Duty alone never moves a rig: the phone counts by itself only when, after the unit's en route time
+nothing new is kept. An automatic duty they have left (it stands a while after) does not count. Duty alone never moves a rig: the phone counts by itself only when, after the unit's en route time
 and at most 3 minutes after it, fixes within the 15 km get farther from the firehouse one after the other, over at
-least 5 s, the last at least 100 m (`FOLLOW_MOVED_M`, plus their accuracies) farther than the first. A phone standing still, or coming toward the firehouse,
+least 5 s, the last at least 100 m (`FOLLOW_MOVED_M`, plus their accuracies) farther than the first. The first of them is within 1 km of that firehouse
+(`FOLLOW_DUTY_FROM_M`), however the duty was set. A phone standing still, or coming toward the firehouse,
 never does. The app then says "You're in <rig>" with **Not in the rig**, as for any finding of the hub's own. Until
 then it is offered as the table says (`open`, or `ask` when the unit was already out).
 

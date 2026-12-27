@@ -81,6 +81,7 @@ FOLLOW_APART_M = 300.0            # two phones in one rig too far apart
 FOLLOW_SCENE_M = 500.0            # from the call with the rig on scene
 FOLLOW_NEAR_M = 15_000.0             # already out (#1401): a yes counts this near the call or the district, no farther
 FOLLOW_MOVED_M = 100.0               # ... on duty at the firehouse: it counts once this much farther from it
+FOLLOW_DUTY_FROM_M = 1000.0          # ... moving off on duty is seen from this near the firehouse only
 FOLLOW_DUTY_LEFT_S = 900.0           # ... a duty with less than this left doesn't count
 OUT_CODES = ("OA", "ET")             # ... "out at", "enroute to": the unit was out before it was put on the call
 FOLLOW_YES_M = 1000.0             # a yes given before the rig was out: from both its station and the call
@@ -234,6 +235,7 @@ class Rigs:
         self.already_out = lambda: False                    # the `rig_already_out` feature
         self.duty = lambda person: None                     # their duty {on, until, place}
         self.district = lambda: []                          # the boundaries around us, GeoJSON geometries
+        self.family = lambda incident: {incident}           # every card of that call
         self._unseen: dict[str, tuple] = {}                 # unit -> (fix, email, device) of a phone not counted: served
         self._asking: dict[tuple, float] = {}               # (email or person, device, unit) -> first "ask"
         self._moving: dict[tuple, tuple] = {}               # key -> (*who, at, metres, start metres, slack)
@@ -635,13 +637,13 @@ class Rigs:
 
     def duty_at(self, person: str, u: dict) -> str | None:
         """"here": on duty at this rig's firehouse (any of ours for a rig without one), "elsewhere": on duty, not
-        there; None: not on duty, or not for long enough to count."""
+        there; None: not on duty, not for long enough to count, or automatic and they have left."""
         try:
             d = self.duty(person)
         except Exception as e:  # noqa: BLE001 - duty never costs a fix or a snapshot
             self.cad.log(f"rigs: duty: {type(e).__name__}")
             return None
-        if not d or not d["on"] or (d["until"] is not None and d["until"] - self.cad.clock() < FOLLOW_DUTY_LEFT_S):
+        if not d or not d["on"] or d.get("left") or (d["until"] is not None and d["until"] - self.cad.clock() < FOLLOW_DUTY_LEFT_S):
             return None
         ours = [f for f in self.cad.firehouses if not u.get("station") or f["name"] == u["station"]]
         place = d.get("place")
@@ -653,7 +655,7 @@ class Rigs:
         or "out at" / "enroute to"? Not yet put on it: is it out now."""
         store, marks = self.cad.store, ",".join("?" * len(cards))
         a = store.one(f"SELECT a.assigned_at FROM assignments a WHERE a.unit_id = ? AND a.incident_id IN ({marks}) "
-                      f"AND NOT {assumed('a')} ORDER BY a.assigned_at DESC", (u["id"], *cards))
+                      f"AND NOT {assumed('a')} ORDER BY a.assigned_at", (u["id"], *cards))    # the first time
         if a is None:
             return u["status"] in OUT_CODES or self._sharing(u["name"], self.cad.clock(), True,
                                                              {u["name"]: ("", "", "")}).on
@@ -685,8 +687,7 @@ class Rigs:
         now = self.cad.clock()
         if mapview.stale_position(pos, now):
             return None
-        other = self.positions().get(u["name"])
-        if other is not None and _metres(pos, [[other["lon"], other["lat"]]]) > FOLLOW_APART_M:
+        if any(_metres(pos, [[o["lon"], o["lat"]]]) > FOLLOW_APART_M for o in self._given(u["name"], key)):
             return None
         if not self.near(pos, call_ll):
             return "too_far"
@@ -696,21 +697,40 @@ class Rigs:
             since = self._asking.setdefault((*key, u["name"], min(cards)), now)
         return "ask" if now - since <= FOLLOW_ASK_S else "open"
 
+    def _given(self, unit: str, key: tuple) -> list[dict]:
+        """The places that unit has from elsewhere than `key`. Only its own are looked at, however many phones share."""
+        now = self.cad.clock()
+        with self._lock:
+            held = [(k, v) for k, v in self._held.items() if k[0] == unit]
+        out = [pos for (_, source), (pos, email, device) in held if now - pos["at"] <= mapview.POSITION_MAX_AGE_S
+               and (source != SOURCE or (email, device) != key and self._counting(unit, email, device))]
+        return out + (self.choice.in_rig(unit, key) if self.choice is not None else [])
+
     def moved(self, key, who: tuple, pos: dict, went: float, house: list) -> float | None:
         """Moving away from the firehouse as the rig goes out: fixes each farther from it than the one before, from
         after `went` and at most FOLLOW_WENT_OUT_S after. The time of the one that is FOLLOW_MOVED_M farther than the
-        first (their accuracies allowed for), else None."""
+        first (their accuracies allowed for), else None. The first is within FOLLOW_DUTY_FROM_M of the firehouse."""
         at, metres, acc = pos["at"], _metres(pos, [house]), pos.get("accuracy") or 0.0
         if not went <= at <= went + FOLLOW_WENT_OUT_S:
             return None
         with self._lock:
             run = self._moving.get(key)
             if (run is None or run[:2] != who or metres <= run[3] or at - run[2] > FOLLOW_GAP_S):
+                if metres > FOLLOW_DUTY_FROM_M:
+                    self._moving.pop(key, None)
+                    return None
                 self._moving[key] = (*who, at, metres, at, metres, acc)
                 return None
             _, _, _, _, start, base, slack = run
             self._moving[key] = (*who, at, metres, start, base, slack)
         return at if at - start >= FOLLOW_BETWEEN_S and metres - base >= FOLLOW_MOVED_M + slack + acc else None
+
+    def _age_unseen(self) -> None:
+        """A place held to measure an offer is of no use once stale: gone. Memory only."""
+        now = self.cad.clock()
+        with self._lock:
+            for unit in [k for k, v in self._unseen.items() if mapview.stale_position(v[0], now)]:
+                del self._unseen[unit]
 
     def _forget_out(self, whose) -> None:
         """What is held in memory for #1401, of those `whose` (email or person, device) names: gone."""
@@ -727,6 +747,7 @@ class Rigs:
         """offer() for the tie's chosen phone, while its unit is on an open call and it was not seen there on it."""
         if not self.already_out() or not self.enabled():
             return None
+        self._age_unseen()
         row = self._row(email)
         if row is None or not device or row["rig_phone"] != device:
             return None
@@ -734,6 +755,8 @@ class Rigs:
         share = self.sharing(unit)
         u = self._board(self.cad.clock())[0].get(unit)
         if u is None or not share.on or share.reason != "on_call":
+            with self._lock:
+                self._unseen.pop(unit, None)                    # no share to offer anything in
             return None
         a = self._assignment(u["id"])
         mark = self._mark(unit, row["id"], device)
@@ -746,7 +769,7 @@ class Rigs:
         i = self.cad.store.one("SELECT lat, lon FROM incidents WHERE id = ?", (a["incident_id"],))
         call_ll = [i["lon"], i["lat"]] if i and i["lat"] is not None and i["lon"] is not None else None
         person = str(row["id"])
-        return self.offer((row["email"], device), person, u, held[0], call_ll, {a["incident_id"]})
+        return self.offer((row["email"], device), person, u, held[0], call_ll, self.family(a["incident_id"]))
 
     @_alone
     def say_already_out(self, email: str, device: str) -> None:
@@ -896,6 +919,8 @@ class Rigs:
     def positions(self) -> dict[str, dict]:
         """unit -> its position: a fresh fix over a stale one, then the source order, then the newest. A fix that has
         aged out, or a sign-in's whose switch, tie or sharing is gone, is forgotten here."""
+        if self._unseen:
+            self._age_unseen()
         chosen = self.choice.positions() if self.choice is not None else {}
         if not self._held:
             return chosen
