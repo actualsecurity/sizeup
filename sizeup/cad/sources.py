@@ -1853,7 +1853,7 @@ class Sources:
             self._note_acting()
         except Exception:  # noqa: BLE001 - only the log's starting point
             pass
-        self._streets_loaded = False
+        self._streets_loaded, self._streets_lock = False, threading.Lock()
         self._common: tuple[tuple | None, object] = (None, None)
         self._towns()
 
@@ -1924,6 +1924,21 @@ class Sources:
             f.update(lat=g["lat"], lon=g["lon"], geo_label=g["geo_label"])
         return f
 
+    def load_streets(self) -> None:
+        """The gazetteer's streets, once. What an alert may say of an address (alert_location) differs with and without
+        them, so the push looks only after this (sizeup/push/sources.py current)."""
+        src = getattr(self.cad, "street_source", None)
+        if src is None or self._streets_loaded:
+            return
+        with self._streets_lock:         # (its own: whoever asks may hold the store's)
+            if self._streets_loaded:
+                return
+            try:
+                set_streets(src(), getattr(self.cad, "ground_source", None))
+            except Exception as e:  # noqa: BLE001 - no street list: no snapping, matching goes on
+                self.log(f"incident sources: street list: {type(e).__name__}")
+            self._streets_loaded = True
+
     def _towns(self) -> None:
         """The known towns from the lists, again whenever Settings > Lists replaced them."""
         L = self.cad.lists
@@ -1934,13 +1949,7 @@ class Sources:
             except (AttributeError, TypeError):
                 set_apparatus(())
             self._towns_for = L
-        src = getattr(self.cad, "street_source", None)
-        if src is not None and not self._streets_loaded:     # the gazetteer's streets, once (snap_street)
-            self._streets_loaded = True
-            try:
-                set_streets(src(), getattr(self.cad, "ground_source", None))
-            except Exception as e:  # noqa: BLE001 - no street list: no snapping, matching goes on
-                self.log(f"incident sources: street list: {type(e).__name__}")
+        self.load_streets()
         set_unit_aliases(self.feed_unit_aliases())
         set_department_codes(self.department_units())
         set_known_towns(getattr(L, "joint_response", None) or ())

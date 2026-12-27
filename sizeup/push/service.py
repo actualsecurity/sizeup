@@ -613,6 +613,11 @@ class PushService:
             if rec["born"] < 0:
                 self.store.run("UPDATE push_alerts SET born = ? WHERE id = ?", (a.born, a.id))
             return
+        # over and told so: other words for it are no news. Kept for a phone still to be sent the closing, not sent again
+        if (a.kind == "dispatch" and a.ended and rec["ended"] and not (first or news)
+                and (level, step, a.title) == (rec["level"], rec["step"], rec["title"])):
+            self.store.run("UPDATE push_alerts SET body = ?, incident = ? WHERE id = ?", (a.body, a.incident, a.id))
+            return
         # past the limit a change is still recorded, and sent only to phones that have heard less than the call now is
         capped = rec["rev"] >= MAX_REVS and not (news or opened or a.ended or first)
         rev = rec["rev"] + 1

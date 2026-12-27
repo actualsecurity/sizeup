@@ -401,6 +401,10 @@ def current(cad, now: float, since: Callable[[str], float] | None = None) -> tup
     error class"): one never stops another."""
     out: list[Alert] = []
     failed = []
+    try:                                # an address reads differently without them: every restart would "change" a call
+        cad.sources.load_streets()
+    except Exception as e:  # noqa: BLE001 - the alerts go either way
+        failed.append(f"streets: {type(e).__name__}")
     for read in READERS:
         try:
             out += read(cad, now, since(read.__name__) if since else now - LOOK_S)
