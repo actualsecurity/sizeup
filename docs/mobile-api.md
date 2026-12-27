@@ -822,8 +822,8 @@ An open one is sent again, silently, when it has something new: another level at
 whose notification it would replace on a phone out of reach. Words go at most once in 60 s and 10 times after each sound.
 Its position, talk with nothing matched in it, and a level read back with no new fact send nothing; the next send has the
 newest of them. "Not dispatched" is not said while any call at the airport is being run. After its end only the end is
-sent. "Aircraft landed" is said only when that is what was plainly heard of the alert's own aircraft, or its ADS-B says so;
-else "Alert canceled". A pre-alert that cannot be read whole is told as "Airport pre-alert", and Health says so.
+sent. "Aircraft landed" is said only when a safe landing of the alert's own aircraft was heard (the airport watch's rule), or
+its ADS-B says so; else "Alert canceled". A pre-alert that cannot be read whole is told as "Airport pre-alert", and Health says so.
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 

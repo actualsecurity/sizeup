@@ -20,9 +20,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Callable
 
-from sizeup import addrunit
-from sizeup.airport_watch import facts as watch_facts
-from sizeup.airport_watch import other_aircraft, type_fits
+from sizeup import addrunit, airport_watch
 from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import pagenest
 from sizeup.cad import worse
@@ -404,42 +402,14 @@ def _alarm(cad, r: dict) -> Alert | None:
 ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
          "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
          "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
-# A landing said on the radio, on airport._norm() words ("it s down safely"): only of what is named here or the alert's own
-# type or callsign, and never beside a word or a place that leaves a doubt
-_LANDED = re.compile(r"\b(?:landed|safely (?:down|on the ground)|down safe(?:ly)?|on the ground)\b")
-_SUBJECTS = frozenset(("aircraft", "airplane", "plane", "jet", "it", "he", "she", "they", "pilot"))
-_HELPERS = frozenset(("has", "have", "is", "s", "now", "just"))
-_DOUBT = re.compile(r"\b(?:crash\w*|unable|unknown|unconfirmed|whether|confirm|negative|wait\w*|advise|fail\w*|short|hard|"
-                    r"gear up|collaps\w*|water|reservoir|fire\w*)\b")
-_NOT_LANDED = re.compile(r"\b(?:not|\w+n t|never|no|nobody|yet|until|unless|once|when|if|before|as soon as|the (?:minute|moment)|"
-                         r"will|ll|would|should|going to|about to|expect\w*|did|"
-                         r"(?:is|has|does|was|are|have) (?:the|your|our|that|this|it|he|she|they))\b|"
-                         r"^(?:is|has|did|does|was|are|have)\b")
-_ANOTHERS = re.compile(r"\b(?:other|another|different|first|second|previous|last|next|earlier|one of|two|both|traffic|ahead|behind)\b")
-_ELSEWHERE = re.compile(r"\b(?:at|on|in|into|onto|near|off|by|along|beside|next|past|over|behind|outside|inside|elsewhere)\b"
-                        r"(?! (?:the )?(?:hpn|airport|westchester)\b)")
-
-
 def landed(text: str, ours: list[str]) -> bool:
-    """Does it say that the alert's aircraft has landed at the airport? Any doubt is a no: "Alert canceled" is true all
-    the same, and the words are shown. ours: the types and callsigns the alert has for its aircraft."""
-    if _DOUBT.search(_airport_norm(text)):
-        return False
-    subjects = _SUBJECTS | {w for x in ours for w in _airport_norm(x).split() if len(w) > 1}
-    before: list[str] = []
-    for said in re.findall(r"[^,.;:!?]+[,.;:!?]?", text):
-        clause = _airport_norm(said)
-        if not said.endswith("?") and not _NOT_LANDED.search(clause):
-            for m in _LANDED.finditer(clause):
-                words = clause[:m.start()].split()
-                while words and words[-1] in _HELPERS:
-                    words.pop()
-                near = " ".join([*before, *words][-8:])
-                if (words and words[-1] in subjects and not _ANOTHERS.search(near) and not _ELSEWHERE.search(clause[m.end():])
-                        and not any(other_aircraft(x, near) for x in ours)):
-                    return True
-        before += clause.split()
-    return False
+    """Was it a landing of the alert's own aircraft that ended it? The airport watch's own phrases and its one rule
+    (sizeup/airport_watch.py CANCEL, _landing_meant; read as canceled() there does). ours: the types heard of it."""
+    clauses = [c for c in map(_airport_norm, airport_watch._CLAUSE.split(text)) if c]
+    whole = " ".join(clauses)
+    return any(airport_watch._landing_meant(c[:m.start()].strip(), clauses[i - 1] if i else "", c[m.end():], whole, ours)
+               for i, c in enumerate(clauses) for m in airport_watch.CANCEL.finditer(c)
+               if not airport_watch._CANCEL_WORDS.search(m.group(0)))
 
 
 def ended_code(status: str, note: str, heard: str = "", ours: list[str] | None = None) -> str:
@@ -472,7 +442,7 @@ _LEVEL_HIT = re.compile(r"alert level (\d)")
 def _facts(text: str) -> dict[str, set[str]]:
     """What a transmission on an alert level says of the aircraft, as sets of words."""
     f = airport_fields(text)
-    found = {**watch_facts(_airport_norm(text)), **{k: f.get(k) for k in ("acft_eta", "acft_souls", "acft_fuel", "acft_cargo")}}
+    found = {**airport_watch.facts(_airport_norm(text)), **{k: f.get(k) for k in ("acft_eta", "acft_souls", "acft_fuel", "acft_cargo")}}
     return {k: set(str(v).casefold().split()) for k, v in found.items() if v not in (None, "")}
 
 
@@ -504,7 +474,7 @@ def _aircraft_of(r: dict, level: dict) -> list[dict]:
         return all_
     title, typ = f" {_airport_norm(r['title'])} ", str(level.get("type") or "")
     named = [x for x in all_ if any(n and f" {n} " in title for n in (_airport_norm(x.get("callsign")), _airport_norm(x.get("spoken"))))]
-    named = named or [x for x in all_ if typ and (typ == x.get("type") or type_fits(typ, x.get("type") or ""))]
+    named = named or [x for x in all_ if typ and (typ == x.get("type") or airport_watch.type_fits(typ, x.get("type") or ""))]
     return named if len(named) == 1 else []
 
 
