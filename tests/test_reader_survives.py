@@ -37,6 +37,14 @@ def fake_rtl(tmp_path, pcm: bytes) -> str:
     return str(exe)
 
 
+def cpu_of(seconds: float) -> float:
+    """The CPU seconds this process used while so long went by."""
+    a = resource.getrusage(resource.RUSAGE_SELF)
+    time.sleep(seconds)
+    b = resource.getrusage(resource.RUSAGE_SELF)
+    return (b.ru_utime - a.ru_utime) + (b.ru_stime - a.ru_stime)
+
+
 def fm_pcm(audio) -> bytes:
     return (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
 
@@ -156,12 +164,11 @@ def test_repeated_errors_fault_the_channel_without_spinning(tmp_path, no_stall):
     try:
         assert wait(lambda: len(fed) >= len(audio) // FRAME)
         time.sleep(0.2)
-        cpu0 = resource.getrusage(resource.RUSAGE_SELF)
         n0 = len(fed)
-        time.sleep(1.0)                                  # the audio all read: the reader waits on its pipe
-        cpu1 = resource.getrusage(resource.RUSAGE_SELF)
+        # the audio all read: the reader waits on its pipe. The CPU is the whole process's, so another test's thread
+        # may be busy in one second; a reader that spins is busy in every one of them
+        assert any(cpu_of(1.0) < 0.5 for _ in range(8))
         assert len(fed) == n0 == len(audio) // FRAME     # each frame fed once: never retried, nothing spins
-        assert (cpu1.ru_utime - cpu0.ru_utime) + (cpu1.ru_stime - cpu0.ru_stime) < 0.5
         assert r._thread.is_alive()
         st = r.status()
     finally:
