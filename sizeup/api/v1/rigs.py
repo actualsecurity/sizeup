@@ -74,8 +74,14 @@ def my_rig(reads, principal) -> dict | None:
     on, reason = share.on, share.reason
     if on and chosen and chosen[0].car_tie(chosen[1]) and chosen[0].sharing_of(chosen[1], principal.device) != "on":
         on, reason = False, "off"                  # a chief's car: only with their yes on this phone
+    more = {}
+    if chosen and chosen[0].following:             # (#1401: a tie is told its call and asked as a pick is)
+        if call := rigs.on_call(code):
+            more["incident_id"] = call
+        if on and phone == principal.device and chosen[0].tied_asks(code):
+            more["ask"] = True
     return {"unit_id": unit["id"], "name": code, "share": on,
-            "this_phone": None if not phone else phone == principal.device, "reason": reason}
+            "this_phone": None if not phone else phone == principal.device, "reason": reason, **more}
 
 
 def _result(reads, unit: str | None, share: bool, kept: bool, reason: str) -> tuple:
@@ -137,7 +143,8 @@ def put_position(ctx, reads, rigs):
         kept = False
     share = rigs.sharing(unit)
     status, out = _result(reads, unit, share.on, kept, share.reason)
-    return status, {**out, **_on_call(reads, rigs, email, unit)}
+    asked = share.on and chosen is not None and chosen[0].following and chosen[0].tied_asks(unit)
+    return status, {**out, **_on_call(reads, rigs, email, unit), **({"ask": True} if asked else {})}
 
 
 @_handler

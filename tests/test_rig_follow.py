@@ -487,3 +487,78 @@ def test_not_in_the_rig_from_a_tied_phone_takes_it_off(tmp_path):
     status, out, _, _ = v1.respond("PUT", "/api/v1/me/rig/phone", "", {}, read=lambda n: b'{"in_rig": false}')
     assert status == 200, out
     assert hub.on(inc, "E60") is None
+
+
+def shown(hub):
+    return "E60" in hub.cad.rigs.positions()
+
+
+def test_a_tied_phone_too_far_is_told_so_and_a_new_tap_tries_again(tmp_path):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    with pytest.raises(rig.FixRefused):
+        place(hub, 40_000)
+    for later in (0, 300):                                          # as long as that answer stands
+        hub.clock.t += later
+        got = hub.cad.rigs.sharing("E60")
+        assert (got.on, got.reason) == (False, "too_far")
+    assert hub.on(inc, "E60") is None
+    hub.answer(inc, who=hub.dee, phone=PD, status="not_coming")
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    assert hub.cad.rigs.sharing("E60").on
+
+
+def apart(tmp_path):
+    """Dee's rig on scene at her call, and her phone twice far from it."""
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    place(hub)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.store.lists.status_for("onscene")})
+    hub.clock.t += 300
+    for _ in range(2):
+        assert not hub.f.tied_asks("E60")
+        try:
+            place(hub, 5000)
+        except rig.FixRefused:
+            pass
+    return hub, inc
+
+
+def test_a_tied_phone_apart_from_its_rig_is_asked_once(tmp_path):
+    hub, inc = apart(tmp_path)
+    assert hub.f.tied_asks("E60") and not shown(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)                              # "I'm in the rig"
+    assert not hub.f.tied_asks("E60")
+    for _ in range(3):
+        place(hub, 5000)
+    assert shown(hub) and not hub.f.tied_asks("E60")
+
+
+def test_an_unanswered_question_ends_and_the_hubs_answer_goes(tmp_path):
+    hub, inc = apart(tmp_path)
+    hub.clock.t += rig.FOLLOW_ASK_S + 1
+    assert not hub.f.tied_asks("E60")
+    hub.f.follow_rigs()
+    with pytest.raises(rig.FixRefused):
+        place(hub, 5000)
+    assert not shown(hub)
+
+
+def test_a_tied_phone_that_stayed_when_the_rig_went_on_is_asked(tmp_path):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    place(hub)
+    hub.clock.t += 60
+    other(hub, "E60")
+    hub.f.follow_rigs()
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.store.lists.status_for("enroute")})
+    for _ in range(4):
+        hub.clock.t += 60
+        try:
+            place(hub)
+        except rig.FixRefused:
+            pass
+    assert hub.f.tied_asks("E60") and not shown(hub)

@@ -28,7 +28,7 @@ properties:
     description: "Only for a choice (#1380): as MyRig's."
   ask:
     type: boolean
-    description: "Only for a choice: as MyRig's."
+    description: "As MyRig's."
   incident_id:
     type: [string, "null"]
     description: >

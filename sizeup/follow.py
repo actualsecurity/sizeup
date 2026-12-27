@@ -564,12 +564,18 @@ class Follow:
     # -- tied phones (#1401) --------------------------------------------------------------------------------------
 
     def tied_tap(self, unit: str) -> dict | None:
-        """A tied person's "Responding with the rig" for their own rig, from its chosen phone, tapped just now:
-        {person, unit_id, incident, acted_at}. Until that phone's first place it shares for this alone."""
+        """A tied person's "with the rig" (tied_pick), tapped just now. Until that phone's first place it shares for
+        this alone."""
+        pick = self.tied_pick(unit)
+        return pick if pick and self.cad.clock() - pick["acted_at"] <= rig.FOLLOW_ANSWER_S else None
+
+    def tied_pick(self, unit: str) -> dict | None:
+        """A tied person's standing "Responding with the rig" for their own rig, from its chosen phone:
+        {person, unit_id, incident, acted_at}."""
         if not self.following or not self.rigs.enabled():
             return None
         for person, pick in self.picks().items():
-            if pick["to"] != "scene" or self.cad.clock() - pick["acted_at"] > rig.FOLLOW_ANSWER_S:
+            if pick["to"] != "scene":
                 continue
             u = self._unit(pick["rig"])
             if u is None or u["name"] != unit or self.rigs.unit_of(self._email(person)) != unit \
@@ -611,6 +617,30 @@ class Follow:
             return "no"
         return "in" if st.phase == "in_rig" else "wait"
 
+    def tied_refused(self, unit: str) -> str | None:
+        """"too_far": their "with the rig" tap still stands and the phone's first place after it was too far off."""
+        pick = self.tied_pick(unit)
+        mark = self.rigs._marks().get(str(pick["unit_id"])) if pick else None
+        return mark.get("refused") if mark and mark.get("tap") == pick["acted_at"] else None
+
+    def tied_apart(self, row: dict, unit: dict, mark: dict, pos: dict, not_before: float) -> dict:
+        """A tied phone that counts as its rig: the mark as this fix leaves it, `disputed` when the two are clearly
+        apart (the rules of a picked phone: _stayed, _scene_far)."""
+        key, new = (str(row["id"]), mark["device"]), dict(mark)
+        if self._stayed(key, new, unit, pos) or self._scene_far(key, new, unit, pos, not_before):
+            new.update(counts=False, asked=self.cad.clock())
+        return new
+
+    def tied_asks(self, unit: str) -> bool:
+        """"Still in <rig>?": the tied phone and its rig are apart, and it was found so less than 15 minutes ago."""
+        u = next((x for x in self.cad.store.units() if x["name"] == unit), None)
+        tie = self.rigs._tied().get(unit)
+        row = self.rigs._row(tie[0]) if tie and tie[1] else None
+        if not self.following or u is None or row is None:
+            return False
+        mark = self.rigs._mark(unit, row["id"], tie[1])
+        return bool(mark and mark.get("disputed") and self.cad.clock() - mark["asked"] <= rig.FOLLOW_ASK_S)
+
     def tied_out(self, email: str, unit: str) -> None:
         """A tied person's "Not in the rig": the answer the hub made goes, and what the app put on."""
         if not self.following or not self.responders.mdb.may_write():
@@ -642,6 +672,13 @@ class Follow:
             if u is None or self.rigs._is_car(name):
                 continue
             mark = self.rigs._mark(name, row["id"], phone)
+            if mark and mark.get("disputed") and not mark.get("unanswered") \
+                    and self.cad.clock() - mark["asked"] > rig.FOLLOW_ASK_S:
+                pick = self.picks().get(str(row["id"]))           # no answer: out, and the hub's answer with it
+                if pick:
+                    self.responders.hub_leave(str(row["id"]), pick["incident"], str(u["id"]), arrived=False,
+                                              only_hub=True)
+                self.rigs._mark_put(u["id"], {**mark, "unanswered": True})
             if not mark or mark.get("counts") is not True:
                 continue
             was = mark.get("on") or mark.get("call") or mark.get("at")   # (at: on no call when it began to count)
@@ -651,12 +688,13 @@ class Follow:
             old = self.cad.store.one("SELECT incident_id, onscene_at FROM assignments WHERE unit_id = ? AND "
                                      "assigned_at = ?", (u["id"], was))
             person = str(row["id"])
-            if old is None or a["incident_id"] not in self._family(old["incident_id"]):
+            moved = old is None or a["incident_id"] not in self._family(old["incident_id"])
+            if moved:
                 if old is not None:
                     self.responders.hub_leave(person, old["incident_id"], str(u["id"]),
                                               arrived=old["onscene_at"] is not None)
                 self.responders.hub_answer(person, a["incident_id"], {"id": str(u["id"]), "name": name})
-            self.rigs._mark_put(u["id"], {**mark, "on": a["assigned_at"]})
+            self.rigs._mark_put(u["id"], {**mark, "on": a["assigned_at"], **({"followed": True} if moved else {})})
 
     # -- taken along (#1401) --------------------------------------------------------------------------------------
 

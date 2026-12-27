@@ -1821,7 +1821,8 @@ pick to the station writes nothing. With `driver_lists`, `scene_rigs` is of the 
 `rigs` is. `my_unit` says what became of the put under either flag. **Somebody else's standing answer that asks for the
 unit keeps it on:** anybody's, so of two in one rig one may change their answer or say "Not in the rig" and the rig
 stays. A tied person's rig that is on no call yet shares for 2 minutes after their tap, so that their first place can
-put it on.
+put it on. A tied phone whose first place is too far gets `too_far` while the rig is on no call (on one, its tie
+shares as before); one found apart from its rig stops feeding it and is asked, as a picked phone is.
 
 ---
 
