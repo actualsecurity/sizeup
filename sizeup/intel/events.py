@@ -109,8 +109,6 @@ CREATE INDEX IF NOT EXISTS intel_events_status ON intel_events(status, until);
 CREATE INDEX IF NOT EXISTS intel_events_source ON intel_events(source_key, last_at);
 CREATE INDEX IF NOT EXISTS intel_events_cat ON intel_events(domain, category, first_at);
 CREATE INDEX IF NOT EXISTS intel_events_first ON intel_events(first_at);   -- the Intel page (eventlog.py): newest first
-CREATE INDEX IF NOT EXISTS intel_events_told ON intel_events(until)
-  WHERE pushed_at IS NOT NULL OR suppressed = 'unsent';                     -- told(): the app's list
 CREATE TABLE IF NOT EXISTS intel_hits (
   traffic_id TEXT NOT NULL, rule_id TEXT NOT NULL, rule_rev INTEGER NOT NULL, weight REAL NOT NULL,
   category TEXT NOT NULL, pack TEXT NOT NULL, event_id INTEGER, at REAL NOT NULL,
@@ -275,6 +273,9 @@ class SqlEvents:
         with store.lock:
             store.db.executescript(SCHEMA)
             cols = {r[1] for r in store.db.execute("PRAGMA table_info(intel_events)")}
+            if {"pushed_at", "suppressed"} <= cols:                                       # told(): the app's list
+                store.db.execute("CREATE INDEX IF NOT EXISTS intel_events_told ON intel_events(until) "
+                                 "WHERE pushed_at IS NOT NULL OR suppressed = 'unsent'")
             if "delivery" not in cols:              # a table from before the column
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN delivery TEXT NOT NULL DEFAULT ''")
             if "fd" not in cols:                    # a table from before the FD check (engine._fire)

@@ -51,7 +51,7 @@ def test_every_reads_route_wants_a_device_and_the_read_role():
     reads = [r for r in ROUTES if r.flag == "reads"]
     assert {r.path for r in reads} == {
         "/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}", "/api/v1/incidents/{id}/size-up",
-        "/api/v1/units", "/api/v1/alarms", "/api/v1/layers", "/api/v1/layers/{key}"}
+        "/api/v1/units", "/api/v1/alarms", "/api/v1/prealerts/{id}", "/api/v1/layers", "/api/v1/layers/{key}"}
     assert all(r.method == "GET" and r.need == "device" and r.role == "read" for r in reads)
 
 
