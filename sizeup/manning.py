@@ -204,7 +204,9 @@ class Manning:
         """What moves when anything read below does (the CAD's rev has units, people and Settings)."""
         r = self.responders
         marks = () if self.follow is None else tuple(r._rows("SELECT person, device, doc FROM responder_follow"))
-        return (self.store.rev, r.version(), r._listed(), hash(marks))
+        sharing = tuple(r._rows("SELECT person, sharing, device, gen FROM responder_sharing"))
+        area = r._cache[0]["n"] if r._cache is not None else None      # (the area object's count of writes)
+        return (self.store.rev, r.version(), area, hash(sharing), hash(marks))
 
     def _units(self, house_of: dict, people: list[dict], now: float) -> list[dict]:
         lists = self.store.lists
@@ -305,8 +307,10 @@ class Manning:
         if r.blob is not None:
             if self.area:
                 state = r._state()
+                consents = {p: {"sharing": s, "device": d, "gen": g} for p, s, d, g in
+                            r._rows("SELECT person, sharing, device, gen FROM responder_sharing")}
                 for person, entry in state["people"].items():
-                    value = r._value(r._sharing(person), entry)
+                    value = r._value(consents.get(person), entry)
                     if value and value["inside"]:
                         area.add(person)
                         ends.append(value["at"] + R.AREA_S)
