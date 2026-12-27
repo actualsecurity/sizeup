@@ -678,7 +678,8 @@ _LEVEL_GONE = re.compile(r"\bcancel(?:ed|ing)? (?:the )?(?:airport )?alert\b|"
                          r"(?: (?:has|is|was|been|being|not|never|yet|they|s|t|isn|hasn|wasn))* (?:canceled|terminated|called off)\b")
 _JUST_CANCELED = re.compile(r"(?:(?:is|has|been|was|now|that|s|it|also) ){0,4}(?:canceled|cancelled|terminated|called off)(?: at \w+| now)?")
 _LEVEL_UNSURE = re.compile(r"\b(?:if|when|once|unless|is this|is that|is it|was that|stand(?:ing)? by|possible|possibly|asked|"
-                           r"asking|never|no alert|should we|or go|did|not an?)\b")
+                           r"asking|should we|or go|did|not an?)\b")        # before the level; after it, it is about something else
+_LEVEL_NEVER = re.compile(r"\b(?:never|no alert)\b")
 
 
 def _clauses(text: str) -> list[tuple[str, bool]]:
@@ -689,10 +690,14 @@ def _clauses(text: str) -> list[tuple[str, bool]]:
 def _declared_levels(text: str, loose: bool) -> list[int]:
     """The levels said to be so, each part of the sentence for itself: "alert one is canceled, alert level three, plane
     crashed" -> [3]; "did they cancel alert level two" -> []."""
-    parts = _clauses(text)
-    return [n for (c, asked), (after, _q) in zip(parts, [*parts[1:], ("", False)])
-            if not asked and not _LEVEL_GONE.search(c) and not _LEVEL_UNSURE.search(c) and not _JUST_CANCELED.fullmatch(after)
-            for n in levels(c, loose=loose)]
+    parts, out = _clauses(text), []
+    for (c, asked), (after, _q) in zip(parts, [*parts[1:], ("", False)]):
+        c = re.sub(r"\bonce (?:again|more)\b", " ", c)
+        if asked or _LEVEL_GONE.search(c) or _LEVEL_NEVER.search(c) or _JUST_CANCELED.fullmatch(after):
+            continue
+        said = [*ALERT_LEVEL.finditer(c), *(ALERT_LOOSE.finditer(c) if loose else ())]
+        out += [LEVEL_WORDS[m.group("n")] for m in sorted(said, key=lambda m: m.start()) if not _LEVEL_UNSURE.search(c[:m.end()])]
+    return out
 
 
 def _spelled(words: list[str]) -> str:
