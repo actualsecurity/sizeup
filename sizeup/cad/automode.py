@@ -268,7 +268,7 @@ class AutoDispatch:
     def _add_pcfd(self) -> None:
         """The table, and the open calls tracked before it that began under PCFD dispatching: a person's from now."""
         for r in self.store.q("SELECT a.incident_id AS id, a.seen FROM auto_incidents a JOIN incidents i ON i.id = "
-                              "a.incident_id WHERE a.tracked_at IS NOT NULL AND i.status IN ('queued', 'pending', 'active')"):
+                              "a.incident_id WHERE a.tracked_at IS NOT NULL"):     # (closed ones too: _shown_open reopens)
             merged = [x["incident_id"] for x in self.store.q(
                 "SELECT incident_id FROM incident_merges WHERE into_id = ?", (r["id"],))]
             if self._began_pcfd(r["id"], json.loads(r["seen"] or "{}")) or any(self._began_pcfd(x) for x in merged):

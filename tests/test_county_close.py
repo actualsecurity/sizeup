@@ -778,3 +778,27 @@ def test_a_button_does_not_show_a_call_a_full_department_rig_was_only_assumed_on
     full(rig)
     county_close(rig)
     assert status(rig, rig.iid()) == "closed" and button(rig, 700, "E62")["incident_id"] is None
+
+
+# -- the update: a call begun under PCFD that is closed at that moment ------------------------------------------------------
+
+
+def pcfd_before(rig, at=T0 + 50):
+    """The record says PCFD dispatched until `at`: a call made before then began under it."""
+    for t, old, new in ((T0 - 100, "60 Control dispatching", "PCFD dispatching"),
+                        (at, "PCFD dispatching", "60 Control dispatching")):
+        rig.cad.store.db.execute("INSERT INTO settings_audit (at, operator, section, key, old, new) VALUES (?, '', 'dispatch', "
+                                 "'dispatch_mode', ?, ?)", (t, json.dumps(old), json.dumps(new)))
+
+
+def test_a_pcfd_call_closed_at_the_update_and_reopened_is_not_closed_again(rig):
+    iid = own_call(rig)
+    county_close(rig)
+    assert status(rig, iid) == "closed"                       # the hub before this rule
+    pcfd_before(rig)
+    rig.cad.store.db.execute("DROP TABLE IF EXISTS auto_pcfd")
+    restart(rig)
+    county_opens(rig, 630)
+    assert status(rig, iid) == "active"
+    county_close(rig, 900)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
