@@ -16,7 +16,7 @@ properties:
   ended_at: {type: number, description: "When it ended. Left out while open."}
   end_code: {type: string, description: "How it ended: event (a call was made of it), landed, left, lost, cleared, canceled, called_off, misheard, dismissed, expired or ended. Left out while open. Clients must tolerate a value they do not know."}
   end_text: {type: string, description: "The same in fixed words, to show: Aircraft landed. Left out while open."}
-  incident_id: {type: [string, "null"], description: "The call made from it. While it is open only a call still going (after a merge, the one it went into); null: none, and it stands above the calls."}
+  incident_id: {type: [string, "null"], description: "The call made from it. It has taken the pre-alert over, also once that call is closed (after a merge, the one it went into). null: none, or only one that was dismissed; while open it then stands above the calls."}
   near_incident_id: {type: string, description: "A call of ours at its place, to say so. It takes nothing over: the pre-alert stands above the calls as any other. Left out when there is none."}
   alarm_id: {type: string, description: "The emergency alarm about the same aircraft, so a screen can show the two as one. Left out when there is none."}
   drill: {type: boolean, description: "true: a drill. Left out otherwise."}

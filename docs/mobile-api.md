@@ -1035,9 +1035,9 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
   so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
   `ended_at`, `end_code` with fixed `end_text` (an airport one's are `context_bundle.ended`'s, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
-- **Above the calls**: `status` is `open` and `incident_id` is null. Only a call made from it takes it over, and only
-  while that call goes on: when the call is dismissed (a duplicate) or closed, the open pre-alert is back on top; when it is
-  merged, `incident_id` is the call it went into. `near_incident_id` says a call of ours is at its place; such a pre-alert
+- **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
+  closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
+  top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
   stands above the calls like any other.
 - **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to
   the row by `alarm_id`; the detail answers that id too while the pre-alert is listed.

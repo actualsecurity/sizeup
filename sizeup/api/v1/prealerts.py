@@ -101,10 +101,17 @@ def _row(key: str, source: str, kind: str, source_name: str, title: str, about: 
 
 
 def _call(iid, status: str, calls: dict) -> int | None:
-    """The call a pre-alert is tied to, as it is now (AirportAlerts.calls). While the pre-alert is open only one still
-    going: a duplicate dismissed, or a call closed, takes no pre-alert off the top."""
-    now, going = calls.get(iid) or (iid, "")
-    return now if status != "open" or going in LIVE_EVENT else None
+    """The call made from a pre-alert, as it is now (AirportAlerts.calls). It has taken the pre-alert over for good, closed
+    or not ("above the calls until a call comes in"), unless it was dismissed: never a real call, it takes no open
+    pre-alert off the top."""
+    now, was = calls.get(iid) or (iid, "dismissed")
+    return now if status != "open" or was != "dismissed" else None
+
+
+def _near(iid, status: str, calls: dict) -> int | None:
+    """The call of ours near one: while the pre-alert is open only one still going."""
+    now, was = calls.get(iid) or (iid, "")
+    return now if status != "open" or was in LIVE_EVENT else None
 
 
 def airport_row(r: dict, d: dict, status: str, ended_at, call) -> dict:
@@ -139,7 +146,7 @@ def intel_where(r: dict) -> str:
 
 def intel_row(r: dict, name: str, what: str, status: str, ended_at, call, near) -> dict:
     """r: SqlEvents.told's. The pack's and the category's names, the town, the place. call: the one made from it; near: ours
-    at its place, which takes nothing over (_call's, both)."""
+    at its place, which takes nothing over (_call's, _near's)."""
     return _row(f"{INTEL}:{r['id']}", "intel", r["category"], name, _join(name, what, r["town"]),
                 _join(intel_where(r) or "Location not heard", _plane(_json(r["aircraft"], {}))), r["first_at"], status, ended_at,
                 intel_end(status, r["note"]), call, {"near_incident_id": sid(near)} if near and near != call else {})
@@ -308,7 +315,7 @@ class Prealerts:
             ended_at = min(r["updated_at"], r["until"]) if status != "expired" else r["until"]
             name, what = intel_words(self._cad.intel.pack(r["pack"]), r)
             call = _call(r["incident_id"], status, calls)
-            near = _call(r["near_incident"], status, calls) if r["fd"] != "cleared" else None     # (cleared before it: not it)
+            near = _near(r["near_incident"], status, calls) if r["fd"] != "cleared" else None     # (cleared before it: not it)
             key, made_of = f"{INTEL}:{r['id']}", (r, status, name, what, call, near)
             hit = self._made.get(key)
             if hit is None or hit[0] != made_of:
@@ -339,12 +346,12 @@ class Prealerts:
 
     # -- one ----------------------------------------------------------------------------------------------------------------
 
-    def one(self, raw_id: str, standing) -> dict | None:
+    def one(self, raw_id: str, standing, listed) -> dict | None:
         """The detail with its rev; None: no such pre-alert, or not this person's. An ADS-B emergency's push names its
-        alarm: that id is answered too, with the pre-alert it is, while that one is listed."""
+        alarm: that id is answered too, with the pre-alert it is, while that one is in listed(), every row as kept."""
         raw_id = unquote(raw_id)
         if (alarm := SQUAWK_ID.fullmatch(raw_id)) is not None:
-            raw_id = next((r["id"] for r in self.build()[0] if r.get("alarm_id") == alarm[1]), "")
+            raw_id = next((r["id"] for r in listed() if r.get("alarm_id") == alarm[1]), "")
         m = ID.fullmatch(raw_id)
         if m is None or (m[1] == INTEL and not self.allowed(standing())):
             return None

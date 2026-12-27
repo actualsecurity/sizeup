@@ -162,32 +162,30 @@ def test_a_call_that_comes_takes_it_over_and_it_leaves_the_list_a_day_after_it_e
     assert one(w.cad, row["id"])["status"] == "dismissed"                  # (its alert still opens it)
 
 
-@pytest.mark.parametrize("gone", ("dismissed", "closed", "merged"))
-def test_an_open_one_is_back_on_top_when_its_call_is_gone_and_follows_a_merge(level, gone):
+def test_a_call_keeps_an_open_one_once_closed_and_only_a_dismissed_one_gives_it_back(level):
+    """The admin's words: above the calls until a call comes in."""
     w = level
     a = w.radio(20, "60 Control, car 9901, declaring an alert level 2 for a Citation, runway 34")
-    iid, by = w.incidents()[0]["id"], {"operator": "Lt. Example"}
-    [before] = listed(w.cad)
-    assert before["incident_id"] == str(iid)
-    want = None
-    if gone == "dismissed":
-        w.cad.dismiss(iid, {**by, "reason": "duplicate"})
-    elif gone == "closed":
+    iid = w.incidents()[0]["id"]
+    into = w.cad.create({"type": "AIRPORT", "address": "100 Example Ave", "operator": "Lt. Example"})["id"]
+
+    def tied(call, status, to=None):
         with w.cad.store.tx() as db:
-            db.execute("UPDATE incidents SET status = 'closed', closed_at = ? WHERE id = ?", (w.clock(), iid))
-    else:
-        want = w.cad.create({"type": "AIRPORT", "address": "100 Example Ave", **by})["id"]
-        with w.cad.store.tx() as db:                                  # (as Store.dismiss writes it for a folded card)
-            db.execute("UPDATE incidents SET status = 'dismissed' WHERE id = ?", (iid,))
-            db.execute("INSERT INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, want, w.clock()))
-    assert w.alerts.get(a["id"])["status"] == "open"
-    [row] = listed(w.cad)
-    assert row["status"] == "open" and row["incident_id"] == (str(want) if want else None) and row["rev"] != before["rev"]
-    assert one(w.cad, row["id"])["incident_id"] == row["incident_id"]
-    if gone == "merged":
-        with w.cad.store.tx() as db:                                  # the one it went into closes too: nothing left
-            db.execute("UPDATE incidents SET status = 'closed', closed_at = ? WHERE id = ?", (w.clock(), want))
-        assert listed(w.cad)[0]["incident_id"] is None
+            db.execute("UPDATE incidents SET status = ? WHERE id = ?", (status, call))
+            if to:                                                    # (as Store.dismiss writes it for a folded card)
+                db.execute("INSERT INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (call, to, w.clock()))
+        assert w.alerts.get(a["id"])["status"] == "open"
+        [row] = listed(w.cad)
+        assert row["status"] == "open" and one(w.cad, row["id"])["incident_id"] == row["incident_id"]
+        return row["incident_id"]
+    assert listed(w.cad)[0]["incident_id"] == str(iid)
+    assert tied(iid, "closed") == str(iid)                            # closed: stays taken over
+    assert tied(iid, "active") == str(iid)                            # reopened: as before
+    assert tied(iid, "dismissed") is None                             # never a real call: back on top
+    assert tied(iid, "queued") == str(iid)
+    assert tied(iid, "dismissed", to=into) == str(into)               # merged: the one it went into ...
+    assert tied(into, "closed") == str(into)                          # ... closed too
+    assert tied(into, "dismissed") is None                            # ... but not a dismissed one
 
 
 def test_merges_in_a_ring_end(level):
@@ -199,12 +197,17 @@ def test_merges_in_a_ring_end(level):
     assert set(w.alerts.calls([a, b, 999])) == {a, b} and w.alerts.calls([]) == {}
 
 
-def test_an_ads_b_emergencys_push_id_opens_it(level):
+def test_an_ads_b_emergencys_push_id_opens_it(level, monkeypatch):
     w = level
     a, _ = w.alerts.raise_alert(AirportAlert("adsb", "squawk", "a0b1c2", "ADS-B: 7700", alarm_id=7, push=False))
     [row] = listed(w.cad)
     assert row["alarm_id"] == "7" and one(w.cad, "aircraft:squawk-7")["id"] == row["id"] == f"aircraft:{a['id']}"
     assert one(w.cad, "aircraft:squawk-8") is None
+    v1, built, was = v1_for(w.cad), [], prealerts.Prealerts.build
+    monkeypatch.setattr(prealerts.Prealerts, "build", lambda self: (built.append(1), was(self))[1])
+    for _ in range(20):
+        assert get(v1, "/api/v1/prealerts/aircraft:squawk-7")[0] == 200
+    assert len(built) == 1                                            # (the kept list, not one made for each)
 
 
 def test_one_nobody_answers_runs_out_by_itself_and_a_read_writes_nothing(tower):
@@ -348,8 +351,8 @@ def test_an_intel_one_is_taken_over_by_the_call_made_from_it_and_not_by_one_near
     row = tie(incident_id=call["id"])
     assert row["incident_id"] == str(call["id"]) and "near_incident_id" not in row
     cad.close(call["id"], {"disposition": "COMPLETE", **by})
-    row = tie(near_incident=old["id"])
-    assert row["status"] == "open" and row["incident_id"] is None and "near_incident_id" not in row
+    row = tie(near_incident=old["id"])                                # closed: still taken over; near one closed: not said
+    assert row["status"] == "open" and row["incident_id"] == str(call["id"]) and "near_incident_id" not in row
 
 
 def test_the_place_is_no_more_exact_than_its_push(intel):  # noqa: F811

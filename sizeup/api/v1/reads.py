@@ -271,9 +271,12 @@ class Reads:
         """As alarms_changed, for the pre-alerts."""
         self._prealert_rows.invalidate()
 
+    def _prealerts_all(self) -> list[dict]:
+        return self._prealert_rows.get(self.prealerts.rev())
+
     def prealert_rows(self, principal) -> list[dict]:
         """The pre-alerts this person may see (prealerts.py)."""
-        return self.prealerts.rows_for(self._prealert_rows.get(self.prealerts.rev()), lambda: self.standing(principal))
+        return self.prealerts.rows_for(self._prealerts_all(), lambda: self.standing(principal))
 
     def incidents_all(self):
         return self._incidents.get((self._cad.store.rev, self._ack_rev()))
@@ -336,7 +339,7 @@ class Reads:
         return paging.answer(headers, body, rev)
 
     def prealert(self, raw_id: str, principal, headers) -> tuple:
-        body = self.prealerts.one(raw_id, lambda: self.standing(principal))
+        body = self.prealerts.one(raw_id, lambda: self.standing(principal), self._prealerts_all)
         if body is None:
             return error(404, "not_found", "no such pre-alert")
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
