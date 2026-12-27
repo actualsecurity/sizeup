@@ -594,7 +594,7 @@ class Follow:
 
     def people(self) -> list[dict]:
         """Who is on the way (with where, away from every firehouse of ours) or at one (never where)."""
-        if not self.cad.may_write():
+        if not self._here or not self.cad.may_write():     # (no place held: nothing read; a console's map asks often)
             return []
         now, known, out = self.cad.clock(), self.responders.people.active(), []
         ours = [f["ll"] for f in self.cad.firehouses]

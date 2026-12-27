@@ -1532,7 +1532,7 @@ straight-line estimate.
 ### 6.2 Location from the rig choice (#1380)
 
 Someone who says which rig they are getting is seen on their way to the firehouse in their own vehicle and, once in the
-rig, stands for the rig as a tied phone does (6.1). The console's marker for people on the way is not built yet.
+rig, stands for the rig as a tied phone does (6.1). The console's maps draw people on the way too (below).
 
 **Behind the `response_location` feature,** which needs `rigs` and `rig_choice` (and what those need). It goes on with
 the update that brings it; off is only what a hub does that doesn't name it. The Rig location setting on the website
@@ -1655,11 +1655,13 @@ choice no longer stands, `my_rig` is null and the position answer is `share` fal
 **People on the way, for the map.** `GET /api/v1/rigs` gains `people`, a list of its own, **never among `items`**:
 the person (name, callsign), the rig they are getting, the call, the firehouse, `on_way` or `at_firehouse`, and for
 `on_way` the place and when it was true. Stale after 60 s; off the list after 300 s without a fix. `rev` covers it. The
-console's map gets the same list in the answer it already reads for live rig places, only while the feature is on; its
-marker is a person's, not a unit's.
+console's maps get the same list from `GET /api/cad/rigs/people` (only while the feature is on; a signed-in, active
+person), never in the state push, which everyone shares; asked every 5 s while a map is on screen. Its marker is a
+person's, not a unit's, with a "People to the firehouse" switch in the map's Layers, on by default.
 
 **Following changes.** Nothing new on the change stream or in the change log: a map on screen already asks for
-`/api/v1/rigs` every 5 s with `If-None-Match`, and nothing else shows these people. The phone sharing learns its phase
+`/api/v1/rigs` every 5 s with `If-None-Match` (the console: `/api/cad/rigs/people`), and nothing else shows these
+people. The phone sharing learns its phase
 from each position answer, and from the snapshot it reads anyway.
 
 **No effect on dispatch.** A place of someone `on_way`, `at_firehouse` or `left` is held apart from `Cad.positions`
