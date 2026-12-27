@@ -2935,7 +2935,7 @@ function sCompanyRigs(p, co, send) {
     if (v) act("add_rig", v, "down");
   });
   go.setAttribute("aria-label", `Add rig to ${co.name}`);
-  const row = el("div", "row s-co-add");
+  const row = el("div", "row");
   row.append(add, go);
   box.append(head, ol, row);
   return box;
