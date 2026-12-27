@@ -92,6 +92,8 @@ class Run:
             times = {**rig.feed.events["A1"].unit_times}
             for n in r.sample(list(SPOKEN), r.choice([1, 2, 5])):
                 times[n] = {**times.get(n, {}), r.choice(["in_service", "in_service", "on_location"]): T0 + self.t - 5}
+            if r.random() < 0.3:                                             # sent again
+                times[name] = {"dispatched": T0 + self.t - 3}
             rig.change_(unit_times=times)
         elif what == "comment" and ev is not None:
             rig.change_(comments=(*rig.feed.events["A1"].comments, (T0 + self.t - 2, r.choice([MA, "MA CO'S IN SERVICE"]))))
@@ -147,10 +149,33 @@ def test_never_closed_under_a_rig_nor_against_the_county(tmp_path, seed):
             assert x["n"] <= 1, run.log
         for x in rig.cad.store.q("SELECT ref, COUNT(*) AS n FROM auto_steps WHERE kind = 'assign' AND ref LIKE 'again:%' GROUP BY "
                                  "incident_id, unit_id, ref"):
-            assert x["n"] <= {"again:list": 2, "again:said": 1}[x["ref"]], run.log
+            assert x["n"] <= {"again:list": 2, "again:said": 1}.get(x["ref"], 1), run.log     # (a dispatch time: once each)
         for x in rig.cad.store.q("SELECT text, COUNT(*) AS n FROM events WHERE text LIKE 'County lists % again' GROUP BY incident_id, text"):
             assert x["n"] == 1, run.log
         assert len(run.closed) == len(set(run.closed)), run.log               # after a reopening only asked
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_no_rig_is_left_off_by_the_list_alone_while_the_county_lists_it(tmp_path, seed):
+    """However it went: once the list has been steady, a rig only the list freed is on the call again."""
+    run = Run(tmp_path, 2000 + seed)
+    rig = run.rig
+    rig.county(units=("R40", "2393", "E9901"), kind="MA/FIRE")
+    iid = rig.iid()
+    if status(rig, iid) == "queued":
+        rig.cad.accept(iid, {"type": "STRU", **WHO})
+    for _ in range(20):
+        run.step(iid)
+    wait(rig, 700)
+    auto, rel = rig.cad.auto, rig.cad.auto.rel
+    if auto.mode() != "60control" or status(rig, iid) not in ("pending", "active"):
+        return
+    for n in SPOKEN:
+        u = rig.cad.store.unit(rig.uid(n))
+        freed = rel._freed(iid, u["id"], n)
+        if freed and freed["kind"] == "list" and not freed["held"] and rel._listed(iid, u["id"]) and u["incident_id"] is None \
+                and rig.cad.store.lists.role(u["status"]) != "oos":
+            raise AssertionError((n, run.log))
 
 
 def test_the_random_orders_reach_the_timed_close_and_the_question(tmp_path):

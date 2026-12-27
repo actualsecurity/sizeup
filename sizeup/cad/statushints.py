@@ -148,9 +148,10 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
 # "in service", "returning", "available": free only when nothing after it says otherwise. The rest of its clause is made of
 # _TAIL alone ("10-4", "on the air", "with all members"); no later clause goes on with a place or a time (WORKING: "in
 # service, at the hydrant"), and no word of WORK comes in the rest of the transmission, up to another unit's own words. A
-# word of WORK is an activity ("stretching", "need") or a place or thing of it ("the roof", "water"), but for the few ways
-# a finished call is summed up on the way home (REPORT: "no water used", "sprinkler head"). URGENT anywhere: nobody is
-# free. A missed one costs a click; a false one frees a rig at work: when in doubt, at work.
+# word of WORK is excused only in a finished report said whole (REPORT: "no water used", "sprinkler head"), and only when
+# the transmission is nothing but that, unit names, the free words and CLOSING ones: any other word left frees nobody
+# (at_work). URGENT anywhere: nobody is free, in quarters or out of service. A missed one costs a click; a false one frees
+# a rig at work: when in doubt, at work.
 _TOWNS = r"(?:port\s+chester|rye\s+brook)\b(?!\s+(?:road|rd|street|st|avenue|ave|drive|dr|lane|place|blvd)\b)"
 _OWN = (r"(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|headquarters|service|base|barn|district|"
         rf"village|town|city)\b|home\b|{_TOWNS}")
@@ -172,18 +173,27 @@ WORK = re.compile(r"\b(?:(?<!land\s)(?<!land)lines?|stretch\w*|hoses?|water|hydr
                   r"tools?|saws?|packs?|bottles?|nozzles?|pump(?:s|ing)?|feed(?:ing)?|supply(?:ing)?|(?:ladder|stick|bucket)"
                   r"(?:['’]s|\s+is)?\s+up|ladders|laddering|throw\w*|rais(?:e|ing)|search\w*|roof|floors?|basement|attic|"
                   r"vent\w*|overhaul\w*|smoke|victims?|another|start(?:ing)?|(?:to|on|at)\s+(?:the\s+)?(?:fire\s+)?scene|"
-                  r"(?<!you\s)(?<!no\s)needs?|bring(?:ing)?|put(?:ting)?(?!\s+(?:us|me|you)\b)|"
-                  r"on\s+the(?=\s+(?!(?:air|radio|road|way|phone|cell|channel|board|box|job|call|rig|truck|engine|apparatus|return|"
-                  r"stove|burner|grill|range|oven)\b))|investigat(?:e|ing)|forc(?:e|ing)|forcible|operating|interior|"
-                  r"checking(?!\s+in\s*(?:$|[.,;]))|check\s+(?:for|the)|(?<!no\s)extension|opening|open\s+(?:up|the)|"
-                  r"(?<!for\s)stand(?:ing)?[\s-]?by(?!\s+(?:in|at)\s+quarters\b)|(?<!from\s)stag(?:ing|ed)|evacuat(?:e|ing)|"
-                  r"go(?:ing)?\s+(?:back\s+)?(?:up|in)(?![\s-]+(?:service|quarters)\b)|evacuation(?!\s+drill\b)|(?<!no\s)(?<!negative\s)readings?|(?:stay|keep|get)(?:ing)?\s+(?:clear|~))(?!\w)", re.I)
-# What a finished call was: its words of work are none (blanked with ~ before WORK is looked for).
-REPORT = re.compile(r"\b(?:no\s+(?:water|hoses?|tools?|(?:hose\s?)?lines?)\s+(?:(?:was|were)\s+)?(?:used|needed)(?!\s+yet)|"
-                    r"water\s?flow\s+(?:alarm|activation|switch)|sprinkler\s+(?:heads?|alarm|activation)(?!\s+(?:is|are|still|needs?|"
-                    r"going|flowing|open|running)\b)|smoke\s+(?:detectors?|alarms?)|smoke\s+condition\s+(?:was\s+)?from|"
-                    r"searched(?:\s+and)?\s+negative|pump\s+test(?:ing)?\s+(?:(?:is|was)\s+)?(?:completed?|done|over|finished)|"
-                    rf"clear\s+of\s+the\s+(?:roof|building|basement|hydrant)(?=\s*(?:$|[.,;]))|{_NEXT_CALL})\b", re.I)
+                  r"needs?|bring(?:ing)?|put(?:ting)?|on\s+the(?=\s+(?!(?:air|radio|road|way|phone|cell|channel|board|box|job|"
+                  r"call|rig|truck|engine|apparatus|return)\b))|investigat(?:e|ing)|forc(?:e|ing)|forcible|operating|interior|"
+                  r"checking|check\s+(?:for|the)|extension|opening|open\s+(?:up|the)|stand(?:ing)?[\s-]?by|stag(?:ing|ed)|"
+                  r"evacuat(?:e|ing|ion)|readings?|(?:stay|keep|get)(?:ing)?\s+clear|clear\s+of\s+the\s+(?!scene\b)|"
+                  r"go(?:ing)?\s+(?:back\s+)?(?:up|in)(?![\s-]+(?:service|quarters)\b))(?!\w)", re.I)
+# What a finished call was, each said just so.
+REPORT = re.compile(r"\b(?:no\s+(?:water|hoses?|tools?|lines?)\s+(?:(?:was|were)\s+)?(?:used|needed)|"
+                    r"water\s?flow\s+(?:alarm|activation)|sprinkler\s+(?:head|activation)|"
+                    r"smoke\s+(?:detector|alarm)(?:\s+activation)?|"
+                    r"smoke(?:\s+condition)?\s+(?:was\s+)?from\s+(?:cooking|(?:burnt\s+)?food(?:\s+on\s+the\s+stove)?)|"
+                    r"(?:burnt\s+)?food\s+on\s+the\s+stove|searched\s+and\s+negative|pump\s+test\s+completed?|"
+                    r"(?:from\s+(?:the\s+|a\s+)?)?(?:evacuation\s+)?drill(?:\s+completed?)?|no\s+extension|(?:no|negative)\s+readings|"
+                    r"clear\s+of\s+the\s+(?:roof|building)|no\s+needs|(?:call\s+)?if\s+you\s+need\s+us|checking\s+in|"
+                    r"standing\s+by\s+in\s+quarters|(?:released\s+)?from\s+staging|"
+                    rf"put(?:ting)?\s+us\s+(?:back\s+)?(?:in\s+service|in\s+quarters|available)|{_NEXT_CALL})\b", re.I)
+_NAMED = (r"(?:(?:engine|(?:tower\s+)?ladder|tower|rescue|truck|squad|car|chief)\s+\d{1,4}|(?:sixty|60)(?:\s+control)?|control)\b"
+          r"(?!['’])")
+CLOSING = re.compile(rf"(?<![\w'’])(?:(?:(?:to|from)\s+)?{_NAMED}|{_AT_CLOCK}|(?:back\s+)?(?:going\s+)?in[\s-]service|"
+                     r"(?:back\s+)?(?:to|in)\s+quarters|returning|available|all\s+clear|(?:we\s+are|we['’]re|is|are|and|now|back|"
+                     r"at\s+this\s+time|okay|ok|copy|copies|received|roger|10-4|ten-four|over|out|per\s+command|"
+                     r"thanks|thank\s+you|(?:have\s+a\s+)?good\s+(?:night|day|evening|morning|afternoon|one))\b)(?!['’])", re.I)
 URGENT = re.compile(r"\bmay[\s-]?day\b|(?<!non-)(?<!non\s)(?<!not\s)\burgent\b", re.I)
 OTHERS = re.compile(r"[,.;!?\n]\s*(?:and\s+)?(?:engine|(?:tower\s+)?ladder|tower|rescue|truck|squad|car|chief)\s+\d{1,4}\b(?!['’])", re.I)
 NOT_YET = re.compile(r"(?<![\w])(?:(?:will|shall|gonna|(?:going|about)\s+to)|\w+'ll)(?:\s+\w+){0,2}\s*$", re.I)
@@ -404,7 +414,7 @@ class Phrases:
                 near = bool(NEAR.match(clause[s:e]))
                 if near and (near_not or not NEAR_AFTER.match(clause[e:])):
                     continue                                    # "back in the area", "in the area if you need us"
-                if intent == "free" and urgent:
+                if urgent and intent in ("free", "quarters", "oos"):
                     continue
                 if intent == "free" and not re.match("clear", clause[s:e], re.I) and (
                         WORKING.match(text, m.start() + e) or not FREE_TAIL.fullmatch(clause[e:])
@@ -423,9 +433,10 @@ class Phrases:
                     last_end = e
         return out
 
-    def at_work(self, text: str, at: int) -> bool:
-        """A word of work in the rest of the transmission after `at`, before another unit's own words begin."""
-        m = WORK.search(REPORT.sub(lambda x: "~" * len(x.group(0)), text), at)
+    def at_work(self, text: str, at: int, said_from: int = 0) -> bool:
+        """A word of work in the rest of the transmission after `at`, before another unit's own words begin, but for a
+        finished report with nothing else beside it (from said_from on)."""
+        m = WORK.search(text, at)
         if m is None:
             return False
         said = {c for _, _, c in self.named(text[:at])}
@@ -433,7 +444,18 @@ class Phrases:
                   if not {c for _, _, c in self.named(x.group(0))} & said]
         starts += [at + a for a, b, c in self.named(text[at:]) if c not in said and not re.match(r"['’]", text[at + b:])
                    and re.search(r"[,.;!?\n]\s*(?:and\s+)?$", text[at:at + a])]
-        return m.start() < min(starts, default=len(text) + 1)
+        return m.start() < min(starts, default=len(text) + 1) and not self._only_report(text[said_from:])
+
+    def _only_report(self, text: str) -> bool:
+        """Nothing but finished reports, unit names, the free words and closing ones."""
+        parts, last = [], 0
+        for a, b, _ in self.named(text):
+            if a >= last:
+                parts.append(text[last:a])
+                last = b
+        left = " @ ".join([*parts, text[last:]])         # (@, ~: what stood on either side never makes one phrase)
+        left = re.sub(r"\b(?:to|from)\s+(?=@)", "", left, flags=re.I)
+        return re.search(r"\w", CLOSING.sub(" ~ ", REPORT.sub(" ~ ", left))) is None
 
     def cleared(self, text: str) -> list[Found]:
         """60 Control's words: the units of ours it sends back by name (CLEARED_YOU, CLEARED_THEY), read sentence by
@@ -468,7 +490,7 @@ class Phrases:
             elif not CLEARED_YOU.fullmatch(s):
                 units = []
             if units and not s.endswith("?") and not re.match(r"\s*(?:when|once|after|until|as\s+soon|if)\b", text[m.end():], re.I) \
-                    and not self.at_work(text, m.end() - 1):
+                    and not self.at_work(text, m.end() - 1, m.end() - 1):
                 said = " ".join(s.split())[:SAID_MAX]
                 out.append(Found("free", "back in service", said, list(dict.fromkeys(units)), lead="unit", at=m.start()))
         return out

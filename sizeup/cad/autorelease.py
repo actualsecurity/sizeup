@@ -11,11 +11,14 @@ RELEASE. Each one a step of its own on the timeline, with its source and its und
                (another report, or a good poll that still has the call: still_listed). A list with no apparatus (empty, a
                placeholder alone) says nothing; a unit another live report lists stays on. Merely still listed STILL_S
                after the radio freed it: one line, "County still lists R40"
-    on again   listed anew on the call it came off (a list may flap: off for less than CONFIRM_S it never was off). Freed
-               by the list alone: back on, twice per call. By the radio, a person or mutual aid returned: once per call,
-               and only when the list was without it for AWAY_S or gives it a dispatch time newer than its release. Else
-               one line, "County lists R40 again", and the call is asked about as ever. Never one whose dispatch a person
-               undid, or that a person touched after an automatic release
+    on again   the county gives it a dispatch time of its own newer than its release: always, whatever freed it, however
+               often, once per time. Else listed anew on the call it came off (a list may flap: off for less than
+               CONFIRM_S it never was off): freed by the list alone, twice per call; by the radio, a person or mutual aid
+               returned, once per call and only after AWAY_S off the list; else one line, "County lists R40 again", and the
+               call is asked about as ever. One only the list freed is never left off while the county lists it: listed
+               steadily for STILL_S it goes back on, and the list frees it no more on this call. Never one whose dispatch
+               a person undid or that a person touched after an automatic release: a newer dispatch time is then a line of
+               its own, "County dispatched R40 again 14:12:05: left off", as on a call that may not reopen
     a person   release news newer than the person's last action on the unit wins, so it frees a rig a person put on.
                Older news, the same report again, an undone release: never. Any other status stays a person's
 
@@ -33,8 +36,8 @@ call is accounted for and nothing contradicts it; else asked, or nothing:
                a person; closed by automation before; possibly the same as an open call; another department's unit on our
                own call; a notice, one with an Until or holding hydrants; a queued page; PCFD mode
     late       nothing for SETTLE_S after a start, a takeover or a stall: what the station sent meanwhile goes first
-    sent again a call closed by its timer while the county's event runs on, and the event lists anew a unit of ours that
-               can go on: the call is reopened and the unit dispatched. Once per call: then only asked
+    sent again a call closed by its timer while the county's event runs on, and the event lists anew (or sends again) a
+               unit of ours that can go on: the call is reopened and the unit dispatched. Once per call: then only asked
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ CONFIRM_S = 25.0                 # a unit off the county's list this long (polls
 MA_CLOSE_S = 120.0
 OWN_CLOSE_S = 600.0
 AWAY_S = 300.0                   # off the county's list this long, listed anew: sent again, whoever freed it
-STILL_S = 120.0                  # the county still lists a unit this long after the radio freed it: said once
+STILL_S = 120.0                  # the county still lists a unit this long: after the radio freed it, said once
 SETTLE_S = 30.0
 STALL_S = 60.0                   # no sweep for this long: a start, a takeover, a stall
 BACK = "All units back"
@@ -59,6 +62,7 @@ OP = "Units back · auto"
 ASK = "ask:units:"               # a "close?" of ours (auto_steps.ref)
 TIMED = "units"                  # its step's source: neither the county nor the radio said it
 RETURNED, UNLISTED = "returned", "unlisted"       # a release step's ref
+TIME, STAYS = "again:time:", "again:stays"        # back on by a newer dispatch time (which); listed steadily, for good
 LIST, SAID = "list", "said"      # what freed a rig: the county's list alone; the radio, a person, mutual aid returned
 AGAIN = {LIST: 2, SAID: 1}       # how often it goes back on, per rig and call (its dispatch step's ref: "again:list")
 
@@ -69,6 +73,7 @@ CREATE TABLE IF NOT EXISTS auto_listed (         -- units of ours each county re
   unit_id INTEGER NOT NULL,
   gone_at REAL,                                  -- first seen missing (the station's time for that report)
   sure_at REAL,                                  -- still missing CONFIRM_S later: off the list (this clock)
+  back_at REAL,                                  -- on the list since (the station's time)
   PRIMARY KEY (source, ref, unit_id)
 );
 CREATE TABLE IF NOT EXISTS auto_release_start (  -- the first sweep of this module, ever: what was empty then is asked
@@ -219,18 +224,17 @@ class AutoRelease:
             had = {x["unit_id"]: x["gone_at"] for x in rows}
             off = {x["unit_id"] for x in rows if x["sure_at"] is not None}
             anew = [by[i] for i in by if i not in had or i in off]     # (missing for a moment only: never gone)
-            if on and anew:
+            back = [by[i] for i in by if i not in had or had[i] is not None]
+            if on and by:
                 try:                                     # before the list is written: sent_again reads it
-                    self._again(iid, r["label"] or "County feed", data, anew)
+                    self._back_on(iid, r["label"] or "County feed", data, list(by.values()), anew, r["at"])
+                    self._not_again(iid, [u for u, _ in back], [u for u, _ in by.values()])
                 except Exception as e:  # noqa: BLE001 - the list is kept whatever this does
                     self.auto.log(f"CAD: automatic release: {type(e).__name__}")
-            back = [by[i] for i in by if i not in had or had[i] is not None]
-            if on and back:
-                self._not_again(iid, [u for u, _ in back])
             if back or any(i not in by for i in had):
                 with self.store.tx() as db:
-                    db.executemany("INSERT OR REPLACE INTO auto_listed (source, ref, unit_id) VALUES (?, ?, ?)",
-                                   [(r["source"], r["ref"], u["id"]) for u, _ in back])
+                    db.executemany("INSERT OR REPLACE INTO auto_listed (source, ref, unit_id, back_at) VALUES (?, ?, ?, ?)",
+                                   [(r["source"], r["ref"], u["id"], r["at"]) for u, _ in back])
                     for i in had:
                         if i not in by and not on:
                             db.execute("DELETE FROM auto_listed WHERE source = ? AND ref = ? AND unit_id = ?",
@@ -256,6 +260,17 @@ class AutoRelease:
                 for r in rows:
                     if r["ref"] in refs:
                         self._unlisted(r["incident_id"], r, r["unit_id"], r["gone_at"])
+                for r in self.store.q("SELECT l.unit_id, r.ref, r.incident_id, r.label, r.data FROM auto_listed l JOIN source_reports "
+                                      "r ON r.source = l.source AND r.ref = l.ref AND r.merged_into = '' AND r.gone_at IS NULL "
+                                      "WHERE l.source = ? AND l.gone_at IS NULL AND l.back_at <= ? AND NOT EXISTS (SELECT 1 FROM "
+                                      "assignments a WHERE a.incident_id = r.incident_id AND a.unit_id = l.unit_id AND "
+                                      "a.cleared_at IS NULL) AND EXISTS (SELECT 1 FROM auto_steps s WHERE "
+                                      "s.incident_id = r.incident_id AND s.unit_id = l.unit_id AND s.ref = ?)",
+                                      (source, at - STILL_S, UNLISTED)):
+                    if r["ref"] in refs:                 # only the list freed it, and the list goes on having it
+                        data, u = json.loads(r["data"] or "{}"), self.store.unit(r["unit_id"])
+                        code = next((n for n in data.get("units") or [] if self._ours_id(n) == u["id"]), u["name"])
+                        self._back_on(r["incident_id"], r["label"] or "County feed", data, [(u, code)], [], at)
                 for r in self.store.q("SELECT DISTINCT r.incident_id AS iid, r.ref FROM source_reports r JOIN incidents i ON i.id = "
                                       "r.incident_id AND i.status IN ('pending', 'active') WHERE r.source = ? AND r.merged_into = "
                                       "'' AND r.gone_at IS NULL", (source,)):
@@ -271,7 +286,8 @@ class AutoRelease:
         if self.auto.tracked(iid) and self.store.incident(iid)["status"] in ("pending", "active") \
                 and self.auto._best(iid)[2] == r["source"] and self._seen_open(iid):
             here = self._here(iid, uid)
-            if here is not None and self.newer(iid, *here, gone) and not self._listed(iid, uid):
+            if here is not None and self.newer(iid, *here, gone) and not self._listed(iid, uid) and not self.store.one(
+                    "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND ref = ?", (iid, uid, STAYS)):
                 if self._free(iid, *here, gone, "county", f"{label} · auto", f"{label} no longer lists it ({_hm(gone)})",
                               "no longer listed", UNLISTED):
                     self._after(iid)
@@ -295,15 +311,21 @@ class AutoRelease:
 
     # -- sent again ----------------------------------------------------------------------------------------------------
 
-    def _freed(self, iid: int, uid: int, name: str) -> tuple[str, float] | None:
-        """What took the unit off this call last (LIST or SAID) and when. None: it is on it, never was, or it is not for
-        automation to say (its dispatch undone, a person at it since, the county's in service, a rig only assumed)."""
+    def _ours_id(self, code: str) -> int | None:
+        return self.auto._ours().get(unit_key(code), {}).get("id")
+
+    def _freed(self, iid: int, uid: int, name: str) -> dict | None:
+        """The unit's last release on this call: when (at), by what (kind: LIST, SAID, "" otherwise), and whether it is a
+        person's from then on (held: its dispatch undone, or touched after it came off). None: on it, or never was."""
         a = self.store.one("SELECT * FROM assignments WHERE incident_id = ? AND unit_id = ? ORDER BY id DESC LIMIT 1", (iid, uid))
-        if a is None or a["cleared_at"] is None or self.store.full_dropped(iid, uid):
+        if a is None or a["cleared_at"] is None:
             return None
+        out = {"at": a["cleared_at"], "kind": "", "held": False}
         if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND kind = 'assign' AND undone_at "
                           "IS NOT NULL", (iid, uid)):
-            return None
+            return {**out, "held": True}
+        if self.store.full_dropped(iid, uid):            # only assumed: automode._assign's own rule
+            return out
         s = self.store.one("SELECT * FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND kind = 'status' ORDER BY id "
                            "DESC LIMIT 1", (iid, uid))
         marked = self.auto._marked_at(iid, f"unit:{name}")
@@ -311,51 +333,105 @@ class AutoRelease:
                 and (self.after_person(iid, name, s["made_at"]) or a["cleared_at"] <= s["made_at"]) \
                 and self.store.lists.role(s["status"]) in ("free", "quarters"):              # it freed it, no person did later
             if not self.after_person(iid, name, s["made_at"]):
-                return None
-            if s["ref"] == UNLISTED:
-                return LIST, a["cleared_at"]
-            return (SAID, a["cleared_at"]) if s["ref"].startswith(f"{RETURNED}:") or self._by_radio(s) else None
-        return (SAID, max(marked, a["cleared_at"])) if marked is not None and marked >= a["cleared_at"] - 5 else None
+                return {**out, "held": True}
+            said = s["ref"].startswith(f"{RETURNED}:") or self._by_radio(s)
+            return {**out, "kind": LIST if s["ref"] == UNLISTED else SAID if said else ""}
+        if marked is not None and marked >= a["cleared_at"] - 5:
+            return {**out, "kind": SAID, "at": max(marked, a["cleared_at"])}
+        return out
 
-    def sent_again(self, iid: int, u: dict) -> str:
-        """Newly listed after its release, and that is a new assignment (the head's "on again"): automode._assign puts it
-        back on, with this as its step's ref. "": no."""
+    def _new_time(self, iid: int, u: dict, freed: dict) -> float | None:
+        """The county's own dispatch time for the unit from after its release and the last mode switch, not acted on yet:
+        neither the one it was on it with, nor one that put it back on or was said (_left_off)."""
+        after = max(freed["at"], (self.auto._row() or {}).get("updated_at") or 0.0)
+        new = [t for t in self._sent_at(iid, u["id"]) if t > after]
+        if not new:
+            return None
+        t = max(new)
+        if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ? AND dispatched_at = ? UNION ALL "
+                          "SELECT 1 FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND ref = ? UNION ALL "
+                          "SELECT 1 FROM events WHERE incident_id = ? AND kind = 'auto' AND text = ?",
+                          (iid, u["id"], t, iid, u["id"], f"{TIME}{t}", iid, self._left_off(u["name"], t))):
+            return None
+        return t
+
+    @staticmethod
+    def _left_off(name: str, t: float) -> str:
+        return f"County dispatched {name} again {_hm(t)}: left off"
+
+    def sent_again(self, iid: int, u: dict, now: float | None = None) -> str:
+        """The county lists it after its release, and that is a new assignment (the head's "on again"): automode._assign
+        puts it back on, with this as its step's ref. "": no. now: the station's time of this news."""
         freed = self._freed(iid, u["id"], u["name"])
-        if freed is None:
+        if freed is None or freed["held"]:
             return ""
-        kind, at = freed
+        t = self._new_time(iid, u, freed)
+        if t is not None:                                # a dispatch, no flap (that carries the old time): no cap
+            return f"{TIME}{t}"
+        kind = freed["kind"]
+        if kind not in AGAIN:
+            return ""
+        listed = self.store.q("SELECT l.*, r.gone_at AS over FROM auto_listed l JOIN source_reports r ON r.source = l.source AND "
+                              "r.ref = l.ref AND r.merged_into = '' WHERE r.incident_id = ? AND l.unit_id = ?", (iid, u["id"]))
+        if now is None:                                  # (the station's time, as gone_at)
+            now = self.store.one("SELECT MAX(COALESCE(seen_at, updated_at)) AS t FROM source_reports WHERE incident_id = ? AND "
+                                 "source != ? AND merged_into = ''", (iid, PAGING))["t"] or 0.0
+        if kind == LIST and any(x["gone_at"] is None and x["over"] is None and x["back_at"] is not None
+                                and now - x["back_at"] >= STILL_S for x in listed) and self._listed(iid, u["id"]):
+            return STAYS
         ref = f"again:{kind}"
         if self.store.one("SELECT COUNT(*) AS n FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND kind = 'assign' AND "
                           "ref = ?", (iid, u["id"], ref))["n"] >= AGAIN[kind]:
             return ""
-        listed = self.store.q("SELECT l.gone_at, l.sure_at FROM auto_listed l JOIN source_reports r ON r.source = l.source AND "
-                              "r.ref = l.ref AND r.merged_into = '' WHERE r.incident_id = ? AND l.unit_id = ?", (iid, u["id"]))
-        off = bool(listed) and all(x["sure_at"] is not None for x in listed)
-        if kind == LIST:
-            return ref if off else ""
-        if any(t > at for t in self._sent_at(iid, u["id"])):
-            return ref
-        now = self.store.one("SELECT MAX(COALESCE(seen_at, updated_at)) AS t FROM source_reports WHERE incident_id = ? AND "
-                             "source != ? AND merged_into = ''", (iid, PAGING))["t"]      # (the station's time, as gone_at)
-        return ref if off and now - max(x["gone_at"] or now for x in listed) >= AWAY_S else ""
+        if not listed or any(x["sure_at"] is None for x in listed):
+            return ""
+        return ref if kind == LIST or now - max(x["gone_at"] or now for x in listed) >= AWAY_S else ""
 
-    def _not_again(self, iid: int, units: list[dict]) -> None:
-        """Listed anew and left off: said once per rig, nothing else. Before the list is written. Never raises."""
-        try:
-            if not self.auto.tracked(iid) or self.store.incident(iid)["status"] not in ("pending", "active") and not self.store.one(
-                    "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close' AND source = ? AND undone_at IS NULL",
-                    (iid, TIMED)):
-                return
-            for u in units:
-                if not self.store.one("SELECT 1 AS x FROM auto_listed l JOIN source_reports r ON r.source = l.source AND r.ref = "
-                                      "l.ref WHERE r.incident_id = ? AND l.unit_id = ?", (iid, u["id"])):
-                    continue                             # (the first time it is listed at all)
-                if self._freed(iid, u["id"], u["name"]) is None or self.sent_again(iid, u) or self._said_again(iid, u["name"]):
-                    continue
-                with self.store.tx() as db:
-                    self.store._event(db, iid, "auto", f"County lists {u['name']} again", OP, at=self.clock())
-        except Exception as e:  # noqa: BLE001 - the list is kept whatever this does
-            self.auto.log(f"CAD: automatic release: {type(e).__name__}")
+    def _back_on(self, iid: int, label: str, data: dict, listed: list[tuple[dict, str]], anew: list[tuple[dict, str]],
+                 now: float) -> None:
+        """Units of ours a report lists that go back on (or, on a call the timer closed, newly listed ones too: _again).
+        Those newly listed on an open call were put on already (automode._on_feed)."""
+        if not self.auto.tracked(iid):
+            return
+        inc = self.store.incident(iid)
+        off = [(u, code) for u, code in ((self.store.unit(u["id"]), code) for u, code in listed) if u["incident_id"] != iid]
+        go = [(u, code, ref) for u, code in off if (ref := self.sent_again(iid, u, now))]
+        if inc["status"] == "closed":
+            have = {u["id"] for u, _, _ in go}
+            self._again(iid, label, data, [*((u, code) for u, code, _ in go), *(x for x in anew if x[0]["id"] not in have)], now)
+        elif inc["status"] in ("pending", "active"):
+            for u, code, ref in go:
+                self._put(iid, u, code, label, data, ref)
+
+    def _put(self, iid: int, u: dict, code: str, label: str, data: dict, ref: str) -> None:
+        t = ((data.get("unit_times") or {}).get(code) or {}).get("dispatched")
+        self.auto._assign(iid, u, t, f"{label} · auto", f"dispatched (county {_hm(t)})" if t else "dispatched (county)", again=True,
+                          sent=ref)
+
+    def _not_again(self, iid: int, back: list[dict], listed: list[dict]) -> None:
+        """Listed anew and left off: said once per rig, nothing else; a newer dispatch time left off: said for each time.
+        Before the list is written."""
+        inc = self.store.incident(iid)
+        if not self.auto.tracked(iid) or self.auto._notif_held(iid) or inc["status"] not in ("pending", "active", "closed"):
+            return
+        timed = inc["status"] != "closed" or self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = "
+                                                            "'close' AND source = ? AND undone_at IS NULL", (iid, TIMED))
+        for u in listed:
+            freed = self._freed(iid, u["id"], u["name"])
+            if freed is None:
+                continue
+            t = self._new_time(iid, u, freed)
+            if t is not None:
+                text = self._left_off(u["name"], t)
+            elif timed and any(x["id"] == u["id"] for x in back) and not freed["held"] and freed["kind"] in AGAIN \
+                    and not self.sent_again(iid, u) and not self._said_again(iid, u["name"]) and self.store.one(
+                        "SELECT 1 AS x FROM auto_listed l JOIN source_reports r ON r.source = l.source AND r.ref = l.ref WHERE "
+                        "r.incident_id = ? AND l.unit_id = ?", (iid, u["id"])):              # (not the first time ever)
+                text = f"County lists {u['name']} again"
+            else:
+                continue
+            with self.store.tx() as db:
+                self.store._event(db, iid, "auto", text, OP, at=self.clock())
 
     def _said_again(self, iid: int, name: str) -> bool:
         return self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text = ?",
@@ -381,13 +457,13 @@ class AutoRelease:
                 with self.store.tx() as db:
                     self.store._event(db, iid, "auto", text, OP, at=now)
 
-    def _again(self, iid: int, label: str, data: dict, new: list[tuple[dict, str]]) -> None:
-        """The county's event still runs and lists a unit of ours anew, on a call its timer closed: open again, once, and
+    def _again(self, iid: int, label: str, data: dict, new: list[tuple[dict, str]], now: float) -> None:
+        """The county's event still runs and lists a unit of ours anew, or sends it again, on a call its timer closed: open again, once, and
         only for one that goes on."""
         if self.store.incident(iid)["status"] != "closed" or self.auto._manual(iid, "close") or not self.auto.tracked(iid) \
                 or self._reopened(iid) is not None:
             return
-        new = [(u, code) for u, code in new if self._goes(iid, u["id"])]
+        new = [(u, code, self.sent_again(iid, u, now)) for u, code in new if self._goes(iid, u["id"], now)]
         if not new:
             return
         s = self.store.one("SELECT id FROM auto_steps WHERE incident_id = ? AND kind = 'close' AND source = ? AND undone_at IS "
@@ -399,17 +475,16 @@ class AutoRelease:
         with self.store.tx() as db:                      # done with: the call may be closed by automation again
             db.execute("UPDATE auto_steps SET kind = 'close-past', undone_at = ?, undone_by = ? WHERE id = ?",
                        (self.clock(), op, s["id"]))
-        for u, code in new:
-            t = ((data.get("unit_times") or {}).get(code) or {}).get("dispatched")
-            self.auto._assign(iid, u, t, op, f"dispatched (county {_hm(t)})" if t else "dispatched (county)", again=True)
+        for u, code, ref in new:
+            self._put(iid, u, code, label, data, ref)
 
-    def _goes(self, iid: int, uid: int) -> bool:
+    def _goes(self, iid: int, uid: int, now: float) -> bool:
         """automode._assign would put it on this call: in service, free, no person's here, and never on it or sent again."""
         u = self.store.unit(uid)
         if self.store.lists.role(u["status"]) == "oos" or (u["incident_id"] and not u.get("assumed")):
             return False
         if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, uid)):
-            return bool(self.sent_again(iid, u))
+            return bool(self.sent_again(iid, u, now))
         return not self.auto._manual(iid, f"unit:{u['name']}")
 
     def _reopened(self, iid: int) -> float | None:

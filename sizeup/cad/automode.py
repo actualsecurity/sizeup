@@ -901,10 +901,12 @@ class AutoDispatch:
             self.store._event(db, iid, "auto", UPGRADED, op)
         return True
 
-    def _assign(self, iid: int, u: dict, t: float | None, op: str, verb: str, again: bool = False) -> bool:
+    def _assign(self, iid: int, u: dict, t: float | None, op: str, verb: str, again: bool = False,
+                sent: str = "") -> bool:
         """again: the feed newly lists it now (not a repeat): a department's placeholder released here before comes
         back only then, and only while none of its department's units has signed on there (an en route or on location
-        time, ever): units merely dispatched don't keep it off. Never after a person freed it (manual_edits)."""
+        time, ever): units merely dispatched don't keep it off. Never after a person freed it (manual_edits), but for
+        a rig of ours the county sends again (sent: autorelease.sent_again's word for it, when asked already)."""
         L = self.store.lists
         if self._notif_held(iid):
             return False                                 # a notification (non-emergency): never dispatched (_quiet)
@@ -914,7 +916,7 @@ class AutoDispatch:
             u = dict(u, incident_id=iid if self._on_here(iid, u["id"]) else None)
         if u["incident_id"] == iid and not ph:
             self.store.full_firm(iid, u["id"])           # listed or named: really on it
-        sent = self.rel.sent_again(iid, u) if again else ""      # newly listed after its automatic release (autorelease.py)
+        sent = sent or (self.rel.sent_again(iid, u) if again else "")    # after its release (autorelease.py)
         if (self._manual(iid, f"unit:{u['name']}") and not sent) or u["incident_id"] == iid:
             return u["incident_id"] == iid
         if ph and self.store.dept_signed_on(iid, u["name"]):

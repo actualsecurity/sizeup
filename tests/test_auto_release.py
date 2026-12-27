@@ -900,6 +900,122 @@ def test_a_rig_only_the_list_freed_goes_back_on_twice(rig):
     assert times_on(rig, iid, "R40") == 3
 
 
+def sent(rig, iid):
+    return [t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if t.startswith("County dispatched")]
+
+
+def released(rig, iid, who):
+    """R40 off the call at about 300 s, the county still listing it (but for "list")."""
+    if who == "radio":
+        freed_by_radio(rig, ("R40",))
+    elif who == "list":
+        gone(rig, 300, units=("2393", "E9901"))
+    elif who == "words":
+        control(rig, "307-w-call_w-t0", 300, SENT_BACK)
+    else:
+        rig.at(300)
+        by_hand(rig, "R40")
+    assert "R40" not in on_call(rig, iid)
+
+
+@pytest.mark.parametrize("who", ["radio", "list", "words", "a person"])
+@pytest.mark.parametrize("dropped", [True, False])
+def test_a_newer_dispatch_time_always_sends_it_whatever_the_count(rig, who, dropped):
+    iid = ma_call(rig)
+    every = (*OURS, "E9901")
+    released(rig, iid, who)
+    for k in range(5):                                                      # five times: no cap on a real dispatch
+        t = 400 + 100 * k
+        if dropped:
+            rig.at(t)
+            rig.change_(units=("2393", "E9901"))
+        rig.at(t + 10)
+        rig.change_(units=every, unit_times={"R40": {"dispatched": T0 + t + 5}})
+        assert "R40" in on_call(rig, iid), k
+        says(rig, f"307-n{k}-call_n{k}-t0", t + 40, "Rescue 40 returning", rig_="R40")
+        assert "R40" not in on_call(rig, iid)
+        rig.at(t + 60)
+        rig.change_(units=(*every, f"E990{k + 2}"))                         # the same time again: no news
+        assert "R40" not in on_call(rig, iid)
+    assert sent(rig, iid) == []
+
+
+@pytest.mark.parametrize("why", ["undone", "touched"])
+def test_a_newer_dispatch_of_a_persons_rig_is_said_each_time(rig, why):
+    iid = ma_call(rig)
+    every = (*OURS, "E9901")
+    if why == "undone":
+        undo(rig, iid, steps(rig, iid, "assign", "R40")[0])
+    else:
+        freed_by_radio(rig, ("R40",))
+        flap(rig, 310, ("2393", "E9901"), every)                            # the older line is there already
+        assert again(rig, iid) == ["County lists R40 again"]
+        rig.cad.auto.mark_units(iid, ["R40"], "Lt. Test")
+    for k in range(2):
+        rig.at(500 + 100 * k)
+        rig.change_(units=every, unit_times={"R40": {"dispatched": T0 + 495 + 100 * k}})
+        rig.change_(units=(*every, "E9902"))
+        assert "R40" not in on_call(rig, iid) and len(sent(rig, iid)) == k + 1
+
+
+def test_a_newer_dispatch_reopens_a_call_the_timer_closed_once_and_is_said_after(rig):
+    iid = ma_call(rig, units=("R40",))
+    freed_by_radio(rig, ("R40",))
+    gone(rig, 400)
+    wait(rig, 150)
+    assert status(rig, iid) == "closed"
+    rig.at(600)
+    rig.change_(units=("R40", "E9901"), unit_times={"R40": {"dispatched": T0 + 595}})
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["R40"]
+    says(rig, "307-8-call_8-t0", 700, "Rescue 40 returning", rig_="R40")
+    rig.cad.close(iid, {"disposition": "COMPLETE", **WHO})                  # a person's now
+    rig.at(800)
+    rig.change_(units=("R40", "E9901"), unit_times={"R40": {"dispatched": T0 + 795}})
+    wait(rig, 60)
+    assert status(rig, iid) == "closed" and on_call(rig, iid) == [] and len(sent(rig, iid)) == 1
+
+
+def test_a_dispatch_from_before_the_switch_to_60_control_is_no_news(rig):
+    iid = ma_call(rig)
+    freed_by_radio(rig, ("R40",))
+    rig.mode("pcfd")
+    rig.at(400)
+    rig.change_(unit_times={"R40": {"dispatched": T0 + 395}})
+    rig.at(500)
+    rig.mode("60control")
+    rig.at(510)
+    rig.change_(units=(*OURS, "E9901", "E9902"))
+    assert "R40" not in on_call(rig, iid) and sent(rig, iid) == []
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+@pytest.mark.parametrize("restarts", [True, False])
+def test_a_rig_only_the_list_freed_is_never_left_off_while_the_county_lists_it(rig, quiet, restarts):
+    iid = ma_call(rig)
+    every = (*OURS, "E9901")
+    for k in range(3):
+        flap(rig, 300 + 100 * k, ("2393", "E9901"), every)
+    assert "R40" not in on_call(rig, iid)                                   # at 540: twice back on, now held off
+    if restarts:
+        restart(rig)
+    if quiet:
+        wait(rig, 260)                                                      # unchanged reports: the polls alone say it
+    else:
+        rig.at(650)
+        rig.change_(units=(*every, "E9903"))
+        assert "R40" not in on_call(rig, iid)
+        rig.at(665)
+        rig.change_(units=(*every, "E9904"))
+    assert "R40" in on_call(rig, iid) and rig.status("R40") == "DP"
+    for k in range(5):                                                      # and the list frees it no more
+        flap(rig, 900 + 100 * k, ("2393", "E9901"), every)
+        assert "R40" in on_call(rig, iid)
+    assert times_on(rig, iid, "R40") == 4
+    says(rig, "307-8-call_8-t0", 1500, "Rescue 40 returning", rig_="R40")    # its own word does
+    wait(rig, 400)
+    assert "R40" not in on_call(rig, iid)
+
+
 def test_a_dispatch_a_person_undid_never_comes_back(rig):
     iid = ma_call(rig)
     undo(rig, iid, steps(rig, iid, "assign", "R40")[0])

@@ -411,6 +411,61 @@ def test_at_work_after_all(tail):
     assert [f for f in P.find(f"Engine 60 {tail}") if f.intent == "free"] == []
 
 
+REPORTS = ["returning, no water used", "returning, water flow alarm", "returning, sprinkler head",
+           "returning, smoke detector activation, all clear", "returning, smoke condition was from cooking",
+           "returning, searched and negative", "returning, pump test complete", "returning from the drill",
+           "in service, clear of the roof", "available for another call", "in service thank you have a good night"]
+AT_WORK = ["available, smoke alarms still sounding", "available, searched negative so far",
+           "in service, resetting the water flow alarm", "returning, sprinkler head popped",
+           "in service, no water needed, we have a gas leak", "returning, searched and negative on one, continuing to two",
+           "returning, sprinkler head broken, shutting it down",
+           "in service, no lines needed at this time, patient pinned", "returning, pump test complete, continuing to flow",
+           "returning, smoke condition from the kitchen", "returning, smoke detector activation on two",
+           "in service, silencing the smoke detector", "in service, no extension so far", "in service, fire on the stove",
+           "returning, clear of the roof, two still up", "in service, standing by in quarters for a second alarm"]
+
+
+@pytest.mark.parametrize("tail", AT_WORK)
+def test_a_report_with_anything_else_in_it_frees_nobody(tail):
+    assert [f for f in P.find(f"Engine 60 {tail}") if f.intent in ("free", "quarters")] == []
+    assert P.cleared(f"Engine 60, you can go back in service. {tail}.") == []
+
+
+def test_a_report_frees_with_the_usual_words_around_it():
+    for tail in REPORTS:
+        for text in (f"Engine 60 {tail}.", f"Engine 60 to 60 Control, {tail}.", f"Copy, Engine 60 {tail}, thank you.",
+                     f"Engine 60 {tail} at this time, 60 Control.", f"Engine 60 is {tail}. 60 out."):
+            assert any(f.intent == "free" and f.units in (["E60"], []) for f in P.find(text)), text     # ([]: the caller's)
+
+
+def test_one_unknown_word_in_a_report_frees_nobody():
+    """Any word, anywhere after the unit: what isn't known isn't a finished report. (Fixed seed.)"""
+    import random
+    r = random.Random(1385)
+    words = """still pinned trapped leak burning flowing broken resetting silencing continuing patient kitchen upstairs two
+        three gas shutting removing cutting inside waiting assisting working zebra carry hot popped sounding so far not yet
+        almost partial heavy the a on at with our their under behind""".split()
+    for _ in range(3000):
+        tail = r.choice(REPORTS)
+        said = tail.replace(",", " ,").split()
+        first = 2 if said[:2] == ["in", "service"] else 1
+        known = tail in ("returning from the drill", "in service thank you have a good night")
+        at = r.randint(first, len(said)) if not known else r.randint(first, len(said) - 1)
+        word = r.choice(words)
+        if not known and "," in said:
+            at = r.randint(said.index(",") + 1, len(said))
+        text = "Engine 60 " + " ".join([*said[:at], word, *said[at:]]).replace(" ,", ",")
+        if word in ("the", "a") and any(x in text for x in ("the the", "a a ")):
+            continue
+        assert [f for f in P.find(text) if f.intent == "free"] == [], text
+
+
+@pytest.mark.parametrize("text", ["Mayday, Rescue 40 is back in quarters.", "Rescue 40 in quarters. Mayday, mayday.",
+                                  "Urgent, Rescue 40 in quarters.", "Mayday. Rescue 40 out of service."])
+def test_a_mayday_moves_nobody_off_a_call(text):
+    assert [f.intent for f in P.find(text) if f.intent not in ("enroute", "onscene", "staging", "command")] == []
+
+
 def test_a_mayday_anywhere_frees_nobody():
     for text in ("Mayday, mayday. Engine 60 in service.", "Urgent. Rescue 40 returning.", "Mayday. Engine 60 clear, available."):
         assert [f for f in P.find(text) if f.intent == "free"] == []
