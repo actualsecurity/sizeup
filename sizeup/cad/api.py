@@ -1330,7 +1330,7 @@ class CadApi:
         try:
             if path == "/api/cad/preplan/docs":
                 try:
-                    out = docs.get(q, may)
+                    out = docs.get(q, may, every=self._may(who) == "admin")
                 except PermissionError as e:
                     return _json(403, {"error": f"Admins only: {e}"})
                 return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}

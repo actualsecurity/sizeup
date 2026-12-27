@@ -193,7 +193,8 @@ def press(pg, name):
 def pick(pg, ll, expect, edit=True):
     """A building on the map: its page; edit: on into the editor (already in it: nothing to press)."""
     tap(pg, ll)
-    pg.wait_for_function("(t) => document.querySelector('#be-side').innerText.includes(t)", arg=expect)
+    pg.wait_for_function("(t) => document.querySelector('#be-side').innerText.includes(t)"
+                         " && !!document.querySelector('#be-side .be-back')", arg=expect)
     if edit:
         open_editor(pg)
 
@@ -202,7 +203,7 @@ def open_editor(pg):
     button = pg.locator("#be-side [data-key='edit']")
     if button.count():
         button.click()
-        pg.wait_for_selector("#be-side [data-key='f-name']")
+        pg.wait_for_selector("#be-side [data-key='f-name'], #be-side [data-key='Restore']")   # (retired: no fields)
 
 
 def saved(pg):
@@ -732,7 +733,8 @@ def test_the_tab_on_a_phone(browser, site):
     assert pg.evaluate("document.documentElement.scrollWidth") <= wide_as
     shot(pg, "34-phone")
     pg.click("#be-side .be-pick >> nth=0")
-    pg.wait_for_selector("[data-key='f-name']")
+    pg.wait_for_selector("#be-side [data-key='edit']")
+    open_editor(pg)
     pg.fill("[data-key='f-floors']", "2")
     call_comes_in(site)
     paused(pg)
@@ -776,6 +778,7 @@ def test_a_finger_on_a_tablet_and_the_keyboard(browser, site):
     pg.focus("#be-root canvas")
     pg.keyboard.press("Enter")                                           # the building at the centre (none: between two)
     pg.wait_for_function("BldgEdit.state.work !== null")
+    press(pg, "‹ List")                                                  # the filter is the list's
     pg.focus("#be-filter")
     pg.keyboard.press("h")                                               # History, by its letter
     pg.wait_for_selector("#be-side .empty")
@@ -809,7 +812,6 @@ def test_merged_lots_redrawn_as_one_building_and_a_demolished_ones_ground(browse
     saved(pg)
     press(pg, "Retired")
     pg.wait_for_selector("#be-side .be-row")
-    press(pg, "‹ List")
     pick(pg, mid(101), "Retired")
     press(pg, "Add building")
     for dlon, dlat in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
@@ -869,12 +871,7 @@ def start_typing(browser, site, **page_args):
 
 def test_a_call_closes_the_editors_question(browser, site):
     pg = start_typing(browser, site)
-    press(pg, "History")
-    press(pg, "Buildings")
-    pg.click("#be-side [data-key='open']")
-    press(pg, "Split")
-    tap(pg, mid(100, 0.00002, 0.00006))
-    press(pg, "Cancel")
+    tap(pg, mid(102))                                                   # another building: asked first
     pg.wait_for_selector(ASKED)
     call_comes_in(site)
     pg.wait_for_selector(ASKED, state="detached")

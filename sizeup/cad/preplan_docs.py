@@ -318,14 +318,16 @@ class PreplanDocs:
             out.append(s)
         return out
 
-    def get(self, q: dict, may: str) -> dict:
-        """GET /api/cad/preplan/docs?incident=<id> | where=<address> (one building) | all=1 (every one: admins)."""
+    def get(self, q: dict, may: str, every: bool = False) -> dict:
+        """GET /api/cad/preplan/docs?incident=<id> | where=<address> (one building) | all=1 (every one: admins; every=True: a hub
+        with no sign-in, where the person is the admin but is still shown no admin-only document)."""
         def one(k: str, n: int = 200) -> str:
             return ((q.get(k) or [""])[0] or "").strip()[:n]
         if one("all") == "1":
-            if may != "admin":
+            if not (every or may == "admin"):
                 raise PermissionError("every document at once is for admins")
-            rows = self.db.q("SELECT * FROM preplan_docs WHERE active = 1 ORDER BY addr_label, id LIMIT 1000")
+            hide = "" if may == "admin" else " AND admin_only = 0"
+            rows = self.db.q(f"SELECT * FROM preplan_docs WHERE active = 1{hide} ORDER BY addr_label, id LIMIT 1000")
             return {"docs": [self.shown(d) for d in rows], "gen": self.gen}
         if one("incident"):
             try:

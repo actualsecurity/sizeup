@@ -39,7 +39,7 @@ window.BldgEdit = (() => {
   const S = { active: false, paused: true, news: false, panel: "list", filter: "notes", place: "", editing: false, opened: "", asked: false, q: "", qseq: 0, found: null, flown: "",
               work: null, preview: null, done: null, conflict: null, err: "",
               busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], corner: null,
-              view: null, seen: null, gen: null, restored: false, admin: false, pressed: false,
+              view: null, seen: null, gen: null, restored: false, admin: false, pressed: false, released: false,
               ask: null, drop: null, focus: "", picking: 0, loads: {} };
   // the building on the screen
   const cur = () => (S.panel === "b" ? S.work : null);
@@ -521,7 +521,7 @@ window.BldgEdit = (() => {
     render();
   }
   function mapClick(e) {
-    if (S.busy || formOpen()) return;
+    if (S.busy || S.released || formOpen()) return;
     if (e.point && S.map.getLayer("pp-icons") && S.map.queryRenderedFeatures(e.point, { layers: ["pp-icons"] }).length) return;
     const t = e.originalEvent && e.originalEvent.target;
     if (t && t.closest && t.closest(".be-corner")) return;
@@ -745,6 +745,10 @@ window.BldgEdit = (() => {
       window.removeEventListener("pointercancel", up);
       S.pressed = false;
       map.dragPan.enable();
+      // the click that follows is the corner's: the map never heard the press (preventDefault), and once the camera has
+      // moved it no longer tells a drag from a click, so a drag would end by adding a corner
+      S.released = true;
+      setTimeout(() => { S.released = false; }, 0);
       if (moved) setTimeout(render, 0);                 // (after the click, which belongs to the corner pressed)
     };
     window.addEventListener("pointermove", move);
