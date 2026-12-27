@@ -69,7 +69,7 @@ window.Notif = (() => {
       if (ok) post(inc, "still-offline", { action, ...ok }, action === "keep" ? "Kept" : "Closed");
     };
     row.append(el("span", "warn", inc.notice_info.ask), btn("Close", "No longer offline: close it", () => answer("close")),
-      btn("Keep", "Still offline: keep it up, not asked again", () => answer("keep")));
+      btn("Keep", "Still offline: keep it up, asked again in 24 h", () => answer("keep")));
     return row;
   }
   // "3 h 12 min left", "2 days left"

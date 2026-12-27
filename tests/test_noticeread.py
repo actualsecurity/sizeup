@@ -261,3 +261,29 @@ def test_it_never_raises_and_never_gives_a_past_time():
     for bad in ([(float("nan"), "ALARM OFFLINE UNTIL 1800")], [(1e20, "OFFLINE UNTIL 1800")], [(-1e20, "OFFLINE")],
                 [(None, "OFFLINE")], [(SAID, None)], []):
         noticeread.read(bad, TZ)
+
+
+# -- told to, asked to, or only in part: not ended -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "KEYHOLDER TO PUT ALARM BACK IN SERVICE", "PLEASE CALL BACK TO PLACE SYSTEM BACK ONLINE", "PARTIAL SYSTEM BACK ONLINE",
+    "SYSTEM PARTIALLY BACK ONLINE", "SYSTEM BACK ONLINE EXCEPT ZONE 3", "PLS PUT SYSTEM BACK ONLINE",
+    "PLACE SYSTEM BACK IN SERVICE", "PUT ALARM BACK IN SERVICE", "CALL 60 CONTROL TO PLACE ALARM BACK IN SERVICE",
+    "KEYHOLDER NEEDS TO RESET, ALARM NEEDS PUTTING BACK IN SERVICE", "ALARM CO ASKED TO CONFIRM SYSTEM BACK ONLINE",
+    "SOME ZONES BACK ONLINE", "ONLY THE PANEL BACK IN SERVICE",
+])
+def test_an_instruction_or_a_part_restore_ends_nothing(text):
+    got = read("ALARM OFFLINE UNTIL 1800", text)
+    assert (got.ended, got.until) == (False, at(3, 1, 18))
+    alone = read(text)
+    assert alone is None or not alone.ended
+
+
+@pytest.mark.parametrize("text, names", [
+    ("ALARM BACK IN SERVICE", True), ("SYSTEM IS BACK ONLINE", True), ("BACK ONLINE FOR SPRINKLER", True),
+    ("PER ALARM CO, BACK IN SERVICE", True), ("ALL CLEAR", False), ("PER KEYHOLDER, ALL CLEAR", False),
+    ("ALL CLEAR. ALARM COMPANY NOTIFIED", False),
+])
+def test_whether_the_ending_words_name_the_alarm(text, names):
+    got = read(text)
+    assert got.ended and bool(got.alarm) == names

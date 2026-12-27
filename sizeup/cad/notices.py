@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS notice_reads (
   set_until REAL,                         -- the Until written on the incident from here (another one is a person's)
   kept_by TEXT NOT NULL DEFAULT '',       -- "Still offline?" answered: keep
   kept_at REAL,                           -- when "Keep" was last answered
-  closing INTEGER NOT NULL DEFAULT 0      -- ended while up: sweep() closes it
+  closing INTEGER NOT NULL DEFAULT 0,     -- ended while up: sweep() closes it
+  told REAL,                              -- another notice said it was over: when (its own comments don't undo it)
+  reopened REAL                           -- a person reopened it: nothing said before then ends it
 );
 """
 
@@ -76,6 +78,10 @@ def day_time(at: float, now: float) -> str:
 
 def _offline(r: dict) -> bool:
     return r["code"] in OFFLINE_KINDS or bool(OFFLINE_NAME.match(r["what"]))
+
+
+def _sprinkler(r: dict) -> bool:
+    return r["code"] == "SPRINKLER" or r["what"].startswith("Sprinkler")
 
 
 def _still(r: dict) -> str:
@@ -144,6 +150,14 @@ class Notices:
         with self._lock:
             with self.store.tx() as db:
                 row = db.execute("SELECT * FROM notice_reads WHERE incident_id = ?", (iid,)).fetchone()
+                if row is not None and row["told"] is not None:
+                    later = noticeread.read([(at, words) for at, words, _ in got if at > row["told"]], TZ)
+                    if later is None or later.ended or not (later.open_ended or later.until):
+                        return                             # said over elsewhere, and nothing since says out again
+                # a person's Keep or Reopen wins over an end said before it
+                by_hand = max((row["kept_at"] or 0, row["reopened"] or 0)) if row else 0
+                if r.ended and r.said <= by_hand:
+                    r = replace(r, ended=False, alarm="")
                 what = r.what or (row["what"] if row else "")
                 new = (what, int(r.tied), r.until, int(r.open_ended), int(r.ended), r.since, r.said)
                 if row is not None and new == tuple(row[k] for k in
@@ -170,24 +184,33 @@ class Notices:
                         said = f"Until {day_time(r.until, now)}" if r.until is not None else "No end time given"
                         self.store._event(db, iid, "system", f"{said}: from {src}", AUTO, at=now)
                 db.execute("INSERT OR REPLACE INTO notice_reads (incident_id, what, tied, until, open_ended, ended, since, "
-                           "said, set_until, kept_by, kept_at, closing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (iid, *new, set_until, row["kept_by"] if row else "", row["kept_at"] if row else None, closing))
+                           "said, set_until, kept_by, kept_at, closing, reopened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (iid, *new, set_until, row["kept_by"] if row else "", row["kept_at"] if row else None, closing,
+                            row["reopened"] if row else None))
                 db.execute("UPDATE notice_reads SET code = ? WHERE incident_id = ?", (code, iid))
-                if r.ended:
-                    self._end_others(db, inc, r.said, src, now, others)
+                if r.ended and (row is None or not row["ended"] or row["said"] != r.said):       # a new end
+                    own = up if up is not None and _offline(up) else {"code": code, "what": what}
+                    self._end_others(db, inc, r, own if _offline(own) else None, src, now, others)
 
-    def _end_others(self, db, inc: dict, said: float, src: str, now: float, up: dict) -> None:
-        """"Back online" in another notice for the same place ends what is offline or on test there."""
+    def _end_others(self, db, inc: dict, r, own: dict | None, src: str, now: float, up: dict) -> None:
+        """"Back online" in another notice for the same place ends what is offline or on test there, only when the words
+        name the alarm, system or sprinkler, or that notice is itself an offline one of the kind (own)."""
+        if not r.alarm and own is None:
+            return
+        said = r.said
+        # the sprinkler's words end no alarm notice, nor the alarm's a sprinkler one ("system": either)
+        sprinkler = {"Sprinkler": True, "Alarm": False}.get(r.alarm) if r.alarm else _sprinkler(own)
         here = db.execute("SELECT bldg_key FROM incidents WHERE id = ?", (inc["id"],)).fetchone()[0]
         if not here:
             return
         for iid, n in up.items():
             if iid == inc["id"] or not n["tied"] or not _offline(n) or not n["bldg_key"] \
                     or n["until_at"] not in (None, n["set_until"]) or (n["since"] or 0) > said \
+                    or sprinkler not in (None, _sprinkler(n)) or max(n["kept_at"] or 0, n["reopened"] or 0) >= said \
                     or not self.cad.own_buildings.same(here, n["bldg_key"]):
                 continue
             db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
-            db.execute("UPDATE notice_reads SET ended = 1, closing = 1 WHERE incident_id = ?", (iid,))
+            db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ? WHERE incident_id = ?", (said, iid))
             self.store._event(db, iid, "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}", AUTO, at=now)
 
     # -- what is up ----------------------------------------------------------------------------------------------------
@@ -200,7 +223,7 @@ class Notices:
         rows = self.store.q(
             "SELECT i.id AS incident_id, i.type, i.subtype, i.emergency, i.until_at, i.bldg_key, i.source, i.created_at, "
             "r.what AS said_what, r.code, r.tied, r.until AS said_until, r.open_ended, r.ended, r.since, r.set_until, "
-            "r.kept_at, k.kind, k.kind_by FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
+            "r.kept_at, r.reopened, k.kind, k.kind_by FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
             "notif_incidents k ON k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND "
             "(i.until_at IS NULL OR i.until_at > ?)" + (" AND i.id = ?" if iid is not None else ""),
             (now, *(() if iid is None else (iid,))))
@@ -217,7 +240,7 @@ class Notices:
             L = self.cad.lists
             choice = L.notice_choice(f"kind:{code}") if code else L.event_choice(r["type"], r["subtype"] or "")
             if r["until_at"] is None:
-                if r["source"] == "manual":                # theirs to close; hydrants have their own hold
+                if r["source"] == "manual" or r["reopened"]:     # theirs to close; hydrants have their own hold
                     keep = choice["stays"] or not code.startswith("HYD")
                 else:                                      # (a time read and then taken off is not "none given")
                     keep = (choice["stays"] and r["said_until"] is None) or (not code and bool(r["open_ended"]))
@@ -382,15 +405,23 @@ class Notices:
             return
         now = self.cad.clock()
         self._turn(now)
-        for r in self.store.q("SELECT i.id, i.status, i.until_at, r.ended, r.closing, r.what FROM incidents i LEFT JOIN "
-                              "notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
+        for r in self.store.q("SELECT i.id, i.status, i.until_at, r.ended, r.closing, r.set_until, r.what FROM incidents i "
+                              "LEFT JOIN notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
                               "AND (r.incident_id IS NOT NULL OR i.until_at IS NOT NULL)"):
             iid = r["id"]
             passed = r["until_at"] is not None and r["until_at"] <= now
             if r["status"] == "queued":
                 if not self.waits(iid) and (r["ended"] or passed) and self._closed_in_feed(iid) and self.store.notice(iid):
                     self.store.dismiss(iid, AUTO, "back online" if r["ended"] else "until passed")
-            elif r["closing"] or r["until_at"] is None and self._let_go(iid):
+                continue
+            closing = r["closing"]
+            if closing and r["until_at"] not in (None, r["set_until"]):      # a person's Until since: it wins
+                closing = 0
+                with self.store.tx() as db:
+                    db.execute("UPDATE notice_reads SET closing = 0, ended = 0, told = NULL, reopened = ? "
+                               "WHERE incident_id = ?", (now, iid))
+            # (a call once worked is not closed by its time, Store.expire_until: a notice now, it is, here)
+            if closing or (passed and self.store.was_worked(iid)) or (r["until_at"] is None and self._let_go(iid)):
                 self._close(iid)
 
     def _turn(self, now: float) -> None:
@@ -424,6 +455,16 @@ class Notices:
         if self.store.one("SELECT 1 AS x FROM notice_reads WHERE incident_id = ? AND closing", (iid,)):
             with self.store.tx() as db:                    # done: one a person reopens stays open
                 db.execute("UPDATE notice_reads SET closing = 0 WHERE incident_id = ?", (iid,))
+
+    def reopened(self, iid: int) -> None:
+        """A person put it back on the boards: still on. Nothing read before now ends it (title, building line)."""
+        if not self.store.notice(iid):
+            return
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
+            db.execute("UPDATE notice_reads SET ended = 0, closing = 0, told = NULL, reopened = ?, set_until = CASE WHEN "
+                       "(SELECT until_at FROM incidents WHERE id = incident_id) IS NULL THEN NULL ELSE set_until END "
+                       "WHERE incident_id = ?", (self.cad.clock(), iid))   # (a passed Until, taken off by the reopen: not a person's)
 
     def answer(self, iid: int, body: dict) -> dict:
         """POST /api/cad/incident/<id>/still-offline {action: keep | close}: "Still offline?" answered."""

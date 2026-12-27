@@ -827,3 +827,169 @@ def test_the_choices_are_checked_and_shown(rig):
     got = rig.cad.settings.page()["notice_choices"]
     assert got["set"]["kind:ROAD"] == {"stays": False, "about": "street"}
     assert got["defaults"]["kind:COVERAGE"]["about"] == "department"
+
+
+# -- a review's findings ---------------------------------------------------------------------------------------------------
+
+def unit(rig, name="E60"):
+    return next(u["id"] for u in rig.cad.store.units() if u["name"] == name)
+
+
+def off(rig):
+    """A person clears E60 off what it is on."""
+    rig.cad.unit_status(unit(rig), {"status": "AV", "operator": "Lt. Test"})
+
+
+def worked(rig, comments, eid="C1"):
+    """A call a unit was sent on and left, then changed to a notice."""
+    c = put(rig, eid, typ="ALARM/COMM", comments=comments)
+    if status(rig, c) == "queued":
+        rig.cad.store.accept(c, "Lt. Test")
+    rig.cad.store.assign(c, [unit(rig)], "Lt. Test")
+    off(rig)
+    assert rig.cad.store.was_worked(c)
+    rig.cad.update(c, {"type": "NOTIF", "subtype": "", "emergency": False, "operator": "Lt. Test"})
+    rig.cad.notices.scan(c)
+    return c
+
+
+def status(rig, n):
+    return rig.cad.store.incident(n)["status"]
+
+
+def test_a_worked_call_that_became_a_notice_closes_at_its_time(rig):
+    until, words = later(rig, 3)
+    n = worked(rig, (f"ALARM OFFLINE UNTIL {words}",))
+    county_close(rig, "C1")
+    rig.clock.t = until - 1
+    tick(rig)
+    assert status(rig, n) in ("pending", "active")
+    rig.cad.store.assign(n, [unit(rig)], "Lt. Test", attach=True)
+    rig.clock.t = until + 1
+    tick(rig)
+    assert status(rig, n) in ("pending", "active")                # a unit on it: not yet
+    off(rig)
+    tick(rig)
+    assert status(rig, n) == "closed"
+
+
+def test_a_worked_call_that_is_no_notice_is_left_alone(rig):
+    c = put(rig, "C1", typ="ALARM/COMM")
+    if status(rig, c) == "queued":
+        rig.cad.store.accept(c, "Lt. Test")
+    rig.cad.store.assign(c, [unit(rig)], "Lt. Test")
+    off(rig)
+    rig.cad.update(c, {"until_at": (rig.clock.t + 3600) // 60 * 60, "operator": "Lt. Test"})
+    rig.clock.t += 7200
+    tick(rig)
+    assert status(rig, c) in ("pending", "active")
+
+
+@pytest.mark.parametrize("words", [("GAS LEAK ON THE BLOCK", "ALL CLEAR"), ("ROAD CLOSED", "BACK IN SERVICE"),
+                                   ("ALL CLEAR",), ("SPRINKLERS BACK IN SERVICE",)])
+def test_an_unrelated_all_clear_leaves_the_alarm_notice(rig, words):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    rig.clock.t += 600
+    put(rig, "N2", comments=words)
+    tick(rig)
+    assert status(rig, n) in ("pending", "active") and "notice_info" in inc(rig, n)
+
+
+@pytest.mark.parametrize("words", [("ALARM BACK IN SERVICE",), ("SYSTEM BACK ONLINE",), ("ALARM OFFLINE", "BACK ONLINE")])
+def test_another_notice_that_names_it_ends_it(rig, words):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    rig.clock.t += 600
+    put(rig, "N2", comments=words)
+    tick(rig)
+    assert status(rig, n) == "closed"
+
+
+def test_an_end_said_elsewhere_is_not_forgotten_at_the_next_read(rig):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    rig.cad.store.assign(n, [unit(rig)], "Lt. Test", attach=True)          # holds the close
+    rig.clock.t += 600
+    put(rig, "N2", comments=("ALARM BACK IN SERVICE",))
+    tick(rig)
+    assert "notice_info" not in inc(rig, n)
+    rig.cad.note(n, {"text": "keys returned", "operator": "Lt. Test"})
+    tick(rig)
+    assert "notice_info" not in inc(rig, n)
+    off(rig)
+    tick(rig)
+    assert status(rig, n) == "closed"
+
+
+def test_out_again_after_an_end_said_elsewhere(rig):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    rig.cad.store.assign(n, [unit(rig)], "Lt. Test", attach=True)
+    rig.clock.t += 600
+    put(rig, "N2", comments=("ALARM BACK IN SERVICE",))
+    rig.clock.t += 600
+    rig.cad.note(n, {"text": "alarm offline again", "operator": "Lt. Test"})
+    tick(rig)
+    assert inc(rig, n)["notice_info"]["open_ended"]
+    off(rig)
+    tick(rig)
+    assert status(rig, n) in ("pending", "active")
+
+
+@pytest.mark.parametrize("first", ["ALARM OFFLINE", "ALARM OFFLINE UNTIL {}"])
+def test_a_persons_later_until_wins_over_an_end_read_before_it(rig, first):
+    n = put(rig, comments=(first.format(later(rig, 3)[1]),))
+    county_close(rig)
+    rig.cad.store.assign(n, [unit(rig)], "Lt. Test", attach=True)
+    say_at = rig.clock.t + 60
+    rig.clock.t = say_at
+    rig.cad.note(n, {"text": "back online", "operator": "Lt. Test"})
+    tick(rig)
+    mine = (rig.clock.t + 9 * 3600) // 60 * 60
+    rig.clock.t += 60
+    rig.cad.update(n, {"until_at": mine, "operator": "Lt. Test"})
+    off(rig)
+    tick(rig)
+    assert status(rig, n) in ("pending", "active") and inc(rig, n)["notice_info"]["until_at"] == mine
+    rig.clock.t = mine + 1
+    tick(rig)
+    assert status(rig, n) == "closed"
+
+
+def test_an_end_older_than_keep_changes_nothing(rig):
+    n = put(rig, comments=("ALARM OFFLINE",))
+    county_close(rig)
+    before = rig.clock.t
+    rig.clock.t += 13 * 3600
+    rig.cad.notices.answer(n, {"action": "keep", "operator": "Lt. Test"})
+    rig.feed.comment("N1", before + 10, "ALARM BACK IN SERVICE")        # told late, said before the answer
+    rig.poll()
+    rig.cad.notices.scan(n)
+    tick(rig)
+    assert status(rig, n) in ("pending", "active") and "notice_info" in inc(rig, n)
+
+
+@pytest.mark.parametrize("first", ["ALARM OFFLINE", "ALARM OFFLINE UNTIL {}", "ROAD CLOSED UNTIL {}"])
+def test_a_reopened_one_has_its_title_and_building_line_again(rig, first):
+    until, words = later(rig, 3)
+    n = put(rig, comments=(first.format(words),))
+    county_close(rig)
+    rig.clock.t += 60
+    rig.cad.note(n, {"text": "back online" if "ALARM" in first else "all clear", "operator": "Lt. Test"})
+    tick(rig)
+    assert status(rig, n) == "closed"
+    rig.clock.t = until + 60
+    rig.cad.reopen(n, {"operator": "Lt. Test"})
+    name = "Road closure" if "ROAD" in first else "Alarm offline"
+    call = put(rig, "C1", typ="ALARM/COMM")
+    for _ in range(2):
+        assert inc(rig, n)["notice_info"]["title"] == f"{name}, no end time given"
+        assert [x["incident_id"] for x in inc(rig, call)["place_notices"]] == [n]
+        rig.cad.note(n, {"text": "checked", "operator": "Lt. Test"})
+        tick(rig)
+    assert status(rig, n) in ("pending", "active")
+    rig.clock.t += 60
+    rig.cad.note(n, {"text": "alarm back online", "operator": "Lt. Test"})     # said after the reopen: ends it
+    tick(rig)
+    assert status(rig, n) == ("closed" if "ALARM" in first else "pending")

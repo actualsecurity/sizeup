@@ -1290,7 +1290,6 @@ function renderDetail() {
   // Assigned > Add unit, on any event (PCFD, 2026-11-17): no Other agencies card; the ones on it show in Assigned.
   show($("#d-attach"), open && inc.status !== "queued" && !!inc.notice);
   if (kept) show($("#d-attach"), false);
-  show($("#d-assigned"), !kept || openAssignments(inc).length > 0);
   if (kept) show($("#d-feed"), false);                 // the feed's run numbers: folded away (the Timeline has them)
   renderAttach(inc);
   renderDispatchCard(inc, open);
