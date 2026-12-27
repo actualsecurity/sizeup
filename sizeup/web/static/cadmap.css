@@ -761,6 +761,12 @@
   .be-corner.sel::after { inline-size: var(--s-4); block-size: var(--s-4); background: var(--accent-text); border-color: var(--text); }
   .be-num { font: 700 var(--fs-xs)/var(--lh-xs) var(--mono); padding: var(--s-0) var(--s-1); pointer-events: none;
     color: var(--text); background: var(--on-fill); border: var(--bw) solid var(--ok); border-radius: var(--radius-s); }
+  /* a building's page (not the editor, not the list) runs as long as it is: no section hidden below a scroll of its own */
+  @media (min-width: 1101px) {
+    .be:has(.si-more:not([hidden])) { block-size: auto; align-items: flex-start; }
+    .be:has(.si-more:not([hidden])) .be-mapbox { position: sticky; inset-block-start: 0; block-size: max(var(--map-h), 28rem); }
+    .be:has(.si-more:not([hidden])) .be-col { overflow: visible; }
+  }
   @media (max-width: 1100px) {
     .be { flex-direction: column; block-size: auto; }
     .be-mapbox { flex: none; block-size: 55vh; }
