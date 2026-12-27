@@ -1141,13 +1141,33 @@ stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 t
 task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
 
 **Dispatch first on the station.** The station streams only so many transmissions at once (`sizeup/cloud/livelane.py`
-`MAX_STREAMS`, read from there) and cannot tell a phone's channel from a console's. So the hub asks for a channel that
-only phones want only while the whole set stays within that number, and drops it as the consoles take more. Channels a
-console hears are never changed by phones, and count no phone's Priority. When not all phone-only channels fit: our fire
-and EMS dispatch and fireground first, then the channel with the most listeners, then the one that has streamed longest,
-so it does not flip back and forth. One left out is in `waiting` on the `listen` and `status` lines: the app says "Not
-live right now", and its recordings come as usual. If the consoles often hold that many, the later improvement is a
-station change (#1291): it ranks phone-only channels below Normal, so phones use any idle room and always lose to a console.
+`MAX_STREAMS`: a cap on streams with audio flowing, not on channels). So the hub asks it for every channel its listeners
+want, and names those only phones want in `live_want.phone` (our fire and EMS dispatch and fireground among them in
+`phone_first` as well). The station ranks them under every console's, Priority or Normal, emergencies too (an emergency
+on one ranks above the rest of the phones'): phones use any idle slot and always lose to a console (#1291). Channels a
+console hears are never changed by phones, and count no phone's Priority. A console that asks for a channel while its
+transmission was refused or cut as a phones' gets it from that moment. A phones' transmission that gets no slot, or
+loses it, comes as its recording.
+
+**A slow uplink is the phones' first, beside a console.** While a console wants any channel: after one post over 1 s the
+station admits no new phones' stream and cuts the lowest until the backlog is gone; after a failed post, one over 3 s or
+a second slow one within 10 s (and at once for a console that starts listening in such a spell) it cuts every phones'
+stream, admits none for 10 s, then one, and one more every 3 s. A stream cut is heard as its recording, and `waiting`
+does not say so: the hub does not see it. With no console listening, phones' streams only meet the lane's ordinary pause
+of new streams.
+
+**`waiting`.** The station refuses such a transmission before it sends anything, so the hub judges by the streams it
+has. A channel is named only once, for 8 s without a break, all the station's slots have had audio flowing, none of them
+this channel's and none ranked under it. It stays named until a slot could be had for it for 5 s without a break. So a
+name never comes or goes with one transmission, and one transmission lost in a short burst is never named. A channel
+named may be quiet at that moment: a transmission on it would find no slot. The app says "Not live right now", and its
+recordings come as usual. Nothing is named before the station's first status to this hub process (what it can do is not
+known), nor an FM channel whose kind (traffic or paging) the hub has not got: paging outranks the rest.
+
+**A station from before #1291** (no `live_phone` in its status' caps) cannot tell a phone's channel from a console's.
+For it the hub asks for a channel that only phones want only while the whole set stays within `MAX_STREAMS`, and drops
+it as the consoles take more: our fire and EMS dispatch and fireground first, then the channel with the most listeners,
+then the one asked longest, so it does not flip back and forth. One left out is in `waiting` at once.
 
 Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
 fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's

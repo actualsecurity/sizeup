@@ -91,7 +91,8 @@ Where the encoding happens: in the reader thread, as the FM lane encodes on its 
 (about 0.1 ms for 2000 samples: an AGC over 20 ms blocks and the mu-law table, no filter) next to the ~180 ms of audio
 each datagram carries, so 8 streams take well under 1% of a core, and the lane's chunk() is a bounded deque under a lock
 held for a few dict operations (drop-oldest). The lane's own cap and pause decide admit(); a stream it refuses or cuts
-is never encoded again. trunk-recorder is never waited for: the kernel's queue takes bursts (net.unix.max_dgram_qlen
+is not encoded again, unless that was as a phones' stream and a console has asked for the channel since (#1291: offered
+again, a cut one under a new sid). trunk-recorder is never waited for: the kernel's queue takes bursts (net.unix.max_dgram_qlen
 datagrams on Linux), and if the reader falls behind the patch's sendto fails and is counted there.
 
 Counts (stats(), the station's live_audio state; an hourly line, no talkgroup and no radio ID): datagrams, bad ones,
@@ -118,6 +119,7 @@ import numpy as np
 from sizeup import sourcekeys, tiers
 from sizeup.logerr import kind as errkind
 from sizeup.radio import trlive
+from sizeup.cloud.livelane import NORMAL
 from sizeup.radio.liveaudio import CODEC, CODEC_PCM16, TARGET, encode
 
 SOCK = "live.sock"
@@ -131,6 +133,7 @@ VOICE_DBFS = -45.0              # announcing: a 20 ms block over this is voice (
                                 # announced is never a no-voice key-up the ingest merges into a neighbour's clip)
 HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
 IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
+AGAIN_S = 0.25                  # a stream refused for a phone's standing is offered again this often (#1291)
 CLOSED_HOLD_S = 180.0           # the hub's hold of a closed stream (cloud/liveaudio.py CLOSED_HOLD_S)
 CLOSE_LOST_S = 1.5              # (no hand-off hook) closed, posted, then this long before its end goes as lost
 CARRY_MAX_S = 0.3               # (ClipHandoff) a clip's offset at most this far before its stream (p25.SHORT_TURN_S)
@@ -274,6 +277,9 @@ class _St:
     codec: str = CODEC                 # fixed when the stream is announced (the hub's live_pcm16 cap then)
     sent_next: int | None = None    # the offset after the last audio sent (a jump: a seq number skipped)
     sid: str = ""                   # start.sid, or start.sid + ".<n>" for the same transmission streamed again
+    phones: bool = False            # (#1291) its key was wanted by phones alone when the lane last took or refused it
+    again: bool = False             # refused or cut as a phone's, or for the phones: a console's want offers it again
+    tried: float = 0.0              # ... when last refused (monotonic)
 
 
 class LiveP25:
@@ -554,7 +560,26 @@ class LiveP25:
         return (want is not None and sink is not None and bool(st.key) and want.wants(st.key)
                 and self._ok(st.system, st.start.tg))
 
+    def _is_phones(self, key: str) -> bool:
+        level = getattr(self.sink, "standing", None)
+        return level is not None and 0 < level(key) < NORMAL
+
+    def _offer_again(self, st: _St, a: trlive.Audio) -> None:
+        """(#1291) A console took up a phones' key mid-transmission: its stream from this audio on (a cut one's under a
+        new sid: the hub takes no more under the old one)."""
+        level = getattr(self.sink, "standing", None)
+        if level is None or level(st.key) < NORMAL or self.mono() - st.tried < AGAIN_S or not self._wanted(st):
+            return
+        n = self._sids.get(st.start.sid, 0)
+        sid = st.start.sid if not n else f"{st.start.sid}.{n + 1}"
+        if not SID.fullmatch(sid):
+            return
+        st.sid, st.refused, st.announced, st.seq, st.sent_next = sid, False, False, 0, None
+        st.held = []
+
     def _audio(self, st: _St, a: trlive.Audio) -> None:
+        if st.refused and st.again and not (st.skip or st.done):
+            self._offer_again(st, a)
         if st.skip or st.refused or st.done:
             return
         if a.offset < st.next:
@@ -597,8 +622,10 @@ class LiveP25:
         meta = {"sid": st.sid, "kind": "p25", "key": st.key, "source": st.key, "system": st.system,
                 "channel": str(self.label(st.system, d.tg) or f"TG {d.tg}")[:60], "talkgroup": d.tg,
                 "start": round(st.t_start, 3), "provisional": False, "emergency": bool(d.emergency)}
+        st.phones = self._is_phones(st.key)
         if self.sink is None or not self.sink.admit(meta):
-            st.refused = True
+            st.refused, st.tried = True, self.mono()
+            st.again = st.again or st.phones or bool(getattr(self.sink, "blames_phones", lambda: False)())
             self.counts["refused"] += 1
             return
         st.announced, st.agc = True, Agc(d.rate)
@@ -628,10 +655,14 @@ class LiveP25:
             doc = {"seq": st.seq, "t0": round(st.t_start + (offset + i) / rate, 3),
                    "ms": max(1, int(round(len(x) * 1000 / rate))), "codec": st.codec, "data": data}
             st.seq += 1
+            phones = self._is_phones(st.key)
             if self.sink is None or not self.sink.chunk(st.sid, doc):
                 st.refused = True                    # (the lane cut it, or the hub stopped it: its end is the lane's)
+                st.again = st.phones or bool(getattr(self.sink, "gave_way", lambda _s: False)(st.sid))
+                st.tried = self.mono()
                 self.counts["cut"] += 1
                 return
+            st.phones = phones
             self.counts["chunks"] += 1
 
     def _end(self, st: _St, e: trlive.End) -> None:
