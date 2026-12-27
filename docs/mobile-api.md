@@ -2845,18 +2845,21 @@ department rule. The handler's PR holds that with a test of what imports it.
 Where several apply to a rig, the first in this order wins, and only its people are named. No object means nothing is
 known, never "unmanned": people may just not have said.
 
-**Which units.** The department's apparatus on the boards (what driver lists take) and a chief's car tied to somebody.
-Never a placeholder, another agency's or mutual aid unit. A rig has it only while it **has not left**: in quarters,
-free, or dispatched and not yet out (acknowledged too, and assigned by the full department rule too). From Responding on
-it shows its status only, as in every other status, out of service and unmanned (a status a person set stands). A rig
-somebody is in (`in_rig`, or "Responding with the rig", #1401) has left with them, whatever its status says yet. A
-**returning** one has none until it is back: in a free status other than the in-quarters one, cleared off a call less
-than an hour before (as long as [6.1](#61-rig-location-from-a-phone-1285) follows a way back).
+**Which units.** The department's apparatus on the boards (what driver lists take) and a chief's car that is tied to
+somebody or that somebody counts for. Never a placeholder, another agency's or mutual aid unit. A rig has it only
+while it **has not left**: in quarters, free, or dispatched and not yet out (acknowledged too, and assigned by the
+full department rule too), and also while it is **unmanned**: its members on duty are exactly those who would man it,
+and this is where who is there for it shows. It never changes the status. From Responding on it shows its status only,
+as in every other status and out of service. A rig somebody is in (`in_rig`, or "Responding with the rig", #1401) has
+left with them, whatever its status says yet. A **returning** one has none until it is back: in a free status other
+than the in-quarters one, cleared off a call less than an hour before (as long as
+[6.1](#61-rig-location-from-a-phone-1285) follows a way back).
 
-**The unit a person counts for** comes from one function, `primary_units()` in `sizeup/cad/profiles.py` (#1438), the
-backup included: a chief officer's own car; else the first rig of their company that is not out of service (all out:
-the first); else the one set for them; else the one their phone is tied to. The function here takes its answer and works
-nothing out itself. Before #1438 is built there is only the tie.
+**The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438, built in #1457), the
+backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
+(all out: the first); else the one set for them; else the one their phone is tied to. An unmanned rig stays its
+members' unit. The function here takes its answer and works nothing out itself. Before #1457 is in there is only the
+tie.
 
 **Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
 a driving qualification counts for the unit they count for and for no other. A person with neither counts for nothing.
