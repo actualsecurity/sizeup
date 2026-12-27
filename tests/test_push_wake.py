@@ -639,3 +639,40 @@ def test_a_hold_wakes_the_watcher(plain):
     plain.svc._wake.clear()
     _at(plain, loud + 0.5)
     assert len(plain.sns.sent) == 1 and plain.svc._wake.is_set()
+
+
+def _upgrade_on_a_disabled_phone(h, monkeypatch, error):
+    """A phone that has the call, since marked disabled, and SNS failing where it is enabled again: (the call, the
+    phone's stamp before)."""
+    iid = h.call(emergency=False)
+    _at(h, h.clock.t + 1)
+    had = h.svc.store.one("SELECT loud_at FROM push_given")["loud_at"]
+    h.clock.t += 10
+    h.svc.store.run("UPDATE push_phones SET disabled = ?", (h.clock.t,))
+
+    def fail(arn, attrs):
+        raise error
+    monkeypatch.setattr(h.sns, "set_attributes", fail)
+    h.cad.store.update_incident(iid, {"emergency": True}, operator="x")
+    h.svc.tick()
+    assert len(h.sns.tries) == 1                                   # the upgrade never got as far as the publish
+    assert h.svc.store.one("SELECT loud_at FROM push_given")["loud_at"] == had > 0
+    return iid
+
+
+@pytest.mark.parametrize("code", sorted(service.STALE))
+def test_a_disabled_phone_refused_before_the_publish(plain, monkeypatch, code):
+    _upgrade_on_a_disabled_phone(plain, monkeypatch, sns.SnsError("x", code, 400))
+    row, = plain.rows()
+    assert (row["state"], row["attempts"], row["error"]) == ("queued", 1, code)          # tried again, as ever
+    assert plain.svc.store.one("SELECT refused FROM push_phones")["refused"] == plain.clock.t
+    assert plain.svc.problem == f"not accepted: {code}"
+
+
+def test_enabling_a_phone_that_times_out_sent_no_sound(plain, monkeypatch):
+    iid = _upgrade_on_a_disabled_phone(plain, monkeypatch, sns.SnsError("x", "Network"))
+    assert [(r["state"], r["attempts"]) for r in plain.rows()] == [("queued", 1)]
+    monkeypatch.undo()
+    plain.cad.store.update_incident(iid, {"emergency": False, "address": "14 Example St"}, operator="x")
+    _at(plain, plain.clock.t + 0.5)                                # silent again, and nothing to wait for
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False) and len(plain.sns.tries) == 2

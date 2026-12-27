@@ -977,6 +977,7 @@ class PushService:
         if rec is not None:            # from here the phone may have it, whatever becomes of the answer
             had = self._given(key[1], key[0])
             self._give(key[1], key[0], 0, 0, 0.0, view["rev"], view["push_id"])
+        stamp = None                   # set once a send with a sound is about to be published
         try:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
@@ -990,7 +991,7 @@ class PushService:
             if rec is not None and had is None and not (snsmod.transient(e) or e.code == "BadAnswer"):
                 self.store.run("DELETE FROM push_given WHERE device_id = ? AND call = ? AND level = 0",
                                (key[1], key[0]))          # refused: it has nothing
-            if rec is not None and payload.phase(view) == "new":
+            if stamp is not None:      # (else no sound was tried: SNS failed at what comes before the publish)
                 if snsmod.transient(e) or e.code == "BadAnswer":      # it may have gone, as late as now
                     self._loud(key[1], self._call_of(key[0]), self.clock())
                 elif had is not None:                                 # refused: no sound was made, its stamp goes
