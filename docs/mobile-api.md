@@ -1544,9 +1544,10 @@ feature, or with an older hub or app, the choice works as today.
 **Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1 only: they are not
 asked, never listed and never stand for another rig.
 
-**Consent.** `rig_sharing` is in the snapshot only for those people. At `unasked` the app asks, once, after the first
-rig is picked ("Share your location while responding?"), and says what is shared, when, and who sees it. It can be
-changed later in the app.
+**Consent.** `rig_sharing` is in the snapshot only for those people, `unasked` from the start, before any pick. The app
+asks once, up front, on its Calls screen in a quiet moment ("Share your location while responding?"), and says what is
+shared, when, and who sees it: never on a call's page, and not while a call of ours is open. After that it is changed
+only in the app's settings.
 
 - **Kept** in `hub.sqlite`, the current value only, one row a phone. A new phone is asked again.
 - **Yes** is for the phone that says it. **No takes back every phone of the person**, at once: the hub forgets the
@@ -2362,14 +2363,15 @@ today: the hub writes nothing to the call or its chronology, and `my_unit` says 
 person tied to a chief's car is given `rig_sharing` too, and their yes on a phone also chooses it as the car's phone
 (6.1's "Use this phone") when none is chosen.
 
-- The app gives that yes on a page of its settings. Nothing here counts on a question put on the call's page.
+- They are asked as anyone is (6.2): once, up front, on the Calls screen, so `rig_sharing` is `unasked` for them before
+  any pick; after that it is in the app's settings. Nothing here counts on a question put on a call's page.
 - The app keeps `on` true only while iOS lets it read the location: it says `on: false` when the permission is taken
   away, and `on: true` again only if the person's own switch is still on.
 
 | The person's standing answer on the call | The unit | When |
 |---|---|---|
 | responding, to the scene | their car | put on as Responding at once |
-| responding, to the station, with a `rig` other than their car | that rig | put on as Responding once their phone is at the firehouse; never the car |
+| responding, to the station, with a `rig` other than their car | that rig | put on as **Dispatched** once their phone is at the firehouse, Responding once it has left; never the car |
 | responding, to the station, no `rig` | none | |
 
 **Their pick is a pick like anyone's.** 6.2 starts nothing for a tied person who picks another rig. A person tied to a
@@ -2380,6 +2382,11 @@ be in that rig, by 6.2's rules. Their car shows nothing meanwhile (`getting_othe
 rig's). An `arrived` answer is no substitute. Until then `my_unit.state` is `waiting`. The wait ends with the pick
 (6.2's ends) and with the call.
 
+**Never Responding while it is in the bay.** At the firehouse the rig goes on Dispatched. It goes to Responding when
+that phone is `in_rig` (6.2), or earlier when the radio, the county or a person at the console says so. 6.2 is unchanged:
+with no en route from them the hub does not find the departure by itself, so a phone that has left is asked "Are you
+in <rig>?" (3 minutes at the latest), and its yes is what puts the rig to Responding.
+
 **Allowed or taken away during a call.**
 
 - **Allowed:** a picked rig whose pick still stands starts to wait, and goes on when fixes from after the yes show the
@@ -2389,23 +2396,25 @@ rig's). An `arrived` answer is no substitute. Until then `my_unit.state` is `wai
   A unit already on the call **stays on it**: it is the board's now, and the radio, the county or a person decide. A
   changed answer still takes off what the app put on, as below, with or without location.
 
-**The write** is the console's own, `CadStore.assign` with the Responding status, as Add unit does it: in the store's
-one transaction, with its chronology line, which names the person and says it came from the app. It works the same in
-both dispatching modes, 60 Control and PCFD: it sends no dispatch, keys no transmitter and raises no push.
+**The write** is the console's own, `CadStore.assign`: for a car with the Responding status, as Add unit does it; for a
+picked rig as dispatched, with no dispatch sent. Its later Responding is the console's status write. Each is in the
+store's one transaction, with its chronology line, which names the person and says it came from the app. It works the
+same in both dispatching modes, 60 Control and PCFD: it sends no dispatch, keys no transmitter and raises no push.
 
 - **The answer first.** It is saved and answered as today. The unit is written afterwards, by the leader, on the thread
   that already follows answers, so the answer never waits for it and never fails with it; a write that fails is
   `not_put`, `failed`. The console's dispatch path takes no new lock and does no new work.
 - **Once an answer.** The write belongs to the person's answer by its `seq`: a retry, a handover or a second look writes
-  nothing again.
+  nothing again. A rig's Responding is one more write of the same answer, forward only, and not made over a status the
+  radio, the county or a person has given it since.
 - **Not from the past.** Only for an answer tapped at most **2 minutes** before the hub got it (`age_s`), on a call that
   is pending or active. A queued page, a closed or dismissed call, and a card that was merged away get nothing
   (`too_late`, `call_over`). An automatic answer (`auto`) puts nothing on. An answer from the lock screen is by hand and
   does.
 - **Not moved.** A unit on another open call stays there (`busy`); this call's chronology says the person answered and
   the unit is still on the other. A rig only assumed by the full department rule may be taken, as by anyone.
-- **Already on this call:** nothing is added. Its status goes forward to Responding if it was behind; it is never set
-  back.
+- **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
+  status until that phone is `in_rig`. A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
 - **A person, the radio or the county decide afterwards.** Once any of them has taken it off this call, the app never
   puts it back on this call (`removed`).
@@ -2419,8 +2428,8 @@ app. A unit that was on the call before the answer is left alone. "Arrived" chan
 as on for the full department rule, which neither adds it twice nor removes it, and for a pair's swap), with two limits
 until something else confirms it:
 
-- **Its Responding time is not the rig going out.** 6.1 and 6.2 (the departure rule, the already-out offer) don't read
-  it, and the first en route from the radio, the county or a person replaces it.
+- **A Responding time the app wrote is not the rig going out** for other phones. 6.1 and 6.2 (the departure rule, the
+  already-out offer) don't read it, and the first en route from the radio, the county or a person replaces it.
 - **It holds no call open.** Automatic close treats it as it treats a rig only assumed: it asks, one click, never
   closes by itself over it. Closing a call releases it like any unit.
 
