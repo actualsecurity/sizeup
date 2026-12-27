@@ -21,7 +21,8 @@ that the shards together hold every file a real `pytest --collect-only` collects
 To refresh the durations after the suite has changed a lot, best from CI's own times (the shards are balanced for
 CI's runner, whose times are about twice a Mac's, #984): every shard keeps a junit report (each test's setup, call and
 teardown, and its file) in the run's artifacts:
-    gh run download RUN_ID -D /tmp/ci-run && python tools/ci_shard.py --refresh /tmp/ci-run/*/junit.xml
+    gh run download RUN_ID -D /tmp/ci-run && python tools/ci_shard.py --refresh /tmp/ci-run/*/*junit.xml
+(the browser tests' too: ui-junit.xml, from the ui jobs. A run with one attempt: a second one's times would add up.)
 Or from a local run of the whole suite, as CI runs it:
     python -m pytest -q -p no:cacheprovider -n auto --dist loadfile --durations=0 --durations-min=0 > /tmp/durations.txt
     python tools/ci_shard.py --refresh /tmp/durations.txt
