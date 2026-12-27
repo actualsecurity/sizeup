@@ -3122,6 +3122,7 @@ class Cad:
         """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
         notes: list[str] = []
         ev = self._from_monitor(inc, notes)
+        worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
         if ev and notes:
             with self.store.tx() as db:
                 for x in notes:

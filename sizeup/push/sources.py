@@ -168,7 +168,7 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
     out = []
     calls_from = float(cad.store.meta_get("quiet_calls_from") or 0)
     pages = cad.store.page_emergencies([r["id"] for r in rows if not r["emergency"]])   # (the rule notices go by too)
-    got_worse = worse.told(cad.store, [r["id"] for r in rows])
+    got_worse = worse.told(cad.store, [r["id"] for r in rows], phone=True)
     for r in rows:
         page = pages.get(r["id"])
         if page:                                                 # (a nested card counts as one attached to it would)

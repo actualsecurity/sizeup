@@ -343,8 +343,8 @@ window.Radio = (() => {
     return fresh;
   }
 
-  // An open call that turned worse (cad/worse.py: the incident's "worse" {at, label}): the new call's tone and a
-  // banner, once per announcement; the first state seen only seeds, one older than FEED_FRESH_S never sounds.
+  // An open call that turned worse (cad/worse.py: the incident's "worse" {at, label}): a banner, and the new call's
+  // tone when that is on, once per announcement; the first state seen only seeds, one older than FEED_FRESH_S never sounds.
   st.worseSeen = null;
   function worseIncidents(incs, now) {
     if (!Array.isArray(incs)) return [];
@@ -358,9 +358,9 @@ window.Radio = (() => {
       st.worseSeen.add(k);
       if (!first && !(now - i.worse.at > FEED_FRESH_S)) fresh.push(i);
     }
-    if (!fresh.length || !st.alerts.feedTone) return [];
+    if (!fresh.length) return [];
     for (const i of fresh.slice(0, FEED_MAX_SPOKEN)) UI.toast(`Now: ${i.worse.label}`, "alert", i.address || "", TOAST_MS);
-    feedTone(() => { if (st.alerts.feedSpeak) feedSpeak(fresh); });
+    if (st.alerts.feedTone) feedTone(() => { if (st.alerts.feedSpeak) feedSpeak(fresh); });
     return fresh;
   }
 

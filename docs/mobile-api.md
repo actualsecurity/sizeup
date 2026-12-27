@@ -843,9 +843,11 @@ that each alerted before anything joined them have sounded twice.
 
 **A call that turns worse** (`sizeup/cad/worse.py`). An open call of ours that becomes clearly worse (a structure or
 working fire, a second or higher alarm, a person not breathing or in cardiac arrest, a gas leak or explosion on an alarm or
-investigation, people trapped), by a new page's words or a change of type, sounds again once for each such step, as an
-upgrade does: the same `dispatch` alert, titled "Now: ...", with a new `time`. No new kind or field. The county's comments
-are not read for this. Not another department's call, a notice, a closed call or a weak transcription; nothing goes to ntfy.
+investigation, people trapped), by a new page's statement or a change of type, sounds again once for each such step, as an
+upgrade does: the same `dispatch` alert, titled "Now: ...", with a new `time`. No new kind or field. Each page is read
+once (a second reading of it never sounds). A county type change more than an hour after the call shows on the console
+only. The county's comments are not read for this. Not another department's call, a notice, a closed call, a card with no
+type yet or a weak transcription; nothing goes to ntfy.
 
 **What is critical (decided 2026-12-24).** Among new calls only emergencies are critical by default: any other call
 makes an ordinary sound, and becomes critical if it is upgraded to an emergency. A mayday or emergency button, the

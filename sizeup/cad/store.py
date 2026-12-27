@@ -627,7 +627,8 @@ class Store:
         self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
         self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
-        self.db.execute(worse_mod.SCHEMA)                 # what each call has turned into (cad/worse.py)
+        for ddl in worse_mod.SCHEMA:                      # what each call has turned into (cad/worse.py)
+            self.db.execute(ddl)
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
@@ -1749,6 +1750,7 @@ class Store:
                  acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
                  location_qualifier, unit, address_alert))
             iid = cur.lastrowid
+            worse_mod.first_alert(db, iid, type, subtype, remarks, now)
             L = self.lists
             what = (L.type_label(type, subtype) or "type not set") + (
                 f" at {L.qualified(location_qualifier, shown_address(address, unit))}" if address else "")
@@ -1831,15 +1833,19 @@ class Store:
                 (changes.get("emergency") == 0 and inc["emergency"])
                 or (self.lists.is_notice(t, s, bool(changes.get("emergency", inc["emergency"]))) and not self.notice(iid))):
             passed, changes["until_at"] = until, None
-        got, had = dict(worse or {}), {}
-        if ("type" in changes or "subtype" in changes) and not (quiet or closed):
+        had, retyped = {}, ("type" in changes or "subtype" in changes)
+        if retyped and announce and not (quiet or closed):
             had = worse_mod.type_steps(inc["type"], inc["subtype"])
-            if announce and (by or now - inc["created_at"] <= worse_mod.PERSON_S):
-                got = {**worse_mod.newly(self, inc, worse_mod.type_steps(t, s), t), **got}
-        if not changes and not got:
+        may = announce and not (quiet or closed) and (by or now - inc["created_at"] <= worse_mod.PERSON_S)
+        if not changes and not worse:
             return inc
         with self.tx() as db:
             worse_mod.seen(db, iid, had, now)             # what it was before counts as said
+            if retyped and announce and not by and inc["type"]:
+                worse_mod.corrected(db, iid, now)         # a person put it right
+            # decided and written in this one transaction: two hubs, or two threads, never both
+            found = {**(worse_mod.type_steps(t, s) if retyped and may else {}), **(worse or {})}
+            got = worse_mod.newly(self, inc, found, t, person=not by) if found else {}
             if changes:
                 db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
                            (*changes.values(), iid))
@@ -1886,7 +1892,7 @@ class Store:
                 self._event(db, iid, "edit", f"Until {_when(passed, now)} (passed) cleared: now a non-emergency event",
                             operator)
             if got:
-                worse_mod.record(self, db, inc, got, now, by, operator)
+                worse_mod.record(self, db, inc, got, now, by, operator, (t, s))
         return self.incident(iid)
 
     def accept(self, iid: int, operator: str = "") -> dict:
@@ -1917,9 +1923,7 @@ class Store:
                    f"AND {QUIET_OPEN}", (now, iid, into))
         card = db.execute("SELECT type, subtype FROM incidents WHERE id = ?", (iid,)).fetchone()
         if card is not None:                         # what the folded card said, the phones heard: not said again
-            worse_mod.seen(db, into, worse_mod.type_steps(card[0], card[1]), now)
-        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told) SELECT ?, step, at, label, 0 "
-                   "FROM incident_worse WHERE incident_id = ?", (into, iid))
+            worse_mod.merged(db, iid, into, card[0], card[1], now)
 
     def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
         """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""

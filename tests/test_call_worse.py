@@ -8,6 +8,7 @@ from sizeup.cad import worse
 from sizeup.dispatch import parse
 from sizeup.push import service
 from sizeup.push.store import Store
+from tests.test_dispatch_modes import AutoRig
 from tests.test_incident_sources import T0, Rig
 from tests.test_push import ARN, FakeSns, SignIn, no_street_lists  # noqa: F401 (a fixture)
 from tests.test_push_merges import Phones
@@ -170,7 +171,7 @@ def test_a_page_only_card_that_a_later_reading_makes_worse(tmp_path):
     ("CPR in progress", "CPR", "ALS"),
     ("a confirmed gas leak", "Gas leak", "HAZARD"),
     ("an explosion", "Explosion", "INVEST"),
-    ("people trapped", "People trapped", "INVEST"),
+    ("a person trapped under a vehicle", "People trapped", "INVEST"),
 ])
 def test_each_step(tmp_path, words, label, typ):
     rig, phones, iid = rig_of(tmp_path)
@@ -186,7 +187,7 @@ def test_each_step(tmp_path, words, label, typ):
     "respond to an activated fire alarm", "there is no fire", "not a structure fire", "no smoke or fire",
     "respond to an odor of gas", "a possible gas leak", "nobody trapped", "no one is trapped", "the house fire is out",
     "a gas leak detector", "a second alarm activation", "an odor of smoke in the building", "a structure fire drill",
-    "mutual aid, a working structure fire", "stand by for a structure fire", "a patient with difficulty breathing",
+    "a patient with difficulty breathing",
     "a brush fire", "a cat trapped", "12 Blast Sample Road",
 ])
 def test_not_worse(tmp_path, words):
@@ -297,3 +298,202 @@ def test_a_page_card_merged_into_the_call_follows_without_a_second_sound(tmp_pat
     assert card(rig, iid)["type"] == "STRU" and len(sounds(phones)) == 2 and now_lines(rig, iid) == []
     county_says(rig, phones, "STRU", 130)
     assert len(sounds(phones)) == 2 and now_lines(rig, iid) == []
+
+
+# -- words: whole statements only -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("words", [
+    "a commercial fire sprinkler system activation", "a commercial fire suppression system", "a building fire protection "
+    "system alarm", "a commercial fire pull station", "the building fire panel", "a commercial fire alarm",
+    "an apartment fire door", "check for a structure fire", "no evidence of a structure fire", "no sign of any house fire",
+    "this is not going to be a working fire", "it is not a structure fire", "the kitchen fire is out",
+    "a house fire extinguished on arrival", "a car is fully involved", "this is a drill, working structure fire",
+    "the second alarm for this location today", "a second alarm company is on the way", "the second alarm tonight",
+    "this is the second alarm of the night", "a second alarm from the same building", "cancel the second alarm",
+    "the second alarm is cancelled", "a person trapped in the elevator", "a child locked in, trapped behind a door",
+    "a resident is trapped in a lock out", "people trapped", "reported structure collapse",
+    "an accident with impossible entrapment", "an accident, unknown entrapment", "cpr precautions recommended",
+])
+def test_routine_words_are_not_a_step(words):
+    assert worse.word_steps(page(words)) == {}
+
+
+@pytest.mark.parametrize("words,step", [
+    ("a reported structure fire", "fire"), ("a possible structure fire", "fire"), ("a kitchen fire", "fire"),
+    ("a garage fire", "fire"), ("the house is fully involved", "fire"), ("fire showing from the roof", "fire"),
+    ("no smoke, but a working fire", "fire"), ("a second alarm", "alarm2"), ("transmit a second alarm", "alarm2"),
+    ("second alarm assignment", "alarm2"), ("this is now a second alarm", "alarm2"), ("going to a second alarm", "alarm2"),
+    ("the 2nd alarm has been transmitted", "alarm2"), ("patient not conscious and not breathing", "arrest"),
+    ("a person trapped in the fire", "trapped"), ("a worker trapped in machinery", "trapped"),
+    ("a man fell and is trapped", "trapped"),
+])
+def test_statements_are_a_step(words, step):
+    assert step in worse.word_steps(page(words))
+
+
+@pytest.mark.parametrize("typ,sub,out", [("MVA", "", True), ("RESCUE", "ELEVATOR", False), ("SERVICE", "LIFT", False)])
+def test_trapped_goes_by_the_type_too(typ, sub, out):
+    assert ("trapped" in worse.word_steps("we have people trapped", typ, sub)) is out
+
+
+@pytest.mark.parametrize("words", [
+    "respond to a working structure fire, mutual aid requested", "working structure fire, FAST team to the scene",
+    "working structure fire, relocate and stand by at headquarters", "working structure fire at the Training Center",
+    "stand by for a structure fire",
+])
+def test_our_own_fire_is_not_dropped_for_a_word(tmp_path, words):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, page(words))
+    assert len(now_lines(rig, iid)) == 1 and len(sounds(phones)) == 2
+
+
+# -- memory ------------------------------------------------------------------------------------------------------------
+
+def test_a_page_that_was_ignored_leaves_nothing_behind(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, page("a working structure fire, this is a drill"))
+    say(rig, phones, page("a working structure fire"), 230, "p2")
+    assert len(sounds(phones)) == 2 and now_lines(rig, iid) == ["Now: Working fire"]
+
+
+@pytest.mark.parametrize("by", ["page", "county"])
+def test_a_persons_correction_clears_what_was_said(tmp_path, by):
+    rig, phones, iid = rig_of(tmp_path, "pcfd")
+    say(rig, phones, FIRE_PAGE, 100)
+    rig.at(120)
+    rig.cad.update(iid, {"type": "ALARM", "subtype": "", "operator": "JD"})
+    phones.tick(), phones.tick()
+    assert "worse" not in rig.cad.state()["incidents"][0]
+    say(rig, phones, FIRE_PAGE, 130)                                    # the same old page
+    assert len(sounds(phones)) == 2
+    if by == "page":
+        say(rig, phones, page("a working structure fire"), 200, "p2")
+    else:
+        county_says(rig, phones, "STRU", 200)
+    assert len(sounds(phones)) == 3 and len(now_lines(rig, iid)) == 2
+    assert card(rig, iid)["type"] == "ALARM"
+
+
+def test_an_unchanged_county_type_after_a_correction_says_nothing(tmp_path):
+    rig, phones, iid = rig_of(tmp_path, "pcfd", typ="STRU/RESD")
+    rig.at(100)
+    rig.cad.update(iid, {"type": "ALARM", "subtype": "", "operator": "JD"})
+    county_says(rig, phones, "STRU/COMM", 200)
+    assert len(sounds(phones)) == 1 and now_lines(rig, iid) == []
+
+
+def test_unmerge_undoes_what_the_merged_page_did(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    other = say(rig, phones, "Port Chester Fire Department, respond to a working structure fire. 9 Model Street. "
+                             "Time out 1440.", 100)["id"]
+    rig.cad.merge(other, {"into": iid, "operator": "JD"})
+    assert card(rig, iid)["type"] == "STRU"
+    rig.cad.merge(other, {"undo": True, "operator": "JD"})
+    phones.tick(), phones.tick()
+    assert (card(rig, iid)["type"], card(rig, iid)["subtype"]) == ("INVEST", "CO-NO") and now_lines(rig, iid) == []
+    before = len(sounds(phones))
+    county_says(rig, phones, "STRU", 200)                               # the call's own, later: news
+    assert len(sounds(phones)) == before + 1 and now_lines(rig, iid) == ["Now: Structure fire"]
+
+
+def steps_of(rig, iid):
+    inc = next(i for i in rig.cad.state()["incidents"] if i["id"] == iid)
+    return [s for s in inc["auto"]["steps"] if s["kind"] == "worse"]
+
+
+def undo_step(rig, iid, text):
+    [s] = [s for s in steps_of(rig, iid) if s["text"] == text]
+    rig.cad.auto_undo(iid, {"step": s["id"], "operator": "JD"})
+
+
+def test_undo_never_overrides_a_later_choice(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, FIRE_PAGE, 100)
+    rig.at(120)
+    rig.cad.update(iid, {"type": "SERVICE", "subtype": "MISC", "operator": "JD"})
+    undo_step(rig, iid, "Now: Working fire")
+    assert (card(rig, iid)["type"], card(rig, iid)["subtype"]) == ("SERVICE", "MISC")
+
+
+def test_undo_of_an_earlier_step_leaves_the_later_one(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, page("a confirmed gas leak"), 100)
+    say(rig, phones, FIRE_PAGE, 150, "p2")
+    assert card(rig, iid)["type"] == "STRU"
+    undo_step(rig, iid, "Now: Gas leak")
+    assert card(rig, iid)["type"] == "STRU"
+    undo_step(rig, iid, "Now: Working fire")
+    assert (card(rig, iid)["type"], card(rig, iid)["subtype"]) == ("INVEST", "CO-NO")
+
+
+def test_two_threads_write_a_step_once(tmp_path, monkeypatch):
+    import threading
+    import time
+    rig, phones, iid = rig_of(tmp_path)
+    real = worse.known
+
+    def slow(*a, **k):
+        got = real(*a, **k)
+        time.sleep(0.2)
+        return got
+    monkeypatch.setattr(worse, "known", slow)
+    run = [threading.Thread(target=worse.apply, args=(rig.cad, card(rig, iid), {"fire": "Structure fire"}, "radio", "Paging"))
+           for _ in range(2)]
+    [t.start() for t in run]
+    [t.join() for t in run]
+    assert now_lines(rig, iid) == ["Now: Structure fire"]
+    assert len(rig.cad.store.q("SELECT 1 AS x FROM auto_steps WHERE kind = 'worse'")) == 1
+
+
+# -- when ----------------------------------------------------------------------------------------------------------------
+
+def test_a_county_type_change_after_an_hour_is_shown_and_not_sounded(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    county_says(rig, phones, "STRU", 3700)
+    assert now_lines(rig, iid) == ["Now: Structure fire"]
+    assert rig.cad.state()["incidents"][0]["worse"]["label"] == "Structure fire"
+    assert len(sounds(phones)) == 1
+
+
+def test_the_same_page_read_again_never_sounds(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, CO_PAGE, 100)
+    inc = rig.monitor.incidents[-1]
+    for _ in ("reread", "picked"):
+        inc.page_text[-1] = FIRE_PAGE
+        inc.picked = True
+        rig.cad.from_monitor(inc)
+        phones.tick(), phones.tick()
+    assert len(sounds(phones)) == 1 and now_lines(rig, iid) == []
+    restart(rig, phones, tmp_path)
+    rig.cad.from_monitor(inc)
+    assert now_lines(rig, iid) == []
+
+
+def test_a_card_getting_its_first_type_is_not_worse(tmp_path):
+    rig, phones, _ = rig_of(tmp_path, county=False)
+    iid = say(rig, phones, page("respond"), 10)["id"]
+    assert card(rig, iid)["type"] == ""
+    say(rig, phones, page("a working structure fire"), 70, "p2")
+    assert now_lines(rig, iid) == [] and len(sounds(phones)) == 1
+
+
+# -- the rest of the call ------------------------------------------------------------------------------------------------
+
+def test_a_call_turned_fire_keeps_its_accept_units_and_close(tmp_path):
+    rig = AutoRig(tmp_path)
+    rig.poll()
+    rig.at(10)
+    rig.created(type="INVEST/CO-NO", location=AT, units=UNITS, times={"dispatched": T0})
+    before = rig.inc()
+    assert before["status"] == "active" and before["number"]
+    units = [(a["name"], a["status"], a["cleared_at"]) for a in before["assignments"]]
+    rig.at(100)
+    rig.page("p1", FIRE_PAGE)
+    after = rig.inc()
+    assert (after["type"], after["status"], after["number"]) == ("STRU", "active", before["number"])
+    assert [(a["name"], a["status"], a["cleared_at"]) for a in after["assignments"]] == units
+    assert rig.cad.recommend(after["id"], {})
+    rig.at(400)
+    rig.change(times={"dispatched": T0, "in_service": T0 + 390})
+    assert rig.inc()["status"] == "closed"

@@ -2,14 +2,20 @@
 is written when it did. Read by the app's alerts (sizeup/push/sources.py: the call's alert sounds again) and the
 console (static/cad.js, radio.js).
 
-    worse      a step the call did not already have: a structure / working fire (on a call that isn't one), a second or
-               higher alarm, a person not breathing / CPR / cardiac arrest, a confirmed gas leak or an explosion on a
-               call that was an alarm or an investigation, people trapped. Nothing else: another wording, a detail, a
-               lesser type, an alarm or a detector, a negated phrase
-    already    the call's type (now and before), the page words already on it, and the steps recorded for it
-               (incident_worse): one step is announced once, whoever says it, across restarts and handovers
-    never      a closed call, a notice, a drill, another department's call (mutual aid, a town that isn't ours), a page
-               that is old (a replay, a backlog), or heard badly (stt_quality)
+    worse      a step the call did not already have: a structure / working fire, a second or higher alarm, a person not
+               breathing / CPR / cardiac arrest, a confirmed gas leak or an explosion on a call that was an alarm or an
+               investigation, people trapped
+    words      whole statements only, read clause by clause: a fire phrase that runs on into a system or a device is
+               none, a negated or taken-back clause is none, an alarm level counts only as an order or a statement of the
+               level, trapped only with a fire, a vehicle, a collapse, machinery, water or a fall (never an elevator, a
+               door or a lock)
+    already    the steps announced and what the call's first alert said (its page, its type). A page that was ignored
+               leaves nothing behind. A person correcting the type clears them for what is said after
+    once       each page is read once (worse_pages): a reread, a picked or a second reading never sounds. Computed and
+               written in one transaction
+    never      a closed call, a notice, a drill, another department's call (by its type and address), a card with no
+               type yet, a page that is old (a replay, a backlog) or heard badly (stt_quality)
+    quietly    the county's type changing later than LATE_S after the call: the console and the card, no phone alert
 
 Nothing here sends anything, and nothing goes to ntfy."""
 from __future__ import annotations
@@ -27,76 +33,148 @@ STEPS = {"fire": "Structure fire", "alarm2": "2nd alarm", "alarm3": "3rd alarm",
          "trapped": "People trapped"}
 ALARM_OR_INVEST = ("ALARM", "INVEST")          # a gas leak or an explosion is worse only on one of these
 NEVER_TYPES = ("MA", "DRILL", "NOTIF")
+OPEN = ("queued", "pending", "active")
 FRESH_S = 15 * 60.0                            # a page older than this is no news (a replay, a backlog)
 PERSON_S = 4 * 3600.0                          # a person retyping a call older than this is putting the record right
-OPEN = ("queued", "pending", "active")
+LATE_S = 60 * 60.0                             # the county retyping a call older than this: no phone alert
 
-SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_worse (incident_id INTEGER NOT NULL, step TEXT NOT NULL, "
-          "at REAL NOT NULL, label TEXT NOT NULL DEFAULT '', told INTEGER NOT NULL DEFAULT 0, undone_at REAL, "
-          "PRIMARY KEY (incident_id, step))")
+SCHEMA = (
+    """
+CREATE TABLE IF NOT EXISTS incident_worse (
+  incident_id INTEGER NOT NULL,
+  step TEXT NOT NULL,                   -- STEPS
+  at REAL NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  told INTEGER NOT NULL DEFAULT 0,      -- announced (0: only said by the first alert, or a card folded in)
+  undone_at REAL,                       -- a person took the announcement back
+  phone INTEGER NOT NULL DEFAULT 1,     -- 0: announced on the console only
+  src INTEGER,                          -- the page card it came over from (a merge), else NULL
+  cleared_at REAL,                      -- a person corrected the type since
+  PRIMARY KEY (incident_id, step))""",
+    "CREATE TABLE IF NOT EXISTS incident_worse_pages (page_id TEXT PRIMARY KEY, at REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS incident_worse_fixed (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS incident_worse_follow (card_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
+    "before TEXT NOT NULL, after TEXT NOT NULL)",
+)
 
-_PHRASES = {name: phrases for name, _, phrases in INCIDENT_TYPES}
 # "10 75" / "1075" is a working fire, never a house number before its street
-_NO_STREET = rf"(?!(?: [a-z]+){{0,4}} {SUFFIX}\b)"
+_NO_STREET = rf"(?!\s+(?:[a-z0-9]+\s+){{0,3}}(?:{SUFFIX})\b)"
+_PHRASES = {name: phrases for name, _, phrases in INCIDENT_TYPES}
 
 
-def _phrases(names) -> str:
-    return "|".join(p + _NO_STREET if p[0].isdigit() else re.escape(p) for n in names for p in _PHRASES[n])
+def _phrases(*names) -> str:
+    return "|".join(p + _NO_STREET if p[0].isdigit() else re.escape(p) for n in names for p in _PHRASES[n]
+                    if p != "reported structure")          # (cut short: "reported structure collapse")
 
 
-_KIND = {kind: words for kind, words, _ in pagenest.EMERGENCY}
-_WORKING = re.compile(rf"\b(?:{_phrases(['Working fire'])})\b")
-_FIRE = re.compile(rf"\b(?:{_phrases(['Working fire', 'Structure fire'])})\b")
-_ARREST = re.compile(r"\b(?:cardiac arrest|not breathing|isn t breathing|stopped breathing|no longer breathing|cpr)\b")
+# a fire phrase that runs on into a system, a device or a place is not a fire
+_NOT_A_FIRE = (r"(?! (?:(?:and|or) )?(?:sprinklers?|suppression|protection|alarms?|pull|panel|doors?|system|detection|"
+               r"detectors?|extinguisher|escape|code|inspection|drill|hydrant|prevention|department|dept|district|company|"
+               r"patrol|police|chief|headquarters|hose|lane|pump|safety|watch|service|marshal|damper|monitor\w*)\b)")
+_WORKING = re.compile(rf"\b(?:{_phrases('Working fire')})\b{_NOT_A_FIRE}")
+_FIRE = re.compile(rf"\b(?:(?:{_phrases('Working fire', 'Structure fire')}|(?:structural|house|building|apartment|commercial|"
+                   rf"garage|kitchen) fire)\b{_NOT_A_FIRE})")
+# said of a car or rubbish as much as of a building
+_FIRE_SEEN = re.compile(rf"\b(?:fully involved|(?:fire|flames) showing)\b")
+_NOT_A_BUILDING = re.compile(r"\b(?:car|vehicle|auto|truck|bus|van|motorcycle|boat|dumpster|brush|grass|mulch|garbage|rubbish|"
+                             r"pole|transformer|wires?)\b")
+_ARREST = re.compile(r"\b(?:cardiac arrest|not breathing|isn t breathing|stopped breathing|no longer breathing|cpr)\b"
+                     r"(?! (?:class|training|certified|card|mask|precautions))")
+_NOT_NEGATING = re.compile(r"\b(?:no pulse|not (?:conscious|alert|responsive|responding|awake)|non responsive)\b")
 _GAS = re.compile(r"\b(?:" + "|".join(p for p in _PHRASES["Gas leak"] if p.endswith("leak"))
                   + r")\b(?! (?:detector|detection|alarm))")
 # (pagenest's "blast" left out: speech-to-text hears it in a street's name, and here it would sound a phone)
-_EXPLOSION = re.compile(r"\b(?:explosion|explod\w*)\b")
-_TRAPPED = _KIND["entrapment"]
-_ALARM_LEVEL = re.compile(r"\b(?P<n>second|2nd|third|3rd|fourth|4th|fifth|5th) alarm\b"
-                          r"(?! (?:activation|system|panel|reset|today|of the day|sounding|at this))")
+_EXPLOSION = re.compile(r"\b(?:explosion|explod\w*)\b(?! proof)")
+_TRAPPED = next(words for kind, words, _ in pagenest.EMERGENCY if kind == "entrapment")
+_NEVER_TRAPPED = re.compile(r"\b(?:elevator|lift|doors?|lock(?:ed|out)?|lock (?:in|out))\b")
+_HOLDS_PEOPLE = re.compile(r"\b(?:fire|flames|smoke|vehicle|car|truck|auto|bus|van|mva|m v a|accident|collision|crash\w*|"
+                           r"roll ?over|overturn\w*|pin job|train|collaps\w*|cave in|machine\w*|conveyor|equipment|water|"
+                           r"river|pond|pool|flood\w*|ice|fell|fall|fallen|confined space|trench|hole|shaft|debris)\b")
+_NOT_PEOPLE = re.compile(r"\b(?:animal|bird|cat|dog|deer|raccoon|squirrel|water)s?(?: is| are)? $")
+_LEVEL = re.compile(r"\b(?P<n>second|2nd|third|3rd|fourth|4th|fifth|5th) alarm\b")
 _LEVELS = {"second": "alarm2", "2nd": "alarm2", "third": "alarm3", "3rd": "alarm3", "fourth": "alarm4",
            "4th": "alarm4", "fifth": "alarm5", "5th": "alarm5"}
-# said after the words: it is over, or it wasn't
-_TAKEN_BACK = re.compile(r"^(?: (?:is|was|has been))?(?: now)? (?:out|extinguished|cancelled|canceled|unfounded|ruled out)\b")
-_UNSURE = re.compile(r"\b(?:possible|possibly|suspected|potential|odor of|smell of)(?: [a-z]+)? $")
-_NOT_OURS = re.compile(r"\b(?:mutual aid|stand ?by|relocat\w*|cover assignment|fast team)\b")
-_PRACTICE = re.compile(r"\b(?:drill|test|testing|exercise|training)\b")
-_NOT_PEOPLE = re.compile(r"\b(?:animal|bird|cat|dog|deer|raccoon|squirrel|water)s?(?: is| are)? $")
+# what may stand before an alarm level (an order, a statement of it) and after it
+_LEVEL_BEFORE = re.compile(r"(?:(?:^|, ?) *(?:and )?(?:(?:a|now|on|on a|on the|now a) )?|\b(?:transmit(?:ting|ted)?|strike|striking|struck|sound(?:ing)?|"
+                           r"request(?:ing|ed)?|going to|go to|gone to|this is|it s|now|upgrad(?:e|ed|ing)(?: this)? to|"
+                           r"declar(?:e|ed|ing)|respond(?:ing)?(?: on| to)?|operating at|we have|we re at|make (?:it|this)|"
+                           r"give (?:me|us)) (?:(?:a|an|the|now|on) )*)$")
+_TRANSMITTED = r"(?:(?: (?:has been|is|was|being))* (?:transmitted|struck|requested|ordered|sounded|declared)\b.*)"
+_LEVEL_AFTER = re.compile(r"(?: assignment| response)?(?: (?:structure |working )?fire)?(?: on this fire)?"
+                          r"(?:(?: (?:has been|is|was|being))* (?:transmitted|struck|requested|ordered|sounded|declared)\b.*"
+                          r"|(?: at this time| now)?(?: (?:at|on) \d.*)?)?")
+# anywhere earlier in the clause; anywhere later in it
+_NEGATOR = re.compile(r"\b(?:no|not|isn t|nobody|negative|without|denies|prior|previous|previously|earlier|"
+                      r"check(?:ing)? (?:for|on)|rule out|ruled out|cancel(?:ling|led)?|disregard|false|unfounded)\b")
+_TAKEN_BACK = re.compile(r"\b(?:extinguished|cancelled|canceled|unfounded|ruled out|disregard|false alarm)\b|"
+                         r"\b(?:is|was|has been|s) (?:now )?out\b(?! (?:of|on|in)\b)|^ out(?: on arrival)?\b(?! of)|"
+                         r"\bout on arrival\b")
+_UNSURE = re.compile(r"\b(?:possible|possibly|impossible|unknown|suspected|potential|odor of|smell of|smells? like)\b")
+_PRACTICE = re.compile(r"\b(?:this is (?:only )?(?:a |just a )?(?:drill|test)|test (?:page|paging|call|tone)|paging test|"
+                       r"testing testing|just a (?:drill|test)|(?:a|fire) drill only|this is a training|"
+                       r"for training purposes)\b")
 
 
-def _said(pattern, text: str, unsure: bool = False):
-    """The first time pattern is said and not negated, taken back (unsure: or only possible). None."""
-    for m in pattern.finditer(text):
-        before = text[:m.start()]
-        if pagenest.NEGATED.search(before) or _TAKEN_BACK.search(text[m.end():]) or (unsure and _UNSURE.search(before)):
+def _clauses(text: str) -> list[str]:
+    """The page's words, a clause each: a negation, or a taking back, holds for one."""
+    t = _norm(text)
+    for skip in (pagenest.ALARMS, pagenest.AGENCY, pagenest.APPARATUS_SAID):
+        t = skip.sub(" , ", t)
+    return [c.strip() for c in re.split(r"[.,;:]+(?: |$)|\b(?:but|however)\b", t) if c.strip(" ,")]
+
+
+def _said(pattern, clause: str, unsure: bool = False):
+    """The first time pattern is said in the clause and not negated, taken back (unsure: or only possible). None."""
+    for m in pattern.finditer(clause):
+        before = clause[:m.start()]
+        if _NEGATOR.search(before) or _TAKEN_BACK.search(clause[m.end():]) or (unsure and _UNSURE.search(before)):
             continue
         return m
     return None
 
 
-def word_steps(text: str) -> dict[str, str]:
-    """{step: its label} that a page's words say (one page, without its "60 Control page 14:31:" head)."""
-    t = _norm(text)
-    for skip in (pagenest.ALARMS, pagenest.AGENCY, pagenest.APPARATUS_SAID):
-        t = skip.sub(" , ", t)
+def matches(text: str, typ: str = "", sub: str = "") -> list[tuple[str, str, str]]:
+    """(step, the words that said it, their clause) for a page's words (one page, without its "60 Control page 14:31:"
+    head). typ, sub: the call's, for "trapped"."""
+    out: list[tuple[str, str, str]] = []
+    if _PRACTICE.search(_norm(text)):
+        return out
+    clauses = _clauses(text)
+    holds = typ in ("STRU", "MVF", "MVA", "BRUSH") or (typ == "RESCUE" and sub in ("STRUCTURAL", "VEHICLE", "WATER")) \
+        or any(_HOLDS_PEOPLE.search(c) for c in clauses)
+    lifts = sub in ("ELEVATOR", "LIFT", "ANIMAL")
+    for c in clauses:
+        m = _said(_FIRE, c) or (None if _NOT_A_BUILDING.search(c) else _said(_FIRE_SEEN, c))
+        if m:
+            w = _said(_WORKING, c)
+            out.append(("fire", (w or m)[0], c))
+        for m in _LEVEL.finditer(c):
+            before, after = c[:m.start()], c[m.end():]
+            # ("the second alarm" alone may be one of two alarms: it takes its "has been transmitted")
+            said = _LEVEL_BEFORE.search(before) or (before.strip(" ,") in ("the", "") and re.match(_TRANSMITTED, after))
+            if said and _LEVEL_AFTER.fullmatch(after) and not _NEGATOR.search(before) and not _TAKEN_BACK.search(after):
+                out.append((_LEVELS[m["n"]], m[0], c))
+        for step, pattern, unsure in (("arrest", _ARREST, False), ("gas", _GAS, True), ("explosion", _EXPLOSION, True)):
+            m = _said(pattern, _NOT_NEGATING.sub(" , ", c) if step == "arrest" else c, unsure)
+            if m:
+                out.append((step, m[0], c))
+        m = _said(_TRAPPED, c, unsure=True)
+        if m and holds and not lifts and not _NEVER_TRAPPED.search(c) and not _NOT_PEOPLE.search(c[:m.start()]):
+            out.append(("trapped", m[0], c))
+    return out
+
+
+def word_steps(text: str, typ: str = "", sub: str = "") -> dict[str, str]:
+    """{step: its label} that a page's words say (matches)."""
     out: dict[str, str] = {}
-    if _said(_FIRE, t):
-        out["fire"] = "Working fire" if _said(_WORKING, t) else STEPS["fire"]
-    for m in _ALARM_LEVEL.finditer(t):
-        if not pagenest.NEGATED.search(t[:m.start()]):
-            step = _LEVELS[m["n"]]
-            out[step] = STEPS[step]
-    m = _said(_ARREST, t)
-    if m:
-        out["arrest"] = {"cpr": "CPR", "cardiac arrest": "Cardiac arrest"}.get(m[0], STEPS["arrest"])
-    if _said(_GAS, t, unsure=True):
-        out["gas"] = STEPS["gas"]
-    if _said(_EXPLOSION, t, unsure=True):
-        out["explosion"] = STEPS["explosion"]
-    m = _said(_TRAPPED, t, unsure=True)
-    if m and not _NOT_PEOPLE.search(t[:m.start()]):
-        out["trapped"] = STEPS["trapped"]
+    for step, said, _ in matches(text, typ, sub):
+        label = STEPS[step]
+        if step == "fire" and _WORKING.fullmatch(said):
+            label = "Working fire"
+        elif step == "arrest":
+            label = {"cpr": "CPR", "cardiac arrest": "Cardiac arrest"}.get(said, label)
+        if out.get(step) != "Working fire":
+            out[step] = label
     return out
 
 
@@ -127,42 +205,34 @@ def follow(typ: str, sub: str, new: dict, said: str = "") -> tuple[str, str] | N
     return None
 
 
-def page_lines(store, inc: dict) -> list[str]:
-    """The page words already on the call: its timeline's and its remarks'."""
-    rows = store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (inc["id"],))
-    lines = [r["text"] for r in rows] + str(inc.get("remarks") or "").split("\n")
-    return pagenest.transcript([x for x in lines if pagenest.PAGE_HEAD.match(x)])
-
-
-def known(store, inc: dict) -> set[str]:
-    """The steps the call already has."""
+def known(store, inc: dict, person: bool = False) -> set[str]:
+    """The steps the call already has: its type's, and those announced or said by its first alert. person: for a
+    person's own change, those a correction cleared too."""
     out = set(type_steps(inc["type"], inc["subtype"]))
-    for line in page_lines(store, inc):
-        out |= set(word_steps(line))
-    out |= {r["step"] for r in store.q("SELECT step FROM incident_worse WHERE incident_id = ?", (inc["id"],))}
-    return out
+    rows = store.q("SELECT step, cleared_at FROM incident_worse WHERE incident_id = ?", (inc["id"],))
+    return out | {r["step"] for r in rows if person or r["cleared_at"] is None}
 
 
 def ours(store, inc: dict, typ: str) -> bool:
-    """A call of ours, not a notice or a drill: what may be announced."""
+    """A call of ours, not a notice or a drill: what may be announced. By its type and address; only a card with no
+    town goes by its "mutual aid" mark."""
     from sizeup.cad.sources import own_towns
-    if inc["status"] not in OPEN or inc["type"] in NEVER_TYPES or typ in NEVER_TYPES:
-        return False
-    if str(inc.get("type_note") or "").lower().startswith("mutual aid") or store.one(
-            "SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'tones' AND text LIKE 'Mutual aid: %'",
-            (inc["id"],)):
+    if inc["status"] not in OPEN or not inc["type"] or inc["type"] in NEVER_TYPES or typ in NEVER_TYPES:
         return False
     town = store.lists.event_town(inc)
-    if town and town.lower() not in own_towns() and "AIRPORT" not in (inc["type"], typ):
+    if town:
+        if town.lower() not in own_towns() and "AIRPORT" not in (inc["type"], typ):
+            return False
+    elif str(inc.get("type_note") or "").lower().startswith("mutual aid"):
         return False
     return not store.notice(inc["id"])
 
 
-def newly(store, inc: dict, found: dict, typ: str) -> dict[str, str]:
+def newly(store, inc: dict, found: dict, typ: str, person: bool = False) -> dict[str, str]:
     """Of the steps found, the ones that make this open call worse, in STEPS' order. typ: the type it would now have."""
     if not found or not ours(store, inc, typ):
         return {}
-    have = known(store, inc)
+    have = known(store, inc, person)
     return {k: found[k] for k in STEPS if k in found and k not in have
             and (k not in ("gas", "explosion") or inc["type"] in ALARM_OR_INVEST)}
 
@@ -172,37 +242,73 @@ def label(new: dict) -> str:
     return ", ".join([words[0], *(w if w == "CPR" else w[0].lower() + w[1:] for w in words[1:])])
 
 
-def seen(db, iid: int, steps: dict, at: float) -> None:
+def seen(db, iid: int, steps: dict, at: float, src: int | None = None) -> None:
     """Steps the call has without their being announced."""
     for step, said in steps.items():
-        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told) VALUES (?, ?, ?, ?, 0)",
-                   (iid, step, at, said))
+        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told, src) VALUES (?, ?, ?, ?, 0, ?)",
+                   (iid, step, at, said, src))
 
 
-def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str) -> None:
+def first_alert(db, iid: int, typ: str, sub: str, remarks: str, at: float) -> None:
+    """A new event: what its own type and its first page say is heard with its alert."""
+    found = type_steps(typ, sub)
+    lines = pagenest.transcript([x for x in str(remarks or "").split("\n") if pagenest.PAGE_HEAD.match(x)][:1])
+    for line in lines:
+        found.update(word_steps(line, typ, sub))
+    seen(db, iid, found, at)
+
+
+def merged(db, card: int, into: int, typ: str, sub: str, at: float) -> None:
+    """A page card folded into a call: what it said the phones heard with it."""
+    seen(db, into, type_steps(typ, sub), at, src=card)
+    db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told, src) SELECT ?, step, at, label, 0, "
+               "? FROM incident_worse WHERE incident_id = ? AND cleared_at IS NULL AND undone_at IS NULL", (into, card, card))
+
+
+def corrected(db, iid: int, at: float) -> None:
+    """A person put the type right: what is said from now may announce again."""
+    db.execute("UPDATE incident_worse SET cleared_at = ? WHERE incident_id = ? AND cleared_at IS NULL", (at, iid))
+    db.execute("INSERT OR REPLACE INTO incident_worse_fixed (incident_id, at) VALUES (?, ?)", (iid, at))
+
+
+def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, after: tuple[str, str]) -> None:
     """Inside the transaction that changes the call: the announcement, the upgrade, its timeline line and, for an
-    automatic one (by: county | radio), its one-click undo."""
+    automatic one (by: county | radio), its one-click undo. after: the type the call has now."""
     iid, said = inc["id"], label(new)
+    phone = not (by == "county" and at - inc["created_at"] > LATE_S)
     for step in new:
-        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told) VALUES (?, ?, ?, ?, 1)",
-                   (iid, step, at, said))
-    db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, at))
+        db.execute("INSERT OR REPLACE INTO incident_worse (incident_id, step, at, label, told, phone) VALUES "
+                   "(?, ?, ?, ?, 1, ?)", (iid, step, at, said, int(phone)))
+    if phone:
+        db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, at))
     text = f"Now: {said}"
     store._event(db, iid, "auto" if by else "edit", text, operator, at=at)
     eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     if by and db.execute("SELECT 1 FROM sqlite_master WHERE name = 'auto_steps'").fetchone():
-        before = json.dumps({"type": inc["type"], "subtype": inc["subtype"], "emergency": inc["emergency"], "at": at})
+        before = json.dumps({"type": inc["type"], "subtype": inc["subtype"], "emergency": inc["emergency"], "at": at,
+                             "after": list(after)})
         db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, ref, text, event_id) "
                    "VALUES (?, ?, ?, 'worse', ?, ?, ?, ?)", (iid, at, at, by, before, text, eid))
 
 
-def told(store, ids: list[int]) -> dict[int, dict]:
-    """{event id: {at, label}}: the latest announcement standing on each of those."""
+def told(store, ids: list[int], phone: bool = False) -> dict[int, dict]:
+    """{event id: {at, label}}: the latest announcement standing on each of those (phone: that the phones are told)."""
     if not ids:
         return {}
     rows = store.q("SELECT incident_id, at, label FROM incident_worse WHERE told = 1 AND undone_at IS NULL AND "
-                   "incident_id IN (SELECT value FROM json_each(?)) ORDER BY at", (json.dumps(list(ids)),))
+                   "cleared_at IS NULL AND (phone = 1 OR ? = 0) AND incident_id IN (SELECT value FROM json_each(?)) "
+                   "ORDER BY at", (int(phone), json.dumps(list(ids))))
     return {r["incident_id"]: {"at": r["at"], "label": r["label"]} for r in rows}
+
+
+def read_pages(store, pages, texts) -> None:
+    """These pages' words have been read: another reading of one never sounds."""
+    ids = [str(p) for p, t in zip(pages, texts) if p and str(t or "").strip()]
+    if not ids or all(store.one("SELECT 1 AS x FROM incident_worse_pages WHERE page_id = ?", (p,)) for p in ids):
+        return
+    with store.tx() as db:
+        db.executemany("INSERT OR IGNORE INTO incident_worse_pages (page_id, at) VALUES (?, ?)",
+                       [(p, store.clock()) for p in ids])
 
 
 def _hand_typed(store, sources, inc: dict) -> bool:
@@ -210,36 +316,52 @@ def _hand_typed(store, sources, inc: dict) -> bool:
 
 
 def undo(cad, inc: dict, step: dict, operator: str) -> None:
-    """The one-click undo of an automatic "Now: ...": the call's type as it was (a person's from then on) and the
-    announcement taken back. The step stays said: it is never announced again."""
+    """The one-click undo of an automatic "Now: ...": the announcement taken back, and the call's type as it was when it
+    is still the one this step set (never over a person's later choice; a later step standing keeps its type). The step
+    stays said: it is never announced again."""
     store = cad.store
+    iid = inc["id"]
     before = json.loads(step["ref"])
-    back = {k: before[k] for k in ("type", "subtype", "emergency") if before[k] != inc[k]}
-    if back:
+    at = before["at"]
+    later = store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND told = 1 AND undone_at IS NULL AND "
+                      "cleared_at IS NULL AND at > ?", (iid, at))
+    fixed = store.one("SELECT 1 AS x FROM incident_worse_fixed WHERE incident_id = ? AND at >= ?", (iid, at))
+    if not later and not fixed and [inc["type"], inc["subtype"]] == before["after"]:
+        undone = [json.loads(r["ref"]) for r in store.q(
+            "SELECT ref FROM auto_steps WHERE incident_id = ? AND kind = 'worse' AND undone_at IS NOT NULL "
+            "ORDER BY id DESC", (iid,))]
+        for u in undone:                         # an earlier step already undone: back past it too
+            if u["after"] == [before["type"], before["subtype"]]:
+                before = u
+        back = {k: before[k] for k in ("type", "subtype", "emergency") if before[k] != inc[k]}
         if not (before["type"] or inc["status"] == "queued"):
             back.pop("type", None)                     # (an accepted call keeps a type)
             back.pop("subtype", None)
-        store.update_incident(inc["id"], back, operator, announce=False)
-        cad.sources.mark_manual(inc["id"], ["type"], operator)
+        if back:
+            store.update_incident(iid, back, operator, announce=False)
+            cad.sources.mark_manual(iid, ["type"], operator)
     with store.tx() as db:
         db.execute("UPDATE incident_worse SET undone_at = ? WHERE incident_id = ? AND at = ? AND told = 1",
-                   (store.clock(), inc["id"], before["at"]))
+                   (store.clock(), iid, at))
 
 
 def on_page(cad, iid: int, incident, f: dict) -> None:
-    """A page's words on an open call (incident: the monitor's; f: the page's own fields)."""
+    """A page's words on an open call (incident: the monitor's; f: the page's own fields). Each page once."""
     store = cad.store
     inc = store.incident(iid)
-    if str(f.get("type_note") or "").lower().startswith("mutual aid"):
-        return
     now = store.clock()
     texts = list(getattr(incident, "page_text", None) or [])
     starts = list(getattr(incident, "page_starts", None) or []) or [incident.opened] * len(texts)
+    pages = list(getattr(incident, "pages", None) or [])
+    fixed = store.one("SELECT at FROM incident_worse_fixed WHERE incident_id = ?", (iid,))
     found: dict[str, str] = {}
-    for text, start in zip(texts, starts):
-        t = _norm(text)
-        if now - start <= FRESH_S and not assess(text) and not _NOT_OURS.search(t) and not _PRACTICE.search(t):
-            found.update(word_steps(text))
+    for page, text, start in zip(pages, texts, starts):
+        if store.one("SELECT 1 AS x FROM incident_worse_pages WHERE page_id = ?", (str(page),)):
+            continue
+        if now - start <= FRESH_S and not (fixed and start <= fixed["at"]) and not assess(text):
+            for step, said in word_steps(text, inc["type"], inc["subtype"]).items():
+                if found.get(step) != "Working fire":
+                    found[step] = said
     said = f.get("subtype") or "" if f.get("type") == "STRU" else ""
     apply(cad, inc, found, "radio", "Paging", said=said)
 
@@ -266,20 +388,48 @@ def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -
 
 def follow_card(cad, inc: dict, card: dict, lines) -> None:
     """A page's own card folded into the call it was about: what it said the phones heard with the card, so the call's
-    type follows and nothing is said again."""
+    type follows and nothing is said again. Kept for unmerge."""
     store = cad.store
-    found = type_steps(card.get("type") or "", card.get("subtype") or "")
-    for line in pagenest.transcript(lines):
-        found.update(word_steps(line))
+    iid = inc["id"]
+    typ, sub = card.get("type") or "", card.get("subtype") or ""
+    found = type_steps(typ, sub)
+    for line in pagenest.transcript(lines)[:1]:
+        found.update(word_steps(line, typ, sub))
+    for r in store.q("SELECT step, label FROM incident_worse WHERE incident_id = ? AND told = 1 AND undone_at IS NULL "
+                     "AND cleared_at IS NULL", (card["id"],)):
+        found[r["step"]] = r["label"]
     if not found or not ours(store, inc, inc["type"]):
         return
     with store.tx() as db:
-        seen(db, inc["id"], found, store.clock())
+        seen(db, iid, found, store.clock(), src=card["id"])
     if _hand_typed(store, cad.sources, inc):
         return
     if inc["type"] not in ALARM_OR_INVEST:
         found = {k: v for k, v in found.items() if k not in ("gas", "explosion")}
-    to = follow(inc["type"], inc["subtype"], found, card.get("subtype") or "" if card.get("type") == "STRU" else "")
+    to = follow(inc["type"], inc["subtype"], found, sub if typ == "STRU" else "")
     if to:
-        store.update_incident(inc["id"], {"type": to[0], "subtype": to[1], "type_note": ""}, "Paging", log=False,
-                              announce=False)
+        after = store.update_incident(iid, {"type": to[0], "subtype": to[1], "type_note": ""}, "Paging", log=False,
+                                      announce=False)
+        with store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES (?, ?, ?, ?)",
+                       (card["id"], iid, json.dumps([inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]),
+                        json.dumps([after["type"], after["subtype"]])))
+
+
+def unmerge(cad, into: int, card: int) -> None:
+    """The merge undone: the steps the card brought are off the call, and its type is as it was before them unless
+    something changed it since."""
+    store = cad.store
+    row = store.one("SELECT before, after FROM incident_worse_follow WHERE card_id = ? AND into_id = ?", (card, into))
+    with store.tx() as db:
+        db.execute("DELETE FROM incident_worse WHERE incident_id = ? AND src = ?", (into, card))
+        db.execute("DELETE FROM incident_worse_follow WHERE card_id = ?", (card,))
+    if row is None:
+        return
+    inc = store.incident(into)
+    if [inc["type"], inc["subtype"]] != json.loads(row["after"]) or inc["status"] not in OPEN \
+            or "type" in cad.sources.manual(into):
+        return
+    typ, sub, emergency, note = json.loads(row["before"])
+    store.update_incident(into, {"type": typ, "subtype": sub, "emergency": emergency, "type_note": note}, "Paging",
+                          log=False, announce=False)
