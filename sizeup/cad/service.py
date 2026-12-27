@@ -2840,8 +2840,8 @@ class Cad:
                           for u in self.store.units() if u["board"]]}
     # -- settings (sizeup/cad/settings.py) ---------------------------------------------------------
 
-    def settings_get(self) -> dict:
-        return self.settings.page()
+    def settings_get(self, part: str | None = None) -> dict:
+        return self.settings.page(part)
 
     def settings_post(self, section: str, body: dict, guard: bool = False, actor: str | None = None) -> dict:
         return self.settings.post(section, body, guard, actor)

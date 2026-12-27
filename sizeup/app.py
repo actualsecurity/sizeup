@@ -6954,6 +6954,9 @@ class App:
                 on = self._layers_on
             if getattr(self, "cad", None) is not None:   # a call's building: its footprints indexed ahead, on their own
                 threading.Thread(target=self.cad.footprints.warm, name="footprints-warm", daemon=True).start()
+                if on:                  # Settings, a while after a start: its first reader finds it warm
+                    threading.Thread(target=self.cad.settings.warm, args=(self._stopping,), name="settings-warm",
+                                     daemon=True).start()
             log(f"layers: map caches read in {time.monotonic() - t0:.1f} s"
                 + (f" ({restored} restored from S3)" if restored else "") + ("" if on else "; layers stopped meanwhile"))
             if on:
