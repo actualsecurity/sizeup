@@ -1038,7 +1038,7 @@ class Editor:
             for o in out["operators"]:
                 o.update(mine[o["id"]])
         if self.cad.driver_lists:          # (admins only: CadApi takes it off for anyone else)
-            out[driverlists.SECTION] = self.drivers_page(live)
+            out[driverlists.SECTION] = self.drivers_page()
         out["operator_roles"] = list(OPERATOR_ROLES)
         if self.cad.profiles:
             out["profiles"] = self.profiles_page()
