@@ -1,0 +1,22 @@
+type: object
+description: >
+  Only with the `chief_cars` feature, and only about the signed-in person's own answer: the unit that answer puts on the
+  call, their own car (to the scene) or the rig they picked (to the station), and what became of it. Written by the hub
+  after the answer is saved, so it follows the answer by a moment (docs/mobile-api.md section 10.3).
+required: [id, name, state]
+properties:
+  id: {type: string, description: "The unit's id."}
+  name: {type: string, description: "Its board code."}
+  state:
+    type: string
+    enum: [waiting, "on", not_put, "off"]
+    description: >
+      waiting: not put on yet (still being written, or a picked rig until the person's phone is at the firehouse). on: it
+      is on the call, by this answer or already. not_put: it won't be, see `why`. off: the app put it on and took it off
+      again after a changed answer. Read an unknown value as not_put.
+  why:
+    type: string
+    description: >
+      Only with not_put: no_location (this phone has not been allowed to share its location) | busy (on another open
+      call) | out_of_service | too_late (the answer reached the hub too long after the tap) | call_over | removed (the
+      radio, the county or a person took it off this call) | failed. An unknown value is no reason given.

@@ -3,7 +3,8 @@ put:
   summary: My answer for a call
   description: >
     Sets the signed-in person's own answer, replacing the one before. Nothing on the incident, its units or its
-    chronology changes. Safe to send again: see `seq`. One phone's changes are ordered by `seq`; two phones of one
+    chronology changes, except with the `chief_cars` feature for a person tied to a chief's car who has allowed location
+    (`my_unit`), and then only after the answer is saved. Safe to send again: see `seq`. One phone's changes are ordered by `seq`; two phones of one
     person by when each was tapped (`age_s`). A retry is recognised before anything else, so it answers 200 even if
     the call has closed since. With the `auto_answers` feature (#1334) an
     automation may answer (`auto`) and the person may withdraw that answer (`withdrawn`): an answer by hand always
