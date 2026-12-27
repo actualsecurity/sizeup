@@ -23,9 +23,10 @@ Only the reads are faster. Its health() is still asked at the floor's pace, its 
 than before (hold(): measured from the floor-paced reads, not every read), a poll() that raises backs off from the
 floor, and a read that finds nothing changed sends, writes and logs nothing.
 
-Such an adapter may also take set_wake(wake) and call wake() when its snapshot changes: it is then read at once, as well
-as every poll_s (_sleep). That is one more read of memory and nothing else: the scheduled read keeps its time, so a wake
-that is lost or late costs nothing more than having none.
+Such an adapter may also take set_wake(wake) and call wake() when its snapshot changes: its events are then read and
+sent at once, as well as every poll_s (_sleep, _woken_read). That extra read does nothing else: the scheduled reads,
+health(), "seen" lists, triggers and poll_now() all come when they would have without it, so a wake that is lost or
+late costs nothing more than having none.
 
 Two clocks: clock() (wall, the station's) for every time that is sent (seen_at, first_seen, at), and mono() for every
 interval the runner keeps (health's pace, heartbeats, "seen" lists, triggers and their hold, skipped-event lines,
@@ -267,13 +268,7 @@ class SourceRunner:
             events, ok = [], False
             r.fails += 1
             r.error = type(e).__name__              # the type only: its text may hold a URL or a credential
-        ids = []
-        for ev in events:
-            try:
-                if self._event(r, ev, now, t):
-                    ids.append(ev.event_id)
-            except Exception as e:  # noqa: BLE001 - one bad event never drops the rest
-                self._skipped(r, f"event skipped ({type(e).__name__})", t)
+        ids = self._events(r, events, now, t)
         if ok:
             r.snapshot = ids
             self._seen(r, now, t)
@@ -285,6 +280,17 @@ class SourceRunner:
         if not r.fails:
             return r.every
         return min(MAX_BACKOFF_S, max(MIN_POLL_S, float(a.poll_s)) * (2 ** min(r.fails - 1, 10)))   # from the floor
+
+    def _events(self, r: _Run, events: list, now: float, t: float) -> list[str]:
+        """One read's events, each sent when new or changed. The ids of those that hold to the interface."""
+        ids = []
+        for ev in events:
+            try:
+                if self._event(r, ev, now, t):
+                    ids.append(ev.event_id)
+            except Exception as e:  # noqa: BLE001 - one bad event never drops the rest
+                self._skipped(r, f"event skipped ({type(e).__name__})", t)
+        return ids
 
     def _skipped(self, r: _Run, what: str, t: float) -> None:
         """An event left out, logged; a memory read's the same line at most every MIN_POLL_S (never once per read)."""
@@ -466,30 +472,44 @@ class SourceRunner:
         except Exception as e:  # noqa: BLE001 - without it the adapter is read every poll_s, as any other
             self.log(f"incident sources: {r.a.label}: set_wake: {type(e).__name__}")
 
-    def _sleep(self, r: _Run, secs: float, backing_off: bool) -> float | None:
+    def _sleep(self, r: _Run, secs: float, backing_off: bool) -> None:
         """The loop's wait. For an adapter that holds wake(), a wake with no trigger, reset or stop behind it says its
-        snapshot changed: the read comes now, but WAKE_GAP_S after the last one at the soonest (many wakes, or a poll()
-        that wakes itself, never spin), and the time the next read was due (the runner's monotonic clock) is returned,
-        for the loop to keep. Else None. While backing off such a wake waits with everything else."""
+        snapshot changed: its events are read and handed on here (_woken_read), WAKE_GAP_S after the last read at the
+        soonest (many wakes, or a poll() that wakes itself, never spin), and the wait goes on to the same time as
+        before. Nothing the loop paces by changes, so every scheduled read and poll_now() comes when it would have with
+        no wake. While backing off such a wake waits with everything else."""
         if not r.hooked:
             r.wake.wait(secs)
-            return None
+            return
         due = self.mono() + secs
-        left = secs
-        while r.wake.wait(left):
-            r.wake.clear()                      # (before looking: whatever set urgent did so before it set the event)
-            if r.urgent or self._stop.is_set():
-                return None
-            if not backing_off:
-                self._stop.wait(max(0.0, r.read_at + WAKE_GAP_S - self.mono()))
-                return due
+        published = False                       # a wake not read for yet
+        while True:
             left = due - self.mono()
-            if left <= 0:
-                break
-        return None
+            gap = r.read_at + WAKE_GAP_S - self.mono() if published else left
+            if published and gap < left:        # (the scheduled read, when it comes first, does the job)
+                if not r.wake.wait(max(0.0, gap)):
+                    published = False
+                    self._woken_read(r)
+                    r.read_at = self.mono()
+                    continue
+            elif not r.wake.wait(max(0.0, left)):
+                return
+            r.wake.clear()                      # (before looking: whatever set urgent did so before it set the event)
+            if r.urgent or self._stop.is_set() or due - self.mono() <= 0:
+                return
+            published = not backing_off
+
+    def _woken_read(self, r: _Run) -> None:
+        """A read a wake() asked for, between the scheduled ones: new and changed events are sent, and that is all. It
+        asks no health(), sends no "seen" list, takes no trigger and leaves every time and count the loop paces by as
+        they were. A poll() that raises here is left for the scheduled read to meet."""
+        try:
+            events = list(r.a.poll())
+        except Exception:  # noqa: BLE001 - counted, logged and backed off by the scheduled read, if it raises there
+            return
+        self._events(r, events, self.clock(), self.mono())
 
     def _loop(self, r: _Run) -> None:
-        due = None                              # the read already scheduled when a wake() brought one forward
         while not self._stop.is_set():
             r.wake.clear()
             r.urgent = False
@@ -507,10 +527,7 @@ class SourceRunner:
                 self.log(f"incident sources: {r.a.label}: {type(e).__name__}")
                 wait, backing_off = MAX_BACKOFF_S, True
             r.read_at = self.mono()
-            wait = self._next(r, wait, told)
-            if due is not None and not backing_off:
-                wait = min(wait, max(0.0, due - r.read_at))     # an extra read never puts the scheduled one off
-            due = self._sleep(r, wait, backing_off)
+            self._sleep(r, self._next(r, wait, told), backing_off)
 
     def _next(self, r: _Run, wait: float, told: bool) -> float:
         """The loop's wait after a step. A memory read only: read again SNAPSHOT_RECHECK_S after its poll_now() (the

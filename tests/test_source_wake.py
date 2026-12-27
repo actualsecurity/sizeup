@@ -7,6 +7,7 @@ clock (Script), and the threaded tests use poll_s = one hour, so what arrives at
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 
@@ -159,7 +160,7 @@ def test_many_wakes_together_are_one_read_no_sooner_than_the_gap():
     s.at(5.1, burst)                                                 # 0.1 s after the read at 5
     r._loop(run)
     assert feed.reads == [0, 5, 5.25, 10] and events(out) == [("A1", 5.25)]
-    assert s.gaps == [(5.1, round(WAKE_GAP_S - 0.1, 3))]
+    assert (5.1, round(WAKE_GAP_S - 0.1, 3)) in s.waits
 
 
 def test_a_publish_during_a_read_is_not_lost():
@@ -234,21 +235,41 @@ def test_wakes_change_neither_health_s_pace_nor_what_is_sent_when_nothing_change
     assert seen["woken"] == seen["quiet"]
 
 
-def test_a_trigger_s_poll_now_is_no_sooner_and_no_oftener_with_wakes():
-    told = {}
-    for name in ("quiet", "woken"):
-        r, run, feed, s, _ = scripted(100)
-        for t in (10, 11, 12, 45):
-            s.at(t, lambda: r.trigger("paging tones"))
-        if name == "woken":
-            for i in range(1, 400):
-                s.at(i * 0.25 + 0.01, lambda: feed.wake())
-        r._loop(run)
-        told[name] = feed.told
-    assert told["quiet"] == [TRIGGER_MIN_S, TRIGGER_MIN_S * 2]
-    # (a woken read can be "the read at the floor's pace" a hold is measured from: then it is later, never sooner)
-    assert len(told["woken"]) == 2 and told["woken"][0] >= TRIGGER_MIN_S
-    assert told["woken"][1] - told["woken"][0] >= TRIGGER_MIN_S
+def day(seed, poll_s: float, wakes: bool):
+    """Ten minutes with paging tones at random times; wakes: publishes and bare wakes at random times too, some just
+    before and after the times things are due. What the adapter saw, and what reached the sink besides events."""
+    r, run, feed, s, out = scripted(600, poll_s=poll_s)
+    rnd = random.Random(seed)
+    for t in sorted(rnd.uniform(1, 590) for _ in range(12)):
+        s.at(t, lambda: r.trigger("paging tones"))
+    if wakes:
+        w = random.Random(seed + 1000)
+        times = [w.uniform(0, 600) for _ in range(w.choice((3, 30, 200)))]
+        times += [w.randrange(1, 120) * 5 + w.choice((-0.3, -0.1, 0.1)) for _ in range(30)]
+        for n, t in enumerate(times):
+            s.at(t, (lambda n=n: feed.publish(f"A{n}")) if n % 3 else (lambda: feed.wake()))
+    r._loop(run)
+    return (feed.told, feed.asks, [(k, t) for k, _, t in out if k != "source_event"]), feed.reads
+
+
+def test_wakes_move_no_poll_now_health_or_seen_list():
+    """poll_now() is what reaches the source: it comes at exactly the same times, however the wakes fall."""
+    told = 0
+    for poll_s in (1.0, 5.0, 45.0):
+        for seed in range(60):
+            quiet, reads0 = day(seed, poll_s, False)
+            woken, reads1 = day(seed, poll_s, True)
+            assert woken == quiet, (poll_s, seed)
+            assert set(reads0) <= set(reads1), (poll_s, seed)         # every scheduled read, at its time
+            told += len(quiet[0])
+    assert told > 500
+
+
+def test_a_trigger_that_is_not_held_is_told_at_once():
+    r, run, feed, s, _ = scripted(60, poll_s=45.0)
+    s.at(31, lambda: r.trigger("paging tones"))
+    r._loop(run)
+    assert feed.told == [31]
 
 
 def test_a_poll_that_wakes_itself_while_a_trigger_waits_does_not_spin():
