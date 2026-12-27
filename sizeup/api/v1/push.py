@@ -1,13 +1,16 @@
-"""The app's push routes (#563, docs/mobile-api.md section 4.3): /api/v1/me/push, /me/push-choices and
-/me/push-tests/{key}. The phone is the bearer token's device and the person is the token's: no id is sent, so nobody
+"""The app's push routes (#563, docs/mobile-api.md section 4.3): /api/v1/me/push, /me/push-choices,
+/me/push-tests/{key} and /me/alert-times (#1431). The phone is the bearer token's device and the person is the token's: no id is sent, so nobody
 can act for another. This module imports no database: the service is sizeup/push/service.py."""
 from __future__ import annotations
 
 import json
+import math
 
 from sizeup.push import service as svc
 
-MAX_BODY = 4096
+MAX_BODY = 4096                    # (20 alert times of the longest push_id fit)
+ITEM_KEYS = {"push_id", "rev", "sent_at", "received_at", "delivered_at"}
+MAX_ITEMS = 20
 
 
 def _err(status: int, code: str, message: str) -> tuple[int, dict]:
@@ -78,4 +81,36 @@ def put_test(ctx):               # (app admins: the route's role, enforced by ha
         if not svc.KEY.fullmatch(key) or level not in ("critical", "ordinary"):
             raise svc.PushError(400, "bad_request", "key: 8 to 36 letters, digits, -; level: critical or ordinary")
         return 200, s.send_test(key, device, email, level)
+    return _answer(ctx, act)
+
+
+def _number(v) -> bool:
+    """A JSON number we can reckon with: not true or false, not NaN or Infinity, nor past any time there is."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1e15 and math.isfinite(v)
+
+
+def _text(v, most: int) -> bool:
+    try:
+        return isinstance(v, str) and len(v) <= most and v.encode() is not None
+    except UnicodeEncodeError:                 # a lone surrogate
+        return False
+
+
+def _item(it) -> bool:
+    """AlertTimesWrite's item."""
+    return (isinstance(it, dict) and set(it) == ITEM_KEYS and _text(it["push_id"], 64)
+            and isinstance(it["rev"], int) and not isinstance(it["rev"], bool) and 1 <= it["rev"] <= 1e15
+            and _number(it["sent_at"]) and all(it[k] is None or _number(it[k]) for k in ("received_at", "delivered_at")))
+
+
+def put_alert_times(ctx):
+    def act(s, device, email):
+        d = _body(ctx, {"clock_offset", "items"})
+        items = d["items"]
+        if not (_number(d["clock_offset"]) and isinstance(items, list) and 1 <= len(items) <= MAX_ITEMS
+                and all(map(_item, items))):
+            raise svc.PushError(400, "bad_request", f"clock_offset: a number; items: 1 to {MAX_ITEMS}, each with "
+                                + ", ".join(sorted(ITEM_KEYS)))
+        s.take_times(device, d["clock_offset"], items)
+        return 204, None
     return _answer(ctx, act)

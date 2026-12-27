@@ -6,6 +6,8 @@ an older release never reads them.
     push_choices   a person's level per kind (only the ones they set)
     push_alerts    every alert composed, sent or not: what stops a second sound after a restart or a hand-off
     push_outbox    one row per alert and phone, updated in place when the alert changes
+    push_sends     with `alert_times` (#1431): one row per send SNS took or may have taken, 2 days
+    push_times     ... and how long one took to reach a phone, 30 days: nobody and no call named
 
 hub.sqlite is replicated, and writes go through the fence (sizeup/fence.py): a task that is not the leader refuses."""
 from __future__ import annotations
@@ -44,6 +46,16 @@ SCHEMA = (
   device_id TEXT NOT NULL, call TEXT NOT NULL, level INTEGER NOT NULL, step INTEGER NOT NULL, sound_at REAL NOT NULL,
   rev INTEGER NOT NULL, push_id TEXT NOT NULL, loud_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (device_id, call))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
+    # sent_at: as the payload said; counted: a phone's report of this send has been kept (once, also after a restart)
+    """CREATE TABLE IF NOT EXISTS push_sends (
+  device_id TEXT NOT NULL, push_id TEXT NOT NULL, rev INTEGER NOT NULL, sent_at REAL NOT NULL, kind TEXT NOT NULL,
+  level TEXT NOT NULL, drill INTEGER NOT NULL, test INTEGER NOT NULL, counted INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (device_id, push_id, rev, sent_at))""",
+    # NOTHING here may name a person, a phone or a call (sent_at is kept to the second only). received_s, delivered_s:
+    # seconds after sent_at, null: not told
+    """CREATE TABLE IF NOT EXISTS push_times (
+  kind TEXT NOT NULL, level TEXT NOT NULL, app_version TEXT NOT NULL, sent_at INTEGER NOT NULL, received_s REAL,
+  delivered_s REAL)""",
 )
 # columns added since a table was first made: (table, column, its declaration), added before the first write
 # push_given.loud_at: when a send with a sound was last made to the phone (accepted, or not known), 0: never
@@ -73,17 +85,15 @@ class Store:
             self._db = _connect(self.path)
         if self._may_write is not None:
             self._db.may_write = self._may_write                # type: ignore[attr-defined]
-        if not self._made:
-            if create:
-                for stmt in SCHEMA:
-                    self._db.execute(stmt)
-                self._made = True
-            elif self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'push_outbox'").fetchone():
-                self._made = True
-            else:
-                return None
-        if create and not self._added:
+        if create and not self._added:       # (a read having found an older release's tables never stands for this)
+            for stmt in SCHEMA:
+                self._db.execute(stmt)
             self._add_columns()
+            self._made = True
+        elif not self._made:
+            if not self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'push_outbox'").fetchone():
+                return None
+            self._made = True
         return self._db
 
     def _add_columns(self) -> None:
@@ -91,6 +101,10 @@ class Store:
             if column not in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         self._added = True
+
+    def has(self, table: str) -> bool:
+        """Is that table there yet (one added since the file was made waits for the next write)? Creates nothing."""
+        return bool(self.q("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)))
 
     def q(self, sql: str, args=()) -> list[dict]:
         with self._lock:

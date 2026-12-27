@@ -919,7 +919,7 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 
 #### How fast alerts reach the phone (#1431)
 
-Spec only; no handler yet. The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
+The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
 and the phone can be told from our own. The hub adds `sizeup.sent_at` to the payload (unix seconds with milliseconds,
 taken just before each send). An alert without it is never reported.
 
@@ -957,6 +957,13 @@ and `delivered_at` apart, as they do not mean the same.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
 that does not see the flag in `GET /api/v1/meta` sends nothing.
+
+**As built.** The log is `push_sends` and the kept times `push_times`, both in hub.sqlite, written only with the flag on.
+A send is logged once its outcome is recorded, best effort (`push: send not logged` in the hub's log). A report that
+beats the log, after a publish that timed out, is dropped. The first report of a send that is kept is the one that
+counts; a later one for it, with the other time, adds nothing. One time that makes no sense drops the item, the other
+time with it. `push_times` holds `sent_at` to the second only. On Health: one row per kind in Feeds, "Alert time:
+&lt;kind>", as median / slowest (count).
 
 ### 4.4 Device push: as built (#563)
 
@@ -1899,7 +1906,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

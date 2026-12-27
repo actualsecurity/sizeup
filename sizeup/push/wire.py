@@ -19,7 +19,7 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
     svc = service.PushService(
         store, sns.Apps.from_env(env), cad, cad.settings.standing_readonly, signin=signin,
         active=lambda: switches.allows("push"), respond=lambda: switches.allows("responders"),
-        notice=lambda iid: cad.store.notice(int(iid)),
+        notice=lambda iid: cad.store.notice(int(iid)), timing=lambda: switches.allows("alert_times"),
         critical_on=cfg.mobile_critical_alerts,
         settings=lambda: (cad.settings.section(NOTIFY_SECTION) or {}).get("devices") or {},
         draining=draining, log=log)
@@ -33,7 +33,7 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
     health = getattr(app, "health", None)
     if health is not None and getattr(health, "feeds", None) is not None:
         rows = health.feeds
-        health.feeds = lambda: rows() + [r for r in [svc.health_row()] if r]
+        health.feeds = lambda: rows() + [r for r in [svc.health_row()] if r] + svc.time_rows()
     if svc.ready():
         svc.start()
     return svc
