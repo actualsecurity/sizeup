@@ -85,7 +85,7 @@ def test_set_while_running_cleared_on_pause_set_again_on_resume_cleared_on_stop(
         wait_for(lambda: last_keep_awake(hub) == {"on": True, "held": False, "why": "paused"},
                  what="the hub told it is released, and why")
         W.Control(cfg.control_path).set(paused=False)
-        wait_for(lambda: k32.flags == [SET, CLEAR, SET], what="set again on resume")
+        wait_for(lambda: k32.flags == [SET, CLEAR, SET] and w.keep_awake.held, what="set again on resume")
         W.Control(cfg.control_path).set(gaming=True)           # gaming: the PC is awake anyway; nothing changes
         wait_for(lambda: w.state()[0] == "gaming" and hub.calls("/state")[-1][3]["state"] == "gaming", what="gaming")
         assert k32.flags == [SET, CLEAR, SET] and w.keep_awake.held
@@ -157,7 +157,7 @@ def test_windows_refusing_is_reported_and_logged_once(caplog):
     k32 = FakeKernel32(ok=False)
     ka = W.KeepAwake(True, kernel32=k32, windows=True)
     ka.want(True)
-    wait_for(lambda: k32.flags == [SET], what="tried")
+    wait_for(lambda: k32.flags == [SET] and ka.why != "starting", what="tried, and the answer kept")
     assert ka.report() == {"on": True, "held": False, "why": "refused by Windows"}
     ka.close()
     assert caplog.text.count("SetThreadExecutionState failed (error ") == 1

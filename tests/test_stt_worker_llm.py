@@ -433,6 +433,8 @@ def test_a_model_whose_hash_is_not_the_pinned_one_is_never_started(tmp_path, ihu
         w = W.Worker(cfg, run=no_smi, popen=lambda argv, **kw: procs.append(FakeProc(argv, **kw)) or procs[-1])
         with running(w):
             wait_for(lambda: w.llm_verified is not None, what="the hash checked")
+            if started:
+                wait_for(lambda: procs, what="llama-server started")    # (the monitor's thread, after the check)
             time.sleep(0.3)
         assert bool(procs) is started and w.llm_verified is started
         if not started:
@@ -449,6 +451,7 @@ def test_an_older_hub_without_the_lane_leaves_the_clips_alone(tmp_path, ihub, wh
         wait_for(lambda: ihub.calls("/infer/claim"), what="an infer claim")
         ihub.add_job("FG1-3", tone_wav(1.0))
         wait_for(lambda: ihub.accepted(), what="the clip's text")
+        wait_for(lambda: w._llm_until > w.clock(), what="the 404 taken")
         time.sleep(0.2)
         assert len(ihub.calls("/infer/claim")) == 1               # asked again only in 10 min
     assert w._llm_until > w.clock()
@@ -471,6 +474,7 @@ def test_no_llm_without_its_health(tmp_path, ihub, whisper, llama):
     w = W.Worker(llm_cfg(tmp_path, ihub, whisper, llama), run=no_smi)
     with running(w):
         wait_for(lambda: ihub.calls("/state"), what="a heartbeat")
+        wait_for(lambda: w.llm_err == "loading", what="llama-server seen loading")
         time.sleep(0.3)
         assert not w.llm_ok and w.llm_err == "loading" and not ihub.calls("/infer/claim")
         assert ihub.calls("/state")[-1][3]["models"]["llm"] == ""
@@ -494,6 +498,7 @@ def test_llm_jobs_switched_off_on_the_hub_the_worker_asks_again_a_minute_later(t
     w = W.Worker(llm_cfg(tmp_path, ihub, whisper, llama), run=no_smi)
     with running(w):
         wait_for(lambda: ihub.calls("/infer/claim"), what="an infer claim")
+        wait_for(lambda: w.llm_on is False and w._llm_until > w.clock(), what="the answer taken")
         time.sleep(0.3)
         assert len(ihub.calls("/infer/claim")) == 1 and w.llm_on is False
         ihub.add_job("FG1-4", tone_wav(1.0))

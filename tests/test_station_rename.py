@@ -388,7 +388,9 @@ def test_the_metrics_move_in_chunks_and_again_after_a_takeover_restores_an_older
         now = (time.time() // 3600 - 2) * 3600
         assert ms.ingest("station-a", floors(now, [1.0]))["accepted"] == 1
         reg.set_shared_id("station-b")
-        assert wait(lambda: {x["station"] for x in ms.index()["series"]} == {"station-b"}, 10)
+        # moved, and its thread done: until it lets go, another apply does nothing and says 0
+        assert wait(lambda: {x["station"] for x in ms.index()["series"]} == {"station-b"}
+                    and not hub.app._renaming.locked(), 10)
         ms.ingest("station-a", floors(now - 600, [2.0]))             # a restored copy's pre-rename rows
         ms._next_upload = time.time() + 9999
         assert hub.app.apply_station_renames() == 1
@@ -396,6 +398,36 @@ def test_the_metrics_move_in_chunks_and_again_after_a_takeover_restores_an_older
         assert hub.app.apply_station_renames() == 0                   # nothing left: an index lookup per table
     finally:
         hub.close()
+
+
+def test_a_move_cut_off_after_its_last_chunk_still_moves_the_series_on_the_next_turn(tmp_path, monkeypatch):
+    """The rows move in chunks, the series (what the graphs list) after them: a task that loses the lead or dies in
+    between leaves no row under the old id, only its series."""
+    s, _ = store(tmp_path)
+    s.ingest("station-a", floors(T0, [1.0, 2.0, 3.0]))
+    s.maintain()
+    rows = s._read("SELECT COUNT(*) FROM raw")[0][0]
+
+    class Cut(Exception):
+        pass
+    open_db, moved = s._open, []
+
+    def cut_after_the_rows():
+        db = open_db()
+        left = sum(db.execute(f"SELECT COUNT(*) FROM {t} WHERE station = 'station-a'").fetchone()[0]
+                   for t in ("raw", "events", "hourly"))
+        if not left:
+            raise Cut()
+        moved.append(left)
+        return db
+    monkeypatch.setattr(s, "_open", cut_after_the_rows)
+    with pytest.raises(Cut):
+        s.rename_station("station-a", "station-b", chunk=2)
+    monkeypatch.undo()
+    assert moved and {x["station"] for x in s.index()["series"]} == {"station-a"}
+    s.rename_station("station-a", "station-b", chunk=2)
+    assert {x["station"] for x in s.index()["series"]} == {"station-b"}
+    assert s._read("SELECT COUNT(*) FROM raw")[0][0] == rows
 
 
 # -- the re-review's cases -----------------------------------------------------------------------------------------------
