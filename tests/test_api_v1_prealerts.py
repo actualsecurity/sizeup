@@ -108,6 +108,7 @@ def test_how_an_airport_one_ended_is_the_consoles_own_code_and_words(monkeypatch
     monkeypatch.delattr(context_bundle, "ended")
     assert [prealerts.airport_end(x, "") for x in ("accepted", "dismissed", "expired", "ended")] \
         == ["event", "dismissed", "expired", "ended"]
+    assert prealerts.ENDS["called_off"] == "Called off"
     assert {**prealerts.ENDS, **getattr(context_bundle, "ENDED", {})} == prealerts.ENDS
 
 
@@ -354,15 +355,24 @@ def test_an_intel_one_is_taken_over_by_the_call_made_from_it_and_not_by_one_near
 def test_the_place_is_no_more_exact_than_its_push(intel):  # noqa: F811
     cad, ev, old = intel
     with cad.store.tx() as db:
-        db.execute("UPDATE intel_events SET label_full = '123 Example Ave', precision = 'address', confirmed = 0")
+        db.execute("UPDATE intel_events SET label_full = '123 Example Ave', precision = 'address', confirmed = 0, "
+                   "lat = 41.012345, lon = -73.678912, radius_m = 20")
     cad.clock.t += 5
     [row] = listed(cad, "casey")
     d = one(cad, row["id"], "casey")
     assert d["place"]["label"] == row["about"] == "Example Ave, 100 blk (unconfirmed)" and "123 Example" not in json.dumps(d)
+    assert {k: d["place"][k] for k in ("lat", "lon", "radius_m", "approximate")} \
+        == {"lat": 41.012, "lon": -73.679, "radius_m": 150.0, "approximate": True}
+    assert "41.0123" not in json.dumps(d) and "73.6789" not in json.dumps(d)
+    with cad.store.tx() as db:
+        db.execute("UPDATE intel_events SET radius_m = 400")                      # a wider circle stays as wide
+    cad.clock.t += 5
+    assert one(cad, row["id"], "casey")["place"]["radius_m"] == 400
     with cad.store.tx() as db:
         db.execute("UPDATE intel_events SET confirmed = 1")
     cad.clock.t += 5
-    assert one(cad, row["id"], "casey")["place"]["label"] == "123 Example Ave"
+    place = one(cad, row["id"], "casey")["place"]
+    assert (place["label"], place["lat"], place["lon"]) == ("123 Example Ave", 41.012345, -73.678912)
 
 
 def test_an_intel_event_nobody_was_told_of_is_not_there(intel):  # noqa: F811

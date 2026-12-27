@@ -36,6 +36,7 @@ LIST_AGE_S = 5.0                   # the list is made again this often at least 
 DETAIL_FLOOR_S = 1.0               # a detail is served this long without a look, however much is written
 DETAIL_AGE_S = 5.0                 # ... and at most this long when nothing was (a clip's arrival is no write)
 DETAILS_KEPT = 8
+COARSE_DECIMALS, COARSE_M = 3, 150.0   # an unconfirmed intel place: its point to about 100 m, its circle at least this wide
 AIRPORT, INTEL = "aircraft", "radio"          # the id's first part, as the push's
 ID = re.compile(rf"({AIRPORT}|{INTEL}):([0-9]{{1,12}})")
 SQUAWK_ID = re.compile(rf"{AIRPORT}:squawk-([0-9]{{1,12}})")       # an ADS-B emergency's push: its alarm's id
@@ -44,10 +45,10 @@ LIVE_EVENT = ("queued", "pending", "active")
 # sizeup/cad/airport_alerts.py). A label not listed is not sent (Operator, Source, Event ...)
 FACTS = ("Alert", "Status", "Emergency", "Heard", "ADS-B", "Track", "Where", "Altitude", "Position", "Phase")
 # how one ended: a fixed code and fixed words. The words are the console's (context_bundle.ENDED, #1462; those here stand
-# in for a hub without it), and one of radio intel's own
+# in for a hub without it: to be dropped once that is on main)
 ENDS = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired",
         "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended",
-        **getattr(context_bundle, "ENDED", {}), "called_off": "Called off on the radio"}
+        "called_off": "Called off", **getattr(context_bundle, "ENDED", {})}
 STATUS_ENDS = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}
 
 
@@ -213,17 +214,21 @@ def _followed(b: dict, row: dict, said: list[dict], heard) -> dict:
     return out
 
 
-def _place(b: dict, where: str) -> dict | None:
-    """where: intel's place as its row and its push say it, never the bundle's exact address before it is confirmed."""
+def _place(b: dict, where: str, coarse: bool) -> dict | None:
+    """where: intel's place as its row and its push say it, never the bundle's exact address before it is confirmed.
+    coarse: an unconfirmed one, whose point says no more than those words."""
     p = b["place"]
     point, label = p.get("point") or {}, where or p.get("label")
     if not point and not label:
         return None
+    if coarse and point:
+        point = {"lat": round(point["lat"], COARSE_DECIMALS), "lon": round(point["lon"], COARSE_DECIMALS),
+                 "radius_m": max(COARSE_M, point.get("radius_m") or 0.0), "approx": True}
     return {"label": scrub(label), "town": p.get("town") or "", "lat": point.get("lat"), "lon": point.get("lon"),
             "radius_m": point.get("radius_m"), "approximate": bool(point.get("approx", True))}
 
 
-def detail(row: dict, b: dict, planes: list[dict], heard, where: str = "") -> dict:
+def detail(row: dict, b: dict, planes: list[dict], heard, where: str = "", coarse: bool = False) -> dict:
     """The bundle's parts the app shows, each named here (no rev yet: the row's is left out). How it ended is the row's:
     the bundle's words for it are the same."""
     said = [_transmission(x, heard) for x in _radio(b) if x["words"] or x["t"].get("transcript_kept")]
@@ -231,7 +236,7 @@ def detail(row: dict, b: dict, planes: list[dict], heard, where: str = "") -> di
              if k in FACTS]
     if b["outcome"].get("fd"):
         facts.append({"label": "Fire department", "text": scrub(b["outcome"]["fd"])})
-    return {**{k: v for k, v in row.items() if k != "rev"}, "facts": facts, "place": _place(b, where),
+    return {**{k: v for k, v in row.items() if k != "rev"}, "facts": facts, "place": _place(b, where, coarse),
             "aircraft_words": [w for w in (_aircraft(x) for x in planes) if w["callsign"] or w["type"]],
             "transmissions": said, **_followed(b, row, said, heard)}
 
@@ -376,4 +381,4 @@ class Prealerts:
                 return None
             planes = (b["now"]["aircraft"]["items"] if kind == AIRPORT else [p for p in [_json(raw[0]["aircraft"], {})] if p])
             return with_rev(detail(got[0][0], b, planes, audio.Heard(self._cad),
-                                   intel_where(raw[0]) if kind == INTEL else ""))
+                                   *((intel_where(raw[0]), not raw[0]["confirmed"]) if kind == INTEL else ())))

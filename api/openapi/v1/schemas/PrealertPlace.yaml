@@ -1,5 +1,5 @@
 type: object
-description: Where a pre-alert is. A point is approximate unless it says otherwise, and never more exact than what was said.
+description: Where a pre-alert is. A point is approximate unless it says otherwise, and never more exact than what was said. An unconfirmed radio intel place is rounded to 3 decimals, with radius_m 150 or more.
 required: [label, town, lat, lon, radius_m, approximate]
 properties:
   label: {type: string, description: "To show; may be empty."}

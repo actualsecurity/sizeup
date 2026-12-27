@@ -1048,6 +1048,8 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
 - **Made field by field** from `context_bundle.build`, never passed through. Not sent: comments, callers, who dismissed or
   accepted it, reasons and notes as typed, rules and votes, radio IDs, an aircraft's operator, a site's history. The radio
   is the bundle's `radio` (#1462); where that is missing, what raised it and the bundle's radio after it.
+- **An unconfirmed intel place** is no more exact than its push: the block or the street, and a point rounded to 3 decimals
+  with a circle of at least 150 m.
 - **Who sees which**: airport for everyone who may read calls. Intel for whom the app's `radio` alerts are allowed
   (Settings, `notify` > `devices` > `radio` > `min_role`: admins unless changed): the row, the detail and the stream's
   change. To anyone else it is a 404. An intel event nobody was told of (log only, shadow, held) is not here.
