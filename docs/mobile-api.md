@@ -2840,10 +2840,10 @@ The Units list, in the app and on the website, says which rigs have somebody at 
 and release, automatic answers, a chief's car, the rig choice and what it offers), any status write, or the full
 department rule. The handler's PR holds that with a test of what imports it.
 
-**The object.** `Unit.manning`: `{state, by, coming, area, crew}`. `state` is an open string: `manned` ("Manned"),
-`coming` ("Driver coming") or `could_be` ("Could be manned"). Where several apply to a rig, the first of these three
-wins, and only its people are listed. No object means nothing is known, never "unmanned": people may just not have
-said.
+**The object.** `Unit.manning`: `{state, by, coming, area, crew, crew_coming}`. `state` is an open string: `manned`
+("Manned"), `coming` ("Driver coming"), `could_be` ("Could be manned") or `crew_coming` ("1 coming, no driver yet").
+Where several apply to a rig, the first in this order wins, and only its people are named. No object means nothing is
+known, never "unmanned": people may just not have said.
 
 **Which units.** The department's apparatus on the boards (what driver lists take) and a chief's car tied to somebody.
 Never a placeholder, another agency's or mutual aid unit. A rig has it only while it **has not left**: in quarters,
@@ -2889,9 +2889,12 @@ a driving qualification counts for the unit they count for and for no other. A p
   nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or
   by duty at that firehouse. **Never by time:** an ETA passing changes nothing.
-- **A pick by someone who does not drive that rig** (an officer) makes it neither `coming` nor `manned`: "Driver
-  coming" would be wrong. They count for nothing else meanwhile. For a pick, a driving qualification with no list
-  drives any rig they are offered.
+- **A pick by someone who does not drive that rig** (an officer) still counts for that rig, and for nothing else
+  meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
+  state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
+  (as above) they leave that number, and are in none unless on duty, when `crew` counts them as anyone; a rig with
+  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig they
+  are offered.
 - **A rig they count for and do not drive** (the company's rig is out of service and its backup is not on their list):
   they man none, and the rigs they do drive are `could_be`.
 - **No unit to count for:** on duty at a firehouse where exactly one rig on their list is kept (not counting one out
@@ -2911,24 +2914,30 @@ a driving qualification counts for the unit they count for and for no other. A p
 **Names.** Everyone signed in already sees who is coming to a call, with the time and ETA, and who is on duty, so those
 names stand here too.
 
-**One pure function** decides it for every rig at once: `manning(units, people, duty, area, answers, now)` to
-`{unit: Manning}`, where `people` carries each person's counted unit, the rigs they drive and their company's home.
-`GET /api/v1/units`, the snapshot and the website all take its result.
+**One pure function** decides it for every rig at once: `manning(units, people, duty, area, answers, now)` to `{unit:
+Manning}`, where `people` carries each person's counted unit, the rigs they drive and their company's home. `GET
+/api/v1/units`, the snapshot and the website all take its result.
 
 **Cost.** Worked out on the responders' thread when something it reads has changed (units and calls, duty, answers,
 what 6.2 has found of a picked rig's phone, the area, people and company rigs) or the next duty, area value or
-returning hour runs out; at most once a second. The whole of it takes a fixed number of reads, whatever the number of
-units, and every `GET` answers from memory.
+returning hour runs out: at once on the first change, then at most once a second. The whole of it takes a fixed number
+of reads, whatever the number of units, and every `GET` answers from memory.
 
 **How it changes.** An answer, an arrival and a call closing change it as duty does. A stream event `manning`, with no
-data and no `id`, **never in the change log** (as `area`: a log of it would be a history of who came and went). Sent
-only when the result differs, at most once in 10 s. An app showing units refetches `GET /api/v1/units` with
-`If-None-Match` after a random 0 to 5 s; one that is not refetches when it next shows them, and on coming to the
-foreground. `Unit.rev` does not cover `manning`, so no `unit` change is logged and apps without it are not woken; the
-list's `ETag` and the snapshot's `rev` do. Duty that runs out, or an area left or expired, takes it off by the hub's
-timer, with no action. An app with no live stream hides `manning` from a list fetched more than 5 minutes ago. Duty is
-read as the duty list has it, so an automatic one still counts for the time it stays listed after the person leaves
-(10.3): taking it off sooner would tell when they left.
+data and no `id`, **never in the change log** (as `area`: a log of it would be a history of who came and went). It is
+sent only when the result differs. The first change goes out at once; what follows within 10 s of a sent event is held
+back and sent as one at the end of those 10 s. An app showing Units refetches `GET /api/v1/units` with `If-None-Match`
+at once. One that is not showing them waits a random 0 to 5 s, or refetches when it next shows them; and every app on
+coming to the foreground. `Unit.rev` does not cover `manning`, so no `unit` change is logged and apps without it are
+not woken; the list's `ETag` and the snapshot's `rev` do. Duty that runs out, or an area left or expired, takes it off
+by the hub's timer, with no action. An app with no live stream hides `manning` from a list fetched more than 5 minutes
+ago. Duty is read as the duty list has it, so an automatic one still counts for the time it stays listed after the
+person leaves (10.3): taking it off sooner would tell when they left.
+
+**How many requests.** An event costs each phone with a live stream at most one `GET` of the units (more only if the
+list runs to more pages), so with 60 phones at most 60, those showing Units all at once and each answered from memory
+(a 304 where nothing differs). A burst of changes is two events, so at most 120; changes that never stop are one event
+every 10 s, at most 360 a minute. A phone with no live stream adds none.
 
 **Who sees it:** whoever sees the units and the duty list today, which is everyone signed in. The website has it as
 `manning` (unit id to the same object, names as that list shows them) in `GET /api/cad/responders`, where its duty list

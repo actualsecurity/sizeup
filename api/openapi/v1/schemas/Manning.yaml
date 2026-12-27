@@ -7,8 +7,9 @@ properties:
   state:
     type: string
     description: >
-      manned (show "Manned"), coming ("Driver coming": see `coming`) or could_be ("Could be manned"), in that order of
-      precedence. An open string: show nothing for a value you do not know.
+      manned (show "Manned"), coming ("Driver coming": see `coming`), could_be ("Could be manned") or crew_coming
+      (nothing else is known: see `crew_coming`; "1 coming, no driver yet"), in that order of precedence. An open
+      string: show nothing for a value you do not know.
   by:
     type: array
     minItems: 1
@@ -33,6 +34,12 @@ properties:
     type: integer
     minimum: 1
     description: How many who drive it are in the area and not on duty. A number only, never who. Left out when none.
+  crew_coming:
+    type: integer
+    minimum: 1
+    description: >
+      How many picked this rig, do not drive it and are on their way. Beside any state. A number only, and never shown
+      as a driver coming.
   crew:
     type: integer
     minimum: 1

@@ -20,12 +20,12 @@ def test_the_object():
     assert schema["required"] == ["state"] and "enum" not in schema["properties"]["state"]
     person = {"id": "7", "name": "Alex Sample", "callsign": ""}
     for good in (load("examples/Manning.yaml"), {"state": "could_be", "area": 1}, {"state": "could_be", "by": [person]},
-                 {"state": "a_later_one"}, {"state": "coming", "coming": [{"person": person, "at": 1767225600.0}]},
+                 {"state": "a_later_one"}, {"state": "crew_coming", "crew_coming": 1}, {"state": "manned", "crew_coming": 2}, {"state": "coming", "coming": [{"person": person, "at": 1767225600.0}]},
                  {"state": "coming", "coming": [{"person": person, "at": 1767225600.0, "eta_at": 1767225900.0}]}):
         assert not errors(schema, good), good
     for bad in ({}, {"state": "could_be", "area": 0}, {"state": "manned", "by": []},
                 {"state": "could_be", "area": [person]}, {"state": "coming", "coming": [{"person": person}]},
-                {"state": "coming", "coming": []}):
+                {"state": "coming", "coming": []}, {"state": "crew_coming", "crew_coming": 0}):
         assert errors(schema, bad), bad
 
 
