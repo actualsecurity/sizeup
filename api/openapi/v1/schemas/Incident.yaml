@@ -27,10 +27,19 @@ properties:
     type: array
     minItems: 1
     description: >
-      The notices up at the same building as this event, itself not counted. Only on an open event; left out when there
-      are none. Show each above the call, with a way to the notice.
+      The notices up at the same building as this event or, for a street notice, on the same street, itself not
+      counted. Only on an open event; left out when there are none. Show each above the call, with a way to the notice.
     items:
       $ref: ./PlaceNotice.yaml
+  route_notices:
+    type: array
+    minItems: 1
+    description: >
+      The street notices on the likely route of a rig going to this event, each with the rigs it concerns; one already
+      in `place_notices` is not repeated. Only on an open event; left out when there are none. Not for everyone: an app
+      shows one only when the person's rig is in its `units`.
+    items:
+      $ref: ./RouteNotice.yaml
   received_via: {type: string}
   priority: {type: [integer, "null"]}
   address: {type: string}

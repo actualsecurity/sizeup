@@ -2288,12 +2288,29 @@ test, or offline with no end given. The county closes its event at once; the hub
   epoch seconds on the hub's clock, as the other times, or null with `open_ended` true. Show `title` as the event's
   title. It is absent on a notice that says nothing of this kind, and is dropped when the notice ends or becomes a call.
 - **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
-  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. A notice whose address is only
-  a street or a crossing is on no other event, and neither is one about the department (another's rigs covering).
+  `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. One whose address is only a street
+  or a crossing is a street notice (below); one about the department (another's rigs covering) is on no other event.
 - **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
   notice and of each event at that building, and the change stream announces them.
 - **The same in every answer** that carries an incident: the list, the snapshot, the detail.
 - **No alert changes.** A notice's alerts stay quiet, a changed time sends none, and the county's comment is in no push.
+
+**A street notice** (#1437): a road closed, a water main, work in the road; its address is a street or a crossing.
+
+- **On the same street**: in `place_notices` of each open event on that street, with `why: street` (`building`, or left
+  out, for one at the same building). A crossing counts for both its streets.
+- **On the way**: `route_notices` (`schemas/RouteNotice.yaml`) of an open event has each street notice on the likely
+  route of a rig going to it, with `units`, those rigs. One already in `place_notices` is not repeated.
+- **Who sees which.** Everyone sees `place_notices`. One in `route_notices` is shown only when the rig the person picked,
+  or with none picked the rig or car they are tied to, is in its `units`. So with no rig there is none, and a pick shows
+  it without a new read. Nobody has one for the way in their own car.
+- **A chief's "to the scene"** is their car responding: its route counts as any rig's. It starts from where the car or
+  the chief's shared location is; with neither there is no route, and only the notices of the street show.
+- **`place`**: where it is, in a few words, as "Road closed until 18:00" alone says too little on a call elsewhere. Left
+  out when it is not known. A notice that can't be put on the map is on no route.
+- **Changes.** A rig's notice goes when it has passed it, is on location or is off the call, and does not come back by
+  itself on the same trip. Only a changed list moves the event's `rev`, never a rig's movement alone.
+- **It informs only**: no route, recommendation or alert changes by it.
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
 
