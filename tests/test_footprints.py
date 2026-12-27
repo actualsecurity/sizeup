@@ -308,12 +308,12 @@ def test_a_closed_call_carries_it_on_its_full_read(cad):
 
 def test_the_layers_are_indexed_once_per_rev_and_the_answer_cached(cad):
     reads = []
-    real = cad.gis.features
+    real = cad.gis.county
 
-    def features(key):
+    def county(key):
         reads.append(key)
         return real(key)
-    cad.gis.features = features
+    cad.gis.county = county
     for _ in range(3):
         call(cad, "42 Example St", at=(0, 20))
         call(cad, "100 Sample Ave", at=(400, 60))
@@ -383,8 +383,8 @@ console.log(JSON.stringify({ one: one.features.map((f) => f.properties), n: all.
 
 def test_warm_indexes_ahead_and_once(cad):
     reads = []
-    real = cad.gis.features
-    cad.gis.features = lambda key: (reads.append(key), real(key))[1]
+    real = cad.gis.county
+    cad.gis.county = lambda key: (reads.append(key), real(key))[1]
     cad.footprints.warm()
     assert sorted(reads) == ["buildings", "parcels"]
     call(cad, "100 Sample Ave", at=(400, 60))

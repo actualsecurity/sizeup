@@ -337,7 +337,7 @@ class Footprints:
             got = self._grids.get(layer)
             if rev is None or (got is not None and got[0] == rev):
                 return
-            grid = index_layer(layer, self.cad.gis.features(layer), pace)
+            grid = index_layer(layer, self.cad.gis.county(layer), pace)     # (ours go over it at read: resolve)
             with self._lock:
                 self._grids[layer] = (rev, grid)
 
@@ -441,12 +441,13 @@ class Footprints:
             places = self.cad.settings.places_rev()
         except Exception:  # noqa: BLE001
             places = ""
-        key = (loc, frev, prev, id(self.gaz) if self.gaz is not None else None, places)
+        key = (loc, frev, prev, id(self.gaz) if self.gaz is not None else None, places, self.cad.own_buildings.stamp())
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
         got = self.resolve(loc, fps, parcels)
+        got = self._ours(loc, got)
         with self._lock:
             self._cache[key] = got
             while len(self._cache) > CACHE_N:
@@ -472,6 +473,8 @@ class Footprints:
         if fps is None:
             fps = self._grid(LAYER)[1]
             parcels = self._grid(PARCELS)[1]
+        if fps is not None:
+            fps = self.cad.own_buildings.overlay(fps)
         if fps is None or not len(fps):
             return None
         self._tl.parcels = parcels                 # (this thread's resolve: _nearest, _campus)
@@ -494,6 +497,28 @@ class Footprints:
                 break
             out.append({"ref": f.ref, "geometry": f.geometry, "addrs": self._addrs_of(f) or loc.label[:ADDRS_MAX]})
         return {"how": how, "footprints": out}
+
+    def _ours(self, loc: Loc, got: dict | None) -> dict | None:
+        """The address as our buildings have it (#1181): one that lists it is lit, whatever the address points say (and
+        no nearest neighbour in its place, nor in a retired one's)."""
+        ours, gone = self.cad.own_buildings.at_address(loc.number, loc.street, loc.town)
+        near = got is not None and got["how"] in ("nearest", "point")
+        if near and loc.pin is not None and not ours:
+            # the pin is on a retired building's site: never a neighbour lit in its place
+            from sizeup.gis import contains
+            r = self.cad.own_buildings.unmapped(*loc.pin)
+            if r is not None and r["state"] == "retired" and not any(contains(x["geometry"], *loc.pin) for x in got["footprints"]):
+                return None
+        if not ours:
+            return None if gone and near else got
+        have = [] if got is None or near else got["footprints"]
+        seen = {f["ref"] for f in have}
+        add = [{"ref": f"buildings/own-{r['id']}", "geometry": r["geometry"],
+                "addrs": "; ".join(a["label"] for a in r["addresses"])[:ADDRS_MAX] or loc.label[:ADDRS_MAX]}
+               for r in ours if f"buildings/own-{r['id']}" not in seen]
+        if not add:
+            return got
+        return {"how": got["how"] if have else "address", "footprints": (have + add)[:MAX_FOOTPRINTS]}
 
     def _points(self, loc: Loc, nums: list[tuple[int, str]]) -> list[Pt]:
         """Our address points: each number's on the street (a letter: that letter's; none: the plain number's, else all

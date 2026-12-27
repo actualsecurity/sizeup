@@ -484,6 +484,11 @@ def v10_layout(old: list, boards, rows: dict) -> list[dict]:
     return new
 
 
+def ownbuildings_schema() -> tuple[str, ...]:
+    from sizeup.cad.ownbuildings import SCHEMA as OWN_BUILDINGS     # (it imports this module)
+    return OWN_BUILDINGS
+
+
 class CadError(ValueError):
     """A request that can't be done as asked (shown to the operator as the 400 reason)."""
 
@@ -634,6 +639,8 @@ class Store:
                 self.db.execute(stmt)
         self.db.execute(prefs_mod.SCHEMA)                 # each person's own console choices (prefs.py, #823)
         self.db.execute(reminders_mod.SCHEMA)             # a reminder's OK, shared (reminders.py)
+        for stmt in ownbuildings_schema():                # the department's own buildings (ownbuildings.py, #1181)
+            self.db.execute(stmt)
         if self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unit_history'").fetchone():
             # a unit's latest status change (Close event's and the startup repair's look-up, #232), 2026-11-04
             self.db.execute("CREATE INDEX IF NOT EXISTS unit_history_unit ON unit_history(unit_id, id)")
