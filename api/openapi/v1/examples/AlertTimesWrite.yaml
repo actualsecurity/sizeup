@@ -1,0 +1,12 @@
+clock_offset: 0.42
+items:
+  - push_id: "dispatch:412"
+    rev: 1
+    sent_at: 1767225601.250
+    received_at: 1767225603.910
+    delivered_at: 1767225602.730
+  - push_id: "prealert:88"
+    rev: 1
+    sent_at: 1767229200.105
+    received_at: null
+    delivered_at: 1767229201.600
