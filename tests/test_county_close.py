@@ -802,3 +802,48 @@ def test_a_pcfd_call_closed_at_the_update_and_reopened_is_not_closed_again(rig):
     assert status(rig, iid) == "active"
     county_close(rig, 900)
     assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "R40"]
+
+
+# -- a stored close and a spell of PCFD dispatching since -------------------------------------------------------------------
+
+
+def stored_close(rig):
+    real = rig.cad.auto.on_feed
+    rig.cad.auto.on_feed = lambda iid: None
+    county_close(rig)
+    rig.cad.auto.on_feed = real
+
+
+def test_a_stored_close_is_done_with_after_a_spell_of_pcfd(rig):
+    iid = own_call(rig)
+    stored_close(rig)
+    rig.at(700)
+    rig.mode("pcfd")
+    rig.put_on(iid, "E62")
+    rig.at(800)
+    rig.mode("60control")
+    restart(rig)
+    wait(rig, 1500)
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60", "E62", "R40"]
+
+
+def test_one_call_that_fails_does_not_stop_the_other_stored_closes(rig):
+    first = own_call(rig)
+    rig.county(units=("E62",), eid="B1", location="88 Invented Avenue")
+    second_ = rig.iid("B1")
+    real = rig.cad.auto.on_feed
+    rig.cad.auto.on_feed = lambda iid: None
+    county_close(rig)
+    county_close(rig, 601, eid="B1")
+    rig.cad.auto.on_feed = real
+    restart(rig)
+    on = rig.cad.auto._on_feed
+
+    def failing(iid):
+        if iid == first:
+            raise RuntimeError("made up")
+        return on(iid)
+
+    rig.cad.auto._on_feed = failing
+    wait(rig, 100)
+    assert status(rig, second_) == "closed" and status(rig, first) == "active"

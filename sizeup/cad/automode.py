@@ -302,6 +302,11 @@ class AutoDispatch:
         disp = times.get("dispatched") or (min(times.values()) if times else None)
         return self._pcfd_at(self.store.incident(iid)["created_at"]) or self._pcfd_at(disp)
 
+    def _pcfd_since(self, t: float) -> bool:
+        """Is a switch to PCFD dispatching on record at or after t?"""
+        return any(json.loads(r["new"]) != MODES["60control"] for r in self.store.q(
+            "SELECT new FROM settings_audit WHERE section = 'dispatch' AND key = ? AND at >= ?", (SECTION, t)))
+
     def _persons(self, db, iid: int) -> None:
         """A person's call for good, as to the county and every timer: never tracked."""
         db.execute("INSERT OR IGNORE INTO auto_pcfd (incident_id) VALUES (?)", (iid,))
@@ -945,29 +950,32 @@ class AutoDispatch:
 
     def _unapplied(self) -> None:
         """A close the hub stored and died before applying (an unchanged report isn't sent again): applied now, once,
-        as it would have been. One stored under PCFD dispatching only counts as had."""
+        as it would have been. One stored under PCFD dispatching, or with a spell of it since, counts as had."""
         if not self._sure_60():
             return                                       # PCFD now, or not known: looked at again
         for r in self.store.q("SELECT a.incident_id AS id, a.seen, a.seen_src FROM auto_incidents a JOIN incidents i ON "
                               "i.id = a.incident_id WHERE a.tracked_at IS NOT NULL AND i.status IN ('pending', 'active')"):
-            iid = r["id"]
-            src = self._best(iid)[2]
-            rows = self.store.q("SELECT ref, data, updated_at FROM source_reports WHERE incident_id = ? AND source = ? "
-                                "AND merged_into = ''", (iid, src))
-            had = {x["ref"]: x["seen"] for x in self.store.q("SELECT ref, seen FROM auto_runs WHERE incident_id = ?", (iid,))}
-            late = []
-            for x in rows:
-                d = json.loads(x["data"] or "{}")
-                done = had.get(x["ref"]) if len(rows) > 1 else r["seen"]
-                if self._ended(d) and json.loads(done or "{}") != d \
-                        and self._new_end(iid, (d.get("times") or {}).get("in_service")):
-                    late.append((x, d))
-            if not late:
-                continue
-            if any(self._pcfd_at(x["updated_at"]) for x, _ in late):
-                self._applied(iid, [json.loads(x["data"] or "{}") for x in rows], had_only=True)
-                continue
-            self._on_feed(iid)
+            try:
+                iid = r["id"]
+                src = self._best(iid)[2]
+                rows = self.store.q("SELECT ref, data, updated_at FROM source_reports WHERE incident_id = ? AND source = ? "
+                                    "AND merged_into = ''", (iid, src))
+                had = {x["ref"]: x["seen"] for x in self.store.q("SELECT ref, seen FROM auto_runs WHERE incident_id = ?", (iid,))}
+                late = []
+                for x in rows:
+                    d = json.loads(x["data"] or "{}")
+                    done = had.get(x["ref"]) if len(rows) > 1 else r["seen"]
+                    if self._ended(d) and json.loads(done or "{}") != d \
+                            and self._new_end(iid, (d.get("times") or {}).get("in_service")):
+                        late.append((x, d))
+                if not late:
+                    continue
+                if any(self._pcfd_at(x["updated_at"]) or self._pcfd_since(x["updated_at"]) for x, _ in late):
+                    self._applied(iid, [json.loads(x["data"] or "{}") for x in rows], had_only=True)
+                    continue
+                self._on_feed(iid)
+            except Exception as e:  # noqa: BLE001 - one call's fault never stops the others
+                self.log(f"CAD: automatic close: {type(e).__name__}")
 
     def _ruler_changed(self, iid: int, data: dict, label: str, live: bool) -> None:
         """A new feed rules a tracked incident: queued, it is taken as any first report; pending or active, its listed
