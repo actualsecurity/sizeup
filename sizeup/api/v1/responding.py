@@ -38,6 +38,7 @@ class ResponderService:
         self._swept = None
         self._reconciled = None          # (when, the CAD rev)
         self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
+        self.cars = None                 # chiefcars.ChiefCars, with `chief_cars`
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
         self._acks: tuple[list, int, dict] | None = None     # (the incidents and ack_rev it was made from, notice_acks)
@@ -97,7 +98,8 @@ class ResponderService:
         except Exception:  # noqa: BLE001
             return
         failed = ""
-        for step in (self._settle, self._sweep, self._follow, self.responders.work_out_circles, self._reconcile):
+        for step in (self._settle, self._sweep, self._follow, self._cars, self.responders.work_out_circles,
+                     self._reconcile):
             try:
                 step()
             except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
@@ -116,6 +118,21 @@ class ResponderService:
         follow = getattr(self.cad, "follow", None)
         if follow is not None:
             follow.turn()
+
+    def _cars(self) -> None:
+        if self.cars is not None:
+            self.cars.turn()
+
+    def my_unit(self, person: str, iid: int) -> dict:
+        """{my_unit} where there is one (#1422); {} otherwise, and on any fault: it never costs the answer."""
+        if self.cars is None:
+            return {}
+        try:
+            mine = self.cars.my_unit(person, iid)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"responders: my unit: {type(e).__name__}")
+            return {}
+        return {} if mine is None else {"my_unit": mine}
 
     def _sweep(self) -> None:
         now = self.clock()
@@ -190,7 +207,9 @@ def _auto_answers(ctx) -> bool:
 
 @_handler
 def get_responders(ctx, service, person, device):
-    return _list(ctx, service.responders.responders(_incident(ctx), person, device, _auto_answers(ctx)))
+    iid = _incident(ctx)
+    out = service.responders.responders(iid, person, device, _auto_answers(ctx))
+    return _list(ctx, {**out, **service.my_unit(person, iid)})
 
 
 @_handler
@@ -205,7 +224,7 @@ def put_response(ctx, service, person, device):
                 out = {**out, "my_rig": mine}            # so the app starts while it is still open (#1380)
         except Exception as e:  # noqa: BLE001 - the rig's part never costs the answer
             service.log(f"responders: my rig: {type(e).__name__}")
-    return 200, {**out, "server_time": time.time()}
+    return 200, {**out, **service.my_unit(person, iid), "server_time": time.time()}
 
 
 @_handler

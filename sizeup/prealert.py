@@ -44,7 +44,7 @@ SQLite, so the hub's Litestream keeps them; listed 24 h, kept 90 days) and a lin
 log. It ends one of three ways, each also in the event log:
     matched    a 60 Control page for Port Chester (Cad.from_monitor) or a new emergency event (Cad.create)
                within expire_min after the ring (or up to 2 min before it): linked to that event,
-               whose chronology says so
+               whose chronology says so, stamped when the phone rang or the page was sent (not when matched)
     dismissed  by an operator (POST /api/cad/prealert/<id>/dismiss: dispatchers and admins; in the
                person's activity on the hub)
     expired    nothing came within expire_min
@@ -622,11 +622,15 @@ class PreAlerts:
                 p = db.execute("SELECT at FROM prealerts WHERE id = ?", (pid,)).fetchone()
                 db.execute("UPDATE prealerts SET status = 'matched', outcome_at = ?, incident_id = ? WHERE id = ? "
                            "AND status = 'open'", (now, inc["id"], pid))
-                gap = float(inc["created_at"]) - p["at"]
+                what = self._what(pid)
+                press = self.page.row(pid) if self.page is not None else None
+                # on the timeline when it happened, not when the event was made: the ring (a press sent before it: still
+                # the ring, which the line names), else the press
+                at = press["ring_at"] if press and press["ring_at"] is not None else p["at"]
+                gap = float(inc["created_at"]) - at
                 when = f"{_ago(abs(gap))} {'before' if gap >= 0 else 'after'} this event"
-                what = "60 Control page" if inc["source"] == "60 Control page" else "event"
-                how = "sent" if self._what(pid) == "Incoming page" else f"{SOURCE} rang"
-                self._log(db, f"{self._what(pid)} {_hms(p['at'])} matched: {how} {when} ({what})", iid=inc["id"], at=now)
+                how = "sent" if what == "Incoming page" else "HQ phone rang,"
+                self._log(db, f"{what}: {how} {when}", iid=inc["id"], at=at)
         self.log(f"prealert: matched {len(ids)} pre-alert(s) to {inc.get('number') or 'a 60 Control page'} (event {inc['id']})")
 
     def tick(self, now: float | None = None) -> int:

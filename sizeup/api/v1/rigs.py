@@ -15,7 +15,7 @@ MAX_BODY = 4096
 MAX_FIXES = 10
 MAX_AGE_S = 3600.0
 EVERY_S = 5                       # send no oftener than this while moving
-NOT_THIS_PHONE = ("not_tied", "no_phone", "other_phone")
+NOT_THIS_PHONE = ("not_tied", "no_phone", "other_phone", "off")
 # name: (least, most, whether every fix has it); a negative heading or speed is "unknown" and the module drops it
 FIX_FIELDS = {"lat": (-90, 90, True), "lon": (-180, 180, True), "age_s": (0, MAX_AGE_S, True),
               "heading": (-math.inf, 360, False), "speed": (-math.inf, 100, False), "accuracy": (0, math.inf, False)}
@@ -64,14 +64,18 @@ def my_rig(reads, principal) -> dict | None:
     that is shared (#1380); else None."""
     rigs = reads.rigs()
     code = rigs.unit_of(principal.email)
-    if not code and (chosen := reads.follow(principal.email)):
+    chosen = reads.follow(principal.email)
+    if chosen and (not code or chosen[0].over_tie(chosen[1], principal.device)):
         return chosen[0].my_rig(chosen[1], principal.device)
     unit = next((u for _, u in reads.units_all() if u["name"] == code), None) if code else None
     if unit is None:
         return None
     share, phone = rigs.sharing(code), rigs.phone_of(code)
-    return {"unit_id": unit["id"], "name": code, "share": share.on,
-            "this_phone": None if not phone else phone == principal.device, "reason": share.reason}
+    on, reason = share.on, share.reason
+    if on and chosen and chosen[0].car_tie(chosen[1]) and chosen[0].sharing_of(chosen[1], principal.device) != "on":
+        on, reason = False, "off"                  # a chief's car: only with their yes on this phone
+    return {"unit_id": unit["id"], "name": code, "share": on,
+            "this_phone": None if not phone else phone == principal.device, "reason": reason}
 
 
 def _result(reads, unit: str | None, share: bool, kept: bool, reason: str) -> tuple:
@@ -105,8 +109,8 @@ def put_position(ctx, reads, rigs):
     email, device = ctx.principal.email, ctx.principal.device
     unit = rigs.unit_of(email)
     fix["at"] = reads.clock() - fix.pop("age_s")
-    if unit is None:
-        chosen = reads.follow(email)
+    chosen = reads.follow(email)
+    if unit is None or chosen and chosen[0].over_tie(chosen[1], device):
         if chosen is None:
             return _result(reads, None, False, False, "not_tied")
         got = chosen[0].take(chosen[1], device, fix)
@@ -133,7 +137,8 @@ def put_phone(ctx, reads, rigs):
         raise _Bad("in_rig: true or false")
     if not reads.leads():
         return _handover()
-    if rigs.unit_of(ctx.principal.email) is None and (chosen := reads.follow(ctx.principal.email)):
+    chosen = reads.follow(ctx.principal.email)
+    if chosen and (rigs.unit_of(ctx.principal.email) is None or chosen[0].over_tie(chosen[1], ctx.principal.device)):
         chosen[0].say(chosen[1], ctx.principal.device, in_rig)
         return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
     try:
@@ -156,6 +161,12 @@ def put_sharing(ctx, reads, rigs):
         return error(503, "unavailable", "location from the rig choice is not set up on this hub", 30)
     follow, person = chosen
     follow.consent(person, ctx.principal.device, on)
+    if on and follow.car_tie(person) and rigs.unit_of(ctx.principal.email) and \
+            not rigs.phone_of(rigs.unit_of(ctx.principal.email)):
+        try:                                   # their yes also makes this the car's phone, when none is chosen
+            rigs.choose_phone(ctx.principal.email, ctx.principal.device)
+        except rigs.Refused:
+            pass
     return 200, {"rig_sharing": follow.sharing_of(person, ctx.principal.device),
                  "my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
 

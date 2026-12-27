@@ -293,7 +293,8 @@ def test_operators_add_edit_deactivate_and_the_picker():
                     "can_page",                                              # sizeup/incoming.py
                     "can_site",                                              # sizeup/cad/siteinfo.py
                      "rig_unit", "rig_phone", "rig_out",                      # sizeup/cad/rigs.py
-                     "company", "rank", "quals", "app_role"}                  # sizeup/cad/profiles.py
+                     "company", "rank", "quals", "app_role",                  # sizeup/cad/profiles.py
+                     "rigs"}                                                   # sizeup/cad/driverlists.py
     assert set(cad.settings_get()["operators"][0]) == {"id", "name", "role", "active", "created_at", "updated_at",
                                                        "email", "callsign"}
 

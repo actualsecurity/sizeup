@@ -582,7 +582,8 @@ class AutoDispatch:
         rows = self.store.q("SELECT i.* FROM auto_possibly p JOIN incidents i ON i.id = p.other_id WHERE p.incident_id = ? "
                             "AND i.status IN ('pending', 'active') ORDER BY i.id", (iid,))
         notices = getattr(self.cad, "notices", None)         # a notice kept up is no call already running (notices.py)
-        return next((r for r in rows if notices is None or not notices.why_held(r["id"])), None)
+        held = notices.up() if rows and notices is not None else {}
+        return next((r for r in rows if r["id"] not in held), None)
 
     def _apply(self, iid: int, old: dict, new: dict, label: str, live: bool = True, others=None) -> None:
         """others: the other live runs of a co-run call (_on_co_runs): what they list stays; the call closes only when

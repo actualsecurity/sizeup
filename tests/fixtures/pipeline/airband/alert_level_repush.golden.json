@@ -124,9 +124,9 @@
     },
     {
      "incident": "I1",
-     "at": 0.0,
+     "at": -4.0,
      "kind": "prealert",
-     "text": "Airport pre-alert 11:59:56 on this event: HPN Alert 2 · Citation · RWY 34",
+     "text": "Airport pre-alert: HPN Alert 2 · Citation · RWY 34",
      "operator": ""
     }
    ],

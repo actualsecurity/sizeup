@@ -2201,7 +2201,8 @@ class Sources:
         notices = getattr(self.cad, "notices", None)
         if notices is None or typ and self.cad.lists.is_notification(typ):
             return rows
-        return [r for r in rows if not notices.why_held(r["id"])]
+        held = notices.up() if rows else {}
+        return [r for r in rows if r["id"] not in held]
 
     def match(self, source: str, at: float, location: str, units, typ: str = "") -> tuple[dict | None, dict | None]:
         """(the open incident this report may attach to, else the nearest one it is possibly the same as): match_all."""
@@ -2897,8 +2898,10 @@ class Sources:
         names = []
         for a in db.execute("SELECT a.id, a.unit_id, u.name, u.status FROM assignments a JOIN units u ON u.id = a.unit_id "
                             "WHERE a.incident_id = ? AND a.cleared_at IS NULL ORDER BY a.id", (old,)).fetchall():
-            if db.execute("SELECT 1 FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL",
-                          (iid, a["unit_id"])).fetchone():
+            kept = db.execute("SELECT id FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL",
+                              (iid, a["unit_id"])).fetchone()
+            if kept:
+                self.store.app_merged(db, a["id"], kept["id"], now)
                 db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
             else:
                 db.execute("UPDATE assignments SET incident_id = ? WHERE id = ?", (iid, a["id"]))
