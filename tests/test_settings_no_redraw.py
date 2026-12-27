@@ -267,6 +267,7 @@ def page(site):
         pg.wait_for_selector(FIELD)
         pg.wait_for_function("document.querySelector('#s-audit table') && document.querySelector('#s-counts div')"
                              " && document.querySelector('#s-alarms textarea') && !S.loading")
+        watch(pg)
         yield pg
         assert pg.errors == []
         browser.close()
@@ -304,6 +305,24 @@ READABLE = """(text) => { for (const n of document.querySelectorAll('#settings .
   } return false; }"""
 
 
+# Counts what the page still has on its way: a button's change and the reads that fill a card (all called by name, so
+# wrapping the globals catches every call). A reload loses it: watch() again.
+WATCH = """() => { window._busy = 0;
+  for (const name of ['sPushPost', 'sPushes', 'sCounts', 'sAudit', 'sCardMount']) {
+    const real = window[name];
+    window[name] = (...args) => { window._busy++; return real(...args).finally(() => window._busy--); };
+  } }"""
+
+
+def watch(pg) -> None:
+    pg.evaluate(WATCH)
+
+
+def settled(pg) -> None:
+    """Every change pressed has its answer, and every read it or a reread started has landed on the page."""
+    pg.wait_for_function("() => window._busy === 0 && !S.loading && !S.again")
+
+
 def scroll_to_pushes(pg) -> int:
     pg.evaluate("""() => { const sc = document.querySelector('#settings .s-content');
         sc.scrollTop = document.querySelector('#s-pushes').offsetTop - 40; }""")
@@ -314,25 +333,22 @@ def scroll_to_pushes(pg) -> int:
 
 def caught_up(pg, rev) -> None:
     """The page has read the settings at this rev or a later one (sHook -> sLoad), and anything it started after that
-    has landed. Later: a dispatch's voice is made after its answer and moves the rev once more, so waiting for this
+    has landed (settled). Later: a dispatch's voice is made after its answer and moves the rev once more, so waiting for this
     very rev can wait for ever."""
     pg.wait_for_function("(rev) => S.data && S.data.rev >= rev && !S.loading", arg=rev)
-    pg.wait_for_timeout(400)
+    settled(pg)
 
 
 def press(pg, selector, confirm="") -> tuple:
     """Click a button and return what it asked the server to change: (the section, the body). confirm: the dialog's
     button, which must come up; without it none may."""
     n = len(pg.posts)
-    pg.click(selector)
-    if confirm:
-        pg.click(f"[role=alertdialog]:visible button:text-is('{confirm}')")
-    for _ in range(100):
-        if len(pg.posts) > n:
-            break
-        pg.wait_for_timeout(50)
+    with pg.expect_request(lambda r: r.method == "POST" and "/api/cad/settings/" in r.url):
+        pg.click(selector)
+        if confirm:
+            pg.click(f"[role=alertdialog]:visible button:text-is('{confirm}')")
+    settled(pg)                                                               # its answer, and the card catching up
     assert len(pg.posts) == n + 1, pg.posts[n:]
-    pg.wait_for_timeout(500)                                                  # its answer, and the card catching up
     assert pg.locator("[role=alertdialog]:visible").count() == 0
     return pg.posts[n]
 
@@ -470,7 +486,7 @@ def test_someone_elses_settings_change_redraws_but_keeps_scroll_focus_and_typed_
     # out of the field: the section is drawn again (their mute shows), around the card, the typed text and the place
     page.evaluate("() => document.activeElement.blur()")
     page.wait_for_function("() => !S.deferred && /Muted until/.test(document.querySelector('#s-pushes').innerText)")
-    page.wait_for_timeout(300)
+    settled(page)
     same = page.evaluate(SAME)
     assert same[0] is False and same[1:3] == [True, True]                      # redrawn; the card and the field: the same nodes
     assert page.input_value(FIELD) == TYPED and page.evaluate(SCROLL) == top
@@ -483,7 +499,7 @@ def test_a_refused_save_says_why_under_the_field_and_keeps_what_was_typed(site, 
     with page.expect_response(lambda r: r.url.endswith("/api/cad/settings/notify")) as got:
         page.click(f"{ROW} button:text-is('Save')")
     assert got.value.status == 400
-    page.wait_for_timeout(500)
+    settled(page)
     where = "() => Math.round(document.querySelector(\"#s-pushes input[aria-label^='Alerts topic']\").getBoundingClientRect().top)"
     assert page.input_value(FIELD) == READ_RING                               # what was typed is still there
     assert page.evaluate(READABLE, "that is a protected topic") is True       # and why it was refused can be read
@@ -557,6 +573,8 @@ def test_each_button_does_what_it_says_after_another_admin_changes_the_row(site,
     page.fill("#operator", "JD")
     show_all_system_cards(page)
     page.wait_for_selector(FIELD)
+    watch(page)
+    settled(page)
     scroll_to_pushes(page)
     assert buttons(page, ROW) == ["Save", "Use default", "Send test push"] and buttons(page, RING_ROW) == ["Save", "Clear"]
     for key in ("alerts", "prealert_ring"):

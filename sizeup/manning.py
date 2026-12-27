@@ -4,7 +4,8 @@ nothing that recommends, dispatches, alarms, automates or writes a status reads 
     manning(units, people, duty, area, answers, now)   the whole decision, for every rig at once; pure
     Manning                                             gathers what that reads, keeps the result, says when it changed
 
-The unit a person counts for is handed in (`counted`): until #1438 gives it, only the tie (operators.rig_unit)."""
+The unit a person counts for is handed in (`counted`): profiles.primary_units() (#1457), and until that is in, only the
+tie (operators.rig_unit)."""
 from __future__ import annotations
 
 import json
@@ -12,8 +13,9 @@ import math
 import threading
 
 from sizeup import responders as R
-from sizeup.cad import driverlists
+from sizeup.cad import driverlists, profiles
 from sizeup.cad import rigs as rig
+from sizeup.cad.fulldept import UNMANNED
 from sizeup.fence import FencedWrite
 
 WORK_EVERY_S = 1.0           # worked out at once on a change, then at most this often
@@ -25,7 +27,8 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     is left out.
 
     units    [{name, car, house, left, oos}]: the department's apparatus and tied chiefs' cars. house: its own
-             firehouse's id or None. left: it is out, or returning. oos: out of service or unmanned.
+             firehouse's id or None. left: it is out, or returning. oos: out of service (an unmanned one is not: the
+             people on duty for it are who would man it).
     people   id -> {counts: unit code | None, drives: set of codes, qualified: a driving qualification and no driver
              list, home: their company's home firehouse id | None}
     duty     id -> the firehouse they are on duty at (None: none), on duty only
@@ -145,17 +148,22 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     return out
 
 
-def _tie_only(rows: list[dict]) -> dict:
+def _tie_only(store, companies: list[dict], rows: list[dict] | None = None) -> dict:
+    """profiles.primary_units()'s shape, {operator id: unit code}, with the tie alone: for a hub from before it."""
+    if rows is None:
+        rows = store.q("SELECT id, rig_unit FROM operators WHERE active = 1")
     return {r["id"]: r["rig_unit"] for r in rows if r["rig_unit"]}
 
 
 class Manning:
     """One per hub. turn() on the responders' thread; current() and get() answer from memory."""
 
-    def __init__(self, responders, cad, follow=None, counted=_tie_only, area: bool = True, log=print):
-        """counted: operators rows -> {id: the unit code they count for} (#1438). area: the feature is on."""
+    def __init__(self, responders, cad, follow=None, counted=None, area: bool = True, log=print):
+        """counted(store, companies, rows) -> {operator id: the unit code they count for}: profiles.primary_units
+        (#1457) where the CAD has it. area: the feature is on."""
         self.responders, self.cad, self.store, self.follow = responders, cad, cad.store, follow
-        self.counted, self.area, self.log = counted, area, log
+        self.counted = counted or getattr(profiles, "primary_units", _tie_only)
+        self.area, self.log = area, log
         self.on_change = None                            # () -> None: tell the apps' open streams
         self.mono = responders.clock
         self._result: tuple[dict, dict] = ({}, {})       # (unit id -> Manning with Persons, the same by names)
@@ -208,10 +216,10 @@ class Manning:
         area = r._cache[0]["n"] if r._cache is not None else None      # (the area object's count of writes)
         return (self.store.rev, r.version(), area, hash(sharing), hash(marks))
 
-    def _units(self, house_of: dict, people: list[dict], now: float) -> list[dict]:
+    def _units(self, house_of: dict, people: list[dict], counted: set, now: float) -> list[dict]:
         lists = self.store.lists
         all_ = self.store.units()
-        tied = {r["rig_unit"] for r in people if r["rig_unit"]}
+        tied = {r["rig_unit"] for r in people if r["rig_unit"]} | counted   # (a chief's car may be set, not tied)
         ours = driverlists.ours(all_, lists.unit_kinds)
         cars = [u for u in all_ if u["kind"] == "chief" and u["board"] != "" and u["response"] == "fire"
                 and not u["placeholder"] and u["name"] in tied]
@@ -221,12 +229,13 @@ class Manning:
         self._cleared = []
         for u in [*ours, *cars]:
             role = lists.role(u["status"])
+            oos = role == "oos" and u["status"] != UNMANNED
             returning = role == "free" and u["status"] != quarters and u["id"] in back and not u["incident_ids"]
             if returning:
                 self._cleared.append(back[u["id"]]["cleared_at"] + rig.RETURN_MAX_S)
             left = returning or not (role in ("free", "dispatched", "oos") or u["status"] in R.WAITING)
             out.append({"id": u["id"], "name": u["name"], "car": u["kind"] == "chief",
-                        "house": house_of.get(u["station"]), "left": left, "oos": role == "oos"})
+                        "house": house_of.get(u["station"]), "left": left, "oos": oos})
         return out
 
     def _answers(self, codes: dict[str, str], now: float, ends: list) -> dict:
@@ -282,9 +291,10 @@ class Manning:
         sites = {f["name"]: f["id"] for f in self.cad.firehouses if f.get("id")}
         homes = {c["id"]: c.get("firehouse") or None for c in have["companies"]}
         drivers = {q["id"] for q in have["quals"] if q.get("driver") is True}
-        units = self._units(sites, rows, now)
+        # (with profiles off no company or set unit counts: only the tie, from the rows read here)
+        counted = self.counted(self.store, have["companies"], None if profiles_on else rows)
+        units = self._units(sites, rows, set(counted.values()), now)
         cars = {u["name"] for u in units if u["car"]}
-        counted = self.counted(rows)
         people = {}
         for row in rows:
             listed = set(driverlists.codes(row.get("rigs")))

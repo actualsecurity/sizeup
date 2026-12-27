@@ -136,6 +136,31 @@ def test_duty_area_an_answer_and_an_arrival_reach_the_units_and_the_website(hub)
     assert "manning" not in hub.units(cy)["L31"] and "manning" not in hub.units(cy)["E60"]
 
 
+def test_an_unmanned_rig_shows_who_is_there_for_it_and_one_out_of_service_does_not(hub):
+    ava = hub.member("Ava Sample", "E60")
+    hub.duty(ava)
+    e60 = uid(hub.cad, "E60")
+    hub.cad.unit_status(e60, {"status": "UNMANNED", "operator": "x"})
+    hub.turn()
+    assert hub.units(ava)["E60"]["manning"]["state"] == "manned"
+    assert hub.units(ava)["E60"]["status"] == "UNMANNED"                  # it never changes the status
+    hub.cad.unit_status(e60, {"status": "OS", "note": "x", "operator": "x"})
+    hub.turn()
+    assert "manning" not in hub.units(ava)["E60"]
+
+
+def test_the_unit_a_person_counts_for_comes_from_one_function(hub):
+    ava = hub.member("Ava Sample", "E60", "E61")
+    hub.duty(ava)
+    hub.turn()
+    assert [hub.units(ava)[n]["manning"]["state"] for n in ("E60", "E61")] == ["could_be", "could_be"]
+    hub.kept.counted = lambda store, companies, rows=None: {int(ava.id): "E61"}
+    hub.duty(ava)
+    hub.turn()
+    assert hub.units(ava)["E61"]["manning"]["state"] == "manned"
+    assert hub.units(ava)["E60"]["manning"]["state"] == "could_be"
+
+
 def test_off_the_units_are_as_before(hub):
     ava = hub.member("Ava Sample", "E60")
     hub.duty(ava)

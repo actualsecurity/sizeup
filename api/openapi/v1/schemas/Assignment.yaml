@@ -5,6 +5,15 @@ properties:
   unit_id: {type: string}
   name: {type: string, description: "The board code, E60."}
   status: {type: string, description: "The unit's status code now."}
+  status_name:
+    type: string
+    description: >
+      The status's name now, as a Unit's `status_name`. Left out for a code Settings doesn't have, and by an older hub.
+  status_role:
+    type: string
+    description: >
+      What the app sorts and colours by: free, dispatched, enroute, onscene or oos; "" for a status with none. Read an
+      unknown value as "". Left out as `status_name`.
   dispatched_at: {type: [number, "null"]}
   enroute_at: {type: [number, "null"]}
   onscene_at: {type: [number, "null"]}

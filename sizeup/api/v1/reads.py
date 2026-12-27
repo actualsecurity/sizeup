@@ -144,7 +144,8 @@ class Reads:
         rows = self._cad.store.incidents_lean()
         self._acknowledged(rows)
         pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
-        out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []))) for i in rows]
+        lists = self._cad.store.lists
+        out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []), lists)) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
@@ -362,7 +363,7 @@ class Reads:
         said = self._calls_pages([iid], principal)
         pages = None if said is None else said.get(iid, [])
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
-                               self.alarm_ids(iid), pages)
+                               self.alarm_ids(iid), pages, self._cad.store.lists)
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
@@ -380,7 +381,7 @@ class Reads:
         parts = self._surroundings(self._cad.surroundings, inc, failed)
         if with_documents:
             parts["documents"] = self._part("documents", lambda i: self._documents(i, self.may(principal), placed), inc, failed)
-        body = size_up(inc, parts, failed)
+        body = size_up(inc, parts, failed, self._cad.store.lists)
         if with_around:                                                 # (flag off: the answer as it was)
             body["around"] = self._part("around", self._cad.around.read, inc, failed)
         body = with_rev(body)
@@ -487,7 +488,7 @@ class Reads:
                 failed.append("documents")
             else:
                 more["documents"] = self._part("documents", lambda i: self._documents(i, may, placed), inc, failed)
-        body = with_rev(place_size_up(place(p, pid), premise, preplan, parts, failed, more))
+        body = with_rev(place_size_up(place(p, pid), premise, preplan, parts, failed, more, self._cad.store.lists))
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
     def _activity(self, principal, kind: str, summary: str, ok: bool = True, logged: str | None = None) -> None:

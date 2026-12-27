@@ -1,0 +1,38 @@
+type: object
+description: "How long alerts took to reach this phone (docs/mobile-api.md section 4.3, #1431). Nobody and no call is named."
+required: [clock_offset, items]
+additionalProperties: false
+properties:
+  clock_offset:
+    type: number
+    description: "The phone's clock minus the hub's server_time, seconds. The hub takes it off received_at and delivered_at."
+  items:
+    type: array
+    minItems: 1
+    maxItems: 20
+    items:
+      type: object
+      required: [push_id, rev, sent_at, received_at, delivered_at]
+      additionalProperties: false
+      properties:
+        push_id:
+          type: string
+          maxLength: 64
+          description: "The payload's sizeup.id."
+        rev:
+          type: integer
+          minimum: 1
+          description: "The payload's sizeup.rev."
+        sent_at:
+          type: number
+          description: "The payload's sizeup.sent_at (hub's clock, unix seconds with milliseconds). Without one, not reported."
+        received_at:
+          type: [number, "null"]
+          description: >
+            Phone's clock. When iOS woke the app for this alert: an upper bound on its arrival. Only kinds dispatch,
+            emergency and aircraft carry content-available; never after a force quit or with Background App Refresh off.
+        delivered_at:
+          type: [number, "null"]
+          description: >
+            Phone's clock. iOS's own date on the alert, still in Notification Center when the app next ran. None for one
+            cleared or replaced. Not when anyone saw or heard it.

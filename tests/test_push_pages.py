@@ -69,7 +69,7 @@ def test_a_press_and_the_ring_are_one_notification_with_one_sound(pages):
 def test_a_cancelled_page_says_so_without_a_sound(pages):
     key, _ = pages.press()
     pages.button.cancel(JORDAN, key)
-    pages.hub.tick()
+    pages.hub.tick(3)
     assert pages.pages()[-1] == ("Cancelled", "Incoming page", "passive", False, "ended")
 
 
