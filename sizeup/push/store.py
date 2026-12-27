@@ -42,9 +42,12 @@ SCHEMA = (
     # known (it timed out), so the phone may have a notification; what it heard counts only when SNS accepted the send
     """CREATE TABLE IF NOT EXISTS push_given (
   device_id TEXT NOT NULL, call TEXT NOT NULL, level INTEGER NOT NULL, step INTEGER NOT NULL, sound_at REAL NOT NULL,
-  rev INTEGER NOT NULL, push_id TEXT NOT NULL, PRIMARY KEY (device_id, call))""",
+  rev INTEGER NOT NULL, push_id TEXT NOT NULL, loud_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (device_id, call))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
 )
+# columns added since a table was first made: (table, column, its declaration), added before the first write
+# push_given.loud_at: when a send with a sound was last made to the phone (accepted, or not known), 0: never
+ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),)
 
 
 class Store:
@@ -54,6 +57,7 @@ class Store:
         self._lock = threading.RLock()
         self._db: sqlite3.Connection | None = None
         self._made = False
+        self._added = False
         self._aside: sqlite3.Connection | None = None
         self._aside_lock = threading.Lock()
 
@@ -78,7 +82,15 @@ class Store:
                 self._made = True
             else:
                 return None
+        if create and not self._added:
+            self._add_columns()
         return self._db
+
+    def _add_columns(self) -> None:
+        for table, column, decl in ADDED:
+            if column not in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        self._added = True
 
     def q(self, sql: str, args=()) -> list[dict]:
         with self._lock:
@@ -153,4 +165,4 @@ class Store:
         with self._lock:
             if self._db is not None:
                 self._db.close()
-                self._db, self._made = None, False
+                self._db, self._made, self._added = None, False, False

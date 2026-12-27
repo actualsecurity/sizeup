@@ -59,6 +59,9 @@ POOL = 16                                             # publishes at once ...
 RESERVED = 8                                          # ... and this many more that only an emergency may use
 BACKOFF_S = (1, 2, 5, 10, 20, 30)                     # then every 30 s, until the alert expires
 UPDATE_MIN_S = 120                                    # a change or ending lives at least this long
+# A silent send waits until this long after the last send with a sound of the same alert to the same phone: Apple keeps
+# only the newest per collapse id for a phone out of reach, so one straight after would take the sound's place
+QUIET_AFTER_LOUD_S = 3.0
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
 KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
@@ -431,9 +434,22 @@ class PushService:
             if left <= 0 or not self._wake.wait(min(SETTLE_S, left)):
                 return
 
+    def _wait_s(self) -> float:
+        """Until the next look: TICK_S, or less when a queued send's own time comes first."""
+        try:
+            if self._may_send():
+                now = self.clock()
+                r = self.store.one("SELECT MIN(next_at) AS at FROM push_outbox WHERE state = 'queued' AND next_at > ?",
+                                   (now,))
+                if r and r["at"]:
+                    return min(TICK_S, max(0.05, r["at"] - now))
+        except Exception as e:  # noqa: BLE001 - the tick finds it
+            self._fail(f"watch: {type(e).__name__}")
+        return TICK_S
+
     def _run(self) -> None:
         while True:
-            if self._wake.wait(TICK_S):
+            if self._wake.wait(self._wait_s()):
                 self._settle()
             if self._stop.is_set():
                 return
@@ -568,6 +584,27 @@ class PushService:
                        "excluded.level), step = MAX(step, excluded.step), sound_at = MAX(sound_at, excluded.sound_at), "
                        "rev = MAX(rev, excluded.rev)", (device, call, level, step, sound_at, rev, push_id))
 
+    def _loud(self, device: str, call: str, at: float) -> None:
+        """When a send with a sound was last made to this phone of this call (QUIET_AFTER_LOUD_S)."""
+        self.store.run("UPDATE push_given SET loud_at = ? WHERE device_id = ? AND call = ?", (at, device, call))
+
+    def _hold_silent(self, key: tuple[str, str], row: dict, view: dict, now: float) -> bool:
+        """A send with no sound, too soon after one with a sound of the same alert to this phone: queued again for when
+        the time is up, to be decided afresh then (so it goes once, as things stand by then). Under the store's lock."""
+        if payload.phase(view) == "new":
+            return False
+        got = self._given(key[1], key[0])
+        loud = (got or {}).get("loud_at") or 0.0
+        if not 0 <= now - loud < QUIET_AFTER_LOUD_S:       # (a clock set back never holds it longer)
+            return False
+        until = min(loud + QUIET_AFTER_LOUD_S, row["expires"] - 1)         # (and never past its life)
+        if until <= now:
+            return False
+        self.store.run("UPDATE push_outbox SET state = 'queued', next_at = ? WHERE alert = ? AND device_id = ?",
+                       (until, *key))
+        self.wake()                                        # (the watcher waits for that time: _wait_s)
+        return True
+
     @staticmethod
     def _held(a: sources.Alert) -> float:
         return a.heard + rule.HOLD_S if a.heard else 0.0
@@ -689,6 +726,8 @@ class PushService:
                 own = self._given(g["device_id"], into)
                 sound_at = g["sound_at"] if own and own["level"] else max(g["sound_at"], own_reopening)
                 self._give(g["device_id"], into, g["level"], g["step"], sound_at, g["rev"], g["push_id"])
+                if own is None:        # (the survivor takes this one's notification, so its sound is the one to keep)
+                    self._loud(g["device_id"], into, g.get("loud_at") or 0.0)
             devices = {r["device_id"] for r in self.store.q(
                 "SELECT device_id FROM push_outbox WHERE alert = ? UNION SELECT device_id FROM push_given WHERE call = ?",
                 (a.id, a.id))}
@@ -918,6 +957,8 @@ class PushService:
         page = sources.page_on(self.cad, row["alert"]) if row["kind"] == "prealert" and not row["test"] else None
         with self.store.locked():                      # (one state of the call, not half of a change)
             view, rec = self._view(key, row, now, words, page)
+            if rec is not None and self._hold_silent(key, row, view, now):
+                return
         if view is None:
             return
         view["notice"] = self._is_notice(view.get("incident"))     # (asks the CAD: never inside the lock above)
@@ -938,6 +979,8 @@ class PushService:
         try:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
+            if rec is not None and payload.phase(view) == "new":     # before it goes: not knowing counts as made
+                self._loud(key[1], key[0], self.clock())
             view["sent_at"] = round(self.clock(), 3)   # this attempt's own, a retry's too
             self._client().publish(phone["endpoint"], payload.message(view, level, phone["env"]),
                                    payload.attributes(view, level, phone["env"], self.clock()))
@@ -945,6 +988,8 @@ class PushService:
             if rec is not None and had is None and not (snsmod.transient(e) or e.code == "BadAnswer"):
                 self.store.run("DELETE FROM push_given WHERE device_id = ? AND call = ? AND level = 0",
                                (key[1], key[0]))          # refused: it has nothing
+            if rec is not None and had is not None and not (snsmod.transient(e) or e.code == "BadAnswer"):
+                self._loud(key[1], key[0], had.get("loud_at") or 0.0)             # refused: no sound was made
             if e.code in STALE:                        # marked, never deleted here: a bad key rejects every phone
                 self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
                                "AND endpoint = ?", (self.clock(), self.clock(), phone["device_id"], phone["endpoint"]))

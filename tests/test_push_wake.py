@@ -12,7 +12,7 @@ import pytest
 from sizeup.fence import FencedWrite, GuardedConnection
 from sizeup.prealert import PreAlerts
 from sizeup.push import payload, service, sns
-from tests.test_push import T0, FakeSns, Hub, airport, intel, mayday, no_street_lists, raw, squawk  # noqa: F401
+from tests.test_push import T0, FakeSns, Hub, airport, card_of, intel, mayday, no_street_lists, raw, squawk  # noqa: F401
 
 WAIT = 60.0                                        # only ever run out when the thing is not going to happen
 
@@ -107,6 +107,7 @@ def test_a_radio_prealert_a_change_and_a_close_wake_it_too(tmp_path, timing):
         assert h.sent()[-1]["sizeup"]["kind"] == "radio"
         iid = h.call()
         h.sent()
+        h.clock.t += 5
         h.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
         assert h.sent()[-1]["aps"]["alert"]["body"] == "14 Example St"
         h.cad.store.close(iid, h.cad.store.lists.disposition_codes[0], operator="x")
@@ -303,3 +304,176 @@ def test_the_largest_payload_with_it_fits_apns():
            "drill": False, "test": "", "incident": "9" * 19, "ended": False, "sound": 2}
     body = payload.message(row, payload.CRITICAL, "production")["APNS"]
     assert '"sent_at":1234567890.123' in body and len(body.encode()) <= payload.APNS_MAX
+
+
+# -- a silent send never follows one with a sound closely ---------------------------------------------------------
+
+def _shape(p):
+    return p["aps"]["alert"]["body"], p["sizeup"]["phase"], "sound" in p["aps"]
+
+
+def _bodies(h, device=None):
+    return [_shape(p) for e, p, _ in h.sns.sent if device is None or e.endswith(device)]
+
+
+def _edit(h, iid, address):
+    h.cad.store.update_incident(iid, {"address": address}, operator="x")
+
+
+def _close(h, iid):
+    h.cad.store.close(iid, h.cad.store.lists.disposition_codes[0], operator="x")
+
+
+def _at(h, t):
+    h.clock.t = t
+    h.svc.tick()
+
+
+def _new_call(h):
+    """A call sounded to every phone: (its id, when)."""
+    iid = h.call()
+    _at(h, h.clock.t + 1)
+    assert _bodies(h)[-1] == ("12 Example St", "new", True)
+    return iid, h.clock.t
+
+
+def test_a_silent_change_waits_out_the_sound_and_goes_once_as_things_stand(plain):
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud + 0.2)
+    _edit(plain, iid, "16 Example St")
+    _at(plain, loud + 2.9)
+    assert len(plain.sns.sent) == 1 and plain.rows()[0]["state"] == "queued"
+    _at(plain, loud + 3.0)
+    _at(plain, loud + 9.0)
+    assert _bodies(plain)[1:] == [("16 Example St", "changed", False)]
+
+
+def test_a_silent_change_long_after_the_sound_is_not_held(plain):
+    iid, loud = _new_call(plain)
+    plain.clock.t = loud + 10
+    _edit(plain, iid, "14 Example St")
+    plain.svc.tick()
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False) and len(plain.sns.sent) == 2
+
+
+def test_an_ending_is_held_no_longer_than_that(plain):
+    iid, loud = _new_call(plain)
+    _close(plain, iid)
+    _at(plain, loud + 2.9)
+    assert len(plain.sns.sent) == 1
+    _at(plain, loud + 3.0)
+    assert _bodies(plain)[-1][1:] == ("ended", False)
+
+
+def test_a_held_change_that_becomes_one_that_sounds_goes_at_once(plain):
+    iid = plain.call(emergency=False)
+    _at(plain, plain.clock.t + 1)
+    loud = plain.clock.t
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud + 0.5)
+    assert len(plain.sns.sent) == 1
+    plain.cad.store.update_incident(iid, {"emergency": True}, operator="x")
+    _at(plain, loud + 0.6)
+    assert _bodies(plain)[-1] == ("14 Example St", "new", True)
+    _edit(plain, iid, "16 Example St")                             # and the three seconds count from this sound
+    _at(plain, loud + 3.3)
+    assert len(plain.sns.sent) == 2
+    _at(plain, loud + 3.6)
+    assert _bodies(plain)[-1] == ("16 Example St", "changed", False)
+
+
+def test_one_phone_or_alert_held_holds_no_other(plain):
+    plain.sns.fail = [sns.SnsError("x", "Throttling", 400)]        # one phone is refused at first: nothing has sounded
+    plain.phone("d2", "lee@example.org")
+    iid = plain.call()
+    _at(plain, plain.clock.t + 1)
+    loud = plain.clock.t
+    assert len(plain.sns.sent) == 1
+    heard = plain.sns.sent[0][0]
+    _edit(plain, iid, "14 Example St")
+    other = plain.call(address="20 Example St")
+    _at(plain, loud + 1.0)
+    got = [(e == heard, p["sizeup"]["id"], p["sizeup"]["phase"]) for e, p, _ in plain.sns.sent[1:]]
+    assert (False, f"dispatch:{iid}", "new") in got                # the other phone hears the first, at once
+    assert (True, f"dispatch:{other}", "new") in got and (True, f"dispatch:{iid}", "changed") not in got
+
+
+@pytest.mark.parametrize("error", [sns.SnsError("x", "Network"), sns.SnsError("x", "InternalError", 500)],
+                         ids=["timeout", "server-error"])
+def test_a_sound_not_known_to_have_gone_counts_as_made(plain, error):
+    plain.sns.fail = [error]
+    iid = plain.call()
+    _at(plain, plain.clock.t + 1)
+    loud = plain.clock.t
+    _close(plain, iid)                                             # what follows is silent
+    _at(plain, loud + 2.9)
+    assert len(plain.sns.tries) == 1
+    _at(plain, loud + 3.0)
+    assert [p["sizeup"]["phase"] for p in plain.sns.tries] == ["new", "ended"]
+
+
+def test_a_refused_sound_holds_nothing(plain):
+    plain.sns.fail = [sns.SnsError("x", "Throttling", 400)]
+    iid = plain.call()
+    _at(plain, plain.clock.t + 1)
+    _edit(plain, iid, "14 Example St")
+    _at(plain, plain.clock.t + 0.1)
+    assert _bodies(plain) == [("14 Example St", "new", True)]
+
+
+def test_the_hold_survives_a_restart(plain):
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    plain.svc.store.close()
+    plain.svc = plain.make()                                       # the next leader, from hub.sqlite alone
+    _at(plain, loud + 1)
+    assert len(plain.sns.sent) == 1
+    _at(plain, loud + 3)
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False)
+
+
+def test_a_table_from_before_gets_the_column_at_the_first_write(plain):
+    iid, loud = _new_call(plain)
+    plain.svc.store.run("ALTER TABLE push_given DROP COLUMN loud_at")
+    plain.svc.store.close()
+    plain.svc = plain.make()
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud + 1)
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False) and not plain.svc.problem
+    assert plain.svc.store.one("SELECT loud_at FROM push_given")["loud_at"] == 0
+
+
+def test_the_hold_goes_with_a_merge(plain):
+    """A card that sounded, merged into a call no phone has yet: the call takes its notification, and its sound."""
+    card = card_of(plain)
+    _at(plain, plain.clock.t + 1)
+    loud = plain.clock.t
+    keep = plain.call(address="20 Example St")
+    plain.cad.store.dismiss(card, operator="x", into=keep)
+    _at(plain, loud + 1)
+    _at(plain, loud + 2.9)
+    assert len(plain.sns.sent) == 1                                # nothing silent over the card's sound
+    _at(plain, loud + 3)
+    _, p, attrs = plain.sns.sent[-1]
+    assert len(plain.sns.sent) == 2 and "sound" not in p["aps"] and p["aps"]["alert"]["body"] == "20 Example St"
+    assert attrs["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"] == f"dispatch:{card}"
+
+
+def test_the_watcher_wakes_when_the_hold_ends(tmp_path, timing, monkeypatch):
+    """The tick is an hour off: only the hold's own time can bring the second send."""
+    monkeypatch.setattr(service, "QUIET_AFTER_LOUD_S", 0.3)
+    h = Watched(tmp_path)
+    h.phone()
+    h.svc.start()
+    try:
+        iid = h.call()
+        h.sent()
+        h.looked()
+        _edit(h, iid, "14 Example St")
+        h.looked()
+        assert len(h.sns.sent) == 1
+        h.clock.t += 1
+        assert h.sent()[-1]["aps"]["alert"]["body"] == "14 Example St"
+    finally:
+        h.stop()

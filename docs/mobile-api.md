@@ -840,6 +840,12 @@ carries over to the one that survives: it never says Cancelled for a live call. 
 what the phone heard of either one counts: it is silent for a phone that has heard either as loudly as the survivor now
 calls for, and sounds for one that has not.
 
+**A silent update never follows a sound closely.** For a phone briefly out of reach Apple keeps only the newest
+notification of a collapse id, so a silent one sent straight after could take the place of the one that sounds. A send
+without a sound therefore waits until 3 s after the last send with a sound of that alert to that phone was made (one
+whose outcome is not known counts), then goes once, as the alert stands by then: an ending or an All clear waits no
+longer than that. A send with a sound never waits; other alerts and phones are not held up.
+
 **Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
 non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
 level and a reopen (above) are new things to hear. **An emergency page on a call the county has as non-emergency**
