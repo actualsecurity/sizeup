@@ -167,6 +167,27 @@
   .cm-rig.rv.stale .cm-veh :is(.g, .lt, .rd, .d, .p, .h, .m, .bk, .mi, .mf, .k, .ln, .rg) { opacity: 0.25; }
   .cm-rig.rv.stale .lbl .age::after { content: " old"; }
   .cm-rig.rv.rig-dot:hover > .lbl { display: block; }
+  /* #1405: a person on the way to the firehouse in their own car: a figure (no vehicle, no status color), the rig they
+     said beside it on the side placeLabels picked; an old place: hollow and faded, as a rig's */
+  .cm-onway { z-index: 3; inline-size: var(--ctl-sm); block-size: var(--ctl-sm); min-block-size: 0; padding: 0; border: 0;
+    background: none; box-shadow: none; }
+  .cm-onway:hover { background: none; filter: brightness(1.2); }
+  .cm-onway .fig { position: absolute; inset-block-start: 50%; inset-inline-start: 50%; inline-size: var(--s-4); block-size: var(--s-4);
+    transform: translate(-50%, -50%); filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9)); pointer-events: none; }
+  .cm-onway svg { display: block; inline-size: 100%; block-size: 100%; overflow: visible; fill: #fff; stroke: rgba(8, 10, 12, 0.92);
+    stroke-width: 1.2px; }
+  .cm-onway.stale svg { fill: rgba(17, 19, 21, 0.85); stroke: #fff; }
+  .cm-onway.other { opacity: 0.55; }
+  .cm-onway .lbl { position: absolute; inset-block-start: 50%; inset-inline-start: calc(50% + var(--s-2) + 2px); transform: translateY(-50%);
+    padding: 0 var(--s-0); font: 400 var(--fs-2xs)/var(--lh-2xs) var(--mono); color: #fff; white-space: nowrap;
+    background: rgba(21, 24, 27, 0.82); border-radius: var(--radius-s); }
+  .cm-onway .lbl-l { inset-inline-start: auto; inset-inline-end: calc(50% + var(--s-2) + 2px); }
+  .cm-onway .lbl-b { inset-block-start: calc(50% + var(--s-2) + 2px); inset-inline-start: 50%; transform: translateX(-50%); }
+  .cm-onway .lbl-t { inset-block-start: auto; inset-block-end: calc(50% + var(--s-2) + 2px); inset-inline-start: 50%; transform: translateX(-50%); }
+  .cm-onway .lbl-none, .cm-onway .lbl[hidden] { display: none; }
+  .cm-far .cm-onway .lbl { font-size: calc(var(--fs-2xs) - 2px); line-height: 1.1; }
+  .cm-who { display: flex; flex-direction: column; gap: var(--s-2); max-block-size: 45vh; overflow-y: auto; }
+
   /* a firehouse's rigs (#384, cadmap.js openStation): one row each, its type in its status colour, active first */
   .cm-pop[tabindex="-1"]:focus { outline: none; }   /* the box focused only to take Escape (#384); its rows ring as ever */
   .cm-st-list { display: flex; flex-direction: column; max-block-size: 45vh; overflow-y: auto; }

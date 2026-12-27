@@ -78,8 +78,9 @@ FOLLOW_ASK_S = 900.0              # an unanswered question after leaving
 FOLLOW_APART_M = 300.0            # two phones in one rig too far apart
 FOLLOW_SCENE_M = 500.0            # from the call with the rig on scene
 FOLLOW_YES_M = 1000.0             # a yes given before the rig was out: from both its station and the call
-FOLLOW_NEAR_M = 15_000.0           # "Responding with the rig" (#1401): this near the call or the district, no farther
-FOLLOW_ANSWER_S = 120.0            # ... and the phone's first place reaches the hub this soon after the tap
+FOLLOW_NEAR_M = 15_000.0           # "Responding with the rig" (#1401) and a chief's car (chiefcars.py): a place only
+                                   # this near the call, the district or a firehouse of ours
+FOLLOW_ANSWER_S = 120.0            # "with the rig": the phone's first place reaches the hub this soon after the tap
 FOLLOW_STAYED_S = 180.0            # sent to another call, en route this long and the phone hasn't moved
 FOLLOW_MOVED_M = 100.0             # ... this far
 MAX_HELD = 500                    # (units x sources: far more than a department has)
@@ -211,6 +212,7 @@ class Rigs:
         self._near: dict[tuple, tuple] = {}                 # (unit, email) -> (the clear's time, fixes in a row at its station)
         self._runs = Departures()                           # by unit, who: (email, device)
         self.choice = None                                  # follow.Follow, with `response_location`
+        self.car = None                                     # chiefcars.ChiefCars, with `chief_cars`
         self._done: tuple | None = None                     # (state_rev, {unit id: the clear's time}) as read from meta
         self._epoch = 0                                     # moves with every Settings change (prune): see keep()
         self._rows: tuple | None = None                     # (key, units by name, open incidents, clears, quarters)
@@ -392,7 +394,13 @@ class Rigs:
         """May this unit's device location be used now? On while it is on an open call (ON_CALL_MAX_S at most) and on
         its way back from one, reached or not, until it is in quarters (the status, or its device at its station), the
         drive home plus the return margin, or RETURN_MAX_S after clearing (_way_home_s)."""
-        return self._sharing(unit, self.cad.clock() if now is None else now, self.enabled(), self._tied())
+        now = self.cad.clock() if now is None else now
+        got = self._sharing(unit, now, self.enabled(), self._tied())
+        if not got.on and got.reason in ("not_on_call", "in_quarters") and self.choice is not None:
+            tap = self.choice.tied_tap(unit)           # "Responding with the rig" (#1401): its first place decides
+            if tap is not None:
+                return Sharing(True, "on_call", tap["acted_at"] + FOLLOW_ANSWER_S)
+        return got
 
     def arrived(self, unit_id: int, cleared_at: float) -> bool:
         """Its device brought it back to its station from that clear: no trip home is left to estimate (Cad.clears)."""
@@ -432,6 +440,8 @@ class Rigs:
             return Sharing(False, "not_on_call", None)
         q = self.cad.eta.quarters_status
         in_quarters = role == "free" and bool(q) and u["status"] == q
+        if self._is_car(unit):                              # it is with its owner: no way back to show
+            return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
         clear = clears.get(u["id"])
         if clear is None or role == "onscene":
             return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
@@ -450,6 +460,18 @@ class Rigs:
         if now < until:
             return Sharing(True, "returning", until)
         return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
+
+    def _is_car(self, unit: str) -> bool:
+        return self.car is not None and self.car.is_car(unit)
+
+    def _close_by(self, unit_id: int, pos: dict) -> bool:
+        """A chief's car: is this place within FOLLOW_NEAR_M of the call it is on, or of a firehouse of ours."""
+        r = self.cad.store.one("SELECT i.lat, i.lon FROM assignments a JOIN incidents i ON i.id = a.incident_id WHERE "
+                               "a.unit_id = ? AND a.cleared_at IS NULL ORDER BY a.id DESC LIMIT 1", (unit_id,))
+        near = [f["ll"] for f in self.cad.firehouses]
+        if r and r["lat"] is not None and r["lon"] is not None:
+            near.append([r["lon"], r["lat"]])
+        return bool(near) and _metres(pos, near) <= FOLLOW_NEAR_M
 
     def _way_home_s(self, unit: dict, clear: dict) -> float:
         """How long after clearing it may still be on its way back: the drive home plus the return margin (mapview's),
@@ -531,6 +553,8 @@ class Rigs:
         return True
 
     def _counting(self, unit: str, email: str, device: str) -> bool:
+        if self._is_car(unit):                              # no firehouse rule (#1384): their yes is what counts
+            return self.car.allowed(email, device)
         row = self._row(email)
         mark = self._mark(unit, row["id"], device) if row else None
         return bool(mark and mark.get("counts") is True)
@@ -613,7 +637,17 @@ class Rigs:
         if not share.on or not self.cad.may_write():        # a fenced (standby) task takes nothing
             raise FixRefused("not_sharing", f"{unit} is not sharing its location ({share.reason})")
         pos = self._clean(fix, unit, now)
-        not_before = self._not_before(row["id"], unit, share.reason, now)
+        car = self._is_car(unit)
+        with_rig = None if car or self.choice is None else self.choice.tied_tap(unit)
+        if with_rig is not None and not self._counting(unit, email, device):
+            not_before = self._with_rig(row, device, with_rig, pos)
+            share = self.sharing(unit, now)
+        else:
+            not_before = self._not_before(row["id"], unit, share.reason, now)
+        if car:
+            if not self.car.allowed(email, device):
+                raise FixRefused("off", f"{unit}: this phone has not been allowed to share its location")
+            not_before = max(not_before, self.car.allowed_since(email, device) + EARLY_SLACK_S)
         if pos["at"] < not_before:
             raise FixRefused("too_old", "taken before this sharing began")
         with self._home:                                        # (_alone: from the look to the mark's write)
@@ -622,7 +656,14 @@ class Rigs:
             row = self._chosen(email, device)                   # as they are now: a tap may have just gone by
             if not self.sharing(unit, now).on:
                 raise FixRefused("not_sharing", f"{unit} is not sharing its location")
-            counts = self._arrive(unit, row, pos, not_before, now)
+            if car:
+                counts = self._close_by(self._board(now)[0][unit]["id"], pos)
+                if not counts:                              # not shown, the place before it neither
+                    with self._lock:
+                        self._held.pop((unit, SOURCE), None)
+                    raise FixRefused("not_at_station", f"{unit}: too far from the call and the district to show")
+            else:
+                counts = self._arrive(unit, row, pos, not_before, now)
         if not counts:                                          # nothing but the mark changes: it ends no trip either
             raise FixRefused("not_at_station", f"{unit}: this phone has not been at the firehouse on this call yet")
         with self._lock:
@@ -649,6 +690,25 @@ class Rigs:
         else:
             self._left_station(unit)
         return dict(pos)
+
+    def _with_rig(self, row: dict, device: str, tap: dict, pos: dict) -> float:
+        """The first place after a tied person's "Responding with the rig": near, and the phone is the rig, which goes
+        on the call if nobody has put it there. -> the earliest this fix may have been taken."""
+        taps = self._taps()
+        not_before = max(tap["acted_at"], taps.get(str(row["id"]), 0.0), taps.get(SWITCHED, 0.0)) + EARLY_SLACK_S
+        if pos["at"] < not_before or not self.choice.near(pos, tap["incident"]):
+            return not_before
+        unit, uid = row["rig_unit"], tap["unit_id"]
+
+        def mark() -> None:
+            a = self._assignment(uid)
+            self._mark_put(uid, {"who": row["id"], "device": device, "unit": unit, "counts": True, "why": "their_word",
+                                 "call": a["assigned_at"] if a else None, "at": self.cad.clock()})
+        mark()
+        if self.choice.put_on is not None:
+            self.choice.put_on(tap["person"], uid, tap["incident"])
+            mark()                                      # (as the board has it now)
+        return not_before
 
     def _left_station(self, unit: str) -> None:
         for key in [k for k in self._near if k[0] == unit]:

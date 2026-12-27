@@ -18,6 +18,7 @@ import time
 from typing import Mapping
 
 from sizeup.area_blob import S3AreaBlob
+from sizeup.chiefcars import ChiefCars
 from sizeup.follow import Follow
 from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
@@ -99,6 +100,12 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
         follow = cad.follow = cad.rigs.choice = Follow(responders, cad)
         follow.following = responders.scene = switches.allows("rig_follow")      # in a rig until you aren't (#1401)
         follow.district = district
+        # an answer puts a unit on the call: a chief's (`chief_cars`, #1422), "Responding with the rig" (`rig_follow`)
+        chiefs = switches.allows("chief_cars")
+        if chiefs or follow.following:
+            service.cars = follow.cars = cad.rigs.car = ChiefCars(responders, cad, follow, log, chiefs=chiefs)
+        if follow.following:
+            follow.put_on = service.cars.put
         if auth is not None:
             auth.add_revoke_hook(lambda d: follow.device_revoked(d["id"]))
     if auth is not None and area:

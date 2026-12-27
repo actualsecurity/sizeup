@@ -1,10 +1,21 @@
 """In the rig until they aren't (#1401, the `rig_follow` feature). Invented people and places."""
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from sizeup import responders as R
+from sizeup.api.v1.handler import V1
+from sizeup.api.v1.limits import Limits
+from sizeup.api.v1.principal import Principal
+from sizeup.api.v1.switches import Switches
+from sizeup.api.v1.wire import make_responders
+from sizeup.cad import rigs as rig
+from sizeup.cloud.hubstore import MonitorDb
 from tests.test_api_v1_rigs import fits
+from tests.test_chief_cars import PB, Hub as Cars, a_call, going
 from tests.test_follow import AVA, BEN, P1, P2, Api, Hub, call
-from tests.test_rig_location import CALL, uid
+from tests.test_rig_location import CALL, add, make, person, post, status_of, uid
 
 FAR_AWAY = 40_000.0                      # metres north of the firehouse, and of the call
 
@@ -208,3 +219,271 @@ def test_a_position_answer_says_which_call_the_rig_is_on(tmp_path, on):
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.store.lists.status_for("free")})
     new = other(hub, "E60")
     assert put().get("incident_id", "left out") == (str(new["id"]) if on else "left out")
+
+
+# -- with chief cars and driver lists on too (#1422, #1393) -------------------------------------------------------------
+
+CY, DEE = "cy@example.org", "dee@example.org"
+PC, PD = "phone-cy", "phone-dee"
+
+
+class All(Cars):
+    """rig_follow, chief_cars and driver_lists: Ava and Ben are chiefs tied to their cars, Cy drives, Dee is tied to
+    E60."""
+
+    def __init__(self, tmp_path, chiefs=True):
+        super().__init__(tmp_path)
+        self.r.scene = self.f.following = True
+        self.cars.chiefs = chiefs
+        self.f.put_on = self.cars.put
+        self.cad.driver_lists = True
+        for name, email in (("Cy Sample", CY), ("Dee Sample", DEE)):
+            add(self.cad, name, email)
+        with self.cad.store.tx() as db:
+            db.execute("UPDATE operators SET rank = 'lt' WHERE email IN (?, ?)", (CY, DEE))
+        self.cy, self.dee = str(person(self.cad, CY)), str(person(self.cad, DEE))
+
+    def with_rig(self, inc, who=None, phone=PC, unit="E60", **kw):
+        return self.answer(inc, who=who or self.cy, phone=phone, unit=unit, **kw)
+
+    def near_call(self, who=None, phone=PC, north=500.0, turn=True):
+        self.clock.t += 10
+        lat, lon = self.home
+        got = self.f.take(who or self.cy, phone, {"lat": lat + north / 111_000, "lon": lon, "at": self.clock.t})
+        if turn:
+            self.turn()
+        return got
+
+    def there(self, who=None, phone=PC, inc=None):
+        self.yes(who or self.cy, phone)
+        self.with_rig(inc, who=who, phone=phone)
+        return self.near_call(who, phone)
+
+
+def empty(hub):
+    return a_call(hub)
+
+
+@pytest.mark.parametrize("chiefs", [True, False])
+def test_with_the_rig_puts_it_on_once_the_phone_is_in_it(tmp_path, chiefs):
+    hub = All(tmp_path, chiefs)
+    inc = empty(hub)
+    hub.yes(hub.cy, PC)
+    hub.with_rig(inc)
+    assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy)["state"] == "waiting"
+    hub.near_call(turn=False)                                       # put(): no turn needed
+    a = hub.on(inc, "E60")
+    assert a and hub.only(a["id"]) and status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute")
+    hub.turn()
+    assert hub.mine(inc, hub.cy) == {"id": str(uid(hub.cad, "E60")), "name": "E60", "state": "on"}
+    assert not hub.rows()                                           # nobody's car
+
+
+@pytest.mark.parametrize("how", ["far", "no location"])
+def test_with_the_rig_from_far_or_without_location_puts_nothing_on(tmp_path, how):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    if how == "far":
+        hub.yes(hub.cy, PC)
+    hub.with_rig(inc)
+    if how == "far":
+        hub.near_call(north=40_000)
+    assert hub.on(inc, "E60") is None
+    assert hub.mine(inc, hub.cy) == {"id": str(uid(hub.cad, "E60")), "name": "E60", "state": "not_put",
+                                     "why": "no_location"}
+
+
+def test_only_who_may_be_asked_about_a_rig_puts_one_on(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rank = '' WHERE email = ?", (CY,))
+    hub.there(inc=inc)
+    assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy) is None
+
+
+def test_chief_cars_off_has_no_cars_and_a_station_pick_writes_nothing(tmp_path):
+    hub = All(tmp_path, chiefs=False)
+    inc = going(hub)                                                # Ava, to the scene, in no rig
+    assert not hub.rows() and hub.mine(inc) is None
+    assert not hub.cars.is_car("2391") and hub.cars.car_of("ava@example.org") is None
+    hub.yes(hub.cy, PC)
+    hub.with_rig(inc, to="station")
+    assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy) is None
+
+
+def test_a_chiefs_own_car_behaves_as_before_and_with_the_rig_takes_the_rig_instead(tmp_path):
+    hub = All(tmp_path)
+    inc = going(hub)
+    assert hub.on(inc) and hub.mine(inc)["state"] == "on"
+    hub.answer(inc, unit="E60")                                     # "with the rig": their car comes off
+    hub.near_call(hub.ava, P1)
+    assert hub.on(inc) is None and hub.on(inc, "E60")
+    hub.answer(inc)                                                 # plain "to scene" again
+    assert hub.on(inc) and hub.on(inc, "E60") is None
+
+
+def two_in_it(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.there(inc=inc)
+    hub.there(hub.ben, PB, inc=inc)
+    assert hub.on(inc, "E60")
+    return hub, inc
+
+
+@pytest.mark.parametrize("first", ["cy", "ben"])
+def test_two_in_one_rig_and_one_changes_the_rig_stays(tmp_path, first):
+    hub, inc = two_in_it(tmp_path)
+    who = [(hub.cy, PC), (hub.ben, PB)]
+    one, other_ = who if first == "cy" else who[::-1]
+    hub.answer(inc, who=one[0], phone=one[1], status="not_coming")
+    assert hub.on(inc, "E60")
+    hub.answer(inc, who=other_[0], phone=other_[1], status="not_coming")
+    assert hub.on(inc, "E60") is None
+
+
+def test_a_drivers_pick_to_the_station_holds_it_too(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.there(inc=inc)
+    hub.answer(inc, to="station", unit="E60", who=hub.dee, phone=PD)
+    hub.answer(inc, who=hub.cy, phone=PC, status="not_coming")
+    assert hub.on(inc, "E60")
+
+
+def test_not_in_the_rig_takes_it_off_and_it_stays_off(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.there(inc=inc)
+    hub.f.say(hub.cy, PC, False)
+    assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy)["state"] == "off"
+    hub.turn()
+    hub.clock.t += 30
+    hub.turn()
+    assert hub.on(inc, "E60") is None
+
+
+def test_not_in_the_rig_leaves_it_for_the_other_one_and_the_last_takes_it(tmp_path):
+    hub, inc = two_in_it(tmp_path)
+    hub.f.say(hub.cy, PC, False)                                    # (the one who put it on)
+    hub.turn()
+    assert hub.on(inc, "E60")
+    hub.f.say(hub.ben, PB, False)
+    assert hub.on(inc, "E60") is None
+
+
+def test_take_off_never_takes_what_the_board_confirmed(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.there(inc=inc)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.f.say(hub.cy, PC, False)
+    assert hub.on(inc, "E60")
+
+
+def test_scene_rigs_go_by_the_driver_list(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+
+    def offered():
+        choice = hub.r.responders(inc["id"], hub.cy, PC)["rig_choice"]
+        return {r["name"] for r in choice["scene_rigs"]}, choice.get("from_list")
+
+    assert offered()[0] >= {"E60", "L31"} and offered()[1] is None
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = 'E60' WHERE email = ?", (CY,))
+    assert offered() == ({"E60"}, True)
+
+
+def tied(tmp_path):
+    hub = All(tmp_path)
+    post(hub.cad, action="tie", id=person(hub.cad, DEE), unit="E60")
+    hub.cad.rigs.choose_phone(DEE, PD)
+    return hub
+
+
+def place(hub, north=500.0):
+    hub.clock.t += 10
+    lat, lon = hub.home
+    return hub.cad.rigs.take({"lat": lat + north / 111_000, "lon": lon, "at": hub.clock.t}, DEE, PD)
+
+
+def test_a_tied_phone_with_the_rig_is_the_rig_and_puts_it_on(tmp_path):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    assert not hub.cad.rigs.sharing("E60").on
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    assert hub.cad.rigs.sharing("E60").on and hub.mine(inc, hub.dee)["state"] == "waiting"
+    place(hub)
+    assert hub.on(inc, "E60") and "E60" in hub.cad.rigs.positions()
+    hub.turn()
+    assert hub.mine(inc, hub.dee)["state"] == "on"
+
+
+@pytest.mark.parametrize("how", ["far", "other phone", "late"])
+def test_a_tied_phone_that_cannot_be_in_it_puts_nothing_on(tmp_path, how):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    hub.with_rig(inc, who=hub.dee, phone="phone-dee-2" if how == "other phone" else PD)
+    if how == "late":
+        hub.clock.t += 200
+    assert hub.cad.rigs.sharing("E60").on == (how == "far")        # only the chosen phone's fresh tap shares
+    with pytest.raises(rig.FixRefused):
+        place(hub, 40_000 if how == "far" else 500)
+    assert hub.on(inc, "E60") is None and "E60" not in hub.cad.rigs.positions()
+
+
+def test_a_tied_rig_put_on_another_call_takes_the_answer_with_it(tmp_path):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    place(hub)
+    hub.clock.t += 60
+    new = other(hub, "E60")
+    hub.f.follow_rigs()
+    listed = {i["person"]["id"]: i for i in hub.r.responders(new["id"], hub.dee, PD)["items"]}
+    mine = listed[hub.dee]
+    assert (mine["status"], mine["to"], mine["rig"]["name"], mine["by_hub"]) == ("responding", "scene", "E60", True)
+    assert hub.dee not in {i["person"]["id"] for i in hub.r.responders(inc["id"], hub.dee, PD)["items"]}
+    hub.cad.rigs.not_in_rig(DEE, PD)
+    hub.f.tied_out(DEE, "E60")
+    assert hub.dee not in {i["person"]["id"] for i in hub.r.responders(new["id"], hub.dee, PD)["items"]}
+
+
+@pytest.mark.parametrize("flags", [{"rig_follow": True}, {"chief_cars": True}, {}])
+def test_what_each_flag_wires(tmp_path, flags):
+    cad, _ = make(tmp_path, tie=False)
+    stop = threading.Event()
+    stop.set()                                                   # its thread ends at once
+    app = SimpleNamespace(mdb=MonitorDb(tmp_path / "hub.sqlite"), cad=cad, _stopping=stop)
+    on = {"responders": True, "rig_choice": True, "response_location": True, **flags}
+    service = make_responders(SimpleNamespace(cloud_role="hub"), app, Switches(lambda: True, lambda: on),
+                              log=lambda m: None)
+    assert (service.cars is not None) == bool(flags)
+    assert (cad.follow.put_on is not None) == ("rig_follow" in flags)
+    assert service.cars is None or service.cars.chiefs == ("chief_cars" in flags)
+
+
+def test_answering_with_the_same_rig_again_keeps_it_on(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.there(inc=inc)
+    a = hub.on(inc, "E60")
+    hub.answer(inc, who=hub.cy, phone=PC, unit="E60", eta_s=300)
+    hub.turn()
+    assert hub.on(inc, "E60")["id"] == a["id"]
+
+
+def test_not_in_the_rig_from_a_tied_phone_takes_it_off(tmp_path):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    hub.with_rig(inc, who=hub.dee, phone=PD)
+    place(hub)
+    assert hub.on(inc, "E60")
+    v1 = V1(switches=Switches(lambda: True, lambda: {"rigs": True, "reads": True, "responders": True,
+                                                     "rig_choice": True, "response_location": True}),
+            cad=hub.cad, resolver=lambda h: Principal(PD, DEE), limits=Limits(clock=lambda: 1.0), log=hub.log.append)
+    status, out, _, _ = v1.respond("PUT", "/api/v1/me/rig/phone", "", {}, read=lambda n: b'{"in_rig": false}')
+    assert status == 200, out
+    assert hub.on(inc, "E60") is None

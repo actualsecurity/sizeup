@@ -84,6 +84,7 @@ class Follow:
 
     def __init__(self, responders, cad):
         self.responders, self.cad, self.rigs = responders, cad, cad.rigs
+        self.cars = None                               # chiefcars.ChiefCars, with `chief_cars`
         self._lock = threading.RLock()                 # the writes: a fix, a tap, a yes or no, one at a time
         self._mem = threading.Lock()                   # the places: never held over a database read
         self._here: dict[tuple[str, str], tuple[dict, float]] = {}      # (person, device) -> (fix, when it arrived)
@@ -136,7 +137,17 @@ class Follow:
         r = self.cad.store.one("SELECT email FROM operators WHERE id = ? AND active = 1", (person,))
         return (r["email"] or "").strip().lower() if r else ""
 
+    def car_tie(self, person: str) -> bool:
+        """Is this person tied to a chief's car, with `chief_cars` on: they are asked about location too."""
+        return self.cars is not None and self.cars.car_of(self._email(person)) is not None
+
+    def over_tie(self, person: str, device: str) -> bool:
+        """A chief who picked a rig: while that pick shares, this phone goes by it, not by their car's tie."""
+        return self.car_tie(person) and self._stand(person, device) is not None
+
     def _asked(self, person: str) -> bool:
+        if self.car_tie(person):
+            return True
         email = self._email(person)
         return bool(email) and self.rigs.unit_of(email) is None and self.responders.rigs is not None \
             and self.responders.rigs.may(person)
@@ -379,11 +390,17 @@ class Follow:
             if on:
                 if self._asked(person) and (self._consent((person, device)) or ("off",))[0] != "on":
                     self._write((put, (person, device, "on", now)))
+                    self._cars_changed()
                 return
             self._write((put, (person, device, "off", now)),
                         ("UPDATE responder_rig_sharing SET sharing = 'off', acted_at = ? WHERE person = ?", (now, person)),
                         ("DELETE FROM responder_follow WHERE person = ?", (person,)))
             self._drop(lambda who: who[0] == person)
+            self._cars_changed()
+
+    def _cars_changed(self) -> None:
+        if self.cars is not None:
+            self.cars.refresh()
 
     def my_rig(self, person: str, device: str) -> dict | None:
         st = self._stand(person, device)
@@ -544,6 +561,103 @@ class Follow:
             return True
         return False
 
+    # -- tied phones (#1401) --------------------------------------------------------------------------------------
+
+    def tied_tap(self, unit: str) -> dict | None:
+        """A tied person's "Responding with the rig" for their own rig, from its chosen phone, tapped just now:
+        {person, unit_id, incident, acted_at}. Until that phone's first place it shares for this alone."""
+        if not self.following or not self.rigs.enabled():
+            return None
+        for person, pick in self.picks().items():
+            if pick["to"] != "scene" or self.cad.clock() - pick["acted_at"] > rig.FOLLOW_ANSWER_S:
+                continue
+            u = self._unit(pick["rig"])
+            if u is None or u["name"] != unit or self.rigs.unit_of(self._email(person)) != unit \
+                    or self.rigs.phone_of(unit) != pick["device"] or self._said_no(person, u["id"], pick["incident"]):
+                continue
+            return {**pick, "person": person, "unit_id": u["id"]}
+        return None
+
+    def _tie(self, person: str) -> tuple[str, str, str] | None:
+        """(unit name, chosen phone, "not in the rig" said on) of a tied person."""
+        email = self._email(person)
+        unit = self.rigs.unit_of(email) if email else None
+        t = self.rigs._tied().get(unit) if unit else None
+        return (unit, t[1], t[2]) if t and t[0] == email else None
+
+    def not_in(self, person: str, unit: int, incident: int) -> bool:
+        """Has this person said they aren't in that rig (on this call, or for a tie since it last moved on)?"""
+        tie = self._tie(person)
+        u = self._unit(str(unit))
+        return self._said_no(person, unit, incident) \
+            or bool(tie and u and tie[0] == u["name"] and tie[2] and not self.rigs._moved_on(unit, int(tie[2])))
+
+    def in_rig(self, person: str, device: str, unit: int) -> str:
+        """For "with the rig": "in" this phone is in that rig, "wait" it may yet be, "no" it can't be (location not
+        allowed, too far, no place in time, not in the rig, or another rig's phone)."""
+        tie = self._tie(person)
+        u = self._unit(str(unit))
+        if tie and u and tie[0] == u["name"]:
+            r = self.rigs._row(self._email(person))
+            if tie[1] != device or r is None or tie[2]:
+                return "no"
+            # (a mark made just now counts before the put: a unit on no call has no share for it to have held in)
+            mark = self.rigs._marks().get(str(u["id"])) or {}
+            fresh = (mark.get("counts") is True and (mark.get("who"), mark.get("device")) == (r["id"], device)
+                     and self.cad.clock() - mark.get("at", 0.0) <= rig.FOLLOW_ANSWER_S)
+            return "in" if fresh or self.rigs._counting(u["name"], self._email(person), device) else "wait"
+        st = self._stand(person, device)
+        if st is None or st.unit["id"] != unit or not st.share:
+            return "no"
+        return "in" if st.phase == "in_rig" else "wait"
+
+    def tied_out(self, email: str, unit: str) -> None:
+        """A tied person's "Not in the rig": the answer the hub made goes, and what the app put on."""
+        if not self.following or not self.responders.mdb.may_write():
+            return
+        row = self.rigs._row(email)
+        u = next((x for x in self.cad.store.units() if x["name"] == unit), None)
+        if row is None or u is None:
+            return
+        person = str(row["id"])
+        with self._lock:
+            calls = {p["incident"] for who, p in self.picks().items() if who == person}
+            a = self._latest(u["id"])
+            for iid in calls | ({a["incident_id"]} if a else set()):
+                if self.cars is not None:
+                    self.cars.take_off(person, iid)
+                self.responders.hub_leave(person, iid, str(u["id"]), arrived=False, only_hub=True)
+
+    def _latest(self, unit_id: int) -> dict | None:
+        """The call a unit was last put on and is still on; one only assumed doesn't count."""
+        return self.cad.store.one(
+            f"SELECT a.incident_id, a.assigned_at FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL AND "
+            f"NOT {assumed('a')} ORDER BY a.assigned_at DESC, a.id DESC LIMIT 1", (unit_id,))
+
+    def _along_tied(self) -> None:
+        """A tied phone that counts as its rig, and the rig put on another call: their answer goes with it."""
+        for name, (email, phone, out) in self.rigs._tied().items():
+            row = self.rigs._row(email) if phone and not out else None
+            u = next((x for x in self.cad.store.units() if x["name"] == name), None) if row else None
+            if u is None or self.rigs._is_car(name):
+                continue
+            mark = self.rigs._mark(name, row["id"], phone)
+            if not mark or mark.get("counts") is not True:
+                continue
+            was = mark.get("on") or mark.get("call") or mark.get("at")   # (at: on no call when it began to count)
+            a = self._latest(u["id"])
+            if a is None or was is None or a["assigned_at"] <= was:
+                continue
+            old = self.cad.store.one("SELECT incident_id, onscene_at FROM assignments WHERE unit_id = ? AND "
+                                     "assigned_at = ?", (u["id"], was))
+            person = str(row["id"])
+            if old is None or a["incident_id"] not in self._family(old["incident_id"]):
+                if old is not None:
+                    self.responders.hub_leave(person, old["incident_id"], str(u["id"]),
+                                              arrived=old["onscene_at"] is not None)
+                self.responders.hub_answer(person, a["incident_id"], {"id": str(u["id"]), "name": name})
+            self.rigs._mark_put(u["id"], {**mark, "on": a["assigned_at"]})
+
     # -- taken along (#1401) --------------------------------------------------------------------------------------
 
     def follow_rigs(self, only: tuple | None = None) -> None:
@@ -558,13 +672,13 @@ class Follow:
                 st = self._stand(person, device)
                 if st is not None and st.share and st.phase == "in_rig":
                     self._along((person, device), st)
+            if only is None and self.cad.may_write():       # (what was followed is noted in the CAD)
+                self._along_tied()
 
     def _along(self, key, st: Stand) -> None:
         person, unit, mark = key[0], st.unit, st.mark
         since = mark.get("moved_at", mark["at"])
-        a = self.cad.store.one(
-            f"SELECT a.incident_id, a.assigned_at FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL AND "
-            f"NOT {assumed('a')} ORDER BY a.assigned_at DESC, a.id DESC LIMIT 1", (unit["id"],))
+        a = self._latest(unit["id"])
         ours = self._family(mark["call"])
         to = (a["incident_id"], a["assigned_at"]) if a and a["assigned_at"] > since and a["incident_id"] not in ours \
             else None
@@ -634,6 +748,8 @@ class Follow:
                 self._write(*writes)
                 self._drop(lambda who: who[0] == person)
                 if self.following:
+                    if self.cars is not None:              # what the app put on for them comes off
+                        self.cars.take_off(person, st.incident)
                     self.responders.hub_leave(person, st.incident, str(st.unit["id"]), arrived=False, only_hub=True)
                 return
             self._write(*(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",
@@ -736,7 +852,7 @@ class Follow:
 
     def people(self) -> list[dict]:
         """Who is on the way (with where, away from every firehouse of ours) or at one (never where)."""
-        if not self.cad.may_write():
+        if not self._here or not self.cad.may_write():     # (no place held: nothing read; a console's map asks often)
             return []
         now, known, out = self.cad.clock(), self.responders.people.active(), []
         ours = [f["ll"] for f in self.cad.firehouses]
@@ -767,6 +883,7 @@ class Follow:
             if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ?", (device,)):
                 self._write(("DELETE FROM responder_rig_sharing WHERE device = ?", (device,)),
                             ("DELETE FROM responder_follow WHERE device = ?", (device,)))
+                self._cars_changed()
 
     def turn(self) -> None:
         """Now and then: places and marks whose share has ended go, whether or not anyone looks."""
