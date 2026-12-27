@@ -341,8 +341,10 @@ def test_amazon_transcribe_first_asks_a_gpu_for_the_second(hubs):
         assert h.settled()
         (card,) = h.cards()
         assert card["address"].startswith("412 Sample Rd") and h.the_page().raw == RIGHT
-        assert {(r["role"], r["engine"]) for r in h.app.stt_runs.of("pg1")} >= {("text", "aws"),
-                                                                              ("second", "gpu-worker")}
+        # (the first reading's run is written after its text is on the page, so it can land after the second's)
+        def runs():
+            return {(r["role"], r["engine"]) for r in h.app.stt_runs.of("pg1")}
+        assert wait(lambda: runs() >= {("text", "aws"), ("second", "gpu-worker")}, 10), runs()
     finally:
         if w is not None:
             w.close()

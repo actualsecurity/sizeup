@@ -134,8 +134,33 @@ def with_rev(obj: dict) -> dict:
     return {**obj, "rev": rev_of(obj)}
 
 
-def _assignment(a: dict) -> dict:
+# the lists' codes an incident (or an earlier call) carries, each with the list that names it
+NAMED = {"type": "event_types", "subtype": "event_subtypes", "disposition": "dispositions",
+         "received_via": "received_via"}
+
+
+def _names(row: dict, lists, *fields: str) -> dict:
+    """{<field>_name} for those of these codes that have a name now (Settings > Lists): no key for the others. lists:
+    the CAD's lists as they are now; None: no names."""
+    if lists is None:
+        return {}
+    return {f"{f}_name": n for f in fields if (n := lists.name_if_any(NAMED[f], row.get(f)))}
+
+
+def _status(lists, code: str, unit: str) -> dict:
+    """{status_name, status_role} of a unit's status, as the console words it for that unit; nothing for a code the
+    lists don't have. status_role "": a status with no role."""
+    if lists is None or not code:
+        return {}
+    name = lists.label(code, unit)
+    if name == code and not lists.name_if_any("unit_statuses", code):
+        return {}
+    return {"status_name": name, "status_role": lists.role(code)}
+
+
+def _assignment(a: dict, lists=None) -> dict:
     return {"unit_id": sid(a.get("unit_id")), "name": a.get("name") or "", "status": a.get("status") or "",
+            **_status(lists, a.get("status") or "", a.get("name") or ""),
             "dispatched_at": a.get("dispatched_at"), "enroute_at": a.get("enroute_at"),
             "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at"), **_assumed(a)}
 
@@ -156,9 +181,11 @@ def _notices(i: dict) -> dict:
     return out
 
 
-def incident_summary(i: dict) -> dict:
-    """What a list or the snapshot shows of an incident (no rev yet). notice (#1349): the store's, left out when false."""
-    return {**({"notice": True} if i.get("notice") else {}),
+def incident_summary(i: dict, lists=None) -> dict:
+    """What a list or the snapshot shows of an incident (no rev yet). notice (#1349): the store's, left out when false.
+    lists: the CAD's, for the names beside the codes."""
+    return {**_names(i, lists, *NAMED),
+            **({"notice": True} if i.get("notice") else {}),
             **({"acknowledged": i["acknowledged"]} if i.get("notice") and i.get("acknowledged") else {}),
             **_notices(i), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
             "subtype": i.get("subtype") or "", "emergency": bool(i.get("emergency")),
@@ -171,7 +198,7 @@ def incident_summary(i: dict) -> dict:
             # moves with the chronology (a note adds an event): the change log hashes this summary, which shows
             # nothing of the events themselves. The largest id, not a count: the detail carries only the last 300 events.
             "last_event_id": max((e["id"] for e in i.get("events") or [] if e.get("id") is not None), default=None),
-            "units": [_assignment(a) for a in i.get("assignments") or []]}
+            "units": [_assignment(a, lists) for a in i.get("assignments") or []]}
 
 
 def detail_facts(full: dict) -> dict:
@@ -197,13 +224,13 @@ def call_pages(pages: list[dict]) -> list[dict]:
     return [{**p, "text": scrub(p["text"]), "incident_id": sid(p["incident_id"])} for p in pages]
 
 
-def incident_revs(i: dict, radio: str, pages: list | None = None) -> tuple[dict, str, str]:
+def incident_revs(i: dict, radio: str, pages: list | None = None, lists=None) -> tuple[dict, str, str]:
     """(an item of the lists and the snapshot with its rev, the rev of everything but the radio rows, the rows' own).
     i: store.incidents_lean(); radio: the hash of the call's radio rows as the detail returns them. The item's rev
     covers what GET /incidents/{id} returns of the call (not the premise and pre-plan notes), by the detail's own
     functions, so it moves when the detail does and not otherwise. Those parts are hashed, not sent. pages: the call's
     (call_pages): nesting, Separate and Merge change them without touching the call's own row."""
-    out = incident_summary(i)
+    out = incident_summary(i, lists)
     rest = rev_of({**out, **detail_facts(i), "_dispatches": [_dispatch(d) for d in (i.get("dispatches") or [])[-DISPATCH_MAX:]],
                    **({"_pages": call_pages(pages)} if pages else {})})
     return {**out, "rev": rev_of([rest, radio])}, rest, radio
@@ -275,10 +302,10 @@ def radio_rows(rows: list[dict], sees_context: bool) -> list[dict]:
 
 
 def incident_detail(full: dict, premise: list, preplan: list, radio: list, units=frozenset(),
-                    radio_ids=(), pages=None) -> dict:
+                    radio_ids=(), pages=None, lists=None) -> dict:
     """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet).
     units: the board's unit names; radio_ids: the call's alarms' (alarm_line)."""
-    out = incident_summary(full)
+    out = incident_summary(full, lists)
     out.update(detail_facts(full))
     out.update({
         "events": [_event(e, units, radio_ids) for e in (full.get("events") or [])[-EVENT_MAX:]],
@@ -295,11 +322,12 @@ def _hydrant(h: dict) -> dict:
             "flow_gpm": h.get("gpm"), "lay": h.get("lay"), "straight_ft": h["straight_ft"], "lat": h["lat"], "lon": h["lon"]}
 
 
-def _past_call(r: dict) -> dict:
+def _past_call(r: dict, lists=None) -> dict:
     """An earlier call at the building: what it was and how it ended, never who called, what was said or the address."""
     return {"incident_id": sid(r["id"]), "number": r.get("number"), "created_at": r.get("created_at"),
             "type": r.get("type") or "", "subtype": r.get("subtype") or "", "disposition": scrub(r.get("disposition")),
-            "status": r.get("status") or "", "units": list(r.get("units") or [])}
+            "status": r.get("status") or "", "units": list(r.get("units") or []),
+            **_names(r, lists, "type", "subtype", "disposition")}
 
 
 BUILDING = ("at_point", "height_ft", "height_as_of", "year_built", "living_area_sqft", "style", "use_code", "heat", "fuel",
@@ -319,22 +347,23 @@ def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
                if placed else {})}
 
 
-def _around(parts: dict) -> dict:
+def _around(parts: dict, lists=None) -> dict:
     """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
     or could not be read (the caller's `failed`): never an empty one."""
     water, building, past = parts["hydrants"], parts["building"], parts["history"]
     return {"hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
             "building": building and {k: building[k] for k in BUILDING},
             "history": past and {
-                "total": past["total"], "recent": [_past_call(r) for r in past["recent"]],
+                "total": past["total"], "recent": [_past_call(r, lists) for r in past["recent"]],
                 "past_year": {"total": past["year"]["n"], "false_alarms": past["false_alarms"]["n"],
-                              "by_type": [{"type": t["type"], "total": t["n"]} for t in past["year"]["by_type"]]}}}
+                              "by_type": [{"type": t["type"], "total": t["n"], **_names(t, lists, "type")}
+                                          for t in past["year"]["by_type"]]}}}
 
 
-def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
+def size_up(inc: dict, parts: dict, failed: list[str], lists=None) -> dict:
     """What is around a call (no rev yet)."""
     documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
-    return {"incident_id": sid(inc["id"]), **_around(parts), **documents, "failed": failed}
+    return {"incident_id": sid(inc["id"]), **_around(parts, lists), **documents, "failed": failed}
 
 
 def place(p: dict, pid: str) -> dict:
@@ -343,10 +372,10 @@ def place(p: dict, pid: str) -> dict:
 
 
 def place_size_up(found: dict, premise: list | None, preplan: list | None, parts: dict, failed: list[str],
-                  more: dict) -> dict:
+                  more: dict, lists=None) -> dict:
     """A place's notes, points and surroundings (no rev yet). premise / preplan: null when they could not be read."""
     return {"place": found, "premise": None if premise is None else [_premise(n) for n in premise],
-            "preplan": None if preplan is None else [_preplan(p) for p in preplan], **_around(parts), **more,
+            "preplan": None if preplan is None else [_preplan(p) for p in preplan], **_around(parts, lists), **more,
             "failed": failed}
 
 
@@ -366,7 +395,8 @@ def unit(u: dict, lists) -> dict:
             "spare": bool(u.get("spare")), "mutual_aid": bool(u.get("mutual_aid")),
             "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"), **_assumed(u),
             "state": UNIT_STATES.get(lists.role(u.get("status") or ""), "other"),
-            "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board"))}
+            "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board")),
+            **({"status_role": lists.role(u["status"])} if lists.name_if_any("unit_statuses", u.get("status")) else {})}
 
 
 def alarm(a: dict, state: str) -> dict:

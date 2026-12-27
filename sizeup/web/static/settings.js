@@ -2877,12 +2877,15 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
   if (p.quals.length) access.append(quals);
 }
 
-// Driver list (#1393): the rigs this person drives, a tick a unit; only admins are sent it. One listed that can't be
+// Drivers lists (#1393): the rigs this person is on the drivers list for, a tick a unit; only admins are sent it. One listed that can't be
 // offered now (retired, say) stays, marked, until unticked.
 function sDriverList(o, who, change, keyed) {
   const d = S.data.driver_lists, listed = () => S.data.driver_lists.lists[o.id] || [];
   const mine = listed(), set = el("fieldset", "s-quals s-drives");
-  set.append(el("legend", "", mine.length && !mine.some((u) => d.units.includes(u)) ? "Drives · nothing to offer" : "Drives"));
+  const legend = el("legend", "", "Rigs this user is on the drivers list for"
+    + (mine.length && !mine.some((u) => d.units.includes(u)) ? " · nothing to offer" : ""));
+  legend.title = "Select each one. \"To the station\" in the app offers only these; with none selected, all of them.";
+  set.append(legend);
   for (const unit of [...d.units, ...mine.filter((u) => !d.units.includes(u))]) {
     const [label, box] = sCheck(d.units.includes(unit) ? unit : `${unit} (not offered)`, mine.includes(unit));
     box.value = unit;
