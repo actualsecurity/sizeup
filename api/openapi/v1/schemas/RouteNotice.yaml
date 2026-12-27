@@ -1,0 +1,16 @@
+type: object
+description: >
+  A street notice (a road closed) that lies on the likely route of a rig going to this event (docs/mobile-api.md, "A
+  street notice").
+required: [incident_id, title, until_at, open_ended, units]
+properties:
+  incident_id: {type: string, description: "The notice: GET /api/v1/incidents/{incident_id}."}
+  title: {type: string, description: "Road closed until 18:00."}
+  until_at: {type: [number, "null"], description: "Hub clock. Null with open_ended true."}
+  open_ended: {type: boolean}
+  place: {type: string, description: "Where it is, in a few words: Example St at Sample Rd. Left out when it is not known."}
+  units:
+    type: array
+    minItems: 1
+    items: {type: string}
+    description: "The rigs whose likely route it is on, by board code, as in units and the rig choice. Show it only to a person whose rig is one of them."

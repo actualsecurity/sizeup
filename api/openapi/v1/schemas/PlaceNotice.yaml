@@ -1,8 +1,13 @@
 type: object
-description: A notice that is up at the same building as this event.
+description: A notice that is up at the same building as this event, or on the same street.
 required: [incident_id, title, until_at, open_ended]
 properties:
   incident_id: {type: string, description: "The notice: GET /api/v1/incidents/{incident_id}."}
   title: {type: string, description: "Alarm offline until 18:00."}
   until_at: {type: [number, "null"], description: "Hub clock. Null with open_ended true."}
   open_ended: {type: boolean}
+  why:
+    type: string
+    enum: [building, street]
+    description: "building: at the same building. street: a street notice (a road closed) on this event's street. Left out: building."
+  place: {type: string, description: "Where it is, in a few words: Example St at Sample Rd. Left out at the same building, or when it is not known."}
