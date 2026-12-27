@@ -1875,8 +1875,9 @@ class Store:
                             operator)
         return self.incident(iid)
 
-    def accept(self, iid: int, operator: str = "") -> dict:
-        """A queued page accepted: numbered; a call goes to PENDING EVENTS to be dispatched, a notice to its own list."""
+    def accept(self, iid: int, operator: str = "", also=None) -> dict:
+        """A queued page accepted: numbered; a call goes to PENDING EVENTS to be dispatched, a notice to its own list.
+        also(db, iid): written with it (AutoDispatch.note_early; never raises)."""
         inc = self.incident(iid)
         if inc["status"] != "queued":
             raise CadError(f"Event {inc['status']}: not a page")
@@ -1890,6 +1891,8 @@ class Store:
             self._event(db, iid, "accepted", f"Accepted as {number}: event created "
                         f"({kind}): {self.lists.type_label(inc['type'], inc['subtype'])}",
                         operator, at=now)
+            if also is not None:
+                also(db, iid)
         return self.incident(iid)
 
     def _merged(self, db, iid: int, into: int, now: float) -> None:

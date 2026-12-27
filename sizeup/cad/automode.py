@@ -5,12 +5,15 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                dispatching). Dispatchers and admins switch it (POST /api/cad/dispatch-mode); each switch is a Settings
                audit row (section "dispatch", key "dispatch_mode", who: the Access identity) and a log line. Kept in
                settings_overrides (section "dispatch_mode", key "mode", with who set it last; not set: the default)
-    tracked    an incident the feed reported while queued in 60 Control mode (auto_incidents.tracked_at). One first
-               reported in PCFD mode, or already accepted when the feed's first report came (an incident from before
-               this code, a page a person took in first), stays manual for good: that report is only its baseline. A
-               switch affects only what comes after it: every feed report is remembered as processed (auto_incidents.
-               seen, with whose report it was: seen_src) in either mode, and automation applies only the change from
-               the last report processed, so nothing reported while in PCFD mode is replayed after switching back.
+    tracked    an incident the feed reported while queued in 60 Control mode (auto_incidents.tracked_at), or a 60
+               Control page a person accepted in 60 Control mode before the feed's first report (auto_early; #1385),
+               when that report shows the call open and recent, no mode switch came since the event was made and it is
+               not "possibly the same as" an open one. Any other first reported in PCFD mode or already accepted (an
+               incident from before this code, one a person typed in: theirs, with no page or feed behind it) stays
+               manual for good: that report is only its baseline. A switch affects only what comes after it: every
+               feed report is remembered as processed (auto_incidents.seen, with whose report it was: seen_src) in either mode,
+               and automation applies only the change from the last report processed, so nothing reported while in PCFD mode
+               is replayed after switching back.
                When another feed's report starts to rule the incident, its times and statuses become the baseline (not
                replayed); its listed units are still dispatched and its in service still closes the call
     60 Control (a tracked incident, while in 60 Control mode):
@@ -59,9 +62,9 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                on that unit's own identified rig (the transmission's rig is that unit, and it isn't 60 Control's), and
                only when exactly one incident (tracked or not) is open and opened in the last ASSIGN_WINDOW_S, and
                that one is tracked
-      close    the feed's in_service (or closed): each unit the feed lists that no person marked is released (in
-               service, at that time; each release is its own undoable step), then the incident closes COMPLETE when
-               no unit is left on it. A unit a person put or kept on it, or one the feed doesn't list, keeps it open
+      close    the feed's in_service (or closed): each unit the feed lists that no person moved after that time is
+               released (in service, at that time; each release is its own undoable step), then the incident closes
+               COMPLETE when no unit is left on it. A unit a person moved since, or one the feed doesn't list, keeps it open
                with "County in service: close?" on the timeline (one click closes it); it closes by itself once those
                clear. Undoing the close puts back the units it and the in service released. Only a source whose report
                was seen OPEN here at least once (open_srcs: not closed, no in-service time, not first seen over
@@ -72,12 +75,22 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
       source   every automatic step is an auto_steps row with its source (county | radio) and its timeline entry; each
                (but accept) is undone with one click (POST /api/cad/incident/<id>/auto-undo {step}), which marks the
                unit (or the close) as a person's
+    released   (#1385; the rules in full: autorelease.py) a unit comes off by itself, each its own step with its undo, when
+               its own radio, another rig of ours or 60 Control by name says it goes back in service; when the county
+               gives its in-service time or takes it off the list (seen twice, 25 s apart; never from an empty list);
+               and, on a call that is mutual aid for us, when all mutual aid is sent back (mareturn.py) and it hasn't
+               arrived: one on location or staging is asked instead, "Mutual aid returned: release R40?". Also a unit a
+               person put on or moved: news newer than the person's last action on it wins, never older or repeated news
+    closed     without the county's in service too, COMPLETE, one undo: mutual aid for us 2 minutes after our last unit is
+               off, however it came off; our own call 10 minutes after the radio or the feed freed the last one, nothing
+               said on it since and no other department's unit on it. Not sure: "All units back: close?". Never with a
+               unit on it, one that had none of ours, one reopened by a person, a notice, a queued page or PCFD mode
     full dept  a full department call with no rig named: the department's rigs put on, assumed until something says
                they went (sizeup/cad/fulldept.py)
     manual     a person's change wins: a unit a person dispatched, attached, set a status on, returned or had a radio
                suggestion accepted for, on that incident (manual_edits field "unit:<code>", #304's table), and an
-               incident a person reopened ("close"), are left alone by automation from then on. A person can always
-               work the call by hand in either mode
+               incident a person reopened ("close"), are left alone by automation from then on, but for the unit's own
+               release later than that ("released"). A person can always work the call by hand in either mode
     PCFD       nothing automatic: feed incidents arrive queued (sources.py), as before
     by hand    a dispatch or an upgrade sent from this CAD (tones and voice: POST .../dispatch, .../upgrade) only in PCFD
                mode: in 60 Control mode the county dispatches, the page hides the Dispatch card and the server refuses
@@ -95,19 +108,24 @@ from string import ascii_uppercase
 
 import re
 
+from sizeup.cad.autorelease import ASK, TIMED, AutoRelease
 from sizeup.cad.fulldept import FullDept
+from sizeup.cad.mareturn import MaReturn
 from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
+from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, assumed
 
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
 SAID = {m: f"{who} is dispatching" for m, who in SHORT.items()}      # the app's words (#1398)
 DEFAULT = "60control"
+PAGE_SOURCE = "60 Control page"  # an event a page made (service.py _create_from_page)
 HAND_DISPATCH = "pcfd"            # the one mode a person dispatches in from this CAD
 NOT_HERE = "60 Control dispatching: switch to PCFD to dispatch"
 SECTION, KEY = "dispatch_mode", "mode"
 ASSIGN_WINDOW_S = 20 * 60.0
+JUST_S = 60.0                    # automation put it on this long ago: a person's "Add unit" raced it (add_heard)
 SOURCES = ("county", "radio")
 RANK = {"dispatched": 1, "enroute": 2, "onscene": 3}
 HINT_INTENTS = ("enroute", "onscene", "staging", "free", "quarters")
@@ -135,7 +153,7 @@ CREATE TABLE IF NOT EXISTS auto_steps (
   at REAL NOT NULL,                     -- when it happened: the feed's time, the tone time, the transmission's start
   made_at REAL NOT NULL,
   kind TEXT NOT NULL,                   -- accept | paged | assign | status | close | close? (a suggestion)
-  source TEXT NOT NULL,                 -- county | radio
+  source TEXT NOT NULL,                 -- county | radio | units (our units are all back: autorelease.py)
   unit TEXT NOT NULL DEFAULT '',
   unit_id INTEGER,
   prev TEXT NOT NULL DEFAULT '',        -- the unit's status before
@@ -153,6 +171,10 @@ CREATE TABLE IF NOT EXISTS auto_runs (         -- co-runs: one call run in two o
   ref TEXT NOT NULL,
   seen TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (incident_id, ref)
+);
+CREATE TABLE IF NOT EXISTS auto_early (        -- page events a person accepted in 60 Control mode before any feed
+  incident_id INTEGER PRIMARY KEY,              -- report: tracked when it comes (_early)
+  at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS auto_possibly (     -- incidents sources.py noted "possibly the same" (both ways)
   incident_id INTEGER NOT NULL,
@@ -188,6 +210,11 @@ class AutoDispatch:
             if "full_ok" not in have:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN full_ok INTEGER")
         self.full = FullDept(self)
+        self.ma = MaReturn(self)
+        self.rel = AutoRelease(self)
+        hints = getattr(cad, "hints", None)
+        if hints is not None:                            # a call's operating channel, for that call's units
+            hints.channel_units = self.rel.channel_units
 
     # -- the mode --------------------------------------------------------------------------------------------------
 
@@ -302,6 +329,17 @@ class AutoDispatch:
                 first = self._on_feed(iid)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        try:
+            with self._lock:
+                if self.mode() == "60control":
+                    self.ma.on_feed(iid)                 # all mutual aid sent back (mareturn.py)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: mutual aid returned: {type(e).__name__}")
+        try:
+            with self._lock:
+                self.rel.on_feed(iid)                    # a unit it no longer lists (autorelease.py)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: automatic release: {type(e).__name__}")
         self._note_reports(iid)                          # the creation's version of each report (fulldept.py)
         self.sweep()                                     # full department rigs (fulldept.py)
         if first:                                        # the radio log's backfill: after, outside the lock (M3)
@@ -322,10 +360,11 @@ class AutoDispatch:
             return False
         seen = json.dumps(data, separators=(",", ":"))
         if first:
-            if self.store.incident(iid)["status"] != "queued":
-                # already accepted when the feed's first report reached automation (an incident from before this
-                # code, or a page a person took in first): manual for good, what the feed says now is only the
-                # baseline, nothing applied (M1)
+            inc = self.store.incident(iid)
+            if inc["status"] != "queued" and not (auto and self._early(inc, data)):
+                # already accepted when the feed's first report reached automation, and not a page a person just took
+                # in under this code (_early): manual for good, what the feed says now is only the baseline, nothing
+                # applied (M1)
                 with self.store.tx() as db:
                     db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src) "
                                "VALUES (?, NULL, ?, ?)", (iid, seen, src))
@@ -352,6 +391,30 @@ class AutoDispatch:
         with self.store.tx() as db:
             db.execute("UPDATE auto_incidents SET seen = ?, seen_src = ? WHERE incident_id = ?", (seen, src, iid))
         return first
+
+    def _early(self, inc: dict, data: dict) -> bool:
+        """An accepted event at the feed's first report that is tracked all the same (#1385): a 60 Control page a person
+        accepted in 60 Control mode under this code (auto_early), no mode switch since it was made, still open, the
+        report open and about now, and not "possibly the same as" an open call. False on any doubt or fault."""
+        iid = inc["id"]
+        try:
+            since = self._row()
+            if (inc["source"] != PAGE_SOURCE or inc["status"] not in ("pending", "active")
+                    or not self.store.one("SELECT 1 AS x FROM auto_early WHERE incident_id = ?", (iid,))
+                    or (since and inc["created_at"] < since["updated_at"]) or self._possibly_open(iid) is not None
+                    or self._over(data)):
+                return False
+            times = data.get("times") or {}
+            disp = times.get("dispatched") or (min(times.values()) if times else None)
+            r = self.store.one("SELECT first_seen FROM source_reports WHERE incident_id = ? AND source != ? AND "
+                               "merged_into = '' ORDER BY rank, first_seen LIMIT 1", (iid, PAGING))
+            seen = min(self.clock(), float(r["first_seen"])) if r and r["first_seen"] is not None else self.clock()
+            if seen - inc["created_at"] > ASSIGN_WINDOW_S:
+                return False
+            return disp is None or (seen - disp <= ASSIGN_WINDOW_S and inc["created_at"] - disp <= ASSIGN_WINDOW_S)
+        except Exception as e:  # noqa: BLE001 - manual, as before
+            self.log(f"CAD: dispatch mode: {type(e).__name__}")
+            return False
 
     def _co_runs(self, iid: int, src: str) -> list[tuple[str, dict, str]]:
         """The live reports of one source on the incident: two or more only for one call run in two of our towns
@@ -396,7 +459,7 @@ class AutoDispatch:
         for r in self.store.q("SELECT u.id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
                               "WHERE a.incident_id = ? AND a.cleared_at IS NULL ORDER BY a.id", (iid,)):
             mine = [k for k in keys if ours.get(k, {}).get("id") == r["id"]]
-            if not mine or any(k in still for k in mine) or self._manual(iid, f"unit:{r['name']}"):
+            if not mine or any(k in still for k in mine) or not self.rel.after_person(iid, r["name"], t):
                 continue
             if self.store.lists.placeholder(r["name"]):
                 self.store.placeholder_off_call(iid, r["id"], op, f"{label} in service")
@@ -634,6 +697,52 @@ class AutoDispatch:
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
         self.sweep()
 
+    def note_early(self, db, iid: int) -> None:
+        """In the accept's own write (Store.accept), so neither a report that lands with it nor a restart comes between:
+        a page's event accepted by a person in 60 Control mode, no feed report yet: kept, for the one to come (_early).
+        Never raises (the accept stands)."""
+        try:
+            if self.mode() == "60control" and self._tracking(iid) is None \
+                    and self.store.incident(iid)["source"] == PAGE_SOURCE:
+                db.execute("INSERT OR IGNORE INTO auto_early (incident_id, at) VALUES (?, ?)", (iid, self.clock()))
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: dispatch mode: {type(e).__name__}")
+
+    def on_radio_text(self, tid: str) -> None:
+        """A transcript: 60 Control sending all mutual aid back (mareturn.py). Never raises."""
+        try:
+            with self._lock:
+                if self.mode() == "60control":
+                    self.ma.on_radio(tid)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: mutual aid returned: {type(e).__name__}")
+
+    def ma_return(self, iid: int, sid: int, release: bool, operator: str = "") -> dict:
+        """POST /api/cad/incident/<id>/ma-return: the offered release taken or dismissed."""
+        with self._lock:
+            out = self.ma.answer(iid, sid, release, operator)
+        if release:
+            self.recheck_close([iid])                    # the last unit off a call that waits to close (#311 N1)
+            self.cad.radiolog.units_soon(iid)
+            self.sweep()
+        return out
+
+    def just_put(self, iid: int, uid: int) -> bool:
+        """On this call since a moment ago by automation (never a person's): a person's "Add unit" made meanwhile is the
+        same thing said twice, not an error."""
+        return self.store.one("SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND "
+                              "a.cleared_at IS NULL AND a.assigned_at >= ? AND NOT EXISTS (SELECT 1 FROM hand_rigs h "
+                              "WHERE h.assignment_id = a.id)", (iid, uid, self.clock() - JUST_S)) is not None
+
+    def add_heard(self, iid: int, uid: int, status: str, operator: str) -> None:
+        """That "Add unit" (responding, on location) for a unit automation had just put on: the person's status, forward
+        only; theirs from now on."""
+        u = self.store.unit(uid)
+        if self._rank(status) > self._rank(u["status"]):
+            self.store.set_unit_status_on(uid, status, iid, operator, by=PERSON)
+        else:
+            self.store.assign(iid, [uid], operator, by=PERSON)      # already on: only firm, and a person's
+
     def _note_reports(self, iid: int) -> None:
         try:
             with self._lock:
@@ -642,13 +751,19 @@ class AutoDispatch:
             self.log(f"CAD: full department: {type(e).__name__}")
 
     def sweep(self) -> None:
-        """The full department rigs looked at again (fulldept.py): after anything that may change them, and on the
-        sources' ticker (no page yet; a restart). Never raises."""
+        """The full department rigs looked at again (fulldept.py), and the calls our units are all back from
+        (autorelease.py): after anything that may change them, and on the sources' ticker (no page yet; a restart; a
+        close that is due). Never raises."""
         try:
             with self._lock:
                 self.full.sweep()
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: full department: {type(e).__name__}")
+        try:
+            with self._lock:
+                self.rel.sweep()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: automatic close: {type(e).__name__}")
 
     def _ruler_changed(self, iid: int, data: dict, label: str, live: bool) -> None:
         """A new feed rules a tracked incident: queued, it is taken as any first report; pending or active, its listed
@@ -786,10 +901,12 @@ class AutoDispatch:
             self.store._event(db, iid, "auto", UPGRADED, op)
         return True
 
-    def _assign(self, iid: int, u: dict, t: float | None, op: str, verb: str, again: bool = False) -> bool:
+    def _assign(self, iid: int, u: dict, t: float | None, op: str, verb: str, again: bool = False,
+                sent: str = "") -> bool:
         """again: the feed newly lists it now (not a repeat): a department's placeholder released here before comes
         back only then, and only while none of its department's units has signed on there (an en route or on location
-        time, ever): units merely dispatched don't keep it off. Never after a person freed it (manual_edits)."""
+        time, ever): units merely dispatched don't keep it off. Never after a person freed it (manual_edits), but for
+        a rig of ours the county sends again (sent: autorelease.sent_again's word for it, when asked already)."""
         L = self.store.lists
         if self._notif_held(iid):
             return False                                 # a notification (non-emergency): never dispatched (_quiet)
@@ -799,12 +916,13 @@ class AutoDispatch:
             u = dict(u, incident_id=iid if self._on_here(iid, u["id"]) else None)
         if u["incident_id"] == iid and not ph:
             self.store.full_firm(iid, u["id"])           # listed or named: really on it
-        if self._manual(iid, f"unit:{u['name']}") or u["incident_id"] == iid:
+        sent = sent or (self.rel.sent_again(iid, u) if again else "")    # after its release (autorelease.py)
+        if (self._manual(iid, f"unit:{u['name']}") and not sent) or u["incident_id"] == iid:
             return u["incident_id"] == iid
         if ph and self.store.dept_signed_on(iid, u["name"]):
             return False                                 # its department's unit signed on here (ever): nothing to hold
         if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
-            if not (ph and again) and not self.store.full_dropped(iid, u["id"]):
+            if not (ph and again) and not sent and not self.store.full_dropped(iid, u["id"]):
                 # (a placeholder re-listed: dept_signed_on checked above; a rig the full department rule took off)
                 return False                             # was on it and cleared: never put back by automation (H1)
         page = op.startswith("Paging")
@@ -812,8 +930,10 @@ class AutoDispatch:
         if u["incident_id"] and (not u.get("assumed") or page and self.full.lent(iid, u["name"])):
             other = self.store.incident(u["incident_id"])
             if other["status"] in OPEN:
-                with self.store.tx() as db:
-                    self.store._event(db, iid, "auto", f"{u['name']} on {other['number'] or '#' + str(other['id'])}: not moved", op)
+                text = f"{u['name']} on {other['number'] or '#' + str(other['id'])}: not moved"
+                if not sent or not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND text = ?", (iid, text)):
+                    with self.store.tx() as db:          # (a list that flaps: said once)
+                        self.store._event(db, iid, "auto", text, op)
                 return False
         try:                                             # out of service: refused, a notice instead (sizeup/cad/oos.py)
             self.store.assign(iid, [u["id"]], op, verb=verb, by="page" if page else "county",
@@ -828,7 +948,7 @@ class AutoDispatch:
                 db.execute("UPDATE assignments SET dispatched_at = ? WHERE id = ?", (t, a["id"]))
                 self.store.dispatch_not_after_status(db, a["id"])
         self._step(iid, "assign", "county", f"{u['name']} {verb}", t or self.clock(), unit=u, prev=u["status"],
-                   status=L.status_for("dispatched"), col="dispatched_at", event_kind="status")
+                   status=L.status_for("dispatched"), col="dispatched_at", event_kind="status", ref=sent)
         return True
 
     def _code(self, intent: str) -> str:
@@ -844,7 +964,10 @@ class AutoDispatch:
         """A unit's status from the feed's time: only a unit on this incident now, forward only against this
         assignment's own times and its status (H1: never (re)assigns; a late time never undoes a later step)."""
         L = self.store.lists
-        if self._manual(iid, f"unit:{u['name']}"):
+
+        def person():                                    # a person's, but for its release after what they did
+            return not self.rel.after_person(iid, u["name"], t) if intent == "free" else self._manual(iid, f"unit:{u['name']}")
+        if person():
             return
         code = self._code(intent)
         if not code:
@@ -861,7 +984,7 @@ class AutoDispatch:
             return                                       # already there, or further along
         col = COLS.get(L.role(code), "")
         fresh = bool(col) and a.get(col) is None
-        if self._manual(iid, f"unit:{u['name']}"):
+        if person():
             return                                       # re-checked just before the write (L4)
         try:
             self.store.set_unit_status(u["id"], code, op, why=f"County {_hm(t)}", by=source,
@@ -877,8 +1000,8 @@ class AutoDispatch:
                           prev=u["status"], status=code, col=col if fresh else "", ref=ref, event_kind="status")
 
     def _close(self, iid: int, t: float, op: str, label: str, listed) -> None:
-        """The feed's incident in service (N1): every unit the feed lists that no person marked is released (in service,
-        undoable); the call closes when none is left on it. A unit a person put or kept there, or one the feed doesn't
+        """The feed's incident in service (N1): every unit the feed lists that no person moved since is released (in
+        service, undoable); the call closes when none is left on it. A unit a person moved later, or one the feed doesn't
         list, keeps it open with "close?" (shown on the incident and its queue card, one click closes it);
         recheck_close() closes it once those clear."""
         if self._manual(iid, "close"):
@@ -907,7 +1030,7 @@ class AutoDispatch:
                                                    prev=L.status_for("dispatched"), status=self.store.unit(r["id"])["status"],
                                                    ref="in_service"))
                 continue
-            if on_list and not self._manual(iid, f"unit:{r['name']}"):
+            if on_list:                                  # (one a person moved after that stays: _unit_step)
                 sid = self._unit_step(iid, self.store.unit(r["id"]), "free", t, op, "county", "in_service")
                 if sid:
                     released.append(sid)
@@ -927,9 +1050,9 @@ class AutoDispatch:
             "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL "
             + (f"AND NOT {assumed('a')} " if skip_assumed else "") + "ORDER BY a.id", (iid,))]
 
-    def _do_close(self, iid: int, t: float, op: str, label: str, released=()) -> None:
+    def _do_close(self, iid: int, t: float, op: str, label: str, released=(), source: str = "county", text: str = "") -> None:
         """Closed; the step remembers the units the close released and those this in service released (released: their
-        steps), so one undo of the close puts them all back (round 3)."""
+        steps), so one undo of the close puts them all back (round 3). source, text: a timer's (autorelease.py)."""
         if self._manual(iid, "close") or self._hydrants_hold(iid, t, op, label):
             return
         codes = self.store.lists.disposition_codes
@@ -937,7 +1060,7 @@ class AutoDispatch:
         with self.store.lock:                            # what the close releases, to put back on an undo
             left = [{"unit_id": r["id"], "status": r["status"]} for r in self.store._left_on(self.store.db, iid)]
         self.store.close(iid, disp, op)
-        self._step(iid, "close", "county", f"Closed: {label} in service {_hm(t)}", t, event_kind="closed",
+        self._step(iid, "close", source, text or f"Closed: {label} in service {_hm(t)}", t, event_kind="closed",
                    ref=json.dumps({"left": left, "released": list(released)}))
 
     def _hydrants_hold(self, iid: int, t: float, op: str, label: str) -> bool:
@@ -973,8 +1096,10 @@ class AutoDispatch:
             if self.mode() != "60control" or not self.tracked(iid):
                 return False
             s = self.close_pending(iid)
-            if s is not None:                            # automation's close comes; an "ask:" one is a person's, any time
-                return not str(s["ref"]).startswith("ask:")
+            if s is not None and not str(s["ref"]).startswith(ASK):   # automation's close comes; an "ask:" one is a
+                return not str(s["ref"]).startswith("ask:")           # person's, any time
+            if self.rel.closing(iid):
+                return True                              # mutual aid, our units back: closed in a moment
             r = self.store.one("SELECT gone_at FROM source_reports WHERE incident_id = ? AND source != ? "
                                "AND merged_into = '' ORDER BY rank, first_seen LIMIT 1", (iid, PAGING))
             if r is not None and r["gone_at"] is not None:
@@ -1076,7 +1201,13 @@ class AutoDispatch:
         if on is None and not self.store.full_dropped(iid, u["id"]) and self.store.one(
                 "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
             return                                       # it was on this one and cleared: a person puts it back
-        if self._manual(iid, f"unit:{u['name']}"):
+        if h["who"] == CALLED:
+            return                                       # only called before another unit's status: a person decides
+
+        def person():                                    # a person's, but for its release heard after what they did
+            return not self.rel.after_person(iid, u["name"], h["heard_at"]) if h["intent"] in ("free", "quarters") \
+                else self._manual(iid, f"unit:{u['name']}")
+        if person():
             return
         a = self._on_here(iid, u["id"])
         L = self.store.lists
@@ -1084,8 +1215,8 @@ class AutoDispatch:
         fresh = bool(col) and col != "cleared_at" and (a is None or a.get(col) is None)
         with self.store.tx() as db:
             db.execute("UPDATE status_hints SET incident_id = ? WHERE id = ?", (iid, h["id"]))
-        if self._manual(iid, f"unit:{u['name']}"):
-            return                                       # re-checked just before the write (L4)
+        if person():
+            return                                      # re-checked just before the write (L4)
         if was_assumed and h["intent"] in ("free", "quarters") and self._own_rig(h, u):
             self.store.full_firm(iid, u["id"])           # heard going back: it went, and the record keeps it
         try:
@@ -1119,7 +1250,7 @@ class AutoDispatch:
                 raise CadError("already undone")
             L = self.store.lists
             inc = self.store.incident(iid)
-            if s["kind"] in ("accept", "close?"):
+            if s["kind"] in ("accept", "close?", "release?"):
                 raise CadError("an accepted event stays accepted: close it" if s["kind"] == "accept" else "nothing to undo")
             if s["unit"]:
                 at = self._marked_at(iid, f"unit:{s['unit']}")
@@ -1268,17 +1399,18 @@ class AutoDispatch:
                 steps.setdefault(s["incident_id"], []).append(
                     {"id": s["id"], "at": s["at"], "kind": s["kind"], "source": s["source"], "unit": s["unit"],
                      "status": s["status"], "text": s["text"], "event_id": s["event_id"], "undone": s["undone_at"] is not None,
-                     "undo": s["kind"] not in ("accept", "close?") and s["undone_at"] is None,
-                     "ask_close": s["kind"] == "close?"})
+                     "undo": s["kind"] not in ("accept", "close?", "release?") and s["undone_at"] is None,
+                     "ask_close": s["kind"] == "close?", "ask_release": s["kind"] == "release?"})
         for inc in incs:
             r = rows.get(inc["id"])
             st = steps.get(inc["id"], [])
             ask = next((x for x in reversed(st) if x["kind"] == "close?"), None)
             pending = (ask is not None and inc["status"] in ("pending", "active") and not any(x["kind"] == "close" for x in st)
-                       and inc["id"] not in closed_by_hand)
+                       and inc["id"] not in closed_by_hand
+                       and (ask["source"] != TIMED or self.rel.still_asks(inc["id"])))   # "All units back": while they are
             inc["auto"] = None if r is None and inc["id"] not in steps else {
                 "tracked": bool(r and r["tracked_at"] is not None), "paged_at": r["paged_at"] if r else None,
-                "steps": st, "close_pending": ask if pending else None}
+                "steps": st, "close_pending": ask if pending else None, "release_pending": self.ma.pending(inc, st)}
         return incs
 
     @staticmethod

@@ -211,6 +211,8 @@ POST /api/cad/incident/<id>/separate      {operator?} a page shown inside a coun
                                           call. Dispatchers and admins
 POST /api/cad/incident/<id>/auto-undo     {step, operator?}  an automatic step (60 Control dispatching, #311; the event's
                                           auto.steps) taken back: the unit (or the close) is then a person's
+POST /api/cad/incident/<id>/ma-return     {step, release, operator?}  "Mutual aid returned: release R40?" (auto.release_pending)
+                                          taken (those units back in service) or dismissed, once
 POST /api/cad/incident/<id>/keep          {traffic_id, undo?, operator?}  an automatic radio-log link (mention / fireground,
                                           #311) confirmed: its audio and row are kept like any on the event
 POST /api/cad/incident/<id>/channel       {talkgroup, remove?, operator?}  the county talkgroup the event is worked on
@@ -535,7 +537,7 @@ class NeedsConfirm(CadError):
 
 JSON = "application/json"
 MAX_BODY = 65536
-INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|merge|separate))?")
+INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?")
 INCIDENT_CHANNEL = re.compile(r"/api/cad/incident/(\d{1,9})/channel")          # its operating channel (opchannel.py)
 SUGGEST = re.compile(r"/api/cad/incident/(\d{1,9})/units")
 HERE = re.compile(r"/api/cad/incident/(\d{1,9})/here")                          # History here (#403)
@@ -612,7 +614,7 @@ ADMIN_READS = {
 # route inventory fails on a POST path with no entry).
 WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
-                r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
+                r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
     (NOTIF_HYD, "app"),                                                     # ... its hydrants: hydrant edits are the app admins'
@@ -770,6 +772,9 @@ def _on_incident(m, b, o, c):
         return f"Removed a transmission from {ev}", n
     if act == "keep":
         return f"{'Stopped keeping' if b.get('undo') else 'Kept'} a transmission on {ev}", n
+    if act == "ma-return":
+        return (f"Released mutual aid units on {ev}: {', '.join(o.get('released') or [])}" if o.get("released")
+                else f"Dismissed the mutual aid release on {ev}"), n
     if act == "auto-undo":
         return f"Undid an automatic step on {ev}", n
     if act == "return":
@@ -2006,7 +2011,8 @@ class CadApi:
             fn = {None: c.update, "accept": c.accept, "dismiss": c.dismiss, "close": c.close, "reopen": c.reopen, "note": c.note,
                   "recommend": c.recommend, "preview": c.preview, "dispatch": c.dispatch, "upgrade": c.upgrade,
                   "attach": c.attach, "link": c.link_traffic, "unlink": c.unlink_traffic, "keep": c.keep_traffic,
-                  "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "merge": c.merge,
+                  "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "ma-return": c.ma_return,
+                  "merge": c.merge,
                   "separate": lambda i, b: c.sources.separate_page(i, str(b.get("operator") or "")[:320])}[action]
             return fn(iid, body)
         if m := UNIT.fullmatch(path):

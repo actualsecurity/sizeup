@@ -116,7 +116,9 @@ def test_a_possible_duplicate_of_an_accepted_call_is_left_for_a_person(rig):
         assert sum(1 for e in rig.inc()["events"] if e["text"].startswith("Not accepted automatically")) == 1
     rig.at(900)
     rig.change(times={"in_service": T0 + 890})
-    assert rig.cad.store.incident(first)["status"] == "active" and rig.status("E60") == "DP"
+    joined = rig.iid() == first                                                    # the person's call is the feed's: over (#1385)
+    assert rig.cad.store.incident(first)["status"] == ("closed" if joined else "active")
+    assert rig.status("E60") == ("AV" if joined else "DP")
 
 
 # -- H4: the radio places a unit only by its own words, with one call open ------------------------------------------
@@ -425,10 +427,13 @@ def test_moving_the_last_unit_to_another_call_lets_the_pending_close_go(rig):
 
 
 def test_an_incident_already_accepted_at_the_feeds_first_report_stays_manual(rig):
-    """M1: a page a person accepted (or a call from before this code) when the feed's first report reaches automation:
-    a baseline only, never tracked, nothing dispatched or replayed."""
+    """M1: a call accepted before this code (no record of who took it in: auto_early) when the feed's first report
+    reaches automation: a baseline only, never tracked, nothing dispatched or replayed. One accepted since is
+    tracked (#1385, test_early_accept.py)."""
     page = rig.page()
     rig.cad.accept(page["id"], {"operator": "Lt. Test"})
+    with rig.cad.store.tx() as db:
+        db.execute("DELETE FROM auto_early")
     rig.at(40)
     rig.feed.put("A1", type="ALARM/COMM", location="12 Example Ave", units=("E60", "L31"),
                  times={"dispatched": T0 + 30, "responding": T0 + 35})
