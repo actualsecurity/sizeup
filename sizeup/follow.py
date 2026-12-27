@@ -376,16 +376,6 @@ class Follow:
                 out.append(pos)
         return out
 
-    def _on_or_out(self, st: Stand) -> bool:
-        """Is the picked rig on this call now, or already out? Else a yes would wait and place it later, wherever the
-        phone was when it was said."""
-        cards = self._family(st.incident)
-        marks = ",".join("?" * len(cards))
-        if self.cad.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL AND "
-                              f"a.incident_id IN ({marks}) AND NOT {assumed('a')}", (st.unit["id"], *cards)):
-            return True
-        return st.unit["status"] in rig.OUT_CODES or self._unit_share(st.unit).on
-
     def offer(self, person: str, device: str) -> str | None:
         if not self.rigs.already_out():
             return None
@@ -394,7 +384,7 @@ class Follow:
             return None
         with self._mem:
             got = self._here.get((person, device))
-        if got is None or not self._on_or_out(st):
+        if got is None:
             return None
         return self.rigs.offer((person, device), person, st.unit, got[0], self._ll(st.incident),
                                self._family(st.incident))

@@ -1708,10 +1708,11 @@ with all it asks (sharing `on`, a standing "to station" answer with that rig). I
 it. No new route, phase or stored state: one optional field in what the app reads and one in what it says.
 
 **Who it is about.** The phone that may stand for the rig (the tie's chosen one, or the choice's), while the unit is
-**on this call or already out** (on another call, on its way back, "out at" or "enroute to"), when that phone has not
-been seen at the firehouse in it and no "Not in the rig" stands. A choice's phone is then `on_way`, or `at_firehouse`
-by an `arrived` answer. A picked rig that is neither is offered nothing: a yes would wait, and put the rig wherever the
-phone was when it was said once the rig is dispatched.
+**en route or on scene on this call, or was already out before it** (gone to another call and not home yet, "out at" or
+"enroute to"), when that phone has not been seen at the firehouse in it and no "Not in the rig" stands. A choice's
+phone is then `on_way`, or `at_firehouse` by an `arrived` answer. **A rig only dispatched is offered to nobody**, tied
+or picked: it is still in the bay, so nobody is out in it, and a crew that is there is seen by the firehouse rule. A
+crew out without a status gets the offer once the unit is en route.
 
 **`in_rig_offer`**, optional in `my_rig` and in a position answer:
 

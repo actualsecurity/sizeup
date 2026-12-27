@@ -650,31 +650,39 @@ class Rigs:
         here = bool(place) and any(place["id"] == f.get("id") or place["name"] == f["name"] for f in ours)
         return "here" if here else "elsewhere"
 
+    def rolling(self, u: dict, cards: set[int]) -> bool:
+        """En route or on scene on this call (`cards`) now; moved from one of its cards to another, it still is."""
+        marks = ",".join("?" * len(cards))
+        return bool(self.cad.store.one(
+            f"SELECT 1 AS x FROM assignments a JOIN assignments b ON b.unit_id = a.unit_id AND b.incident_id IN ({marks}) "
+            "AND (b.cleared_at IS NULL OR b.cleared_at >= a.assigned_at - 1.0) "
+            "AND (b.enroute_at IS NOT NULL OR b.onscene_at IS NOT NULL) "
+            f"WHERE a.unit_id = ? AND a.cleared_at IS NULL AND a.incident_id IN ({marks}) "
+            f"AND NOT {assumed('a')} AND NOT {assumed('b')}", (*cards, u["id"], *cards)))
+
     def out_before(self, u: dict, cards: set[int]) -> bool:
-        """Was the unit already out when it was put on this call (`cards`): on another call, on its way back from one,
-        or "out at" / "enroute to"? Not yet put on it: is it out now."""
+        """Was the unit already out when it was put on this call (`cards`), or, not put on it, is it out now: "out at"
+        or "enroute to", or gone to another call (en route or on scene there, not only dispatched) and not home yet."""
         store, marks = self.cad.store, ",".join("?" * len(cards))
         a = store.one(f"SELECT a.assigned_at FROM assignments a WHERE a.unit_id = ? AND a.incident_id IN ({marks}) "
                       f"AND NOT {assumed('a')} ORDER BY a.assigned_at", (u["id"], *cards))    # the first time
-        if a is None:
-            return u["status"] in OUT_CODES or self._sharing(u["name"], self.cad.clock(), True,
-                                                             {u["name"]: ("", "", "")}).on
-        at = a["assigned_at"]
-        h = store.one("SELECT old_status FROM unit_history WHERE unit_id = ? AND at >= ? ORDER BY at, id LIMIT 1",
-                      (u["id"], at - 1.0))
-        if (h["old_status"] if h else u["status"]) in OUT_CODES:
+        at, status = (a["assigned_at"] if a else self.cad.clock()), u["status"]
+        if a is not None:
+            h = store.one("SELECT old_status FROM unit_history WHERE unit_id = ? AND at >= ? ORDER BY at, id LIMIT 1",
+                          (u["id"], at - 1.0))
+            status = h["old_status"] if h else status
+        if status in OUT_CODES:
             return True
         p = store.one(
             "SELECT a.assigned_at, a.enroute_at, a.onscene_at, a.cleared_at, i.lat, i.lon FROM assignments a JOIN "
             f"incidents i ON i.id = a.incident_id WHERE a.unit_id = ? AND a.assigned_at < ? AND a.incident_id NOT IN "
-            f"({marks}) AND NOT {assumed('a')} ORDER BY a.assigned_at DESC", (u["id"], at, *cards))
+            f"({marks}) AND (a.enroute_at IS NOT NULL OR a.onscene_at IS NOT NULL) AND NOT {assumed('a')} "
+            "ORDER BY a.assigned_at DESC", (u["id"], at, *cards))
         if p is None:
             return False
         end = p["cleared_at"]
         if end is None or end >= at:
             return True
-        if p["enroute_at"] is None and p["onscene_at"] is None and end - p["assigned_at"] <= TAKEN_BACK_S:
-            return False
         if at - end >= self._way_home_s(u, p):
             return False
         q = self.cad.eta.quarters_status
@@ -683,15 +691,19 @@ class Rigs:
 
     def offer(self, key: tuple, person: str, u: dict, pos: dict, call_ll: list | None, cards: set[int]) -> str | None:
         """What to offer a phone never seen at the firehouse, from its newest place: "ask", "open", "too_far"; None:
-        nothing (no fresh place, or another phone gives the rig's place from elsewhere)."""
+        nothing (no fresh place, the rig not out, or another phone gives its place from elsewhere). A rig only dispatched
+        is still in the bay: nobody is out in it, and a crew that is there is seen by the firehouse rule."""
         now = self.cad.clock()
         if mapview.stale_position(pos, now):
+            return None
+        before = self.out_before(u, cards)
+        if not (before or self.rolling(u, cards)):
             return None
         if any(_metres(pos, [[o["lon"], o["lat"]]]) > FOLLOW_APART_M for o in self._given(u["name"], key)):
             return None
         if not self.near(pos, call_ll):
             return "too_far"
-        if self.duty_at(person, u) != "elsewhere" and not self.out_before(u, cards):
+        if self.duty_at(person, u) != "elsewhere" and not before:
             return "open"
         with self._lock:
             since = self._asking.setdefault((*key, u["name"], min(cards)), now)

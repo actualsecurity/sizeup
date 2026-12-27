@@ -179,11 +179,11 @@ def test_an_old_place_is_no_ground_for_a_yes(cad):
 def test_a_yes_from_near_gives_the_rigs_place_at_once_and_goes_on(cad):
     c, clock = cad
     call(c, "E60")
+    out(c)
     send(c, clock, OUT)
     assert c.rigs.offer_tied(RIG, TAB) == "open"
     yes(c)
     assert shown(c) and c.rigs.offer_tied(RIG, TAB) is None
-    out(c)
     assert send(c, clock, north(OUT, 200)) is True and shown(c)
 
 
@@ -191,6 +191,7 @@ def test_asked_when_on_duty_elsewhere_then_offered_quietly(cad):
     c, clock = cad
     on_duty(c, place=None)
     call(c, "E60")
+    out(c)
     send(c, clock, OUT)
     assert c.rigs.offer_tied(RIG, TAB) == "ask"
     for _ in range(16):
@@ -269,6 +270,7 @@ def rel(hub, metres):
 
 def test_a_picks_yes_from_far_never_moves_the_rig(hub):
     started(hub)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
     hub.at(ll=(FAR200["lat"], FAR200["lon"]))
     assert hub.f.offer(hub.ava, P1) == "too_far"
     hub.f.say_already_out(hub.ava, P1)
@@ -296,11 +298,11 @@ def test_a_picks_yes_puts_the_rig_where_the_phone_is(hub):
     assert hub.f.positions() == {}
 
 
-def test_a_yes_before_the_rig_is_out_is_not_held_to_a_kilometre(hub):
+def test_a_yes_far_from_the_station_is_not_held_to_a_kilometre(hub):
     started(hub)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
     hub.at(ll=rel(hub, 6000))
     hub.f.say_already_out(hub.ava, P1)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
     hub.at(ll=rel(hub, 6100))
     assert hub.mine()["phase"] == "in_rig" and "E60" in hub.f.positions()
 
@@ -343,6 +345,7 @@ def test_the_app_is_offered_it_and_says_yes(tmp_path):
     api = Api(tmp_path, True)
     hub = api.hub
     call(hub.cad, "E60")
+    out(hub.cad)
     hub.clock.t += 10
     got = api.call("PUT", "/api/v1/me/rig/position", {"fixes": [{**OUT, "age_s": 0}]})
     fits("RigFixResult", got)
@@ -497,3 +500,41 @@ def test_a_move_between_two_cards_of_one_call_is_not_already_out(cad):
     c.rigs.family = lambda iid: {first["id"], second["id"]}
     send(c, clock, OUT)
     assert c.rigs.offer_tied(RIG, TAB) == "open"
+
+
+# -- dispatched only: still in the bay ---------------------------------------------------------------------------------
+
+
+def test_a_tied_rig_only_dispatched_is_offered_to_nobody(cad):
+    c, clock = cad
+    call(c, "E60")
+    send(c, clock, OUT)
+    assert c.rigs.offer_tied(RIG, TAB) is None
+    send(c, clock, FAR200)
+    assert c.rigs.offer_tied(RIG, TAB) is None          # nor why not
+    send(c, clock, OUT)
+    yes(c)
+    assert not shown(c)
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    send(c, clock, OUT)
+    assert c.rigs.offer_tied(RIG, TAB) == "open"
+
+
+def test_a_picked_rig_only_dispatched_is_offered_to_nobody(hub):
+    started(hub)
+    hub.at(ll=rel(hub, 9000))
+    assert hub.f.offer(hub.ava, P1) is None and "in_rig_offer" not in hub.mine()
+    hub.f.say_already_out(hub.ava, P1)
+    assert hub.f.positions() == {} and hub.mine()["phase"] == "on_way"
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.at(ll=rel(hub, 9000))
+    assert hub.f.offer(hub.ava, P1) == "open" and hub.f.positions() == {}
+
+
+def test_on_another_call_it_never_left_for_it_is_not_already_out(hub):
+    other = hub.cad.create({"type": "STRU", "address": "200 Example Ave", "lat": 41.02, "lon": -73.70, "operator": "x"})
+    hub.cad.dispatch(other["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})    # still in the bay
+    hub.clock.t += 60
+    started(hub, "E61")                                 # picked E60, which is not on this one
+    hub.at(ll=rel(hub, 9000))
+    assert hub.f.offer(hub.ava, P1) is None
