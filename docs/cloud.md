@@ -2485,7 +2485,8 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     - **A call that began under PCFD dispatching is never closed or released by the county or a timer, and never asked
       about, in either mode, also once 60 Control takes over.** It began under PCFD when the event here or the county's
       dispatched time falls under it (by the dispatch mode's audit record; before any record, unknown counts as PCFD),
-      or when a card which did is merged into it. Its units are dispatched and moved only as on any untracked call.
+      or while a card which did is merged into it (unmerged, the county may close it again). Units the county adds,
+      their other statuses and everything else go on as for any call; only closing, releasing and asking are left out.
     - Held open, with one line "<feed> in service 14:32:10: kept open until 18:00" and no "close?": a notification
       holding hydrants out of service (the units listed are released), and a notice whose Until is still ahead (every
       unit comes off; the Until closes it). An Until past or none, or a regular call's: it closes. The reasons are in
@@ -2494,16 +2495,19 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
       lists. A run that dropped off the list releases nothing, and the call is asked about.
     - Reopened by a person: only a close with a later in-service time closes it again. If the county shows the event
       open again after its close, the call reopens once with everything the close released back on it, as its undo
-      would, and a unit of ours it newly lists is dispatched. An older close sent again after that is ignored.
+      would, and a unit of ours it newly lists is dispatched. A unit that did anything else since the close stays where
+      it is, and more than 30 minutes after the close the call reopens without its units. An older close sent again
+      after that is ignored.
     - **A queued county card from PCFD dispatching stays until a person takes it.** One that came in under PCFD, or
       whose county event is closed or drops off the list while PCFD dispatches, is never dismissed by the county or a
       timer, in either mode from then on. While the county has it closed, the card says "County closed 14:32": no
       "not accepted" reminder, nothing more is pushed about it, and a later event or page at the address is its own
       (the same event shown again, or its page heard late, still joins the card). Accepted later it is a person's call:
       no rigs, no timers, no new alert. A card that came in under 60 Control and closes under it is dismissed as before.
-    - A close the hub stored and died before applying is applied once after the restart, under the same rules.
-    - An emergency button within 10 minutes of the county's close, from a unit that was on the call, is shown on that
-      call; the alarm itself is handled as before.
+    - A close the hub stored and died before applying is applied once after the restart, under the same rules; not
+      after a spell of PCFD dispatching since.
+    - An emergency button within 10 minutes of the county's close, from a unit that was on the call until within 10
+      minutes of that close (not one only assumed there), is shown on that call; the alarm itself is handled as before.
     - An emergency button or mayday on the call is not touched: its banner stays until a person acknowledges it (a
       heard mayday until All clear), and the app keeps listing one with no All clear on a call the county closed.
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says

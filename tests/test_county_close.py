@@ -894,3 +894,53 @@ def test_unmerging_the_pcfd_card_gives_the_county_its_close_back(rig):
     rig.at(300)
     county_close(rig, 600)
     assert status(rig, iid) == "closed" and on_call(rig, iid) == []
+
+
+def pcfd_call(rig, units=("R40", "E60"), kind="ALARM/COMM") -> int:
+    """Begun under PCFD (the county's dispatched time), first seen under 60 Control: tracked."""
+    rig.mode("pcfd")
+    rig.at(100)
+    rig.mode("60control")
+    rig.county(units=units, kind=kind, times={"dispatched": T0 + 50})
+    iid = rig.iid()
+    if status(rig, iid) == "queued":
+        rig.cad.accept(iid, {"type": "STRU", **WHO})
+    assert rig.cad.auto.tracked(iid) and set(units) <= set(on_call(rig, iid))
+    return iid
+
+
+def never_closed(rig, iid):
+    wait(rig, 3600)
+    assert status(rig, iid) in ("pending", "active") and not asks(rig, iid) and not steps(rig, iid, "close")
+
+
+def test_no_timer_closes_or_asks_about_a_pcfd_call(rig):
+    iid = pcfd_call(rig)
+    rig.at(200)
+    for name in ("R40", "E60"):
+        by_hand(rig, name)
+    never_closed(rig, iid)
+
+
+def test_a_pcfd_call_dropped_off_the_list_is_not_asked_about(rig):
+    iid = pcfd_call(rig)
+    rig.at(200)
+    rig.change_(closed=True, extra=GONE)
+    never_closed(rig, iid)
+
+
+def test_a_unit_the_county_takes_off_a_pcfd_call_stays_on(rig):
+    iid = pcfd_call(rig, units=("R40", "E60", "DPT239"))
+    before = on_call(rig, iid)
+    rig.at(200)
+    rig.change_(units=("R40",))
+    wait(rig, 600)
+    assert on_call(rig, iid) == before
+
+
+def test_county_words_of_mutual_aid_returned_release_nothing_on_a_pcfd_call(rig):
+    iid = pcfd_call(rig, units=("R40", "E9901"), kind="MA/FIRE")
+    rig.at(200)
+    rig.change_(comments=((T0 + 195, "RETURN ALL MA COMPANIES"),))
+    wait(rig, 100)
+    assert "R40" in on_call(rig, iid) and not steps(rig, iid, "release?")

@@ -238,6 +238,8 @@ class County:
         self.held_said = set()     # the closes a held notice has been told of
         self.at_close: set = set() # what was on it when the county closed it
         self.county_reopened = 0
+        self.closed_t = 0          # when it was closed, and who did something else since
+        self.busy: set = set()
         self.hydrants = 0
         self.ids = ("C1", "C2") if self.kind == "two" else ("A1",)
         self.state = dict.fromkeys(self.ids, ("open", None))
@@ -331,14 +333,17 @@ class County:
         note = (self.log, self.kind, before, after)
         if before[0] == "closed" and after[0] != "closed":           # the county shows it open: once, all of it back
             assert any(s == "open" for s, _ in states) and sixty and self.person_at is None and not self.pcfd_begun, note
-            assert self.at_close <= set(after[1]), note
+            if self.t - self.closed_t > 1800:                    # open again only long after: without its units
+                assert not self.at_close & set(after[1]), note
+            else:
+                assert self.at_close - self.busy <= set(after[1]) and not self.busy & set(after[1]), note
             self.county_reopened += 1
             assert self.county_reopened == 1, note
             self.had = None
             self.seen["reopened"] += 1
         elif close:
             assert after[0] == "closed" and after[1] == [], note
-            self.at_close = set(before[1])
+            self.at_close, self.closed_t, self.busy = set(before[1]), self.t, set()
             self.seen["closed"] += 1
         else:
             assert (after[0] == "closed") == (before[0] == "closed"), note
@@ -359,6 +364,36 @@ class County:
             self.held_said.add(when)
         assert not self.pcfd_begun or not self.rig.cad.store.q(
             "SELECT 1 FROM auto_steps WHERE incident_id = ? AND kind IN ('close', 'close?')", (self.iid,)), note
+
+    def lost(self):
+        """A close the hub stored and died before applying, then maybe a spell of PCFD dispatching, and a restart."""
+        rig, auto = self.rig, self.rig.cad.auto
+        if self.kind != "one" or auto.mode() != "60control" or self.now()[0] == "closed" or self.state["A1"][0] != "open":
+            return
+        real, auto.on_feed = auto.on_feed, lambda iid: None
+        when = self.t - 1
+        self.send(("A1",), "closed", when)
+        auto.on_feed = real
+        spell = self.r.random() < 0.5
+        if spell:
+            rig.mode("pcfd")
+            self.t += 10
+            rig.at(self.t)
+            rig.mode("60control")
+        before = self.now()
+        restart(rig)
+        for _ in range(8):
+            self.t += 10
+            rig.at(self.t)
+            rig.poll()
+            rig.tick()
+        close = not spell and (self.had is None or when > self.had) and (self.person_at is None or when > self.person_at)
+        if close:
+            assert self.now() == ("closed", []), (self.log, before, self.now())
+            self.at_close, self.closed_t, self.busy = set(before[1]), self.t, set()
+        else:
+            assert self.now()[0] != "closed" and set(before[1]) <= set(self.now()[1]), (self.log, spell, before, self.now())
+        self.had = when if self.had is None else max(self.had, when)
 
     # -- a queued card --
 
@@ -417,8 +452,11 @@ class County:
         rig.at(self.t)
         if self.kind == "queued":
             return self.card_step()
-        what = r.choices(["close", "gone", "open", "same", "mode", "reopen", "put", "restart", "hydrant", "until"],
-                         [6, 2, 3, 4, 2, 3, 2, 1, 2 if self.kind == "hydrant" else 0, 2 if self.kind == "notice" else 0])[0]
+        shut = self.now()[0] == "closed"
+        what = r.choices(["close", "gone", "open", "same", "mode", "reopen", "put", "restart", "hydrant", "until", "lost",
+                          "long", "busy"],
+                         [6, 2, 3, 4, 2, 3, 2, 1, 2 if self.kind == "hydrant" else 0, 2 if self.kind == "notice" else 0,
+                          2 if self.kind == "one" else 0, 1 if shut and self.kind != "notice" else 0, 2 if shut else 0])[0]
         eids = self.ids if len(self.ids) == 1 or r.random() < 0.2 else (r.choice(self.ids),)
         self.log.append((self.t, what, *eids))
         if what in ("close", "gone", "open", "same"):
@@ -443,6 +481,19 @@ class County:
             assert self.now() == before, (self.log, before)
         elif what == "hydrant":
             self.hydrants = r.choice([0, 1, 3])
+        elif what == "lost":
+            self.lost()
+        elif what == "long":
+            self.t += 1900
+            rig.at(self.t)
+        elif what == "busy" and self.at_close:                      # a unit of the closed call does something else
+            name = r.choice(sorted(self.at_close))
+            try:
+                rig.person(name, "OS")
+                rig.person(name, "AV")
+                self.busy.add(name)
+            except Exception as e:  # noqa: BLE001 - refused: nothing done
+                self.log.append(str(e))
         elif what == "until" and self.now()[0] != "closed":
             rig.cad.update(self.iid, {"until_at": r.choice([None, T0 + 40_000]), **WHO})
 
