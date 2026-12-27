@@ -8,7 +8,13 @@ from sizeup.cad import worse
 from sizeup.dispatch import parse
 from sizeup.push import service
 from sizeup.push.store import Store
+from tests import test_auto_release as release_tests
+from tests import test_street_twins as twins
 from tests.test_dispatch_modes import AutoRig
+from tests.test_early_accept import on_call
+from tests.test_full_department import R
+from tests.test_opchannel import ROWS
+from tests.test_street_twins import gaz  # noqa: F401 (a fixture)
 from tests.test_incident_sources import T0, Rig
 from tests.test_push import ARN, FakeSns, SignIn, no_street_lists  # noqa: F401 (a fixture)
 from tests.test_push_merges import Phones
@@ -560,3 +566,45 @@ def test_a_call_turned_fire_keeps_its_accept_units_and_close(tmp_path):
     rig.at(400)
     rig.change(times={"dispatched": T0, "in_service": T0 + 390})
     assert rig.inc()["status"] == "closed"
+
+
+# -- with automatic release and close (#1411), CO typing and the further page (#1414) ------------------------------------
+
+@pytest.mark.parametrize("turns", [False, True])
+def test_a_call_turned_fire_is_not_closed_sooner_and_a_freed_rig_stays_off(tmp_path, turns):
+    rig = R(tmp_path)
+    rig.cad.source_rows = lambda: ROWS
+    iid = release_tests.own_call(rig)
+    for name in ("R40", "E60"):
+        release_tests.by_hand(rig, name)
+    release_tests.wait(rig, 120)
+    before = rig.cad.auto.rel.judge(rig.cad.store.incident(iid))
+    if turns:
+        rig.change_(type="STRU")
+        assert rig.cad.store.incident(iid)["type"] == "STRU" and now_lines(rig, iid) == ["Now: Structure fire"]
+    after = rig.cad.auto.rel.judge(rig.cad.store.incident(iid))
+    assert after["due"] >= before["due"] and after["ask"] >= before["ask"]
+    assert on_call(rig, iid) == []                                      # the county still lists them: not put back
+    release_tests.wait(rig, before["due"] - rig.clock.t - 30)
+    assert rig.cad.store.incident(iid)["status"] in ("pending", "active")
+
+
+@pytest.mark.parametrize("by", ["county", "page"])
+def test_a_co_call_that_now_has_symptoms_is_not_a_step(tmp_path, by):
+    rig, phones, iid = rig_of(tmp_path)
+    if by == "county":
+        county_says(rig, phones, "INVEST/CO-YES", 100)
+    else:
+        say(rig, phones, page("respond to a carbon monoxide alarm with symptoms"), 100)
+    assert now_lines(rig, iid) == [] and len(sounds(phones)) == 1
+
+
+def test_a_further_page_joined_as_saying_nothing_new_never_sounds(tmp_path, gaz):
+    rig = twins.rigged(tmp_path, gaz)
+    phones = Phones(rig, tmp_path)
+    a = twins.feed_event(rig, "A1", "21 SAMPLEWOOD ST PORT_CHESTER", ("E60", "L31"), typ="INVEST/INSIDE")
+    say(rig, phones, twins.FIRST, 20)
+    before = len(sounds(phones))
+    say(rig, phones, twins.MORE, 290, "p2", fresh=True)
+    assert [i["id"] for i in twins.open_incidents(rig)] == [a]
+    assert len(sounds(phones)) == before and now_lines(rig, a) == []
