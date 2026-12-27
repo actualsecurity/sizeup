@@ -408,6 +408,9 @@ POST /api/cad/settings/hydrant_display    {action: set {key: assume_c, value: tr
 POST /api/cad/settings/rig_location       {action: set {key: on, value: true | false} | reset {key: on}}: rig location
                                           (off by default) | {action: tie {id, unit} | untie {id} | clear_phone {id}}: whose rig a person's
                                           signed-in device is (#1285, sizeup/cad/rigs.py)
+POST /api/cad/settings/driver_lists       {action: add | remove, id, unit}: the rigs a person drives (#1393,
+                                          sizeup/cad/driverlists.py; [mobile] features "driver_lists", else no such
+                                          section). Admins; only they are sent the lists, by GET settings and the audit log
 POST /api/cad/settings/dongle_swap        {action: set {key: auto_critical, value: true | false} | reset {key}}: a gone
                                           dongle's Fire/EMS 15 or paging job moved by itself to the one new dongle that
                                           fits (sizeup/cloud/dongleswap.py; off by default); admins
@@ -518,7 +521,7 @@ from urllib.parse import parse_qs, unquote
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
-from sizeup.cad import airport, profiles
+from sizeup.cad import airport, driverlists, profiles
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
@@ -1707,6 +1710,7 @@ class CadApi:
                     for o in out["operators"]:
                         if o["email"] != mine:
                             o.pop("app_role", None)
+                    out.pop(driverlists.SECTION, None)         # driver lists (#1393): the admins' alone
                 return _json(200, out)
             if path == "/api/cad/settings/export":
                 return _json(200, self.cad.settings_export())
@@ -1716,6 +1720,7 @@ class CadApi:
                 if mine is not None:
                     profiles.redact_app_roles(out["audit"], {o["name"] for o in self.cad.settings.operators()
                                                              if o["email"] == mine})
+                    driverlists.redact_audit(out["audit"])
                 return _json(200, out)
             if path == "/api/cad/stt":
                 return _json(200, self.cad.settings.stt_page())

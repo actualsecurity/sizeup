@@ -141,7 +141,7 @@ from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
-from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
+from sizeup.cad import commonplaces, dispatcher, driverlists, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import notif as notif_mod
 from sizeup import rbac
@@ -234,6 +234,7 @@ PAGE_SECTION[MODE_SECTION] = "dispatch"
 # Member profiles (#1273, sizeup/cad/profiles.py): the companies, ranks and qualifications: Settings > Users > Companies
 # and titles, audited as Users. Never exported, kept through an import (the file carries nobody's company or title).
 PAGE_SECTION[profiles.SECTION] = "users"
+PAGE_SECTION[driverlists.SECTION] = "users"
 KEPT_SECTIONS = (NOTIFY_SECTION, MODE_SECTION, profiles.SECTION)
 # Radio pre-alerts (sizeup/intel, #411): Settings > System > Intel, audited as System (sizeup/intel/admin.py).
 INTEL_SECTIONS = ("intel", "intel_packs", "intel_rules")
@@ -976,6 +977,8 @@ class Editor:
             mine = {r["id"]: profiles.stored(r, have) for r in self._profile_rows()}
             for o in out["operators"]:
                 o.update(mine[o["id"]])
+        if self.cad.driver_lists:          # (admins only: CadApi takes it off for anyone else)
+            out[driverlists.SECTION] = self.drivers_page(live)
         out["operator_roles"] = list(OPERATOR_ROLES)
         if self.cad.profiles:
             out["profiles"] = self.profiles_page()
@@ -1898,7 +1901,7 @@ class Editor:
         """Every settings section that is not a list: its op (post() below). tests/test_roles.py checks each has a tier
         in rbac.SECTION_TIER."""
         return {"event_class": self._class_op, "event_notice": self._notice_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
-              "dispatch": self._dispatch_op, "users": self._users_op, profiles.SECTION: self._profiles_op, "runcards": self._cards_op,
+              "dispatch": self._dispatch_op, "users": self._users_op, profiles.SECTION: self._profiles_op, driverlists.SECTION: self._drivers_op, "runcards": self._cards_op,
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
               "places": self._places_op, COMMON_SECTION: self._common_op, ADDR_SECTION: self._addresses_op, TONES_SECTION: self._tones_op, WALL_SECTION: self._wall_op, DS_SECTION: self._ds_op,
@@ -1920,9 +1923,10 @@ class Editor:
         if section in LIST_SECTIONS:
             return self._list_op(section, action, body, op)
         fn = self.ops().get(section)
-        if fn is None or (section == profiles.SECTION and not self.cad.profiles):     # off: no such section
+        off = {profiles.SECTION: not self.cad.profiles, driverlists.SECTION: not self.cad.driver_lists}
+        if fn is None or off.get(section):                                              # off: no such section
             raise CadError(f"no settings section {section!r}")
-        if section in ("users", "import", RIG_SECTION, profiles.SECTION):
+        if section in ("users", "import", RIG_SECTION, profiles.SECTION, driverlists.SECTION):
             return fn(action, body, op, guard, actor)
         return fn(action, body, op)
 
@@ -2725,7 +2729,10 @@ class Editor:
         layout = self._layout()
         live = {u["name"]: u for u in self.store.units()}
         if action == "reset_section":
-            return self._commit([("units", k, REMOVE) for k in o], op, [("units", "units", f"{len(o)} edits", "reset to the defaults")])
+            added = {c for c in o if not c.startswith("_") and c not in self.base.units
+                     and not any(c in b["units"] for b in self.base.unit_boards)}      # these cease to be
+            return self._commit([("units", k, REMOVE) for k in o], op, [("units", "units", f"{len(o)} edits", "reset to the defaults")],
+                                extra_sql=lambda db: self._unlist(db, added, op))
         known = {c for b in layout for c in b["units"] if c} | set(L.units) | {k for k in o if not k.startswith("_")} | set(live)
         code = self._unit_code(_text(body.get("code"), "code", 24), known)
         on_board = self._board_of(layout, code)
@@ -2837,6 +2844,7 @@ class Editor:
             def drop_row(db):
                 if lv:
                     db.execute("DELETE FROM units WHERE id = ?", (lv["id"],))
+                self._unlist(db, {code}, op)
             return self._commit([("units", code, {"deleted": True} if base_known else REMOVE),
                                  ("units", "_boards", self._layout_change(layout))], op,
                                 [("units", code, _norm(cur), "deleted")], extra_sql=drop_row)
@@ -4801,6 +4809,56 @@ class Editor:
                                      for x in have[other]]))
         return self._commit(changed, op,
                             [("users", f"{name}/{(item or old)['id']}", old, item)], extra_sql=clear)
+
+    # -- driver lists (#1393, driverlists.py): the rigs a person drives ------------------------------------
+
+    def drivers_page(self, units: list[dict] | None = None) -> dict:
+        """{units: the codes that can be given, lists: {person: their codes}}."""
+        units = self.store.units() if units is None else units
+        return {"units": [u["name"] for u in driverlists.ours(units, self.cad.lists.unit_kinds)],
+                "lists": {str(r["id"]): driverlists.codes(r["rigs"]) for r in
+                          self.store.q("SELECT id, rigs FROM operators WHERE rigs != ''")}}
+
+    def _drivers_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        """add {id, unit} | remove {id, unit}: one tick of a person's list, applied to what is stored. Admins; an app
+        admin changes no platform admin's."""
+        if action not in ("add", "remove"):
+            raise CadError("action: add or remove")
+        oid = body.get("id")
+        if type(oid) is not int:
+            raise CadError("id: a person")
+        unit = _text(body.get("unit"), "unit", 24)
+        with self._profiles_lock:
+            row = self.store.one("SELECT name, role, rigs FROM operators WHERE id = ?", (oid,))
+            if row is None:
+                raise CadError("id: a person")
+            if actor is not None and rbac.role_of(actor) != "platform_admin" \
+                    and rbac.role_of(row["role"]) == "platform_admin":
+                raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
+            have = driverlists.codes(row["rigs"])
+            if action == "add" and unit not in have:
+                if unit not in self.drivers_page()["units"]:
+                    raise CadError(f"{unit}: not one of our rigs")
+                new = [*have, unit]
+            else:
+                new = [c for c in have if c != unit] if action == "remove" else have
+            if new != have:
+                now = self.store.clock()
+                with self.store.tx() as db:
+                    self._set_rigs(db, oid, row["name"], have, new, now, op)
+                    self.store.rev += 1
+        return {"ok": True}
+
+    def _set_rigs(self, db, oid: int, name: str, old: list[str], new: list[str], now: float, op: str) -> None:
+        db.execute("UPDATE operators SET rigs = ?, updated_at = ? WHERE id = ?", (",".join(new), now, oid))
+        self._audit(db, now, op, "users", name, {"rigs": old}, {"rigs": new})
+
+    def _unlist(self, db, gone: set[str], op: str) -> None:
+        """Deleted units off every driver list (whatever the flag says: a new unit of that code is nobody's)."""
+        for r in db.execute("SELECT id, name, rigs FROM operators WHERE rigs != ''").fetchall():
+            have = driverlists.codes(r["rigs"])
+            if gone & set(have):
+                self._set_rigs(db, r["id"], r["name"], have, [c for c in have if c not in gone], self.store.clock(), op)
 
     # -- export / import ------------------------------------------------------------------------------------
 

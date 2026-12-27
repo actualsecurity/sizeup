@@ -396,7 +396,7 @@ async function sCardMount(card, mount, must) {          // mount(node): reads, t
 // a unit's status and its call, the clips and bytes kept per channel, the cameras streaming). Those redraw Lists and
 // Units, which show them on every row (S_LIVE); in System their cards are updated in place (sRefresh).
 const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds: "units", boards: "units", dispatch: "dispatch", reminders: "dispatch",
-  operators: "users", rig_location: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
+  operators: "users", rig_location: "users", driver_lists: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
   system: "system", audit_sections: "system", atc: "system", aircraft_area: "system", hub_errors: "system", map_display: "system",
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
@@ -2760,6 +2760,7 @@ function sPersonPage(panel, o) {
     (v) => edit({ role: v }, `${who}: ${sRoleName(v)}`, () => { role.value = now().role; }), roleLabel);
   access.append(field(roleLabel, keyed(role, "role")));
   if (p) sProfileFields(o, who, { person, access, change, now, keyed, field });
+  if (S.data.driver_lists) access.append(sDriverList(o, who, change, keyed));
   if (S.data.incoming_page) {
     // "Can send incoming page" (sizeup/incoming.py): a permission of the person, whatever their role
     const [label, box] = sCheck("Incoming page", !!o.can_page,
@@ -2833,6 +2834,24 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     quals.append(label);
   }
   if (p.quals.length) access.append(quals);
+}
+
+// Driver list (#1393): the rigs this person drives, a tick a unit; only admins are sent it. One listed that can't be
+// offered now (retired, say) stays, marked, until unticked.
+function sDriverList(o, who, change, keyed) {
+  const d = S.data.driver_lists, listed = () => S.data.driver_lists.lists[o.id] || [];
+  const mine = listed(), set = el("fieldset", "s-quals s-drives");
+  set.append(el("legend", "", mine.length && !mine.some((u) => d.units.includes(u)) ? "Drives · nothing to offer" : "Drives"));
+  for (const unit of [...d.units, ...mine.filter((u) => !d.units.includes(u))]) {
+    const [label, box] = sCheck(d.units.includes(unit) ? unit : `${unit} (not offered)`, mine.includes(unit));
+    box.value = unit;
+    keyed(box, `drives-${unit}`);
+    // (this one only, as the qualifications: a box drawn before another tick was saved takes nothing off)
+    box.addEventListener("change", () => change("driver_lists", { action: box.checked ? "add" : "remove", id: o.id, unit },
+      `${who}: ${unit} ${box.checked ? "added" : "removed"}`, () => { box.checked = listed().includes(unit); }));
+    set.append(label);
+  }
+  return set;
 }
 
 // Rig location (#1285): whose rig a person's signed-in phone is. The phone is chosen on the phone: an admin only clears it.
