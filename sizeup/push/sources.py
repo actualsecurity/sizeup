@@ -402,16 +402,6 @@ def _alarm(cad, r: dict) -> Alert | None:
 ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
          "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
          "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
-def landed(text: str, ours: list[str]) -> bool:
-    """Was it a landing of the alert's own aircraft that ended it? The airport watch's own phrases and its one rule
-    (sizeup/airport_watch.py CANCEL, _landing_meant; read as canceled() there does). ours: the types heard of it."""
-    clauses = [c for c in map(_airport_norm, airport_watch._CLAUSE.split(text)) if c]
-    whole = " ".join(clauses)
-    return any(airport_watch._landing_meant(c[:m.start()].strip(), clauses[i - 1] if i else "", c[m.end():], whole, ours)
-               for i, c in enumerate(clauses) for m in airport_watch.CANCEL.finditer(c)
-               if not airport_watch._CANCEL_WORDS.search(m.group(0)))
-
-
 def ended_code(status: str, note: str, heard: str = "", ours: list[str] | None = None) -> str:
     """A key of ENDED, from the status and the note end() / end_id() / aircraft_cleared keep, whose own words never get
     out. heard: the last transmission on it (a note keeps only the start of one)."""
@@ -420,7 +410,7 @@ def ended_code(status: str, note: str, heard: str = "", ours: list[str] | None =
     note = str(note or "")
     if note.startswith("60 Control:"):
         said = note.removeprefix("60 Control:").strip()
-        return "landed" if landed(heard if heard.startswith(said) else said, ours or []) else "canceled"
+        return "landed" if airport_watch.landed(heard if heard.startswith(said) else said, ours or []) else "canceled"
     note = note.lower()
     return next((code for start, code in (
         ("re-heard", "misheard"), ("ads-b: landed", "landed"), ("ads-b: left the area", "left"), ("ads-b: squawk ended", "cleared"),
@@ -503,7 +493,7 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
         what = what.removesuffix(f" · {who}").removesuffix(f": {who}")
     what, acft[:1] = _cut(what, 70), [_cut(x, 25) for x in acft[:1]]
     if over:
-        ours = [str(level.get("type") or ""), *(f"{x.get('callsign') or ''} {x.get('type') or ''}" for x in mine)]
+        ours = [str(x.get("type") or "") for x in (level, *mine)]          # (its types heard or on ADS-B)
         how = how_ended(r["status"], r["note"], r["outcome_at"], heard[0] if heard else "", [x for x in ours if x.strip()])
         # (how a cancel on the radio was said, as ntfy's words were: the first look at whether it was read right)
         words = [how, what, *acft[:1]]

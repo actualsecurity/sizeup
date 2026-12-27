@@ -12,6 +12,7 @@ import sqlite3
 
 import pytest
 
+from sizeup import airport_watch
 from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import sources as cad_sources
 from sizeup.cad.service import Cad, Settings
@@ -891,8 +892,8 @@ def test_how_an_airport_alert_ended_in_fixed_words(status, note, heard, says):
     assert sources.how_ended(status, note, at, heard) == f"{says} 17:22"
 
 
-OURS = ["Citation", "N1EX C68A"]
-# what the airport watch's rule (#1471, airport_watch._landing_meant) reads wrong as yet
+OURS = ["Citation", "C68A"]
+# what the airport watch's rule (#1471, airport_watch.landed) reads wrong as yet
 RULE = pytest.mark.xfail(reason="#1471's rule", strict=False)
 
 
@@ -902,7 +903,7 @@ RULE = pytest.mark.xfail(reason="#1471's rule", strict=False)
     "they have now landed safely, cancel the alert", "the aircraft has landed without incident at HPN alert canceled",
     pytest.param("alert is no longer needed, N1EX is down safely", marks=RULE)])
 def test_the_alerts_own_aircraft_down_at_the_airport_is_a_landing(text):
-    assert sources.landed(text, OURS)
+    assert airport_watch.landed(text, OURS)
 
 
 @pytest.mark.parametrize("text", [
@@ -931,7 +932,7 @@ def test_the_alerts_own_aircraft_down_at_the_airport_is_a_landing(text):
     "the aircraft landed at another field", "the plane is on the ground and on fire", "the plane landed, it is on fire"])
 def test_any_doubt_is_no_landing(text):
     for said in (text, f"alert canceled, {text}", f"alert canceled {text}"):
-        assert not sources.landed(said, OURS), said
+        assert not airport_watch.landed(said, OURS), said
 
 
 def test_a_dismissed_airport_alert_names_nobody_and_no_reason(hub):
