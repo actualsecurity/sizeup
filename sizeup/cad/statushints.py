@@ -116,6 +116,8 @@ ROUTE = r"(?:en|in)[\s-]?route"
 CLOCK_AFTER = r"\s*(?:(?:[01]\d|2[0-3]):?[0-5]\d|\d:[0-5]\d)(?!\d)(?=\s*(?:$|[.,;]))"
 READBACK = re.compile(r"^\s*,?\s*(?:at\s+)?(?:(?:[01]\d|2[0-3]):?[0-5]\d|\d:[0-5]\d)(?!\d)(?=\s*(?:$|[.,;]))")
 ACK = re.compile(r"(?<![\w'])(?:copy|copies|copied|received|10-4|ten-four|roger|affirmative|acknowledged)(?![\w'])", re.I)
+_NEXT_CALL = r"for\s+(?:another|any|the\s+next)\s+(?:call|run)s?\b"
+
 PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
     ("enroute", r"\bresponding\b(?!\s+(?:units?|compan(?:y|ies)|apparatus|crews?|members|personnel|to\s+(?:the\s+)?"
                 r"(?:hospital|ER)\b))"),
@@ -134,7 +136,7 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
     ("quarters", r"\b(?:back\s+)?(?:in|at)\s+quarters\b"),
     ("free", r"\b(?:back\s+)?in[\s-]service\b"),
     ("free", r"\bavailable\b(?!\s+(?:on|by|via)\s+(?:the\s+)?(?:radio|phone|cell|channel|landline)\b)"
-             r"(?!\s+(?:to|for|if)\b)"),                      # "available to respond": not off its call
+             rf"(?!\s+(?!{_NEXT_CALL})(?:to|for|if)\b)"),     # "available to respond": not off its call
     ("free", r"\breturning\b(?!\s+(?:your|the|a)\s+call\b)"),     # (what may follow: FREE_TAIL)
     ("free", r"\bclear(?:ing)?\b"),
     ("oos", r"\bout\s+of\s+service\b"),
@@ -146,19 +148,22 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
 # "in service", "returning", "available": free only when nothing after it says otherwise. The rest of its clause is made of
 # _TAIL alone ("10-4", "on the air", "with all members"); no later clause goes on with a place or a time (WORKING: "in
 # service, at the hydrant"), and no word of WORK comes in the rest of the transmission, up to another unit's own words. A
-# missed one costs a click; a false one frees a rig at work.
+# word of WORK is an activity ("stretching", "need") or a place or thing of it ("the roof", "water"), but for the few ways
+# a finished call is summed up on the way home (REPORT: "no water used", "sprinkler head"). URGENT anywhere: nobody is
+# free. A missed one costs a click; a false one frees a rig at work: when in doubt, at work.
 _TOWNS = r"(?:port\s+chester|rye\s+brook)\b(?!\s+(?:road|rd|street|st|avenue|ave|drive|dr|lane|place|blvd)\b)"
 _OWN = (r"(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|headquarters|service|base|barn|district|"
         rf"village|town|city)\b|home\b|{_TOWNS}")
 _AT_CLOCK = r"(?:[01]\d|2[0-3]):?[0-5]\d\b(?!\s*[a-z])"
 _CALLSIGN = r"(?:(?:engine|(?:tower\s+)?ladder|tower|rescue|truck|squad|car|chief)\s+)?\d{1,4}\b(?!['’])"
-_WITH = (rf"(?:on\s+the\s+(?:air|radio|road)\b(?!\s+side)|in\s+the\s+(?:area|vicinity)\b(?!\s+of\b)|(?:in\s+|at\s+|to\s+)?(?:{_OWN})|"
+_WITH = (rf"(?:on\s+the\s+(?:air|radio|road)\b(?!\s+side)|in\s+the\s+(?:area|vicinity)\b(?!\s+of\b)|{_NEXT_CALL}|(?:in\s+|at\s+|to\s+)?(?:{_OWN})|"
          rf"at\s+(?:this\s+time\b|{_AT_CLOCK})|with\s+(?:all\s+(?:members|personnel|companies|units|hands)\b|"
          rf"{_CALLSIGN}(?:\s+and\s+{_CALLSIGN})*))")
 _TAIL = (rf"(?:{_WITH}|(?:(?:60|sixty)\s+)?control\b|{_AT_CLOCK}|10-4|ten-four|(?:now|again|back|too|also|as\s+well|okay|ok|copy|out|over|thanks|thank\s+you|"
+         rf"(?:have\s+a\s+)?(?:good|great|nice|safe)\s+(?:night|day|evening|morning|afternoon|one)|"
          rf"returning|available|in\s+service|clear(?:\s+of\s+the\s+scene)?)\b|sixty\b|"
          rf"per\s+(?:the\s+)?(?:command|chief|ic|{_CALLSIGN})\b|from\s+(?:the\s+)?(?:scene|call|hospital|job|box|alarm|"
-         rf"location|assignment)\b|(?:heading|going)\s+back\b|and\b(?!\s+(?:responding|en[\s-]?route)\b)|(?:is|are|we're|we\s+are)\b|{_CALLSIGN}|"
+         rf"location|assignment|drill)\b|(?:heading|going)\s+back\b|and\b(?!\s+(?:responding|en[\s-]?route)\b)|(?:is|are|we're|we\s+are)\b|{_CALLSIGN}|"
          r"and\s+(?:responding|en[\s-]?route)\b.*)")
 FREE_TAIL = re.compile(rf"(?:[\s-]*(?>{_TAIL}))*+[\s.,;!-]*", re.I)     # (atomic: "60 60 60 ..." read once, not 2^n ways)
 WORKING = re.compile(rf"[\s,.;-]*(?:(?:right|just|over|here|up|down|out|back)[\s,]+)*(?!{_WITH})(?:at|to|in|on|with|for|by|near|"
@@ -166,7 +171,20 @@ WORKING = re.compile(rf"[\s,.;-]*(?:(?:right|just|over|here|up|down|out|back)[\s
 WORK = re.compile(r"\b(?:(?<!land\s)(?<!land)lines?|stretch\w*|hoses?|water|hydrants?|standpipes?|sprinklers?|extinguishers?|"
                   r"tools?|saws?|packs?|bottles?|nozzles?|pump(?:s|ing)?|feed(?:ing)?|supply(?:ing)?|(?:ladder|stick|bucket)"
                   r"(?:['’]s|\s+is)?\s+up|ladders|laddering|throw\w*|rais(?:e|ing)|search\w*|roof|floors?|basement|attic|"
-                  r"vent\w*|overhaul\w*|smoke|victims?|another|start(?:ing)?|(?:to|on|at)\s+(?:the\s+)?(?:fire\s+)?scene)\b", re.I)
+                  r"vent\w*|overhaul\w*|smoke|victims?|another|start(?:ing)?|(?:to|on|at)\s+(?:the\s+)?(?:fire\s+)?scene|"
+                  r"(?<!you\s)(?<!no\s)needs?|bring(?:ing)?|put(?:ting)?(?!\s+(?:us|me|you)\b)|"
+                  r"on\s+the(?=\s+(?!(?:air|radio|road|way|phone|cell|channel|board|box|job|call|rig|truck|engine|apparatus|return|"
+                  r"stove|burner|grill|range|oven)\b))|investigat(?:e|ing)|forc(?:e|ing)|forcible|operating|interior|"
+                  r"checking(?!\s+in\s*(?:$|[.,;]))|check\s+(?:for|the)|(?<!no\s)extension|opening|open\s+(?:up|the)|"
+                  r"(?<!for\s)stand(?:ing)?[\s-]?by(?!\s+(?:in|at)\s+quarters\b)|(?<!from\s)stag(?:ing|ed)|evacuat(?:e|ing)|"
+                  r"go(?:ing)?\s+(?:back\s+)?(?:up|in)(?![\s-]+(?:service|quarters)\b)|evacuation(?!\s+drill\b)|(?<!no\s)(?<!negative\s)readings?|(?:stay|keep|get)(?:ing)?\s+(?:clear|~))(?!\w)", re.I)
+# What a finished call was: its words of work are none (blanked with ~ before WORK is looked for).
+REPORT = re.compile(r"\b(?:no\s+(?:water|hoses?|tools?|(?:hose\s?)?lines?)\s+(?:(?:was|were)\s+)?(?:used|needed)(?!\s+yet)|"
+                    r"water\s?flow\s+(?:alarm|activation|switch)|sprinkler\s+(?:heads?|alarm|activation)(?!\s+(?:is|are|still|needs?|"
+                    r"going|flowing|open|running)\b)|smoke\s+(?:detectors?|alarms?)|smoke\s+condition\s+(?:was\s+)?from|"
+                    r"searched(?:\s+and)?\s+negative|pump\s+test(?:ing)?\s+(?:(?:is|was)\s+)?(?:completed?|done|over|finished)|"
+                    rf"clear\s+of\s+the\s+(?:roof|building|basement|hydrant)(?=\s*(?:$|[.,;]))|{_NEXT_CALL})\b", re.I)
+URGENT = re.compile(r"\bmay[\s-]?day\b|(?<!non-)(?<!non\s)(?<!not\s)\burgent\b", re.I)
 OTHERS = re.compile(r"[,.;!?\n]\s*(?:and\s+)?(?:engine|(?:tower\s+)?ladder|tower|rescue|truck|squad|car|chief)\s+\d{1,4}\b(?!['’])", re.I)
 NOT_YET = re.compile(r"(?<![\w])(?:(?:will|shall|gonna|(?:going|about)\s+to)|\w+'ll)(?:\s+\w+){0,2}\s*$", re.I)
 # 60 Control sending units of ours back by name ("Rescue 40, you can go back in service"): the whole rest of the
@@ -354,7 +372,7 @@ class Phrases:
         listed: list[str] = []          # the units of ours a run of clauses has only named so far ("Engine 61, Ladder 31,")
         addressee: list[str] = []       # the sentence's leading "<callsign>,": who is being called
         fresh = True                    # at a sentence's start
-        near_not = bool(NEAR_NOT.search(text or ""))
+        near_not, urgent = bool(NEAR_NOT.search(text or "")), bool(URGENT.search(text or ""))
         for m in CLAUSE.finditer(text or ""):
             clause = m.group(0)
             body = clause.rstrip()
@@ -386,6 +404,8 @@ class Phrases:
                 near = bool(NEAR.match(clause[s:e]))
                 if near and (near_not or not NEAR_AFTER.match(clause[e:])):
                     continue                                    # "back in the area", "in the area if you need us"
+                if intent == "free" and urgent:
+                    continue
                 if intent == "free" and not re.match("clear", clause[s:e], re.I) and (
                         WORKING.match(text, m.start() + e) or not FREE_TAIL.fullmatch(clause[e:])
                         or self.at_work(text, m.start() + e)
@@ -405,7 +425,7 @@ class Phrases:
 
     def at_work(self, text: str, at: int) -> bool:
         """A word of work in the rest of the transmission after `at`, before another unit's own words begin."""
-        m = WORK.search(text, at)
+        m = WORK.search(REPORT.sub(lambda x: "~" * len(x.group(0)), text), at)
         if m is None:
             return False
         said = {c for _, _, c in self.named(text[:at])}
@@ -419,6 +439,8 @@ class Phrases:
         """60 Control's words: the units of ours it sends back by name (CLEARED_YOU, CLEARED_THEY), read sentence by
         sentence; "Rescue 40. You can go back in service." is one said in two."""
         out: list[Found] = []
+        if URGENT.search(text or ""):
+            return out
         before: list[str] = []                           # a sentence that is only units of ours, just before
         for m in SENTENCE.finditer(text or ""):
             s = m.group(0).rstrip(".;!\n ")

@@ -900,7 +900,7 @@ class AutoDispatch:
             u = dict(u, incident_id=iid if self._on_here(iid, u["id"]) else None)
         if u["incident_id"] == iid and not ph:
             self.store.full_firm(iid, u["id"])           # listed or named: really on it
-        sent = again and self.rel.sent_again(iid, u)     # newly listed after its automatic release (autorelease.py)
+        sent = self.rel.sent_again(iid, u) if again else ""      # newly listed after its automatic release (autorelease.py)
         if (self._manual(iid, f"unit:{u['name']}") and not sent) or u["incident_id"] == iid:
             return u["incident_id"] == iid
         if ph and self.store.dept_signed_on(iid, u["name"]):
@@ -914,8 +914,10 @@ class AutoDispatch:
         if u["incident_id"] and (not u.get("assumed") or page and self.full.lent(iid, u["name"])):
             other = self.store.incident(u["incident_id"])
             if other["status"] in OPEN:
-                with self.store.tx() as db:
-                    self.store._event(db, iid, "auto", f"{u['name']} on {other['number'] or '#' + str(other['id'])}: not moved", op)
+                text = f"{u['name']} on {other['number'] or '#' + str(other['id'])}: not moved"
+                if not sent or not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND text = ?", (iid, text)):
+                    with self.store.tx() as db:          # (a list that flaps: said once)
+                        self.store._event(db, iid, "auto", text, op)
                 return False
         try:                                             # out of service: refused, a notice instead (sizeup/cad/oos.py)
             self.store.assign(iid, [u["id"]], op, verb=verb, by="page" if page else "county",
@@ -930,7 +932,7 @@ class AutoDispatch:
                 db.execute("UPDATE assignments SET dispatched_at = ? WHERE id = ?", (t, a["id"]))
                 self.store.dispatch_not_after_status(db, a["id"])
         self._step(iid, "assign", "county", f"{u['name']} {verb}", t or self.clock(), unit=u, prev=u["status"],
-                   status=L.status_for("dispatched"), col="dispatched_at", event_kind="status")
+                   status=L.status_for("dispatched"), col="dispatched_at", event_kind="status", ref=sent)
         return True
 
     def _code(self, intent: str) -> str:

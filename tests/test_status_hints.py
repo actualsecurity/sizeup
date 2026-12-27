@@ -384,6 +384,39 @@ def test_a_word_of_work_later_in_the_transmission_frees_nobody(tail):
     assert [f for f in P.find(f"Engine 60 {tail}") if f.intent == "free"] == []
 
 
+@pytest.mark.parametrize("tail", ["returning, no water used", "returning, water flow alarm", "returning, sprinkler head",
+                                  "returning, smoke detector activation, all clear",
+                                  "returning, smoke condition was from cooking", "returning, searched and negative",
+                                  "returning, pump test complete", "returning from the drill", "in service, clear of the roof",
+                                  "available for another call", "in service thank you have a good night",
+                                  "returning, food on the stove", "returning, we're not needed", "returning, no extension",
+                                  "in service, put us back in quarters", "returning, call if you need us"])
+def test_a_final_report_frees(tail):
+    """What the call was, said on the way home: a word of work in it is no work."""
+    assert any(f.intent == "free" and f.units == ["E60"] for f in P.find(f"Engine 60 {tail}"))
+
+
+@pytest.mark.parametrize("tail", [
+    *(f"{a}, {b}" for a in ("in service", "returning") for b in (
+        "investigating", "we're investigating the alarm", "forcing entry", "operating", "going interior",
+        "checking for extension", "opening up", "opening up the wall", "standing by", "stand by", "staging", "evacuating",
+        "getting gas readings", "mayday", "urgent", "need a sprinkler head", "stay clear of the roof",
+        "sprinkler head is flowing", "smoke condition on the second floor", "water flow alarm, stretching a line",
+        "no water", "no water used, start another line", "pump test complete, feeding the standpipe", "put the ladder up",
+        "bring the saw", "two members on the porch", "searched and negative, going to the attic",
+        "clear of the roof, going back up", "no water used yet", "all clear, investigating")),
+    "available for another line", "available for another assignment", "returning from the drill for more hose",
+    "in service thank you have a good look at the roof"])
+def test_at_work_after_all(tail):
+    assert [f for f in P.find(f"Engine 60 {tail}") if f.intent == "free"] == []
+
+
+def test_a_mayday_anywhere_frees_nobody():
+    for text in ("Mayday, mayday. Engine 60 in service.", "Urgent. Rescue 40 returning.", "Mayday. Engine 60 clear, available."):
+        assert [f for f in P.find(text) if f.intent == "free"] == []
+    assert P.cleared("Rescue 40, you can go back in service. Engine 60, mayday.") == []
+
+
 def test_the_work_is_another_units():
     assert [f.units for f in P.find("Rescue 40 returning. Engine 60, stretch another line.") if f.intent == "free"] == [["R40"]]
     assert [f.units for f in P.cleared("Rescue 40, you can go back in service. Engine 60, stretch a line.")] == [["R40"]]

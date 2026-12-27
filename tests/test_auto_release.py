@@ -645,16 +645,17 @@ def test_a_flapping_list_after_a_timed_close_does_not_reopen(rig):
     by_hand(rig, "R40")
     by_hand(rig, "2393")
     gone(rig, 400)
-    wait(rig, 300)
+    wait(rig, 180)
     assert status(rig, iid) == "closed"
-    for k in range(6):                                                      # a unit no automation may put back
-        rig.at(1000 + 200 * k)
+    for k in range(6):                                                      # never off it for five minutes
+        rig.at(650 + 200 * k)
         rig.change_(units=("R40", "2393", "E9901"))
-        rig.at(1005 + 200 * k)
+        rig.at(655 + 200 * k)
         rig.change_(units=("E9901",))
         wait(rig, 180)
         assert status(rig, iid) == "closed"
     assert steps(rig, iid, "close-past") == [] and len(steps(rig, iid, "close")) == 1
+    assert again(rig, iid) == ["County lists 2393 again", "County lists R40 again"]
 
 
 def test_one_report_without_the_unit_is_no_sending_again(rig):
@@ -800,6 +801,111 @@ def test_one_sweep_reads_the_board_once(rig, monkeypatch):
 
 def still(rig, iid):
     return [t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if "still lists" in t]
+
+
+def again(rig, iid):
+    return sorted(t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if t.startswith("County lists") and "again" in t)
+
+
+def times_on(rig, iid, name):
+    return rig.cad.store.one("SELECT COUNT(*) AS n FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, rig.uid(name)))["n"]
+
+
+def flap(rig, dt, units, back, off=40):
+    """Off the list for so long, confirmed after half a minute, then on it again."""
+    rig.at(dt)
+    rig.change_(units=units)
+    rig.at(dt + min(31, off - 1))
+    rig.change_(units=(*units, "E9902"))
+    rig.at(dt + off)
+    rig.change_(units=back)
+
+
+@pytest.mark.parametrize("who", ["radio", "a person"])
+@pytest.mark.parametrize("restarts", [False, True])
+def test_a_flapping_list_puts_no_rig_back_that_is_home(rig, who, restarts):
+    iid = ma_call(rig, units=("R40",))
+    if who == "radio":
+        freed_by_radio(rig, ("R40",))
+    else:
+        rig.at(200)
+        by_hand(rig, "R40")
+    for k in range(20):
+        flap(rig, 300 + 100 * k, ("E9901",), ("R40", "E9901"))
+        if restarts:
+            restart(rig)
+        assert on_call(rig, iid) == []
+    assert times_on(rig, iid, "R40") == 1 and again(rig, iid) == ["County lists R40 again"]
+    wait(rig, 200)
+    assert status(rig, iid) in ("pending", "active") and asked(rig, iid)    # the county lists it: asked, as ever
+
+
+def test_the_question_comes_while_two_rigs_flap_in_turn(rig):
+    """One of them was always just confirmed off: that puts off a close, never the question."""
+    iid = ma_call(rig, units=("R40", "E60"))
+    freed_by_radio(rig)
+    for t in range(310, 1300, 10):                                          # each off for 110 s, on for 10, in turn
+        rig.at(t)
+        on = [n for n, first in (("R40", 0), ("E60", 60)) if (t - 310 - first) % 120 >= 110 or t < 310 + first]
+        rig.change_(units=(*on, "E9901", "E9902" if t % 20 else "E9903"))
+        rig.tick()
+    assert on_call(rig, iid) == [] and status(rig, iid) in ("pending", "active") and asked(rig, iid)
+
+
+@pytest.mark.parametrize("who", ["radio", "a person"])
+def test_sent_again_once_after_five_minutes_off_the_list(rig, who):
+    iid = ma_call(rig)
+    if who == "radio":
+        freed_by_radio(rig, ("R40",))
+    else:
+        rig.at(200)
+        by_hand(rig, "R40")
+    every = (*OURS, "E9901")
+    flap(rig, 400, ("2393", "E9901"), every, off=290)
+    assert on_call(rig, iid) == ["2393"]
+    flap(rig, 800, ("2393", "E9901"), every, off=310)
+    assert "R40" in on_call(rig, iid) and rig.status("R40") == "DP"
+    says(rig, "307-8-call_8-t0", 1200, "Rescue 40 returning", rig_="R40")
+    flap(rig, 1300, ("2393", "E9901"), every, off=400)
+    assert on_call(rig, iid) == ["2393"] and times_on(rig, iid, "R40") == 2 and again(rig, iid) == ["County lists R40 again"]
+
+
+@pytest.mark.parametrize("who", ["radio", "a person"])
+@pytest.mark.parametrize("off", [5, 60])
+def test_a_newer_dispatch_time_sends_it_again_at_once(rig, who, off):
+    iid = ma_call(rig)
+    if who == "radio":
+        freed_by_radio(rig, ("R40",))
+    else:
+        rig.at(200)
+        by_hand(rig, "R40")
+    rig.at(400)
+    rig.change_(units=("2393", "E9901"))
+    rig.at(400 + off)
+    rig.change_(units=(*OURS, "E9901"), unit_times={"R40": {"dispatched": T0 + 10}})        # the first one's
+    assert on_call(rig, iid) == ["2393"]
+    rig.at(500)
+    rig.change_(units=("2393", "E9901"), unit_times={})
+    rig.at(500 + off)
+    rig.change_(units=(*OURS, "E9901"), unit_times={"R40": {"dispatched": T0 + 495}})
+    assert "R40" in on_call(rig, iid)
+
+
+def test_a_rig_only_the_list_freed_goes_back_on_twice(rig):
+    iid = ma_call(rig)
+    for k in range(6):
+        flap(rig, 300 + 100 * k, ("2393", "E9901"), (*OURS, "E9901"))
+        assert ("R40" in on_call(rig, iid)) == (k < 2)
+        assert again(rig, iid) == ([] if k < 2 else ["County lists R40 again"])
+    assert times_on(rig, iid, "R40") == 3
+
+
+def test_a_dispatch_a_person_undid_never_comes_back(rig):
+    iid = ma_call(rig)
+    undo(rig, iid, steps(rig, iid, "assign", "R40")[0])
+    assert on_call(rig, iid) == ["2393"]
+    flap(rig, 300, ("2393", "E9901"), (*OURS, "E9901"), off=500)
+    assert on_call(rig, iid) == ["2393"]
 
 
 @pytest.mark.parametrize("closed", [False, True])

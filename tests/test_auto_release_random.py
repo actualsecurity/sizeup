@@ -22,7 +22,8 @@ WORDS = ["{} returning", "{} in service", "{} available", "{} back in service, 1
          "{} returning for more hose", "{} in service at the hydrant", "{} in service shortly", "{} will be in service",
          "{} returning to the scene", "{} responding", "{} on location", "{} in surface", "{} returning. With the saw.",
          "{} is fine", "{} stand by", "Copy, {}", "{} returning 10-4", "{} in service, stretching a line",
-         "{} available in the area", "{} returning now with the extinguisher"]
+         "{} available in the area", "{} returning now with the extinguisher", "{} returning, no water used",
+         "{} returning, sprinkler head", "{} available for another call", "{} in service, investigating", "{} returning, standing by"]
 TOLD = ["{}, you can go back in service.", "{}, you can go back in service when you're clear.", SENT_BACK,
         "All mutual aid companies are in service.", "{} respond to 412 Sample Road", "{}, are you in service?"]
 
@@ -144,6 +145,11 @@ def test_never_closed_under_a_rig_nor_against_the_county(tmp_path, seed):
         assert not rig.cad.store.q("SELECT 1 FROM events WHERE operator = ? AND text LIKE '%released'", (OP,)), run.log
         for x in rig.cad.store.q("SELECT incident_id, COUNT(*) AS n FROM auto_steps WHERE kind = 'close-past' GROUP BY 1"):
             assert x["n"] <= 1, run.log
+        for x in rig.cad.store.q("SELECT ref, COUNT(*) AS n FROM auto_steps WHERE kind = 'assign' AND ref LIKE 'again:%' GROUP BY "
+                                 "incident_id, unit_id, ref"):
+            assert x["n"] <= {"again:list": 2, "again:said": 1}[x["ref"]], run.log
+        for x in rig.cad.store.q("SELECT text, COUNT(*) AS n FROM events WHERE text LIKE 'County lists % again' GROUP BY incident_id, text"):
+            assert x["n"] == 1, run.log
         assert len(run.closed) == len(set(run.closed)), run.log               # after a reopening only asked
 
 
