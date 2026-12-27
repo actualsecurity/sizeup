@@ -396,7 +396,7 @@ async function sCardMount(card, mount, must) {          // mount(node): reads, t
 // a unit's status and its call, the clips and bytes kept per channel, the cameras streaming). Those redraw Lists and
 // Units, which show them on every row (S_LIVE); in System their cards are updated in place (sRefresh).
 const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds: "units", boards: "units", dispatch: "dispatch", reminders: "dispatch",
-  operators: "users", rig_location: "users", driver_lists: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
+  operators: "users", rig_location: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
   system: "system", audit_sections: "system", atc: "system", aircraft_area: "system", hub_errors: "system", map_display: "system",
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
