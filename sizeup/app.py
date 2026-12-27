@@ -2707,6 +2707,7 @@ class App:
                     self.cad.from_monitor(inc)
                 finally:
                     del inc.picked
+                self.cad.push_now()
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not match a page read again: {type(e).__name__}: {e}")
 
@@ -2725,6 +2726,8 @@ class App:
                     self.cad.comms.link_pages(ev["id"], [tones_half.id])
             except Exception as e:  # the CAD must never stop the monitor
                 log(f"CAD: could not open a pending incident: {type(e).__name__}: {e}")
+            # on screen now: a page read by Amazon Transcribe or the GPU pool comes with no batch from the station
+            self.cad.push_now()
         return inc
 
     # -- tone pairs named from the console (Settings "tones", #80) ------------------------------------------
