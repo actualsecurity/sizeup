@@ -23,6 +23,10 @@ Only the reads are faster. Its health() is still asked at the floor's pace, its 
 than before (hold(): measured from the floor-paced reads, not every read), a poll() that raises backs off from the
 floor, and a read that finds nothing changed sends, writes and logs nothing.
 
+Such an adapter may also take set_wake(wake) and call wake() when its snapshot changes: it is then read at once, as well
+as every poll_s (_sleep). That is one more read of memory and nothing else: the scheduled read keeps its time, so a wake
+that is lost or late costs nothing more than having none.
+
 Two clocks: clock() (wall, the station's) for every time that is sent (seen_at, first_seen, at), and mono() for every
 interval the runner keeps (health's pace, heartbeats, "seen" lists, triggers and their hold, skipped-event lines,
 pruning), so a wall clock stepped back or forward never silences a source's health or holds a trigger.
@@ -43,7 +47,7 @@ from typing import Callable, Iterable
 from sizeup.sources import (ENTRY_POINT_GROUP, ENV_MODULES, ENV_PATH, ENV_SNAPSHOT, FIRST_SEEN_MAX_S, MAX_BACKOFF_S,
                             MAX_SEEN_IDS, MIN_POLL_S, RAISE_FAILING_AFTER, RESERVED,
                             NOT_TRIGGERS, SEEN_EVERY_S, SNAPSHOT_MIN_S, SNAPSHOT_RECHECK_S, SOURCE_ID, TRIGGER_MAX, TRIGGER_MIN_S,
-                            TRIGGER_WINDOW_S, Adapter, FeedEvent, Health, SourceContext, SourceError)
+                            TRIGGER_WINDOW_S, WAKE_GAP_S, Adapter, FeedEvent, Health, SourceContext, SourceError)
 from sizeup.sources.resets import Resets      # #297 owns it; #305's sizeup/cloud/adapters.py imports it from here
 
 HEARTBEAT_S = 60.0
@@ -206,7 +210,10 @@ class _Run:
         self.health_at = NEVER
         self.error = ""                            # poll() raised: why
         self.fails = 0
-        self.wake = threading.Event()              # trigger(): poll now
+        self.wake = threading.Event()              # trigger(), a reset, or the adapter's own wake(): poll now
+        self.hooked = False                        # the adapter holds wake.set (set_wake): its publishes wake the loop
+        self.urgent = False                        # ... and this wake is not one of those: a trigger, a reset, stop
+        self.read_at = NEVER                       # when the loop's last read ended
         self.reason = ""                           # ... and why (poll_now is called on the adapter's own thread)
         self.triggered = NEVER                     # the last trigger taken
         self.triggers: list[float] = []            # ... and those within TRIGGER_WINDOW_S (at most TRIGGER_MAX)
@@ -397,6 +404,7 @@ class SourceRunner:
                 continue
             r.triggers.append(now)
             r.triggered, r.reason = now, str(reason or "")[:40]
+            r.urgent = True
             r.wake.set()
             n += 1
         return n
@@ -404,6 +412,7 @@ class SourceRunner:
     def _wake_source(self, source: str) -> None:
         for r in self.runs:
             if r.a.source == source:
+                r.urgent = True
                 r.wake.set()
 
     def _reset_due(self, r: _Run) -> None:
@@ -445,9 +454,45 @@ class SourceRunner:
             return 0.0
         return self.hold(r)
 
+    def _offer_wake(self, r: _Run) -> None:
+        """A memory-read adapter that takes set_wake() gets its own wake event's set(): Event.set only, so it never
+        raises or blocks, whatever thread calls it and whether the runner runs."""
+        try:
+            hook = getattr(r.a, "set_wake", None) if r.fast else None
+            if not callable(hook):
+                return
+            r.hooked = True
+            hook(r.wake.set)
+        except Exception as e:  # noqa: BLE001 - without it the adapter is read every poll_s, as any other
+            self.log(f"incident sources: {r.a.label}: set_wake: {type(e).__name__}")
+
+    def _sleep(self, r: _Run, secs: float, backing_off: bool) -> float | None:
+        """The loop's wait. For an adapter that holds wake(), a wake with no trigger, reset or stop behind it says its
+        snapshot changed: the read comes now, but WAKE_GAP_S after the last one at the soonest (many wakes, or a poll()
+        that wakes itself, never spin), and the time the next read was due (the runner's monotonic clock) is returned,
+        for the loop to keep. Else None. While backing off such a wake waits with everything else."""
+        if not r.hooked:
+            r.wake.wait(secs)
+            return None
+        due = self.mono() + secs
+        left = secs
+        while r.wake.wait(left):
+            r.wake.clear()                      # (before looking: whatever set urgent did so before it set the event)
+            if r.urgent or self._stop.is_set():
+                return None
+            if not backing_off:
+                self._stop.wait(max(0.0, r.read_at + WAKE_GAP_S - self.mono()))
+                return due
+            left = due - self.mono()
+            if left <= 0:
+                break
+        return None
+
     def _loop(self, r: _Run) -> None:
+        due = None                              # the read already scheduled when a wake() brought one forward
         while not self._stop.is_set():
             r.wake.clear()
+            r.urgent = False
             h = self._held(r)
             # A trigger waits out its hold. An adapter that asks its source waits here; a memory read goes on being
             # read meanwhile, and its poll_now() comes when the hold is over, exactly as late as it always did
@@ -457,10 +502,15 @@ class SourceRunner:
             told = (h <= 0 or not r.fast) and self._poll_now(r)
             try:
                 wait = self.step(r)
+                backing_off = bool(r.fails)
             except Exception as e:  # noqa: BLE001 - the sink failing: try again later
                 self.log(f"incident sources: {r.a.label}: {type(e).__name__}")
-                wait = MAX_BACKOFF_S
-            r.wake.wait(self._next(r, wait, told))
+                wait, backing_off = MAX_BACKOFF_S, True
+            r.read_at = self.mono()
+            wait = self._next(r, wait, told)
+            if due is not None and not backing_off:
+                wait = min(wait, max(0.0, due - r.read_at))     # an extra read never puts the scheduled one off
+            due = self._sleep(r, wait, backing_off)
 
     def _next(self, r: _Run, wait: float, told: bool) -> float:
         """The loop's wait after a step. A memory read only: read again SNAPSHOT_RECHECK_S after its poll_now() (the
@@ -476,6 +526,7 @@ class SourceRunner:
 
     def start(self) -> SourceRunner:
         for r in self.runs:
+            self._offer_wake(r)
             t = threading.Thread(target=self._loop, args=(r,), name=f"source-{r.a.source}", daemon=True)
             t.start()
             self._threads.append(t)
@@ -484,6 +535,7 @@ class SourceRunner:
     def stop(self) -> None:
         self._stop.set()
         for r in self.runs:
+            r.urgent = True
             r.wake.set()
             close = getattr(r.a, "close", None)
             if callable(close):
