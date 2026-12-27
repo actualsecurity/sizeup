@@ -213,7 +213,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
-from sizeup.cad import feedtypes, pagematch, pagenest
+from sizeup.cad import feedtypes, pagematch, pagenest, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError, assumed
@@ -3196,6 +3196,10 @@ class Sources:
                 # a subtype the feed's code doesn't contradict (a page's, the feed naming no SUB): kept; a SUB the feed
                 # changed to one that names none of ours clears it (the line below says so)
                 sub, note = inc["subtype"], inc["type_note"]
+            if (typ == "ALARM" and not sub and (not named or prev is None) and inc["type"] == runcards.CO_TYPE
+                    and inc["subtype"] in runcards.CO_SUBTYPES
+                    and (premises := runcards.co_premises(self.page_said(iid)))):
+                sub, note = premises, ""     # a CO page's place, kept under a bare alarm as its CO alarm subtype was
             differs = bool(typ) and (typ, sub) != (inc["type"], inc["subtype"])
             if auth and differs and "type" in hand:
                 notes.append((now, f"{label}: type {new['type']} (kept the type set by hand)"))
@@ -3330,6 +3334,12 @@ class Sources:
                 break
         self._seen_cache = (key, out)
         return [dict(r) for r in out]
+
+    def page_said(self, iid: int) -> str:
+        """The words of the pages on an incident."""
+        return " . ".join(x for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source = ?",
+                                                  (iid, PAGING))
+                          for x in pagenest.transcript(json.loads(r["data"] or "{}").get("lines")))
 
     def _comment_type(self, comments, label: str) -> tuple[str, str, str]:
         """(TYPE, SUBTYPE, note) from a feed's comment that is a type line (dispatch_lines: "~GENERAL FIRE ALARM")
