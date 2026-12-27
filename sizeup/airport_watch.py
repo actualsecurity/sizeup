@@ -646,7 +646,7 @@ _LEVEL_WORD = re.compile(r"level|number|[123]|one|won|two|too?|tree|three|i{1,3}
 # A landing: said of the alert's own aircraft (_SUBJECT, or its type), with only _BETWEEN between the two, and nothing
 # just before it that asks, hopes or negates (_NO_LANDING), or makes it another aircraft (_ANOTHER).
 _SUBJECT = re.compile(r"\b(?:aircraft|airplane|plane|jet|it|he|she|they|pilot|flight)$")
-_BETWEEN = re.compile(r"(?:^| )(?:has|have|had|is|s|are|was|were|just|now|also|since|already|then|finally|safely|reported(?:ly)?|"
+_BETWEEN = re.compile(r"(?:^| )(?:has|have|had|ve|is|s|are|re|was|were|just|now|also|since|already|then|finally|safely|reported(?:ly)?|"
                       r"been|(?:was |were )?able to (?:get|land|be)|managed to (?:get|land)(?: it| the plane| the aircraft)?|"
                       r"went around(?: once| twice)? and|went around and)$")
 _NO_LANDING = re.compile(r"\b(?:is|has|was|did|does|if|once(?! again| more)|when|until|unless|before|after|whether|no|not|on|"
@@ -668,7 +668,7 @@ _NOT_OVER = re.compile(r"\b(?:still|back|is|remains?) (?:\w+ ){0,2}?(?:inbound|c
                        r"flying|on (?:a |the )?(?:\w+ ){0,2}?final)\b|\bstill (?:up|out|active|open)\b|\bback on$|\bback on (?!the\b|scene)|"
                        r"\bmiles? out\b|\bquestion$|\bstill on(?! the\b)|"
                        r"(?<!after )\bgoing around\b|\b(?:correction|ignore the last|too early|not the one|coming back|one more coming)\b|"
-                       r"\b(?:were|was) going to cancel|^if \b(?:by mistake|in error)\b")
+                       r"\b(?:were|was) going to cancel|^if |\b(?:by mistake|in error)\b")
 _PLAIN = re.compile(r"\b(?:landed|on the ground)\b")       # said with a real cancel: enough for "Aircraft landed" (landed())
 _CLAUSE = re.compile(r"((?:[^,;:.!?]|\.(?=\d))+)([,;:.!?]*)")
 _CANCEL_WORDS = re.compile(r"\bcancel|\bterminated\b|\bcalled off\b|\bstand(?:ing)? down\b|\bdiscontinued\b|\bno longer\b")
@@ -678,7 +678,8 @@ _LEVEL_GONE = re.compile(r"\bcancel(?:ed|ing)? (?:the )?(?:airport )?alert\b|"
                          r"(?: (?:has|is|was|been|being|not|never|yet|they|s|t|isn|hasn|wasn))* (?:canceled|terminated|called off)\b")
 _JUST_CANCELED = re.compile(r"(?:(?:is|has|been|was|now|that|s|it|also) ){0,4}(?:canceled|cancelled|terminated|called off)(?: at \w+| now)?")
 _LEVEL_UNSURE = re.compile(r"\b(?:if|when|once|unless|is this|is that|is it|was that|stand(?:ing)? by|possible|possibly|asked|"
-                           r"asking|never|no alert|should we|or go|did|not an?)\b")
+                           r"asking|should we|or go|did|not an?)\b")        # before the level; after it, it is about something else
+_LEVEL_NEVER = re.compile(r"\b(?:never|no alert)\b")
 
 
 def _clauses(text: str) -> list[tuple[str, bool]]:
@@ -689,14 +690,19 @@ def _clauses(text: str) -> list[tuple[str, bool]]:
 def _declared_levels(text: str, loose: bool) -> list[int]:
     """The levels said to be so, each part of the sentence for itself: "alert one is canceled, alert level three, plane
     crashed" -> [3]; "did they cancel alert level two" -> []."""
-    parts = _clauses(text)
-    return [n for (c, asked), (after, _q) in zip(parts, [*parts[1:], ("", False)])
-            if not asked and not _LEVEL_GONE.search(c) and not _LEVEL_UNSURE.search(c) and not _JUST_CANCELED.fullmatch(after)
-            for n in levels(c, loose=loose)]
+    parts, out = _clauses(text), []
+    for (c, asked), (after, _q) in zip(parts, [*parts[1:], ("", False)]):
+        c = re.sub(r"\bonce (?:again|more)\b", " ", c)
+        if asked or _LEVEL_GONE.search(c) or _LEVEL_NEVER.search(c) or _JUST_CANCELED.fullmatch(after):
+            continue
+        said = [*ALERT_LEVEL.finditer(c), *(ALERT_LOOSE.finditer(c) if loose else ())]
+        out += [LEVEL_WORDS[m.group("n")] for m in sorted(said, key=lambda m: m.start()) if not _LEVEL_UNSURE.search(c[:m.end()])]
+    return out
 
 
 def _spelled(words: list[str]) -> str:
     """"november one echo x-ray" and "n1ex" -> "n1ex"."""
+    words = " ".join(words).replace("x ray", "xray").split()
     return "".join(str(airport._NUM[w]) if w in airport._NUM else atc.LETTERS[w].lower() if w in atc.LETTERS else w for w in words)
 
 

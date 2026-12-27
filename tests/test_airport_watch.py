@@ -771,6 +771,13 @@ def test_words_that_end_the_alert_whatever_else_they_say(text):
     "the tower thinks the aircraft landed safely",
     "they were going to cancel the alert but the aircraft lost an engine",
     "alert level one canceled, correction, alert level one is still on",
+    "the airport alert was canceled in error",
+    "alert canceled by mistake, the aircraft is on final",
+    "if all goes well the aircraft lands and the alert is canceled",
+    "if the aircraft is down safely the alert is canceled",
+    "if all goes well the aircraft lands, the alert is canceled",
+    "somebody canceled the alert by mistake",
+    "alert level one was canceled in error for the aircraft",
 ])
 def test_more_that_leaves_an_open_alert_as_it_is(text):
     w = World()
@@ -796,6 +803,8 @@ def test_common_wordings_of_a_cancel_end_it(text):
     ("alert level two for a Citation, canceled his flight plan, returning to the airport with smoke", 2),
     ("alert level three at the airport, plane off the runway, cancel the alert one", 3),
     ("stand by for an alert level two, the aircraft has a gear problem", 2),
+    ("alert level two at the airport when the first engine arrives cancel the others, plane is five miles out", 2),
+    ("be advised alert level two once again alert level two at the airport, cancel the lift assist", 2),
 ])
 @pytest.mark.parametrize("opened", [False, True])
 def test_a_level_is_raised_whatever_else_is_canceled(text, level, opened):
@@ -830,6 +839,9 @@ def test_a_higher_level_beside_the_cancel_of_the_lower_is_raised_not_ended(text,
     ("the aircraft has not landed safely", False),
     ("alert is no longer needed, N1EX is down safely", True),
     ("november one echo xray is down safely", True),
+    ("November one echo x-ray is down safely", True),
+    ("they're on the ground, alert is canceled", True),
+    ("the aircraft landed, the airport alert was canceled in error", False),
     ("N2EX is down safely", False),
     ("the aircraft landed, alert canceled", True),                       # a plain landing, with a real cancel
     ("the aircraft is on the ground, cancel the alert", True),
@@ -848,6 +860,7 @@ def test_landed_is_the_alerts_own_aircraft_down(text, down):
     "do not cancel the alert level two for the aircraft",
     "cancel the alert level two if the aircraft lands",
     "alert level two has not been canceled for the aircraft",
+    "alert two was never called for the aircraft, cancel that",
 ])
 def test_talk_of_canceling_never_raises_the_level(text):
     w = World()
