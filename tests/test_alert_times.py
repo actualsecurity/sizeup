@@ -86,13 +86,18 @@ def test_only_a_send_that_may_have_arrived_is_logged(hub, error, logged):
     assert hub.sns.sent == [] and len(hub.sends()) == logged
 
 
-def test_a_retry_is_its_own_row_with_the_same_rev(hub):
+def test_a_retry_after_an_unknown_outcome_is_its_own_row_and_both_can_be_reported(hub):
     hub.sns.fail = [sns.SnsError("no answer", "Network")]
     hub.call()
     hub.tick()
     hub.tick(5)
     first, second = hub.sends()
-    assert first["rev"] == second["rev"] and first["sent_at"] < second["sent_at"] == hub.sns.sent[0][1]["sizeup"]["sent_at"]
+    info = hub.sns.sent[0][1]["sizeup"]
+    assert first["sent_at"] < second["sent_at"] == info["sent_at"]
+    assert (first["rev"], second["rev"]) == (1, 2) == (1, info["rev"])   # (it may have had the first: a newer rev)
+    hub.report({"id": first["push_id"], "rev": first["rev"], "sent_at": first["sent_at"]})
+    hub.report(info)
+    assert len(hub.kept()) == 2
 
 
 def test_nothing_is_logged_with_the_flag_off(tmp_path):
