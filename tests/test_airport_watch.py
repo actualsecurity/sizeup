@@ -753,6 +753,17 @@ def test_words_that_end_the_alert_whatever_else_they_say(text):
     assert c is not None and c["id"] == a["id"] and c["status"] == "ended" and w.open() == []
 
 
+@pytest.mark.parametrize("text, down", [
+    ("alert level one is canceled, aircraft landed without incident", True),
+    ("the Citation is down safely, cancel the alert", True),
+    ("alert level one is canceled", False),
+    ("alert level one is canceled, the other aircraft landed safely", False),
+    ("the aircraft has not landed safely", False),
+])
+def test_landed_is_the_alerts_own_aircraft_down(text, down):
+    assert W.landed(text, ["Citation"]) is down
+
+
 @pytest.mark.parametrize("text", [
     "did they cancel alert level two for the aircraft",
     "is the alert level two canceled for the aircraft",

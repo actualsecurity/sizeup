@@ -709,16 +709,15 @@ def _landing_meant(before: str, previous: str, after: str, text: str, ours: Iter
     return not (_ANOTHER.search(lead) or _NO_LANDING.search(lead))
 
 
-def canceled(text: str, ours: Iterable[str] = ()) -> bool:
-    """60 Control says the airport's alert is over: a CANCEL phrase that is meant, read in its own part of the sentence.
-    ours: the types heard of the alert's aircraft."""
+def _over(text: str, ours: Iterable[str]) -> Iterable[str]:
+    """Each CANCEL phrase of a transmission that is meant, read in its own part of the sentence: "canceled" | "landed"."""
     clauses = [c for c in (airport._norm(x) for x in _CLAUSE.split(text)) if c]
     norm, starts = " ".join(clauses), []
     for c in clauses:
         starts.append(starts[-1] + len(prev) + 1 if starts else 0)
         prev = c
     if _NOT_OVER.search(norm):
-        return False
+        return
     for m in CANCEL.finditer(norm):
         a = m.start() + len(m.group(0)) - len(m.group(0).lstrip())
         at = max(s for s in starts if s <= a)
@@ -729,10 +728,21 @@ def canceled(text: str, ours: Iterable[str] = ()) -> bool:
             if re.fullmatch(r"(?:.* )?(?:hold off|negative|no|not|never|\w+n t)", previous):
                 before = f"{previous} {before}"
             if _cancel_meant(before, said, after):
-                return True
+                yield "canceled"
         elif _landing_meant(before, previous, after, norm, tuple(ours)):
-            return True
-    return False
+            yield "landed"
+
+
+def canceled(text: str, ours: Iterable[str] = ()) -> bool:
+    """60 Control says the airport's alert is over: canceled, or its aircraft safely down. ours: the types heard of the
+    alert's aircraft."""
+    return any(_over(text, ours))
+
+
+def landed(text: str, ours: Iterable[str] = ()) -> bool:
+    """It says that the alert's own aircraft is safely down at the airport, a cancel said with it or not (how an ended one
+    is worded: the pushes, the page, the app)."""
+    return "landed" in _over(text, ours)
 
 
 CAR = re.compile(r"\bcar (\d{2,5})\b")                 # the airport car that declares it ("car 9901")
