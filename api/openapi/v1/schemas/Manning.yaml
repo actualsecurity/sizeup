@@ -1,0 +1,39 @@
+type: object
+description: >
+  Whether a rig that has not left has somebody for it (#1441, docs/mobile-api.md section 10.6). It only informs.
+  Left out of the unit when nothing is known, which is not "unmanned". Needs the `manning` feature.
+required: [state]
+properties:
+  state:
+    type: string
+    description: >
+      manned (show "Manned"), coming ("Driver coming": see `coming`) or could_be ("Could be manned"), in that order of
+      precedence. An open string: show nothing for a value you do not know.
+  by:
+    type: array
+    minItems: 1
+    description: >
+      With manned, those it is manned by (on duty, or there after answering a call); with could_be, those on duty who
+      drive it. Left out with coming, and when there is none (could_be from the area alone).
+    items:
+      $ref: ./Person.yaml
+  coming:
+    type: array
+    minItems: 1
+    description: Only with coming. Who answered that they are coming to the station for it, soonest first.
+    items:
+      type: object
+      required: [person, at]
+      properties:
+        person:
+          $ref: ./Person.yaml
+        at: {type: number, description: "When they gave the answer. Hub clock."}
+        eta_at: {type: number, description: "Hub clock. Only where their answer has one."}
+  area:
+    type: integer
+    minimum: 1
+    description: How many who drive it are in the area and not on duty. A number only, never who. Left out when none.
+  crew:
+    type: integer
+    minimum: 1
+    description: How many others are on duty at the firehouse beside those in `by`. Left out when none.

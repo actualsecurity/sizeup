@@ -1,0 +1,7 @@
+state: manned
+by:
+  - id: "7"
+    name: Alex Sample
+    callsign: ""
+area: 2
+crew: 3

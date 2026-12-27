@@ -34,5 +34,10 @@ properties:
     description: >
       The unit is on its call only by the full department rule and nothing says it went: draw it lighter. Left out
       otherwise.
+  manning:
+    description: >
+      Who there is for this rig (#1441), with the `manning` feature. Left out when nothing is known or the unit is not
+      one that has it. Not part of `rev`: take it from each fetch.
+    $ref: ./Manning.yaml
   rev:
     $ref: ./Rev.yaml
