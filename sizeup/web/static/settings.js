@@ -401,6 +401,19 @@ const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds:
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
 const S_LIVE = new Set(["lists", "units"]);
+// The settings a section draws from are here. Users asks for its own part first (?part=users, S.data.partial): until
+// the whole answer comes, that is enough for Users and nothing else. S_OWN read for themselves and wait for none.
+const S_OWN = new Set(["data", "station"]);
+const sReady = () => !!S.data && (!S.data.partial || S.data.partial === S.section);
+const sPick = (d, like) => Object.fromEntries(Object.keys(like).filter((k) => k !== "partial").map((k) => [k, d[k]]));
+const S_LOADING_MS = 300;
+// "Loading" where a section has nothing to show yet, once that takes a moment (above an empty panel: nothing jumps)
+function sWaiting() {
+  clearTimeout(S.loadingT);
+  show($("#s-loading"), false);
+  const waits = S_BUILT.has(S.section) || S.section === "system" || (S.section === "radios" && S.rtab === "tones");
+  if (waits && !sReady()) S.loadingT = setTimeout(() => show($("#s-loading"), !!S.section && !sReady()), S_LOADING_MS);
+}
 const S_LIVE_KEYS = { lists: new Set(["used", "now"]), units: new Set(["used", "status", "incident_number"]),
   audio_retention: new Set(["clips", "bytes", "totals"]), camera_wall: new Set(["n", "streams"]),
   feed_types: new Set(["n", "last_at"]) };
@@ -426,9 +439,18 @@ async function sLoad(opts = {}) {
   S.loading = true;
   if (cad.state) S.seenSettingsRev = cad.state.settings_rev;       // (sHook: read again when it moves)
   try {
+    if (!S.data && S.section === "users") {          // Users needs only its own part: drawn before the rest is here
+      S.data = await api("GET", "/api/cad/settings?part=users");
+      [S.sig, S.sigLive] = sSigs(S.data, "users");
+      S.sigSec = "users";
+      sRender();
+    }
     const d = await api("GET", "/api/cad/settings");
     S.loadedAt = Date.now();
     const [sig, live] = sSigs(d, S.section);
+    // drawn from its own part: the whole answer draws it again only where that part changed meanwhile
+    const part = S.data && S.data.partial === S.section ? S.data : null;
+    if (part && sSigs(sPick(d, part), S.section)[0] === sSigs(sPick(part, part), S.section)[0]) [S.sig, S.sigLive] = [sig, live];
     const quiet = !!S.data && S.sigSec === S.section && sig === S.sig;          // the section's settings as drawn
     const same = quiet && (live === S.sigLive || !S_LIVE.has(S.section));
     const old = S.data;
@@ -440,6 +462,8 @@ async function sLoad(opts = {}) {
     if ((!same || opts.must) && !inPlace) sRender(false, !opts.fresh);
     if (same || S.deferred || S.pressDeferred) sRefresh();          // (a redraw that waits: what reports doesn't)
   } catch (e) {
+    clearTimeout(S.loadingT);
+    show($("#s-loading"), false);
     sMsg(`Load failed: ${e.message}`);
   } finally {
     S.loading = false;
@@ -455,7 +479,7 @@ async function sLoad(opts = {}) {
 // alarms and Intel (their own reads: another admin's change, the 24 h counts), the audio kept and the cameras on the
 // wall. Users: who was seen when, at most every 15 s.
 function sRefresh() {
-  if (document.hidden) return;              // (not shown: its cards catch up once it is, sHook)
+  if (document.hidden || !sReady()) return;          // (not shown: its cards catch up once it is, sHook)
   if (sPressing()) { S.refreshDue = true; return; }          // (a row could change under the press: once it is over)
   S.refreshDue = false;
   if (S.section === "users") {
@@ -520,6 +544,7 @@ function sRoute() {
   if (!open) {
     S.section = null;
     sRelease(null);
+    sWaiting();
     if (cad.map) setTimeout(() => cad.map.resize(), 0);
     return;
   }
@@ -556,11 +581,12 @@ function sRoute() {
   }
   if (S.section === "radios") sRadioTab();
   if (S.section === "hydrants" && window.Hydrants) Hydrants.mount($("#s-hydrants"));   // hydrants.js (#799): its own list
-  if (S.data) {
-    sRender(true);
+  sRender(true);
+  if (sReady()) {
     [S.sig, S.sigLive] = sSigs(S.data, S.section);          // (drawn as it is: the load that follows redraws only what is new)
     S.sigSec = S.section;
   }
+  sWaiting();
   if (moved) { $("#settings .s-content").scrollTop = 0; window.scrollTo(0, 0); }       // another person: from the top
   sLoad();
 }
@@ -599,7 +625,8 @@ function sNavVis(force) {
 // force: now, whatever has the focus (a tab, an edit row, a refusal). keep: the scroll position, the focus and typed
 // text outlive it (sKeep); without it only the scroll position does.
 function sRender(force, keep = !force) {
-  if (!S.data || !S.section) return;
+  if (!S.section || !(sReady() || S_OWN.has(S.section))) return;
+  show($("#s-loading"), false);
   const panel = $(`#s-${S.section}`);
   const a = document.activeElement;
   if (!force && sPressing()) {          // between a button's press and its click: the button would be gone
@@ -1052,7 +1079,7 @@ function sUnnamed(d) {
 const S_POLL = { live: 5000, other: 30000 };
 function sHook() {                 // every render (cad.js): keep up with edits made elsewhere
   sNavVis();
-  if (S.section === "station" && cad.state && !S.stationShown && S.data) sRender(true);   // the first state: its tab
+  if (S.section === "station" && cad.state && !S.stationShown) sRender(true);   // the first state: its tab
   if (!S.section) return;
   if (S.section === "runcards") sRunTools();
   if (!cad.state || !S.data || S.loading) return;
@@ -3352,9 +3379,13 @@ function sAudioRetention(r) {
       + `attached ones are kept with the incident. Costs: S3 Standard storage at $${tt.usd_gb_month}/GB-month; `
       + `uploads add about $1/mo.`)));
   card.id = "s-audio-retention";
+  if (tt.counting || (tt.error && !tt.audio)) {
+    card.append(el("div", "dim small", tt.error ? `Count failed (${tt.error})` : "Counting"));
+  }
   if (tt.audio) {
     const t = el("div", "dim small", `Audio ${tt.audio.clips} · ${tt.audio.gb} GB · ${usd(tt.audio.usd_month)} · `
-      + `Transcripts ${tt.transcripts.rows} · Incident audio ${tt.incident.clips} · ${tt.incident.gb} GB · ${usd(tt.incident.usd_month)}`);
+      + `Transcripts ${tt.transcripts.rows} · Incident audio ${tt.incident.clips} · ${tt.incident.gb} GB · ${usd(tt.incident.usd_month)}`
+      + (tt.error ? ` · count failed (${tt.error}), from ${sAgo(tt.as_of)}` : ""));
     t.title = "Live audio: the clips kept now (S3 and audio.sqlite). Transcripts: rows in the radio log. "
       + "Incident audio: radio clips copied to incidents' attachments, kept until an admin deletes them.";
     card.append(t);

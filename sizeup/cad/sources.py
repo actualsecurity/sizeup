@@ -210,6 +210,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
+from sizeup.cad import worse as worse_mod
 from sizeup.cad import feedtypes, pagematch, pagenest, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
@@ -3184,8 +3185,15 @@ class Sources:
                     and (premises := runcards.co_premises(self.page_said(iid)))):
                 sub, note = premises, ""     # a CO page's place, kept under a bare alarm as its CO alarm subtype was
             differs = bool(typ) and (typ, sub) != (inc["type"], inc["subtype"])
+            if auth and typ and not differs and prev is None and not created and "type" not in hand:
+                # its first word on a card a second reading had typed: the phones are told now
+                worse_mod.apply(self.cad, inc, worse_mod.type_steps(typ, sub), "county", label)
             if auth and differs and "type" in hand:
                 notes.append((now, f"{label}: type {new['type']} (kept the type set by hand)"))
+                if not created and new["type"] != old["type"]:      # worse: said, the type still the person's
+                    had = worse_mod.type_steps(*self.feed_type(old, label)[:2]) if prev and old["type"] else {}
+                    worse_mod.apply(self.cad, inc, {k: v for k, v in worse_mod.type_steps(typ, sub).items() if k not in had},
+                                    "county", label)
             elif not created and new["type"] != old["type"]:
                 notes.append((now, f"{pre}: type {new['type']}"))
             if auth and differs and "type" not in hand:
@@ -3259,7 +3267,7 @@ class Sources:
             notes.append((now, f"{pre}: {'closed' if new['closed'] else 'reopened'}"))
         if fields and inc["status"] in OPEN:
             try:
-                self.store.update_incident(iid, fields, operator=label, log=False)
+                self.store.update_incident(iid, fields, operator=label, log=False, by="county", announce=not created)
                 if "address" in fields:
                     self._fed_address(iid)
             except Exception as e:  # noqa: BLE001 - a field the lists refuse: the timeline still says it
@@ -4844,6 +4852,12 @@ class Sources:
                 self.store._event(db, card, "feed", f"Merge into {_ref(t)} undone{by}: on its own again", operator or "", at=now)
                 self.store._event(db, t["id"], "feed", f"Page card {_ref(c)} taken back out{by}", operator or "", at=now)
             self._pop(card, pagenest.SEPARATED)              # undone: a person says two calls
+            try:
+                worse_mod.unmerge(self.cad, t["id"], card)
+            except FencedWrite:
+                raise
+            except Exception as e:  # noqa: BLE001 - the undo stands whatever this does
+                self.log(f"incident sources: event {t['id']} worse not undone: {type(e).__name__}")
             self.log(f"incident sources: page event {card} merge into event {t['id']} undone")
             try:                                             # last, and its own: it never leaves an undo half done
                 self._page_urgency_undone(t["id"], c, m["ref"])

@@ -143,6 +143,7 @@ from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
 from sizeup.cad import commonplaces, dispatcher, driverlists, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
 from sizeup.cad import lists as lists_mod
+from sizeup.cad.kept import Kept
 from sizeup.cad import notif as notif_mod
 from sizeup import rbac
 from sizeup.cad.lists import CLASSES, NOTICE_CLASSES, CODE, COLOR, LIST_SECTIONS, LONG_CODE, RESPONSES, ROLES, ListsError
@@ -207,6 +208,8 @@ SWAP_SECTION, SWAP_KEYS = "dongle_swap", {"auto_critical": "Auto-replace a gone 
 PAGE_SECTION[SWAP_SECTION] = "radios"
 # A rig's location from its signed-in device (#1285, sizeup/cad/rigs.py): Settings > Users, admins, audited as Users.
 RIG_SECTION = rigs.SECTION
+SLOW_PAGE_S = 1.0        # a settings answer slower than this names its slowest parts in the log
+WARM_AFTER_S = 30.0      # ... and it is built once this long after a start (Editor.warm)
 PAGE_SECTION[RIG_SECTION] = "users"
 # What flashes when a call or a unit is left too long (sizeup/cad/reminders.py): Settings > Dispatch, audited as Dispatch.
 REM_SECTION = reminders.SECTION
@@ -660,6 +663,8 @@ class Editor:
         # store.lock, never while holding it.
         self._profiles_lock = threading.RLock()
         self._usage_cache: dict[str, tuple] = {}     # _page_usage(): section -> (what it counts' marks, when, the counts)
+        # what Audio retention counts over every clip: never worked out on a request's thread (kept.py)
+        self._kept_counts = Kept(self._count_audio, "settings: audio kept", lambda m: self.cad.log(m))
 
     # -- overrides ------------------------------------------------------------------------------------
 
@@ -917,10 +922,35 @@ class Editor:
 
     # -- the page ---------------------------------------------------------------------------------------
 
-    def page(self) -> dict:
-        L, ov = self.cad.lists, self.overrides(skip=("places",))      # (the place names: _place_names_page)
-        out: dict = {"rev": self.store.rev, "lists": {}, "titles": LIST_TITLES, "roles": list(ROLES),
+    def page(self, part: str | None = None) -> dict:
+        """GET /api/cad/settings. part "users": only what the Users section draws, so it never waits for the rest.
+        Nothing here may wait on an outside service (tests/test_settings_speed.py): what is slow is Kept."""
+        start = last = time.monotonic()
+        laps: list[tuple[float, str]] = []
+
+        def lap(name: str) -> None:
+            nonlocal last
+            now = time.monotonic()
+            laps.append((now - last, name))
+            last = now
+
+        def done(out: dict) -> dict:
+            if (took := time.monotonic() - start) > SLOW_PAGE_S:
+                slow = ", ".join(f"{n} {s:.1f} s" for s, n in sorted(laps, reverse=True)[:3])
+                self.cad.log(f"settings: answered in {took:.1f} s: {slow}")
+            return out
+
+        out: dict = {"rev": self.store.rev, "titles": LIST_TITLES, "roles": list(ROLES),
                      "audit_sections": list(AUDIT_SECTIONS)}
+        if part == "users":
+            out["partial"] = part
+            self._users_part(out)
+            out["tiers"] = self.tiers()
+            out[RIG_SECTION] = self.rig_page()
+            lap("users")
+            return done(out)
+        out["lists"] = {}
+        L, ov = self.cad.lists, self.overrides(skip=("places",))      # (the place names: _place_names_page)
         live = self.store.units()
         for sec in LIST_SECTIONS:
             base = {x["code"]: x for x in getattr(self.base, sec)}
@@ -953,14 +983,44 @@ class Editor:
                                  "edited": "_list" in ov.get("geo_town_order", {})}
         out["place_names"] = self._place_names_page()
         out["local_addresses"] = self._addresses_page()
+        lap("rules and places")
         out["units"] = self._unit_rows(L, ov, live)
         out["unit_kinds"] = [dict(k) for k in L.unit_kinds]
         out["boards"] = [{"id": b["id"], "title": b["title"], **lists_mod.board_meta(b)} for b in L.unit_boards]
+        lap("units")
         out["type_subtypes"] = self._map_page(L, ov)
         out["feed_types"] = self.feed_types_page(ov)
         out[NOTIF_SECTION] = notif_mod.page(ov.get(NOTIF_SECTION), L)
         out["dispatch"] = self._dispatch_page(L, ov)
         out["reminders"] = reminders.page(ov.get(REM_SECTION))
+        lap("lists")
+        self._users_part(out)
+        lap("users")
+        out["tiers"] = self.tiers()
+        out["system"] = self._system(ov, places=len(self._places_cached()[2]))      # (ov is without them)
+        lap("system")
+        out["tones"] = self.tones_page()
+        lap("tones")
+        out["camera_wall"] = self.wall_page()
+        lap("cameras")
+        out["atc"] = self.atc_page(ov)
+        out["aircraft_area"] = self.area_page(ov)
+        out["hub_errors"] = self.errors_page(ov)
+        out["dongle_swap"] = self.swap_page(ov)
+        out[RIG_SECTION] = self.rig_page(ov, live)
+        out["map_display"] = self.mapd_page(ov)
+        out["premise_visibility"] = self.premise_page(ov)
+        out["radio_emergencies"] = self.em_page(ov)
+        out["signal_metrics"] = self.signal_page(ov)
+        out["alert_mutes"] = self.mutes_page(ov)
+        lap("cards")
+        out["audio_retention"] = self.retention_page(ov)
+        lap("audio retention")
+        out["station_logs"] = self.logs_page(ov)
+        lap("station logs")
+        return done(out)
+
+    def _users_part(self, out: dict) -> None:
         out["operators"] = self.operators()
         if self.page_button():          # (the Users page's tick box; without the button nothing changes)
             out["incoming_page"] = True
@@ -982,23 +1042,16 @@ class Editor:
         out["operator_roles"] = list(OPERATOR_ROLES)
         if self.cad.profiles:
             out["profiles"] = self.profiles_page()
-        out["tiers"] = self.tiers()
-        out["system"] = self._system(ov, places=len(self._places_cached()[2]))      # (ov is without them)
-        out["tones"] = self.tones_page()
-        out["camera_wall"] = self.wall_page()
-        out["atc"] = self.atc_page(ov)
-        out["aircraft_area"] = self.area_page(ov)
-        out["hub_errors"] = self.errors_page(ov)
-        out["dongle_swap"] = self.swap_page(ov)
-        out[RIG_SECTION] = self.rig_page(ov, live)
-        out["map_display"] = self.mapd_page(ov)
-        out["premise_visibility"] = self.premise_page(ov)
-        out["radio_emergencies"] = self.em_page(ov)
-        out["signal_metrics"] = self.signal_page(ov)
-        out["alert_mutes"] = self.mutes_page(ov)
-        out["audio_retention"] = self.retention_page(ov)
-        out["station_logs"] = self.logs_page(ov)
-        return out
+
+    def warm(self, stopping: threading.Event, after_s: float = WARM_AFTER_S) -> None:
+        """Once, on a thread of its own, after_s after a start: the page built, so the first one asked finds the disk
+        and the caches warm and the audio counted."""
+        if stopping.wait(after_s):
+            return
+        try:
+            self.page()
+        except Exception as e:  # noqa: BLE001 - only a warm-up
+            self.cad.log(f"settings: not warmed: {type(e).__name__}")
 
     @staticmethod
     def tiers() -> dict:
@@ -1060,6 +1113,7 @@ class Editor:
         blobs = getattr(self.cad, "audio_blobs", None)
         if blobs is None or not hasattr(blobs, "channels"):
             return None
+        counted, counted_at, failed, running = self._kept_counts.get()
         o = self.overrides() if ov is None else ov
         r = o.get(RET_SECTION) or {}
         tr = o.get(TRS_SECTION) or {}
@@ -1069,7 +1123,7 @@ class Editor:
         rows: dict[str, dict] = {}
         live_n = live_b = 0
         hide = None if sourcekeys.may_see_context() else self._context_channel
-        for c in blobs.channels():
+        for c in counted["channels"] if counted else ():
             live_n += c["clips"]
             live_b += c["bytes"]
             key = audiostore.retention_key(c["channel"], c["talkgroup"])
@@ -1092,6 +1146,37 @@ class Editor:
         lo, hi = audiostore.RETENTION_DAYS
         tlo, thi = audiostore.TRANSCRIPT_DAYS
         gb = 1e9
+        cost = audiostore.COST_GB_MONTH
+        # what is kept now and its S3 Standard storage a month (us-east-1; PUTs not included: ~$1 a month). "counting"
+        # until the first count is in, "as_of" an earlier count served while the next runs, "error" why it failed.
+        totals: dict = {"usd_gb_month": cost}
+        if counted:
+            tn, inc_n, inc_b = counted["transcripts"], counted["incident_n"], counted["incident_b"]
+            totals |= {"audio": {"clips": live_n, "gb": round(live_b / gb, 3), "usd_month": round(live_b / gb * cost, 2)},
+                       "transcripts": {"rows": tn},
+                       "incident": {"clips": inc_n, "gb": round(inc_b / gb, 3), "usd_month": round(inc_b / gb * cost, 2)}}
+            if running or failed:
+                totals["as_of"] = counted_at
+        else:
+            totals["counting"] = not failed
+        if failed:
+            totals["error"] = failed
+        return {"default": {"value": pol.default, "default": base, "edited": audiostore.DEFAULT_KEY in r,
+                            "t_value": max(pol.default, tpol.default), "t_default": audiostore.TRANSCRIPT_DEFAULT_DAYS,
+                            "t_edited": audiostore.DEFAULT_KEY in tr},
+                "rows": sorted(rows.values(), key=lambda x: (-x["bytes"], x["key"])), "min": lo, "max": hi,
+                "t_min": tlo, "t_max": thi,
+                "event_days": float(getattr(self.cad, "audio_event_days", 0) or 0),
+                "format": {"value": r.get(audiostore.FORMAT_KEY, audiostore.FORMATS[0]), "choices": list(audiostore.FORMATS),
+                           "edited": audiostore.FORMAT_KEY in r},
+                # what is kept now and its S3 Standard storage a month (us-east-1; PUTs not included: ~$1 a month)
+                "totals": totals}
+
+
+    def _count_audio(self) -> dict:
+        """retention_page()'s counts, on _kept_counts' thread: every clip per channel (a scan of audio.sqlite: AudioDb
+        keeps it 5 minutes), the radio log's rows and the clips attached to incidents."""
+        channels = self.cad.audio_blobs.channels()
         try:
             tn = int(self.store.q("SELECT COUNT(*) AS n FROM radio_traffic")[0]["n"])
         except Exception:  # noqa: BLE001
@@ -1102,20 +1187,7 @@ class Editor:
             inc_n, inc_b = int(inc["n"]), int(inc["b"])
         except Exception:  # noqa: BLE001 (no attachments table)
             inc_n = inc_b = 0
-        cost = audiostore.COST_GB_MONTH
-        return {"default": {"value": pol.default, "default": base, "edited": audiostore.DEFAULT_KEY in r,
-                            "t_value": max(pol.default, tpol.default), "t_default": audiostore.TRANSCRIPT_DEFAULT_DAYS,
-                            "t_edited": audiostore.DEFAULT_KEY in tr},
-                "rows": sorted(rows.values(), key=lambda x: (-x["bytes"], x["key"])), "min": lo, "max": hi,
-                "t_min": tlo, "t_max": thi,
-                "event_days": float(getattr(self.cad, "audio_event_days", 0) or 0),
-                "format": {"value": r.get(audiostore.FORMAT_KEY, audiostore.FORMATS[0]), "choices": list(audiostore.FORMATS),
-                           "edited": audiostore.FORMAT_KEY in r},
-                # what is kept now and its S3 Standard storage a month (us-east-1; PUTs not included: ~$1 a month)
-                "totals": {"audio": {"clips": live_n, "gb": round(live_b / gb, 3), "usd_month": round(live_b / gb * cost, 2)},
-                           "transcripts": {"rows": tn},
-                           "incident": {"clips": inc_n, "gb": round(inc_b / gb, 3), "usd_month": round(inc_b / gb * cost, 2)},
-                           "usd_gb_month": cost}}
+        return {"channels": channels, "transcripts": tn, "incident_n": inc_n, "incident_b": inc_b}
 
     @staticmethod
     def _ret_key(key, section: str = RET_SECTION) -> str:

@@ -76,6 +76,7 @@ global.fmtTime = () => "17:33";
 global.airportLine = () => "";
 global.unconfirmed = () => false;
 global.txNow = () => false;
+global.worseNew = (inc) => !!inc.worse;
 global.canDo = () => true;
 global.statusChip = (code, text) => { const n = new Node("span"); n.className = "chip st"; n.textContent = text; return n; };
 eval(["el", "L", "qualOf", "qualText", "qualTitle", "addrUnit", "locText", "nameOf", "typeLabel", "typeText", "typeColor", "isOpen", "incTitle", "openAssignments", "callSummary", "callLive", "incidents", "nestedPages", "isNested",
@@ -87,6 +88,7 @@ const base = { id: 1, status: "active", emergency: true, created_at: 1, address:
 console.log(JSON.stringify({
   joint: card({ ...base, number: "26-000032-RB-0001", type: "INVEST", subtype: "CO-NO", joint_call: "Rye Brook" }),
   ours: card({ ...base, id: 2, number: "26-000002", type: "ALARM", subtype: "COMM", joint_call: "", address: "1 Gateway Plz" }),
+  worse: card({ ...base, id: 4, number: "26-000004", type: "ALARM", subtype: "COMM", worse: { at: 1, label: "Structure fire" } }),
   untyped: card({ ...base, id: 3, number: "26-000003", type: "", subtype: "", joint_call: "" }),
 }));
 """
@@ -112,3 +114,7 @@ def test_the_card_puts_the_number_and_time_on_top_and_the_type_and_town_under_th
     # an event with no type yet: "No type" in the warning color, on the same line
     line = out["untyped"]["c"][1]
     assert line["cls"] == "qtl" and [(c["cls"], c["text"]) for c in line["c"]] == [("qt warn", "No type")]
+    # one that turned worse says so under the address, and is marked; the others are not
+    assert " worse" in out["worse"]["cls"] and " worse" not in out["ours"]["cls"]
+    assert ("qs q-worse", "Now: Structure fire") in [(c["cls"], c.get("text")) for c in out["worse"]["c"]]
+    assert "q-worse" not in json.dumps(out["ours"])
