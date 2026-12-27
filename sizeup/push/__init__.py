@@ -7,4 +7,5 @@
     service.py   registration, the watcher and the outbox
     wire.py      the hub's hook (sizeup/app.py make_server)
 
-Nothing on a dispatch, console or ntfy path calls into this package: it reads what they wrote, on its own thread."""
+Nothing on a dispatch, console or ntfy path waits for this package: it reads what they wrote, on its own thread. The
+CAD's connection only sets the watcher's event after a commit (service.py wake), so it looks at once."""

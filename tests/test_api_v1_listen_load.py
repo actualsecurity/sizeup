@@ -50,8 +50,16 @@ def until(s: socket.socket, what: bytes) -> bytes:
     return got
 
 
+def listening_now(s: socket.socket) -> None:
+    """The listen's first line has arrived, left unread (a phone that will stall reads nothing at all)."""
+    deadline = time.monotonic() + 30
+    while b'"type":"listen"' not in (got := s.recv(65536, socket.MSG_PEEK)):
+        assert got and time.monotonic() < deadline, got[:300]
+        time.sleep(0.01)
+
+
 def test_sixty_phones_listening_stalled_or_gone_leave_the_station_and_console_alone(tmp_path, monkeypatch):
-    monkeypatch.setattr(listen_mod, "LEASE_S", 4.0)              # (a test need not wait out the real lease)
+    monkeypatch.setattr(listen_mod, "LEASE_S", 1000.0)           # no lease runs out until this test says so (below)
     monkeypatch.setattr(listen_mod.Body, "write_timeout", 1.0)
     app = HubApp(hub_cfg(tmp_path), log=lambda m: None)
     cad, relay = app.cad, app.hub.relay
@@ -64,17 +72,27 @@ def test_sixty_phones_listening_stalled_or_gone_leave_the_station_and_console_al
                      mobile=Switches(lambda: True, lambda: {"media": True, "listen": True}))
     srv.httpd.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)     # (so a phone that stops reading
     port = srv.httpd.server_address[1]                                          # blocks its writes early)
+    listens = srv.httpd.RequestHandlerClass.v1.reads.listens
+    later = [0.0]                                                # added to the leases' clocks, to run them out
+    monkeypatch.setattr(listens, "mono", lambda: time.monotonic() + later[0])
+    monkeypatch.setattr(relay.want, "clock", lambda: time.time() + later[0])
     socks, threads_before = [], threading.active_count()
     try:
         relay.want.heartbeat("console", "person@example.org", [CHANNEL], True)
         asked = relay.want.channels()
         assert asked == {CHANNEL}
-        reading = [phone(port, n) for n in range(20)]
-        stalled = [phone(port, n, small=True) for n in range(20, 40)]
-        gone = [phone(port, n) for n in range(40, 60)]
-        socks = reading + stalled + gone
-        for s in reading + gone:
-            until(s, b'"type":"listen"')
+        def listener(n: int, small: bool = False) -> socket.socket:
+            # one at a time: 60 opened at once can outlast the request slots' wait, and the hub tells those to try
+            # again (503, limits.py), which is not what this is about
+            s = phone(port, n, small)
+            socks.append(s)
+            listening_now(s)
+            return s
+        reading = [listener(n) for n in range(20)]
+        stalled = [listener(n, small=True) for n in range(20, 40)]
+        gone = [listener(n) for n in range(40, 60)]
+        assert listens.count() == listen_mod.TOTAL
+        relay.want.heartbeat("console", "person@example.org", [CHANNEL], True)
         for s in gone:
             s.close()                                            # no `end`: the app was killed, or lost the network
         heard = [bytearray() for _ in reading]
@@ -133,8 +151,8 @@ def test_sixty_phones_listening_stalled_or_gone_leave_the_station_and_console_al
                 pass
             return bytes(got)
         assert all(rest(s).count(b'"type":"audio"') < CHUNKS for s in stalled)     # they really did stall
-        listens = srv.httpd.RequestHandlerClass.v1.reads.listens
-        deadline = time.monotonic() + 20                         # no keep: every listen lapses, stalled ones too
+        later[0] = listen_mod.LEASE_S + 1                        # no keep: every listen lapses, stalled ones too
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline and (listens.count() or relay.want._phones
                                                or threading.active_count() > threads_before + 1):
             time.sleep(0.1)
