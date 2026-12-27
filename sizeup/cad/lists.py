@@ -222,6 +222,10 @@ class Lists:
     def name(self, which: str, code: str) -> str:
         return self._names[which].get(code, code)
 
+    def name_if_any(self, which: str, code: str) -> str:
+        """The item's name (a retired one's too); '' for no code or one the list doesn't have."""
+        return self._names[which].get(code or "", "")
+
     @property
     def type_codes(self) -> tuple[str, ...]:
         return self.codes("event_types")
