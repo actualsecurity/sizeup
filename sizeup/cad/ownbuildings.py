@@ -862,9 +862,11 @@ class OwnBuildings:
         return {"building": self.shown(r, s), "gen": self.gen}
 
     def at(self, q: dict) -> dict:
-        """?lat=&lon= | ?ref=: what a map click is: a building of ours, a county one, or neither."""
+        """?lat=&lon= | ?ref=: what a map click is: a building of ours, a county one, or neither. ?where=: find()."""
         def one(k: str) -> str:
             return ((q.get(k) or [""])[0] or "").strip()[:80]
+        if where := " ".join(((q.get("where") or [""])[0] or "").split())[:120]:
+            return self.find(where)
         s = self.snap()
         ref = one("ref")
         if not ref:
@@ -879,6 +881,32 @@ class OwnBuildings:
         f = self._county_by_ref(ref)
         return {"building": None, "gen": self.gen,
                 "county": {**_outline(_base_of(f)), "addresses": [a["label"] for a in self._derived(f["geometry"])]}}
+
+    def find(self, where: str) -> dict:
+        """?where=<address>: the buildings a call there would light ({buildings: ours, county: [...], how}); none for an
+        address the map doesn't know."""
+        out: dict = {"buildings": [], "county": [], "how": "", "gen": self.gen}
+        try:
+            w = self.cad.premise._where({"where": where})
+        except CadError:
+            return out
+        got = self.cad.footprints.for_incident({"address": where, "bldg_key": w["bldg_key"], "addr_key": w["addr_key"],
+                                                "lat": w["lat"], "lon": w["lon"]})
+        s = self.snap()
+        for f in (got or {}).get("footprints") or []:
+            out["how"] = got["how"]
+            if (bid := own_id(f["ref"])) is not None:
+                if bid in s.records:
+                    out["buildings"].append(self.shown(s.records[bid], s))
+                continue
+            if not f["ref"].startswith("buildings/"):
+                continue                                       # (a named place's outline: no building)
+            try:
+                c = self._county_by_ref(f["ref"])
+            except CadError:
+                continue
+            out["county"].append({**_outline(_base_of(c)), "addresses": [a["label"] for a in self._derived(c["geometry"])]})
+        return out
 
     def _merged_at(self, lat: float, lon: float) -> list[dict]:
         g = self._gis()

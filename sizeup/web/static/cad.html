@@ -117,6 +117,8 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
   <!-- the selected incident, or the new-incident form -->
   <section id="detail" class="detail">
+    <!-- a building's edit put aside, on whatever view is there (bldg-edit.js) -->
+    <div id="be-bar" class="be-bar notice" hidden></div>
     <div id="d-empty" class="d-empty">
       <div class="big dim">No incident</div>
     </div>
@@ -233,6 +235,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <button type="button" data-tab="notes" aria-pressed="false" title="Premise notes: shown on every call at the building">Address notes</button>
           <button type="button" data-tab="preplan" aria-pressed="false" title="Pre-plan points: a building's Knox box, FDC, shutoffs on the map">Pre-plan</button>
           <button type="button" data-tab="hydrants" aria-pressed="false" title="Hydrants: number, street, asset id, status, class, town">Hydrants</button>
+          <button type="button" data-tab="buildings" aria-pressed="false" title="Buildings: name, height, floors, notes, addresses">Buildings</button>
         </span>
         <a id="sv-csv" class="nav sm" href="#" download hidden title="These results as a spreadsheet (admins; in your activity)">CSV</a>
       </div>
@@ -274,6 +277,16 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
       <div id="sv-hydrants" class="sv-notes" hidden>
         <div class="tscroll"><table class="evtable db sv-table hy-results"><thead><tr><th>No.</th><th>Town</th><th>Class</th><th>Status</th><th>Location</th><th><span class="sr-only">Map</span></th></tr></thead>
           <tbody id="sv-hy-rows"></tbody></table></div>
+      </div>
+      <!-- buildings (#1181, #1448: bldg-edit.js): ours, and the county's at an address, on a map of their own; app admins
+           edit them here -->
+      <div id="sv-buildings" class="sv-notes" hidden>
+        <div class="row"><select id="be-filter" aria-label="List" hidden></select><span class="spacer"></span>
+          <button id="be-add" type="button" class="sm" hidden title="Draw its outline on the map"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Add building</button></div>
+        <section id="be-root" class="be" aria-label="Buildings">
+          <div class="be-mapbox"><div class="be-map"></div><div id="be-tools" class="be-tools"></div><div id="be-zoom" class="be-zoom" hidden>Zoom in</div></div>
+          <aside id="be-side" class="be-side" aria-live="polite"></aside>
+        </section>
       </div>
       <!-- pre-plan points (#456, preplan.js): one building's (the address box), on its own map, to add, edit, move and
            delete; every point and the CSV: admins -->
