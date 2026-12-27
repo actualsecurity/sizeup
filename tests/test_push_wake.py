@@ -107,6 +107,8 @@ def test_a_radio_prealert_a_change_and_a_close_wake_it_too(tmp_path, timing):
         assert h.sent()[-1]["sizeup"]["kind"] == "radio"
         iid = h.call()
         h.sent()
+        while any(r["state"] != "accepted" for r in h.rows()):      # (stamped as sounded: before the clock moves)
+            h.looked()
         h.clock.t += 5
         h.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
         assert h.sent()[-1]["aps"]["alert"]["body"] == "14 Example St"
@@ -535,8 +537,105 @@ def test_the_watcher_wakes_when_the_hold_ends(tmp_path, timing, monkeypatch):
         h.looked()
         _edit(h, iid, "14 Example St")
         h.looked()
+        h.looked()                                 # (the hold's own wake too: from here only its time is left)
         assert len(h.sns.sent) == 1
         h.clock.t += 1
         assert h.sent()[-1]["aps"]["alert"]["body"] == "14 Example St"
     finally:
         h.stop()
+
+
+def test_the_three_seconds_count_from_when_a_slow_sns_took_it(plain):
+    def slow():
+        plain.clock.t += 4.0
+        _edit(plain, iid, "14 Example St")
+        plain.svc.tick()
+    iid = plain.call()
+    plain.sns.during = slow
+    _at(plain, plain.clock.t + 1)
+    took = plain.clock.t
+    plain.svc.tick()
+    _at(plain, took + 2.9)
+    assert len(plain.sns.sent) == 1
+    _at(plain, took + 3.0)
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False)
+
+
+def test_a_sound_that_times_out_late_counts_from_then(plain):
+    def lost():
+        plain.clock.t += 5.0
+        raise sns.SnsError("x", "Network")
+    iid = plain.call()
+    plain.sns.during = lost
+    _at(plain, plain.clock.t + 1)
+    known = plain.clock.t
+    _close(plain, iid)
+    _at(plain, known + 2.9)
+    assert len(plain.sns.tries) == 1
+    _at(plain, known + 3.0)
+    assert [p["sizeup"]["phase"] for p in plain.sns.tries] == ["new", "ended"]
+
+
+def test_a_merge_while_the_phone_is_asked_about_keeps_the_hold(plain, monkeypatch):
+    """A disabled phone is enabled again between the stamp and the publish: the card is merged just then."""
+    card = card_of(plain)
+
+    def merge(arn, attrs):
+        keep = plain.call(address="20 Example St")
+        plain.cad.store.dismiss(card, operator="x", into=keep)
+        plain.svc.tick()
+    plain.svc.store.run("UPDATE push_phones SET disabled = 1")
+    monkeypatch.setattr(plain.sns, "set_attributes", merge)
+    _at(plain, plain.clock.t + 1)
+    took = plain.clock.t
+    _at(plain, took + 2.9)
+    assert len(plain.sns.sent) == 1
+    _at(plain, took + 3.0)
+    assert _bodies(plain)[-1] == ("20 Example St", "changed", False)
+
+
+def test_a_refused_upgrade_leaves_no_hold(plain):
+    iid = plain.call(emergency=False)
+    _at(plain, plain.clock.t + 1)
+    plain.clock.t += 10
+    plain.sns.fail = [sns.SnsError("x", "Throttling", 400)]
+    plain.cad.store.update_incident(iid, {"emergency": True}, operator="x")
+    plain.svc.tick()
+    assert len(plain.sns.tries) == 2 and len(plain.sns.sent) == 1
+    plain.cad.store.update_incident(iid, {"emergency": False, "address": "14 Example St"}, operator="x")
+    _at(plain, plain.clock.t + 0.5)
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False) and len(plain.sns.sent) == 2
+
+
+def test_the_hold_never_outlasts_the_sends_life(plain):
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud + 0.2)
+    plain.svc.store.run("UPDATE push_outbox SET expires = ?, next_at = 0", (loud + 2.5,))
+    _at(plain, loud + 0.4)
+    assert len(plain.sns.sent) == 1 and plain.rows()[0]["next_at"] == pytest.approx(loud + 1.5)
+    _at(plain, loud + 1.6)
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False)
+
+
+def test_a_clock_set_back_holds_nothing(plain):
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud - 100)
+    assert _bodies(plain)[-1] == ("14 Example St", "changed", False)
+
+
+def test_the_stamp_never_goes_back(plain):
+    _, loud = _new_call(plain)
+    row = plain.svc.store.one("SELECT device_id, call, loud_at FROM push_given")
+    plain.svc._loud(row["device_id"], row["call"], loud - 50)
+    assert plain.svc.store.one("SELECT loud_at FROM push_given")["loud_at"] == row["loud_at"] == loud
+
+
+def test_a_hold_wakes_the_watcher(plain):
+    """It may be made on a publish thread, with the watcher already waiting out its tick."""
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    plain.svc._wake.clear()
+    _at(plain, loud + 0.5)
+    assert len(plain.sns.sent) == 1 and plain.svc._wake.is_set()

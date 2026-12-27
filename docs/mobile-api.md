@@ -842,8 +842,8 @@ calls for, and sounds for one that has not.
 
 **A silent update never follows a sound closely.** For a phone briefly out of reach Apple keeps only the newest
 notification of a collapse id, so a silent one sent straight after could take the place of the one that sounds. A send
-without a sound therefore waits until 3 s after the last send with a sound of that alert to that phone was made (one
-whose outcome is not known counts), then goes once, as the alert stands by then: an ending or an All clear waits no
+without a sound therefore waits until 3 s after SNS took the last send with a sound of that alert to that phone (one
+whose outcome is not known counts, from when that was known), then goes once, as the alert stands by then: an ending or an All clear waits no
 longer than that. A send with a sound never waits; other alerts and phones are not held up.
 
 **Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to

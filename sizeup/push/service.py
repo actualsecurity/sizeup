@@ -585,8 +585,9 @@ class PushService:
                        "rev = MAX(rev, excluded.rev)", (device, call, level, step, sound_at, rev, push_id))
 
     def _loud(self, device: str, call: str, at: float) -> None:
-        """When a send with a sound was last made to this phone of this call (QUIET_AFTER_LOUD_S)."""
-        self.store.run("UPDATE push_given SET loud_at = ? WHERE device_id = ? AND call = ?", (at, device, call))
+        """When a send with a sound was last made to this phone of this call (QUIET_AFTER_LOUD_S): only ever later."""
+        self.store.run("UPDATE push_given SET loud_at = MAX(loud_at, ?) WHERE device_id = ? AND call = ?",
+                       (at, device, call))
 
     def _hold_silent(self, key: tuple[str, str], row: dict, view: dict, now: float) -> bool:
         """A send with no sound, too soon after one with a sound of the same alert to this phone: queued again for when
@@ -980,7 +981,8 @@ class PushService:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
             if rec is not None and payload.phase(view) == "new":     # before it goes: not knowing counts as made
-                self._loud(key[1], key[0], self.clock())
+                stamp = self.clock()
+                self._loud(key[1], key[0], stamp)
             view["sent_at"] = round(self.clock(), 3)   # this attempt's own, a retry's too
             self._client().publish(phone["endpoint"], payload.message(view, level, phone["env"]),
                                    payload.attributes(view, level, phone["env"], self.clock()))
@@ -988,8 +990,12 @@ class PushService:
             if rec is not None and had is None and not (snsmod.transient(e) or e.code == "BadAnswer"):
                 self.store.run("DELETE FROM push_given WHERE device_id = ? AND call = ? AND level = 0",
                                (key[1], key[0]))          # refused: it has nothing
-            if rec is not None and had is not None and not (snsmod.transient(e) or e.code == "BadAnswer"):
-                self._loud(key[1], key[0], had.get("loud_at") or 0.0)             # refused: no sound was made
+            if rec is not None and payload.phase(view) == "new":
+                if snsmod.transient(e) or e.code == "BadAnswer":      # it may have gone, as late as now
+                    self._loud(key[1], self._call_of(key[0]), self.clock())
+                elif had is not None:                                 # refused: no sound was made, its stamp goes
+                    self.store.run("UPDATE push_given SET loud_at = ? WHERE device_id = ? AND call = ? AND "
+                                   "loud_at = ?", (had.get("loud_at") or 0.0, key[1], key[0], stamp))
             if e.code in STALE:                        # marked, never deleted here: a bad key rejects every phone
                 self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
                                "AND endpoint = ?", (self.clock(), self.clock(), phone["device_id"], phone["endpoint"]))
@@ -1009,6 +1015,8 @@ class PushService:
                 got = self._given(key[1], call)
                 self._give(key[1], call, view["given"], rec["step"] if sounded else (got or {"step": 0})["step"],
                            self.clock() if sounded else 0.0, view["rev"], view["push_id"])
+                if payload.phase(view) == "new":      # counted from when SNS took it, however slow (merged since too)
+                    self._loud(key[1], call, self.clock())
             self.store.run("UPDATE push_outbox SET attempts = 0, next_at = 0, error = '', updated = ?, state = CASE WHEN "
                            "rev = ? THEN 'accepted' ELSE 'queued' END WHERE alert = ? AND device_id = ?",
                            (self.clock(), row["rev"], *key))     # (changed while in flight: the newer goes next)
