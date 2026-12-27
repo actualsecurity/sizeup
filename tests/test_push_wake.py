@@ -672,7 +672,7 @@ def test_a_disabled_phone_refused_before_the_publish(plain, monkeypatch, code):
 def test_enabling_a_phone_that_times_out_sent_no_sound(plain, monkeypatch):
     iid = _upgrade_on_a_disabled_phone(plain, monkeypatch, sns.SnsError("x", "Network"))
     assert [(r["state"], r["attempts"]) for r in plain.rows()] == [("queued", 1)]
-    monkeypatch.undo()
+    monkeypatch.setattr(plain.sns, "set_attributes", lambda arn, attrs: None)     # SNS answers again
     plain.cad.store.update_incident(iid, {"emergency": False, "address": "14 Example St"}, operator="x")
     _at(plain, plain.clock.t + 0.5)                                # silent again, and nothing to wait for
     assert _bodies(plain)[-1] == ("14 Example St", "changed", False) and len(plain.sns.tries) == 2
