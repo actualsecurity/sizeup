@@ -14,7 +14,7 @@ DEFAULT_MAX_REQUESTS, DEFAULT_MAX_STREAMS = 8, 128     # v1's share of concurren
 # (the owner's rule, docs/mobile-api.md "Scope"; tests/test_api_v1_readonly.py).
 FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "around", "lookup",
             "listen", "documents", "site_info", "auto_answers",
-            "profiles", "area")
+            "profiles", "area", "dispatching", "listen_clips")
 
 
 class Switches:

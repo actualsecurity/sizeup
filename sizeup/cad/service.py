@@ -44,6 +44,7 @@ from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
+from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
 from sizeup.cad.preplan_docs import PreplanDocs
@@ -390,6 +391,9 @@ class Cad:
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
         self.ours_others: Callable[[], list] = lambda: []
         self.live_relay = None               # the hub's live-audio relay (cloud/liveaudio.py), for the app's listens (#564)
+        # the hub's: the station's last status (None: none yet) and its clock's distance from ours (#1394)
+        self.station_report: Callable[[], dict | None] | None = None
+        self.station_skew: Callable[[], float] | None = None
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -503,6 +507,8 @@ class Cad:
         self.preplan = Preplan(self)
         # Hand-corrected transcripts (sizeup/cad/sttfix.py): the private reference set for speech-to-text evaluation (#428)
         self.stt_fix = SttCorrections(self)
+        # The department's own buildings (#1181, sizeup/cad/ownbuildings.py): the layer over the county's footprints
+        self.own_buildings = OwnBuildings(self)
         self.gis = None
         # Site documents (#459, sizeup/cad/preplan_docs.py): a building's floor plans (on the call's map) and other
         # documents; .store: where their bytes are (sizeup/docstore.py; the app sets it)
@@ -522,6 +528,18 @@ class Cad:
         self.footprints = Footprints(self)
         # Reminders (sizeup/cad/reminders.py): a call or unit left too long in one state flashes; an OK is shared
         self.reminders = Reminders(self)
+
+    @property
+    def gis(self):
+        return self._gis
+
+    @gis.setter
+    def gis(self, gis) -> None:
+        """Its buildings layer is read with ours over it (every reader's: sizeup/cad/ownbuildings.py)."""
+        self._gis = gis
+        if hasattr(gis, "merges"):
+            gis.merges["buildings"] = self.own_buildings
+            self.own_buildings.county_changed()
 
     @classmethod
     def from_config(cls, cfg, geocoder=None, log=print) -> Cad:

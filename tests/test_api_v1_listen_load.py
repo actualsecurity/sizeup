@@ -30,13 +30,13 @@ def resolver(headers):
     return Principal(token, f"{token}@example.org") if token.startswith("phone") else None
 
 
-def phone(port: int, n: int, small: bool = False) -> socket.socket:
+def phone(port: int, n: int, small: bool = False, query: str = "") -> socket.socket:
     s = socket.socket()
     if small:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     s.settimeout(30)
     s.connect(("127.0.0.1", port))
-    s.sendall(f"GET /api/v1/listen?channel=fm:Example%20Fire HTTP/1.1\r\nHost: x\r\n"
+    s.sendall(f"GET /api/v1/listen?channel=fm:Example%20Fire{query} HTTP/1.1\r\nHost: x\r\n"
               f"Authorization: Bearer phone{n}\r\n\r\n".encode())
     return s
 

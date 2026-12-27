@@ -100,7 +100,7 @@ MAX_AGE_SPREAD = 0.1           # ... each up to this share sooner, so they don't
 CREW_BATCH_S = 0.1             # responders, duty, incoming pages: the first change goes at once ...
 CREW_GAP_S = 1.0               # ... and what comes within this long after it goes out as one
 
-MOBILE_KINDS = frozenset({"incident", "unit", "alarm", "responders", "duty", "incoming_page"})
+MOBILE_KINDS = frozenset({"incident", "unit", "alarm", "responders", "duty", "incoming_page", "dispatching"})
 PAGES_SEEN = 20                # the newest pre-alerts the incoming_page rev covers
 
 SCHEMA = """
@@ -685,9 +685,20 @@ class IncomingPageFollow(_Timed):
         return {"current": rev_of({"pages": rows})}
 
 
+class DispatchingFollow(_Timed):
+    """Who is dispatching (#1398): the rev of what the snapshot serves, so a switch is one entry."""
+    kind = "dispatching"
+
+    def look(self, heads: dict, due: list) -> dict:
+        said = self.reads.dispatching() if self.on("dispatching") else None
+        return {} if said is None else {"current": rev_of(said)}
+
+
 def crew_follow(reads, on: Callable[[str], bool], report=None) -> list[tuple[str, Callable[[dict], dict]]]:
-    """Responders, duty and incoming pages; `on(feature)`: a feature that is off is never announced."""
-    return [(c.kind, c(reads, on, report)) for c in (RespondersFollow, DutyFollow, IncomingPageFollow)]
+    """Responders, duty, incoming pages and who is dispatching; `on(feature)`: a feature that is off is never
+    announced."""
+    return [(c.kind, c(reads, on, report))
+            for c in (RespondersFollow, DutyFollow, IncomingPageFollow, DispatchingFollow)]
 
 
 def reads_visible(reads) -> Callable[[object, Change], bool]:
