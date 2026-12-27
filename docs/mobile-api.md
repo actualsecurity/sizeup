@@ -2382,10 +2382,12 @@ be in that rig, by 6.2's rules. Their car shows nothing meanwhile (`getting_othe
 rig's). An `arrived` answer is no substitute. Until then `my_unit.state` is `waiting`. The wait ends with the pick
 (6.2's ends) and with the call.
 
-**Never Responding while it is in the bay.** At the firehouse the rig goes on Dispatched. It goes to Responding when
-that phone is `in_rig` (6.2), or earlier when the radio, the county or a person at the console says so. 6.2 is unchanged:
-with no en route from them the hub does not find the departure by itself, so a phone that has left is asked "Are you
-in <rig>?" (3 minutes at the latest), and its yes is what puts the rig to Responding.
+**Never Responding while it is in the bay.** At the firehouse the rig goes on Dispatched. It becomes Responding when the
+radio, the county or a person at the console says so, or on the person's own word that they are in it and out: their yes
+to "Are you in <rig>?", or `in_rig: true`, once their phone has left (6.2, which is unchanged). The unit need not be en
+route for that: a phone that has left with no en route from anyone is `left`, is asked within 3 minutes, and its yes
+makes it `in_rig`. (The hub finds `in_rig` by itself only after an en route from the radio, the county or the console,
+so the app never writes Responding on a finding of the hub's own.)
 
 **Allowed or taken away during a call.**
 
@@ -2396,10 +2398,20 @@ in <rig>?" (3 minutes at the latest), and its yes is what puts the rig to Respon
   A unit already on the call **stays on it**: it is the board's now, and the radio, the county or a person decide. A
   changed answer still takes off what the app put on, as below, with or without location.
 
-**The write** is the console's own, `CadStore.assign`: for a car with the Responding status, as Add unit does it; for a
-picked rig as dispatched, with no dispatch sent. Its later Responding is the console's status write. Each is in the
-store's one transaction, with its chronology line, which names the person and says it came from the app. It works the
-same in both dispatching modes, 60 Control and PCFD: it sends no dispatch, keys no transmitter and raises no push.
+**The write** is the console's own, `CadStore.assign` (and, for a rig's later Responding, its status write): the
+store's one transaction, with its chronology line, the same in both dispatching modes, 60 Control and PCFD. It sends no
+dispatch, keys no transmitter and raises no push.
+
+**Its source is "app answer"** (`by="app"`, the line naming the person), never a person at the console:
+
+- It sets no `manual_edits` (`mark_manual`), so the county and the radio go on moving the unit, older radio and county
+  news is not outranked, no part of the automatic release is kept away, and a call a person accepted early stays
+  tracked.
+- It records **no dispatch, en route or on scene time**, for a car's Responding, a rig's Dispatched and a rig's
+  Responding alike. So none of it feeds response times, the way back, or the quarters rules, nor reads as the rig going
+  out to 6.1, 6.2 or the already-out offer. A time the county or the radio gives later is recorded as usual.
+
+**The rules of a write.**
 
 - **The answer first.** It is saved and answered as today. The unit is written afterwards, by the leader, on the thread
   that already follows answers, so the answer never waits for it and never fails with it; a write that fails is
@@ -2419,19 +2431,25 @@ same in both dispatching modes, 60 Control and PCFD: it sends no dispatch, keys 
 - **A person, the radio or the county decide afterwards.** Once any of them has taken it off this call, the app never
   puts it back on this call (`removed`).
 
-**Taken off again.** A changed answer (another destination, another rig, not coming, `withdrawn`) takes off the unit
-**only if the app put it on and nothing else has confirmed it since**: no county listing or status, no radio status, no
-action of a person at the console, no phone found in the rig. It comes off as Cancelled enroute, its line saying the
-app. A unit that was on the call before the answer is left alone. "Arrived" changes no status.
+**The mark.** An assignment the app made has a row in `cad.sqlite`: `app_units (assignment_id INTEGER PRIMARY KEY,
+person, seq, added_at, confirmed_at)`, dropped with its assignment. It is **app-only** while `confirmed_at` is null:
+`app_only(a)` in `sizeup/cad/store.py`, beside `assumed(a)`. Only an assignment the app itself made has a row; a unit
+already on the call gets none.
 
-**For the rest of the CAD** a unit only the app put on is a unit on the call (it is busy to recommendations, it counts
-as on for the full department rule, which neither adds it twice nor removes it, and for a pair's swap), with two limits
-until something else confirms it:
+`confirmed_at` is set once, never cleared, by exactly what makes an assumed rig firm (`Store._firm`): a status from
+the county, the radio or the console, the county listing or a page naming the unit, a person adding it or sending it
+back. Also by the person's own word that they are in that rig and out (`in_rig`). The app's own first write, the car's
+Responding and the rig's Dispatched, does not set it.
 
-- **A Responding time the app wrote is not the rig going out** for other phones. 6.1 and 6.2 (the departure rule, the
-  already-out offer) don't read it, and the first en route from the radio, the county or a person replaces it.
-- **It holds no call open.** Automatic close treats it as it treats a rig only assumed: it asks, one click, never
-  closes by itself over it. Closing a call releases it like any unit.
+**While app-only:**
+
+- **The automatic close does not count it.** To the close it is as if the unit were not on the call: no waiting, no
+  "close?". Closing the call, by hand or by itself, releases it like any unit.
+- **A changed answer takes it off** (another destination, another rig, not coming, `withdrawn`), as Cancelled enroute,
+  source "app answer". A confirmed one is never taken off by an answer, nor is a unit that was on the call before the
+  answer. "Arrived" changes no status.
+- **For the rest of the CAD it is a unit on the call:** busy to recommendations, on for the full department rule (which
+  neither adds it twice nor removes it) and for a pair's swap.
 
 **The car's place** is with its owner, so under `chief_cars` the firehouse rule (#1384) does not apply to a tie to a
 chief's car: while the car is on a call, the chosen phone gives its place at once. What still holds: location allowed, a
