@@ -542,8 +542,9 @@ class AddressHistory:
         point = (lat, lon) if lat is not None and lon is not None else None
         if not bldg_key and point is None:
             return []
-        ck = (bldg_key, addr_street, None if point is None else (round(lat, 5), round(lon, 5)))
-        revs = self._revs([bldg_key, f"s:{addr_street}" if bldg_key and addr_street else ""], point)
+        ours = self.cad.own_buildings.keys(bldg_key)          # one of our buildings covers these too (#1181)
+        ck = (bldg_key, addr_street, None if point is None else (round(lat, 5), round(lon, 5)), ours)
+        revs = self._revs([bldg_key, *ours, f"s:{addr_street}" if bldg_key and addr_street else ""], point)
         with self._cache_lock:
             hit = self._cache.get(ck)
             if hit is not None and hit[0] == revs:
@@ -553,6 +554,9 @@ class AddressHistory:
         if bldg_key:
             ids = [r["id"] for r in self.store.q("SELECT id FROM incidents WHERE bldg_key = ? AND number IS NOT NULL", (bldg_key,))]
             ids += [i for i in self._same_building(bldg_key, addr_street, point) if i not in ids]
+            for k in ours:
+                ids += [r["id"] for r in self.store.q("SELECT id FROM incidents WHERE bldg_key = ? AND number IS NOT NULL", (k,))
+                        if r["id"] not in ids]
         if point is not None:
             ids += [i for i in self._near(lat, lon, only_unkeyed=bool(bldg_key)) if i not in ids]
         rows = self._rows(ids)

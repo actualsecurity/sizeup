@@ -159,7 +159,8 @@ class Surroundings:
         if lat is None or lon is None or not _loaded(gis, preplan.LAYER):
             return None
         roll = _loaded(gis, preplan.PARCELS)
-        key = ("building", lat, lon, gis.status[preplan.LAYER]["rev"], gis.status[preplan.PARCELS]["rev"] if roll else None)
+        key = ("building", lat, lon, gis.status[preplan.LAYER]["rev"], gis.status[preplan.PARCELS]["rev"] if roll else None,
+               self._cad.own_buildings.stamp())
         return self._keep(key, lambda: self._records(gis, lat, lon, roll))
 
     @staticmethod

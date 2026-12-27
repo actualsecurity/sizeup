@@ -104,6 +104,34 @@ def test_an_admin_keeps_app_roles_and_ticks_drivers(on, browser):
     pg.context.close()
 
 
+def test_a_tick_never_takes_off_one_the_page_has_not_heard_of(on, browser):
+    pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
+    held = []
+
+    def hold_first(route):
+        if held:
+            return route.continue_()
+        held.append((route, route.fetch()))               # the hub has it; the page isn't told
+
+    pg.route(on.base + "/api/cad/settings/profiles", hold_first)
+    ecc, lcc = pg.get_by_label("Engine Company Chauffeur"), pg.get_by_label("Ladder Company Chauffeur")
+    ecc.check()
+    pg.wait_for_timeout(500)
+    assert stored(on)["quals"] == ["ecc"]
+    pg.evaluate("document.querySelector('[aria-label=\\'Engine Company Chauffeur\\']').checked = false")   # (drawn from before)
+    lcc.check()
+    for _ in range(50):
+        if "lcc" in stored(on)["quals"]:
+            break
+        pg.wait_for_timeout(100)
+    assert stored(on)["quals"] == ["ecc", "lcc"]
+    route, response = held[0]
+    route.fulfill(response=response)
+    pg.wait_for_function("S.data.operators.some((o) => o.quals.join() === 'ecc,lcc')")
+    assert pg.errors == []
+    pg.context.close()
+
+
 def test_a_refused_title_puts_the_control_back(on, browser):
     pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
     pg.route(on.base + "/api/cad/settings/profiles",

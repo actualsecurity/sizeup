@@ -1,0 +1,15 @@
+type: object
+description: >
+  The signed-in person's acknowledgement of one notice (#1349). Who it is comes from the token, never from the body; the
+  notice from the path.
+required: [seq, age_s]
+properties:
+  seq:
+    type: integer
+    minimum: 1
+    description: "This phone's own counter, the one its answers use (ResponseWrite.seq). A retry sends the same seq."
+  age_s:
+    type: number
+    minimum: 0
+    maximum: 86400
+    description: "Seconds from the person's tap to this send, worked out again for every retry (as ResponseWrite.age_s). Over 24 h is refused: the app drops it."

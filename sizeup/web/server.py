@@ -750,9 +750,13 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                           alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
                           lists_changed=v1.reads.lists_changed,
                           crew=crew_follow(v1.reads, v1.switches.allows, access_log),
-                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version)
+                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version,
+                          # (an acknowledgement moves a call's rev with no CAD commit)
+                          version=None if who is None else
+                          lambda: (cad.cad.store.state_rev, who.responders.ack_rev))
         if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
-            who.responders.on_change = v1.changes.crew_changed
+            who.responders.on_change = v1.changes.poke
+            who.responders.on_area = v1.changes.area_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid
@@ -2197,14 +2201,13 @@ class WebServer:
             notice.draining()                    # the consoles' last push says "updating" (sizeup/updatenotice.py)
 
         def run() -> None:
+            self._end_worker_polls()             # first: a job leased now could not be fetched (503), nor fall back
             if self.cad_broadcaster and notice is not None:
                 self.cad_broadcaster.publish(trigger="drain")   # ... that push (after any build under way: serial),
                 time.sleep(DRAIN_NOTICE_S)       # a moment for the streams to send it, and once more: whatever the
                 self.cad_broadcaster.publish(trigger="drain")   # broadcast thread pushed meanwhile, the last says "now"
                 time.sleep(DRAIN_NOTICE_S)
-            jobs = getattr(self.station, "jobs", None)
-            if jobs is not None and hasattr(jobs, "close"):
-                jobs.close()
+            self._end_long_polls()
             self.broadcaster.stop()
             if self.cad_broadcaster:
                 self.cad_broadcaster.stop()
@@ -2217,15 +2220,25 @@ class WebServer:
             self.httpd.shutdown()
         threading.Thread(target=run, name="drain", daemon=True).start()
 
+    def _end_long_polls(self) -> None:
+        """The station's and the GPU workers' long polls return now: each is a request in flight."""
+        jobs = getattr(self.station, "jobs", None)
+        if jobs is not None and hasattr(jobs, "close"):
+            jobs.close()
+        self._end_worker_polls()
+
+    def _end_worker_polls(self) -> None:
+        end = getattr(self.station, "end_worker_polls", None)
+        if end is not None:
+            end()
+
     def shutdown(self) -> None:
         """Stop serving (tests; a deploy drains instead). The station's long poll ends now, empty, as in drain():
         left waiting, its request thread would answer up to 25 s later, after the server was gone (#665). Every request
         after this one gets 503 and its connection closed (a station still running backs off; without it, on its
         kept-alive connection, it would poll again at once, get [] at once, and so on, thousands a second)."""
         self.gate.draining.set()
-        jobs = getattr(self.station, "jobs", None)
-        if jobs is not None and hasattr(jobs, "close"):
-            jobs.close()
+        self._end_long_polls()
         self.broadcaster.stop()
         if self.cad_broadcaster:
             self.cad_broadcaster.stop()

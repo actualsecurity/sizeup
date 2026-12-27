@@ -43,11 +43,13 @@ properties:
       thread-id:
         type: string
       category:
-        const: call
+        enum: [call, notice]
         description: >
-          The app's notification category with the answers To station, To scene and Not coming (#1268). Only on a
-          dispatch of an open call (new or changed; not a drill or a test) while the hub serves responses (the
-          `responders` feature). The answer is PUT /api/v1/me/incidents/{sizeup.incident}/response.
+          The app's notification category: which buttons the alert has. Only on a dispatch of an open event (new or
+          changed; not a drill or a test) while the hub serves responses (the `responders` feature).
+          `call`: To station, To scene and Not coming (#1268), each PUT /api/v1/me/incidents/{sizeup.incident}/response.
+          `notice`, where the event is a notice (#1349): Acknowledge alone, which is
+          PUT /api/v1/me/incidents/{sizeup.incident}/acknowledgement.
       content-available:
         description: "iOS also wakes the app, to bring the call on the lock screen up to date. Only `dispatch`, `emergency` and `aircraft`."
         const: 1

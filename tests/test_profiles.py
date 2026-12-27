@@ -357,3 +357,16 @@ def test_two_writes_at_once_lose_neither(api, monkeypatch, first):
         assert s.store.one("SELECT app_role FROM operators WHERE id = ?", (jordan,))["app_role"] == ""
     else:
         assert [q["short"] for q in s.profile_lists()["quals"]][-2:] == ["ONE", "TWO"]
+
+
+def test_one_qualification_at_a_time_is_applied_to_what_is_stored(api):
+    jordan = api.ids["Jordan"]
+    quals = lambda: person(api, "Jordan")["quals"]
+    assert admin(api, action="assign", id=jordan, add_qual="lcc")[0] == 200
+    assert admin(api, AMY, action="assign", id=jordan, add_qual="ecc")[0] == 200      # another admin's page
+    assert quals() == ["ecc", "lcc"]
+    assert admin(api, action="assign", id=jordan, remove_qual="lcc")[0] == 200
+    assert quals() == ["ecc"]
+    assert admin(api, action="assign", id=jordan, add_qual="nobody")[0] == 400
+    assert admin(api, VAL, action="assign", id=jordan, add_qual="rcc")[0] == 403
+    assert quals() == ["ecc"]

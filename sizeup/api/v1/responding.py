@@ -21,10 +21,13 @@ from .rev import rev_of
 
 SETTLE_EVERY_S = 0.5             # how soon after a CAD change settle() runs
 SWEEP_EVERY_S = 3600.0           # history older than a year goes
+RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 5 minutes are seen
+RECONCILE_MIN_S = 3.0            # ... and no oftener than this, however often calls change
 MAX_BODY = 1024
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
 CONSOLE_CALLS = 200              # open calls looked at, newest first
 IID = re.compile(r"[0-9]{1,12}")
+CONSOLE_DEVICE = "console"       # the device an acknowledgement made on the web console is stored under
 
 
 class ResponderService:
@@ -33,8 +36,11 @@ class ResponderService:
         self.responders, self.cad, self.leader, self.log, self.clock = responders, cad, leader, log, clock
         self._settled = None             # the CAD rev settle() last saw
         self._swept = None
+        self._reconciled = None          # (when, the CAD rev)
+        self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
+        self._acks: tuple[list, int, dict] | None = None     # (the incidents and ack_rev it was made from, notice_acks)
 
     def person(self, email: str) -> str:
         """The signed-in person as the module knows them (operators.id)."""
@@ -45,7 +51,8 @@ class ResponderService:
 
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
-        looked at) and who is on duty, names only: no person or device id, no email, nothing of "in the area". Made
+        looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or
+        device id, no email, nothing of "in the area". Made
         once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
         r = self.responders
         key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S))
@@ -62,25 +69,66 @@ class ResponderService:
             out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}
         return out
 
+    def console_acknowledge(self, email: str, iid: int) -> dict:
+        """POST /api/cad/notice/<id>/acknowledge (sizeup/cad/api.py): the signed-in person's own, stored as the app's is,
+        so it holds on their phones too. The seq is the time: the console keeps none to retry with."""
+        return self.responders.acknowledge(self.person(email), CONSOLE_DEVICE, iid,
+                                           {"seq": time.time_ns() // 1000, "age_s": 0}, self.cad.store.notice(iid))
+
+    def notice_acks(self, incidents: list[dict]) -> dict:
+        """The console state's `notice_acks` (#1349): {incident id: [{person, name, callsign, at}], earliest first} of the
+        notices among `incidents`. The same object until the incidents or an acknowledgement change."""
+        rev = self.responders.ack_rev
+        kept = self._acks
+        if kept is None or kept[0] is not incidents or kept[1] != rev:
+            got = self.responders.acknowledged([i["id"] for i in incidents if i.get("notice")])
+            out = {str(iid): [{"person": x["person"]["id"], **_name(x["person"]), "at": x["at"]} for x in rows]
+                   for iid, rows in got.items()}
+            kept = self._acks = (incidents, rev, out)
+        return kept[2]
+
     def turn(self) -> None:
-        """One look: settle() if the CAD changed since the last, and now and then the sweep. Never raises."""
+        """One look: settle() if the CAD changed since the last, now and then the sweep, then the area's. Never raises,
+        and one that fails holds up none before it: the area's store is last."""
         try:
             if not self.leader():
                 self._settled = None     # a task that takes over settles at once
                 return
-            rev = self.cad.store.rev
-            if rev != self._settled:
-                self.responders.settle()
-                self._settled = rev
-            now = self.clock()
-            if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
-                self._swept = now
-                self.responders.sweep()
-            self._failed = ""
-        except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
-            if type(e).__name__ != self._failed:
-                self._failed = type(e).__name__
-                self.log(f"responders: {self._failed}")
+        except Exception:  # noqa: BLE001
+            return
+        failed = ""
+        for step in (self._settle, self._sweep, self._follow, self.responders.work_out_circles, self._reconcile):
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
+                failed = type(e).__name__
+                if failed != self._failed:
+                    self.log(f"responders: {failed}")
+        self._failed = failed
+
+    def _settle(self) -> None:
+        rev = self.cad.store.rev
+        if rev != self._settled:
+            self.responders.settle()
+            self._settled = rev
+
+    def _follow(self) -> None:
+        follow = getattr(self.cad, "follow", None)
+        if follow is not None:
+            follow.turn()
+
+    def _sweep(self) -> None:
+        now = self.clock()
+        if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
+            self._swept = now
+            self.responders.sweep()
+
+    def _reconcile(self) -> None:
+        now, rev = self.clock(), self.cad.store.rev
+        since = None if self._reconciled is None else now - self._reconciled[0]
+        if since is None or since >= RECONCILE_EVERY_S or (rev != self._reconciled[1] and since >= RECONCILE_MIN_S):
+            self._reconciled = (now, rev)
+            self.responders.reconcile()
 
     def run(self, stop: threading.Event) -> None:
         while not stop.wait(SETTLE_EVERY_S):
@@ -88,7 +136,9 @@ class ResponderService:
 
 
 def _name(person: dict) -> dict:
-    return {"name": person["name"], "callsign": person["callsign"] or ""}
+    """Who, for the console: the titles as CadPeople put them on /api/v1's Person (only with profiles on)."""
+    return {"name": person["name"], "callsign": person["callsign"] or "",
+            **{k: person[k] for k in ("company", "rank", "quals") if k in person}}
 
 
 def _shown(calls: dict) -> dict:
@@ -109,7 +159,7 @@ def _handler(fn):
         try:
             return fn(ctx, service, service.person(ctx.principal.email), ctx.principal.device)
         except ResponderError as e:
-            return error(e.status, e.code, str(e), 30 if e.status == 503 else None)
+            return error(e.status, e.code, str(e), getattr(e, "retry_after_s", 30) if e.status == 503 else None)
     return handle
 
 
@@ -147,6 +197,21 @@ def get_responders(ctx, service, person, device):
 def put_response(ctx, service, person, device):
     iid = _incident(ctx)
     out = service.responders.set_response(person, device, iid, _body(ctx), _auto_answers(ctx))
+    follow = getattr(service.cad, "follow", None)
+    if follow is not None:
+        try:
+            mine = follow.my_rig(person, device)
+            if mine and mine["share"] and mine["incident_id"] == str(iid):
+                out = {**out, "my_rig": mine}            # so the app starts while it is still open (#1380)
+        except Exception as e:  # noqa: BLE001 - the rig's part never costs the answer
+            service.log(f"responders: my rig: {type(e).__name__}")
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_acknowledgement(ctx, service, person, device):
+    iid = _incident(ctx)
+    out = service.responders.acknowledge(person, device, iid, _body(ctx), service.cad.store.notice(iid))
     return 200, {**out, "server_time": time.time()}
 
 
@@ -158,4 +223,21 @@ def get_duty(ctx, service, person, device):
 @_handler
 def put_duty(ctx, service, person, device):
     out = service.responders.set_duty(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def get_area(ctx, service, person, device):
+    return _list(ctx, service.responders.area(person, device))
+
+
+@_handler
+def put_area_sharing(ctx, service, person, device):
+    out = service.responders.set_sharing(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_area(ctx, service, person, device):
+    out = service.responders.report_area(person, device, _body(ctx))
     return 200, {**out, "server_time": time.time()}

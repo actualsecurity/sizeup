@@ -42,6 +42,13 @@ def no_slack(monkeypatch):
     monkeypatch.setattr(rigs, "EARLY_SLACK_S", 0.0)
 
 
+@pytest.fixture(autouse=True)
+def seen_at_the_firehouse(monkeypatch):
+    """These are the other rules: the phone counts as one already seen at the firehouse (test_rig_firehouse.py)."""
+    monkeypatch.setattr(rigs.Rigs, "_arrive", lambda *a: True)
+    monkeypatch.setattr(rigs.Rigs, "_counting", lambda *a: True)
+
+
 def make(tmp_path=None, clock=None, on=True, tie=True, log=None):
     clock = clock or Clock()
     c = Cad(Settings(db=str(tmp_path / "cad.sqlite") if tmp_path else ""), log=log or (lambda m: None), clock=clock)

@@ -2,7 +2,7 @@ put:
   operationId: putMyRigPhone
   summary: Use this phone for my rig, or not in the rig
   description: >
-    Only on the person's own tap. Fixes count from one phone only, the one chosen here; nothing else moves it, however
+    Only on the person's own tap. For a rig picked in an answer (#1380) it says whether they are in it. For a tie: fixes count from one phone only, the one chosen here; nothing else moves it, however
     long it is quiet. Signing that phone out or revoking it frees the choice. Sent again it changes nothing. A tap that isn't
     allowed now (not in the rig from a phone that isn't the chosen one, say) changes nothing either: the answer shows my
     rig as it is.
@@ -29,6 +29,59 @@ put:
         application/json:
           schema:
             $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+delete:
+  operationId: deleteMyRigPhone
+  summary: Stop using a phone for my rig
+  description: >
+    Only on the person's own tap (#1392, docs/mobile-api.md section 6.1). Leaves my rig with no phone, at any time: from
+    the chosen phone or any other of the same person. The place it gave and what the hub noted of it at the firehouse go
+    at once; the tie to the unit stays. Sent again, or by a person tied to no unit, it changes nothing. No body. Served
+    with the `rigs` feature; an older hub answers not_found.
+  responses:
+    "200":
+      description: My rig as it now is, with no phone chosen.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/RigPhoneResult.yaml
+          example:
+            $ref: ../examples/RigPhoneRemoved.yaml
     "401":
       description: "No signed-in device (unauthorized)."
       content:

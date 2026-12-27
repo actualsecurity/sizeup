@@ -857,9 +857,9 @@ def test_a_non_emergency_event_sounds_but_never_critically_until_it_is_one(hub):
     assert sounds(hub) == [True, True]
 
 
-def test_a_call_typed_in_that_is_no_emergency_and_a_test_prealert_are_not_sent(hub):
+def test_a_notice_typed_in_and_a_test_prealert_are_not_sent(hub):
     hub.phone()
-    hub.call(emergency=False, source="manual")
+    hub.call(emergency=False, source="manual", type="NOTIF")
     ring(hub)
     raw(hub, "UPDATE prealerts SET test = 1")
     hub.tick()
@@ -980,7 +980,7 @@ def level(hub, n=-1):
 
 def test_a_typed_event_upgraded_long_after_it_was_made_sounds(hub):
     hub.phone()
-    iid = hub.call(emergency=False)
+    iid = hub.call(emergency=False, type="NOTIF")
     hub.tick()
     hub.clock.t += 3600
     upgrade(hub, iid)
@@ -1865,3 +1865,18 @@ def test_an_open_calls_alert_can_be_answered_only_while_the_hub_takes_answers(hu
         db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (first,))
     hub.tick()
     assert categories(hub)[-1] is None and hub.sns.sent[-1][1]["sizeup"]["phase"] == "ended"
+
+
+def test_a_notices_alert_offers_acknowledge_in_place_of_the_answers(hub):
+    hub.phone()
+    hub.svc.respond = lambda: True
+    hub.svc.notice = lambda iid: hub.cad.store.notice(int(iid))
+    call = hub.call(source="60 Control page")
+    with hub.cad.store.tx() as db:                                        # a type nobody responds to
+        db.execute("UPDATE incidents SET type = 'NOTIF', subtype = '', emergency = 0 WHERE id = ?", (call,))
+    hub.tick()
+    assert categories(hub)[-1] == "notice"
+    with hub.cad.store.tx() as db:                                        # upgraded: a call, with its answers
+        db.execute("UPDATE incidents SET type = 'STRU', emergency = 1 WHERE id = ?", (call,))
+    hub.tick()
+    assert categories(hub)[-1] == "call"

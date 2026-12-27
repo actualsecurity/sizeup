@@ -212,8 +212,12 @@ def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | Non
     for f in gis.features_in(LAYER, (c, a, d, b)):
         g = f.get("geometry") or {}
         if contains(g, lat, lon):
-            best = (0.0, f)
-            break
+            ours = str(f.get("id")).startswith("own-")     # (ours first, while the county's is shown beside it: #1181)
+            if ours or best is None or best[0]:
+                best = (0.0, f)
+            if ours:
+                break
+            continue
         m = edge_m(g, lat, lon)
         if m <= near_m and (best is None or m < best[0]):
             best = (m, f)
@@ -228,6 +232,10 @@ def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | Non
         ref = f"{LAYER}/@{r[1]:.6f},{r[0]:.6f}"
     return {"ref": ref, "how": "inside" if m == 0 else "nearest", "dist_m": round(m, 1), "geometry": g,
             "properties": f.get("properties") or {}}
+
+
+# filed under no building: by where it is alone
+BY_SPOT = {"bldg_key": "", "addr_key": None, "addr_label": "", "building_ref": None, "link": "point"}
 
 
 # ---- the service ------------------------------------------------------------------------------------------------------
@@ -267,6 +275,9 @@ class Preplan:
     def shown(self, p: dict, now: float) -> dict:
         out = {k: p[k] for k in ("id", "kind", "label", "note", "lat", "lon", "level", "priority", "bldg_key", "addr_label",
                                  "building_ref", "link", "created_at", "updated_at", "review_by", "version")}
+        out["building_ref"] = self.cad.own_buildings.ref_of(p)       # (ours, when it stands in one: #1181)
+        if p["building_ref"] and out["building_ref"] is None:
+            out["link"] = "call" if p["bldg_key"] else "point"
         out["active"] = bool(p["active"])
         out["review_due"] = p["review_by"] is not None and p["review_by"] <= now
         out["by"] = who(p["updated_by"] or p["created_by"])
@@ -284,7 +295,10 @@ class Preplan:
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = addrkey.building_rows(self.store.q, "preplan_points", bldg_key)     # (a range and each of its numbers)
+        rows = addrkey.building_rows(self.store.q, "preplan_points", bldg_key,     # (a range and each of its numbers)
+                                     also=self.cad.own_buildings.keys(bldg_key))
+        have = {r["id"] for r in rows}
+        rows += [r | {"here": True} for r in self.cad.own_buildings.standing("preplan_points", bldg_key) if r["id"] not in have]
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             cs = cells(c, a, d, b)
@@ -310,7 +324,8 @@ class Preplan:
         out = []
         for p in self.order([p for p in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon")) if self.can_see(p, may)]):
             s = self.shown(p, now)
-            s["nearby"] = not (inc.get("bldg_key") and addrkey.same_building(p["bldg_key"], inc.get("bldg_key")))
+            s["nearby"] = not (p.get("here") or inc.get("bldg_key")
+                               and self.cad.own_buildings.same(inc["bldg_key"], p["bldg_key"]))
             out.append(s)
         return out
 
@@ -368,7 +383,10 @@ class Preplan:
             k = self.cad.premise._key_text(one("where"))
             if not k.bldg_key:
                 raise CadError("Not an address the map knows")
-            rows = addrkey.building_rows(self.store.q, "preplan_points", k.bldg_key)     # (a range and its numbers)
+            rows = addrkey.building_rows(self.store.q, "preplan_points", k.bldg_key,     # (a range and its numbers)
+                                         also=self.cad.own_buildings.keys(k.bldg_key))
+            have = {r["id"] for r in rows}
+            rows += [r for r in self.cad.own_buildings.standing("preplan_points", k.bldg_key) if r["id"] not in have]
             return {"points": [self.shown(r, now) for r in self.order(rows) if self.can_see(r, may)], "gen": self.gen,
                     "key": {"bldg_key": k.bldg_key, "label": k.label}, "point": self._point_of(one("where"))}
         if may != "admin":
@@ -390,7 +408,7 @@ class Preplan:
         from sizeup.cad.export import _csv, ts
         rows = self.store.q("SELECT * FROM preplan_points WHERE active = 1 ORDER BY addr_label, id")
         out = [[r["addr_label"], KINDS.get(r["kind"], r["kind"]), r["label"], r["note"], r["level"] or "",
-                PRIORITIES.get(r["priority"], ""), f"{r['lat']:.6f}", f"{r['lon']:.6f}", r["link"], r["building_ref"] or "",
+                PRIORITIES.get(r["priority"], ""), f"{r['lat']:.6f}", f"{r['lon']:.6f}", r["link"], self.cad.own_buildings.ref_of(r) or "",
                 ts(r["review_by"]) if r["review_by"] else "", who(r["updated_by"]), ts(r["updated_at"])] for r in rows]
         return _csv(["Building", "Kind", "Label", "Note", "Level", "Priority", "Lat", "Lon", "Linked", "Footprint",
                      "Review by", "By", "Changed"], out), len(rows)
@@ -398,6 +416,14 @@ class Preplan:
     # -- the building a point belongs to ----------------------------------------------------------------------------------
 
     def _parcel_key(self, fp: dict) -> addrkey.Key | None:
+        """The address a footprint is keyed by: its lot's, as without our buildings (so a call at the lot still shows
+        what is added; ours with other addresses read what stands in it: own_buildings.standing). No lot's: ours' own."""
+        k = self._lot_key(fp)
+        if k is None and (ours := self.cad.own_buildings.address_of(fp.get("ref"))) is not None:
+            k = addrkey.Key(ours["addr_key"], ours["bldg_key"], "", "gazetteer", ours["label"])
+        return k
+
+    def _lot_key(self, fp: dict) -> addrkey.Key | None:
         """The footprint's parcel's address, keyed as calls are (only when the gazetteer is sure of it). The parcel is the
         one most of the footprint is on (samples(): one answer per footprint, wherever it was tapped; a tie: the first
         address in order), never the one under the tap."""
@@ -427,25 +453,45 @@ class Preplan:
         sure = k.how == "gazetteer" or (self.cad.geocoder is None and k.how == "text")
         return k if sure and k.bldg_key else None
 
-    def associate(self, lat: float, lon: float, ctx: dict | None, link: str = "auto") -> dict:
+    def associate(self, lat: float, lon: float, ctx: dict | None, link: str = "auto", near_m: float = NEAR_M) -> dict:
         """Where a point at lat / lon belongs: {bldg_key, addr_key, addr_label, building_ref, link, dist_m, choices,
         geometry}. ctx: the call's (or typed address's, or the point's own) building {bldg_key, addr_key, label, lat,
         lon}. link: auto | building (the footprint's address) | call (ctx) | point (none). choices: what each link would
         give, for the editor's picker."""
         gis = getattr(self.cad, "gis", None)
-        fp = footprint(gis, lat, lon)
-        k = self._parcel_key(fp) if fp else None
+        fp = footprint(gis, lat, lon, near_m)
+        spot = gone = None                              # (in no outline: a building of ours with none, as find() reads it)
+        if fp is None or fp["dist_m"]:
+            gone = self.cad.own_buildings.unmapped(lat, lon)
+            if gone is not None and gone["state"] == "retired":       # its site: never the neighbour's
+                fp = {"ref": f"{LAYER}/own-{gone['id']}", "how": "inside", "dist_m": 0.0, "geometry": gone["geometry"],
+                      "properties": {}}
+            elif gone is not None and fp is None and gone["addresses"]:
+                spot = gone["addresses"][0]
+        # keyed as without our buildings wherever the county has a building in reach: whatever a call showed before
+        # still shows, and ours with other addresses read what stands in them (own_buildings.standing)
+        county = self.cad.own_buildings.county_footprint(lat, lon, near_m)
+        if county and county["dist_m"] and fp and fp["ref"].startswith(f"{LAYER}/own-") \
+                and gone is not None and gone["state"] == "retired":
+            county = None                               # (on a retired building's site: never the neighbour's)
+        by = county or fp                               # (the footprint the key is of; fp: the one shown and named)
+        k = self._parcel_key(by) if by else None
+        if spot is not None:
+            k = addrkey.Key(spot["addr_key"], spot["bldg_key"], "", "gazetteer", spot["label"])
         ctx = ctx or {}
         ck = ctx.get("bldg_key") or ""
         same = elsewhere = False          # in the call's own footprint | in another one the call's pin is known to be in
-        if fp and ctx and (ck or ctx.get("lat") is not None):
-            if k is not None and ck and addrkey.same_building(k.bldg_key, ck):
+        if by and ctx and (ck or ctx.get("lat") is not None):
+            joins = addrkey.same_building if county else self.cad.own_buildings.same
+            if ck and (k is not None and joins(ck, k.bldg_key)
+                       or county is None and self.cad.own_buildings.lists(by["ref"], ck)):
                 same = True
             elif ctx.get("lat") is not None:
-                cf = footprint(gis, ctx["lat"], ctx["lon"])
-                same = cf is not None and cf["ref"] == fp["ref"]
+                cf = self.cad.own_buildings.county_footprint(ctx["lat"], ctx["lon"], NEAR_M) if county \
+                    else footprint(gis, ctx["lat"], ctx["lon"])
+                same = cf is not None and cf["ref"] == by["ref"]
                 elsewhere = cf is not None and not same       # no footprint of its own (no pin, or none near it): unknown
-        fp_how = fp["how"] if fp else "call"
+        fp_how = fp["how"] if fp else "inside" if spot is not None else "call"
         own = k is not None and (not same or not ck)          # the footprint's key: another building's, or the call has none
         choices = {}
         if own:
@@ -636,7 +682,14 @@ class Preplan:
         if not may_see(f["kind"], may, self.visible()):
             raise CadError(f"kind: one of {', '.join(k for k in KINDS if may_see(k, may, self.visible()))}")
         lat, lon = self._point(body)
-        a = self.associate(lat, lon, body["_ctx"] if "_ctx" in body else self._ctx(body), str(body.get("link") or "auto"))
+        ctx = body["_ctx"] if "_ctx" in body else self._ctx(body)
+        # (_inside, the app's: only a footprint the point is in counts, never the nearest, which may be the neighbour's)
+        a = self.associate(lat, lon, ctx, str(body.get("link") or "auto"), 0.0 if body.get("_inside") else NEAR_M)
+        if body.get("_spot"):                                     # the app's "not on the map"
+            a = BY_SPOT
+        elif ctx and ctx.get("ref") and (a["link"] == "call" or a["building_ref"] is None):
+            a = {**a, "building_ref": ctx["ref"]}
+        a = {**a, "building_ref": self.cad.own_buildings.stored(a["building_ref"], lat, lon)}
         op = str(body.get("operator") or "")[:320]
         now = self.cad.clock()
         author, key = body.get("_author") or None, body.get("_key") or None      # the app's (never a page's body)
@@ -683,17 +736,22 @@ class Preplan:
         if "lat" in body or "lon" in body or "link" in body:
             lat, lon = self._point({"lat": body.get("lat", p["lat"]), "lon": body.get("lon", p["lon"])})
             moved = (lat, lon) != (p["lat"], p["lon"])
-            if moved and body.get("_near"):
-                # near where it was first put (the app can't walk a point away from its building); the website's move is free
-                at = (p["site_lat"], p["site_lon"]) if p["site_lat"] is not None else (p["lat"], p["lon"])
-                if addrkey.meters(at[0], at[1], lat, lon) > body["_near"]:
-                    raise CadError(f"Within {body['_near']:.0f} m of the building")
-                f.update(site_lat=at[0], site_lon=at[1])
-            elif moved:
-                f.update(site_lat=None, site_lon=None)
-            a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
-            f.update(lat=lat, lon=lon, cell=cell_of(lat, lon), bldg_key=a["bldg_key"], addr_key=a["addr_key"],
-                     building_ref=a["building_ref"], link=a["link"], addr_label=a["addr_label"][:200])
+            f.update(lat=lat, lon=lon, cell=cell_of(lat, lon))
+            if body.get("_near"):
+                # the app's: filed where it was, whatever outline the new spot is in, and near where it was first put
+                # (the app can't walk a point away from its building); the website's move is free and files it again
+                if moved:
+                    at = (p["site_lat"], p["site_lon"]) if p["site_lat"] is not None else (p["lat"], p["lon"])
+                    if addrkey.meters(at[0], at[1], lat, lon) > body["_near"]:
+                        raise CadError(f"Within {body['_near']:.0f} m of the building")
+                    f.update(site_lat=at[0], site_lon=at[1])
+            else:
+                if moved:
+                    f.update(site_lat=None, site_lon=None)
+                a = self.associate(lat, lon, self._own(p), str(body.get("link") or "auto"))
+                f.update(bldg_key=a["bldg_key"], addr_key=a["addr_key"], link=a["link"],
+                         building_ref=self.cad.own_buildings.stored(a["building_ref"], lat, lon),
+                         addr_label=a["addr_label"][:200])
         changes = {k: v for k, v in f.items() if p[k] != v}
         now = self.cad.clock()
         if not changes:                  # already so (a send repeated after a lost answer too): never a conflict

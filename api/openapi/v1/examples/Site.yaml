@@ -1,4 +1,12 @@
-building: {label: "100 Example Ave, Exampleton", lat: 41.5, lon: -73.5}
+building:
+  label: "100 Example Ave, Exampleton"
+  lat: 41.5
+  lon: -73.5
+  match: inside
+  outline: {type: Polygon, coordinates: [[[-73.5001, 41.4999], [-73.4999, 41.4999], [-73.4999, 41.5001], [-73.5001, 41.4999]]]}
+  choices:
+    - {id: b0f1e2d3c4b5a697, label: "100 Example Ave, Exampleton", spot: false}
+    - {id: point, label: Not on the map, spot: true}
 points:
   - {id: "3", kind: knox_box, label: Front door, note: Left of the door., lat: 41.5, lon: -73.5, level: null, priority: 2, review_due: false, nearby: false, version: 1, can_change: true, updated_at: 1764547200.0}
 documents:

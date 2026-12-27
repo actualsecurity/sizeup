@@ -60,9 +60,12 @@ def _newest(fixes) -> dict:
 
 
 def my_rig(reads, principal) -> dict | None:
-    """MyRig: the signed-in person's unit and whether to share; None when they are tied to none."""
+    """MyRig: the signed-in person's unit and whether to share; for a person tied to none, the rig they picked while
+    that is shared (#1380); else None."""
     rigs = reads.rigs()
     code = rigs.unit_of(principal.email)
+    if not code and (chosen := reads.follow(principal.email)):
+        return chosen[0].my_rig(chosen[1], principal.device)
     unit = next((u for _, u in reads.units_all() if u["name"] == code), None) if code else None
     if unit is None:
         return None
@@ -101,9 +104,15 @@ def put_position(ctx, reads, rigs):
         return _handover()
     email, device = ctx.principal.email, ctx.principal.device
     unit = rigs.unit_of(email)
-    if unit is None:
-        return _result(reads, None, False, False, "not_tied")
     fix["at"] = reads.clock() - fix.pop("age_s")
+    if unit is None:
+        chosen = reads.follow(email)
+        if chosen is None:
+            return _result(reads, None, False, False, "not_tied")
+        got = chosen[0].take(chosen[1], device, fix)
+        status, out = _result(reads, got["unit"], got["share"], got["kept"], got["reason"])
+        return status, {**out, **({"phase": got["phase"]} if "phase" in got else {}),
+                        **({"ask": True} if got.get("ask") else {})}
     try:
         rigs.take(fix, email, device)
         kept = True
@@ -124,10 +133,39 @@ def put_phone(ctx, reads, rigs):
         raise _Bad("in_rig: true or false")
     if not reads.leads():
         return _handover()
+    if rigs.unit_of(ctx.principal.email) is None and (chosen := reads.follow(ctx.principal.email)):
+        chosen[0].say(chosen[1], ctx.principal.device, in_rig)
+        return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
     try:
         (rigs.choose_phone if in_rig else rigs.not_in_rig)(ctx.principal.email, ctx.principal.device)
     except rigs.Refused:
         pass                                   # not allowed now: nothing changed, and the answer shows how it is
+    return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
+
+
+@_handler
+def put_sharing(ctx, reads, rigs):
+    """My yes or no to sharing my location while responding (#1380)."""
+    on = _body(ctx, "on")
+    if not isinstance(on, bool):
+        raise _Bad("on: true or false")
+    if not reads.leads():
+        return _handover()
+    chosen = reads.follow(ctx.principal.email)
+    if chosen is None:
+        return error(503, "unavailable", "location from the rig choice is not set up on this hub", 30)
+    follow, person = chosen
+    follow.consent(person, ctx.principal.device, on)
+    return 200, {"rig_sharing": follow.sharing_of(person, ctx.principal.device),
+                 "my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
+
+
+@_handler
+def delete_phone(ctx, reads, rigs):
+    """Stop using a phone for my rig (#1392): whichever of the person's phones is chosen, from any of them."""
+    if not reads.leads():
+        return _handover()
+    rigs.remove_phone(ctx.principal.email)
     return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
 
 

@@ -48,8 +48,9 @@ anything weaker is only a button for a person.
     units       (corroborated) strong too, without the place itself, when the page's own words and the feed's
                 dispatch agree on the call: the street the same or snapped to the feed's; the page's apparatus on the
                 feed's units (corroborated_units, our own counted: with the place's number, UNITS_MIN at least in
-                common and half the page's; with another number or none, UNITS_OTHER at least and every one of the
-                page's); within STRONG_S; not taken, the feed fresh;
+                common and half the page's; with a garbled number or none, UNITS_OTHER at least and every one of the
+                page's); within STRONG_S; not taken, the feed fresh; never with another house number clearly said (a
+                merge is offered) nor, without the place's number or name, a phrase plainly another call's;
                 nothing else against it but another town said where both towns are ours, or the feed's street runs in
                 both (town_near: a border street), for a house number that fits (FITS: the place's, misread or near).
                 Never with mutual aid, other cross streets, another of our places named, or another town with another
@@ -227,6 +228,8 @@ class Evidence:
     feed_town_border: bool = False                    # ... else a border street's other side (its street on both lists)
     dirs_same: bool = True                            # the directions before and after the name, as said on both
     mutual: str = ""                                  # "" | "differ" (a mutual-aid page, an event that isn't)
+    emergency: bool = False                           # neither the call's number nor its name, units shared, and the
+                                                      # page plainly says another call (pagenest.another_call)
     fresh: bool = False                               # the feed's last report ok and recent
     taken: bool = False                               # a page is on it already
     lag_s: float = 0.0                                # the page's time - the feed's dispatch
@@ -310,8 +313,11 @@ class Evidence:
         UNITS_OTHER at least are shared."""
         return self.corroborated_units() and (self.units == "common" or self.shared >= UNITS_OTHER)
 
-    def corroborated(self) -> bool:
-        """The units' join (module doc "units"), the uniqueness on the street aside."""
+    def corroborated(self, any_number: bool = False) -> bool:
+        """The units' join (module doc "units"), the uniqueness on the street aside. Never with another house number
+        said (any_number: that aside, for a merge offered) or words plainly another call's."""
+        if self.emergency or (self.number == "other" and not any_number):
+            return False
         if not (self.street and self.corroborated_units() and -STRONG_S <= self.lag_s <= STRONG_S and not self.taken
                 and self.fresh):
             return False
@@ -338,8 +344,9 @@ def decide(evs: list[Evidence]) -> Evidence | None:
     for e in evs:
         pros, cons = e.pros(), e.cons()
         timely = -STRONG_S <= e.lag_s <= STRONG_S
+        offer = e.number == "other" and e.corroborated(any_number=True)   # all but the number: a person's to say
         if (not e.street or e.town == "differ" or e.mutual == "differ" or e._number_against()
-                or len(cons) > 1):
+                or len(cons) > 1) and not offer:
             e.decision = "none"
         elif (unique and not e.taken and e._street_ok() and e.feed_numbered and e.fresh and timely and not cons
               and e._the_place()):
@@ -395,21 +402,22 @@ def _by_units(evs: list[Evidence]) -> Evidence | None:
     return e
 
 
-def exact_street(a: tuple, b: tuple, mapped=()) -> bool:
+def exact_street(a: tuple, b: tuple, mapped=(), twin: bool = False) -> bool:
     """(pre, suffix, name, post) twice, strictly: the same name, the same directions and the same suffix said on both
     ("Sample Rd" is never "Sample", nor "N Sample Rd"). Two things speech-to-text does are no difference: a direction
     said at the other end ("Sample Rd W" for the feed's "W SAMPLE RD": the same direction, the same road) and the
     name's words split, joined or in another order ("Park View" for "Parkview": the same letters). Neither when a town's
-    street list (mapped: per town, its streets as these tuples) has BOTH: then they are two streets."""
+    street list (mapped: per town, its streets as these tuples) has BOTH: then they are two streets. twin: the two
+    names are one street's two spellings (sources.twin_names): the same, though the list has both."""
     if not (a[1] and a[1] == b[1]):
         return False
     if (a[0] | a[3]) != (b[0] | b[3]):
         return False
     if (a[0], a[3]) != (b[0], b[3]) and ((a[0] and a[3]) or (b[0] and b[3])):
         return False                                     # a direction at each end: no guessing which
-    if not (a[2] == b[2] or spellings(a[2]) & spellings(b[2])):
+    if not (a[2] == b[2] or twin or spellings(a[2]) & spellings(b[2])):
         return False
-    return a == b or not any(a in streets and b in streets for streets in mapped)
+    return a == b or twin or not any(a in streets and b in streets for streets in mapped)
 
 
 MUTUAL = re.compile(r"\bmutual\s*aid\b", re.I)

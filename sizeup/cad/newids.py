@@ -8,7 +8,7 @@ guessed. The state's "radio_ids" (Cad.state) lists them, newest first:
               ASK_S, with no unit in the registry and no person's answer (sizeup/cad/radios.py: a row not edited;
               heard() makes the row, source "heard", the first time it is decoded)
     with it   how many times and when it was heard (first / last), its newest transmission (to play), and the
-              emergency events that had units on them when it was last heard (comms.ACTIVE_EVENTS): "during
+              calls that had units on them when it was last heard (comms.active_calls): "during
               26-000016", their units offered first
     answer    POST /api/cad/radio-id {system, radio_id, unit?, label?, ignore?, operator}, dispatchers and admins:
                 unit    the registry row gets it (source confirmed, an edit like Settings > Radios', in its log), and
@@ -75,9 +75,9 @@ class NewIds:
         return out
 
     def _during(self, at: float) -> list[dict]:
-        """The emergency events with units on them at that time (their units: what to offer first)."""
+        """The calls with units on them at that time (their units: what to offer first; comms.active_calls)."""
         from sizeup.cad.comms import Comms
-        ids = [r["incident_id"] for r in self.cad.store.q(Comms.ACTIVE_EVENTS, (at, at))]
+        ids = [r["id"] for r in Comms.active_calls(self.cad.store, at)]
         if not ids:
             return []
         incs = self.cad.store.q(f"SELECT id, number, type, subtype, address FROM incidents WHERE id IN "

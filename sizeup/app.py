@@ -41,6 +41,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import select as select_mod
 import json
 import math
@@ -70,8 +71,8 @@ from sizeup import janitor, logscrub, sttroute, tz
 from sizeup.cad import Cad
 from sizeup.cad.alarms import STUCK_WITHIN_S
 from sizeup.cad.api import CadApi
-from sizeup.dispatch import parse, split_joined
-from sizeup.incidents import IncidentStore, Traffic
+from sizeup.dispatch import parse, rejoin, split_joined
+from sizeup.incidents import SPLIT_PAGE_S, IncidentStore, Traffic
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
                               pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
 from sizeup.radio.fm import SegmentWorkers
@@ -129,7 +130,6 @@ MARINE_OPEN_SQL = ("SELECT 1 FROM incidents i WHERE i.status IN ('queued', 'pend
                    "AND u.kind = 'marine' AND a.cleared_at IS NULL AND UPPER(u.name) NOT LIKE 'DPT%')) LIMIT 1")
 HUB_SWITCH_S = 0.001    # the hub's GIL switch interval (sys.setswitchinterval; Python's default 0.005), start_app() (#284)
 STATION_SWITCH_S = 0.001    # ... and a station's: its radio readers (start_app())
-SPLIT_PAGE_S = 30.0      # voice this soon after a tones-only page for us = that page's voice
 PROFILE_NAMES = 4          # a police profile's prompt: at most this many talkers' names after it (its budget)
 ATC_CONTEXT_AGE_S = 120.0  # an airband clip older than this gets no aircraft in its context (a catch-up, a re-run)
 # The gazetteer names a town only from this confidence up (#80: "34 Longdale Avenue" read as Port Chester at
@@ -505,6 +505,10 @@ class App:
         gaz = _take_warm("gaz", cfg)
         self.gaz = gaz if gaz is not None else self._load_gazetteer()
         _mark("gazetteer")
+        if self.gaz is not None:           # a town that is also a street of ours needs saying outright (dispatch.py)
+            from sizeup.dispatch import set_local_streets
+            streets = self.gaz.streets_by_town()
+            set_local_streets(n for t in ("Port Chester", "Rye Brook", "Rye") for n in streets.get(t, ()))
         self.keep_s = cfg.keep_hours * 3600
         self._lock = threading.Lock()
         self.storage: dict | None = None
@@ -688,6 +692,7 @@ class App:
             self.cad.cross_source = lambda: IntersectionSearch(self.gaz, towns=cfg.geo_search_towns, hq=cfg.geo_hq)
             self.cad.place_source = lambda: PlaceIndex(self.gaz, crossings=self.cad.crossings())
             self.cad.street_source = self.gaz.streets_by_town     # a page's misheard street: the one it snaps to
+            self.cad.ground_source = self.gaz                     # one street under two spellings (sources.TWINS)
             self.cad.footprints.gaz = self.gaz                    # a call's building: its address points' footprints
             # a new call's location: its place's address, its block's cross streets, what is at a map click (#204)
             from sizeup.geo.pagegeo import location_detail, what_is_here
@@ -2969,11 +2974,24 @@ class App:
                 st = self._fm_live[label] = {"since": since}
                 self.live.fm_open(label, since)
 
+    def _rejoined(self, raw: str) -> str:
+        """A house number said twice and run together ("3003 000"), read as the one the map has (dispatch.rejoin)."""
+        gaz = getattr(self, "gaz", None)
+        if gaz is None:
+            return raw
+        try:
+            from sizeup.geo.pagegeo import page_house_exists
+            return rejoin(raw, page_house_exists(gaz, raw, ("Port Chester", "Rye Brook")))
+        except Exception as e:  # noqa: BLE001 - the page as heard
+            log(f"page: house number: {type(e).__name__}")
+            return raw
+
     def _dispatch(self, raw: str):
         cad = getattr(self, "cad", None)              # the location qualifiers as said (Settings > Lists): the CAD's
         quals = cad.lists.qualifier_phrases() if cad is not None and getattr(cad, "lists", None) is not None else None
-        d = parse(raw, self.cfg.unit_departments, quals) if raw else None
-        if d is not None:  # units dispatched name their department ("Engine 61" -> Port Chester FD)
+        d = parse(self._rejoined(raw), self.cfg.unit_departments, quals) if raw else None
+        if d is not None:
+            d.text = raw  # units dispatched name their department ("Engine 61" -> Port Chester FD)
             # "Engine 6158": Engine 61 and Engine 58 run together, split when the roster has both
             d.units = split_joined(d.units, self.cfg.unit_departments)
             named = list(d.units)   # said with the word ("Engine 61"): these name a department
@@ -6936,6 +6954,9 @@ class App:
                 on = self._layers_on
             if getattr(self, "cad", None) is not None:   # a call's building: its footprints indexed ahead, on their own
                 threading.Thread(target=self.cad.footprints.warm, name="footprints-warm", daemon=True).start()
+                if on:                  # Settings, a while after a start: its first reader finds it warm
+                    threading.Thread(target=self.cad.settings.warm, args=(self._stopping,), name="settings-warm",
+                                     daemon=True).start()
             log(f"layers: map caches read in {time.monotonic() - t0:.1f} s"
                 + (f" ({restored} restored from S3)" if restored else "") + ("" if on else "; layers stopped meanwhile"))
             if on:
@@ -7390,7 +7411,7 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
         log(f"mobile: {cfg.mobile_note}")
     from sizeup.api.v1.wire import make_auth, make_responders   # each None unless [mobile] turns it on
     mobile_auth = make_auth(cfg, app, access, mobile, log)       # the app's sign-in (#558)
-    make_responders(cfg, app, mobile, log)                       # responder status and duty (#567)
+    make_responders(cfg, app, mobile, mobile_auth, log)          # responder status, duty, in the area (#567)
     if cfg.cloud_role == "hub" and mobile.allows("site_info") and getattr(app, "cad", None) is not None:
         app.cad.site_info = True            # Settings > Users offers "Add site information" (#1327)
     if cfg.cloud_role == "hub" and (short := backlog_note()):
@@ -7640,5 +7661,17 @@ def serve(cfg: Config, fence=None, phases=None, early=None) -> int:
         if push_service.installed() is not None:
             push_service.installed().close()      # what is being published records its answer before the lease goes
         app.stop()
-        log(f"sizeup: stopped in {time.monotonic() - t0:.1f} s")
+        _log_exit(time.monotonic() - t0)
     return 0
+
+
+def _log_exit(stopped_s: float) -> None:
+    """"stopped in" is not the end: the process still joins its pool threads and tears down, and the supervisor's
+    "drain timing: app" counts that too (#1377). Said here: how long the stop took, the threads still running, and
+    (at exit, after the pools are joined) how long that took."""
+    done = time.monotonic()
+    left = sorted(t.name for t in threading.enumerate()
+                  if t is not threading.current_thread() and not t.daemon and t.is_alive())
+    log(f"sizeup: stopped in {stopped_s:.1f} s" + (f"; threads still running: {', '.join(left)}" if left else ""))
+    if threading.current_thread() is threading.main_thread():
+        atexit.register(lambda: log(f"sizeup: exiting, {time.monotonic() - done:.1f} s after the stop"))

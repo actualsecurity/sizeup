@@ -1503,11 +1503,17 @@ intel and the archive come from the complete recording posted at the close, exac
   resent for up to 10 s. Only a key the hub wants now is streamed. The cap is 8 streams with audio flowing (a `closed`
   one, its end pending, holds no slot; 8 x 128 kbit/s of 16-bit PCM, ~180 KB/s in the POSTs), ranked by the key's level
   (Priority in `live_want.priority`, else Normal; an emergency ranks as Priority, but only on a wanted key: an
-  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A higher rank cuts the
+  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A key only the app's listens
+  want (`live_want.phone`, ours also in `phone_first`, #1291) ranks under Normal, emergencies too (above the other
+  phones' ones); while a console wants any channel, a slow or failed POST cuts phones' streams (one slow POST: the lowest, for at most 10 s without another; worse: all, back one at a time), and a stream
+  refused or cut as a phones' is offered again once a console asks for its channel; the hub sends these
+  only to a station with `live_phone` in its caps, and asks an older one for phones' keys only while the whole set stays
+  within 8. A higher rank cuts the
   lowest rank's newest stream (`lost`: the clip plays); at an equal rank the new one is refused. A POST over 1 s
-  pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
+  pauses new streams (a console's takes the lowest phones' one's place). It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
+  A console that joins a P25 transmission late may hear its tail again in the clip, as late FM joins do.
 - **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station
   cuts each at once (nothing more encoded, queued chunks dropped) and sends nothing more for it, not even an end. A
   hub without `stop` changes nothing.
@@ -2287,7 +2293,7 @@ same header badge and the open pre-alerts, read-only, above its 60 Control feed.
 
 | outcome | when |
 |---|---|
-| matched | a 60 Control page for Port Chester (`Cad.from_monitor`) or a new emergency event (`Cad.create`) is made while it is open (within `expire_min`), or up to 2 min before the ring. Every open pre-alert is linked to that event, whose chronology says "Phone pre-alert 14:03:21 matched: Tapout HQ phone rang 95 s before this event (60 Control page)". Non-emergency events don't match. |
+| matched | a 60 Control page for Port Chester (`Cad.from_monitor`) or a new emergency event (`Cad.create`) is made while it is open (within `expire_min`), or up to 2 min before the ring. Every open pre-alert is linked to that event, whose chronology says "Phone pre-alert: HQ phone rang, 95 s before this event", stamped when the phone rang (an incoming page nobody's phone rang for: when it was sent), so it stands there in time order, however late the event was made or the ring arrived. When it was matched stays on the pre-alert (`outcome_at`, the CSV). An airport pre-alert joining an event is stamped the same way. Notices don't match. |
 | dismissed | `POST /api/cad/prealert/<id>/dismiss {reason?}`: dispatchers and admins (hub with Access: enforced, the person's activity says "Dismissed the phone pre-alert of 14:03:21") |
 | expired | nothing within `expire_min` (5) |
 
@@ -2453,9 +2459,9 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   dispatching. It is never exported and is kept through an import. The wall board (`/monitor`) shows it as a read-only
   pill.
 - **60 Control dispatching:** a feed incident first reported while queued in this mode is tracked. One already accepted
-  at the feed's first report (from before the deploy, or a page a person took first) stays manual: that report is only
-  its baseline. When another feed's report starts to rule an incident, its times and statuses are the new baseline;
-  its listed units are still dispatched and its in service still closes the call.
+  at the feed's first report stays manual (that report is only its baseline), except a 60 Control page a person accepted
+  in this mode before that report: tracked like any other (#1385). When another feed's report starts to rule an incident, its times
+  and statuses are the new baseline; its listed units are still dispatched and its in service still closes the call.
   - It is accepted only when the feed lists one of our units (exact board codes, spoken names or the data file's
     `feed_unit_aliases`) or a page attached, and never while it is "possibly the same as" an open accepted incident.
     When a person accepts one that waited, the units the feed lists then are dispatched (no times replayed).
@@ -2464,14 +2470,36 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     back a unit that was on the call and cleared. The radio places a unit on no call only by a "responding" said on
     its own identified rig (never 60 Control or another rig), when exactly one incident is open from the last 20
     minutes and it is tracked.
-  - The feed's in service releases the units it lists that no person marked, then closes the call when none is left;
-    otherwise "County in service: close?" with one click.
+  - The feed's in service releases the units it lists, also one a person marked when the news is newer than what the
+    person did, then closes the call when none is left; otherwise "County in service: close?" with one click.
+  - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
+    it is returning, in service or available, one 60 Control clears by name, one the feed gives an in-service time or
+    has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
+    all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
+    returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.
+  - Closed by themselves, Complete, with one undo, only when every rig that was on the call is accounted for: a mutual aid
+    call 2 minutes after our last unit came off; our own call the county never put in service, 10 minutes after the radio
+    or the feed freed the last unit and the last thing said about it. Asked instead ("All units back · close?") after the
+    same time: an open county report still lists one of our units with no in-service time, only assumed rigs or a
+    placeholder are left ("Units heard are back · close?"), a person cleared the last unit of our own call, it was paged
+    again since, automation reopened it before, or it was empty since before the last mode switch or the first start of
+    this version. Never with a unit on it, a call that had none of ours, one a person reopened, a notice, or in the first
+    30 s after a start. A unit the county gives a dispatch time newer than its release always
+    goes back on, once per time. Merely listed anew: one the county's list alone took off goes back on, at most twice per
+    call; one the radio, a person or "mutual aid returned" freed once per call, and only after 5 minutes off the list.
+    Otherwise one timeline line, "County lists R40 again", and the close is asked as above. One only the list took off is
+    never left off while the county lists it: after 2 steady minutes it goes back on and the list takes it off no more on
+    this call. Going back on reopens a call its timer closed, once. A unit whose dispatch a person undid, or that a person
+    touched after its release, stays off: a newer dispatch time is then its own line, "County dispatched R40 again
+    14:12:05: left off", as on a call that may not reopen. One the county merely goes on listing 2 minutes after the radio
+    freed it is one line too: "County still lists R40".
   - Only a feed whose report was seen open here at least once releases units or closes a call. A report first seen
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
     (`POST /api/cad/incident/<id>/auto-undo`); undoing a close puts back the units it released.
 - **A person wins:** a unit a person touches on an incident (marked before the change), and an incident a person reopens,
-  are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`).
+  are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`), but for a release newer than what
+  the person did with the unit (above).
 - **PCFD dispatching:** feed incidents are queued only. A switch affects only what comes after it.
 - **Out of service is a person's to end (`sizeup/cad/oos.py`).** Every unit status write and every put-on-a-call goes
   through the store's gate (`set_unit_status`, `set_unit_status_on`, `assign`, `return_to_incident`), which says who
@@ -3834,10 +3862,10 @@ not"*. It is pushed when any of these is true, else not (the card says **No push
 - the words name one of our units, our department or our towns (the same matcher as the dispatch feed: Port
   Chester and Rye Brook). For this check it also takes a bare "PC" anywhere, numbers said as words ("Engine sixty
   four"), the talker's alias and every transcript kept of the transmission;
-- we have an open emergency call that may be on that channel: any emergency call on the dispatch and airport
+- we have an open call (emergency or not, never a notice) that may be on that channel: any on the dispatch and airport
   talkgroups and on paging; on another talkgroup, one working there or whose channel isn't known. Not for another
   department's radio (below);
-- another department's radio: an open emergency call of ours has other departments on it, or is mutual aid.
+- another department's radio: an open call of ours has other departments on it, or is mutual aid.
 
 The switch: Settings > System > Alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
 on by default). Off: every heard mayday is pushed, as before. A mayday not pushed is pushed late, once, when a
@@ -3854,7 +3882,7 @@ given in the meantime notwithstanding (the push says who gave it). With the butt
 | another department's unit, on no open call | never |
 | a radio a person named in Settings with no unit, or whose alias names us ("PC-FD 12"): a member's own, perhaps | always |
 | nothing names its unit, on our own analog channel (FG1, FG2, the PC repeater: any FM channel that isn't a paging or airband one; one taken off the Settings fire channels gives a notice, never pushed) | always |
-| nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
+| nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open call (the dispatch and airport talkgroups: any open call) |
 
 **Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
 a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FD"; a town name or its initials only with
@@ -3867,7 +3895,7 @@ department (county mutual aid plan) is working on the call. A mayday also when t
 rule above. Else the card's hover says **Another department's radio: <alias>**.
 A mutual-aid **button** whose department isn't on the call is not pushed; only a mayday is.
 
-**Any open emergency call** is one with a transmission linked, a unit status or time, or a timeline line in the
+**Any open call** (not a notice) is one with a transmission linked, a unit status or time, or a timeline line in the
 6 hours before the alarm (or since); a call made that recently counts. With a unit of ours still assigned and not
 cleared it counts until 24 hours after its last activity. If that can't be told it counts.
 

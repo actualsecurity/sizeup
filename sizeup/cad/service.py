@@ -3,7 +3,7 @@ a 400 with the reason), keeps the lists, store, run cards, dispatch audio and th
 
     monitor incident for Port Chester (60 Control page with PCFD's or Rye Brook's tones) -> from_monitor()
               -> queued CAD event (any other page stays a page row in the feed and Radio, #80)
-    operator: Event info -> Accept event (numbered; emergency -> Pending events, else Non-emergency)
+    operator: Event info -> Accept event (numbered; a call -> Pending events, a notice -> its own list)
               -> recommend -> preview -> dispatch (assign, log, audio, NullTransmitter) -> Active events
               -> Close event with a disposition
     radio traffic (monitor) -> record_traffic(): the rig from the radio registry (radios.py), linked
@@ -44,6 +44,8 @@ from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
+from sizeup.cad.ownbuildings import OwnBuildings
+from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
 from sizeup.cad.preplan_docs import PreplanDocs
 from sizeup.cad.reminders import Reminders
@@ -55,6 +57,8 @@ from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, prop
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
+from sizeup.cad import pagenest, pageplace
+from sizeup.cad import worse as worse_mod
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
@@ -66,6 +70,7 @@ from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cad.store import CLOSED_HOURS, OPERATOR_MAX, PERSON, TZ, UNTIL_GRACE_S, CadError, Store
 from sizeup.cad.transmit import Transmitter, TxResult, make_transmitter
 from sizeup.cad.voicequeue import VoiceQueue
+from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
 from sizeup.radio.tones import base_name
 from sizeup.tts import VoiceCfg
@@ -237,6 +242,8 @@ class Cad:
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
         self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
+        self._acks_good: dict | None = None            # the last notice_acks read, and whether reading them fails now
+        self._acks_failed = False
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)
         self.store.log = log
@@ -386,6 +393,9 @@ class Cad:
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
         self.ours_others: Callable[[], list] = lambda: []
         self.live_relay = None               # the hub's live-audio relay (cloud/liveaudio.py), for the app's listens (#564)
+        # the hub's: the station's last status (None: none yet) and its clock's distance from ours (#1394)
+        self.station_report: Callable[[], dict | None] | None = None
+        self.station_skew: Callable[[], float] | None = None
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -401,6 +411,8 @@ class Cad:
         # The probable path of each responding rig (#360, sizeup/cad/routes.py): the app sets it when the road graph
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
+        self.parking = streetspot.Parking()      # where rigs on location park on the street (the maps only)
+        self._parked_rows = None
         # [cloud] role = "hub" (sizeup/cloud/hub.py): the voice is Amazon Polly's, rendered here
         # (tts_engine "polly"), else the station's: remote_voice(job) -> (WAV bytes, "Voice: ...") or
         # AudioUnavailable, also Polly's fallback; audio_blobs keeps the dispatch audio in SQLite (the
@@ -463,6 +475,7 @@ class Cad:
         # street_source() -> {town: [street name]}: the gazetteer's streets, for a page's misheard street (Sources:
         # snap_street, read once). None: no street list, no snapping.
         self.street_source: Callable[[], dict] | None = None
+        self.ground_source = None        # the gazetteer itself: which two of those streets are one (sources.TWINS)
         self._cross_lock = threading.Lock()      # its own: the PlaceIndex is built with it (under _place_lock)
         self._details: dict[tuple, dict] = {}
         self._place_lock = threading.Lock()
@@ -497,6 +510,8 @@ class Cad:
         self.preplan = Preplan(self)
         # Hand-corrected transcripts (sizeup/cad/sttfix.py): the private reference set for speech-to-text evaluation (#428)
         self.stt_fix = SttCorrections(self)
+        # The department's own buildings (#1181, sizeup/cad/ownbuildings.py): the layer over the county's footprints
+        self.own_buildings = OwnBuildings(self)
         self.gis = None
         # Site documents (#459, sizeup/cad/preplan_docs.py): a building's floor plans (on the call's map) and other
         # documents; .store: where their bytes are (sizeup/docstore.py; the app sets it)
@@ -516,6 +531,18 @@ class Cad:
         self.footprints = Footprints(self)
         # Reminders (sizeup/cad/reminders.py): a call or unit left too long in one state flashes; an OK is shared
         self.reminders = Reminders(self)
+
+    @property
+    def gis(self):
+        return self._gis
+
+    @gis.setter
+    def gis(self, gis) -> None:
+        """Its buildings layer is read with ours over it (every reader's: sizeup/cad/ownbuildings.py)."""
+        self._gis = gis
+        if hasattr(gis, "merges"):
+            gis.merges["buildings"] = self.own_buildings
+            self.own_buildings.county_changed()
 
     @classmethod
     def from_config(cls, cfg, geocoder=None, log=print) -> Cad:
@@ -625,9 +652,28 @@ class Cad:
                     talking=self._talking(), paging=self.paging(), cloud=self.cloud(), prealert=self.prealert_state(now),
                     airport_alerts=self.airport_alerts_state(now), intel=self.intel_state(now),
                     status_hints=self.status_hints(), oos_notices=self.oos_notices(), alarms=self.alarms_state(now), radio_ids=self.radio_ids(now),
+                    **self._notice_acks(st["incidents"]),
                     dongle_swaps=self.dongle_swaps(), sources=self.sources_state(now), trains_rev=self._trains_rev(),
                     build=os.environ.get("SIZEUP_BUILD", "").strip(),   # #1042: a tab on another build offers a reload
                     update=self.update_notice.current())               # "update coming" (sizeup/updatenotice.py)
+
+    def _notice_acks(self, incidents: list[dict]) -> dict:
+        """{"notice_acks": who has acknowledged each notice (#1349)}, {} on a hub that keeps none: the console then folds
+        every notice, with no button. When reading them fails: the last good answer, else None, which is not the same:
+        nobody knows who has seen what, so the console folds nothing away (and it never breaks the console)."""
+        service = getattr(self, "responders", None)
+        if service is None:
+            return {}
+        try:
+            self._acks_good = service.notice_acks(incidents)
+            if self._acks_failed:
+                self._acks_failed = False
+                self.log("CAD: acknowledgements: read again")
+        except Exception as e:  # noqa: BLE001
+            if not self._acks_failed:                    # once, until it reads again (this runs every second)
+                self._acks_failed = True
+                self.log(f"CAD: acknowledgements: {errkind(e)}")
+        return {"notice_acks": self._acks_good}
 
     def _trains_rev(self) -> int | None:
         try:
@@ -656,6 +702,7 @@ class Cad:
         self.outside.heard(tid)                           # a mutual-aid unit's radio on one of our calls
         try:
             self.auto.on_hints(self.hints.consider(tid))
+            self.auto.on_radio_text(tid)                  # 60 Control sends mutual aid back: offered (mareturn.py)
         finally:
             try:
                 self.sources.consider_radio(tid)
@@ -723,6 +770,7 @@ class Cad:
         self.auto.on_feed(iid)
         self.outside.sync(iid)                            # another department's units it lists (mutual aid)
         try:
+            self.opchan.after_outside(iid)                # ... and what their radios already said on a channel
             self.opchan.scan_feed(iid)                    # the feed names the talkgroup it is worked on (opchannel.py)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: operating channel: {type(e).__name__}")
@@ -738,6 +786,16 @@ class Cad:
         if isinstance(sid, bool) or not isinstance(sid, int):
             raise CadError("step: a number")
         return self.auto.undo(iid, sid, _text(body, "operator", OPERATOR_MAX))
+
+    def ma_return(self, iid: int, body: dict) -> dict:
+        """POST /api/cad/incident/<id>/ma-return {step, release: true | false, operator}: "Mutual aid returned:
+        release?" answered. release is required: without it nothing is dismissed."""
+        sid, release = body.get("step"), _bool(body, "release")
+        if isinstance(sid, bool) or not isinstance(sid, int):
+            raise CadError("step: a number")
+        if release is None:
+            raise CadError("release: true or false")
+        return self.auto.ma_return(iid, sid, release, _text(body, "operator", OPERATOR_MAX))
 
     def _recheck_from(self, iid: int, units: list[dict]) -> None:
         """Units moved here from other calls: a call of theirs waiting to close goes ahead once its last unit is off (#311)."""
@@ -973,11 +1031,25 @@ class Cad:
         out = mapview.map_slice(units, incs, self.lists.role, self.firehouses, pos, now, joint=lambda c: tags.get(c, ""),
                                 clears=self.clears(now), params=self.eta, display=self.map_display, lists=self.lists)
         if self.routes is not None:
+            try:        # before for_map: an arrived rig's route, the way it came, is still there
+                self.parking.apply(out, incs, self.routes.graph(), self.routes.call_of, self.routes.path_of,
+                                   self._on_location)
+            except Exception as e:  # noqa: BLE001 - the ring round the pin then
+                self.log(f"CAD: parking: {errkind(e)}")
             try:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
                 self.log(f"CAD: routes: {errkind(e)}")
         return out
+
+    def _on_location(self, ids: list[int]) -> list[dict]:
+        """Store.on_location with each rig's icon, re-read only when something changed."""
+        key = (self.store.state_rev, tuple(ids))
+        if self._parked_rows is None or self._parked_rows[0] != key:
+            self._parked_rows = (key, [dict(r, icon=mapview.icon_of({"name": r["unit"], "kind": r["kind"]}, self.lists))
+                                       for r in self.store.on_location(ids)
+                                       if not mapview.is_placeholder(r["unit"], self.lists)])
+        return self._parked_rows[1]
 
     def map_places(self) -> list[dict]:
         """The maps' unit markers for the app (GET /api/v1/rigs), and nothing written: state() keys addresses and
@@ -1221,7 +1293,7 @@ class Cad:
         f["address"] = (f"{street} {tail}" if street else tail)[:200]
 
     def create(self, body: dict) -> dict:
-        """Accept event (Event info): numbered at once; emergency -> Pending events, else Non-emergency."""
+        """Accept event (Event info): numbered at once; a call -> Pending events, a notice -> its own list."""
         f = self._fields(body, partial=False)
         if f.get("until_at") is not None and f["until_at"] < self.clock() - UNTIL_GRACE_S:
             raise CadError("Until is in the past: check the day (or leave it empty)")   # it would expire at once
@@ -1312,9 +1384,13 @@ class Cad:
             # with every accept: the same type and subtype back is not an edit, and the feed keeps its authority
             if any(before[k] != after[k] for k in ("type", "subtype")):
                 self.sources.mark_manual(iid, ["type"], op)
-        out = self.store.accept(iid, op)
-        self.auto.accepted(iid)                               # #311: listed units dispatched, nothing replayed
+        out = self.store.accept(iid, op, also=self.auto.note_early)   # (before the feed: tracked when it comes)
+        self.auto.accepted(iid)                              # #311: listed units dispatched, nothing replayed
         self.outside.sync(iid)                                # another department's units its feeds list
+        try:
+            self.opchan.after_outside(iid)
+        except Exception as e:  # noqa: BLE001 - the accept stands whatever this does
+            self.log(f"CAD: operating channel: {type(e).__name__}")
         return out
 
     def dismiss(self, iid: int, body: dict) -> dict:
@@ -1343,7 +1419,7 @@ class Cad:
         return done
 
     def expire_until(self, now: float | None = None) -> list[dict]:
-        """Non-emergency events whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its
+        """Notices whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its
         start and every TICK_S), each one a line in the hub log."""
         done = self.store.expire_until(now)
         for d in done:
@@ -1431,16 +1507,28 @@ class Cad:
 
     def recommend(self, iid: int, body: dict) -> dict:
         inc = self.store.incident(iid)
-        if not inc["emergency"]:
+        if self.store.notice(iid):
             on = [u["name"] for u in self.store.units() if iid in u["incident_ids"]]
             return {"card": None, "card_label": "", "units": [], "unfilled": [], "already": on,
-                    "note": "Non-emergency: no run card, no dispatch. Attach units if needed."}
+                    "note": "Notice: no run card, no dispatch. Attach units if needed."}
         typ = _text(body, "type", 24) or inc["type"]
         sub = _text(body, "subtype", 24) if "type" in body else inc["subtype"]
         r = runcards.recommend(self.store, typ, sub, iid, where=self.locations(), params=self.eta,
-                               road=self.routes.to_one if self.routes is not None else None)
+                               road=self.routes.to_one if self.routes is not None else None,
+                               read_as=self._co_read_as(inc, typ, sub))
         return dict(r, units=[{k: u[k] for k in ("id", "name", "kind", "spare", "status", "slot", "eta_s", "eta", "reason")} | {"how": u.get("how", "")}
                               for u in r["units"]])
+
+    def _co_read_as(self, inc: dict, typ: str, sub: str) -> tuple[str, str] | None:
+        """The card a CO page's own type is read by (runcards.co_stand_in). None for a type a feed gave or a person
+        set: theirs is read as it is."""
+        if (typ, sub) != (inc["type"], inc["subtype"]) or typ != runcards.CO_TYPE or "type" in self.sources.manual(inc["id"]):
+            return None
+        if any(self.sources.feed_type(json.loads(r["data"] or "{}"), r["label"])[0] for r in self.store.q(
+                "SELECT label, data FROM source_reports WHERE incident_id = ? AND source != ?", (inc["id"], PAGING))):
+            return None
+        words = self.sources.page_said(inc["id"])
+        return runcards.co_stand_in(self.store, typ, sub, words) if words else None
 
     def full(self, iid: int) -> dict:
         inc = self._decorate_auto(self._with_radio([self.store.full(iid)], limit=1000))[0]
@@ -1697,8 +1785,8 @@ class Cad:
             raise CadError("Accept first")
         if inc["status"] not in ("pending", "active"):
             raise CadError(f"event is {inc['status']}")
-        if not inc["emergency"]:
-            raise CadError("Non-emergency: attach units, no dispatch")
+        if self.store.notice(inc["id"]):
+            raise CadError("Notice: attach units, no dispatch")
 
     def _audio_url(self, path: Path | None) -> str | None:
         return f"/api/cad/audio/{path.stem}.wav" if path else None
@@ -1844,8 +1932,8 @@ class Cad:
         inc = self.store.incident(iid)
         if inc["status"] not in ("queued", "pending", "active"):
             raise CadError(f"event is {inc['status']}")
-        if not inc["emergency"]:
-            raise CadError("Non-emergency: attach units, no dispatch")
+        if self.store.notice(inc["id"]):
+            raise CadError("Notice: attach units, no dispatch")
         units = self._units_for(body)
         remarks = self._remarks(body)
         kind = "add_on" if self.store.has_dispatch(iid) else "new"
@@ -1894,8 +1982,10 @@ class Cad:
                 L.check_type(typ, sub)
             except ValueError as e:
                 raise CadError(str(e)) from None
-        if not (inc["emergency"] or (changed and L.is_emergency(typ, sub))):
-            raise CadError("Non-emergency: mark it emergency first")
+        if self.store.notice(iid) and not (changed and L.is_emergency(typ, sub)):
+            raise CadError("Notice: mark it emergency first")
+        if changed and L.is_notice(typ, sub):
+            raise CadError("That type is a notice: no dispatch")
         info = _text(body, "info", 300)
         remarks = self._remarks(body)
         full = bool(_bool(body, "full"))
@@ -1924,7 +2014,7 @@ class Cad:
         return self._send(iid, text, units, operator, channel, "upgrade", moved, remarks, plan)
 
     def attach(self, iid: int, body: dict) -> dict:
-        """Units on an event with no dispatch (a non-emergency event: a hydrant, a closure).
+        """Units on an event with no dispatch (a notice: a hydrant, a closure).
         status (RS, OL...: Assigned > Add unit): a unit heard on the air responding, or showing up,
         that nobody toned out (user, 2026-10-08: "we need to 'add someone responding' even if they
         were not on the original dispatch"). Any open event, emergency too; nothing is said on the air.
@@ -1940,17 +2030,28 @@ class Cad:
         status = _text(body, "status", 40) if body.get("status") is not None else ""
         if body.get("status") is not None and status not in self.lists.status_ids:   # '' or unknown
             self._add_check(iid, [], status)                     # "status: RS (Responding) or OL (On location)"
+        with self.auto._lock:                            # never between automation's look and its write (#1385)
+            return self._attach(iid, body, status, [self.store.unit(u["id"]) for u in units])
+
+    def _attach(self, iid: int, body: dict, status: str, units: list[dict]) -> dict:
         here = [u["name"] for u in units if iid in u["incident_ids"]]
-        if status and here:
-            raise CadError(f"Already on this event: {', '.join(here)}")
+        raced = [u for u in units if status and iid in u["incident_ids"] and u["response"] != "agency"
+                 and not u["placeholder"] and self.auto.just_put(iid, u["id"])]   # automation had it a moment before
+        if status and len(raced) != len(here):
+            raise CadError(f"Already on this event: {', '.join(n for n in here if n not in {u['name'] for u in raced})}")
+        if raced:
+            self._add_check(iid, raced, status)                  # Responding / On location only
         units = [u for u in units if u["name"] not in here]    # a plain attach: one already on it stays as it is
         start = {u["id"]: self._agency_start(u, status) for u in units if u["response"] == "agency"}
         if status and any(u["id"] not in start for u in units):
             self._add_check(iid, [u for u in units if u["id"] not in start], status)   # ours: Responding / On location only
         op = _text(body, "operator", OPERATOR_MAX, required=bool(status))
-        self._by_hand(iid, [u["id"] for u in units], op)
+        self._by_hand(iid, [u["id"] for u in [*units, *raced]], op)
         ours = [u["id"] for u in units if u["id"] not in start]
         moved, out = [], {}
+        for u in raced:
+            self.auto.add_heard(iid, u["id"], status, op)
+            out[u["name"]] = status
         if ours:
             moved += self.store.assign(iid, ours, op, attach=not status, status=status, by=PERSON)
             out.update({u["name"]: status for u in units if u["id"] in ours and status})
@@ -2741,8 +2842,8 @@ class Cad:
                           for u in self.store.units() if u["board"]]}
     # -- settings (sizeup/cad/settings.py) ---------------------------------------------------------
 
-    def settings_get(self) -> dict:
-        return self.settings.page()
+    def settings_get(self, part: str | None = None) -> dict:
+        return self.settings.page(part)
 
     def settings_post(self, section: str, body: dict, guard: bool = False, actor: str | None = None) -> dict:
         return self.settings.post(section, body, guard, actor)
@@ -3053,6 +3154,18 @@ class Cad:
         return any(base_name(d) in mine for d in getattr(inc, "tone_departments", []))
 
     def from_monitor(self, inc) -> dict | None:
+        """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
+        notes: list[str] = []
+        ev = self._from_monitor(inc, notes)
+        worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
+        if ev and notes:
+            with self.store.tx() as db:
+                for x in notes:
+                    if not db.execute("SELECT 1 FROM events WHERE incident_id = ? AND text = ?", (ev["id"], x)).fetchone():
+                        self.store._event(db, ev["id"], "tones", x, "Paging", at=self.clock())
+        return ev
+
+    def _from_monitor(self, inc, notes: list[str]) -> dict | None:
         """A monitor incident (60 Control page) for one of our departments -> a queued CAD event,
         once per monitor incident. A repeat of the page fills in what the first reading missed
         while it is still queued; nothing changes once a person has accepted it."""
@@ -3061,6 +3174,18 @@ class Cad:
         ref = f"monitor:{inc.id}"
         geo = inc.geo or {}
         heard = (inc.location or "").title()
+        at = (inc.page_starts or [inc.opened])[0]
+        for rig in self.scope.kind_rigs(inc):          # "your Rescue": the department's rig of that kind
+            if rig not in inc.units:
+                inc.units.append(rig)
+        town = pageplace.said_town(inc, self.scope.roster())                # another town's call we are asked to: mutual aid
+        if town:
+            notes.append(f"Mutual aid: page names {town}")
+            if geo.get("town") and geo["town"] != town:
+                geo = dict(geo, confirmed=False)
+        theirs = pageplace.other_page(self, inc, heard, town, at)
+        if theirs is not None:
+            geo, heard = self._adopt_place(theirs, geo, heard, notes)
         # A location the page's own words don't confirm (#176: no cross street fits, another town, two readings, a
         # sound-alike) is never placed: the card says "location unconfirmed" and offers the readings to pick.
         sure = bool(geo.get("label")) and geo.get("confirmed", True) is not False
@@ -3072,10 +3197,16 @@ class Cad:
         alts = [] if sure else [{k: a.get(k) for k in ("label", "lat", "lon", "town", "confidence", "why")}
                                 for a in (geo.get("alts") or []) if a.get("label") and a.get("lat") is not None][:4]
         towns = self._page_towns(inc)
+        if town:
+            towns = (town, *towns)
         snap = self._snap_heard(heard, towns) if heard and not sure else None
         if snap is not None:                           # a misheard street: the map's spelling shown, its point a reading to
             if snap.get("alt") and not any(a["label"] == snap["alt"]["label"] for a in alts):   # pick; matched as heard
                 alts = [snap["alt"], *alts][:4]
+        if town and heard and town.lower() not in heard.lower():
+            heard = f"{heard}, {town}"                 # its own town, never ours
+            if not sure:
+                address = heard
         cross = (inc.cross_street or "").title()
         if sure and geo.get("checked") == "all" and len(geo.get("crosses") or []) >= 2:
             cross = " and ".join(geo["crosses"][:2])          # as the map names them: "Clinton St and W William St"
@@ -3112,10 +3243,14 @@ class Cad:
                 sub, note = "", note or f"subtype heard as {sub}, not one for {self.lists.type_label(typ)}: pick the subtype"
             except ValueError:                         # a data file without that code: leave it to the operator
                 typ, sub, note = "", "", note or f"type heard: {inc.incident_type}"
+        if town:                                       # a mark, not the type: the county's type is matched against it
+            note = f"mutual aid: {town}" + (f"; {note}" if note else "")
+            facts.append(f"mutual aid: {town}")
+            remarks = "\n".join(lines + ["; ".join(facts)])[:4000]
         if typ and not sub:                            # "... for a sprinkler": the one subtype of the type it names
             named = self.lists.subtypes_named(typ, self._page_words(inc, heard, cross, geo.get("label") or ""))
             if len(named) == 1:
-                sub, note = named[0], ""
+                sub, note = named[0], f"mutual aid: {town}" if town else ""
         raw = (address or "")[:200]                    # matched as it is (sources.match_address); stored normalised
         f = {"type": typ, "subtype": sub, "type_note": note, "address": self._page_address(raw, geo if sure else {}, towns),
              "address_raw": raw, "unit": addrunit.split_trailing(raw)[1],    # (an obvious one, beside the heard words: kept)
@@ -3141,7 +3276,6 @@ class Cad:
             # for it, else makes its own at once (never held), noted "possibly the same as" a near one it may not join.
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
                     "towns": list(towns), "lines": lines}
-            at = (inc.page_starts or [inc.opened])[0]
             how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):   # a finished call: its line and clip only
@@ -3160,7 +3294,6 @@ class Cad:
             self._page_scope(iid, inc)
             return self.store.incident(iid)
         self.comms.link_pages(old["id"], getattr(inc, "pages", []))  # a repeat of the page: on it too, accepted or not
-        at = (inc.page_starts or [inc.opened])[0]
         if old["source_ref"] == ref and old["status"] == "queued" and not self.sources._has_feed(old["id"]):
             # its own card, made from less than it says now (the tones half, a first reading): matched again (#365)
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
@@ -3180,6 +3313,8 @@ class Cad:
             self.auto.on_page(old["id"], list(inc.units or []), at)
         else:
             self._page_scope(old["id"], inc)
+            self._page_worse(old["id"], inc, f)        # (before the repeat's words go on the card)
+            old = self.store.incident(old["id"])
         if old["status"] == "queued" and old["source_ref"] != ref:   # read again under a new monitor id (a restart): the
             self.sources.reheard(old["id"], {"f": f, "lines": lines}, f["address_raw"] or heard)   # new words count too
         if byid and old["source_ref"] != ref:          # the same page again, on the card an earlier reading made: as it is
@@ -3207,7 +3342,7 @@ class Cad:
                         geo_label=f["geo_label"], geo_alts="")
         elif old["geo_alts"] and alts and old["lat"] is None:     # still unconfirmed: the readings as they stand now
             fill["geo_alts"] = f["geo_alts"]
-        if not old["type"] and typ:                    # the repeat said what it is
+        if not old["type"] and typ and not self._page_elsewhere(inc, old):      # the repeat said what it is
             fill.update(type=typ, subtype=sub, type_note=note)
         kept = [a for a in _readings(old["geo_alts"]) if a.get("second")]    # "Also heard" outlives the page's repeats
         if kept and ("geo_alts" in fill or "address" in fill or "lat" in fill):
@@ -3215,7 +3350,7 @@ class Cad:
             kept = [a for a in kept if not (now and same_place(a["label"], now))]
             fill["geo_alts"] = json.dumps(json.loads(fill.get("geo_alts") or "[]") + kept) if kept \
                 or fill.get("geo_alts") else ""
-        return self.store.update_incident(old["id"], fill, log=False)
+        return self.store.update_incident(old["id"], fill, log=False, announce=False, unheard=True)
 
     def page_card(self, monitor_id: str, pages) -> dict | None:
         """The event a monitor incident's page is on (from_monitor's ways of finding it), None for none."""
@@ -3320,6 +3455,14 @@ class Cad:
         lines = [str(x)[:2000] for x in rec.get("lines") or []] or [
             x for x in (card.get("remarks") or "").splitlines() if x.startswith("60 Control page ")]
         cur = self.store.incident(iid)
+        # a card made after the call: the call turned worse by it, and its own alert said so: the type follows, silently
+        # (a card from before the call: the county's type stands, as when the county's report attaches to it)
+        if card.get("created_at", 0) > cur["created_at"]:
+            try:
+                worse_mod.follow_card(self, cur, card, lines)
+            except (CadError, ValueError) as e:
+                self.log(f"CAD: worse: {type(e).__name__}")
+        cur = self.store.incident(iid)
         have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
         new = [x for x in dict.fromkeys(lines) if x not in have]
         urgent = card.get("emergency") and not cur["emergency"]
@@ -3337,6 +3480,20 @@ class Cad:
             except CadError:
                 pass
         self.auto.on_page(iid, list(rec.get("units") or []), rec.get("at") or self.clock())
+
+    @staticmethod
+    def _page_elsewhere(inc, card: dict) -> bool:
+        """The latest page is a stand-by or relocation one that doesn't say this call's address (cad/worse.py)."""
+        return worse_mod.elsewhere((list(getattr(inc, "page_text", None) or []) or [""])[-1], card)
+
+    def _page_worse(self, iid: int, inc, f: dict) -> None:
+        """A page's words on an open call: announced when they make it worse (cad/worse.py)."""
+        try:
+            worse_mod.on_page(self, iid, inc, f)
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: worse: {type(e).__name__}")
 
     def _page_scope(self, iid: int, inc, note: bool = True) -> tuple[str, bool]:
         """Full department or specific units, as the page says it (#370: the page's stands over a feed's): (the
@@ -3357,6 +3514,7 @@ class Cad:
         that line for a person. Its cross streets fill the incident's when it has none and no person set its
         location. The feed's type and location stand: the page's are only noted (Sources._page_attached); a feed
         with no type of ours gets the page's until it says one."""
+        self._page_worse(iid, inc, f)                  # before its lines are on the call
         cur = self.store.incident(iid)
         have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
         depts = list(dict.fromkeys([*(getattr(inc, "tone_departments", None) or []), *(getattr(inc, "departments", None) or [])]))
@@ -3391,6 +3549,10 @@ class Cad:
             fill = {"type": typ, "subtype": sub, "type_note": f.get("type_note") or ""}
         elif typ and sub and typ == cur["type"] and not cur["subtype"]:
             fill = {"subtype": sub, "type_note": ""}
+        elif typ == runcards.CO_TYPE and sub in runcards.CO_SUBTYPES and cur["type"] == "ALARM" and not cur["subtype"]:
+            # a bare alarm and a CO page saying the place: its CO alarm subtype, as for one saying nothing of symptoms
+            if premises := runcards.co_premises(" ".join(inc.page_text)):
+                fill = {"subtype": premises, "type_note": ""}
         elif cur["type"] and not cur["subtype"] and (not typ or typ == cur["type"]):
             # the feed's type with no subtype, the page's words naming exactly one of that type's subtypes ("... for a
             # sprinkler" on a Service call); never another type's
@@ -3399,9 +3561,11 @@ class Cad:
                                                                              f.get("geo_label") or "", cur))
             if len(named) == 1:
                 fill = {"subtype": named[0], "type_note": ""}
-        if fill and cur["status"] in ("queued", "pending", "active") and "type" not in self.sources.manual(iid):
+        if fill and cur["status"] in ("queued", "pending", "active") and "type" not in self.sources.manual(iid) \
+                and not self._page_elsewhere(inc, cur):
             try:
-                self.store.update_incident(iid, fill, operator="Paging", log=False)
+                self.store.update_incident(iid, fill, operator="Paging", log=False, by="radio", announce=False,
+                                           unheard=True)
             except (CadError, ValueError):
                 pass
 
@@ -3423,6 +3587,27 @@ class Cad:
                 clause = re.split(r"[,.;:]|\d|\b(?:at|on|in|near|across|between|cross|time)\b", t[m.end():], maxsplit=1)[0]
                 words += re.findall(r"[a-z]+", clause)[:8]
         return " ".join(w for w in words if w not in drop)
+
+    def _adopt_place(self, theirs: dict, geo: dict, heard: str, notes: list[str]) -> tuple[dict, str]:
+        """Another town's page for the same place (pageplace.other_page): its number as ours, its map point when the
+        gazetteer is sure of that address in that town. (geo, heard)."""
+        address = f"{theirs['number']} {theirs['street'].title()}"
+        said = f"{theirs['town']} page" if theirs["town"] else "another town's page"
+        notes.append(f"Address {'agrees with' if theirs['agrees'] else 'from'} {said} "
+                     f"{datetime.fromtimestamp(theirs['at'], TZ):%H:%M}: {address}")
+        sure = bool(geo.get("label")) and geo.get("confirmed", True) is not False
+        if sure and geo["label"].startswith(f"{theirs['number']} "):
+            return geo, address
+        if theirs["town"]:
+            try:
+                m = next(iter(self._ranked(f"{address}, {theirs['town']}")), None)
+            except Exception:  # noqa: BLE001 - no reading: the address alone
+                m = None
+            if (m and m.get("lat") is not None and m.get("confidence", 0) >= 0.75 and m.get("town") == theirs["town"]
+                    and str(m.get("label") or "").startswith(f"{theirs['number']} ")):
+                return {"label": m["label"], "lat": m["lat"], "lon": m["lon"], "kind": "address", "town": m["town"],
+                        "confidence": m["confidence"], "confirmed": True}, address
+        return ({} if not theirs["agrees"] else geo), address
 
     def _create_from_page(self, data: dict) -> int:
         """A page's queued event (from_monitor's fields)."""

@@ -611,7 +611,7 @@ window.CadMap = (() => {
         if (far !== this.far) { this.far = far; opts.host.classList.toggle("cm-far", far); this.setBand(); this.draw(); }
       });
       // #376: laid out again only if the band changed; moveend too: a drag takes the map off its automatic frame
-      const settle = () => { this.scaleNow(); if (this.setBand() | this.setGrow()) this.draw(); else this.placeLabels(); };
+      const settle = () => { this.scaleNow(); if (this.setBand() | this.setGrow() | this.parkStale()) this.draw(); else this.placeLabels(); };
       map.on("zoomend", settle);
       map.on("moveend", settle);
     }
@@ -667,13 +667,26 @@ window.CadMap = (() => {
       if (!this.ready || !this.data || !this.data.map) return;
       const M = this.data.map, lists = this.data.lists;
       if (this.opts.pins) this.drawPins(M.incidents || [], lists);
-      const ms = withEst(drawable(M), M);                // #453: the rigs moved by the estimate
+      const ms = this.parked(withEst(drawable(M), M), M);   // #453: the rigs moved by the estimate; on location: parked
       this.drawChips(ms, lists);
       this.drawLines(ms, lists);
       if (this.unsetBox) this.drawUnset(M.unset || []);
       this.followTick(true);
       animate();
     }
+
+    // the rigs on location parked on the street (streetpark.js), sized as drawn here
+    parked(ms, M) {
+      if (!window.StreetPark) return ms;
+      const ppm = pxPerM(this.map);
+      try {
+        return StreetPark.park(ms, M, ppm, (icon) => vehPx(icon, ppm, this.far), this.park || (this.park = {}));
+      } catch (e) {                                       // the ring then: the rigs are always drawn
+        console.warn("parking:", e);
+        return ms;
+      }
+    }
+    parkStale() { return !!(window.StreetPark && this.park && StreetPark.stale(this.park, pxPerM(this.map))); }
 
     // where a rig's chip goes now: a live fix drawn on by the follower (fixWhere), else where the hub put it
     where(m) {
@@ -866,7 +879,7 @@ window.CadMap = (() => {
       const wOf = (m) => (size(m) === "dot" ? DOT_W : CHIP_W * k);
       const groups = new Map();
       for (const m of markers) {
-        if (size(m) === "folded") continue;
+        if (size(m) === "folded" || m.spot) continue;                 // (parked: on its spot, not fanned)
         if (!groups.has(m.group)) groups.set(m.group, [[], []]);
         groups.get(m.group)[m.ring ? 1 : 0].push(m);
       }
@@ -935,7 +948,7 @@ window.CadMap = (() => {
         const age = fx && fx.stale ? agoS(fx.age) : "";
         const sig = JSON.stringify([m.est ? 0 : m.lon, m.est ? 0 : m.lat, off, m.look, m.ring, m.place, st.bg, talk, m.tag, m.station,
           m.incident_number, m.returning_from, onFocus, !!this.focus, this.far, age, fx && Math.round(fx.fade * 20), lit, m.source, sz,
-          cl, m.icon, m.heading, !!m.est, late]);
+          cl, m.icon, m.heading, !!m.est, late, !!m.spot]);
         let rec = this.chips.get(m.unit);
         if (!rec) {
           const e = h("button", "cm-rig");
@@ -952,7 +965,7 @@ window.CadMap = (() => {
           this.chips.set(m.unit, rec);
         }
         // #453: a new place (not a live fix's: that is at once) glides there from where it was drawn
-        const pk = `${m.place}|${m.group}`;
+        const pk = `${m.place}|${m.group}${m.spot ? "|parked" : ""}`;
         // (a live fix taking over from an estimate glides too; a live fix to another live fix: glide.js)
         if (rec.pk && rec.pk !== pk && !rec.pk.startsWith("position|")) {
           const ll = rec.marker.getLngLat();
@@ -977,7 +990,7 @@ window.CadMap = (() => {
           + (m.look === "dispatched" || m.look === "responding" ? " enroute" : "")      // #427: not there yet, at any place
           + (cl === "act" ? " act" : "") + (sz === "dot" ? " rig-dot" : sz === "folded" ? " folded" : "")
           + (this.focus && m.incident_id && !onFocus ? " other" : "") + (onFocus ? " mine" : "")
-          + (SOLO.has(m.place) ? " solo" : "")                                       // #473: not fanned: a full target
+          + (SOLO.has(m.place) || m.spot ? " solo" : "")                             // #473: not fanned: a full target
           + (fx && fx.stale ? " stale" : "") + (lit[0] ? " hl" : "") + (lit[1] ? " hot" : "") + (lit[2] ? " followed" : "")
           + (m.est ? " est" : "") + (late ? " overdue" : "");                        // #453: an estimate, not a fix
         e.style.setProperty("--c", st.bg || "#9AA3AD");
@@ -1008,6 +1021,7 @@ window.CadMap = (() => {
                    fx ? `${fx.stale ? "last fix" : "live"} ${agoS(fx.age)} ago${m.source ? ` (${m.source === "rig-login" ? "rig's device" : m.source})` : ""}` : "",
                    m.place === "returning" ? (m.returning_from ? `returning from ${m.returning_from}` : "returning") + (m.est ? "" : " (est. position)") : "",
                    m.est ? "Estimated from the route and status times, not a real position" : "",
+                   m.spot && m.spot.estimated ? "Parking spot estimated, not a real position" : "",
                    late ? "overdue: past its estimated arrival, not on location yet" : "",
                    m.station ? `home ${m.station}` : (m.fire ? "no home station" : ""),
                    m.incident_number ? `on ${m.incident_number}` : "",
@@ -1018,6 +1032,11 @@ window.CadMap = (() => {
       for (const [name, rec] of this.chips) if (!seen.has(name)) { rec.marker.remove(); this.chips.delete(name); }
       this.estScan();
       this.placeLabels();
+      // a glide to a parking spot: the codes were placed where it started, so once more when it has landed
+      if ([...this.chips.values()].some((r) => r.settle && r.m.spot)) {
+        clearTimeout(this.landT);
+        this.landT = setTimeout(() => this.placeLabels(), SETTLE_MS + 100);
+      }
       this.drawBadges(sizes.badges, M, lists);
       if (this.stationOpen && !this.pop.hidden) {          // #384: the open list kept to the state (a status, a call)
         if (this.listSig(this.stationRigs(this.stationOpen)) !== this.stationSig) this.openStation(this.stationOpen, true);
@@ -1043,7 +1062,14 @@ window.CadMap = (() => {
         }
         const [L, W] = vehPx(rec.icon, ppm, far);
         const hx = (L * rec.as + W * rec.ac) / 2, hy = (L * rec.ac + W * rec.as) / 2;
-        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri });
+        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri,
+                     parts: rec.m.spot ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
+      }
+      if (items.some((i) => i.parts)) {                       // a line of parked rigs: the call's pin kept clear too
+        for (const p of (this.data && this.data.map && this.data.map.incidents) || []) {
+          const at = this.map.project([p.lon, p.lat]);
+          items.push({ box: [at.x - 9, at.y - 9, at.x + 9, at.y + 9] });
+        }
       }
       const meets = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
       const placed = [];
@@ -1051,7 +1077,8 @@ window.CadMap = (() => {
         const { x, y, hx, hy, w } = it;
         const at = { r: [x + hx + GAP, y - LH / 2, x + hx + GAP + w, y + LH / 2], l: [x - hx - GAP - w, y - LH / 2, x - hx - GAP, y + LH / 2],
                      b: [x - w / 2, y + hy + GAP, x + w / 2, y + hy + GAP + LH], t: [x - w / 2, y - hy - GAP - LH, x + w / 2, y - hy - GAP] };
-        let pick = Object.keys(at).find((k) => !items.some((o) => o !== it && meets(o.box, at[k])) && !placed.some((b) => meets(b, at[k])));
+        let pick = Object.keys(at).find((k) => !items.some((o) => o !== it && (o.parts || [o.box]).some((b) => meets(b, at[k])))
+                                               && !placed.some((b) => meets(b, at[k])));
         if (!pick && it.pri < 2) pick = "r";
         if (pick) placed.push(at[pick]);
         const want = pick || "none";
@@ -1727,7 +1754,7 @@ window.CadMap = (() => {
 
   // ---- Overview: every open call at once ---------------------------------------------------------
   // The console's Overview is the map (or the cameras) beside the queue, which lists the calls (#217: its own cards
-  // repeated them); the wall board, with no queue, keeps a card per call and the Non-emergency list (.ov-side).
+  // repeated them); the wall board, with no queue, keeps a card per call and the Notices line (.ov-side).
 
   const ACTIVE_FIRST = { active: 0, pending: 1, queued: 2 };
 
@@ -1739,6 +1766,7 @@ window.CadMap = (() => {
     const head = el("div", "ov-h");
     const es = eventStatus(o);
     head.append(el("b", "ov-n", incTitle(o)), stBadge(el("span"), es.name, es.bg), el("span", "rem-slot"));
+    if (!o.emergency && !o.notice) head.append(nonEmergencyChip());
     li.dataset.remInc = String(o.id);                   // the wall board's card: a reminder's flash and chip (reminders.js)
     li.dataset.remChip = "";
     if (o.joint_call) head.append(el("span", "chip joint", o.joint_call));
@@ -1747,6 +1775,7 @@ window.CadMap = (() => {
     const addr = el("div", "ov-addr" + (o.address ? "" : " dim"), locText(o) || "No location");
     if (o.location_qualifier) addr.title = qualTitle(o.location_qualifier, o.address);
     li.replaceChildren(head, type, addr);
+    if (o.worse) li.append(el("div", "ov-worse", `Now: ${o.worse.label}`));
     const ap = o.type === "AIRPORT" ? AirportLayer.summary(o, o.subtype ? nameOf("event_subtypes", o.subtype) : "") : "";
     if (ap) li.append(el("div", "ov-airport", ap));       // "Alert 2 · B737 · unsafe gear · 12 min · RWY 16 · 140 souls (Level 5)" (#105)
     const chips = el("div", "chips ov-units");
@@ -1788,12 +1817,12 @@ window.CadMap = (() => {
     if (on) show($("#d-empty"), false);             // the overview is the landing view (and all of the wall board)
     if (!on || !cad.state) return;
     const ov = cad.state.overview || [];
-    const emerg = ov.filter((o) => o.emergency && o.status !== "queued")
+    const calls = ov.filter((o) => !o.notice && o.status !== "queued")   // emergency or not
       .sort((a, b) => (ACTIVE_FIRST[a.status] - ACTIVE_FIRST[b.status]) || (a.created_at - b.created_at));
     const pages = ov.filter((o) => o.status === "queued" && (BOARD || !o.nested || (cad.fullSeen && cad.fullSeen.has(o.id))));   // (the board has no queue: it lists them)
-    const ne = ov.filter((o) => !o.emergency && o.status !== "queued");
-    const n = (k) => emerg.filter((o) => o.status === k).length;
-    const counts = [["Active", n("active")], ["Pending", n("pending")], ["Non-emerg", ne.length], ...(pages.length ? [["Pages", pages.length]] : [])];
+    const notices = ov.filter((o) => o.notice && o.status !== "queued").length;   // (#1349: a line of their own)
+    const n = (k) => calls.filter((o) => o.status === k).length;
+    const counts = [["Active", n("active")], ["Pending", n("pending")], ...(pages.length ? [["Pages", pages.length]] : [])];
     const csig = JSON.stringify(counts), cbox = $("#ov-counts");
     if (cbox._sig !== csig) { cbox._sig = csig; cbox.replaceChildren(...counts.map(([k, v]) => el("span", "", `${k} ${v}`))); }
     // talking now, with the call each one belongs to
@@ -1822,7 +1851,7 @@ window.CadMap = (() => {
                                         el("span", "dim", " Accept / Dismiss")),
       empty: "",
     });
-    if (BOARD) syncList($("#ov-cards"), emerg, {
+    if (BOARD) syncList($("#ov-cards"), calls, {
       key: (o) => String(o.id),
       sig: (o) => JSON.stringify([o, callLive(o).map((e) => [e.key, e.rig]), o.units.map((u) => talkState(u.name)), cad.listSig.length]),
       make: () => {
@@ -1836,28 +1865,15 @@ window.CadMap = (() => {
       fill: cardFill,
       empty: "None",
     });
-    if (BOARD) syncList($("#ov-nonemerg"), ne, {
-      key: (o) => String(o.id), sig: (o) => JSON.stringify([o.number, o.type, o.subtype, o.address, o.location_qualifier, o.units.map((u) => u.name), o.notif]),
-      make: () => {
-        const li = el("li", "ov-ne item");
-        li.tabIndex = 0;
-        li.addEventListener("click", () => selectIncident(Number(li.dataset.key)));
-        li.addEventListener("keydown", (e) => { if (e.key === "Enter") selectIncident(Number(li.dataset.key)); });
-        return li;
-      },
-      fill: (li, o) => {
-        const base = typeLabel(o.type, o.subtype);
-        const t = el("span", "qt", window.Notif ? Notif.label(o, base) : base);   // "· Hydrants OOS" (notif.js)
-        t.style.setProperty("--c", typeColor(o.type) || "#8fb8d8");
-        li.replaceChildren(el("b", "", incTitle(o)), t, el("span", "ov-addr-s", locText(o) || "No location"),
-                           el("span", "spacer"), since(el("span", "dim small"), o.created_at));
-        if (o.notif && o.notif.oos) li.append(el("span", "chip warn", `${o.notif.oos} hydrant${o.notif.oos === 1 ? "" : "s"} OOS`));
-        if (o.units.length) li.append(el("span", "dim small", o.units.map((u) => u.name).join(", ")));
-      },
-      empty: "None",
-    });
+    show($("#ov-notices"), BOARD && notices > 0);
+    const theirs = incidents().filter(openNotice);                      // their hydrants aren't lost with their cards
+    const sum = (count) => (window.Notif ? theirs.reduce((n, i) => n + count(i), 0) : 0);
+    const held = sum((i) => Notif.held(i)), todo = sum((i) => Notif.toApply(i));
+    setText($("#ov-notices"), [`Notices · ${notices}`, held && Notif.heldText(held), todo && Notif.toApplyText(todo)]
+      .filter(Boolean).join(" · "));
     if (BOARD && window.MapLayers) {        // the wall board: the active highway event's two cameras, small (#95)
-      const act = emerg.find((o) => o.status === "active" && o.lat != null) || emerg.find((o) => o.lat != null) || null;
+      const first = [...calls].sort((a, b) => !!b.emergency - !!a.emergency);   // an emergency's cameras first
+      const act = first.find((o) => o.status === "active" && o.lat != null) || first.find((o) => o.lat != null) || null;
       MapLayers.cameras(act, $("#ov-cams"), { small: true });
     }
     if (mapsOk()) {

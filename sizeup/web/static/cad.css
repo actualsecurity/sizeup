@@ -141,6 +141,8 @@
   .q > li.qi.nonemerg { border-color: color-mix(in srgb, var(--info) 40%, transparent); }
   .q > li.qi:is(.dismissed, .closed) { opacity: 0.7; }
   @keyframes pendingblink { 50% { border-color: var(--line-strong); } }
+  .q > li.qi.worse { border-color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--raised)); animation: pendingblink 1.2s steps(1) infinite; }
+  .qs.q-worse, .ov-worse { color: var(--err); font-weight: 700; }
   /* a card's head (#231): the number and the time on the top row (a long number wraps in its own room, the time
      stays whole at the end); the type on its own line, the card's width, the town's chip after it (wrapping with
      it, never over it) */
@@ -564,6 +566,19 @@
   /* the queue's Closed 24h, folded to start with its count (#89); a closed row's foot: the disposition and its "⋯" */
   .q-fold .q-head { align-items: center; }
   .q-fold .sec-toggle .sum { flex: none; }
+  /* notices (#1349): the new ones full rows under the head, the acknowledged folded into it (none: a plain heading) */
+  #q-notice-sec .sec-toggle:disabled { opacity: 1; cursor: default; }
+  #q-notice-sec .sec-toggle:disabled .caret { visibility: hidden; }
+  #q-notice-new:not([hidden]) + #q-notices { margin-block-start: var(--s-1); }
+  #q-notices > li.qi:not(.sel) { opacity: 0.75; }     /* seen: put away */
+  #q-notice-sec .sec-toggle { block-size: auto; }             /* a long head wraps beside its name, never cut */
+  #q-notice-sec .sec-toggle .h2 { flex: none; }
+  #q-notice-sec .sec-toggle .sum { flex: 1 1 0; min-inline-size: 0; white-space: normal; }
+  .q-ack { min-block-size: var(--ctl-lg); }
+  .q .q-ack { margin-block-start: var(--s-2); }
+  .d-acks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-0) var(--s-3); margin-block: var(--s-1); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  .d-acks[hidden] { display: none; }
+  .d-ack { min-inline-size: 0; }
   .closed-foot { display: flex; align-items: center; gap: var(--s-1); }
   .closed-foot .menu-btn { margin-block: calc(-1 * var(--s-1)); }     /* the "⋯" adds no height to the row */
   /* the incident's Timeline, folded to start with its count and the latest entry on one line (#107); the note box
@@ -665,6 +680,12 @@
   .duty-who { flex: 0 1 auto; font-weight: 700; }
   .duty-at { flex: 1 1 0; }
   .duty-end { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  /* rank and qualifications after a name (#1342): the name stays whole; the place shortens, the titles wrap */
+  .who-title { white-space: nowrap; }
+  .duty-row.titled { flex-wrap: wrap; row-gap: var(--s-0); }
+  .duty-row.titled .duty-who { white-space: normal; overflow-wrap: anywhere; }
+  .duty-row.titled .who-titles { min-inline-size: 0; }
+  .duty-row.titled .duty-at { flex-basis: 4rem; }
 
   /* who is talking: the rig's row, its chips */
   .ulist > li.urow.talking { outline: 2px solid var(--ok); outline-offset: -1px; background: color-mix(in srgb, var(--ok) 10%, transparent);
@@ -1163,6 +1184,7 @@
   .chip.edited { --c: var(--ok); }
   .chip.confirmed { --c: var(--info); }         /* the department's own card (#105) */
   .chip.joint { --c: var(--info); }
+  .chip.non-em { --c: var(--info); }
   .chip.scope { --c: var(--dim); }            /* full department / specific units (#370) */
   .chip.live { --c: var(--err); }
 
@@ -1172,7 +1194,7 @@
   html.board .cad-main { --zoom: 1.25; }
   @media (min-width: 1101px) { html.board .cad-main { grid-template-columns: minmax(0, 1fr) var(--side-w); } }
   html.board :is(.queue, #d-body, #new-form, #d-empty, #radio-view, .role-banner) { display: none !important; }
-  html.board :is(.ov-card, .ov-ne, .ov-page) { cursor: default; }
+  html.board :is(.ov-card, .ov-page) { cursor: default; }
   html.board .ov-page .dim { display: none; }          /* "Accept / Dismiss": the console's, not the board's */
   html.board :is(.feed-more, .menu-btn) { display: none; }
   html.board .menu-btn.me-btn { display: inline-flex; }       /* but the profile (#818): its sign-in */

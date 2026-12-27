@@ -90,13 +90,23 @@ def short_dir():
     os.rmdir(d)
 
 
+def _listening(path) -> bool:
+    """The service takes connections: its socket's file is there from bind(), a moment before listen()."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        try:
+            s.connect(path)
+        except OSError:
+            return False
+    return True
+
+
 @pytest.fixture
 def encode_service(monkeypatch, short_dir):
     """The sizeup-stt-encode service (`--serve <socket>`), as a child of this test's own."""
     path = f"{short_dir}/encode.sock"
     proc = subprocess.Popen([sys.executable, "-m", "sizeup.cloud.sttencode", "--serve", path])
     try:
-        assert wait(lambda: os.path.exists(path), 20)
+        assert wait(lambda: _listening(path), 20)
         monkeypatch.setenv(sttencode.SOCKET_ENV, path)
         yield proc, path
     finally:

@@ -74,7 +74,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 </div>
 
 <main class="cad-main">
-  <!-- queue: from 60 Control, pending, active, non-emergency, recently closed -->
+  <!-- queue: from 60 Control, pending, active, notices, recently closed -->
   <aside class="queue">
     <button id="new-incident" class="primary wide lg" title="New incident (N)"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>New incident</button>
     <section>
@@ -94,9 +94,15 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
       <h2>Active</h2>
       <ol id="q-active" class="list q"></ol>
     </section>
-    <section>
-      <h2 title="Logged, no dispatch, open until closed or its Until passes">Non-emergency</h2>
-      <ol id="q-nonemerg" class="list q"></ol>
+    <!-- notices (#1349): under every open call. Not acknowledged: a full row; the rest folded into the head's line -->
+    <section id="q-notice-sec" class="q-fold" hidden>
+      <div class="q-head">
+        <button id="q-notice-toggle" class="sec-toggle" type="button" aria-expanded="false" aria-controls="q-notices">
+          <span class="caret" aria-hidden="true">▸</span><span class="h2">Notices</span><span id="q-notice-n" class="dim sum"></span>
+        </button>
+      </div>
+      <ol id="q-notice-new" class="list q" aria-label="New notices"></ol>
+      <ol id="q-notices" class="list q" hidden></ol>
     </section>
     <!-- folded to start, with the count (#89); the choice is remembered per browser (cad.js closedFold) -->
     <section id="q-closed-sec" class="q-fold">
@@ -144,8 +150,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <div class="ov-side board-only">
           <div id="ov-cams" class="ml-cams ml-cams-small" hidden aria-label="Cameras"></div>
           <ol id="ov-cards" class="ov-cards"></ol>
-          <h3 class="ov-sub">Non-emergency</h3>
-          <ol id="ov-nonemerg" class="list ov-nelist"></ol>
+          <h3 id="ov-notices" class="ov-sub" title="Open notices" hidden></h3>
         </div>
       </div>
     </div>
@@ -401,11 +406,11 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <label class="field">Event subtype <select id="f-subtype"></select></label>
           <label class="field span2">Comments <textarea id="f-remarks" rows="3" maxlength="4000"></textarea></label>
           <label class="field">Received via <select id="f-via"></select></label>
-          <label class="check" title="Off: non-emergency, logged until closed, no dispatch. Set from the type.">
+          <label class="check" title="Off: non-emergency, never a critical alert. A notice type is logged, not dispatched. Set from the type.">
             <input id="f-emergency" type="checkbox" checked> <span>Emergency</span>
             <span id="f-class" class="dim small"></span>
           </label>
-          <label id="f-until-w" class="field span2" hidden title="Optional (closures, hydrants out of service): the event closes by itself then, as Expired">Until
+          <label id="f-until-w" class="field span2" hidden title="Optional (closures, hydrants out of service). A notice closes by itself then, as Expired; a call never does">Until
             <input id="f-until" type="datetime-local">
           </label>
           <fieldset id="f-airport" class="span2 ap-fields" hidden>
@@ -450,6 +455,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         </div>
 
         <div id="d-apart" class="qmerge" hidden></div>
+        <div id="d-acks" class="d-acks" hidden></div>
 
         <div id="d-queued" class="warnbox notice" hidden>
           <div id="d-qhead">60 Control page: set type, then Accept or Dismiss</div>
@@ -482,6 +488,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
             <div id="d-cross" class="d-cross"></div>
             <div id="d-geo" class="geo"></div>
             <div id="d-geo-alts" class="geo-alts" hidden></div>
+            <div id="d-release"></div>
             <div class="facts">
               <span><span class="dim">Received</span> <b id="d-created"></b></span>
               <span><span id="d-elapsed-l" class="dim">Elapsed</span> <b id="d-elapsed"></b></span>
@@ -581,7 +588,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <label class="field span2">Caller address <input id="e-caddr" type="text" maxlength="200" spellcheck="false"></label>
           <label class="field">Received via <select id="e-via"></select></label>
           <label class="check"><input id="e-emergency" type="checkbox"> <span>Emergency</span></label>
-          <label id="e-until-w" class="field span2" title="Non-emergency only: the event closes by itself then, as Expired">Until <input id="e-until" type="datetime-local"></label>
+          <label id="e-until-w" class="field span2" title="Non-emergency only. A notice closes by itself then, as Expired; a call never does">Until <input id="e-until" type="datetime-local"></label>
           <fieldset id="e-airport" class="span2 ap-fields" hidden>
             <legend>Airport: what the tower passed <button type="button" class="help" aria-label="Help" aria-expanded="false" data-help="The ARFF notification (FAA AC 150/5200-31C): aircraft type, the nature of the emergency, minutes out, runway (16/34, 11/29), souls on board, fuel on board, dangerous goods. Filled from the 60 Control page when it says them; edit as the tower passes more. Level 1–5 is the Westchester souls-on-board scale (1–2 / 3–10 / 11–25 / 26–50 / 51+), set from the souls unless said; the Alert (1/2/3) is the FAA alert, a different scale: pick it as the subtype.">?</button></legend>
             <label class="field">Aircraft <input id="e-acft-type" type="text" maxlength="40" placeholder="Boeing 737" spellcheck="false"></label>
@@ -630,9 +637,9 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <div id="o-error" class="error"></div>
       </div>
 
-      <!-- non-emergency: our units attached, no run card, no dispatch (other agencies: Assigned > Add unit) -->
+      <!-- a notice: our units attached, no run card, no dispatch (other agencies: Assigned > Add unit) -->
       <div id="d-attach" class="card" hidden>
-        <div class="card-head"><h2 id="a-title">Attach</h2><button class="help" id="a-hint" type="button" aria-label="Help" aria-expanded="false" data-help="Non-emergency: no run card, no dispatch.">?</button></div>
+        <div class="card-head"><h2 id="a-title">Attach</h2><button class="help" id="a-hint" type="button" aria-label="Help" aria-expanded="false" data-help="Notice: no run card, no dispatch.">?</button></div>
         <div class="row add-unit">
           <select id="a-unit"></select>
           <button id="a-add" type="button">Attach</button>
@@ -794,6 +801,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
     <div id="s-msg" class="s-msg notice err" role="alert" aria-live="assertive"></div>
     <div id="s-role" class="s-note notice s-role" hidden></div>
     <div id="s-subtabs" class="s-tabs tabs" aria-label="Sub-tabs" hidden></div>
+    <div id="s-loading" class="empty" role="status" hidden>Loading</div>
     <section id="s-lists" class="s-panel" data-s="lists" hidden></section>
     <section id="s-runcards" class="s-panel" data-s="runcards" hidden>
       <div class="s-head view-head"><h2 class="view-title">Run cards</h2><button type="button" class="help" aria-label="Help" aria-expanded="false" data-help="A card for a type and subtype wins over the card for the type alone.
@@ -973,6 +981,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
 <script src="/static/oos-notices.js"></script>
 <script src="/static/radio-ids.js"></script>
 <script src="/static/dongle-swaps.js"></script>
+<script src="/static/streetpark.js"></script>
 <script src="/static/cadmap.js"></script>
 <script src="/static/newcall-map.js"></script>
 <script src="/static/radio-view.js"></script>
@@ -987,6 +996,8 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
 <script src="/static/intel-page.js"></script>
 <script src="/static/preplan.js"></script>
 <script src="/static/bldg-highlight.js"></script>
+<script src="/static/bldg-geom.js"></script>
+<script src="/static/bldg-edit.js"></script>
 <script src="/static/hydrants.js"></script>
 <script src="/static/notif.js"></script>
 <script src="/static/streetview.js"></script>

@@ -115,6 +115,10 @@ class Reads:
         """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
         return getattr(self._cad, "responders", None)
 
+    def profiles(self):
+        """Settings' app_* methods (#1273, sizeup/cad/settings.py), or None with `profiles` off."""
+        return self._cad.settings if getattr(self._cad, "profiles", False) else None
+
     def site(self):
         """Site information (#1327, sizeup/cad/siteinfo.py): its writes are pre-plan points and site documents only."""
         return getattr(self._cad, "siteinfo", None)
@@ -138,10 +142,40 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
-        out = [(i, incident_revs(i, self._radio_stamp(i))) for i in rows]
+        self._acknowledged(rows)
+        pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
+        out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []))) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
+
+    def _calls_pages(self, ids: list[int], principal) -> dict | None:
+        """{id: the call's pages} (#1271), None when they could not be read: then `pages` is left out, and the calls
+        and their change scan go on."""
+        try:
+            with sourcekeys.request_context(principal):
+                return self._cad.sources.call_pages(ids)
+        except Exception as e:  # noqa: BLE001 - the class only
+            self.log(f"api v1: pages: {type(e).__name__}")
+            return None
+
+    def _acknowledged(self, rows: list[dict]) -> None:
+        """Puts on each notice who has acknowledged it (#1349; `responders`). Never costs the calls their list."""
+        service = self.responders()
+        if service is None:
+            return
+        try:
+            got = service.responders.acknowledged([i["id"] for i in rows if i.get("notice")])
+        except Exception as e:  # noqa: BLE001 - the class only
+            self.log(f"api v1: acknowledged: {type(e).__name__}")
+            return
+        for i in rows:
+            if i["id"] in got:
+                i["acknowledged"] = got[i["id"]]
+
+    def _ack_rev(self) -> int:
+        service = self.responders()
+        return 0 if service is None else service.responders.ack_rev
 
     def _radio_of(self, iid: int, principal) -> tuple[list[dict], list[dict]]:
         """(the call's radio rows as stored, newest first, with the audio fields; as the detail returns them)."""
@@ -207,10 +241,18 @@ class Reads:
         out.sort(key=lambda p: (p["name"], p["unit_id"]))
         return out
 
+    def follow(self, email: str) -> tuple | None:
+        """(follow.Follow, the signed-in person's id); None without the `response_location` feature."""
+        follow = getattr(self._cad, "follow", None)
+        row = self._cad.settings.known_person(email) if follow is not None else None
+        return None if row is None else (follow, str(row["id"]))
+
     def rig_places(self, headers) -> tuple:
         items = self._places.get(self._cad.store.state_rev)
-        rev = rev_of(items)
-        return paging.answer(headers, {"items": items, "server_time": self.clock(), "rev": rev}, rev)
+        follow = getattr(self._cad, "follow", None)
+        more = {} if follow is None else {"people": follow.people()}      # (never among the units)
+        rev = rev_of([*items, *more.get("people", ())])
+        return paging.answer(headers, {"items": items, **more, "server_time": self.clock(), "rev": rev}, rev)
 
     def lists_changed(self) -> None:
         """The change log is about to announce a call or a unit: as alarms_changed, for their two lists."""
@@ -223,7 +265,7 @@ class Reads:
         self._alarms.invalidate()
 
     def incidents_all(self):
-        return self._incidents.get(self._cad.store.rev)
+        return self._incidents.get((self._cad.store.rev, self._ack_rev()))
 
     def units_all(self):
         return self._units.get(self._cad.store.rev)
@@ -261,10 +303,16 @@ class Reads:
         """The radio IDs behind the call's alarms, for alarm_line to leave out."""
         return self._safe(lambda: self._cad.alarms.radio_ids_on(iid))
 
+    def dispatching(self) -> dict | None:
+        """Who is dispatching (#1398, automode.said), or None where the CAD has no modes. Never cached: a read made
+        because of a switch must not get the mode before it."""
+        auto = getattr(self._cad, "auto", None)
+        return None if auto is None else auto.said()
+
     # -- the reads ------------------------------------------------------------------------------------------------
 
     def snapshot(self, headers, mine=None) -> tuple:
-        """mine: what is the signed-in person's own (`my_rig`), added to the body and to its rev."""
+        """mine: the optional parts (`my_rig`, the person's own; `dispatching`), added to the body and to its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         alarms = self.alarms_all()
@@ -300,12 +348,15 @@ class Reads:
             full = self._cad.store.full(iid)
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
+        self._acknowledged([full])
         may = self.may(principal)
         _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
+        said = self._calls_pages([iid], principal)
+        pages = None if said is None else said.get(iid, [])
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
-                               self.alarm_ids(iid))
+                               self.alarm_ids(iid), pages)
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
@@ -471,8 +522,8 @@ class Reads:
 
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
-    def channels(self, principal, headers, listening: bool = False) -> tuple:
-        return audio.channels(self._cad, principal, headers, self.clock, listening)
+    def channels(self, principal, headers, listening: bool = False, hearing: bool = False) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock, listening, hearing)
 
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
@@ -520,12 +571,21 @@ def _serve(ctx, fn):
 
 def snapshot(ctx):
     def read(r):
-        mine = None
+        mine = {}
         if (ctx.features or {}).get("rigs") and r.rigs() is not None:
             try:
-                mine = {"my_rig": rigs.my_rig(r, ctx.principal)}
+                mine["my_rig"] = rigs.my_rig(r, ctx.principal)
+                if chosen := r.follow(ctx.principal.email):
+                    if said := chosen[0].sharing_of(chosen[1], ctx.principal.device):
+                        mine["rig_sharing"] = said
             except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
                 r.log(f"api v1: my rig: {type(e).__name__}")
+        if (ctx.features or {}).get("dispatching"):
+            try:
+                if (said := r.dispatching()) is not None:
+                    mine["dispatching"] = said
+            except Exception as e:  # noqa: BLE001 - nor does this
+                r.log(f"api v1: dispatching: {type(e).__name__}")
         return r.snapshot(ctx.headers, mine)
     return _serve(ctx, read)
 
@@ -575,7 +635,9 @@ def listen_end(ctx):
 
 
 def channels(ctx):
-    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool((ctx.features or {}).get("listen"))))
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool(on.get("listen")),
+                                            bool(on.get("listen_clips"))))
 
 
 def recordings_of(ctx):

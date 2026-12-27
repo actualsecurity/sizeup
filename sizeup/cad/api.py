@@ -49,7 +49,9 @@ GET  /api/cad/places/map                  the maps' Common places layer: the dep
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
                                           {duty: [{name, callsign, place, since, until}], calls: {<id>: {counts, items:
                                           [{name, callsign, status, to, eta_at, at, station, rig}]}}}: the open calls
-                                          (and `call`, a closed one) with an answer; signed in, active; ETag (304)
+                                          (and `call`, a closed one) with an answer; signed in, active; ETag (304). With
+                                          profiles on, a person in either also has company {id, name}, rank {id, short,
+                                          name} and quals [the same], each only where there is one
 GET  /api/cad/runcards                    run cards
 GET  /api/cad/airport                     the Airport map layer (#87): data/khpn_airport.geojson, with "airport" (where the
                                           field is) and "sources"; {} when the file isn't there
@@ -74,6 +76,7 @@ GET  /api/cad/preplan?bbox=w,s,e,n | incident=<id> | where=<address> | (all=1)
                                           of those, every point: admins. ETag (304); restricted kinds per person
 GET  /api/cad/preplan/where?lat=&lon=&incident_id= | where= | point=&link=
                                           the editor's: the building a point there belongs to (dispatchers and admins)
+GET  /api/cad/buildings..., POST /api/cad/buildings/<op>: the department's own buildings (#1181): docs/buildings-api.md
 GET  /api/cad/preplan.csv                 every active point: admins only (ADMIN_READS); in the person's activity
 POST /api/cad/preplan                     {kind, lat, lon, label?, note?, level?, priority?, review_by?, incident_id |
                                           where?, link?: auto | building | call | point}
@@ -185,7 +188,7 @@ POST /api/cad/incident/<id>/accept        {type?, subtype?, operator?}  a 60 Con
 POST /api/cad/incident/<id>/dismiss       {operator?, reason?}   a 60 Control page nobody takes
 POST /api/cad/incident/<id>/close         {disposition, operator?}  units cleared
 POST /api/cad/incident/<id>/reopen        {operator?}  a closed or dismissed event back on the boards, its number kept
-                                          (#89): closed -> pending, no unit on it (a non-emergency one: open again;
+                                          (#89): closed -> pending, no unit on it (a notice: shown open again;
                                           a unit put on it: active), the disposition cleared into the chronology;
                                           dismissed -> queued (60 Control, to accept or dismiss); no unit comes back
                                           by itself. 400 for an open event; dispatchers and admins
@@ -208,6 +211,8 @@ POST /api/cad/incident/<id>/separate      {operator?} a page shown inside a coun
                                           call. Dispatchers and admins
 POST /api/cad/incident/<id>/auto-undo     {step, operator?}  an automatic step (60 Control dispatching, #311; the event's
                                           auto.steps) taken back: the unit (or the close) is then a person's
+POST /api/cad/incident/<id>/ma-return     {step, release, operator?}  "Mutual aid returned: release R40?" (auto.release_pending)
+                                          taken (those units back in service) or dismissed, once
 POST /api/cad/incident/<id>/keep          {traffic_id, undo?, operator?}  an automatic radio-log link (mention / fireground,
                                           #311) confirmed: its audio and row are kept like any on the event
 POST /api/cad/incident/<id>/channel       {talkgroup, remove?, operator?}  the county talkgroup the event is worked on
@@ -224,7 +229,7 @@ POST /api/cad/incident/<id>/dispatch      {unit_ids, operator, channel?, full?, 
                                           failed, has_audio, audio_note) brings it: GET /api/cad/dispatch/<id>.wav
 POST /api/cad/incident/<id>/upgrade       {type?, subtype?, info?, remarks?, unit_ids?, full?, operator, channel?, preview?}
                                           like dispatch; preview: true is the text only (audio: true renders it too)
-POST /api/cad/incident/<id>/attach        {unit_ids, operator?}  units on a non-emergency event, no dispatch;
+POST /api/cad/incident/<id>/attach        {unit_ids, operator?}  units on a notice, no dispatch;
                                           another agency's unit (any event): on it Dispatched (its set's first
                                           status), then its statuses (#219); status DP (DO: a third party's) puts
                                           it on as that. A third-party unit (keyholder, utility, police) whatever
@@ -291,6 +296,9 @@ POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status s
                                           (heard 14:32:10 “...”)" in the chronology; dispatchers and admins; a unit out of
                                           service (oos: true): 400 unless confirm: true (sizeup/cad/oos.py)
 POST /api/cad/hint/<id>/dismiss           {operator?}  not so: that transmission never suggests it again
+POST /api/cad/notice/<id>/acknowledge     a notice (#1349) seen by the signed-in person, for themselves only (no body is
+                                          read): as the app's (sizeup/responders.py acknowledge). Signed in, not
+                                          deactivated; 404 where responder status is off. Who has: the state's notice_acks.
 POST /api/cad/oos-notice/<id>/service   {operator?}  an automation refused on an out-of-service unit (the state's
                                           oos_notices; sizeup/cad/oos.py): the unit back in service (its free status);
                                           /dismiss: left out of service. Dispatchers and admins; 400 once it lapsed
@@ -512,6 +520,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.cad import airport, profiles
 from sizeup.cad import hydrants as hydrants_mod
+from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.service import Cad
 from sizeup import rbac
@@ -528,12 +537,14 @@ class NeedsConfirm(CadError):
 
 JSON = "application/json"
 MAX_BODY = 65536
-INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|merge|separate))?")
+INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?")
 INCIDENT_CHANNEL = re.compile(r"/api/cad/incident/(\d{1,9})/channel")          # its operating channel (opchannel.py)
 SUGGEST = re.compile(r"/api/cad/incident/(\d{1,9})/units")
 HERE = re.compile(r"/api/cad/incident/(\d{1,9})/here")                          # History here (#403)
 PREMISE = re.compile(r"/api/cad/premise(?:/(\d{1,9})(?:/(ack))?)?")              # premise notes (#403)
 PREPLAN = re.compile(r"/api/cad/preplan(?:/(\d{1,9}))?")                         # pre-plan points (#456)
+BUILDINGS = re.compile(r"/api/cad/buildings/(add|edit|retire|restore|merge|split|decide|undo|preview)")   # #1181
+BUILDING = re.compile(r"/api/cad/buildings(?:/(\d{1,9}|at|history))?")
 DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                       # site documents (#459)
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
 NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
@@ -557,6 +568,7 @@ INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done|/alias)?")       
 INTEL_EXPORT = re.compile(r"/api/cad/intel/export\.(csv|jsonl)")
 INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")                # its linked intel events' notes
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
+NOTICE_ACK = re.compile(r"/api/cad/notice/(\d{1,9})/acknowledge")        # a notice seen: one's own (#1349)
 ALARM_CLEAR = re.compile(r"/api/cad/alarm/(\d{1,9})/clear")
 REMINDER_ACK = re.compile(r"/api/cad/reminders/ack")                             # a reminder OK'd (reminders.py)
 DISPATCH_MODE = re.compile(r"/api/cad/dispatch-mode")
@@ -602,7 +614,7 @@ ADMIN_READS = {
 # route inventory fails on a POST path with no entry).
 WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
-                r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
+                r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
     (NOTIF_HYD, "app"),                                                     # ... its hydrants: hydrant edits are the app admins'
@@ -619,10 +631,12 @@ WRITES = (
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "app"),              # ... a note acted on (the review queue)
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "app"),             # ... its heard words a common place's alias
     (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an app admin (notes.py)
+    (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
     (re.compile(r"/api/cad/radio-id"), "dispatch"),                          # who a new FG1 radio is (#163)
+    (BUILDINGS, "app"),                                                     # the department's own buildings (#1181)
     (PREMISE, "dispatch"),                                                  # premise notes: add, edit, expire, seen (#403)
     (PREPLAN, "dispatch"),                                                  # pre-plan points: add, edit, move, delete (#456)
     (DOCS, "dispatch"),                                                     # site documents: upload, edit, align, delete (#459)
@@ -758,6 +772,9 @@ def _on_incident(m, b, o, c):
         return f"Removed a transmission from {ev}", n
     if act == "keep":
         return f"{'Stopped keeping' if b.get('undo') else 'Kept'} a transmission on {ev}", n
+    if act == "ma-return":
+        return (f"Released mutual aid units on {ev}: {', '.join(o.get('released') or [])}" if o.get("released")
+                else f"Dismissed the mutual aid release on {ev}"), n
     if act == "auto-undo":
         return f"Undid an automatic step on {ev}", n
     if act == "return":
@@ -836,6 +853,14 @@ def _premise(m, b, o, c):
     if act in ("expire", "restore"):
         return f"{'Expired' if act == 'expire' else 'Restored'} address note {nid}", ""
     return f"Edited address note {nid}: {', '.join(k for k in b if k not in ('operator', 'action', '_may')) or 'nothing'}", ""
+
+
+def _buildings(m, b, o, c):
+    """One of our own buildings (#1181): what was done, and to which; never its name or address."""
+    if m.group(1) == "preview":
+        return None
+    ids = ", ".join(str(x["id"]) for x in (o or {}).get("buildings") or [])
+    return f"Buildings: {m.group(1)} {ids}".strip(), ""
 
 
 def _preplan(m, b, o, c):
@@ -946,6 +971,7 @@ DOES = (
     (OOS_NOTICE, lambda m, b, o, c: ((f"Put {o.get('name', '')} in service" if m.group(2) == "service"
                                       else f"Kept {o.get('name', '')} out of service")
                                      + f" ({_clip(o.get('what'), 60)})", "")),
+    (NOTICE_ACK, lambda m, b, o, c: (f"Acknowledged notice {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (ALARM_ACK, lambda m, b, o, c: (f"Acknowledged the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
                                     f"on {o.get('channel', '')}".rstrip(), o.get("incident_number") or "")),
     (REMINDER_ACK, lambda m, b, o, c: None if o.get("already") else (f"Reminder OK: {_clip(o.get('text'), 60)}",
@@ -959,6 +985,7 @@ DOES = (
         (o.get("linked") or [""])[0])),
     (PREMISE, _premise),
     (PREPLAN, _preplan),
+    (BUILDINGS, _buildings),
     (DOCS, _docs),
     (HYDRANT, _hydrant),
     (NOTIF_KIND, lambda m, b, o, c: (f"Notification sub-type: {_clip(b.get('kind'), 24) or 'from the rules'}",
@@ -1194,6 +1221,20 @@ class CadApi:
             return 200, csv_rows(out["rows"], self.cad.lists), "text/csv; charset=utf-8", {
                 "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
         return _json(200, out)
+
+    def _buildings_get(self, what: str | None, q: dict, who) -> tuple:
+        """GET /api/cad/buildings(?state=), /<id>, /at?lat=&lon= | ref=, /history?id= (docs/buildings-api.md): anyone
+        signed in."""
+        own = self.cad.own_buildings
+        if what is None:
+            out = own.listing((q.get("state") or [""])[0][:20], self._may(who))
+        elif what == "at":
+            out = own.at(q)
+        elif what == "history":
+            out = own.history(q)
+        else:
+            out = own.one(int(what))
+        return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
 
     def _preplan(self, path: str, query: str, who) -> tuple:
         """GET /api/cad/preplan(?bbox= | incident= | where= | all), /preplan/where (the editor's: dispatchers and admins)
@@ -1640,7 +1681,7 @@ class CadApi:
                 return self._datasources(parse_qs(query), who)
             if path == "/api/cad/notify":
                 return self._notify(who)
-            if path == "/api/cad/responders" and getattr(self.cad, "responders", None) is not None:
+            if path == "/api/cad/responders" and getattr(getattr(self.cad, "responders", None), "consoled", False):
                 return self._responders(self.cad.responders, query, who)
             if path == "/api/cad/whoami":
                 out = self.cad.settings.whoami(who.email if who is not None else "")
@@ -1648,8 +1689,10 @@ class CadApi:
                     out["app_signin"] = True
                 if self.cad.profiles and out["source"] == "access":
                     out["profile"] = True            # the profile menu's "My profile"
-                if getattr(self.cad, "responders", None) is not None:   # responder status is on: the page asks for it
+                if getattr(getattr(self.cad, "responders", None), "consoled", False):   # responder status is on: the page asks for it
                     out["responders"] = True
+                    if who is not None and who.email and (me := self.cad.settings.known_person(who.email)):
+                        out["person"] = str(me["id"])                   # to find oneself in the state's notice_acks
                 return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):
                 return self._activity(parse_qs(query), who, csv=path.endswith(".csv"))
@@ -1658,7 +1701,7 @@ class CadApi:
                     return _json(403, {"error": "Sign in"})
                 return _json(200, self.cad.settings.my_profile(who.email))
             if path == "/api/cad/settings":
-                out = self.cad.settings_get()
+                out = self.cad.settings_get("users" if parse_qs(query).get("part") == ["users"] else None)
                 mine = self._app_roles_of(who)
                 if mine is not None:           # app roles (#1273): the admins see everyone's, anyone else their own
                     for o in out["operators"]:
@@ -1751,6 +1794,8 @@ class CadApi:
                 return _json(200, self.cad.alarms_page())
             if path in ("/api/cad/search", "/api/cad/search.csv"):
                 return self._search(parse_qs(query), who, csv=path.endswith(".csv"))
+            if m := BUILDING.fullmatch(path):
+                return self._buildings_get(m.group(1), parse_qs(query), who)
             if path == "/api/cad/premise":
                 return _json(200, self.cad.premise.listing(parse_qs(query), self._may(who)))
             if path in ("/api/cad/preplan", "/api/cad/preplan/where", "/api/cad/preplan.csv"):
@@ -1835,6 +1880,14 @@ class CadApi:
                 if not signed:                     # whose it would be is the sign-in's, never the body's
                     return _json(403, {"error": "Sign in"})
                 out = c.settings.set_my_company(who.email, body)
+            elif (m := NOTICE_ACK.fullmatch(path)) and getattr(c, "responders", None) is not None:
+                if not signed:                     # the sign-in's own person, never one the body names
+                    return _json(403, {"error": "Sign in"})
+                from sizeup.api.v1.responding import ResponderError
+                try:
+                    out = c.responders.console_acknowledge(who.email, int(m.group(1)))
+                except ResponderError as e:
+                    return _json(e.status, {"error": str(e)})
             else:
                 out = self._write(path, body, signed, st["may"] if signed else None)
         except TierRefused as e:               # the write itself refused it (defence in depth, Settings.post / _users_op)
@@ -1859,6 +1912,10 @@ class CadApi:
             if signed:
                 self.refused(path, who, str(e), client)
             return _json(429, {"error": str(e)})
+        except (BuildingAssign, BuildingHides) as e:     # the admin has to say more (the body says what)
+            return _json(400, e.body())
+        except BuildingConflict as e:          # a building changed under the editor (#1181): look again
+            return _json(409, e.body())
         except CadError as e:
             return _json(400, {"error": str(e)})
         if out is None:
@@ -1954,7 +2011,8 @@ class CadApi:
             fn = {None: c.update, "accept": c.accept, "dismiss": c.dismiss, "close": c.close, "reopen": c.reopen, "note": c.note,
                   "recommend": c.recommend, "preview": c.preview, "dispatch": c.dispatch, "upgrade": c.upgrade,
                   "attach": c.attach, "link": c.link_traffic, "unlink": c.unlink_traffic, "keep": c.keep_traffic,
-                  "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "merge": c.merge,
+                  "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "ma-return": c.ma_return,
+                  "merge": c.merge,
                   "separate": lambda i, b: c.sources.separate_page(i, str(b.get("operator") or "")[:320])}[action]
             return fn(iid, body)
         if m := UNIT.fullmatch(path):
@@ -2015,6 +2073,8 @@ class CadApi:
             if m.group(1) is None:
                 return c.premise.create(body)
             return (c.premise.ack if m.group(2) else c.premise.edit)(int(m.group(1)), body)
+        if m := BUILDINGS.fullmatch(path):
+            return c.own_buildings.act(m.group(1), body)
         if m := PREPLAN.fullmatch(path):
             return c.preplan.create(body) if m.group(1) is None else c.preplan.edit(int(m.group(1)), body)
         if m := STT_CORRECTION.fullmatch(path):

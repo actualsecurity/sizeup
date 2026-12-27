@@ -7,8 +7,8 @@
                       pending   accepted / entered, no units yet
                       active    units on it
                       closed    with a DISPOSITION;  dismissed: a queued page nobody took
-                    emergency = 1: PENDING EVENTS -> ACTIVE EVENTS (run card, dispatch);
-                    emergency = 0: NON-EMERGENCY EVENTS (notifications, road closures, hydrants:
+                    a call, emergency or not: PENDING EVENTS -> ACTIVE EVENTS (run card, dispatch);
+                    a notice (Lists.is_notice: emergency = 0 and marked so; notifications:
                     logged and tracked until closed, units attached but never dispatched)
       assignments   unit x incident, with dispatched / en route / on scene / cleared times
       run_cards     TYPE or TYPE/SUBTYPE -> ordered slots ("3 x engine", "2398")
@@ -60,6 +60,7 @@ from sizeup.cad import oos as oos_mod
 from sizeup.cad import prefs as prefs_mod
 from sizeup.cad import radios as radios_mod
 from sizeup.cad import reminders as reminders_mod
+from sizeup.cad import worse as worse_mod
 from sizeup.cad.lists import Lists
 from sizeup.fence import FencedWrite, GuardedConnection, refuse
 
@@ -73,7 +74,7 @@ OPEN = ("queued", "pending", "active")
 # here is well under that; the cap also bounds the radio links the state fetches for them, comms.for_incidents).
 CLOSED_HOURS = 24
 CLOSED_MAX = 40
-# A non-emergency event's Until enforced (Store.expire_until): closed with this disposition, by this operator.
+# A notice's Until enforced (Store.expire_until): closed with this disposition, by this operator.
 EXPIRED = "EXPIRED"
 UNTIL_OPERATOR = "Until"
 UNTIL_GRACE_S = 60.0       # an Until this far in the past still taken (the minute typed is the current one)
@@ -83,7 +84,7 @@ UNTIL_OPEN = "until_at IS NOT NULL AND status IN ('pending', 'active')"    # inc
 # clear-then-assign) never flaps it. Its received time and elapsed clock stay (created_at is never touched).
 SETTLE_S = 30.0            # (a person taking the wrong unit off, then putting the right one on, takes this long)
 UNSTAFFED = "Event status: pending (no units)"
-UNSTAFFED_NE = "Event status: open (no units)"   # a non-emergency one: "Open" on the boards
+UNSTAFFED_NE = "Event status: open (no units)"   # a notice: "Open" on the boards
 # A timeline line's label (events.label): recorded while the event was closed, or by a quiet edit (Edit with
 # quiet: true): the record put right, not a live change (muted on the timeline, never "New" in the comments box)
 AFTER_CLOSE, QUIET_EDIT = "after close", "quiet edit"
@@ -105,6 +106,9 @@ UPGRADE_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_upgrades (incident_id INTE
 # own type; the app's alerts treat it as an emergency from then, saying the page's type. Read by push alone.
 PAGE_EMERGENCY_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_page_emergencies (incident_id INTEGER PRIMARY KEY, "
                          "at REAL NOT NULL, type TEXT NOT NULL DEFAULT '', subtype TEXT NOT NULL DEFAULT '')")
+# An event a unit of ours was put on while it was a call (dispatched, or added responding / on location): its Until
+# never closes it, whatever it is made later (a unit attached to a notice writes no row).
+WORKED_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_worked (incident_id INTEGER PRIMARY KEY)"
 QUIET_OPEN = "t.emergency = 0 AND t.status IN ('queued', 'pending', 'active')"
 # what the alerts' look reads by time (sizeup/push/sources.py): indexed, it runs every second under the CAD's lock
 PUSH_INDEXES = ("CREATE INDEX IF NOT EXISTS incidents_created ON incidents(created_at)",
@@ -164,7 +168,7 @@ CREATE TABLE incidents (
   type TEXT NOT NULL DEFAULT '',        -- EVENT TYPE ('' only while queued and the page didn't say)
   subtype TEXT NOT NULL DEFAULT '',     -- EVENT SUBTYPE
   type_note TEXT NOT NULL DEFAULT '',   -- why the type/subtype is blank or unsure (from a page)
-  emergency INTEGER NOT NULL DEFAULT 1, -- 0: a non-emergency event (notification, closure): no dispatch
+  emergency INTEGER NOT NULL DEFAULT 1, -- 0: non-emergency (a call, or a notice: Lists.is_notice)
   received_via TEXT NOT NULL DEFAULT '',   -- PHONE | WALK-IN | RADIO | 60 CONTROL | ... (cad_lists.json)
   until_at REAL,                        -- a closure / hydrant out of service: until when (optional)
   priority INTEGER,
@@ -481,6 +485,11 @@ def v10_layout(old: list, boards, rows: dict) -> list[dict]:
     return new
 
 
+def ownbuildings_schema() -> tuple[str, ...]:
+    from sizeup.cad.ownbuildings import SCHEMA as OWN_BUILDINGS     # (it imports this module)
+    return OWN_BUILDINGS
+
+
 class CadError(ValueError):
     """A request that can't be done as asked (shown to the operator as the 400 reason)."""
 
@@ -614,7 +623,12 @@ class Store:
                 self.db.execute(stmt)
         self.db.execute(MERGE_SCHEMA)                     # which incident a card or duplicate was folded into
         self.db.execute(UPGRADE_SCHEMA)                   # when an event became an emergency
+        # when non-emergency calls began to alert phones: one typed in before that never does (push/sources.py)
+        self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
+        for ddl in worse_mod.SCHEMA:                      # what each call has turned into (cad/worse.py)
+            self.db.execute(ddl)
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
@@ -628,6 +642,8 @@ class Store:
                 self.db.execute(stmt)
         self.db.execute(prefs_mod.SCHEMA)                 # each person's own console choices (prefs.py, #823)
         self.db.execute(reminders_mod.SCHEMA)             # a reminder's OK, shared (reminders.py)
+        for stmt in ownbuildings_schema():                # the department's own buildings (ownbuildings.py, #1181)
+            self.db.execute(stmt)
         if self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unit_history'").fetchone():
             # a unit's latest status change (Close event's and the startup repair's look-up, #232), 2026-11-04
             self.db.execute("CREATE INDEX IF NOT EXISTS unit_history_unit ON unit_history(unit_id, id)")
@@ -1211,6 +1227,13 @@ class Store:
         sizeup/cad/mapview.py locate()). A call it was cancelled from en route doesn't count."""
         return {k: r for k, r in self.last_clears(since).items() if r["onscene_at"] is not None}
 
+    def on_location(self, ids: list[int]) -> list[dict]:
+        """Every time a unit went on location at these calls, {incident_id, unit, kind, onscene_at, cleared_at} (the
+        maps' parking order: sizeup/cad/streetspot.py)."""
+        return self.q("SELECT a.incident_id, u.name AS unit, u.kind, a.onscene_at, a.cleared_at FROM assignments a "
+                      f"JOIN units u ON u.id = a.unit_id WHERE a.incident_id IN ({','.join('?' * len(ids))}) "
+                      "AND a.onscene_at IS NOT NULL ORDER BY a.onscene_at, a.id", tuple(ids))
+
     def unit(self, uid: int) -> dict:
         u = next((u for u in self.units() if u["id"] == uid), None)
         if u is None:
@@ -1331,7 +1354,7 @@ class Store:
         except sqlite3.Error as e:
             self.log(f"CAD: full department: {type(e).__name__}")
 
-    def _full_may_take(self, db, iid: int, u, a) -> bool:
+    def _full_may_take(self, db, iid: int, u, a, rule: dict) -> bool:
         """In assign's own transaction: may the rule still put this rig on? A person's dispatch never waits for the
         rule's lock, so what it picked from may be gone, or the call closed. a: its open assignment elsewhere."""
         inc = db.execute("SELECT status FROM incidents WHERE id = ?", (iid,)).fetchone()
@@ -1339,6 +1362,8 @@ class Store:
             return False
         role = self.lists.role(u["status"])
         if role == "oos" or (a is None and role != "free"):
+            return False
+        if a is not None and rule.get("free"):               # an engine asked for: from no open call
             return False
         if a is not None and db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}",
                                         (a["id"],)).fetchone() is None:
@@ -1598,13 +1623,13 @@ class Store:
         cleared the last one (a person, automation, the unit going available or in service elsewhere), once SETTLE_S
         has passed since (a unit cleared and put back within it: never flapped). "Event status: pending (no units)" on
         its timeline; created_at (received, the elapsed clock), accepted_at and its number stay. Emergency or not (a
-        non-emergency one is "Open" again). Never a queued, closed or dismissed one. hold(iid) -> True: leave it active
+        notice is "Open" again). Never a queued, closed or dismissed one. hold(iid) -> True: leave it active
         for now (60 Control automation still has it: AutoDispatch.holds_active), looked at again on the next sweep.
         The leader only (may_write). The incident sources' ticker runs it every TICK_S. -> the ids it moved."""
         now = self.clock() if now is None else now
         if not self.may_write():
             return []
-        rows = self.q("SELECT i.id, i.emergency, (SELECT MAX(a.cleared_at) FROM assignments a WHERE a.incident_id = i.id) AS last "
+        rows = self.q("SELECT i.id, (SELECT MAX(a.cleared_at) FROM assignments a WHERE a.incident_id = i.id) AS last "
                       "FROM incidents i WHERE i.status = 'active' AND NOT EXISTS (SELECT 1 FROM assignments a "
                       "WHERE a.incident_id = i.id AND a.cleared_at IS NULL) ORDER BY i.id")
         out = []
@@ -1617,7 +1642,7 @@ class Store:
                 if db.execute("UPDATE incidents SET status = 'pending' WHERE id = ? AND status = 'active' AND NOT EXISTS "
                               "(SELECT 1 FROM assignments a WHERE a.incident_id = incidents.id AND a.cleared_at IS NULL)",
                               (r["id"],)).rowcount:
-                    self._event(db, r["id"], "status", UNSTAFFED if r["emergency"] else UNSTAFFED_NE, AUTO, at=now)   # (signed: _worked reads it as no person's)
+                    self._event(db, r["id"], "status", UNSTAFFED_NE if self.notice(r["id"]) else UNSTAFFED, AUTO, at=now)   # (signed: _worked reads it as no person's)
                     out.append(r["id"])
         return out
 
@@ -1725,6 +1750,7 @@ class Store:
                  acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
                  location_qualifier, unit, address_alert))
             iid = cur.lastrowid
+            worse_mod.first_alert(db, iid, type, subtype, remarks, now)
             L = self.lists
             what = (L.type_label(type, subtype) or "type not set") + (
                 f" at {L.qualified(location_qualifier, shown_address(address, unit))}" if address else "")
@@ -1732,7 +1758,9 @@ class Store:
                 what += f" ({type_note})"
             if received_via:
                 what += f"; received via {L.name('received_via', received_via)}"
-            head = (f"Event created ({'pending' if emergency else 'non-emergency'})" if number
+            kind = ("pending" if emergency else
+                    "non-emergency" if self.lists.is_notice(type, subtype) else "pending, non-emergency")
+            head = (f"Event created ({kind})" if number
                     else f"From {source}, waiting to be accepted")
             self._event(db, iid, "created", f"{head}: {what}", operator, at=now)
             if caller_name or caller_address or phone:
@@ -1758,12 +1786,16 @@ class Store:
     QUIET = ("lat", "lon", "geo_label", "remarks", "type_note", "until_at", "map_layers", "geo_alts", "place", "place_address",
              "address_raw", "location_qualifier", "address_alert")
 
-    def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False) -> dict:
+    def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False,
+                        by: str = "", worse: dict | None = None, announce: bool = True, unheard: bool = False) -> dict:
         """Edit an event's facts. A new TYPE/SUBTYPE re-sorts it emergency / non-emergency from the
         lists unless the same edit sets emergency itself. Never its status (the admin, 2026-11-25: "editing an
         incident should leave its status alone"): accept, close and reopen are their own actions.
         quiet: the record put right, not a live change: its line labelled QUIET_EDIT. A closed event is edited only
-        quietly (Quiet edit: it stays closed, its line labelled AFTER_CLOSE); a dismissed page not at all."""
+        quietly (Quiet edit: it stays closed, its line labelled AFTER_CLOSE); a dismissed page not at all.
+        A type that makes the call worse is announced with it (cad/worse.py; never quiet, never with announce False).
+        worse: the steps a page's words already made it worse by; by: county | radio for an automatic change.
+        unheard: a type a second reading filled in, which the phones were not told."""
         inc = self.incident(iid)
         closed = inc["status"] == "closed"
         if inc["status"] not in OPEN and not (closed and quiet):
@@ -1798,13 +1830,28 @@ class Store:
         # close it on its next look, so the Until goes, said on the timeline (a new one is set with Edit)
         now, passed = self.clock(), None
         until = changes.get("until_at", inc["until_at"])
-        if changes.get("emergency") == 0 and inc["emergency"] and until is not None and until <= now and not closed:
+        if until is not None and until <= now and not closed and (
+                (changes.get("emergency") == 0 and inc["emergency"])
+                or (self.lists.is_notice(t, s, bool(changes.get("emergency", inc["emergency"]))) and not self.notice(iid))):
             passed, changes["until_at"] = until, None
-        if not changes:
+        had, retyped = {}, ("type" in changes or "subtype" in changes)
+        if retyped and announce and not (quiet or closed):
+            had = worse_mod.type_steps(inc["type"], inc["subtype"])
+        may = announce and not (quiet or closed) and (by or now - inc["created_at"] <= worse_mod.PERSON_S)
+        if not changes and not worse:
             return inc
         with self.tx() as db:
-            db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
-                       (*changes.values(), iid))
+            worse_mod.seen(db, iid, had, now)             # what it was before counts as said
+            if unheard and retyped:
+                worse_mod.unheard(db, iid, t, s, now)
+            if retyped and announce and not by and inc["type"] and worse_mod.corrects(db, inc, t, s):
+                worse_mod.corrected(db, iid, now)         # a person put it right
+            # decided and written in this one transaction: two hubs, or two threads, never both
+            found = {**(worse_mod.type_steps(t, s) if retyped and may else {}), **(worse or {})}
+            got = worse_mod.newly(self, inc, found, t, by) if found else {}
+            if changes:
+                db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
+                           (*changes.values(), iid))
             if changes.get("emergency") == 1 and not closed:
                 db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, now))
             parts = []
@@ -1847,23 +1894,29 @@ class Store:
             elif passed is not None:                      # a quiet edit (a page's type): this one is said anyway
                 self._event(db, iid, "edit", f"Until {_when(passed, now)} (passed) cleared: now a non-emergency event",
                             operator)
+            if got:
+                worse_mod.record(self, db, inc, got, now, by, operator, (t, s),
+                                 sounded=changes.get("emergency") == 1 and not inc["emergency"])
         return self.incident(iid)
 
-    def accept(self, iid: int, operator: str = "") -> dict:
-        """A queued page accepted: numbered; an emergency one goes to PENDING EVENTS to be
-        dispatched, a non-emergency one to NON-EMERGENCY EVENTS."""
+    def accept(self, iid: int, operator: str = "", also=None) -> dict:
+        """A queued page accepted: numbered; a call goes to PENDING EVENTS to be dispatched, a notice to its own list.
+        also(db, iid): written with it (AutoDispatch.note_early; never raises)."""
         inc = self.incident(iid)
         if inc["status"] != "queued":
             raise CadError(f"Event {inc['status']}: not a page")
         if not inc["type"]:
             raise CadError("Pick a type")
         now = self.clock()
+        kind = "pending" if inc["emergency"] else "non-emergency" if self.notice(iid) else "pending, non-emergency"
         with self.tx() as db:
             number = self._next_number(db, now)
             db.execute("UPDATE incidents SET status = 'pending', number = ?, accepted_at = ? WHERE id = ?", (number, now, iid))
             self._event(db, iid, "accepted", f"Accepted as {number}: event created "
-                        f"({'pending' if inc['emergency'] else 'non-emergency'}): {self.lists.type_label(inc['type'], inc['subtype'])}",
+                        f"({kind}): {self.lists.type_label(inc['type'], inc['subtype'])}",
                         operator, at=now)
+            if also is not None:
+                also(db, iid)
         return self.incident(iid)
 
     def _merged(self, db, iid: int, into: int, now: float) -> None:
@@ -1875,6 +1928,9 @@ class Store:
         db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
                    "p.type, p.subtype FROM incident_page_emergencies p, incidents t WHERE p.incident_id = ? AND t.id = ? "
                    f"AND {QUIET_OPEN}", (now, iid, into))
+        card = db.execute("SELECT type, subtype FROM incidents WHERE id = ?", (iid,)).fetchone()
+        if card is not None:                         # what the folded card said, the phones heard: not said again
+            worse_mod.merged(db, iid, into, card[0], card[1], now)
 
     def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
         """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""
@@ -1901,6 +1957,12 @@ class Store:
         for r in self.q(sql + " ORDER BY nested, at", args):
             out.setdefault(r.pop("id"), r)
         return out
+
+    def notice(self, iid: int) -> bool:
+        """Is the event a notice now (#1349)."""
+        rows = self.q("SELECT id, type, subtype, emergency FROM incidents WHERE id = ?", (iid,))
+        self._mark_notices(rows)
+        return bool(rows and rows[0]["notice"])
 
     def _mark_notices(self, events: list[dict]) -> None:
         """`notice` on each event (#1349): a type marked so, and no emergency by the event or by a page on it."""
@@ -2034,13 +2096,14 @@ class Store:
                     + (f"; cleared {names}" if names else ""), operator, at=now)
 
     def expire_until(self, now: float | None = None) -> list[dict]:
-        """A non-emergency event's Until (a closure, a hydrant out of service, a notification) enforced: every open
+        """A notice's Until (a closure, a hydrant out of service, a notification) enforced: every open
         one whose until_at has passed is closed, disposition EXPIRED, "Event closed: Expired at 13:37 (until
         13:37)" on its timeline by UNTIL_OPERATOR. Derived from the stored until_at alone, so a restart, a takeover
         or a sleep only makes it later, never forgotten (Sources' ticker runs it at its start and every TICK_S). A
         unit still on the event (anything attached: our rigs, agencies, keyholders) keeps it open (a clock never
         takes a unit off a call): one line "Until 13:37 passed: open while E60 is on it", and it closes on the sweep
-        after the last one clears. An emergency event or a queued page: never. The leader only (may_write): a
+        after the last one clears. A call (emergency or not: Until is only a reminder there), one ever worked as a call
+        (was_worked), or a queued page: never. The leader only (may_write): a
         standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
         already said costs no commit, no rev). The lease lost part way (FencedWrite): what was committed before it
         is returned, the rest left to the next leader.
@@ -2069,7 +2132,8 @@ class Store:
     def _expire_one(self, iid: int, now: float) -> dict | None:
         def due(inc) -> bool:
             return (inc is not None and inc["status"] in ("pending", "active") and not inc["emergency"]
-                    and inc["until_at"] is not None and inc["until_at"] <= now)
+                    and inc["until_at"] is not None and inc["until_at"] <= now
+                    and self.notice(inc["id"]) and not self.was_worked(inc["id"]))      # never a call, or one that was
 
         def held_line(inc, on) -> str:
             if on and isinstance(on[-1], tuple):         # what else holds it (self.holds): "2 hydrants OOS"
@@ -2119,8 +2183,8 @@ class Store:
         return d
 
     def reopen(self, iid: int, operator: str = "") -> dict:
-        """A closed or dismissed event back on the boards, its number kept (#89). Closed: Pending (a non-emergency
-        one: open again), since no unit comes back by itself (the admin, 2026-11-25: an active one with no units is
+        """A closed or dismissed event back on the boards, its number kept (#89). Closed: Pending (a notice: open
+        again), since no unit comes back by itself (the admin, 2026-11-25: an active one with no units is
         pending, "even after being reopened"); a unit put on it makes it active as on any call. The disposition is
         cleared and kept in the chronology ("Reopened by JD; was Complete at 16:46"); its received time and elapsed
         clock stay. Dismissed: back to the 60 Control queue, to accept or dismiss."""
@@ -2163,6 +2227,15 @@ class Store:
             if units and self.touch is not None:        # a note tagged with a unit is a row of the Radio page
                 self.touch("note-new", "")
 
+    def was_worked(self, iid: int) -> bool:
+        """Was it ever a call that was worked: a dispatch logged, a unit of ours put on it as a call (WORKED_SCHEMA),
+        or, for rows from before that table, one of ours with a dispatch time."""
+        if self.has_dispatch(iid) or self.one("SELECT 1 AS x FROM incident_worked WHERE incident_id = ?", (iid,)):
+            return True
+        sent = self.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? "
+                      "AND a.dispatched_at IS NOT NULL", (iid,))
+        return any(self.lists.response(r["name"]) != "agency" for r in sent)
+
     def has_dispatch(self, iid: int) -> bool:
         return self.one("SELECT 1 AS x FROM dispatches WHERE incident_id = ? LIMIT 1", (iid,)) is not None
 
@@ -2172,7 +2245,7 @@ class Store:
     def assign(self, iid: int, unit_ids: list[int], operator: str = "", attach: bool = False, verb: str = "",
                quiet: bool = False, status: str = "", by: str = AUTO, rule: dict | None = None) -> list[str]:
         """Units dispatched to the event (PENDING -> ACTIVE), or, attach=True, attached with no
-        dispatch (a non-emergency event: logged on the chronology, unit status unchanged). A unit
+        dispatch (a notice: logged on the chronology, unit status unchanged). A unit
         committed elsewhere is moved (its old assignment cleared, noted on both chronologies);
         one already on this event stays. verb: how the chronology says it ("added to the assignment");
         default the dispatched status ("E63 dispatched").
@@ -2197,7 +2270,7 @@ class Store:
                     if by == PERSON:
                         self._firm(db, a["id"], now)
                     continue
-                if rule is not None and not self._full_may_take(db, iid, u, a):
+                if rule is not None and not self._full_may_take(db, iid, u, a, rule):
                     continue
                 prev, was = u["status"], None             # (was: the call a set's rig is taken from)
                 prev_at = u["status_at"]
@@ -2218,6 +2291,8 @@ class Store:
                     left.append(a["incident_id"])
                 cur = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, assigned_at) VALUES (?, ?, ?, ?)",
                                  (iid, uid, None if attach or status else now, now))
+                if self.lists.response(u["name"]) != "agency" and not self.notice(iid):
+                    db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (iid,))
                 if by == PERSON:
                     hand.append(cur.lastrowid)
                 if status and self.lists.placeholder(u["name"]):
@@ -2407,6 +2482,8 @@ class Store:
                 if e["kind"] in ("remarks", "tones") and 0 <= n < len(r["dispatches"]):
                     r["dispatches"][n][e["kind"]] = e["text"].split(": ", 1)[-1]
         self._mark_notices(list(by.values()))
+        for iid, w in worse_mod.told(self, ids).items():     # "Now: Structure fire" on the card (cad/worse.py)
+            by[iid]["worse"] = w
         for r in by.values():
             r["events"] = r["events"][-max_events:]
             r["town"] = self.lists.event_town(r)
@@ -2481,6 +2558,7 @@ class Store:
                     lst.append(a["name"])
             for r in rows:
                 r["units"], r["emergency"] = names.get(r["id"], []), bool(r["emergency"])
+            self._mark_notices(rows)
         return rows
 
     def unit_log(self, limit: int = 50) -> list[dict]:

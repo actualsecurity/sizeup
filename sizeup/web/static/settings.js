@@ -401,6 +401,19 @@ const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds:
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
 const S_LIVE = new Set(["lists", "units"]);
+// The settings a section draws from are here. Users asks for its own part first (?part=users, S.data.partial): until
+// the whole answer comes, that is enough for Users and nothing else. S_OWN read for themselves and wait for none.
+const S_OWN = new Set(["data", "station"]);
+const sReady = () => !!S.data && (!S.data.partial || S.data.partial === S.section);
+const sPick = (d, like) => Object.fromEntries(Object.keys(like).filter((k) => k !== "partial").map((k) => [k, d[k]]));
+const S_LOADING_MS = 300;
+// "Loading" where a section has nothing to show yet, once that takes a moment (above an empty panel: nothing jumps)
+function sWaiting() {
+  clearTimeout(S.loadingT);
+  show($("#s-loading"), false);
+  const waits = S_BUILT.has(S.section) || S.section === "system" || (S.section === "radios" && S.rtab === "tones");
+  if (waits && !sReady()) S.loadingT = setTimeout(() => show($("#s-loading"), !!S.section && !sReady()), S_LOADING_MS);
+}
 const S_LIVE_KEYS = { lists: new Set(["used", "now"]), units: new Set(["used", "status", "incident_number"]),
   audio_retention: new Set(["clips", "bytes", "totals"]), camera_wall: new Set(["n", "streams"]),
   feed_types: new Set(["n", "last_at"]) };
@@ -426,9 +439,18 @@ async function sLoad(opts = {}) {
   S.loading = true;
   if (cad.state) S.seenSettingsRev = cad.state.settings_rev;       // (sHook: read again when it moves)
   try {
+    if (!S.data && S.section === "users") {          // Users needs only its own part: drawn before the rest is here
+      S.data = await api("GET", "/api/cad/settings?part=users");
+      [S.sig, S.sigLive] = sSigs(S.data, "users");
+      S.sigSec = "users";
+      sRender();
+    }
     const d = await api("GET", "/api/cad/settings");
     S.loadedAt = Date.now();
     const [sig, live] = sSigs(d, S.section);
+    // drawn from its own part: the whole answer draws it again only where that part changed meanwhile
+    const part = S.data && S.data.partial === S.section ? S.data : null;
+    if (part && sSigs(sPick(d, part), S.section)[0] === sSigs(sPick(part, part), S.section)[0]) [S.sig, S.sigLive] = [sig, live];
     const quiet = !!S.data && S.sigSec === S.section && sig === S.sig;          // the section's settings as drawn
     const same = quiet && (live === S.sigLive || !S_LIVE.has(S.section));
     const old = S.data;
@@ -440,6 +462,8 @@ async function sLoad(opts = {}) {
     if ((!same || opts.must) && !inPlace) sRender(false, !opts.fresh);
     if (same || S.deferred || S.pressDeferred) sRefresh();          // (a redraw that waits: what reports doesn't)
   } catch (e) {
+    clearTimeout(S.loadingT);
+    show($("#s-loading"), false);
     sMsg(`Load failed: ${e.message}`);
   } finally {
     S.loading = false;
@@ -455,7 +479,7 @@ async function sLoad(opts = {}) {
 // alarms and Intel (their own reads: another admin's change, the 24 h counts), the audio kept and the cameras on the
 // wall. Users: who was seen when, at most every 15 s.
 function sRefresh() {
-  if (document.hidden) return;              // (not shown: its cards catch up once it is, sHook)
+  if (document.hidden || !sReady()) return;          // (not shown: its cards catch up once it is, sHook)
   if (sPressing()) { S.refreshDue = true; return; }          // (a row could change under the press: once it is over)
   S.refreshDue = false;
   if (S.section === "users") {
@@ -520,6 +544,7 @@ function sRoute() {
   if (!open) {
     S.section = null;
     sRelease(null);
+    sWaiting();
     if (cad.map) setTimeout(() => cad.map.resize(), 0);
     return;
   }
@@ -556,11 +581,12 @@ function sRoute() {
   }
   if (S.section === "radios") sRadioTab();
   if (S.section === "hydrants" && window.Hydrants) Hydrants.mount($("#s-hydrants"));   // hydrants.js (#799): its own list
-  if (S.data) {
-    sRender(true);
+  sRender(true);
+  if (sReady()) {
     [S.sig, S.sigLive] = sSigs(S.data, S.section);          // (drawn as it is: the load that follows redraws only what is new)
     S.sigSec = S.section;
   }
+  sWaiting();
   if (moved) { $("#settings .s-content").scrollTop = 0; window.scrollTo(0, 0); }       // another person: from the top
   sLoad();
 }
@@ -599,7 +625,8 @@ function sNavVis(force) {
 // force: now, whatever has the focus (a tab, an edit row, a refusal). keep: the scroll position, the focus and typed
 // text outlive it (sKeep); without it only the scroll position does.
 function sRender(force, keep = !force) {
-  if (!S.data || !S.section) return;
+  if (!S.section || !(sReady() || S_OWN.has(S.section))) return;
+  show($("#s-loading"), false);
   const panel = $(`#s-${S.section}`);
   const a = document.activeElement;
   if (!force && sPressing()) {          // between a button's press and its click: the button would be gone
@@ -1052,7 +1079,7 @@ function sUnnamed(d) {
 const S_POLL = { live: 5000, other: 30000 };
 function sHook() {                 // every render (cad.js): keep up with edits made elsewhere
   sNavVis();
-  if (S.section === "station" && cad.state && !S.stationShown && S.data) sRender(true);   // the first state: its tab
+  if (S.section === "station" && cad.state && !S.stationShown) sRender(true);   // the first state: its tab
   if (!S.section) return;
   if (S.section === "runcards") sRunTools();
   if (!cad.state || !S.data || S.loading) return;
@@ -1253,7 +1280,7 @@ function sItemRow(sec, x, i, n) {
   }
   if (x.system) {
     const sys = el("span", "dim small", "set by the hub");
-    sys.title = "A non-emergency event closes with this when its Until passes. Not on the pick lists; can't be edited, retired or deleted.";
+    sys.title = "A notice closes with this when its Until passes. Not on the pick lists; can't be edited, retired or deleted.";
     li.append(sys);
     if (x.state === "edited") li.append(sBtn("Reset", "Default", () => sPost(sec, { action: "reset", code: x.code }, `${x.code} reset`)));
     return li;
@@ -1366,24 +1393,61 @@ function ruleLabel(k) {
   return typeLabel(t, s);
 }
 
+// A key's rules in event_class and event_notice share a row (#1349). ruleOf: what the key itself gets, by the store's
+// precedence (TYPE/SUBTYPE, */SUBTYPE, TYPE); "" for */SUBTYPE with no rule of its own where the type decides.
+function ruleOf(rules, key, unset, decides) {
+  const live = new Map(rules.filter((r) => r.state !== "deleted").map((r) => [r.key, r.value]));
+  const [t, s] = key.split("/");
+  for (const k of s ? [key, `*/${s}`, t] : [t]) if (live.has(k)) return live.get(k);
+  return t === "*" && [...live].some(([k, v]) => !k.includes("/") && v === decides) ? "" : unset;
+}
+
+// one post a section the row's button touches, in turn; a refusal stops there (sPost says why)
+async function sRulePosts(posts, done) {
+  for (const [sec, body] of posts) if (!await sPost(sec, body, done)) return;
+}
+
 function sClassRules() {
-  const d = S.data.event_class;
-  const reset = d.edited ? sBtn("Reset to default", "", () => {
-    sAsk("Reset emergency rules?", () => sPost("event_class", { action: "reset_section" }, "Emergency rules reset"), "Reset");
+  const d = S.data.event_class, n = S.data.event_notice || { rules: [], edited: false };
+  const reset = d.edited || n.edited ? sBtn("Reset to default", "", () => {
+    const posts = [["event_class", d], ["event_notice", n]].filter(([, x]) => x.edited)
+      .map(([sec]) => [sec, { action: "reset_section" }]);
+    sAsk("Reset emergency rules?", () => sRulePosts(posts, "Emergency rules reset"), "Reset");
   }, "danger-quiet") : null;
   const ol = el("ol", "s-rows");
-  for (const r of d.rules) {
-    const li = el("li", "s-row" + (r.state === "deleted" ? " deleted" : ""));
-    li.append(el("b", "s-rule", ruleLabel(r.key)), el("code", "s-code", r.key));
-    if (r.state === "deleted") {
-      li.append(el("span", "dim small", `was ${r.default}`), sState("deleted"), el("span", "spacer"),
-        sBtn("Restore", "", () => sPost("event_class", { action: "reset", key: r.key }, `${r.key} reset`)));
+  const keys = [...new Set([...d.rules, ...n.rules].map((r) => r.key))];
+  let count = 0;
+  for (const key of keys) {
+    const rules = [["event_class", d], ["event_notice", n]]
+      .map(([sec, x]) => [sec, x.rules.find((r) => r.key === key)]).filter(([, r]) => r);
+    const on = rules.filter(([, r]) => r.state !== "deleted");
+    const edited = rules.filter(([, r]) => r.state !== "default");
+    const posts = (list, action) => list.map(([sec]) => [sec, { action, key }]);
+    const li = el("li", "s-row" + (on.length ? "" : " deleted"));
+    li.append(el("b", "s-rule", ruleLabel(key)), el("code", "s-code", key));
+    if (!on.length) {
+      li.append(el("span", "dim small", `was ${rules[0][1].default}`), sState("deleted"), el("span", "spacer"),
+        sBtn("Restore", "", () => sRulePosts(posts(edited, "reset"), `${key} reset`)));
     } else {
-      li.append(sSelect([["emergency", "Emergency"], ["non-emergency", "Non-emergency"]], r.value,
-        (v) => sPost("event_class", { action: "set", key: r.key, value: v }, `${r.key}: ${v}`), "Class"),
-      sState(r.state), el("span", "spacer"),
-      sBtn("Remove", "Next rule applies", () => sPost("event_class", { action: "remove", key: r.key }, `${r.key} removed`), "danger-quiet"));
-      if (r.state === "edited") li.append(sBtn("Reset", "", () => sPost("event_class", { action: "reset", key: r.key }, `${r.key} reset`)));
+      count++;
+      const cls = ruleOf(d.rules, key, "emergency", "non-emergency");
+      const notice = ruleOf(n.rules, key, "call", "notice");
+      const never = cls === "emergency";
+      const [lab, cb] = sCheck("Notice", !never && notice === "notice",
+        never ? "An emergency is never a notice"
+          : notice ? "Listed under Notices, apart from the calls: logged, never dispatched"
+            : "No rule for this subtype: the type's decides");
+      cb.indeterminate = !never && !notice;
+      cb.disabled = never;
+      cb.addEventListener("change", () => {
+        const value = cb.checked ? "notice" : "call";
+        sPost("event_notice", { action: "set", key, value }, `${key}: ${value}`);
+      });
+      li.append(sSelect([["emergency", "Emergency"], ["non-emergency", "Non-emergency"]], cls,
+        (v) => sPost("event_class", { action: "set", key, value: v }, `${key}: ${v}`), "Class"),
+      lab, sState(edited.length ? "edited" : "default"), el("span", "spacer"),
+      sBtn("Remove", "Next rule applies", () => sRulePosts(posts(on, "remove"), `${key} removed`), "danger-quiet"));
+      if (edited.length) li.append(sBtn("Reset", "", () => sRulePosts(posts(edited, "reset"), `${key} reset`)));
     }
     ol.append(li);
   }
@@ -1401,8 +1465,9 @@ function sClassRules() {
     const key = s.value ? `${t.value}/${s.value}` : t.value;
     sPost("event_class", { action: "set", key, value: c.value }, `${ruleLabel(key)}: ${c.value}`);
   });
-  return sCard(sCardHead("Emergency rules", `${d.rules.filter((r) => r.state !== "deleted").length} rules`,
-    sHelp("Non-emergency events (notifications, closures, hydrants) are logged and tracked, never dispatched. "
+  return sCard(sCardHead("Emergency rules", `${count} rules`,
+    sHelp("A non-emergency call is dispatched like any call; its phone alerts are never critical. A notice is logged "
+      + "and tracked, never dispatched. "
       + "The most specific rule wins: type and subtype, then any type with the subtype, then the type. Anything "
       + "not listed is an emergency. The operator can still change it on an event."), reset), ol, f);
 }
@@ -2154,7 +2219,7 @@ function sDispatch(panel) {
 // What flashes when a call or a unit is left too long (sizeup/cad/reminders.py, reminders.js): each rule on or off and its
 // minutes, which units the unit rules watch, how long an OK quiets one. For everyone, by the hub's clock.
 const REM_TIPS = {
-  pending: "An emergency event accepted with no unit on it (or its last unit cleared)",
+  pending: "A call accepted with no unit on it (or its last unit cleared)",
   dispatched: "A unit in the dispatched status that has not gone responding or on location",
   queued: "A page from 60 Control not yet accepted",
   onscene: "A unit on location with no status change (a welfare check)",
@@ -2788,8 +2853,8 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     box.value = q.id;
     box.setAttribute("aria-label", q.name);
     keyed(box, `qual-${q.id}`);
-    // (all the ticked boxes: a second tick before the first is saved keeps both)
-    box.addEventListener("change", () => give({ quals: [...quals.querySelectorAll("input:checked")].map((x) => x.value) },
+    // (this one only, never the list: a box drawn before another tick was saved, here or by another admin, takes nothing off)
+    box.addEventListener("change", () => give(box.checked ? { add_qual: q.id } : { remove_qual: q.id },
       `${who}: ${q.short} ${box.checked ? "added" : "removed"}`, () => { box.checked = now().quals.includes(q.id); },
       { qual: box.checked ? q.id : "" }));
     quals.append(label);
@@ -3295,9 +3360,13 @@ function sAudioRetention(r) {
       + `attached ones are kept with the incident. Costs: S3 Standard storage at $${tt.usd_gb_month}/GB-month; `
       + `uploads add about $1/mo.`)));
   card.id = "s-audio-retention";
+  if (tt.counting || (tt.error && !tt.audio)) {
+    card.append(el("div", "dim small", tt.error ? `Count failed (${tt.error})` : "Counting"));
+  }
   if (tt.audio) {
     const t = el("div", "dim small", `Audio ${tt.audio.clips} · ${tt.audio.gb} GB · ${usd(tt.audio.usd_month)} · `
-      + `Transcripts ${tt.transcripts.rows} · Incident audio ${tt.incident.clips} · ${tt.incident.gb} GB · ${usd(tt.incident.usd_month)}`);
+      + `Transcripts ${tt.transcripts.rows} · Incident audio ${tt.incident.clips} · ${tt.incident.gb} GB · ${usd(tt.incident.usd_month)}`
+      + (tt.error ? ` · count failed (${tt.error}), from ${sAgo(tt.as_of)}` : ""));
     t.title = "Live audio: the clips kept now (S3 and audio.sqlite). Transcripts: rows in the radio log. "
       + "Incident audio: radio clips copied to incidents' attachments, kept until an admin deletes them.";
     card.append(t);

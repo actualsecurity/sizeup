@@ -22,6 +22,17 @@ const Responding = (() => {
   const statusText = (x) => x.status === "not_coming" ? "Not coming"
     : x.status === "arrived" ? (x.to === "station" ? "At station" : x.to === "scene" ? "On scene" : "Arrived")
       : x.to === "station" ? "To station" : "To scene";
+  // rank and qualifications (#1342), only where the hub sends them (profiles on): its order, the app's too
+  const titlesOf = (p) => [p.rank, ...(p.quals || [])].filter(Boolean);
+  const fullOf = (p) => [titlesOf(p).map((t) => t.name).join(" · "), p.company && p.company.name].filter(Boolean);
+  function titles(p) {                       // the short forms after the name; null: none
+    const list = titlesOf(p);
+    if (!list.length) return null;
+    const n = el("span", "who-titles dim");
+    list.forEach((t, i) => n.append(i ? " · " : "", el("span", "who-title", t.short)));   // wraps between titles
+    n.title = fullOf(p).join("\n");
+    return n;
+  }
   const countText = (c) => COUNTS.filter(([k]) => c[k]).map(([k, label]) => `${label} ${c[k]}`);
 
   // ---- the queue card ----
@@ -41,6 +52,9 @@ const Responding = (() => {
     const who = el("span", "resp-who");
     who.append(el("b", "", nameOfPerson(x)));
     if (x.name && x.callsign) who.append(el("span", "dim", ` ${x.callsign}`));
+    const t = titles(x);
+    if (t) who.append(" ", t);
+    if (fullOf(x).length) who.title = [nameOfPerson(x), ...fullOf(x)].join("\n");
     const st = el("span", `chip resp-st ${x.status}`, statusText(x));
     st.title = `Answered ${fmtTime(x.at)}`;
     li.append(who, st);
@@ -53,8 +67,8 @@ const Responding = (() => {
     const box = $("#d-resp");
     const inc = cad.mode === "view" ? selected() : null;
     const c = inc && callOf(inc.id);
-    // "None" says nobody has answered: only for a working emergency, and only from an answer that is current
-    const none = !c && on() && !!data && !stale && !!inc && isOpen(inc) && inc.emergency;
+    // "None" says nobody has answered: only for a working call, and only from an answer that is current
+    const none = !c && on() && !!data && !stale && !!inc && isOpen(inc) && !inc.notice;
     show(box, !!c || none);
     if (!c && !none) { box._sig = ""; return; }
     const s = JSON.stringify([inc.id, c, stale, c && c.items.map((x) => [fmtTime(x.at), fmtTime(x.eta_at)])]);
@@ -75,7 +89,7 @@ const Responding = (() => {
     const box = $("#coming");
     const inc = cad.mode === "view" ? selected() : null;
     const calls = !on() || !data || !cad.state ? []
-      : inc ? [inc].filter((x) => callOf(x.id) || (!stale && isOpen(x) && x.emergency))
+      : inc ? [inc].filter((x) => callOf(x.id) || (!stale && isOpen(x) && !x.notice))
         : cad.state.incidents.filter((x) => isOpen(x) && callOf(x.id));
     show(box, calls.length > 0);
     const s = JSON.stringify([!!inc, stale, calls.map((x) => {
@@ -99,7 +113,7 @@ const Responding = (() => {
     show(box, on() && !!data);
     if (!on() || !data) return;
     const now = serverNow();
-    const items = data.duty.filter((d) => d.until > now);
+    const items = data.duty.filter((d) => d.until === null || d.until > now);     // (null: automatic duty)
     const open = box.classList.contains("open");
     setText($("#duty-n"), `· ${items.length}`);
     show($("#duty-stale"), stale);
@@ -110,14 +124,16 @@ const Responding = (() => {
     list._sig = s;
     if (!items.length) return void list.replaceChildren(el("li", "empty", "None"));
     list.replaceChildren(...items.map((d) => {
-      const li = el("li", "duty-row");
+      const t = titles(d);
+      const li = el("li", "duty-row" + (t ? " titled" : ""));
       const who = el("span", "duty-who", nameOfPerson(d));
-      who.title = [nameOfPerson(d), d.name && d.callsign, `on since ${fmtTime(d.since)}`].filter(Boolean).join(" · ");
+      who.title = [[nameOfPerson(d), d.name && d.callsign, `on since ${fmtTime(d.since)}`].filter(Boolean).join(" · "),
+        ...fullOf(d)].join("\n");
       const at = el("span", "duty-at dim", d.place || "");
       at.title = d.place || "";
-      const end = el("span", "duty-end", `to ${fmtTime(d.until)}`);
-      end.title = "On duty until";
-      li.append(who, at, end);
+      const end = el("span", "duty-end", d.until === null ? "" : `to ${fmtTime(d.until)}`);
+      if (d.until !== null) end.title = "On duty until";
+      li.append(who, ...(t ? [t] : []), at, end);
       return li;
     }));
   }

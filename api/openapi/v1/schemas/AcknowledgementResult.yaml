@@ -1,0 +1,15 @@
+type: object
+required: [incident_id, result, at, server_time, last_seq]
+properties:
+  incident_id: {type: string}
+  result:
+    type: string
+    enum: [applied, unchanged]
+    description: >
+      applied: recorded now. unchanged: it already was (a retry, another phone, a second press). Read an unknown value as
+      unchanged.
+  at: {type: number, description: "When this person acknowledged, hub clock."}
+  last_seq:
+    type: [integer, "null"]
+    description: "As ResponseResult.last_seq."
+  server_time: {type: number}

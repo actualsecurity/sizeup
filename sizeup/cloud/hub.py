@@ -386,7 +386,17 @@ class Hub:
         if liveaudio.enabled():
             self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+            # (#1291) by its last status, connected or not: a short gap must not move phones back to the reservation
+            self.relay.want.ranks_phones = lambda: liveaudio.PHONE_CAP in (_part(self.status, "caps", list) or ())
             self.relay.name_of = self._live_name
+            self.relay.status_known = lambda: self.status is not None      # (this process's: never kept)
+            self.relay.kind_of = self._live_kind
+
+    def end_worker_polls(self) -> None:
+        """Draining (WebServer.drain): the GPU workers' claims and watches return now (#1377)."""
+        for pool in (getattr(self.app, "sttpool", None), getattr(self.app, "infer_lane", None)):
+            if pool is not None:
+                pool.end_polls()
 
     def _live_name(self, channel: str) -> str:
         """A live channel key's display name for the logs: its label, a talkgroup's name when the station lists one."""
@@ -396,6 +406,11 @@ class Hub:
                 if isinstance(r, dict) and r.get("tg") == got[1] and (r.get("system") or sourcekeys.COUNTY) == got[0]:
                     return str(r.get("name") or r.get("label") or channel)
         return liveaudio.channel_name(channel)
+
+    def _live_kind(self, channel: str) -> str | None:
+        """An fm: channel's configured kind (traffic, paging); None when the hub has none for it."""
+        kinds = getattr(getattr(self.app, "cad", None), "fm_kinds", None)
+        return kinds().get(channel[3:]) if kinds is not None else None
 
     def _live_known(self, channel: str) -> bool:
         """A live channel key this hub has: one of its FM (traffic, paging) or airband channels, or a talkgroup the
@@ -1548,6 +1563,8 @@ class HubApp(SecondReading, App):
         # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
         self.cad.clip_audio = lambda cid: self.audio.get(cid, strict=True) if self.has_clip(cid) else None
         self.cad.station_here = self.hub.connected
+        self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
+        self.cad.station_skew = lambda: self.hub.skew
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > System > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips

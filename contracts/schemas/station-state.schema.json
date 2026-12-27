@@ -857,10 +857,10 @@
         },
         "caps": {
           "type": "array",
-          "description": "Capability strings: what this station takes from the hub (StationLink.status, STATION_CAPS in sizeup/cloud/station.py). The hub reads them only while the station is connected, and asks nothing of a station without the string. Today: `stt_withdraw` (the `stt_withdraw` call: the hub's pool takes clips back from this station's whisper, #927), `stt_held` (the `stt_held` call: which waiting clips a new process still has, #927), `live_audio` (#986: the station streams the channels named in the hub's `live_want` to POST /api/station/live, sizeup/cloud/livelane.py).",
+          "description": "Capability strings: what this station takes from the hub (StationLink.status, STATION_CAPS in sizeup/cloud/station.py). The hub reads them only while the station is connected, and asks nothing of a station without the string. Today: `stt_withdraw` (the `stt_withdraw` call: the hub's pool takes clips back from this station's whisper, #927), `stt_held` (the `stt_held` call: which waiting clips a new process still has, #927), `live_audio` (#986: the station streams the channels named in the hub's `live_want` to POST /api/station/live, sizeup/cloud/livelane.py), `live_phone` (#1291: it ranks the keys in `live_want.phone` under Normal at its stream cap, so the hub asks it for every channel the app's listens want).",
           "items": {"type": "string", "description": "One capability name, lower case with underscores."},
           "uniqueItems": true,
-          "x-known": ["stt_withdraw", "stt_held", "live_audio"]
+          "x-known": ["stt_withdraw", "stt_held", "live_audio", "live_phone"]
         },
         "live_audio": {
           "title": "Live audio lane",
@@ -887,6 +887,7 @@
             "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
             "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, priority, left_s}.", "additionalProperties": true},
+            "p25": {"type": "object", "description": "From #1036 on: the P25 live tap (sizeup/radio/livep25.py stats). Sent only while some system has live audio on.", "additionalProperties": true, "properties": {"systems": {"type": "array", "items": {"type": "string"}, "description": "The systems that stream live (`live` and `per_tx` on), by their name in the keys. The hub tells the app from it which talkgroups can be heard from the key-up (#1394)."}}},
             "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms, missed} (encode_ms: the reader threads' time spent encoding; missed: {reason: n} by refused | lane_off | record_off | unknown_kind | folded | late, transmissions the hub wanted that made no stream (late: one that started partway), each also said in the station's log).", "additionalProperties": true},
             "ab": {
               "title": "Live vs clip A/B",

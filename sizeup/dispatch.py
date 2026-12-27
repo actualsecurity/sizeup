@@ -12,6 +12,10 @@ or the place.
 The cross streets are the next two streets after the address; a street said with the address's own house number in
 front ("47 Sample Avenue ... 47 Model Avenue": the page read again, misheard) is never one.
 
+A rig asked for by its kind ("Port Chester, your Rescue": by_kind) and, with it, the other town the call is in ("...
+Sampletown 40 Example Road": town, mutual aid) are their own fields; rejoin() puts back a house number said twice and
+run together with digits lost ("3003 000"), only when the map has exactly one such number on that street.
+
 The incident vocabulary is a first guess at 60 Control phrasing; it is meant to be tuned on
 real captured pages (docs/PLAN.md). Unknown types are kept as "Unknown" with the raw text:
 the display never invents a type.
@@ -19,8 +23,11 @@ the display never invents a type.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
 from sizeup.geo import houserange
 
@@ -138,6 +145,8 @@ class Dispatch:
     qualifier: str = ""            # where at it, as said in front of it ("across from"): its code ("ACROSS"), '' for none
     cross_street: str = ""
     time_out: str = ""             # "14:32"
+    by_kind: list[list[str]] = field(default_factory=list)   # [our department, "rescue"]: rigs asked for by kind
+    town: str = ""                 # another town the call is in (only beside by_kind): mutual aid from us
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -174,6 +183,246 @@ def undouble(text: str) -> str:
     """'412412 Sample Road' -> '412 Sample Road' (DOUBLED); anything else as it is. For a page's text only: parse()
     and the page locator (sizeup/geo/pagegeo.py locate_page) read it so."""
     return DOUBLED.sub(r"\1", text or "")
+
+
+# -- a rig asked for by its kind -------------------------------------------------------------------------------------------
+
+# Our departments' names right before "your", as speech-to-text writes them
+ASKED = (("Port Chester", r"port ?chester|porchester|por chester|fort ?chester|for ?chester|4 chester"),
+         ("Rye Brook", r"rye ?brook|ry ?brook"))
+_YOUR = r"(?:your|you re|youre|you are)"
+TOWNS_FILE = Path(__file__).resolve().parent.parent / "data" / "westchester_towns.txt"
+# never "another town": our own, and "Rye" (Rye Brook with "Brook" lost; the Town of Rye holds our villages)
+NOT_OTHER = {"port chester", "rye brook", "rye", "town of rye"}
+
+
+@lru_cache(maxsize=1)
+def _other_towns() -> dict[str, str]:
+    """{a town as _norm writes it: as listed}, our own left out."""
+    try:
+        lines = TOWNS_FILE.read_text().splitlines()
+    except OSError:
+        return {}
+    out = {_norm(x): x.strip() for x in lines if x.strip() and not x.startswith("#")}
+    return {k: v for k, v in out.items() if k and k not in NOT_OTHER}
+
+
+# A rig by kind: never one said with a number or "units" ("Tower Ladder 2" is that rig). An engine counts only as a
+# request: "your engine(s) / engine company", or "one / two engine(s)" set apart as a unit by our name right before or
+# after it ("respond", "we need" may stand between); "a / an engine" only when it is respond(ed), requested, needed or
+# for mutual aid. "An engine smoking", "two engine aircraft", "one engine already on scene": none
+_NUMWORD = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+            r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)")
+_NOT_AFTER = rf"(?!\s+(?:\d|number\b|no\b|units?\b|compan|{_NUMWORD}\b))"
+_ENGINE = rf"engines?(?: compan(?:y|ies))?\b{_NOT_AFTER}(?!\s+(?:fire|compartment|smoke|room|block)\b)"
+_KIND = rf"(?:{_ENGINE}|(?:tower ladder|ladder|tower(?! ladder)|rescue|fast|f a s t|rit)\b{_NOT_AFTER})"
+_KINDS = r"tower ladder|ladder|tower|engine|rescue|fast|f a s t|rit"
+_COUNT = r"(?:one|won|1|two|2)"
+_YOURS = rf"{_YOUR}(?: (?:one|1|first due|1st due|first))?"                  # "your one engine", "your first due engine"
+# what may follow an engine asked for by count, or our name after it: the end, a stop, "to / for / respond", a number
+_TOWN = "|".join(map(re.escape, sorted({*_other_towns(), *NOT_OTHER}, key=len, reverse=True)))
+_OF = r"(?:the (?:town|village|city) of )?"
+# never a request, a stop between or not: it says where an engine is or what it is doing
+_NOT_ASKING = (r"(?![\s,]+(?:is )?(?:already|returning|in (?:service|quarters)|on fire|(?:on|at) (?:the )?(?:scene|location))"
+               r"\b)")
+# said of the engine: where it is to go, or that it is wanted
+_SAID_OF = (rf"(?=\s+(?:mutual aid|for|respond|needed|requested|stand ?by)\b"
+            rf"|\s+to (?:stand ?by|respond)\b"
+            rf"|\s+(?:in|into|to|at) (?:\d|{_OF}(?:{_TOWN})\b|(?:[a-z]+ ){{1,4}}?{SUFFIX}\b)"
+            rf"|\s+on (?:a|an|the) (?!scene\b|location\b)"
+            rf"|\s+(?:{_TOWN})\b(?!\s+{SUFFIX}\b))")
+_END = rf"{_NOT_ASKING}(?:(?=\s*(?:[.,;:!?]|$))|{_SAID_OF})"
+_AFTER = rf"(?:{_END}|(?=\s+and (?:your|one|a)\b))"
+_MORE = rf"(?:(?:\s*,)?(?: and)? (?:(?:{_YOUR}|one|a) )?{_KIND})*"
+_SEND = r"(?:respond(?: with)?|we need|send(?: us)?)"
+_NAMED = "|".join(f"(?P<d{i}>{heard})" for i, (_, heard) in enumerate(ASKED))
+_ASKED_BY = rf"\b(?:{_NAMED})(?: (?:fire|department|dept|fd|village))*[\s,.:;]+"
+_COUNTED = rf"{_COUNT} {_ENGINE}{_AFTER}"
+BY_KIND = (
+    # "Port Chester, your Rescue and Tower Ladder" / "Port Chester, one engine"
+    re.compile(rf"{_ASKED_BY}(?:(?:{_SEND}|request(?:ing)?)[\s,]+(?={_YOUR} ))?(?P<kinds>{_YOURS} {_KIND}{_MORE})"),
+    re.compile(rf"{_ASKED_BY}(?:{_SEND}[\s,]+)?(?P<kinds>{_COUNTED}{_MORE})"),
+    # "Port Chester, an engine company mutual aid to Harrison" (a stop alone is not enough after "a / an")
+    re.compile(rf"{_ASKED_BY}(?:{_SEND}[\s,]+)?(?P<kinds>an? engine compan(?:y|ies)\b{_NOT_ASKING}{_SAID_OF}{_MORE})"),
+    # "Port Chester, respond an engine" / "Port Chester, an engine requested"
+    re.compile(rf"{_ASKED_BY}{_SEND}[\s,]+(?P<kinds>an? {_ENGINE}{_AFTER}{_MORE})"),
+    re.compile(rf"{_ASKED_BY}(?P<kinds>an? {_ENGINE})[\s,]+(?:is )?(?:requested|needed|to respond|respond|for mutual aid)\b"),
+    # "... requesting an engine from Port Chester"
+    re.compile(rf"\b(?:request(?:ing|s|ed)?|need(?:s|ing)?) (?P<kinds>(?:{_YOUR}|{_COUNT}|an?) {_ENGINE}) from (?:the )?"
+               rf"(?:{_NAMED})\b"),
+    # "One engine, Port Chester." as a sentence of its own, never "Harrison one engine, Port Chester your Rescue"
+    re.compile(rf"(?:^|[.;!?])\s*(?:uh )?(?:{_SEND} )?(?P<kinds>{_COUNT} {_ENGINE})[\s,]+(?:{_NAMED})\b{_END}"
+               rf"(?![\s,.:;]+(?:(?:fire|department)[\s,.:;]+)?(?:{_YOUR}|{_COUNT})\b)"),
+)
+# no name said: the page's own tones say whose (scope.kind_asked)
+BY_TONES = re.compile(rf"\b(?:{_SEND}|requesting(?= {_YOUR} )) (?P<kinds>(?:{_YOURS}|{_COUNT}) {_ENGINE}{_AFTER})")
+# "your engine 40 Sample Road": a number that is no rig on any board, before a street, is the address
+_ENGINE_THEN = re.compile(rf"\b((?:your|you'?re|you are|{_COUNT}) engine) (\d+)(?=[\s,]+(?:[a-z]+\s+){{0,4}}?{SUFFIX}\b)",
+                          re.I)
+# "your <rig>" after our name, a numbered one too: said after a full department page, it takes nothing off
+YOUR_RIG = re.compile(rf"{_ASKED_BY}{_YOURS} (?:{_KINDS})\b")
+LISTS_FILE = Path(__file__).resolve().parent.parent / "data" / "cad_lists.json"
+# A page that asks for a whole department anywhere is never narrowed by a kind ("full response with your Rescue first")
+WHOLE = re.compile(r"\bfull\b|\bgeneral alarm\b|\ball hands\b|\ball companies\b|\bdepartment response\b|"
+                   r"\ball (?:units|apparatus)\s*,?\s*(?:please )?respond\b")
+KIND_NAMES = {"f a s t": "fast", "rit": "fast"}
+
+
+@lru_cache(maxsize=1)
+def _our_engines() -> frozenset:
+    """The numbers of our departments' engines (the data file's "full_department")."""
+    try:
+        blocks = json.loads(LISTS_FILE.read_text())["full_department"].values()
+        codes = [c for b in blocks for c in [*b.get("always", []), *b.get("spare_for_engines", []),
+                                             *(x for pair in b.get("pairs", []) for x in pair)]]
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return frozenset()
+    return frozenset(c[1:] for c in codes if re.fullmatch(r"E\d+", str(c)))
+
+
+def engine_address(text: str) -> str:
+    """text with a comma before a house number that reads as an engine's: "your engine 40 Sample Road", a number that is
+    none of our departments' engines before a street, on a page asking us for one."""
+    ours = _our_engines()
+    if not ours or not _ENGINE_THEN.search(text):
+        return text
+    out = _ENGINE_THEN.sub(lambda m: m[0] if m[2] in ours else f"{m[1]}, {m[2]}", text)
+    return out if by_kind(_norm(out)) else text
+
+
+def by_kind(t: str) -> list[list[str]]:
+    """[department, kind] for each rig a normalised page asks one of ours for by its kind; none when it asks for a whole
+    department."""
+    if WHOLE.search(t):
+        return []
+    out: list[list[str]] = []
+    for m in (m for p in BY_KIND for m in p.finditer(t)):
+        dept = next(name for i, (name, _) in enumerate(ASKED) if m.group(f"d{i}"))
+        kinds = [KIND_NAMES.get(k, k) for k in re.findall(_KINDS, m.group("kinds"))]
+        for k in kinds:
+            if [dept, k] not in out:
+                out.append([dept, k])
+    if not out and (m := BY_TONES.search(t)):
+        out.append(["", "engine"])
+    return out
+
+
+@lru_cache(maxsize=1)
+def _town_said() -> tuple[re.Pattern, re.Pattern] | None:
+    towns = _other_towns()
+    if not towns:
+        return None
+    alts = "|".join(map(re.escape, sorted(towns, key=len, reverse=True)))
+    return (re.compile(rf"\b({alts})\b[\s,.]+(?:\d+(?:-\d+)?[\s,.]+){{1,3}}(?:[a-z]+\s+){{0,3}}?{SUFFIX}\b"),
+            re.compile(rf"\bin (?:the (?:town|village|city) of )?({alts})\b(?=\s*(?:[.,;]|$|on an?\b|for\b|mutual\b|\d))"))
+
+
+_local_streets: frozenset = frozenset()
+
+
+def set_local_streets(names) -> None:
+    """The street names of our own towns (the gazetteer's): a town of the same name needs saying outright."""
+    global _local_streets
+    _local_streets = frozenset(_norm(re.sub(rf"(?i)\s+{SUFFIX}\s*$", "", n)) for n in names)
+
+
+def _our_street_names() -> frozenset:
+    return _local_streets
+
+
+def other_town(t: str) -> str:
+    """The one other town a normalised page says the call is in: "in <town>", or right before its house number and
+    street; '' for none, or two different ones. Before a number, a town that is also a street of ours, or said after
+    "to" ("to Purchase 100 Sample Road"), counts only with its own department named on the page."""
+    pats = _town_said()
+    if pats is None:
+        return ""
+    before_number, in_town = pats
+    crossed = re.compile(r"\b(?:cross(?: street)? of|between(?:(?: [a-z]+){0,4} and)?|off(?: of)?)(?: the)? $")
+    found = {m.group(1) for m in in_town.finditer(t) if not crossed.search(t[:m.start(1)])}
+    for m in before_number.finditer(t):
+        town = m.group(1)
+        if crossed.search(t[:m.start()]):
+            continue
+        doubtful = town in _our_street_names() or re.search(r"\bto(?: the)? $", t[:m.start()])
+        if not doubtful or re.search(rf"\b{re.escape(town)}(?: (?:fire|department|dept|fd))*[\s,.:;]+"
+                                     rf"(?:{_YOUR}|{_COUNT}) (?:{_KINDS})\b", t):
+            found.add(town)
+    found = {_other_towns()[x] for x in found}
+    if "West Harrison" in found:                 # a part of Harrison
+        found = (found - {"West Harrison"}) | {"Harrison"}
+    return found.pop() if len(found) == 1 else ""
+
+
+# -- a house number said twice and run together ----------------------------------------------------------------------------
+
+NUMBER_RUN = re.compile(rf"(?<![\w.:/#-])(?<!\d,)\d{{1,8}}(?:(?:\s*[,-]\s*|\s+)\d{{1,8}}){{0,3}}"
+                        rf"(?=[\s,]+((?:[a-z]+\s+){{0,4}}?{SUFFIX})\b)", re.I)
+
+
+def _twice(s: str) -> str:
+    n = len(s) // 2
+    return s[:n] if n and len(s) % 2 == 0 and s[:n] == s[n:] and s[0] != "0" else ""
+
+
+def number_candidates(groups: list[str]) -> list[str]:
+    """The house numbers a run of digit groups before a street may be, said twice: its halves when they agree, and, when
+    the run ends in zeros that are no number of their own ("3003 000", "303,000", "3003-00"), a round number said twice
+    with up to two of its zeros lost. A run that is a number as it stands (one group of five digits or fewer, or a last
+    group not starting with 0: "Engine 30, 3000 ...") has none."""
+    s = "".join(groups)
+    if not (6 <= len(s) <= 10 if len(groups) == 1 else 4 <= len(s) <= 10 and groups[-1].startswith("0")):
+        return []
+    exact = _twice(s)
+    if exact and len(groups) == 2 and groups[0] == groups[1]:
+        return [exact]
+    out = [exact] if exact else []
+    if len(groups) > 1:
+        grown = {s}
+        for _ in range(2):
+            grown = {x[:i] + "0" + x[i:] for x in grown for i in range(1, len(x) + 1)}
+            out += sorted(n for n in map(_twice, grown) if len(n) >= 3 and n.endswith("0") and n not in out)
+    return [n for n in dict.fromkeys(out) if len(n) <= 5]
+
+
+def _runs(text: str):
+    """(start of the run's last part that may be a doubled number, its end, the candidates, the street's words)."""
+    for m in NUMBER_RUN.finditer(text or ""):
+        parts = list(re.finditer(r"\d+", m.group(0)))
+        for i, first in enumerate(parts):
+            got = number_candidates([x.group(0) for x in parts[i:]])
+            if got:
+                yield m.start() + first.start(), m.end(), got, " ".join(m.group(1).split())
+                break
+
+
+def rejoin(text: str, exists) -> str:
+    """text with a run-together house number (number_candidates) as the one it was. For a page with a rig by kind or
+    another town only; else, and whenever it is less than certain, as it was. Certain: the digits as heard are no
+    number on that street, one candidate is (exists(number, street words)), and the page says it again in a form that
+    agrees. "1,001" is a thousand and one, never a doubling."""
+    t = _norm(text or "")
+    if not (by_kind(t) or other_town(t)):
+        return text
+    said: dict[str, list] = {}                                    # street -> what each mention may be
+    for m in NUMBER_RUN.finditer(text):
+        groups = re.findall(r"\d+", m.group(0))
+        said.setdefault(" ".join(m.group(1).lower().split()), []).append(set(number_candidates(groups)) or {groups[-1]})
+    out, at = [], 0
+    for start, end, got, street in _runs(text):
+        heard = text[start:end]
+        if re.fullmatch(r"\d,\d{3}", heard) or exists(int("".join(re.findall(r"\d", heard))), street):
+            continue
+        hits = [n for n in got if exists(int(n), street)]
+        if len(hits) == 1 and sum(hits[0] in x for x in said.get(street.lower(), [])) > 1:
+            out += [text[at:start], hits[0]]
+            at = end
+    return "".join(out) + text[at:] if out else text
+
+
+def doubled_candidates(text: str) -> set[str]:
+    """Every number a run-together one in the text may be."""
+    return {n for _s, _e, got, _street in _runs(text or "") for n in got}
 
 
 def _clean_street(s: str) -> str:
@@ -605,6 +854,8 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     text = _unit_digits(text)
     # "16-10-191-22": 60 Control's run number, not engines (the normalising below turns "-" into spaces).
     t = _spoken_digits(_norm(_unit_slash(re.sub(r"\b\d{1,3}(?:\s*-\s*\d{1,3}){3,}(?=\s*[,.])", " , ", text), known)))
+    t = re.sub(rf"\b({_YOUR} (?:engine|ladder|tower ladder|rescue)) (?:number|no\.?) (?=\d)", r"\1 ", t)
+    t = engine_address(t)
     t = re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", t)          # "42 42 stratton road": a repeat, not two numbers
     t = undouble(t)                                       # "412412 sample road": the repeat run together
     for name, phrases in DEPARTMENTS.items():
@@ -622,9 +873,14 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
             d.incident_type, d.category, d.type_phrase = MPDS[proto], "ems", e.group(0)
         elif 50 <= proto <= 85:  # fire priority dispatch protocols: shown by code until mapped
             d.incident_type, d.category, d.type_phrase = f"Fire call {d.code}", "fire", e.group(0)
+    d.by_kind = by_kind(t)
+    if d.by_kind:
+        d.town = other_town(t)
     # "carbon dioxide": STT's reading of "carbon monoxide" (#365), unless a CO2 system is meant
     tt = t if re.search(r"\b(?:system|discharge|suppression)\b", t) else re.sub(r"\bcarbon dioxide\b", "carbon monoxide", t)
     # the type is read with the apparatus taken out: "Rescue 7" / "Squad 5" named on a page is a unit, never the call
+    if d.by_kind:                                   # "your Rescue" is a rig too
+        tt = re.sub(rf"\b{_YOUR} rescue\b", " , ", tt)
     tt = heard_co(UNIT.sub(" , ", tt))
     if d.incident_type == "Unknown" or d.category == "fire" and d.incident_type.startswith("Fire call"):
         for label, cat, phrases in INCIDENT_TYPES:

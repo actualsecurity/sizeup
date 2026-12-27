@@ -44,7 +44,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import docfiles
 from sizeup.cad import addrkey
 from sizeup.cad.premise import who
-from sizeup.cad.preplan import Conflict, Full, add_columns, cell_of, cells, footprint, version_of
+from sizeup.cad.preplan import BY_SPOT, NEAR_M, Conflict, Full, add_columns, cell_of, cells, footprint, version_of
 from sizeup.cad.settings import Editor
 from sizeup.cad.store import CadError
 
@@ -262,6 +262,7 @@ class PreplanDocs:
         out = {k: d[k] for k in ("id", "kind", "title", "floor", "mime", "bytes", "pages", "page", "plan_w", "plan_h",
                                  "bldg_key", "addr_label", "building_ref", "lat", "lon", "created_at", "updated_at",
                                  "aligned_at", "at_lat", "at_lon", "heading", "note", "version")}
+        out["building_ref"] = self.cad.own_buildings.ref_of(d)       # (ours, when it stands in one: #1181)
         out["corners"] = json.loads(d["corners"]) if d["corners"] else None
         out["plan"] = bool(d["plan"])
         out["admin_only"] = bool(d["admin_only"])
@@ -280,12 +281,17 @@ class PreplanDocs:
         """A building's active documents; with no building key on the call or the document, those whose building is the
         footprint the call's pin is in (both with a footprint), else within addrkey.GROUP_M of it ("nearby"). Two keyed
         buildings never share."""
-        rows = addrkey.building_rows(self.db.q, "preplan_docs", bldg_key)     # (a range and each of its numbers)
+        rows = addrkey.building_rows(self.db.q, "preplan_docs", bldg_key,     # (a range and each of its numbers)
+                                     also=self.cad.own_buildings.keys(bldg_key))
+        have = {r["id"] for r in rows}
+        rows += [r for r in self.cad.own_buildings.standing("preplan_docs", bldg_key) if r["id"] not in have]
         for r in rows:
             r["nearby"] = False
         if lat is not None and lon is not None:
             fp = footprint(getattr(self.cad, "gis", None), lat, lon)
             ref = fp["ref"] if fp else None
+            county = self.cad.own_buildings.county_footprint(lat, lon)     # (as matched with no building of ours)
+            county = county and county["ref"]
             a, b, c, d = addrkey.bbox(lat, lon)
             cs = cells(c, a, d, b)
             seen = {r["id"] for r in rows}
@@ -293,8 +299,12 @@ class PreplanDocs:
                 if r["id"] in seen or (bldg_key and r["bldg_key"]):
                     continue
                 # the footprint the pin is in (or nearest) when both have one; else by distance
-                if (r["building_ref"] == ref) if (ref and r["building_ref"]) else (
-                        r["lat"] is not None and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M):
+                mine = self.cad.own_buildings.ref_of(r)
+                if ((mine == ref) if (ref and mine) else (
+                        r["lat"] is not None and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M)) \
+                        or (county is not None and r["building_ref"] == county) \
+                        or (r["building_ref"] is None and r["lat"] is not None          # (no building named: by distance)
+                            and addrkey.meters(lat, lon, r["lat"], r["lon"]) <= addrkey.GROUP_M):
                     r["nearby"] = True
                     rows.append(r)
         return rows
@@ -613,8 +623,13 @@ class PreplanDocs:
         ctx = meta.get("_ctx") or self.cad.preplan._ctx({"incident_id": meta.get("incident_id"), "where": meta.get("where")})
         if ctx is None or not (ctx["bldg_key"] or ctx["lat"] is not None):
             raise CadError("incident_id or where: a building the map knows")
-        if ctx["lat"] is not None:
-            a = self.cad.preplan.associate(ctx["lat"], ctx["lon"], ctx, "call" if ctx["bldg_key"] else "auto")
+        if ctx.get("spot"):                        # the app's: no building, or only the nearest one
+            a = BY_SPOT
+        elif ctx["lat"] is not None:
+            a = self.cad.preplan.associate(ctx["lat"], ctx["lon"], ctx, "call" if ctx["bldg_key"] else "auto",
+                                           0.0 if meta.get("_inside") else NEAR_M)
+            if ctx.get("ref"):
+                a = {**a, "building_ref": ctx["ref"]}
         else:
             a = {"bldg_key": ctx["bldg_key"], "addr_key": ctx["addr_key"], "addr_label": ctx["label"], "link": "call",
                  "building_ref": None}
@@ -647,7 +662,7 @@ class PreplanDocs:
                 "title, floor, mime, bytes, sha256, pages, page, plan, plan_w, plan_h, admin_only, active, created_by, "
                 "created_at, updated_by, updated_at, note, at_lat, at_lon, heading, author, client_key) VALUES (?, ?, ?, ?, "
                 "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ref, a["bldg_key"], a["addr_key"], a["building_ref"], a["link"], (a["addr_label"] or "")[:200], lat, lon,
+                (ref, a["bldg_key"], a["addr_key"], self.cad.own_buildings.stored(a["building_ref"], lat, lon), a["link"], (a["addr_label"] or "")[:200], lat, lon,
                  cell_of(lat, lon) if lat is not None else None, f["kind"], f["title"], f["floor"], mime, len(clean),
                  hashlib.sha256(clean).hexdigest(), p["pages"], p["page"], p["plan"], p["plan_w"], p["plan_h"],
                  f.get("admin_only", 0), PENDING, op, now, op, now, f.get("note", ""), place.get("at_lat"),

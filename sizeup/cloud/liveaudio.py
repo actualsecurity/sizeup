@@ -20,6 +20,11 @@ person has Listen on (armed) and their Listening rules hold the channel at Prior
                                                       millisecond epoch that only goes up (max(last + 1, now ms)), so a
                                                       new hub process after a handover never answers a lower rev.
                                                       Record off (Settings > Radios) is never in it.
+    live_want.phone, .phone_first [key]               (#1291) the channels only phones want, and our dispatch and
+                                                      fireground among them: the station ranks them under Normal. Sent
+                                                      only to a station whose status' caps have "live_phone"; to one
+                                                      without, phone-only channels are asked only while the whole set
+                                                      stays within STATION_STREAMS
 
 The station's lane (sizeup/radio/*, the radio session):
 
@@ -64,7 +69,7 @@ from collections import deque
 from typing import Callable, Iterator
 
 from sizeup import sourcekeys
-# the station's own cap on streams at once, from where it is defined: phones only get the room it leaves (#564)
+# the station's own cap on streams with audio flowing, from where it is defined (#564)
 from sizeup.cloud.livelane import MAX_STREAMS as STATION_STREAMS
 
 CAP = "live_audio"
@@ -100,7 +105,12 @@ MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for 
 MAX_WANT_SOURCES = 400
 MAX_WANT_CHANNELS = 256              # the union in live_want, at most (Priority ones first: Want.channels)
 PRIORITY, NORMAL = 2, 1                 # a channel's demand: the highest level any listener holds it at
-PHONE_ONLY = 0.5                     # at the stream cap, a channel only phones want: under every console's
+# at the stream cap, a channel only phones want: under every console's (ours first, an emergency before that)
+PHONE_ONLY, PHONE_FIRST, PHONE_EMERGENCY = 0.5, 0.75, 0.9
+PHONE_CAP = "live_phone"             # (the station's caps) it ranks live_want.phone under Normal (#1291)
+# `waiting` for a station that ranks them: a channel is named once no slot could be had for it for this long without a
+# break, and stays named until one could for this long. Never per transmission (the app sounds tones off this list)
+WAIT_ON_S, WAIT_OFF_S = 8.0, 5.0
 PHONE_LEASE_S = 12.0                 # a phone's listen counts this long after its last keep (#564)
 SENT = -1                            # follow()'s mark: this stream's end has been sent
 KIND_RANK = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # at the stream cap, after demand (the station's tiers)
@@ -343,7 +353,11 @@ class Want:
         self._phones: dict[str, tuple[frozenset, frozenset, float]] = {}
         self._phone_only: frozenset = frozenset()          # asked of the station for phones alone
         self._phone_since: dict[str, float] = {}           # ... each since when
-        self._waiting: frozenset = frozenset()             # wanted by phones alone, no room for now
+        self._waiting: frozenset = frozenset()             # wanted by phones alone, not asked of the station for now
+        self._ours: frozenset = frozenset()                # ... ours among _phone_only
+        self._low: tuple = (frozenset(), frozenset())      # live_want's (phone, phone_first)
+        # (#1291) the station ranks phone-only channels under Normal, so all of them are asked of it
+        self.ranks_phones: Callable[[], bool] = lambda: False
 
     def _bump(self) -> None:
         self.rev = max(self.rev + 1, int(self.clock() * 1000))
@@ -413,9 +427,15 @@ class Want:
         with self._lock:
             return self._levels.get(channel, 0)
 
+    def levels(self) -> dict:
+        """level() of every wanted channel now, in one go (the dict is replaced on a change, never mutated)."""
+        self.channels()
+        with self._lock:
+            return self._levels
+
     def phone(self, lid: str, channels, first=(), lease_s: float = PHONE_LEASE_S) -> None:
         """A phone's listen (#564), opened or kept: its station channels, `first` those of them that go first when not
-        every phone-only channel fits (our dispatch and fireground). It never changes what a console asks for."""
+        every phone-only channel gets a place (our dispatch and fireground). It never changes what a console asks for."""
         with self._lock:
             self._phones[lid] = (frozenset(channels), frozenset(first), self.clock() + lease_s)
         self.channels()
@@ -431,14 +451,19 @@ class Want:
         with self._lock:
             return self._phone_only
 
+    def phone_first(self) -> frozenset:
+        """Those of phone_only() that go first (as channels() last decided)."""
+        with self._lock:
+            return self._ours
+
     def waiting(self, channels) -> list[str]:
-        """Those of `channels` only phones want that have no room on the station now (as channels() last decided)."""
+        """Those of `channels` only phones want that are not asked of the station (as channels() last decided)."""
         with self._lock:
             return sorted(self._waiting & frozenset(channels))
 
-    def _phone_room(self, console: frozenset, phones: list, now: float) -> tuple[frozenset, frozenset]:
-        """(taken, waiting) among the channels only phones want: as many as the station's cap leaves beside the
-        consoles'. Ours first, then the most listeners, then the one streaming longest (so it doesn't flip)."""
+    def _phone_room(self, console: frozenset, phones: list, now: float, cap: int) -> tuple[frozenset, ...]:
+        """(taken, waiting, ours among taken) among the channels only phones want: as many as `cap` leaves beside the
+        consoles'. Ours first, then the most listeners, then the one asked longest (so it doesn't flip)."""
         listeners: dict[str, int] = {}
         first: set = set()
         for chans, ours, _ in phones:
@@ -452,8 +477,9 @@ class Want:
         with self._lock:
             since = self._phone_since
             left.sort(key=lambda c: (c not in first, -listeners[c], since.get(c, math.inf), c))
-        room = max(0, STATION_STREAMS - len(console))
-        return frozenset(left[:room]), frozenset(left[room:])
+        room = max(0, cap - len(console))
+        taken = frozenset(left[:room])
+        return taken, frozenset(left[room:]), taken & first
 
     def channels(self) -> frozenset:
         """The union now (listeners past their lease dropped, Record off left out); a change moves rev."""
@@ -479,12 +505,17 @@ class Want:
         # (a bound): the Priority ones first, then FM and paging, airband, P25
         rank = {"fm": 0, "airband": 1, "p25": 2}
         union = frozenset(sorted(union, key=lambda c: (-levels.get(c, 0), rank.get(c.split(":", 1)[0], 3), c))[:MAX_WANT_CHANNELS])
-        taken, waiting = self._phone_room(union, phones, now)
+        try:
+            ranks = bool(self.ranks_phones())
+        except Exception:  # noqa: BLE001 - unknown: the reservation
+            ranks = False
+        taken, waiting, ours = self._phone_room(union, phones, now, MAX_WANT_CHANNELS if ranks else STATION_STREAMS)
         union |= taken                        # (beside the consoles' set, which stays what it was)
+        low = (taken, ours) if ranks else (frozenset(), frozenset())
         changed = False
         diff = None
         with self._lock:
-            self._phone_only, self._waiting = taken, waiting
+            self._phone_only, self._waiting, self._ours = taken, waiting, ours
             self._phone_since = {c: self._phone_since.get(c, now) for c in taken}
             before = len(self._set)          # (a change of level alone: the same size, no edge)
             old_levels = self._levels         # (replaced below, never mutated: no copy per call)
@@ -501,6 +532,11 @@ class Want:
             prio = frozenset(c for c in union if self._levels[c] == PRIORITY)
             if prio != self._prio:            # (the station lets Priority displace Normal: a change is a new rev)
                 self._prio = prio
+                if not changed:
+                    self._bump()
+                    changed = True
+            if low != self._low:              # (a console took a phones' channel up, or left one to them)
+                self._low = low
                 if not changed:
                     self._bump()
                     changed = True
@@ -538,7 +574,9 @@ class Want:
             if not self.rev:
                 self._bump()
             prio = sorted(c for c in chans if c in self._prio)
-            return {"rev": self.rev, "lease_s": LEASE_S, "channels": sorted(chans), **({"priority": prio} if prio else {})}
+            low = {k: sorted(v & chans) for k, v in zip(("phone", "phone_first"), self._low) if v & chans}
+            return {"rev": self.rev, "lease_s": LEASE_S, "channels": sorted(chans), **({"priority": prio} if prio else {}),
+                    **low}
 
     def listeners(self) -> int:
         self.channels()
@@ -568,7 +606,7 @@ class Want:
 class Stream:
     __slots__ = ("sid", "kind", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
                  "emergency", "chunks", "bytes", "secs", "next_seq", "first_seq", "gaps", "end", "ended_at", "last_at",
-                 "station", "closed", "closed_at", "born", "taken")
+                 "station", "closed", "closed_at", "born", "taken", "until")
 
     def __init__(self, sid: str, kind: str, channel: str, station: str):
         self.sid, self.kind, self.channel, self.station = sid, kind, channel, station
@@ -592,6 +630,7 @@ class Stream:
         self.closed_at = 0.0
         self.born = 0.0                  # when this hub first saw it (#1027)
         self.taken = 0                   # chunks taken
+        self.until = 0.0                 # the air time its chunks reach (#1394)
 
 
 class Relay:
@@ -611,6 +650,8 @@ class Relay:
         self.listening: dict[str, int] = {}          # person -> GETs open
         self._fetched: dict[str, dict] = {}         # person -> {sid: None}: the streams their GETs opened (qos)
         self.station_live = lambda: False            # the station advertises live_audio (HubApp sets it)
+        self.status_known = lambda: True             # the station has said what it is (HubApp sets it)
+        self.kind_of: Callable[[str], str | None] = lambda c: None      # an FM channel's configured kind (HubApp's)
         self.service_of: Callable[[Stream], str] = lambda s: "air" if s.kind == "airband" else "fire" if s.kind in ("fm", "paging") else ""
         self.ours_of: Callable[[dict], bool] = lambda row: False
         self.on_change: Callable[[], None] = lambda: None
@@ -621,6 +662,8 @@ class Relay:
         self.want.on_diff = self._want_diff
         self.name_of: Callable[[str], str] = channel_name   # (the hub sets one that knows the talkgroups' names)
         self.stats = LiveStats(clock)                # (#1027) per station: posts, chunks, streams, stops
+        self._kinds: dict[str, str] = {}             # channel -> its last stream's kind (an fm: key may be paging)
+        self._shut: dict[str, list] = {}             # phones' channel -> [no slot now, since when, named in waiting]
         self.refused_why: dict[str, str] = {}        # sid -> the drop reason it was refused for (stat key)
         self._lg = threading.Lock()
         self._lw: dict[str, list] = {}               # log kind -> [window start, lines, suppressed]
@@ -629,6 +672,52 @@ class Relay:
 
     def _count(self, why: str, n: int = 1) -> None:
         self.counts[why] = self.counts.get(why, 0) + n
+
+    # -- what a phone is told is not live (#1291) -----------------------------------------------------------------------
+    def waiting(self, channels) -> list[str]:
+        """Those of a listen's `channels` that can't be streamed now: not asked of the station (Want.waiting), or, with
+        a station that ranks phone-only channels, shut out of its slots for WAIT_ON_S (_look). Nothing before the
+        station's first status: what it can't do is not known yet."""
+        if not self.status_known():
+            return []
+        self._look()
+        with self.cond:
+            shut = {c for c, v in self._shut.items() if v[2]}
+        return sorted(set(self.want.waiting(channels)) | (shut & set(channels)))
+
+    def _look(self) -> None:
+        """Which of the phones' channels could get no slot now: a station's STATION_STREAMS all flowing, the channel
+        none of them, and none of them ranked under it. The station refuses such a transmission before it posts
+        anything, so the hub judges by the streams it has; one lost now and then comes as its recording and is never
+        named. Looked at after every post and at every ask."""
+        phones = self.want.phone_only() if self.want.ranks_phones() else frozenset()
+        now = self.clock()
+        with self.cond:
+            flowing: dict[str, list] = {}
+            for st in self.streams.values():
+                if st.end is None and not st.closed:
+                    flowing.setdefault(st.station, []).append(st)
+            full = [v for v in flowing.values() if len(v) >= STATION_STREAMS]
+            ours = self.want.phone_first() if full else frozenset()
+            levels = self.want.levels() if full else {}          # (once: this runs for every post and every listen)
+            floors = [({st.channel for st in v},
+                       min(self._rank(st.channel, st.kind, st.start, st.emergency, levels)[:2] for st in v))
+                      for v in full]
+            for c in [c for c in self._shut if c not in phones]:
+                del self._shut[c]
+            for c in phones:
+                if not c.startswith("fm:"):
+                    kind = c.split(":", 1)[0]
+                else:                       # (traffic or paging: paging outranks, and a guess could name it wrongly)
+                    kind = self.kind_of(c) if floors else None
+                    kind = "fm" if kind == "traffic" else kind or self._kinds.get(c)
+                mine = (PHONE_FIRST if c in ours else PHONE_ONLY, KIND_RANK.get(kind, 0))
+                out = kind is not None and any(c not in on and mine <= floor for on, floor in floors)
+                v = self._shut.setdefault(c, [False, now, False])
+                if out != v[0]:
+                    v[0], v[1] = out, now
+                if out != v[2] and now - v[1] >= (WAIT_ON_S if out else WAIT_OFF_S):
+                    v[2] = out
 
     def _want_changed(self) -> None:
         self.sweep()
@@ -744,6 +833,8 @@ class Relay:
 
     def _started(self, st: Stream, now: float) -> None:
         st.born = now
+        if st.channel in self._kinds or len(self._kinds) < MAX_WANT_SOURCES:
+            self._kinds[st.channel] = st.kind
         self.stats.add(self.stats.name(st.station), "created")
         self._say("start", f"stream start sid={st.sid} kind={st.kind}")
 
@@ -985,6 +1076,7 @@ class Relay:
         if changed:
             self.on_change()
         self.sweep()
+        self._look()
         self.cpu_s += time.thread_time() - c0
         return {"ok": True, "took": took, "dropped": dropped, **({"stop": stop[:MAX_STOP]} if stop else {})}
 
@@ -1057,6 +1149,7 @@ class Relay:
             st.secs += ms / 1000
             self.total += len(line)
             st.next_seq = seq + 1
+            st.until = max(st.until, float(t0) + ms / 1000)
             st.last_at = now
             if not st.start:
                 st.start = float(t0)
@@ -1073,9 +1166,10 @@ class Relay:
         self._count("trimmed")
 
     def _trim_total(self) -> None:
-        """(cond held) Past TOTAL_BYTES the oldest audio goes: an ended stream's first, then a closed one's, an active
-        one's last (closed streams never push out an active one)."""
-        tier = lambda s: 0 if s.end is not None else 1 if s.closed else 2   # noqa: E731
+        """(cond held) Past TOTAL_BYTES the oldest audio goes: phones' before any console's; of each, an ended stream's
+        first, then a closed one's, an active one's last (closed streams never push out an active one)."""
+        phones = self.want.phone_only()
+        tier = lambda s: (s.channel not in phones, 0 if s.end is not None else 1 if s.closed else 2)   # noqa: E731
         while self.total > TOTAL_BYTES:
             oldest = min((s for s in self.streams.values() if s.chunks), key=lambda s: (tier(s), s.start), default=None)
             if oldest is None:
@@ -1119,13 +1213,14 @@ class Relay:
                          f"dur={max(0.0, now - (st.born or now)):.1f}s chunks={st.taken}{why}")
         self.cond.notify_all()
 
-    def _rank(self, channel: str, kind: str, start: float, emergency: bool = False) -> tuple:
+    def _rank(self, channel: str, kind: str, start: float, emergency: bool = False, levels: dict | None = None) -> tuple:
         """A stream's place at the cap (higher stays): its demand (PRIORITY / NORMAL), its kind, then the earlier air time.
         An emergency on a channel someone hears ranks as Priority (the admin, #1035: "emergency = priority when its on a
         talkgroup freq or channel we are listening to"); nobody wanting it, it is never taken at all (ingest)."""
-        level = self.want.level(channel)
+        level = self.want.level(channel) if levels is None else levels.get(channel, 0)
         if level and channel in self.want.phone_only():
-            return (PHONE_ONLY, KIND_RANK.get(kind, 0), -start)
+            low = PHONE_EMERGENCY if emergency else PHONE_FIRST if channel in self.want.phone_first() else PHONE_ONLY
+            return (low, KIND_RANK.get(kind, 0), -start)
         return (PRIORITY if emergency and level else level, KIND_RANK.get(kind, 0), -start)
 
     def _end_closed(self, st: Stream, now: float, why: str, reason: str = "cap") -> None:
@@ -1135,22 +1230,25 @@ class Relay:
         self._say("closed_lost", f"closed stream never ended sid={st.sid} kind={st.kind} ({why}: lost)")
 
     def _cap_closed(self, now: float) -> None:
-        """At most MAX_CLOSED closed streams held: past it the oldest closed one ends lost."""
+        """At most MAX_CLOSED closed streams held: past it the oldest closed one ends lost, phones' first."""
         with self.cond:
-            held = sorted((x for x in self.streams.values() if x.closed and x.end is None), key=lambda x: x.closed_at)
+            phones = self.want.phone_only()
+            held = sorted((x for x in self.streams.values() if x.closed and x.end is None),
+                          key=lambda x: (x.channel not in phones, x.closed_at))
             for x in held[:max(0, len(held) - MAX_CLOSED)]:
                 self._end_closed(x, now, f"more than {MAX_CLOSED} closed")
 
     def _make_room(self, now: float) -> bool:
         """(cond held) MAX_HELD reached: the oldest ended stream goes (past or within its END_KEEP_S), else the oldest
-        closed one ends lost and goes. Never an active one: False then."""
+        closed one ends lost and goes (phones' first). Never an active one: False then."""
         ended = [x for x in self.streams.values() if x.end is not None]
         if ended:
             self._forget(min(ended, key=lambda x: x.ended_at).sid)
             return True
         shut = [x for x in self.streams.values() if x.closed]
         if shut:
-            x = min(shut, key=lambda x: x.closed_at)
+            phones = self.want.phone_only()
+            x = min(shut, key=lambda x: (x.channel not in phones, x.closed_at))
             self._end_closed(x, now, "the held streams full")
             self._forget(x.sid)
             return True

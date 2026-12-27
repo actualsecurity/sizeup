@@ -24,6 +24,13 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
                data file's "feed_unit_aliases" first. A unit in common (assignments not cleared, and
                the reports' units) never joins two reports on its own, with or without locations. Two incidents sharing units in the
                window that may not be joined are noted "possibly the same as #N" on both: a duplicate is never silent
+    twins      one street the map lists under two spellings (two sources' names on the same ground: set_streets,
+               TWINS, from the gazetteer's lines and address points) is one street to every rule here; the county's
+               spelling (most address points there) is the one snapped to
+    more page  a further page for a call that has one joins it only when it says nothing the call hasn't: the county's
+               numbered address exactly within SAME_CALL_S, its apparatus some of the call's, no word left beyond 60
+               Control's boilerplate, the units, the address and town, cross streets and times, and no other call at
+               that place (_more_page); else "possibly the same"
     street only  (#365) a report with a street and no house number ("Example Terrace") and an open incident with a
                numbered address on that street ("9 EXAMPLE TER"), or the other way round (a feed's numbered event and a
                page's street-only incident), created within SAME_CALL_S of each other: the same street strictly (name,
@@ -188,6 +195,7 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import re
@@ -198,19 +206,25 @@ from pathlib import Path
 from datetime import datetime
 from collections import OrderedDict
 from statistics import median
+from types import SimpleNamespace
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
-from sizeup.cad import feedtypes, pagematch, pagenest
+from sizeup.cad import worse as worse_mod
+from sizeup.cad import feedtypes, pagematch, pagenest, runcards
+from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError, assumed
-from sizeup.dispatch import addresses, highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import SUFFIX, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
+from sizeup.incidents import SPLIT_PAGE_S
 from sizeup import addrunit
 from sizeup.geo import houserange
 from sizeup.sources import EXTRA_SHOWN, HEALTH_STATES, SOURCE_ID, TIME_KEYS, FeedEvent, SourceError
 
 PAGING, PAGING_RANK, PAGING_LABEL = "paging", 1000, "Paging"
+PAGE_REPORT_S = 3600.0      # a paging report's clips aired this close to its first_seen (incidents.REPEAT_S, with room)
+LOOSE_CACHE = 5000          # call_pages' answers kept, one per clip and incident (the least lately asked go)
 FEED_SOURCE = "CAD feed"               # incidents.source of one an external feed made
 DUPLICATE = "DUPLICATE"                # the disposition an incident a feed merged away closes with (_merge)
 PAGE_SOURCE = "60 Control page"
@@ -290,6 +304,7 @@ CREATE TABLE IF NOT EXISTS source_reports (
   PRIMARY KEY (source, ref)
 );
 CREATE INDEX IF NOT EXISTS source_reports_incident ON source_reports(incident_id);
+CREATE INDEX IF NOT EXISTS source_reports_paged ON source_reports(first_seen) WHERE source = 'paging';  -- (call_pages)
 CREATE TABLE IF NOT EXISTS manual_edits (     -- a person set this field: a feed only notes its own (#297)
   incident_id INTEGER NOT NULL,
   field TEXT NOT NULL,                  -- type | location | pin
@@ -431,6 +446,25 @@ def drop_departments(units) -> list[str]:
 def _unit(x: str) -> str:
     n = norm_unit(x)
     return UNIT_ALIASES.get(n, n)
+
+
+def tower_ladder(units, data: dict | None = None) -> list[str]:
+    """A page's units with "Tower 2" / "Ladder 2" read as our Tower Ladder 2, when the board has no unit of that name.
+    Not when the page's words (data: its record) make it a building ("Sample Towers, Tower 2") or another town's truck
+    ("Harrison Ladder 2"). Only for a call whose house number the page says, or for nesting: never the units' join."""
+    text = " . ".join(pagenest.transcript((data or {}).get("lines"))).lower()
+    ours = {str(t).lower() for t in (data or {}).get("towns") or ()}
+    out = []
+    for u in units or ():
+        n = norm_unit(u)
+        m = re.fullmatch(r"[TL](\d+)", n)
+        if m and n not in APPARATUS and f"TL{m.group(1)}" in APPARATUS:
+            said = rf"(?:tower|ladder) {m.group(1)}\b"
+            others = "|".join(re.escape(" ".join(k)) for k, v in TOWN_OF.items() if v not in ours)
+            if not re.search(rf"\b(?:towers{'|' + others if others else ''})[\s,.]+{said}", text):
+                u = f"TL{m.group(1)}"
+        out.append(u)
+    return out
 
 
 def units_match(a, b) -> set[str]:
@@ -1321,11 +1355,32 @@ def place_key(s: str):
     return ("place", words) if words else None
 
 
-def _same_street(a, b) -> bool:
-    """(pre, suffix, name, post) twice: the same name; a direction before it may be missing on one side, one after the
-    suffix may not ("12 Main St W" is not "12 Main St"); a missing suffix is fine, two different ones are not."""
+def twin_names(a: tuple, b: tuple, towns=()) -> bool:
+    """(pre, suffix, name, post) twice: the two names are one street's two spellings (set_streets: TWINS), in one of
+    these towns; with none said, in some town, and no town listing both names has them as two streets."""
     (pa, sa, na, qa), (pb, sb, nb, qb) = a, b
-    return na == nb and (not pa or not pb or pa == pb) and (not sa or not sb or sa == sb) and qa == qb
+    if na == nb or not TWINS:
+        return False
+
+    def twins(t: str) -> bool:
+        got = TWINS.get(t, {})
+        x = got.get((pa or pb, sa or sb, qa, na))
+        return x is not None and x == got.get((pb or pa, sb or sa, qb, nb))
+
+    said = [str(t).lower() for t in towns or () if t]
+    if said:
+        return any(twins(t) for t in said)
+    return any(twins(t) for t in TWINS) and all(
+        twins(t) or not {na, nb} <= {st[2] for _, st, _ in rows} for t, rows in STREETS.items())
+
+
+def _same_street(a, b, towns=()) -> bool:
+    """(pre, suffix, name, post) twice: the same name (or one street's two spellings in towns: twin_names); a direction
+    before it may be missing on one side, one after the suffix may not ("12 Main St W" is not "12 Main St"); a missing
+    suffix is fine, two different ones are not."""
+    (pa, sa, na, qa), (pb, sb, nb, qb) = a, b
+    return ((not pa or not pb or pa == pb) and (not sa or not sb or sa == sb) and qa == qb
+            and (na == nb or twin_names(a, b, towns)))
 
 
 def same_place(a: str, b: str) -> bool:
@@ -1345,11 +1400,12 @@ def same_place(a: str, b: str) -> bool:
         return False                                       # the same address in two known towns
     if ka[0] == "place":
         return ka[1] == kb[1]
+    towns = (ta or tb,)
     if ka[0] == "x":
-        return len(ka[1]) == len(kb[1]) and all(any(_same_street(x, y) for y in kb[1]) for x in ka[1])
+        return len(ka[1]) == len(kb[1]) and all(any(_same_street(x, y, towns) for y in kb[1]) for x in ka[1])
     if not houserange.same_number(ka[1], kb[1]):
         return False                                       # (a range holds each of its numbers: "14-16" is 16's)
-    return _same_street(ka[2:], kb[2:])
+    return _same_street(ka[2:], kb[2:], towns)
 
 
 def street_of(s: str) -> tuple[bool, tuple] | None:
@@ -1359,6 +1415,27 @@ def street_of(s: str) -> tuple[bool, tuple] | None:
     if k is None or k[0] != "addr" or not k[3]:
         return None
     return bool(k[1]), k[2:]
+
+
+# a page's words naming an aircraft ("Tower 2", a rig, is taken out first: no control tower)
+AIRCRAFT = re.compile(r"\b(?:aircraft|airplane|airliner|plane|jet|helicopter|chopper|cessna|boeing|airbus|gulfstream|"
+                      r"learjet|pilot|inbound|on final|on approach|runway|taxiway|tarmac|hangar)\b")
+# "man down", "male down": only "down"; EMS asked for, not a call for it
+PERSON_DOWN = re.compile(r"\b(?:man|mail|male|woman|female|person|party|subject|patient|worker) (?:is )?down\b")
+ASKS_EMS = re.compile(r"\b(?:request\w*|need\w*)(?: for)? ems\b")
+PAIN = re.compile(r"(?<!chest )\bpains?\b")              # ... its pain, in the same phrase as the person down
+
+
+def page_kind(data: dict) -> tuple[str, str]:
+    """A page's (type, subtype) as matching reads it: ('', '') for an Airport type that came only from the page naming the
+    airport ("County Airport parking garage, commercial alarm": a place), with no alert, aircraft or airport event."""
+    f = data.get("f") or {}
+    typ, sub = str(f.get("type") or ""), str(f.get("subtype") or "")
+    if typ == "AIRPORT" and not sub and str(f.get("type_note") or "").startswith("airport named on the page") \
+            and data.get("type_heard") != "Airport alert" \
+            and not AIRCRAFT.search(pagenest.APPARATUS_SAID.sub(" , ", _norm(" . ".join(data.get("lines") or [])))):
+        return "", ""
+    return typ, sub
 
 
 def halved(s: str) -> str | None:
@@ -1386,15 +1463,61 @@ def same_place_halved(a: str, b: str, heard_a: bool = True, heard_b: bool = True
 
 
 _CROSS: dict = {}                                  # cross_as_mapped's answers per street list ("of": that list, None: its names)
+# a further page's words that say nothing new (_more_said): the dispatcher's name, "cross streets", these words, and
+# the time and dispatcher number the page ends on ("1845 691", "time out 1431")
+MORE_PLAIN = re.compile(r"\b(?:(?:60|6|6th|six|sixth) )?control\b|\bcross(?:es)? streets?\b|\bfire department\b")
+MORE_END = re.compile(r"(?:\btime(?: out)? )?\b(?:[01]\d|2[0-3]):?[0-5]\d\b(?: hours\b)?(?:[ ,.:;]*\d+)*[ ,.:;]*$")
+MORE_WORDS = frozenset("respond responding to at on in the of and between".split())
+MORE_DIRECTIONS = {w: f"(?:{a}|{b})" for a, b in (("n", "north"), ("s", "south"), ("e", "east"), ("w", "west"))
+                   for w in (a, b)}                             # a direction as written and as said
 STREETS: dict[str, list[tuple[str, tuple, str]]] = {}   # town -> [(name words, (pre, suffix, name, post), as written)]: the gazetteer's
 _UNINDEXED: frozenset = frozenset()    # known streets whose name is only "the" and a suffix ("The Avenue"), as written
                                                    # streets (set_streets); empty: no street list, no snapping
 APPARATUS: set[str] = set()                        # the board's units, norm_unit (set_apparatus): run-together splits
+# town -> {(pre, suffix, post, name words): the county's name words}: the names that are one street's two spellings there
+TWINS: dict[str, dict[tuple, frozenset]] = {}
 
 
-def set_streets(by_town) -> None:
-    """The known streets of each town ({town: [street name]}, the gazetteer's: sizeup/geo/gazetteer.py)."""
-    global STREETS, _UNINDEXED
+def _twin_spelling(a: frozenset, b: frozenset) -> bool:
+    """Two names near enough to be one street's two spellings: one letter apart (pagematch.one_letter_name), or the
+    same letters once split words are joined and doubled letters folded ("Sample Wood" / "Samplewoodd"). Never digits."""
+    if pagematch.one_letter_name(a, b):
+        return True
+    sa, sb = pagematch.spellings(a), pagematch.spellings(b)
+    return all(x.isalpha() for x in sa | sb) and bool({fold(x) for x in sa} & {fold(y) for y in sb})
+
+
+def _find_twins(town: str, rows: list, ground) -> dict[tuple, frozenset]:
+    """One town's twins (TWINS' value) from its streets (rows: STREETS'): names with the same directions and suffix,
+    _twin_spelling, on the same ground (ground.same_ground: the gazetteer's lines and address points). The county's
+    spelling: the one with most of its address points there."""
+    kinds: dict[tuple, dict[frozenset, list[str]]] = {}
+    for _, (pre, suffix, name, post), written in rows:
+        kinds.setdefault((pre, suffix, post), {}).setdefault(name, []).append(written)
+    out: dict[tuple, frozenset] = {}
+    for (pre, suffix, post), names in kinds.items():
+        size = {n: len("".join(n)) for n in names}
+        order = sorted(names, key=lambda n: (size[n], sorted(n)))
+        group = {n: {n} for n in order}
+        for i, a in enumerate(order):
+            for b in order[i + 1:]:
+                if size[b] - size[a] > 2:                  # (by length: nothing longer is a spelling of it)
+                    break
+                if _twin_spelling(a, b) and ground.same_ground(town, names[a], names[b]):
+                    both = group[a] | group[b]
+                    for n in both:
+                        group[n] = both
+        for n in order:
+            if len(group[n]) > 1:
+                county = max(group[n], key=lambda x: (ground.address_points(town, names[x]), sorted(x)))
+                out[(pre, suffix, post, n)] = county
+    return out
+
+
+def set_streets(by_town, ground=None) -> None:
+    """The known streets of each town ({town: [street name]}, the gazetteer's: sizeup/geo/gazetteer.py). ground: what
+    says two of them lie on each other (the gazetteer: same_ground, address_points) for TWINS; None: no twins."""
+    global STREETS, TWINS, _UNINDEXED
     out: dict[str, list[tuple[str, tuple, str]]] = {}
     unindexed: set[str] = set()
     for town, names in (by_town or {}).items():
@@ -1406,6 +1529,10 @@ def set_streets(by_town) -> None:
                 unindexed.add(str(n).strip())      # "The Avenue": known, as written (alert_location's _known_street)
     STREETS = out
     _UNINDEXED = frozenset(unindexed)
+    TWINS = {}
+    if ground is not None:
+        shown = {str(t).lower(): t for t in by_town or {}}
+        TWINS = {t: got for t, rows in out.items() if (got := _find_twins(shown[t], rows, ground))}
 
 
 def set_apparatus(codes) -> None:
@@ -1433,7 +1560,8 @@ def snap_street(location: str, town: str | tuple = "") -> tuple[str, tuple | Non
         return "none", None
     towns = ([str(t).lower() for t in town] if isinstance(town, (tuple, list)) else [town.lower()] if town else
              sorted(t for t in STREETS if not TOWN_OF or t in TOWN_OF.values()) or sorted(STREETS))
-    known = [(n, st) for t in towns for n, st, _ in STREETS.get(t, ()) if _fits(k[2:], st)]
+    known = [(n, (st[0], st[1], TWINS.get(t, {}).get((st[0], st[1], st[3], st[2]), st[2]), st[3]))   # twins: one street
+             for t in towns for n, st, _ in STREETS.get(t, ()) if _fits(k[2:], st)]
     if not any(t in STREETS for t in towns):
         return "unknown", None
     return snap(" ".join(sorted(k[4])), known)
@@ -1472,15 +1600,15 @@ def heard_place(heard: str, typed: str, towns=()) -> str:
     if not kh or not kt or kh[0] != "addr" or kt[0] != "addr" or not _towns_agree(heard, typed):
         return ""
     hn, tn = " ".join(sorted(kh[4])), " ".join(sorted(kt[4]))
-    if hn == tn or not _fits(kh[2:], kt[2:]) or name_sim(hn, tn) < STREET_SIM:
-        return ""
     where = tuple(dict.fromkeys(t for t in (_town(heard), *towns, _town(typed)) if t))
-    if any(n == hn and not _same_street(st, kt[2:]) for t in where for n, st, _ in STREETS.get(str(t).lower(), ())):
+    if hn == tn or twin_names(kh[2:], kt[2:], where) or not _fits(kh[2:], kt[2:]) or name_sim(hn, tn) < STREET_SIM:
+        return ""                                          # (one street as typed: the strict rules decide)
+    if any(n == hn and not _same_street(st, kt[2:], where) for t in where for n, st, _ in STREETS.get(str(t).lower(), ())):
         return ""                                          # the page names another known street, as it is spelled
     how, st = snap_street(heard, where)
     if how == "snap":
         how_t, st_t = snap_street(typed, where)
-        if (st_t if how_t == "snap" else None) != st and not _same_street(st, kt[2:]):
+        if (st_t if how_t == "snap" else None) != st and not _same_street(st, kt[2:], where):
             return ""                                      # the heard street is another known one
     nh, nt = kh[1], kt[1]
     half = halved(heard)
@@ -1522,7 +1650,8 @@ def one_letter_street(heard: tuple, typed: tuple, towns) -> bool:
     said = pagematch.spellings(hn)
     near = max(name_sim(a, b) for a in said for b in pagematch.spellings(tn))
     return not any(a == b or pagematch.one_edit(a, b) or fold(a) == fold(b) or name_sim(a, b) >= near - SNAP_MARGIN
-                   for st in known if st[2] != tn for b in pagematch.spellings(st[2]) for a in said)
+                   for st in known if st[2] != tn and not twin_names(st, typed[2:], towns)
+                   for b in pagematch.spellings(st[2]) for a in said)
 
 
 def cross_as_mapped(name: frozenset):
@@ -1714,6 +1843,9 @@ class Sources:
                 if col.split()[0] not in have:
                     self.store.db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         self._towns_for = None
+        self._loose: OrderedDict = OrderedDict()     # (clip, incident) -> (digest of what was weighed, the answer)
+        self._loose_env: tuple = ()                  # ... and the lists it was weighed with
+        self._loose_lock = threading.Lock()
         self._seen_cache: tuple = (None, [])        # feed_types_seen: (what it was worked out from, the rows)
         self._acting_logged: tuple | None = None   # (source, label) of the acting primary last logged
         self._started = clock()                    # a row silent since before this: unknown, not bad (on_health)
@@ -1806,7 +1938,7 @@ class Sources:
         if src is not None and not self._streets_loaded:     # the gazetteer's streets, once (snap_street)
             self._streets_loaded = True
             try:
-                set_streets(src())
+                set_streets(src(), getattr(self.cad, "ground_source", None))
             except Exception as e:  # noqa: BLE001 - no street list: no snapping, matching goes on
                 self.log(f"incident sources: street list: {type(e).__name__}")
         set_unit_aliases(self.feed_unit_aliases())
@@ -2040,9 +2172,10 @@ class Sources:
         if len(runs) < 2:
             return False
         disp, d = runs[-1][0], runs[-1][1]
-        pages = [r["first_seen"] for r in self.store.q(
-            "SELECT first_seen FROM source_reports WHERE incident_id = ? AND source = ?", (iid, PAGING))]
-        if len(pages) >= len(runs):
+        rows = self.store.q("SELECT first_seen, data FROM source_reports WHERE incident_id = ? AND source = ?",
+                            (iid, PAGING))
+        pages = [r["first_seen"] for r in rows]
+        if sum(not json.loads(r["data"] or "{}").get("more") for r in rows) >= len(runs):   # (_more_page's: no run's)
             return False
 
         def nearest(p: float) -> float:
@@ -2068,7 +2201,8 @@ class Sources:
         return best, (nears[0] if nears else None)
 
     def match_all(self, source: str, at: float, location: str, units, typ: str = "",
-                  exclude: int | None = None, towns=(), finished: bool = False) -> tuple[dict | None, list[dict]]:
+                  exclude: int | None = None, towns=(), finished: bool = False,
+                  data: dict | None = None) -> tuple[dict | None, list[dict]]:
         """(the open incident this report may attach to, else every one it is possibly the same as, nearest first): see
         the module's "match", "street only" and "misheard". Whether it may attach there is also the caller's (see
         "attach"). One found by "misheard" comes back marked "_misheard": True (its own time window: PAGE_LAG_S).
@@ -2098,6 +2232,7 @@ class Sources:
         bkey = None
         nears: list[tuple[tuple, dict]] = []
         fuzzy: list[tuple[tuple, dict]] = []                 # a misheard street, FUZZY_UNITS shared (heard_place)
+        again: list[dict] = []                               # a call with a page already: this page is more of it
         places = 0
         for inc in rows:
             on = split_units(drop_departments(self._units_of(inc["id"])))
@@ -2109,6 +2244,8 @@ class Sources:
                 same = any(same_marker(hw, h) for h in hws)
             heard = inc["source"] == PAGE_SOURCE and not self._has_feed(inc["id"])   # its location is a page's
             half = here and not same and any(same_place_halved(location, x, source == PAGING, heard) for x in theirs)
+            if source == PAGING and (same or half):          # the page's house number: its "Tower 2" is our TL2
+                common = units_match(tower_ladder(units, data), on)
             # another type: a page's type is a guess (a unit's name, a cross street, a misheard word), so between a page
             # and a feed's incident it never keeps them apart while they share pagematch.UNITS_OTHER apparatus, or one
             # not our own (the feed's type wins after); ours go to every call: two of them may be another call there
@@ -2120,6 +2257,8 @@ class Sources:
                 if not same:
                     continue
                 score = 10 + len(common) if source == PAGING and self._new_run_page(inc["id"], location, at) else -1
+                if score < 0 and source == PAGING and not finished and self._more_page(inc, location, at, units, data):
+                    again.append(inc)
             elif hws:                                        # both on a highway by mile marker (never a misheard street)
                 if same and (both_ways or units and on and not common and not (
                         typ and typ == inc["type"] and abs(inc["created_at"] - at) <= SAME_CALL_S)):
@@ -2187,6 +2326,11 @@ class Sources:
             best = dict(fuzzy[0][1], _misheard=True)
         elif fuzzy:                                          # two equally good (or a better match): a person picks
             nears += fuzzy
+        if best is None and not fuzzy and len(again) == 1 and not any(     # only when no other call there at all
+                i["id"] != again[0]["id"] and any(same_place(location, x) for x in
+                                                  (match_address(i), i["place_address"], i["geo_label"])) for i in rows):
+            best = again[0]
+            data["more"] = True                              # (kept on its report: no run's page, _new_run_page)
         if best is not None:
             return best, []
         if len(street) > 1 and any(street.values()):         # street only, two or more on it: each one noted (#365)
@@ -2225,6 +2369,48 @@ class Sources:
         best = next((g for g in ("num", "weak", "other") if g in got), None)
         return (best, -SAME_CALL_S <= lag <= PAGE_LAG_S) if best else None
 
+    def _more_page(self, inc: dict, location: str, at: float, units, data: dict | None) -> bool:
+        """A further page for a call that has one (inc: a feed's) that says nothing the call hasn't: a numbered address
+        that is the county's exactly, within SAME_CALL_S of its dispatch, its apparatus all on the call (at least one),
+        and no word left over (_more_said). Any other word may be another call there: its own card."""
+        if data is None or not self._has_feed(inc["id"]):
+            return False
+        kp = place_key(location)
+        if kp is None or kp[0] != "addr" or not kp[1] or not self._page_same_call(inc, at, ""):
+            return False
+        on = split_units(drop_departments(self._units_of(inc["id"])))
+        if not units or not all(units_match([u], on) for u in units):
+            return False
+        lines = pagenest.transcript(data.get("lines"))
+        return bool(lines) and not self._more_said(inc, location, data, lines)
+
+    def _more_said(self, inc: dict, location: str, data: dict, lines: list[str]) -> list[str]:
+        """The words of a further page left after what says nothing new: 60 Control's boilerplate, the apparatus, the
+        department's name, the call's address and town, the cross streets, the time and dispatcher number at the end."""
+        addresses = [x for x in (location, match_address(inc), inc["address"]) if x]
+        towns = {_norm(t) for t in [*map(_town, addresses), getattr(self.cad.s, "department", "").split(" F")[0]] if t}
+        crosses = [y for x in (inc["cross_street"], (data.get("f") or {}).get("cross_street"))
+                   for y in re.split(r"\band\b|&|/", _norm(str(x or ""))) if y.strip()]
+        streets = []                                            # (house number or "", name words as said)
+        for x in [*map(street_part, addresses), *crosses]:
+            m = re.match(r"\s*(\d[\d-]*)?\s*(.*?)\s*$", _norm(x))
+            name = re.sub(rf"\s+{SUFFIX}\.?$", "", m.group(2).strip(" .,"))
+            if name:
+                streets.append((m.group(1) or "", name))
+        left: list[str] = []
+        for line in lines:
+            t = pagenest.APPARATUS_SAID.sub(" , ", pagenest._without_units(line, self._is_unit)[0])
+            t = MORE_END.sub(" ", t)
+            for number, name in sorted(streets, key=lambda s: (-len(s[1]), not s[0])):
+                head = rf"(?:\b{re.escape(number)}\b[ ,.]*)*" if number else ""
+                words = " ".join(MORE_DIRECTIONS.get(w, re.escape(w)) for w in name.split())
+                t = re.sub(rf"{head}\b{words}\b(?: {SUFFIX}\b\.?)?", " , ", t)
+            for town in towns:
+                t = re.sub(rf"\b{re.escape(town)}\b(?: fire(?: department| district)?\b)?", " , ", t)
+            t = MORE_PLAIN.sub(" , ", t)
+            left += [w for w in re.findall(r"[a-z0-9]+", t) if w not in MORE_WORDS]
+        return left
+
     @staticmethod
     def _on_street(location: str, at: float, rows) -> dict[int, bool]:
         """Street only (#365): when one side has a street and no house number and the other a numbered address on that
@@ -2240,7 +2426,8 @@ class Sources:
                 continue
             for x in (match_address(inc), inc["place_address"], inc["geo_label"]):
                 s = street_of(x)
-                if s is not None and s[1] == mine[1] and _towns_agree(location, x):
+                if s is not None and _towns_agree(location, x) and (s[1] == mine[1] or (        # (or a twin spelling)
+                        s[1][:2] == mine[1][:2] and _same_street(s[1], mine[1], (_town(location) or _town(x),)))):
                     out[inc["id"]] = out.get(inc["id"], False) or s[0] != mine[0]
         return out
 
@@ -2538,6 +2725,8 @@ class Sources:
                 lag = PAGE_LAG_S if inc is not None and inc.get("_misheard") else SAME_CALL_S
                 if inc is not None and not self._same_call(inc, data, now, lag):
                     inc, similar = None, [inc]               # another call there (one that ended before, an old one)
+                if inc is not None and not self._has_feed(inc["id"]) and self._card_differs(inc, typ, sub, data):
+                    inc, similar = None, [inc]               # a page's card: its words say another emergency
                 if inc is None:                              # the airport alert 60 Control declared on the radio (#369)
                     al = self.alert_incident(ev.source, at, typ, data["location"], sub, heard_aircraft(data))
                     if al is not None and self._same_call(al, data, now, ALERT_WINDOW_S if _is_alert(sub) else SAME_CALL_S):
@@ -2991,9 +3180,20 @@ class Sources:
                 # a subtype the feed's code doesn't contradict (a page's, the feed naming no SUB): kept; a SUB the feed
                 # changed to one that names none of ours clears it (the line below says so)
                 sub, note = inc["subtype"], inc["type_note"]
+            if (typ == "ALARM" and not sub and (not named or prev is None) and inc["type"] == runcards.CO_TYPE
+                    and inc["subtype"] in runcards.CO_SUBTYPES
+                    and (premises := runcards.co_premises(self.page_said(iid)))):
+                sub, note = premises, ""     # a CO page's place, kept under a bare alarm as its CO alarm subtype was
             differs = bool(typ) and (typ, sub) != (inc["type"], inc["subtype"])
+            if auth and typ and not differs and prev is None and not created and "type" not in hand:
+                # its first word on a card a second reading had typed: the phones are told now
+                worse_mod.apply(self.cad, inc, worse_mod.type_steps(typ, sub), "county", label)
             if auth and differs and "type" in hand:
                 notes.append((now, f"{label}: type {new['type']} (kept the type set by hand)"))
+                if not created and new["type"] != old["type"]:      # worse: said, the type still the person's
+                    had = worse_mod.type_steps(*self.feed_type(old, label)[:2]) if prev and old["type"] else {}
+                    worse_mod.apply(self.cad, inc, {k: v for k, v in worse_mod.type_steps(typ, sub).items() if k not in had},
+                                    "county", label)
             elif not created and new["type"] != old["type"]:
                 notes.append((now, f"{pre}: type {new['type']}"))
             if auth and differs and "type" not in hand:
@@ -3067,7 +3267,7 @@ class Sources:
             notes.append((now, f"{pre}: {'closed' if new['closed'] else 'reopened'}"))
         if fields and inc["status"] in OPEN:
             try:
-                self.store.update_incident(iid, fields, operator=label, log=False)
+                self.store.update_incident(iid, fields, operator=label, log=False, by="county", announce=not created)
                 if "address" in fields:
                     self._fed_address(iid)
             except Exception as e:  # noqa: BLE001 - a field the lists refuse: the timeline still says it
@@ -3125,6 +3325,12 @@ class Sources:
                 break
         self._seen_cache = (key, out)
         return [dict(r) for r in out]
+
+    def page_said(self, iid: int) -> str:
+        """The words of the pages on an incident."""
+        return " . ".join(x for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source = ?",
+                                                  (iid, PAGING))
+                          for x in pagenest.transcript(json.loads(r["data"] or "{}").get("lines")))
 
     def _comment_type(self, comments, label: str) -> tuple[str, str, str]:
         """(TYPE, SUBTYPE, note) from a feed's comment that is a type line (dispatch_lines: "~GENERAL FIRE ALARM")
@@ -3194,6 +3400,9 @@ class Sources:
                     "gone_at IS NULL AND NOT json_extract(data, '$.closed') AND "
                     "json_extract(data, '$.times.in_service') IS NULL", (iid, PAGING)):
                 auto.on_gone(iid, now, label)                # no live run of it still listed: a person closes it
+        rel, at = getattr(auto, "rel", None), d.get("at")    # a unit these calls' unchanged reports still leave out
+        if rel is not None and isinstance(at, (int, float)) and not isinstance(at, bool):
+            rel.still_listed(src, sorted(listed), float(at))
         return n
 
     # -- the paging decoder -------------------------------------------------------------------------------------------
@@ -3207,17 +3416,21 @@ class Sources:
         open county call's and the first is no open incident's. 60 Control says the address twice, and speech-to-text may
         garble one of them. Two readings of one address only: said in the same page, on a like street or with the same
         number. The county's number exactly, the same kind of call, and every rule a join has (match_all or the score's
-        "strong", the time window, the veto); two calls it could be: as read."""
+        "strong", the time window, the veto); two calls it could be: as read.
+        A corner read as the address: the number the words say on one of its streets ("1212 Sample Road", also
+        doubled), by the same rules, and never a call in a town the page's tones aren't for."""
         kp = place_key(location)
-        if kp is None or kp[0] != "addr" or not kp[1]:
+        corner = kp is not None and kp[0] == "x"
+        if not corner and (kp is None or kp[0] != "addr" or not kp[1]):
             return location
         others = []
         for line in pagenest.transcript(data.get("lines")):
             said = addresses(line)
-            if any(same_place(location, x) for x in said):
+            if corner or any(same_place(location, x) for x in said):
                 others += [x for x in said if not same_place(location, x)]
         others = [x for x in dict.fromkeys(others) if (k := place_key(x)) is not None and k[0] == "addr"
-                  and (k[1] == kp[1] or self._like_street(k[4], kp[4]))]
+                  and (any(self._like_street(k[4], st[2]) for st in kp[1]) if corner
+                       else k[1] == kp[1] or self._like_street(k[4], kp[4]))]
         if not others:
             return location
         for inc in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
@@ -3228,14 +3441,20 @@ class Sources:
         found = {}
         for x in others:
             rec = dict(data, location=x, units=list(units or []), at=at)
-            inc, _ = self.match_all(PAGING, at, x, units, typ, exclude=exclude, towns=data.get("towns") or ())
+            inc, _ = self.match_all(PAGING, at, x, units, typ, exclude=exclude, towns=data.get("towns") or (), data=rec)
             if inc is None or not self._has_feed(inc["id"]):
                 ev = self.page_feed(at, x, rec, exclude=exclude)
                 inc = ev.inc if ev is not None and ev.decision == "strong" else None
             if inc is None or not self._page_same_call(inc, at, typ) or self._vetoed(inc, x, rec):
                 continue
-            best = self._best_feed(inc["id"])
-            if self._number_fit_of(inc, json.loads(best["data"] or "{}"), x) == "exact" and self._kind_fits(inc, typ):
+            d = json.loads(self._best_feed(inc["id"])["data"] or "{}")
+            fits = ("exact", "doubled") if corner else ("exact",)
+            raw = str(d.get("location") or "")               # not read as the page's address: never another town's call
+            town = _town(raw) or _town(match_address(inc)) or _town(inc["address"] or "")
+            ours = {str(t).lower() for t in data.get("towns") or ()}
+            if corner and town and ours and town not in ours:
+                continue
+            if self._number_fit_of(inc, d, x) in fits and self._kind_fits(inc, typ):
                 found.setdefault(inc["id"], x)
         return next(iter(found.values())) if len(found) == 1 else location
 
@@ -3252,17 +3471,17 @@ class Sources:
             known = self.page_incident(data.get("pages") or ())
             if known is not None:                            # this very page is on an incident already (its monitor
                 return "attached", known                     # incident gone: a restart, a failover, an hour later)
-            typ = str((data.get("f") or {}).get("type") or "")
+            typ = page_kind(data)[0]
             location = rec["location"] = self._reading(at, location, units, typ, data)
-            inc, similar = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or ())
+            inc, similar = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), data=rec)
             open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
                 inc, similar = None, [inc]                   # another call there: the page's own incident, noted
             if inc is not None and self._has_feed(inc["id"]) and self._vetoed(inc, location, rec):
                 inc, similar = None, [inc]                   # another business, another town, mutual aid: noted
             if not (inc is not None and self._has_feed(inc["id"])):
-                al = self.alert_incident(PAGING, at, typ, location,      # the alert level declared on the radio (#369)
-                                         str((data.get("f") or {}).get("subtype") or ""), heard_aircraft(data))
+                al = self.alert_incident(PAGING, at, str((data.get("f") or {}).get("type") or ""), location,  # the alert
+                                         str((data.get("f") or {}).get("subtype") or ""), heard_aircraft(data))   # (#369)
                 if al is not None:
                     self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec, incident_id=al["id"])
                     self._page_attached(al, rec)
@@ -3382,7 +3601,7 @@ class Sources:
         if any(place_key(x) is not None and (same_place(location, x) or same_place_halved(location, x, True, False))
                for r in rows if r["id"] != exclude for x in (match_address(r), r["place_address"], r["geo_label"])):
             return None                                      # another call at this place, still open: the card
-        inc, _ = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), finished=True)
+        inc, _ = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), finished=True, data=data)
         if inc is None or inc.get("_misheard") or not self._has_feed(inc["id"]):
             return None
         places = [*(match_address(inc), inc["place_address"], inc["geo_label"]), *self._feed_locations(inc["id"])]
@@ -3480,16 +3699,16 @@ class Sources:
             own = self.store.incident(iid)
             if rep is None or rep["incident_id"] != iid or own["status"] != "queued" or self._has_feed(iid):
                 return "own", None
-            typ = str((data.get("f") or {}).get("type") or "")
+            typ = page_kind(data)[0]
             location = rec["location"] = self._reading(at, location, units, typ, data, exclude=iid)
-            inc, similar = self.match_all(PAGING, at, location, units, typ, exclude=iid, towns=data.get("towns") or ())
+            inc, similar = self.match_all(PAGING, at, location, units, typ, exclude=iid, towns=data.get("towns") or (), data=rec)
             open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
                 inc, similar = None, [inc]
             if inc is not None and self._has_feed(inc["id"]) and self._vetoed(inc, location, rec):
                 inc, similar = None, [inc]
             if not (inc is not None and self._has_feed(inc["id"])):
-                al = self.alert_incident(PAGING, at, typ, location,      # the alert level declared on the radio (#369)
+                al = self.alert_incident(PAGING, at, str((data.get("f") or {}).get("type") or ""), location,   # (#369)
                                          str((data.get("f") or {}).get("subtype") or ""), heard_aircraft(data))
                 if al is not None and al["id"] != iid:
                     inc = al
@@ -3552,15 +3771,18 @@ class Sources:
                 if any(self._noted(p["id"], o) for o in others):
                     continue                                 # possibly another open call: a person decides
                 d = json.loads(rep["data"] or "{}")
-                typ = str((d.get("f") or {}).get("type") or p["type"] or "")
+                raw_typ = str((d.get("f") or {}).get("type") or p["type"] or "")
+                typ = page_kind(d)[0] if d.get("f") else raw_typ
                 where = self._reading(rep["first_seen"], d.get("location") or match_address(p), d.get("units") or [], typ, d,
                                       exclude=p["id"])
                 best, _ = self.match_all(PAGING, rep["first_seen"], where, d.get("units") or [], typ,
-                                         exclude=p["id"], towns=d.get("towns") or ())
-                if best is not None and best["id"] == iid and self._page_same_call(best, rep["first_seen"], typ):
+                                         exclude=p["id"], towns=d.get("towns") or (), data=d)
+                if best is not None and best["id"] == iid and self._page_same_call(best, rep["first_seen"], typ) \
+                        and not self._evidence(best, json.loads(self._best_feed(iid)["data"] or "{}"), where,
+                                               d, cross=False).emergency:
                     out.append(p)
                 elif inc["source"] == ALERT_SOURCE:          # the airport alert level's incident (#369): as page() joins it
-                    al = self.alert_incident(PAGING, rep["first_seen"], typ, d.get("location") or match_address(p),
+                    al = self.alert_incident(PAGING, rep["first_seen"], raw_typ, d.get("location") or match_address(p),
                                              str((d.get("f") or {}).get("subtype") or p["subtype"] or ""),
                                              heard_aircraft(d) or str(p.get("acft_type") or ""))
                     if al is not None and al["id"] == iid:
@@ -3700,7 +3922,13 @@ class Sources:
         r = self._best_feed(inc["id"])
         if r is None:
             return False
-        e = self._evidence(inc, json.loads(r["data"] or "{}"), location, rec, cross=False)
+        return self._says_another(self._evidence(inc, json.loads(r["data"] or "{}"), location, rec, cross=False))
+
+    @staticmethod
+    def _says_another(e: pagematch.Evidence) -> bool:
+        """_vetoed's rules on the evidence already weighed."""
+        if e.emergency:
+            return True                                      # units alone, and another emergency said
         # mutual aid: never over our own number, nor when the county lists a unit the page names (it may keep the
         # other town's type when it adds ours)
         if e.town == "differ" and not (e.town_ours and e._own_number()) and not (
@@ -3745,7 +3973,8 @@ class Sources:
             #                                                  town, or a border street's other side (_town_near)
         where_t = tuple(dict.fromkeys(t for t in (_town(location), *towns, *(_town(x) for x in theirs)) if t))
         mapped = [{st for _, st, _ in STREETS.get(str(t).lower(), ())} for t in where_t or STREETS]
-        on = [kt for kt in mine if pagematch.exact_street(kp[2:], kt[2:], mapped)]
+        on = [kt for kt in mine
+              if pagematch.exact_street(kp[2:], kt[2:], mapped, twin_names(kp[2:], kt[2:], where_t))]
         if on:
             e.street = "same"
         else:
@@ -3785,10 +4014,13 @@ class Sources:
             mine_x = {y for y in map(cross_as_mapped, mine_x) if y} if feed_x else mine_x   # as the map spells
             if feed_x and mine_x:                                                          # them; near none: garbled
                 e.cross = "match" if mine_x & feed_x else "differ"
-        pf, ff = pagematch.families(f.get("type") or "", f.get("subtype") or ""), pagematch.families(inc["type"], inc["subtype"])
+        pf, ff = pagematch.families(*page_kind(data)), pagematch.families(inc["type"], inc["subtype"])
         if pf and ff:
             e.family = "same" if pf & ff else "differ"
-        mu = split_units(drop_departments(data.get("units") or []))
+        heard = data.get("units") or []
+        if e.number in pagematch.PLACE_NUMBER:
+            heard = tower_ladder(heard, data)
+        mu = split_units(drop_departments(heard))
         fu = split_units(drop_departments(self._units_of(inc["id"])))
         if mu and fu:
             common = units_match(mu, fu)                     # differ: one building, two calls; own: only ours shared
@@ -3796,6 +4028,8 @@ class Sources:
             mine_u = {_unit(x) for x in mu if _unit(x)}             # each of the page's apparatus once ("E61" and
             e.shared = sum(1 for u in mine_u if units_match([u], fu))   # a bare "61" on the feed: one engine)
             e.page_units = len(mine_u)
+        if e.shared >= pagematch.UNITS_MIN and not e._the_place():     # (the units would be what carries it)
+            e.emergency = pagenest.another_call(data.get("lines"), inc["type"], inc["subtype"])
         return e
 
     WHO = {"fire", "department", "departments", "fd", "police", "pd", "ambulance", "ems", "volunteer", "vac"}
@@ -4261,6 +4495,23 @@ class Sources:
         return self._number_fit_of(inc, d, location) in ("exact", "doubled", "range", "misread") and \
             any(self._like_street(kp[4], x) for x in self._call_streets(inc, d))
 
+    def _card_differs(self, card: dict, typ: str, sub: str, data: dict) -> bool:
+        """A county event about to take a page's card without saying its house number, on the units they share: not
+        when the page's words are plainly another call's (pagenest.another_call)."""
+        r = self.store.one("SELECT data FROM source_reports WHERE incident_id = ? AND source = ?", (card["id"], PAGING))
+        if r is None:
+            return False
+        rec = json.loads(r["data"] or "{}")
+        said, typed = rec.get("location") or "", self._match_location(data["location"], data)
+        if same_place(said, typed) or same_place_halved(said, typed, True, False):
+            return False
+        if len(units_match(rec.get("units") or [], data["units"])) < pagematch.UNITS_MIN:
+            return False
+        place = location_extras(str(data.get("location") or ""))[1]
+        if place and pagematch.says_name(pagematch.name_words(self._page_words_said(rec)), place):
+            return False                                     # the place named: not the units alone
+        return pagenest.another_call(rec.get("lines"), typ, sub)
+
     def _words_against(self, inc: dict, d: dict, location: str, rec: dict) -> str:
         """What the page's words say against this county call ('' nothing): no transcript; an emergency word its type
         does not cover; a repeat naming another address; and on a weak tie, no phrase of its own kind of call."""
@@ -4285,14 +4536,63 @@ class Sources:
             if (k[1] and self._number_fit_of(inc, d, said) not in ("exact", "doubled", "range", "misread")) \
                     or not any(self._like_street(k[4], x) for x in call):
                 return "another address"
-        if pagenest.emergency(text, inc["type"], inc["subtype"], self._is_unit, known):
+        units = self._units_tie(inc, d, location, rec)
+        also, said = (), text
+        if units:
+            said = self._without_department(text, rec.get("towns") or ())
+            if inc["type"] == "RESCUE":                      # a person down, and EMS asked for: the rescue's own words
+                said = re.sub(r"[^.,;:]+", lambda m: PAIN.sub(" ", m[0]) if PERSON_DOWN.search(m[0]) else m[0],
+                              _norm(said))
+                also, said = ("down",), ASKS_EMS.sub(" , ", PERSON_DOWN.sub(" down ", said))
+        if pagenest.emergency(said, inc["type"], inc["subtype"], self._is_unit, known, also):
             return "an emergency word"
-        if not self._strong_tie(inc, d, location):
+        if not units and not self._strong_tie(inc, d, location):
             raw = str(d.get("location") or "")
             names = [x for x in (inc["place"] or "", location_extras(raw)[1] if raw else "") if x]
             if not pagenest.explained(text, inc["type"], inc["subtype"], self._is_unit, known, names)[0]:
                 return "words not this call's"
         return ""
+
+    def _units_tie(self, inc: dict, d: dict, location: str, rec: dict) -> bool:
+        """The county gives the call no street at all ("@SAMPLE BRIDGE"), the page no house number, every unit the page
+        names (UNITS_OTHER at least) is on the call, and the page says a word of the call's place or line name: then the
+        units tie them (nested, never joined)."""
+        kp = place_key(location)
+        if self._call_streets(inc, d) or (kp is not None and kp[0] == "addr" and kp[1]):
+            return False
+        mine = {_unit(x) for x in split_units(drop_departments(rec.get("units") or [])) if _unit(x)}
+        theirs = split_units(drop_departments(self._units_of(inc["id"])))
+        return len(mine) >= pagematch.UNITS_OTHER and all(units_match([u], theirs) for u in mine) \
+            and self._says_the_name(inc, d, location, rec)
+
+    def _says_the_name(self, inc: dict, d: dict, location: str, rec: dict) -> bool:
+        """The page says a word of the county call's place or line name ("Signal"), or the words its abbreviation
+        stands for ("SLRR": "Sample Line Rail Road"). A town's, a department's or the page's own street's word is none."""
+        raw = str(d.get("location") or "")
+        name = " ".join([raw.split("@", 1)[-1], inc["place"] or ""]).lower().replace("_", " ")
+        kp = place_key(location)
+        street = {*kp[4], kp[3]} if kp is not None and kp[0] == "addr" else set()
+        said = _norm(TOWNS_SAID.sub(" , ", _norm(self._page_words_said(rec))))
+        words = set(re.findall(r"[a-z]+", said))
+        initials = ["".join(w[0] for w in phrase.split())
+                    for phrase in re.split(r"[.,;:]", said.replace("railroad", "rail road"))]
+        return any((len(w) >= 4 and self._names_a_place(w, street))
+                   and (w in words or any(w in x for x in initials)) for w in re.findall(r"[a-z]+", name))
+
+    @staticmethod
+    def _without_department(text: str, towns) -> str:
+        """The page's words without one of its tones' own departments ("Port Chester EMS,"), the town's name run together
+        or a letter off ("Rybrook Fire," for Rye Brook): no fire, no EMS call. Only where the name ends its phrase."""
+        names = {re.sub(r"[^a-z]", "", str(t).lower()) for t in towns}
+
+        def drop(m) -> str:
+            words = m.group(1).split()
+            for i in range(len(words)):                      # the last word, or the last two
+                said = "".join(words[i:])
+                if any(said == n or pagematch.one_edit(said, n) for n in names):
+                    return " ".join(words[:i]) + " ,"
+            return m.group(0)
+        return re.sub(r"\b((?:[a-z]+ )?[a-z]+) (?:fire|ems)(?=\s*(?:[,.;:]|$))", drop, _norm(text))
 
     def _nest_tie(self, inc: dict, d: dict, location: str, rec: dict) -> str:
         """What ties the page to THIS county call ('' nothing: never nested, whatever else is open)."""
@@ -4329,6 +4629,8 @@ class Sources:
         street = {w for x in theirs for w in x}
         if any(n and self._names_a_place(n, street) and pagematch.says_name(words, n) for n in names):
             return "the place named"
+        if self._units_tie(inc, d, location, rec):
+            return "the units dispatched"
         return ""
 
     def _nest_different(self, inc: dict, d: dict, location: str, rec: dict) -> str:
@@ -4349,7 +4651,8 @@ class Sources:
             town = "differ"                                  # the call is in a town the page's tones aren't for
         text = self._page_words_said(rec)
         other_street = False
-        if kp is not None and kp[0] == "addr" and not e.street:   # a street of ours, spelled right, that isn't the county's
+        # a street of ours, spelled right, that isn't the county's (none to differ from on a call tied by its units)
+        if kp is not None and kp[0] == "addr" and not e.street and not self._units_tie(inc, d, location, rec):
             where = tuple(dict.fromkeys(str(t).lower() for t in (_town(location), *ours, ft) if t))
             if any(st[2] == kp[4] and st[1] == kp[3] and _fits(kp[2:], st) for t in where for _, st, _ in STREETS.get(t, ())):
                 other_street = True
@@ -4360,10 +4663,10 @@ class Sources:
         hw = highway(location)
         hws = [h for h in map(highway, [match_address(inc), raw, *self._feed_locations(inc["id"])]) if h is not None]
         marker = "far" if hw is not None and hws and not any(near_marker(hw, h) for h in hws) else ""
-        pf, ff = pagematch.families(f.get("type") or "", f.get("subtype") or ""), pagematch.families(inc["type"], inc["subtype"])
+        pf, ff = pagematch.families(*page_kind(rec)), pagematch.families(inc["type"], inc["subtype"])
         if pf == {"rescue"} and pagenest.rescue_is_a_unit(text, self._is_unit):
             pf = frozenset()                                 # "Rescue 41" is a rig, not a rescue
-        kind = str(f.get("type") or "").upper() == "AIRPORT" or bool(pf and ff and not pf & ff)
+        kind = page_kind(rec)[0].upper() == "AIRPORT" or bool(pf and ff and not pf & ff)
         business = bool(e.other_place) or self._vetoed(inc, location, rec) or self._other_business(inc, d, location, rec)
         return pagenest.different(kind=kind, business=business, number=fit, street=bool(e.street), town=town, mutual=mutual,
                                   second=pagenest.second_alarm(text), far=far, marker=marker, other_street=other_street)
@@ -4549,6 +4852,12 @@ class Sources:
                 self.store._event(db, card, "feed", f"Merge into {_ref(t)} undone{by}: on its own again", operator or "", at=now)
                 self.store._event(db, t["id"], "feed", f"Page card {_ref(c)} taken back out{by}", operator or "", at=now)
             self._pop(card, pagenest.SEPARATED)              # undone: a person says two calls
+            try:
+                worse_mod.unmerge(self.cad, t["id"], card)
+            except FencedWrite:
+                raise
+            except Exception as e:  # noqa: BLE001 - the undo stands whatever this does
+                self.log(f"incident sources: event {t['id']} worse not undone: {type(e).__name__}")
             self.log(f"incident sources: page event {card} merge into event {t['id']} undone")
             try:                                             # last, and its own: it never leaves an undo half done
                 self._page_urgency_undone(t["id"], c, m["ref"])
@@ -4634,6 +4943,193 @@ class Sources:
                                        "LIMIT 1", (t["id"],)) is None     # ... a call once closed takes nothing back
                     and self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND source = ? LIMIT 1",
                                        (t["id"], PAGING)) is None)
+
+    def call_pages(self, ids: list[int]) -> dict[int, list[dict]]:
+        """{incident id: its 60 Control pages, oldest first} for those of `ids` that have one (#1271), as the console
+        shows them on the call: the clips linked to it (opened by one, or attached or merged into it), and the clips of
+        each page card shown inside it as "Same call?" (merge_state's own rule). {at, type, channel, text, opened,
+        nested, incident_id (a nested one's own card)}. The words are as heard: the caller scrubs them."""
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        inside: dict[int, int] = {}                          # a nested page's card -> the call it is shown in
+        cards = []
+        for r in self.store.q(f"SELECT DISTINCT card_id FROM page_merges WHERE nested = 1 AND into_id IN ({marks})",
+                              list(ids)):
+            try:
+                card = self.store.incident(r["card_id"])
+                self.merge_state([card])                     # (one at a time: a report that can't be read, its alone)
+            except CadError:
+                continue
+            except Exception as e:  # noqa: BLE001 - that card only
+                self.log(f"incident sources: call pages: {errkind(e)}")
+                continue
+            cards.append(card)
+        for c in cards:
+            into = (c.get("nested_in") or {}).get("into")
+            if into in ids:
+                inside[c["id"]] = into
+        rows = self.cad.comms.page_rows([*ids, *inside])
+        if not rows:
+            return {}
+        holders = sorted({r["incident_id"] for r in rows})
+        marks = ",".join("?" * len(holders))
+        heard: dict[str, str] = {}                           # clip -> the kind of call its page said
+        first: dict[int, set] = {}                           # call -> the clips of the page that made it
+        reported: dict[int, set] = {}                        # event -> the clips its paging reports hold
+        made = {r["id"]: r["source_ref"] for r in self.store.q(
+            f"SELECT id, source_ref FROM incidents WHERE source = ? AND id IN ({marks})", (PAGE_SOURCE, *holders))}
+        for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE +source = ? AND incident_id IN "
+                              f"({marks}) ORDER BY first_seen", (PAGING, *holders)):
+            try:
+                d = json.loads(r["data"] or "{}")
+                said = str((d.get("f") or {}).get("type") or "") if d.get("type_heard") not in ("", None, "Unknown") else ""
+                clips = [str(x) for x in d.get("pages") or ()]
+            except (ValueError, TypeError, AttributeError) as e:     # that report only: its clips by their links
+                self.log(f"incident sources: call pages: report: {errkind(e)}")
+                continue
+            for x in clips:
+                heard[x] = said or heard.get(x, "")
+            reported.setdefault(r["incident_id"], set()).update(clips)
+            if made.get(r["incident_id"]) and d.get("ref") == made[r["incident_id"]]:
+                first[r["incident_id"]] = set(clips)
+
+        def its_own(r) -> bool:                              # put on it as a page, or by a person, or in its report
+            return r["why"] in ("page", "manual") or r["id"] in reported.get(r["incident_id"], ())
+
+        # linked some other way only (the words named its address), on the call or on a card inside it: listed only
+        # when it can be told to be this call's page (_loose_page_fits), never when it is another event's page
+        loose = {r["id"]: r["start"] for r in rows if not its_own(r)}
+        elsewhere: dict[str, set] = {}
+        if loose:
+            given, timed = json.dumps(list(loose)), json.dumps(list(loose.items()))
+            sql = ("SELECT traffic_id AS clip, incident_id FROM radio_links WHERE why = 'page' AND traffic_id IN "
+                   "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM json_each(?) c CROSS "
+                   "JOIN source_reports s {index} ON s.source = 'paging' AND s.first_seen BETWEEN "
+                   "json_extract(c.value, '$[1]') - ? AND json_extract(c.value, '$[1]') + ? CROSS JOIN "
+                   "json_each(CASE WHEN json_valid(s.data) THEN s.data ELSE '{{}}' END, '$.pages') j WHERE "
+                   "s.incident_id IS NOT NULL AND j.value = json_extract(c.value, '$[0]')")
+            args = (given, timed, PAGE_REPORT_S, PAGE_REPORT_S)
+            try:                                             # (only the reports of that clip's own time, by index)
+                found = self.store.q(sql.format(index="INDEXED BY source_reports_paged"), args)
+            except sqlite3.OperationalError as e:            # no such index: slower, the same answer
+                self.log(f"incident sources: call pages: {errkind(e)}")
+                found = self.store.q(sql.format(index=""), args)
+            for r in found:
+                elsewhere.setdefault(str(r["clip"]), set()).add(r["incident_id"])
+
+        own: dict[int, set] = {}                             # incident -> our tones' names on its own pages
+        for r in rows:
+            if its_own(r):
+                own.setdefault(r["incident_id"], set()).update(self._our_tones(r["tones"]))
+        holding: dict = {}                                   # what the weighing reads, read once a build
+
+        def listed(r, call: int) -> bool:
+            if its_own(r):
+                return True
+            if elsewhere.get(r["id"], set()) - {call, r["incident_id"]}:
+                return False
+            try:
+                return self._loose_page_fits(r, rows, own.get(r["incident_id"], set()), holding)
+            except Exception as e:  # noqa: BLE001 - it can't be told: left out, the others listed
+                self.log(f"incident sources: call pages: {errkind(e)}")
+                return False
+
+        def rank(r) -> int:                                  # which of two links of one clip is told
+            return 1 if r["incident_id"] in inside else 0 if its_own(r) else 2
+
+        out: dict[int, list] = {}
+        seen: set = set()
+        for r in sorted(rows, key=lambda r: (rank(r), r["start"], r["id"])):
+            card = r["incident_id"] if r["incident_id"] in inside else None
+            call = inside.get(r["incident_id"], r["incident_id"])
+            if (call, r["id"]) in seen or not listed(r, call):
+                continue
+            seen.add((call, r["id"]))
+            out.setdefault(call, []).append({
+                "at": r["start"], "type": heard.get(r["id"], ""), "channel": r.get("channel") or "",
+                "text": r.get("fixed_text") or r.get("text") or "", "opened": False, "nested": card is not None,
+                "incident_id": card, "clip": r["id"]})
+        for call, pages in out.items():
+            pages.sort(key=lambda p: (p["at"], p["clip"]))
+            opener = next((p for p in pages if not p["nested"] and p["clip"] in first.get(call, ())), None)
+            if opener is not None:
+                opener["opened"] = True
+            for p in pages:
+                del p["clip"]
+        return out
+
+    @staticmethod
+    def _our_tones(tones: list[dict]) -> list[str]:
+        """The names of our departments a page's tones carry (an earlier page's in the same recording aside)."""
+        return sorted({str(n) for t in tones if t.get("ours") and not t.get("other_page") for n in t.get("names") or ()})
+
+    def _loose_page_fits(self, r: dict, rows: list[dict], own: set, holding: dict) -> bool:
+        """A page row (comms.page_rows) on an incident by its words alone: is it that incident's page? As paging
+        decides it: ours is by the tones only (#80), and another town is another call (_vetoed; the tones' towns:
+        _nest_different). Our tones: unless its words say another call. Tones nobody named: only when its words put
+        it in the call's own town. No tones: talk, not a page. The voice half of our tones-only page on the incident
+        (app.py SPLIT_PAGE_S) is our page. own: our tones' names on the incident's own pages (a repeat with those,
+        saying no town, is one of them, wherever the call is). The weighing is kept (_weigh)."""
+        iid = r["incident_id"]
+        ours = r["page"] == "ours"
+        tones = r["tones"]
+        if not ours:
+            half = next((h for h in rows if h["incident_id"] == iid and h["why"] == "page" and h["page"] == "ours"
+                         and h["status"] == "no_voice" and h["channel"] == r["channel"]
+                         and 0 <= r["start"] - h["end"] < SPLIT_PAGE_S), None)
+            if half is not None:
+                ours, tones = True, half["tones"]
+            elif r["page"] != "unknown":
+                return False
+        if None not in holding:                              # (once a build, not a clip: it reads files and Settings)
+            self._towns()
+            fn = getattr(getattr(self.cad, "settings", None), "places_rev", None)
+            holding[None] = env = (self.cad.lists, STREETS, TOWNS, fn() if fn is not None else "")
+            with self._loose_lock:
+                if env != self._loose_env:
+                    self._loose.clear()
+                    self._loose_env = env
+        env = holding[None]
+        if iid not in holding:
+            best = self._best_feed(iid)
+            inc, feed = self.store.incident(iid), (best["data"] if best else "") or "{}"
+            holding[iid] = inc, feed, repr((sorted(inc.items()), feed, sorted(own))).encode()
+        inc, feed, call = holding[iid]
+        text = r.get("fixed_text") or r.get("text") or ""
+        names = self._our_tones(tones) if ours else []
+        key = (r["id"], iid)
+        said = hashlib.blake2b(call + repr((text, ours, names)).encode(), digest_size=16).digest()
+        with self._loose_lock:
+            kept = self._loose.get(key)
+            if kept is not None and kept[0] == said:
+                self._loose.move_to_end(key)
+                return kept[1]
+        fits = self._weigh(inc, json.loads(feed), text, ours, names, own)
+        with self._loose_lock:
+            if env == self._loose_env:
+                self._loose[key] = said, fits
+                self._loose.move_to_end(key)
+                while len(self._loose) > LOOSE_CACHE:
+                    self._loose.popitem(last=False)
+        return fits
+
+    def _weigh(self, inc: dict, d: dict, text: str, ours: bool, names: list[str], own: set) -> bool:
+        """_loose_page_fits' weighing of one clip's words and tones against one incident and its feed's data."""
+        location = parse(text).location or ""
+        towns = self.cad._page_towns(SimpleNamespace(tone_departments=names)) if names else ()
+        rec = {"lines": [text], "towns": list(towns), "units": [], "f": {}}
+        if self._says_another(self._evidence(inc, d, location, rec, cross=False)):
+            return False
+        ft = _town(str(d.get("location") or "")) or _town(match_address(inc)) or _town(inc["address"] or "")
+        said = {*self._said_towns(text, [*towns, *([ft] if ft else [])])[0],
+                *([_town(location)] if _town(location) else [])}
+        if not ours:
+            return bool(ft) and said == {ft}
+        mine = {str(t).lower() for t in towns}
+        if not (ft and mine and ft not in mine and ft not in said):
+            return True
+        return not said and bool(own & set(names))       # a town our tones aren't for, unsaid: as the call's own page
 
     def merge_state(self, incs: list[dict]) -> None:
         """Each page card's merge (decorate): merge_offer {into, ref, address, why} on a queued one the score offered
@@ -4744,7 +5240,7 @@ class Sources:
         self._settle_err = err
 
     def _expire(self) -> None:
-        """Non-emergency events past their Until closed (Cad.expire_until, from the stored until_at: nothing in memory)."""
+        """Notices past their Until closed (Cad.expire_until, from the stored until_at: nothing in memory)."""
         fn = getattr(self.cad, "expire_until", None)
         if fn is None:
             return
