@@ -1844,7 +1844,7 @@ class Store:
             worse_mod.seen(db, iid, had, now)             # what it was before counts as said
             if unheard and retyped:
                 worse_mod.unheard(db, iid, t, s, now)
-            if retyped and announce and not by and inc["type"]:
+            if retyped and announce and not by and inc["type"] and worse_mod.corrects(db, inc, t, s):
                 worse_mod.corrected(db, iid, now)         # a person put it right
             # decided and written in this one transaction: two hubs, or two threads, never both
             found = {**(worse_mod.type_steps(t, s) if retyped and may else {}), **(worse or {})}

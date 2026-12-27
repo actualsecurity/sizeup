@@ -17,6 +17,7 @@ from tests.test_opchannel import ROWS
 from tests.test_street_twins import gaz  # noqa: F401 (a fixture)
 from tests.test_incident_sources import T0, Rig
 from tests.test_push import ARN, FakeSns, SignIn, no_street_lists  # noqa: F401 (a fixture)
+from tests.test_settings_no_redraw import Site
 from tests.test_push_merges import Phones
 
 AT = "12 EXAMPLE AVE"
@@ -608,3 +609,57 @@ def test_a_further_page_joined_as_saying_nothing_new_never_sounds(tmp_path, gaz)
     say(rig, phones, twins.MORE, 290, "p2", fresh=True)
     assert [i["id"] for i in twins.open_incidents(rig)] == [a]
     assert len(sounds(phones)) == before and now_lines(rig, a) == []
+
+
+# -- another call's stand-by and relocation pages, a subtype picked, the page table's rows ------------------------------
+
+@pytest.mark.parametrize("words", [
+    "stand by at your headquarters, units operating at a structure fire", "stand by in your quarters for a working fire",
+    "respond to headquarters and stand by, units are at a structure fire",
+    "relocate to headquarters while units are operating at a house fire",
+    "all members report to quarters, stand by during the building fire",
+])
+@pytest.mark.parametrize("typ", ["INVEST/CO-NO", ""])
+def test_a_stand_by_page_naming_no_address_neither_sounds_nor_retypes(tmp_path, words, typ):
+    if typ:
+        rig, phones, iid = rig_of(tmp_path, typ=typ)
+        say(rig, phones, CO_PAGE, 20)                                  # our own page first: the monitor joins the next
+    else:
+        rig, phones, iid = untyped(tmp_path)
+    before, count = card(rig, iid), len(sounds(phones))
+    said = f"Port Chester Fire Department, {words}."                      # (no address: it joins the latest call)
+    say(rig, phones, said, 70, "p2")
+    assert (card(rig, iid)["type"], card(rig, iid)["subtype"]) == (before["type"], before["subtype"])
+    assert now_lines(rig, iid) == [] and len(sounds(phones)) == count and len(rig.incidents()) == 1
+
+
+@pytest.mark.parametrize("sub", ["COMM", ""])
+def test_a_subtype_picked_in_the_console_clears_nothing(tmp_path, monkeypatch, sub):
+    site = Site(tmp_path, monkeypatch)
+    try:
+        cad = site.cad
+        iid = cad.store.create_incident(address="12 Example Ave", type="INVEST", subtype="CO-NO", source="CAD feed",
+                                        source_ref="feed:county:S1", status="queued")
+        worse.apply(cad, cad.store.incident(iid), {"fire": "Working fire"}, "radio", "Paging")
+        code, _ = site.j("POST", f"/api/cad/incident/{iid}/accept",      # as cad.js sends both together
+                         {"type": "STRU", "subtype": sub, "operator": "JD"})
+        assert code == 200 and worse.told(cad.store, [iid])[iid]["label"] == "Working fire"
+        assert cad.store.one("SELECT 1 AS x FROM incident_worse_fixed WHERE incident_id = ?", (iid,)) is None
+        code, _ = site.j("POST", f"/api/cad/incident/{iid}", {"type": "ALARM", "subtype": "COMM", "operator": "JD"})
+        assert code == 200 and worse.told(cad.store, [iid]) == {}           # another main type: a correction
+    finally:
+        site.ws.shutdown()
+
+
+def test_a_subtype_edit_that_takes_an_announced_step_away_is_a_correction(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, page("a confirmed gas leak"), 100)
+    rig.cad.update(iid, {"type": "HAZARD", "subtype": "WIRES", "operator": "JD"})
+    assert worse.told(rig.cad.store, [iid]) == {}
+
+
+def test_the_pages_read_are_pruned(tmp_path):
+    rig, phones, iid = rig_of(tmp_path)
+    say(rig, phones, CO_PAGE, 100)
+    say(rig, phones, CO_PAGE, 2000, "p2")
+    assert [r["page_id"] for r in rig.cad.store.q("SELECT page_id FROM incident_worse_pages")] == ["p2"]

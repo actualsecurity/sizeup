@@ -3342,7 +3342,7 @@ class Cad:
                         geo_label=f["geo_label"], geo_alts="")
         elif old["geo_alts"] and alts and old["lat"] is None:     # still unconfirmed: the readings as they stand now
             fill["geo_alts"] = f["geo_alts"]
-        if not old["type"] and typ:                    # the repeat said what it is
+        if not old["type"] and typ and not self._page_elsewhere(inc, old):      # the repeat said what it is
             fill.update(type=typ, subtype=sub, type_note=note)
         kept = [a for a in _readings(old["geo_alts"]) if a.get("second")]    # "Also heard" outlives the page's repeats
         if kept and ("geo_alts" in fill or "address" in fill or "lat" in fill):
@@ -3481,6 +3481,11 @@ class Cad:
                 pass
         self.auto.on_page(iid, list(rec.get("units") or []), rec.get("at") or self.clock())
 
+    @staticmethod
+    def _page_elsewhere(inc, card: dict) -> bool:
+        """The latest page is a stand-by or relocation one that doesn't say this call's address (cad/worse.py)."""
+        return worse_mod.elsewhere((list(getattr(inc, "page_text", None) or []) or [""])[-1], card)
+
     def _page_worse(self, iid: int, inc, f: dict) -> None:
         """A page's words on an open call: announced when they make it worse (cad/worse.py)."""
         try:
@@ -3556,7 +3561,8 @@ class Cad:
                                                                              f.get("geo_label") or "", cur))
             if len(named) == 1:
                 fill = {"subtype": named[0], "type_note": ""}
-        if fill and cur["status"] in ("queued", "pending", "active") and "type" not in self.sources.manual(iid):
+        if fill and cur["status"] in ("queued", "pending", "active") and "type" not in self.sources.manual(iid) \
+                and not self._page_elsewhere(inc, cur):
             try:
                 self.store.update_incident(iid, fill, operator="Paging", log=False, by="radio", announce=False,
                                            unheard=True)
