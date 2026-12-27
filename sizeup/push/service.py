@@ -3,7 +3,8 @@
 The rule: a new call, pre-alert or mayday reaches every phone that should get it, with its sound, or an admin can see
 that it did not. A duplicate is better than a miss.
 
-One thread ("push-watch") looks every TICK_S at what the CAD wrote (sources.py) and compares it with push_alerts:
+One thread ("push-watch") looks at what the CAD wrote (sources.py) and compares it with push_alerts. It is woken by
+the commit itself (the CAD connection's `watch`, sizeup/fence.py), and looks every TICK_S whether woken or not:
 
     a new alert             one outbox row for each phone that may have it
     changed, ended, again   the alert rewritten and its rows queued
@@ -49,11 +50,18 @@ DEFAULT_CHOICES = {"dispatch": "critical", "prealert": "critical", "emergency": 
                    "aircraft": "ordinary", "radio": "off"}
 RADIO_ROLES = {"viewer": "read", "dispatcher": "dispatch", "admin": "app"}   # policy min_role -> the level it needs
 MAX_PHONES = 200
-TICK_S = 1.0
+TICK_S = 1.0                                          # a look at least this often, woken or not
+# woken: the look starts once SETTLE_S has passed with no other commit, SETTLE_MAX_S after the first at the latest, so
+# the several commits of one step (a page's card, then put inside its call) are read as one, and a burst as one
+SETTLE_S = 0.15
+SETTLE_MAX_S = 0.6
 POOL = 16                                             # publishes at once ...
 RESERVED = 8                                          # ... and this many more that only an emergency may use
 BACKOFF_S = (1, 2, 5, 10, 20, 30)                     # then every 30 s, until the alert expires
 UPDATE_MIN_S = 120                                    # a change or ending lives at least this long
+# A silent send waits until this long after the last send with a sound of the same alert to the same phone: Apple keeps
+# only the newest per collapse id for a phone out of reach, so one straight after would take the sound's place
+QUIET_AFTER_LOUD_S = 3.0
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
 KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
@@ -160,6 +168,7 @@ class PushService:
         self._picking = threading.local()
         self._endpoint_lock = threading.RLock()        # a queued delete never removes a registration made since
         self._stop = threading.Event()
+        self._wake = threading.Event()                 # something was committed (wake)
         self._thread: threading.Thread | None = None
         self.problem = ""                              # the last thing that went wrong, for Health
         self.problem_at = 0.0
@@ -190,6 +199,7 @@ class PushService:
         own kind and need no record."""
         if self.on() and alarm["source"] != "adsb":
             self._due.append((self._due_key(alarm["id"], alarm["created_at"]), self.clock()))
+            self.wake()
 
     @staticmethod
     def _due_key(num, created_at) -> str:      # (with its time: a restored CAD gives an alarm's number out again)
@@ -398,6 +408,7 @@ class PushService:
                            "(?, ?, 'dispatch', 1, ?, ?, 'queued', ?)",
                            (alert, device_id, level, now + sources.TTL["prealert"], now))
             row = {"state": "queued", "test": level}
+            self.wake()
         state = {"sending": "queued"}.get(row["state"], row["state"])
         return {"key": key, "level": row["test"], "state": state}
 
@@ -405,11 +416,44 @@ class PushService:
 
     def start(self) -> None:
         if self._thread is None:
+            db = getattr(getattr(self.cad, "store", None), "db", None)
+            if db is not None:
+                db.watch = (sources.WATCHED, self.wake)
             self._thread = threading.Thread(target=self._run, name="push-watch", daemon=True)
             self._thread.start()
 
+    def wake(self) -> None:
+        """Look soon. Called on the writers' threads: it sets an event and nothing else (no lock of push's)."""
+        self._wake.set()
+
+    def _settle(self) -> None:
+        end = time.monotonic() + SETTLE_MAX_S
+        while not self._stop.is_set():
+            self._wake.clear()
+            left = end - time.monotonic()
+            if left <= 0 or not self._wake.wait(min(SETTLE_S, left)):
+                return
+
+    def _wait_s(self) -> float:
+        """Until the next look: TICK_S, or less when a queued send's own time comes first."""
+        try:
+            if self._may_send():
+                now = self.clock()
+                r = self.store.one("SELECT MIN(next_at) AS at FROM push_outbox WHERE state = 'queued' AND next_at > ?",
+                                   (now,))
+                if r and r["at"]:
+                    return min(TICK_S, max(0.05, r["at"] - now))
+        except Exception as e:  # noqa: BLE001 - the tick finds it
+            self._fail(f"watch: {type(e).__name__}")
+        return TICK_S
+
     def _run(self) -> None:
-        while not self._stop.wait(TICK_S):
+        while True:
+            if self._wake.wait(self._wait_s()):
+                self._settle()
+            if self._stop.is_set():
+                return
+            self._wake.clear()                         # before the look: a commit during it means another
             try:
                 self.tick()
             except FencedWrite:
@@ -421,6 +465,7 @@ class PushService:
         """Start nothing new, and give what is in flight a moment to record its answer (daemon threads: a slow SNS
         never holds up the shutdown; the next leader sends again what was not recorded)."""
         self._stop.set()
+        self._wake.set()
         end = time.monotonic() + wait_s
         while self._busy and time.monotonic() < end:
             time.sleep(0.02)
@@ -538,6 +583,28 @@ class PushService:
                        "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id, call) DO UPDATE SET level = MAX(level, "
                        "excluded.level), step = MAX(step, excluded.step), sound_at = MAX(sound_at, excluded.sound_at), "
                        "rev = MAX(rev, excluded.rev)", (device, call, level, step, sound_at, rev, push_id))
+
+    def _loud(self, device: str, call: str, at: float) -> None:
+        """When a send with a sound was last made to this phone of this call (QUIET_AFTER_LOUD_S): only ever later."""
+        self.store.run("UPDATE push_given SET loud_at = MAX(loud_at, ?) WHERE device_id = ? AND call = ?",
+                       (at, device, call))
+
+    def _hold_silent(self, key: tuple[str, str], row: dict, view: dict, now: float) -> bool:
+        """A send with no sound, too soon after one with a sound of the same alert to this phone: queued again for when
+        the time is up, to be decided afresh then (so it goes once, as things stand by then). Under the store's lock."""
+        if payload.phase(view) == "new":
+            return False
+        got = self._given(key[1], key[0])
+        loud = (got or {}).get("loud_at") or 0.0
+        if not 0 <= now - loud < QUIET_AFTER_LOUD_S:       # (a clock set back never holds it longer)
+            return False
+        until = min(loud + QUIET_AFTER_LOUD_S, row["expires"] - 1)         # (and never past its life)
+        if until <= now:
+            return False
+        self.store.run("UPDATE push_outbox SET state = 'queued', next_at = ? WHERE alert = ? AND device_id = ?",
+                       (until, *key))
+        self.wake()                                        # (the watcher waits for that time: _wait_s)
+        return True
 
     @staticmethod
     def _held(a: sources.Alert) -> float:
@@ -665,6 +732,8 @@ class PushService:
                 own = self._given(g["device_id"], into)
                 sound_at = g["sound_at"] if own and own["level"] else max(g["sound_at"], own_reopening)
                 self._give(g["device_id"], into, g["level"], g["step"], sound_at, g["rev"], g["push_id"])
+                if own is None:        # (the survivor takes this one's notification, so its sound is the one to keep)
+                    self._loud(g["device_id"], into, g.get("loud_at") or 0.0)
             devices = {r["device_id"] for r in self.store.q(
                 "SELECT device_id FROM push_outbox WHERE alert = ? UNION SELECT device_id FROM push_given WHERE call = ?",
                 (a.id, a.id))}
@@ -894,6 +963,8 @@ class PushService:
         page = sources.page_on(self.cad, row["alert"]) if row["kind"] == "prealert" and not row["test"] else None
         with self.store.locked():                      # (one state of the call, not half of a change)
             view, rec = self._view(key, row, now, words, page)
+            if rec is not None and self._hold_silent(key, row, view, now):
+                return
         if view is None:
             return
         view["notice"] = self._is_notice(view.get("incident"))     # (asks the CAD: never inside the lock above)
@@ -911,15 +982,26 @@ class PushService:
         if rec is not None:            # from here the phone may have it, whatever becomes of the answer
             had = self._given(key[1], key[0])
             self._give(key[1], key[0], 0, 0, 0.0, view["rev"], view["push_id"])
+        stamp = None                   # set once a send with a sound is about to be published
         try:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
+            if rec is not None and payload.phase(view) == "new":     # before it goes: not knowing counts as made
+                stamp = self.clock()
+                self._loud(key[1], key[0], stamp)
+            view["sent_at"] = round(self.clock(), 3)   # this attempt's own, a retry's too
             self._client().publish(phone["endpoint"], payload.message(view, level, phone["env"]),
                                    payload.attributes(view, level, phone["env"], self.clock()))
         except snsmod.SnsError as e:
             if rec is not None and had is None and not (snsmod.transient(e) or e.code == "BadAnswer"):
                 self.store.run("DELETE FROM push_given WHERE device_id = ? AND call = ? AND level = 0",
                                (key[1], key[0]))          # refused: it has nothing
+            if stamp is not None:      # (else no sound was tried: SNS failed at what comes before the publish)
+                if snsmod.transient(e) or e.code == "BadAnswer":      # it may have gone, as late as now
+                    self._loud(key[1], self._call_of(key[0]), self.clock())
+                elif had is not None:                                 # refused: no sound was made, its stamp goes
+                    self.store.run("UPDATE push_given SET loud_at = ? WHERE device_id = ? AND call = ? AND "
+                                   "loud_at = ?", (had.get("loud_at") or 0.0, key[1], key[0], stamp))
             if e.code in STALE:                        # marked, never deleted here: a bad key rejects every phone
                 self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
                                "AND endpoint = ?", (self.clock(), self.clock(), phone["device_id"], phone["endpoint"]))
@@ -939,6 +1021,8 @@ class PushService:
                 got = self._given(key[1], call)
                 self._give(key[1], call, view["given"], rec["step"] if sounded else (got or {"step": 0})["step"],
                            self.clock() if sounded else 0.0, view["rev"], view["push_id"])
+                if payload.phase(view) == "new":      # counted from when SNS took it, however slow (merged since too)
+                    self._loud(key[1], call, self.clock())
             self.store.run("UPDATE push_outbox SET attempts = 0, next_at = 0, error = '', updated = ?, state = CASE WHEN "
                            "rev = ? THEN 'accepted' ELSE 'queued' END WHERE alert = ? AND device_id = ?",
                            (self.clock(), row["rev"], *key))     # (changed while in flight: the newer goes next)

@@ -37,6 +37,8 @@ def phase(row: dict) -> str:
 def build(row: dict, level: str) -> dict:
     info = {"v": 1, "kind": row["kind"], "id": row["push_id"], "rev": row["rev"], "phase": phase(row),
             "at": row["at"], "expires_at": row["expires"], "drill": bool(row["drill"]), "test": bool(row["test"])}
+    if row.get("sent_at") is not None:     # when the hub handed this send to SNS: `at` is when it happened
+        info["sent_at"] = row["sent_at"]
     if row["incident"]:
         info["incident"] = row["incident"]
     return {"aps": aps(row, level), "sizeup": info}

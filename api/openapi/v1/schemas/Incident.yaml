@@ -10,6 +10,12 @@ properties:
   status: {type: string, description: "queued | pending | active | closed | dismissed; clients must tolerate a value they do not know."}
   type: {type: string, description: "The event type code (STRU)."}
   subtype: {type: string}
+  type_name:
+    type: string
+    description: >
+      The type's name in Settings now (a retired type's too). Show this, not a name of the app's own. Left out when
+      `type` is empty or has no name, and by an older hub.
+  subtype_name: {type: string, description: "The subtype's name, as `type_name`."}
   emergency: {type: boolean}
   notice:
     type: boolean
@@ -41,6 +47,7 @@ properties:
     items:
       $ref: ./RouteNotice.yaml
   received_via: {type: string}
+  received_via_name: {type: string, description: "Its name in Settings, as `type_name`."}
   priority: {type: [integer, "null"]}
   address: {type: string}
   unit: {type: string, description: "Apartment or suite at the address (Apt 3B); empty for none. Show it after the address."}
@@ -50,6 +57,7 @@ properties:
   lon: {type: [number, "null"]}
   remarks: {type: string}
   disposition: {type: string}
+  disposition_name: {type: string, description: "The disposition's name, as `type_name`."}
   source: {type: string}
   created_at: {type: number}
   accepted_at: {type: [number, "null"]}

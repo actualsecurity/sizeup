@@ -314,7 +314,8 @@ def test_earlier_calls_there_are_counted_without_this_one_or_anyones_details(cad
     ids = [earlier(cad, d) for d in (400, 90, 30)] + [earlier(cad, 10, "STRU", "")]
     h = size_up(cad)["history"]
     assert h["total"] == 4 and [r["incident_id"] for r in h["recent"]] == [str(i) for i in reversed(ids)]
-    assert h["past_year"] == {"total": 3, "false_alarms": 2, "by_type": [{"type": "ALARM", "total": 2}, {"type": "STRU", "total": 1}]}
+    assert h["past_year"] == {"total": 3, "false_alarms": 2, "by_type": [
+        {"type": "ALARM", "total": 2, "type_name": "Alarm"}, {"type": "STRU", "total": 1, "type_name": "Structure fire"}]}
     assert str(cad.ids[0]) not in [r["incident_id"] for r in h["recent"]]
     text = json.dumps(size_up(cad))
     for secret in (OWNER, "555-0147", "Secret remark", "100 Example", "casey", "Casey"):
