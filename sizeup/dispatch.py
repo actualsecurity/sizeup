@@ -94,6 +94,11 @@ CO_HEARD_AFTER = re.compile(rf"\b(residential|residence|commercial)\s+{CO_SAID}\
 CO_HEARD_BEFORE = re.compile(rf"\b{CO_SAID}\s+(alarm|alarms|detector|detectors|activation|condition)\b")
 
 
+def _landing_number(text: str) -> str:
+    """"one sample landing" -> "1 sample landing" (a house number said as a word, before that street)."""
+    return re.sub(rf"\b({'|'.join(WORD_NUM)})\s+(?={LANDING}\b)", lambda m: WORD_NUM[m.group(1)] + " ", text)
+
+
 def heard_co(text: str) -> str:
     """A page's (normalised, lower case) text with "CO" put back where speech-to-text wrote it as words: "a residential
     seal on" -> "a residential co", "see oh alarm" -> "co alarm". Anything else as it is."""
@@ -118,7 +123,13 @@ SUFFIX = (r"(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|place|pl|court|ct|b
           r"parkway|pkwy|way|circle|highway|turnpike|plaza|square|path|crescent|close|walk|trail|run|"
           r"post road|ridge|hill|heights|extension|expressway|thruway)")
 # (a house-number range, "14-16": _norm wrote it so; sizeup/geo/houserange.py)
-ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+((?:[a-z]+\s+){{0,4}}?{SUFFIX})\b")
+# "Sample Landing" is a street; an aircraft's landing is not. After a house number only, with a word or two of a name
+_NOT_NAME = (r"(?:emergency|forced|crash|hard|rough|safe|gear|aircraft|plane|jet|helicopter|chopper|engines?|unit|units|"
+             r"make|makes|making|made|attempting|on|at|of|a|an|the|for|in|after|before|upon|is|was|and|with|to|its|"
+             r"their|his)")
+LANDING = rf"(?:(?!{_NOT_NAME}\b)[a-z]+\s+){{1,2}}?landing(?!\s+(?:gear|zone|strip|area|pattern|light)s?\b)"
+ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+((?:[a-z]+\s+){{0,4}}?{SUFFIX}|{LANDING})\b")
+# "One Sample Landing": a house number said as one word (two or more in a row are _spoken_digits')
 STREET = re.compile(rf"\b((?:[a-z]+\s+){{1,4}}?{SUFFIX})\b")
 STOP_WORDS = {"the", "a", "an", "and", "in", "at", "on", "of", "to", "for", "cross", "between", "corner",
               "respond", "responding", "report", "reported", "female", "male", "year", "old"}
@@ -838,10 +849,26 @@ def _said_before(text: str, at: int, quals: list[tuple[str, str]]) -> str:
     return dict(quals).get(m.group(1), "") if m else ""
 
 
+# A page opens with the dispatcher's own call sign, however garbled, and often "<town> full response" (garbled too):
+# never where the call is
+_CALL_SIGN = re.compile(r"\b\w*(?:control|ctrl)\b|^\W*(?:60|sixty)")
+_RESPONSE = re.compile(r"\brespon(?:se|d|ding)\s*[.,;:!?]*$")
+
+
+def _after_opening(t: str) -> str:
+    """A page's words from after its opening: the clauses up to the last of the first three that is "... response"
+    (six words at most), and any more with the call sign."""
+    parts = re.split(r"(?<=[.,;:!?])\s+", t)
+    cut = max((i + 1 for i, p in enumerate(parts[:3]) if len(p.split()) <= 6 and _RESPONSE.search(p)), default=0)
+    while cut < len(parts) and len(parts[cut].split()) <= 3 and _CALL_SIGN.search(parts[cut]):
+        cut += 1
+    return " ".join(parts[cut:])
+
+
 def addresses(text: str) -> list[str]:
     """Every numbered street address the page's words say, in order, each once ("47473 Sample Ford Avenue ... repeating,
     473 Sampleford Avenue": both). parse() keeps the first."""
-    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _spoken_digits(_norm(text or ""))))
+    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _landing_number(_spoken_digits(_norm(text or "")))))
     for p in (UNIT, EMD, TIME_OUT):
         t = p.sub(" , ", t)
     return list(dict.fromkeys(f"{m.group(1)} {_clean_street(m.group(2))}" for m in ADDRESS.finditer(t)))
@@ -855,7 +882,7 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     # "16-10-191-22": 60 Control's run number, not engines (the normalising below turns "-" into spaces).
     t = _spoken_digits(_norm(_unit_slash(re.sub(r"\b\d{1,3}(?:\s*-\s*\d{1,3}){3,}(?=\s*[,.])", " , ", text), known)))
     t = re.sub(rf"\b({_YOUR} (?:engine|ladder|tower ladder|rescue)) (?:number|no\.?) (?=\d)", r"\1 ", t)
-    t = engine_address(t)
+    t = engine_address(_landing_number(t))
     t = re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", t)          # "42 42 stratton road": a repeat, not two numbers
     t = undouble(t)                                       # "412412 sample road": the repeat run together
     for name, phrases in DEPARTMENTS.items():
@@ -971,7 +998,7 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
             if r:
                 start, located = r.end(), r.group(1).startswith("respond")
         named = {w.lower() for w in re.findall(r"\b[A-Z][a-z]+", text)}   # written with a capital: a name
-        rest = t[start:]
+        rest = t[start:] if start else _after_opening(t)
         if quals:                                          # "... in front of the sample market": a place, and where at it
             q = re.match(r"\s*[,.:;]?\s*(?:(?:at|on|to)\s+)?(" + "|".join(re.escape(p) for p, _ in quals) + r")\s+", rest)
             if q:
