@@ -64,6 +64,7 @@ class Follow:
 
     def __init__(self, responders, cad):
         self.responders, self.cad, self.rigs = responders, cad, cad.rigs
+        self.cars = None                               # chiefcars.ChiefCars, with `chief_cars`
         self._lock = threading.RLock()                 # the writes: a fix, a tap, a yes or no, one at a time
         self._mem = threading.Lock()                   # the places: never held over a database read
         self._here: dict[tuple[str, str], tuple[dict, float]] = {}      # (person, device) -> (fix, when it arrived)
@@ -112,7 +113,17 @@ class Follow:
         r = self.cad.store.one("SELECT email FROM operators WHERE id = ? AND active = 1", (person,))
         return (r["email"] or "").strip().lower() if r else ""
 
+    def car_tie(self, person: str) -> bool:
+        """Is this person tied to a chief's car, with `chief_cars` on: they are asked about location too."""
+        return self.cars is not None and self.cars.car_of(self._email(person)) is not None
+
+    def over_tie(self, person: str, device: str) -> bool:
+        """A chief who picked a rig: while that pick shares, this phone goes by it, not by their car's tie."""
+        return self.car_tie(person) and self._stand(person, device) is not None
+
     def _asked(self, person: str) -> bool:
+        if self.car_tie(person):
+            return True
         email = self._email(person)
         return bool(email) and self.rigs.unit_of(email) is None and self.responders.rigs is not None \
             and self.responders.rigs.may(person)
@@ -321,11 +332,17 @@ class Follow:
             if on:
                 if self._asked(person) and (self._consent((person, device)) or ("off",))[0] != "on":
                     self._write((put, (person, device, "on", now)))
+                    self._cars_changed()
                 return
             self._write((put, (person, device, "off", now)),
                         ("UPDATE responder_rig_sharing SET sharing = 'off', acted_at = ? WHERE person = ?", (now, person)),
                         ("DELETE FROM responder_follow WHERE person = ?", (person,)))
             self._drop(lambda who: who[0] == person)
+            self._cars_changed()
+
+    def _cars_changed(self) -> None:
+        if self.cars is not None:
+            self.cars.refresh()
 
     def my_rig(self, person: str, device: str) -> dict | None:
         st = self._stand(person, device)
@@ -594,7 +611,7 @@ class Follow:
 
     def people(self) -> list[dict]:
         """Who is on the way (with where, away from every firehouse of ours) or at one (never where)."""
-        if not self.cad.may_write():
+        if not self._here or not self.cad.may_write():     # (no place held: nothing read; a console's map asks often)
             return []
         now, known, out = self.cad.clock(), self.responders.people.active(), []
         ours = [f["ll"] for f in self.cad.firehouses]
@@ -624,6 +641,7 @@ class Follow:
             if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ?", (device,)):
                 self._write(("DELETE FROM responder_rig_sharing WHERE device = ?", (device,)),
                             ("DELETE FROM responder_follow WHERE device = ?", (device,)))
+                self._cars_changed()
 
     def turn(self) -> None:
         """Now and then: places and marks whose share has ended go, whether or not anyone looks."""

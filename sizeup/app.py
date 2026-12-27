@@ -2707,6 +2707,7 @@ class App:
                     self.cad.from_monitor(inc)
                 finally:
                     del inc.picked
+                self.cad.push_now()
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not match a page read again: {type(e).__name__}: {e}")
 
@@ -2725,6 +2726,8 @@ class App:
                     self.cad.comms.link_pages(ev["id"], [tones_half.id])
             except Exception as e:  # the CAD must never stop the monitor
                 log(f"CAD: could not open a pending incident: {type(e).__name__}: {e}")
+            # on screen now: a page read by Amazon Transcribe or the GPU pool comes with no batch from the station
+            self.cad.push_now()
         return inc
 
     # -- tone pairs named from the console (Settings "tones", #80) ------------------------------------------
@@ -7417,6 +7420,7 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
     if cfg.cloud_role == "hub" and (short := backlog_note()):
         log(short)                              # (said once, so a deploy shows what the task allows)
     app.cad.profiles = cfg.mobile_enabled and "profiles" in cfg.mobile_features      # the website's part (#1273)
+    app.cad.driver_lists = cfg.mobile_enabled and "driver_lists" in cfg.mobile_features
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access,

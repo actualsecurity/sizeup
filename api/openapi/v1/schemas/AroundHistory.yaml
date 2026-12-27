@@ -24,4 +24,5 @@ properties:
           required: [type, total]
           properties:
             type: {type: string, description: "The event type code (ALARM)."}
+            type_name: {type: string, description: "The type's name in Settings now; left out when it has none."}
             total: {type: integer}

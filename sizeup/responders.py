@@ -61,7 +61,7 @@ from contextlib import contextmanager
 from typing import Callable, NamedTuple, Protocol
 
 from sizeup import area_circles
-from sizeup.cad import profiles
+from sizeup.cad import driverlists, profiles
 from sizeup.fence import FencedWrite, refuse
 
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
@@ -446,29 +446,39 @@ class CadRigs:
         self._units: tuple[int, list[dict]] | None = None        # (the CAD's rev, ours(): 60 phones ask for one board)
 
     def may(self, person: str) -> bool:
-        """Is this person asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or
-        both. No permission role, of the website or the app, is looked at. A CAD from before profiles has no such
-        columns: nobody is. Profiles off: nobody either (what is stored stays, and counts again when they are on)."""
-        if not self.cad.profiles:
-            return False
+        """Is this person asked which rig (see asked)."""
+        return self.asked(person)[0]
+
+    def asked(self, person: str) -> tuple[bool, set[str] | None]:
+        """(is this person asked, the codes they may be offered: None, all). Asked: an officer (any rank on their
+        profile, #1273) or a driver (a driving qualification), or both; with `driver_lists`, also whoever has a list of
+        the rigs they drive (#1393), who is offered those and the unit they are tied to. No permission role, of the
+        website or the app, is looked at. A CAD from before profiles has no such columns: nobody is. Profiles off: no
+        title counts (what is stored stays, and counts again when they are on). One read, whatever is on."""
+        lists, titles = getattr(self.cad, "driver_lists", False), self.cad.profiles
+        if not (lists or titles):
+            return False, None
+        cols = [*(("rank", "quals") if titles else ()), *(("rigs", "rig_unit") if lists else ())]
         try:
-            r = self.store.one("SELECT rank, quals FROM operators WHERE id = ? AND active = 1", (person,))
+            r = self.store.one(f"SELECT {', '.join(cols)} FROM operators WHERE id = ? AND active = 1", (person,))
         except sqlite3.OperationalError as e:
             if "no such column" in str(e):
-                return False
+                return False, None
             raise
         if r is None:
-            return False
+            return False, None
+        if lists and (mine := driverlists.codes(r["rigs"])):
+            return True, {*mine, r["rig_unit"]}
+        if not titles:
+            return False, None
         drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
-        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(",")))
+        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
         rev, kept = self.store.rev, self._units
         if kept is None or kept[0] != rev:
-            no = {k["id"] for k in self.store.lists.unit_kinds if k.get("by_name") or k.get("attach_only")} | {"chief"}
-            kept = self._units = (rev, [u for u in self.store.units() if u["board"] == "main" and u["response"] == "fire"
-                                        and u["kind"] not in no and not u["placeholder"]])
+            kept = self._units = (rev, driverlists.ours(self.store.units(), self.store.lists.unit_kinds))
         return kept[1]
 
     def find(self, rig: str) -> dict | None:
@@ -798,21 +808,32 @@ class Responders:
     def _getting(self, person: str, place, rig) -> dict:
         """{place?, rig?} as stored, of those we know; {} for a person who isn't asked. Never a refusal: that they are
         coming matters more. A rig that has left since the tap still counts (the tap may have waited for a signal)."""
-        if self.rigs is None or not (place or rig) or not self.rigs.may(person):
+        if self.rigs is None or not (place or rig):
+            return {}
+        may, only = self.rigs.asked(person)
+        if not may:
             return {}
         where = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == place), None)
         what = self.rigs.find(rig) if rig else None
+        if what and only is not None and what["name"] not in only:
+            what = None                                      # not on their list: as an id we don't know
         return {**({"place": where} if where else {}), **({"rig": what} if what else {})}
 
     def _rig_choice(self, person: str, iid: int) -> dict | None:
         """What this person is asked after "to the station"; None: they aren't."""
-        if self.rigs is None or not self.rigs.may(person):
+        if self.rigs is None:
+            return None
+        may, only = self.rigs.asked(person)
+        if not may:
             return None
         sites = [{"id": s["id"], "name": s["name"]} for s in self._sites()]
         at = {s["name"]: s["id"] for s in sites}
         rigs = self.rigs.available({iid, *self.calls.family(iid)[1]})
-        return {"places": sites, "rigs": [{**{k: v for k, v in r.items() if k != "station"},
-                                           "place_id": at.get(r["station"])} for r in rigs]}
+        if only is not None:
+            rigs = [r for r in rigs if r["name"] in only]
+        return {**({} if only is None else {"from_list": True}), "places": sites,
+                "rigs": [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])}
+                         for r in rigs]}
 
     def set_response(self, person: str, device: str, iid: int, body: dict, auto_answers: bool = False) -> dict:
         """PUT /api/v1/me/incidents/{id}/response -> {result, current}. auto_answers: that feature is on; without it
@@ -1609,3 +1630,5 @@ class Responders:
         with self._tx() as db:                               # (no duty still running is this old: DUTY_MAX_S)
             db.execute("DELETE FROM responder_changes WHERE received_at < ?", (now - KEEP_S,))
             db.execute("DELETE FROM responder_linked WHERE call_made < ?", (now - KEEP_S,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'responder_units'").fetchone():    # chiefcars.py
+                db.execute("DELETE FROM responder_units WHERE at < ?", (now - KEEP_S,))

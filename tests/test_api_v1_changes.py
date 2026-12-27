@@ -28,6 +28,7 @@ from sizeup.cad import dispatcher
 from sizeup.cad import comms as comms_mod
 from sizeup.cad.api import CadApi
 from sizeup.fence import FencedWrite
+from sizeup.prealert import PreAlerts
 from sizeup.web.server import WebServer
 from tests import openapi_spec as oas
 from tests.test_alarms import tx
@@ -2180,3 +2181,25 @@ def test_a_held_mayday_is_quiet_until_its_all_clear_which_is_announced(rig):
     got = {(c.kind, c.id): c.rev for c in rig.settle()}
     assert got[("alarm", str(a["id"]))] == "" and ("incident", str(inc["id"])) in got
     assert rig.settle() == []
+
+
+def test_a_pre_alert_older_than_what_the_app_has_still_reaches_it(rig):
+    """The ring arrives after its call was entered: its timeline entry is stamped when the phone rang, older than every
+    entry the app has, and the call's rev still moves (entries travel by id)."""
+    rig.box.flags["reads"] = True
+    rig.cad.prealert = pa = PreAlerts(rig.cad, log=lambda m: None)
+    rang = rig.clock.t
+    rig.clock.t += 30
+    inc = rig.incident()
+    rig.settle()
+    iid, head = str(inc["id"]), rig.log.head()
+    had, _, _ = views(rig, iid)
+    assert pa.ring({"id": "m1", "topic": "example", "time": rang, "title": "STATION PHONE RINGING",
+                    "message": "Incoming call on the station line."})["status"] == "matched"
+    rig.settle()
+    status, body, _ = rig.get(f"after={head}")
+    assert status == 200 and ("incident", iid) in {(c["kind"], c["id"]) for c in body["changes"]}, body
+    now, _, _ = views(rig, iid)
+    first = now["events"][0]
+    assert (first["at"], first["kind"]) == (rang, "prealert") and first["at"] < min(e["at"] for e in had["events"])
+    assert str(now["last_event_id"]) == str(first["id"]) and now["last_event_id"] != had["last_event_id"]

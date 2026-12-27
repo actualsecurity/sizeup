@@ -823,12 +823,13 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     det_schema = oas.response_schema(DOC, "GET", "/api/v1/incidents/{id}", 200)
     for obj, schema in ((snap["incidents"][0], inc_schema), (snap["units"][0], unit_schema),
                         (snap["alarms"][0], alarm_schema)):
-        optional = ({"state", "status_name", "assumed"} if schema is unit_schema    # (not always sent: an older hub,
-                    else {"notice", "acknowledged"} if schema is inc_schema else set())   # or only when there is any)
+        names = {"type_name", "subtype_name", "disposition_name", "received_via_name"}     # (only for a code with a name)
+        optional = ({"state", "status_name", "status_role", "assumed"} if schema is unit_schema    # (not always sent: an older hub,
+                    else {"notice", "acknowledged", "notice_info", "place_notices", "route_notices"} | names if schema is inc_schema else set())  # or only when there is any)
         assert set(obj) - optional == set(schema["properties"]) - optional == set(schema["required"])
     props = {**det_schema["allOf"][0]["properties"], **det_schema["allOf"][1]["properties"]}
     required = set(det_schema["allOf"][0]["required"]) | set(det_schema["allOf"][1]["required"])
-    assert set(det) - {"rev"} <= set(props) and set(det) - {"pages"} == required          # (pages: an older hub has none)
+    assert set(det) - {"rev"} <= set(props) and set(det) - {"pages"} - names == required  # (pages: an older hub has none)
     for key, row in (("events", det["events"][0]), ("dispatches", det["dispatches"][0]), ("premise", det["premise"][0]),
                      ("preplan", det["preplan"][0]), ("radio", det["radio"][0])):
         item = props[key]["items"]

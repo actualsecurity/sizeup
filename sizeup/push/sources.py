@@ -29,6 +29,14 @@ LOOK_S = 4 * 3600                       # how long after a call its changes and 
 # kind -> seconds after which a new alert is stale: not sent, and APNs drops it
 TTL = {"dispatch": 600, "prealert": 300, "emergency": 900, "aircraft": 900, "radio": 600}
 CALL_SOURCES = ("CAD feed", PAGE_SOURCE)
+# The CAD's tables whose committed changes wake the watcher (service.py). One left out is still read at the next tick.
+# Not the busy ones a reader only consults (events, radios, units, meta): what changes an alert writes one of these.
+WATCHED = frozenset((
+    "incidents", "incident_upgrades", "incident_page_emergencies", "incident_merges", "incident_worse",  # dispatches
+    "page_merges", "page_full", "source_reports", "assignments",
+    "prealerts", "incoming_pages",                                                                      # prealerts
+    "alarms", "airport_alerts", "airport_due",                                                          # alarms, airport
+    "intel_events"))                                                                                    # radio
 UNIT_PART = re.compile(r"(Apt|Unit|Ste|Rm|Fl|Bldg) [A-Za-z0-9-]{1,6}|#[A-Za-z0-9-]{1,6}")
 TITLE_MAX, BODY_MAX = 120, 200
 # A non-emergency feed or page event sounds like any other alert, never critically. False: critical like a dispatch.

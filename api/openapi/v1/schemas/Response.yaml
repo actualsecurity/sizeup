@@ -21,9 +21,14 @@ properties:
     $ref: ./DutyPlace.yaml
   rig:
     description: >
-      The rig they are getting. Left out when none was said. More than one person can have the same one (a driver
-      and an officer). It says nothing of the unit's status.
+      The rig they are getting, or, to the scene, responding with (#1401). Left out when none was said. More than one
+      person can have the same one (a driver and an officer). It says nothing of the unit's status.
     $ref: ./RigRef.yaml
+  by_hub:
+    type: boolean
+    description: >
+      True when the hub wrote this answer itself: the person was in a rig that was put on this call, and came with it
+      (#1401). Left out otherwise, and without the `rig_follow` feature.
   updated_at: {type: number, description: "When the person tapped, hub clock: show how old the answer is."}
   auto:
     type: boolean

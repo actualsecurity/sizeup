@@ -7,6 +7,9 @@ properties:
   created_at: {type: number}
   type: {type: string, description: "The event type code (ALARM)."}
   subtype: {type: string}
+  type_name: {type: string, description: "The type's name in Settings now; left out when it has none."}
+  subtype_name: {type: string}
+  disposition_name: {type: string}
   disposition: {type: string, description: "The disposition code; empty while the call is open."}
   status: {type: string}
   units: {type: array, items: {type: string}, description: "The units that were on it, by board code."}

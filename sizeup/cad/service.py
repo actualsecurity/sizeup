@@ -241,6 +241,7 @@ class Cad:
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
         self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
+        self.driver_lists = False    # the rigs a person drives (#1393): [mobile] features "driver_lists", likewise
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
         self._acks_good: dict | None = None            # the last notice_acks read, and whether reading them fails now
         self._acks_failed = False
@@ -259,8 +260,8 @@ class Cad:
         self._render_lock = threading.Lock()           # one `say` at a time
         # A dispatch answers before its voice is rendered (#426): the render, the key-up and the row's audio are a
         # job on one worker, in order (sizeup/cad/voicequeue.py). may_write: the hub's single-writer fence
-        # (sizeup/fence.py; the App sets it); on_dispatch: a dispatch is logged, or its voice is on its row: push the
-        # state now (the web server's poke), once each.
+        # (sizeup/fence.py; the App sets it); on_dispatch: push_now(), the web server's
+        # poke (a dispatch is logged or its voice is on its row; a page made or changed a call).
         self.voice = VoiceQueue(self._voice_job, log)
         self._shut = False                             # shutdown() done
         self.may_write: Callable[[], bool] = lambda: True
@@ -1821,7 +1822,7 @@ class Cad:
             self.store.fail_pending_voice(why, [did])
             self.log(f"CAD: dispatch #{did}: {why}")
         row = self.store.dispatch_row(did)             # pending; or done already (the same words just previewed: cached)
-        self._pushed()
+        self.push_now()
         return dict(self._shown(text, kind, None, row["audio_note"], remarks, plan), dispatch_id=did,
                     audio=row["audio_state"], audio_url=f"/api/cad/dispatch/{did}.wav" if row["audio_path"] else None,
                     transmitted=bool(row["transmitted"]), detail=row["tx_note"], channel=channel, moved=list(moved))
@@ -1863,7 +1864,7 @@ class Cad:
             tx = TxResult(False, f"transmit failed: {type(e).__name__}")
         if self.store.dispatch_voice(did, audio_path=str(path) if path else "", audio_note=note,
                                      transmitted=tx.transmitted, tx_note=tx.detail):
-            self._pushed()
+            self.push_now()
 
     def resume_voice(self) -> int:
         """At a start, once the voice is wired: the dispatches the last process left waiting for their voice (a
@@ -1880,12 +1881,13 @@ class Cad:
             self.log(f"CAD: {n} dispatch voice(s) left by a restart: rendering now")
         return n
 
-    def _pushed(self) -> None:
+    def push_now(self) -> None:
+        """The screens pushed now, not on their next round (on_dispatch: only sets a flag, never builds here)."""
         if self.on_dispatch is not None:
             try:
                 self.on_dispatch()
             except Exception as e:  # noqa: BLE001 - the page gets it on the next second's push
-                self.log(f"CAD: dispatch: push: {type(e).__name__}")
+                self.log(f"CAD: push: {type(e).__name__}")
 
     def stop_voice(self, wait_s: float = 6.0) -> None:
         """A drain (the hub's handover) or a stop: the voices still rendering get wait_s. What is left stays

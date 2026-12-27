@@ -138,6 +138,22 @@ FULL_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS full_rigs_gone AFTER DELETE ON ass
                 "DELETE FROM hand_rigs WHERE assignment_id = old.id; END")
 
 
+# A unit the app put on a call by a chief's own answer (sizeup/chiefcars.py, docs/mobile-api.md section 10.3). It is
+# "app-only" while nothing else has said it is on the call: confirmed_at is set, once, by exactly what makes an assumed
+# rig firm (Store._firm) and by the person's own word that they are in it. The row stays after the unit is released.
+APP_SCHEMA = ("CREATE TABLE IF NOT EXISTS app_units (assignment_id INTEGER PRIMARY KEY, person TEXT NOT NULL, "
+              "seq INTEGER NOT NULL, added_at REAL NOT NULL, confirmed_at REAL)")
+APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assignments BEGIN "
+               "DELETE FROM app_units WHERE assignment_id = old.id; END")
+
+
+def app_only(a: str = "a") -> str:
+    """SQL: the assignments row `a` is one only the app has put on. (No en route or on location time, as assumed():
+    a hub without this code, after a rollback, may have moved the unit since.)"""
+    return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS (SELECT 1 FROM app_units WHERE "
+            f"assignment_id = {a}.id AND confirmed_at IS NULL))")
+
+
 def assumed(a: str = "a") -> str:
     """SQL: the assignments row `a` is a full department rig nothing says went."""
     return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS "      # (a lookup by id: flat as rows pile up)
@@ -364,7 +380,8 @@ CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   company TEXT NOT NULL DEFAULT '',          -- their profile (#1273, profiles.py): ids from the admins' lists
   rank TEXT NOT NULL DEFAULT '',
   quals TEXT NOT NULL DEFAULT '',            -- comma-joined
-  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
+  app_role TEXT NOT NULL DEFAULT '',         -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
+  rigs TEXT NOT NULL DEFAULT ''              -- the rigs they drive (#1393, driverlists.py): board codes, comma-joined
 );
 """
 
@@ -499,6 +516,7 @@ class CadError(ValueError):
 # to end: an automated write on an out-of-service unit is refused (fail closed).
 PERSON = "person"
 AUTO = "automation"
+APP = "app"              # a chief's own answer in the app: automation, but it stamps no time and confirms nothing
 
 
 class OosLocked(CadError):
@@ -637,6 +655,8 @@ class Store:
         self.db.execute(FULL_SCHEMA)                      # full department rigs not yet heard from (fulldept.py)
         self.db.execute(HAND_SCHEMA)
         self.db.execute(FULL_TRIGGER)
+        self.db.execute(APP_SCHEMA)                       # units only the app has put on (chiefcars.py)
+        self.db.execute(APP_TRIGGER)
         self.db.execute(FULL_INDEX)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
@@ -789,7 +809,7 @@ class Store:
                           ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
-        for col in ("company", "rank", "quals", "app_role"):   # profiles (#1273): old rows ''; not in migrated
+        for col in ("company", "rank", "quals", "app_role", "rigs"):   # profiles (#1273), driver lists (#1393): old rows ''
             if col not in cols:
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")
@@ -1342,6 +1362,63 @@ class Store:
             db.execute("UPDATE full_rigs SET firm_at = ? WHERE assignment_id = ? AND firm_at IS NULL", (now, aid))
         except sqlite3.Error as e:
             self.log(f"CAD: full department: {type(e).__name__}")
+        self._app_confirm(db, aid, now)
+
+    def _app_confirm(self, db, aid: int, now: float) -> None:
+        """Something other than the app says this unit is on the call: no longer app-only (never cleared again)."""
+        try:
+            db.execute("UPDATE app_units SET confirmed_at = ? WHERE assignment_id = ? AND confirmed_at IS NULL", (now, aid))
+        except sqlite3.Error as e:
+            self.log(f"CAD: app unit: {type(e).__name__}")
+
+    def _app_carry(self, db, iid: int, uid: int, aid: int) -> None:
+        """A new assignment row for a unit that had a marked one on this call (an undo): the mark goes with it."""
+        try:
+            db.execute("INSERT OR IGNORE INTO app_units (assignment_id, person, seq, added_at, confirmed_at) "
+                       "SELECT ?, p.person, p.seq, p.added_at, p.confirmed_at FROM app_units p JOIN assignments a ON "
+                       "a.id = p.assignment_id WHERE a.incident_id = ? AND a.unit_id = ? AND a.id != ? "
+                       "ORDER BY a.id DESC LIMIT 1", (aid, iid, uid, aid))
+        except sqlite3.Error as e:
+            self.log(f"CAD: app unit: {type(e).__name__}")
+
+    def app_merged(self, db, old: int, kept: int, now: float) -> None:
+        """One unit on two calls that become one (old: the assignment cleared): anything but the app's word on the old
+        one holds for the kept one too."""
+        try:
+            if db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND NOT {app_only('a')}", (old,)).fetchone():
+                self._app_confirm(db, kept, now)
+        except sqlite3.Error as e:
+            self.log(f"CAD: app unit: {type(e).__name__}")
+
+    def app_undo(self, aid: int, operator: str, why: str) -> bool:
+        """A rig only the app put on that never left (still Dispatched as the app set it, no time): off the call and
+        back to the status it had before, not Cancelled enroute, so that it can be offered again. False: not such a
+        one, nothing written."""
+        L, now = self.lists, self.clock()
+        with self.tx() as db:
+            r = db.execute("SELECT a.incident_id AS iid, a.unit_id AS uid, u.name, u.board, u.status FROM assignments a "
+                           f"JOIN units u ON u.id = a.unit_id WHERE a.id = ? AND a.cleared_at IS NULL AND {app_only('a')}",
+                           (aid,)).fetchone()
+            if r is None or L.role(r["status"]) != "dispatched":
+                return False
+            h = db.execute("SELECT old_status, new_status, operator FROM unit_history WHERE unit_id = ? ORDER BY id DESC "
+                           "LIMIT 1", (r["uid"],)).fetchone()
+            if h is None or h["new_status"] != r["status"] or not h["operator"].endswith("· app answer"):
+                return False
+            was = h["old_status"]
+            if L.role(was) == "dispatched":                  # (taken from a full department set: as it was before that)
+                f = db.execute("SELECT f.prev FROM full_rigs f JOIN assignments a ON a.id = f.assignment_id WHERE "
+                               "a.unit_id = ? AND f.off = 'moved' ORDER BY a.id DESC LIMIT 1", (r["uid"],)).fetchone()
+                was = f["prev"] if f is not None else ""
+            if was not in L.status_ids or L.role(was) in ("dispatched", "oos"):
+                was = L.status_for("free")
+            db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (was, now, r["uid"]))
+            db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, aid))
+            self._event(db, r["iid"], "status", f"{r['name']} off this call, {L.status_phrase(was, r['name'], r['board'])}. "
+                        f"{why}", operator, r["uid"], now)
+            self._history(db, r["uid"], r["status"], was, r["iid"], operator, now)
+        self._unassigned(r["iid"])
+        return True
 
     def full_firm(self, iid: int, uid: int) -> None:
         """The county lists it, a page names it, or a person keeps it: the unit is really on this call."""
@@ -1349,6 +1426,9 @@ class Store:
             r = self.one("SELECT f.assignment_id AS id FROM full_rigs f JOIN assignments a ON a.id = f.assignment_id "
                          "WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NULL AND f.firm_at IS NULL",
                          (iid, uid))
+            if r is None:                                # (or one only the app put on)
+                r = self.one(f"SELECT a.id FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND "
+                             f"a.cleared_at IS NULL AND {app_only('a')}", (iid, uid))
             if r is not None:
                 with self.tx() as db:
                     self._firm(db, r["id"], self.clock())
@@ -1538,12 +1618,12 @@ class Store:
             db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = ? WHERE id = ?",
                        (status, now, note if role == "oos" else "", uid))
             if a is not None:
-                if role not in ("free", "oos"):          # a status on the call: it is really on it
+                if role not in ("free", "oos") and by != APP:      # a status on the call: it is really on it
                     self._firm(db, a["id"], now)
-                if role in ON_TIMES:
+                if role in ON_TIMES and by != APP:       # (the app's own word stamps no time)
                     db.execute(f"UPDATE assignments SET {ON_TIMES[role]} = COALESCE({ON_TIMES[role]}, ?) "
                                "WHERE id = ?", (now, a["id"]))
-                elif role in ("free", "oos"):
+                if role in ("free", "oos"):
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
             text = f"{u['name']} {'cleared' if u['response'] == 'agency' and role == 'free' and status not in L.release_on_close else L.status_phrase(status, u['name'], u['board'])}" \
                 + (f" ({status})" if status in L.third_party_only else "") + (f" ({note})" if note and role == "oos" else "")
@@ -1689,6 +1769,7 @@ class Store:
                 raise CadError(f"{u['name']} was not on this incident")
             col = ON_TIMES[L.role(status)]          # (Dispatched: dispatched_at, kept)
             db.execute(f"UPDATE assignments SET cleared_at = NULL, {col} = COALESCE({col}, ?) WHERE id = ?", (now, a["id"]))
+            self._app_confirm(db, a["id"], now)          # sent back: no longer only the app's word
             db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = '' WHERE id = ?", (status, now, uid))
             self._event(db, iid, "status", f"{u['name']} returned ({L.status_phrase(status, u['name'], u['board'])})", operator, uid, now)
             self._history(db, uid, u["status"], status, iid, operator, now)
@@ -2247,7 +2328,8 @@ class Store:
     @_oos_gated(lambda a: ([] if a["rule"] else list(a["unit_ids"]), a["iid"],
                 a["status"] or ("" if a["attach"] else a["self"].lists.status_for("dispatched"))))
     def assign(self, iid: int, unit_ids: list[int], operator: str = "", attach: bool = False, verb: str = "",
-               quiet: bool = False, status: str = "", by: str = AUTO, rule: dict | None = None) -> list[str]:
+               quiet: bool = False, status: str = "", by: str = AUTO, rule: dict | None = None,
+               app: dict | None = None) -> list[str]:
         """Units dispatched to the event (PENDING -> ACTIVE), or, attach=True, attached with no
         dispatch (a notice: logged on the chronology, unit status unchanged). A unit
         committed elsewhere is moved (its old assignment cleared, noted on both chronologies);
@@ -2257,7 +2339,10 @@ class Store:
         time stamped and Disp left empty ("2395 added responding (not dispatched)").
         rule (the full department's set, fulldept.py): {"at": {unit id: its dispatch time}}: assumed, in this same
         write; no line per unit (the caller writes one for the set), and one line on each
-        call they are taken from. A rig it may no longer take (_full_may_take) is skipped: nothing written."""
+        call they are taken from. A rig it may no longer take (_full_may_take) is skipped: nothing written.
+        app (by=APP, with a status): {person, seq, why, ours: assignment ids the app itself took off}. Checked in this
+        same write; refused -> app["said"] is "call_over" | "busy" (app["number"]) | "removed" | "on" (there already).
+        Made -> app["aid"]. No time is stamped, and the assignment is marked app-only (app_units)."""
         now = self.clock()
         dispatched = self.lists.status_for("dispatched")
         moved, added, left, hand = [], [], [], []
@@ -2270,6 +2355,9 @@ class Store:
                 if a is not None and self.lists.placeholder(u["name"]):      # not a rig: on several calls at once
                     a = db.execute("SELECT a.*, i.number FROM assignments a JOIN incidents i ON i.id = a.incident_id "
                                    "WHERE a.unit_id = ? AND a.incident_id = ? AND a.cleared_at IS NULL", (uid, iid)).fetchone()
+                if app is not None and (said := self._app_refused(db, iid, uid, a, app)):
+                    app["said"] = said
+                    continue
                 if a is not None and a["incident_id"] == iid:
                     if by == PERSON:
                         self._firm(db, a["id"], now)
@@ -2299,6 +2387,9 @@ class Store:
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (iid,))
                 if by == PERSON:
                     hand.append(cur.lastrowid)
+                if app is None and rule is None:          # (an undo's new row keeps the app's mark, confirmed)
+                    self._app_carry(db, iid, uid, cur.lastrowid)
+                    self._app_confirm(db, cur.lastrowid, now)
                 if status and self.lists.placeholder(u["name"]):
                     raise CadError(f"{u['name']} is a department placeholder: never {self.lists.name('unit_statuses', status)}")
                 if status:
@@ -2306,10 +2397,16 @@ class Store:
                     # Dispatched or Dispatch other (a third party's: requested, dispatched by someone else): Disp.
                     role = self.lists.role(status)
                     col = ON_TIMES.get(role) or "dispatched_at"
-                    db.execute(f"UPDATE assignments SET {col} = ? WHERE id = ?", (now, cur.lastrowid))
+                    if app is None:
+                        db.execute(f"UPDATE assignments SET {col} = ? WHERE id = ?", (now, cur.lastrowid))
                     db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = '' WHERE id = ?", (status, now, uid))
                     said = self.lists.status_phrase(status, u["name"], u["board"])
-                    self._event(db, iid, "status", f"{u['name']} added {said} (not dispatched)" if role in ("enroute", "onscene")
+                    if app is not None:
+                        app["aid"] = cur.lastrowid
+                        db.execute("INSERT OR REPLACE INTO app_units (assignment_id, person, seq, added_at) VALUES "
+                                   "(?, ?, ?, ?)", (cur.lastrowid, app["person"], app["seq"], now))
+                    self._event(db, iid, "status", f"{u['name']} {said} ({app['why']})" if app is not None
+                                else f"{u['name']} added {said} (not dispatched)" if role in ("enroute", "onscene")
                                 else f"{u['name']} added: {said}" + (f" ({status})" if status in self.lists.third_party_only else ""),
                                 operator, uid, now)
                     self._history(db, uid, u["status"], status, iid, operator, now)
@@ -2350,6 +2447,28 @@ class Store:
             except Exception:  # noqa: BLE001 - the assignment stands whatever a listener does
                 pass
         return moved
+
+    def _app_refused(self, db, iid: int, uid: int, a, app: dict) -> str | None:
+        """Why the app may not put this unit on the call (assign(app=...)), in the write's own transaction; a: the
+        unit's open assignment, if any. "on": it is on it already."""
+        inc = db.execute("SELECT status FROM incidents WHERE id = ?", (iid,)).fetchone()
+        if inc is None or inc["status"] not in ("pending", "active"):
+            return "call_over"
+        if a is not None and a["incident_id"] == iid:
+            return "on"
+        if a is None:
+            u = db.execute("SELECT status FROM units WHERE id = ?", (uid,)).fetchone()
+            if u is not None and self.lists.role(u["status"]) == "onscene":
+                app["number"] = ""                               # on location somewhere, on no call: not moved
+                return "busy"
+        elif not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}", (a["id"],)).fetchone():
+            app["number"] = a["number"] or f"#{a['incident_id']}"
+            return "busy"
+        for r in db.execute("SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "
+                            "WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NOT NULL", (iid, uid)):
+            if r["id"] not in app["ours"] and not r["off"]:      # a person, the radio or the county took it off
+                return "removed"
+        return None
 
     DISPATCH_KINDS = {"dispatch": "Dispatch", "add-on": "Add-on dispatch", "upgrade": "Upgrade"}
 
