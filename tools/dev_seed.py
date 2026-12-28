@@ -127,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", default="http://127.0.0.1:8090", help="the local sizeup (default %(default)s)")
     ap.add_argument("--token", default=os.environ.get("SIZEUP_STATION_TOKEN", ""),
-                    help="a local hub's station token (default: $SIZEUP_STATION_TOKEN): adds radio traffic")
+                    help="a station token of the local hub, from python -m sizeup.cloud.stations add (default: "
+                         "$SIZEUP_STATION_TOKEN): adds radio traffic")
     ap.add_argument("--building", action="store_true", help="also notes, pre-plan points, hydrants and an earlier call "
                                                             "at the first call's building")
     args = ap.parse_args(argv)

@@ -29,7 +29,26 @@ from sizeup.radio.tones import ToneCode
 from tests.test_app import PAGE_TEXT, FakeWhisper, tone, voice, wait
 
 ROOT = Path(__file__).resolve().parent.parent
-TOKEN = "test-station-token-0123456789"
+def token_for(sid: str) -> str:
+    """A station's token with a known secret, for tests (enrol() makes the hub take it)."""
+    return f"sz1.{sid}.{'test-station-token'.ljust(43, 'x')}"
+
+
+def enrol(registry, token: str = "", primary: bool = True) -> str:
+    """The station of `token` (default TOKEN: station "t") added to a test hub's registry, as Add would, but with that
+    token instead of a random one, and (primary) recorded as the hub's station, as once it has posted. Written straight
+    into hub.sqlite: the hub itself has no way to take a given token."""
+    from sizeup.cloud.health import status_token
+    from sizeup.cloud.stations import digest
+    token = token or TOKEN
+    registry._w("INSERT OR IGNORE INTO stations (id, name, hash, status_hash, created) VALUES (?, '', ?, ?, ?)",
+                (token.split(".")[1], digest(token), digest(status_token(token)), registry.clock()))
+    if primary and not registry.mdb.get("station_legacy_id", ""):
+        registry.mdb.put("station_legacy_id", token.split(".")[1])
+    return token
+
+
+TOKEN = token_for("t")
 CHANNELS = (ChannelCfg("South 2", 470.2, "paging"), ChannelCfg("FG1", 453.0375, "traffic"))
 
 def bare(answer):
@@ -51,8 +70,8 @@ def hub_cfg(tmp_path, **kw) -> Config:
 
 
 def station_cfg(tmp_path, url: str, **kw) -> Config:
-    return base(clips_dir=str(tmp_path / "st" / "clips"), cloud_role="station", cloud_hub_url=url, cloud_token=TOKEN,
-                cloud_outbox=str(tmp_path / "st" / "outbox.sqlite"), **kw)
+    return base(clips_dir=str(tmp_path / "st" / "clips"), cloud_role="station", cloud_hub_url=url,
+                cloud_outbox=str(tmp_path / "st" / "outbox.sqlite"), **{"cloud_token": TOKEN, **kw})
 
 
 def free_port() -> int:
@@ -86,6 +105,8 @@ class HubRun:
     def __init__(self, cfg: Config):
         self.app = make_app(cfg).start()
         assert isinstance(self.app, HubApp)
+        if cfg.cloud_token.startswith("sz1."):          # (cloud_token="": a hub with no station added)
+            enrol(self.app.hub.stations, cfg.cloud_token)
         self.server = make_server(self.app)
         self.serve()
 
@@ -158,9 +179,9 @@ def test_hub_refuses_a_missing_or_wrong_token_and_everything_without_one_configu
     nohub = HubRun(hub_cfg(tmp_path / "b", cloud_token=""))
     try:
         code, body = call(nohub.url + "/api/station/events", "POST", {"epoch": "x", "events": []})
-        assert code == 403 and "no station token" in body["error"]
+        assert code == 401 and body["reason"] == "token_unknown"
         row = nohub.get("/api/state")["radios"][0]
-        assert row["label"] == "Station" and row["state"] == "down" and "SIZEUP_STATION_TOKEN" in row["detail"]
+        assert row["label"] == "Station" and row["state"] == "down" and "no station has been added" in row["detail"]
     finally:
         nohub.close()
 
@@ -680,7 +701,7 @@ def test_cloud_config(tmp_path, monkeypatch):
     monkeypatch.setenv("SIZEUP_PORT", "9123")
     hub = load(ROOT / "deploy/hub/config.hub.toml")
     assert hub.cloud_role == "hub" and hub.port == 9123 and hub.cad_db == str((tmp_path / "data" / "cad.sqlite").resolve())
-    assert hub.p25_dir == "" and hub.cloud_token == TOKEN
+    assert hub.p25_dir == "" and hub.cloud_token == ""       # a hub reads no station token
 
 
 def test_all_in_one_is_unchanged(tmp_path, monkeypatch):

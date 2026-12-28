@@ -4,7 +4,7 @@ line, for the deploy's check that each exists before ECS is touched (.github/wor
 is missing never starts, so a deploy that would roll to it must stop first. Stdlib only (the runner's python3).
 
     python3 tools/taskdef_params.py deploy/aws/taskdef.json [--region us-east-1] [--account 123456789012]
-        -> /sizeup-hub/station-token ...
+        -> /sizeup-hub/alert-topic ...
 
 Every secret's valueFrom must be a full SSM parameter ARN of a hierarchical name
 (arn:aws:ssm:<region>:<account>:parameter/<path>/<name>, the parameter "/<path>/<name>"). A bare name would be looked up

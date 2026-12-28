@@ -1379,11 +1379,11 @@ class StationHealth:
                 "text": f"{mm['n']} post(s) refused since {_hhmm(mm['since'])} · Settings > Platform > Stations: "
                         "enrol the id it says, or set its [station] id to the token's",
                 "since": float(mm["since"])}
-        # the hub's station's token refused for another reason now (revoked, unknown, retired): said on "silent"
+        # the hub's station's token refused for another reason now (revoked, unknown): said on "silent"
         rf = None
-        if not mm and reg is not None and hasattr(reg, "refusals") and hasattr(reg, "legacy_id"):
+        if not mm and reg is not None and hasattr(reg, "refusals") and hasattr(reg, "primary_id"):
             try:
-                rf = reg.refusals().get(reg.legacy_id())
+                rf = reg.refusals().get(reg.primary_id())
             except Exception:  # noqa: BLE001 - a hint on an alert, never in its way
                 rf = None
         silent, since = self._silent(now)
@@ -2495,11 +2495,11 @@ class StationHealth:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args[:1] != ["status-token"]:
-        print("usage: SIZEUP_STATION_TOKEN=... python -m sizeup.cloud.health status-token", file=sys.stderr)
+        print("usage: SIZEUP_STATION_TOKEN=<a station's token> python -m sizeup.cloud.health status-token", file=sys.stderr)
         return 2
     tok = os.environ.get("SIZEUP_STATION_TOKEN", "").strip()
     if not tok:
-        print("set SIZEUP_STATION_TOKEN (the hub's station token) first", file=sys.stderr)
+        print("set SIZEUP_STATION_TOKEN (a station's token) first", file=sys.stderr)
         return 2
     print(status_token(tok))
     return 0

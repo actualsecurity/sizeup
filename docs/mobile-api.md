@@ -125,7 +125,7 @@ roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone
 | Attachments | `/api/cad/incident/<id>/attachments`, `/attachments/<id>/{index.m3u8,<n>.ts,audio.wav,download}`, `export.zip` | read, audited / admin delete | resources |
 | Settings / admin | `/api/cad/settings`, `/settings/<section>` (about 30 sections), `/whoami`, `/activity`, `/notify`, `/health`, `/perf`, `/datasources`, `/logs`, `/stt/*`, `/intel`, `/adapter-password`, CSV exports | admin mostly | **UI-panel shaped** |
 | Station radio control | `POST /api/{talkgroup,talkgroup-group,mode,adsb-receiver,reception,retranscribe,airband-ab,sources/reset}` | admin | actions |
-| Station link | `/api/station/{events,state,jobs,jobs/<id>,aircraft,vessels,logs,hello,status}` | **Bearer** shared token (`hub.py:36, 427`), Access exempt (`server.py:483`) | machine protocol: epoch + seq, long poll |
+| Station link | `/api/station/{events,state,jobs,jobs/<id>,aircraft,vessels,logs,hello,status}` | **Bearer** the station's own token (`cloud/stations.py`), Access exempt (`server.py:483`) | machine protocol: epoch + seq, long poll |
 | Health | `GET /healthz` | none | tiny JSON |
 
 No route returns HTML fragments. Everything is JSON, WAV, HLS or files.

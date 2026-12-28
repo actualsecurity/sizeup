@@ -31,8 +31,8 @@ everything lands. AWS is the last fallback in the tables below, not a node.
 
 Storage: a new hub.sqlite table `nodes (id, name, roles JSON, options JSON, created, created_by, revoked)`, made by the
 first write (never at the hub's start: `tests/test_startup_writes.py`). `stations.id` and `stt_workers.id` stay the
-credential's id and equal the node id. #660's rename and adoption of the shared token's station (aliases, history
-moves) moves the node row with it through `on_rename`.
+credential's id and equal the node id. The hub's primary station's former ids and
+unfinished history moves (#660) stay keyed by `stations.id`.
 
 ### Capabilities (reported, never trusted for security)
 

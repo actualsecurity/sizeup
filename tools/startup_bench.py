@@ -72,7 +72,7 @@ def run_once(caches: Path, timeout: float = 180.0) -> dict:
     shutil.copytree(caches, state)
     port = _free_port()
     cfg = _config(tmp, port)
-    env = dict(os.environ, SIZEUP_STATE_DIR=str(state), SIZEUP_STATION_TOKEN="bench-" + "0" * 32,
+    env = dict(os.environ, SIZEUP_STATE_DIR=str(state),
                HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
                http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", NO_PROXY="", no_proxy="",
                SIZEUP_PREALERT_SERVER="http://127.0.0.1:9", AWS_ACCESS_KEY_ID="bench", AWS_SECRET_ACCESS_KEY="bench",

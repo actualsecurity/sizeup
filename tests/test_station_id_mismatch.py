@@ -15,14 +15,15 @@ import time
 
 from sizeup.cloud import stations as st_mod
 from tests.test_cloud import HubRun, _traffic_event, bare, call, hub_cfg
-from tests.test_station_identity import SHARED, refused, registry
+from tests.test_station_identity import refused, registry
+from tests.test_station_rename import old_rename
 
 
 def renamed(tmp_path):
-    """station-a (its config) renamed to station-b, the slot: station-a an alias of it."""
-    reg, clock, logs = registry(tmp_path, legacy_id="station-a")
-    reg.set_shared_id("station-b")
-    assert reg.legacy_id() == "station-b" and reg.aliases() == ["station-a"]
+    """station-a (its config) renamed to station-b, the slot, by the hub before this: station-a an alias of it."""
+    reg, clock, logs = registry(tmp_path)
+    old_rename(reg, "station-a", "station-b")
+    assert reg.primary_id() == "station-b" and reg.aliases() == ["station-a"]
     return reg, clock, logs
 
 
@@ -52,7 +53,7 @@ def test_no_other_token_and_no_other_id_gets_the_alias(tmp_path):
 
 
 def test_without_a_rename_the_own_token_takes_no_other_id(tmp_path):
-    reg, _, _ = registry(tmp_path, legacy_id="station-a")
+    reg, _, _ = registry(tmp_path)
     own = reg.resolve(reg.add("station-a"))
     assert reg.aliases() == [] and refused(reg.claim, own, "station-z") == "id_mismatch"
 
@@ -81,10 +82,10 @@ def _state(sid, config_id=None):
 
 
 def test_on_the_hub_a_wrong_id_token_is_refused_loudly_and_the_slot_token_works(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="station-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
     try:
         reg, h = hub.app.hub.stations, hub.app.health
-        reg.set_shared_id("station-b")                               # the slot; the station's config says station-a
+        old_rename(reg, "station-a", "station-b")                    # the slot; the station's config says station-a
         # the admin enrolled a display-ish id: every post refused, counted, on its row and on Health
         wrong = reg.add("station-display")
         for _ in range(3):
@@ -126,10 +127,10 @@ def test_on_the_hub_a_wrong_id_token_is_refused_loudly_and_the_slot_token_works(
 
 
 def test_the_outbox_held_during_the_refusal_goes_up_once_and_in_order_when_the_token_is_fixed(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="station-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
     try:
         reg = hub.app.hub.stations
-        reg.set_shared_id("station-b")
+        old_rename(reg, "station-a", "station-b")
         wrong, now = reg.add("station-display"), time.time()
         batch = {"epoch": "e1", "station": "station-a",
                  "events": [_traffic_event(1, "FG1-1", now), _traffic_event(2, "FG1-2", now + 3)]}
@@ -148,7 +149,7 @@ def test_the_outbox_held_during_the_refusal_goes_up_once_and_in_order_when_the_t
 def test_a_forged_token_never_puts_a_refusal_on_a_stations_row(tmp_path):
     """Anyone can write sz1.<a station's id>.<anything>: refused (token_unknown) and logged, never on that row or
     Health. Only a token that proved itself (revoked) is."""
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="station-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
     try:
         reg = hub.app.hub.stations
         good = reg.add("station-a")
@@ -170,7 +171,7 @@ def test_a_forged_token_never_puts_a_refusal_on_a_stations_row(tmp_path):
 def test_the_refusal_alone_makes_a_row_refused(tmp_path):
     """A station never seen since the hub started (no accepted=False on its row): its revoked token's refusals alone
     turn its row "refused"."""
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="station-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
     try:
         reg = hub.app.hub.stations
         tok = reg.add("station-c")

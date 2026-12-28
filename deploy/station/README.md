@@ -103,7 +103,7 @@ signed in with the administrator account that will own the station:
    **deploy key**: on GitHub open actualsecurity/sizeup > Settings > Deploy keys > Add deploy key,
    paste it, title "sizeup station", leave "Allow write access" **off**, Add. Back in the window,
    press Enter.
-6. Enter the **station token** (the hub's `SIZEUP_STATION_TOKEN`), then the Cloudflare Access service
+6. Enter the **station token** (Add the station on the hub first: [Enrolling a station](#enrolling-a-station-its-own-token)), then the Cloudflare Access service
    token's Client ID and Client Secret. Typing is hidden; nothing is shown or logged.
 7. It finishes with `sizeup-station doctor`. Plug in the dongles (any time): they are attached to WSL
    within about 10 s, and each one gets a job by itself (see "Dongles get a job by themselves"
@@ -1136,37 +1136,9 @@ shortfinal's use of it, `rtl_eeprom -d N -r ~/sizeup-eeprom-backups/<old>.bin`, 
 Every station has its own token (`sz1.<id>.…`); the hub keeps only its hash and knows the station by it. The whole
 story: [docs/cloud.md "How station authentication works"](../../docs/cloud.md#how-station-authentication-works).
 
-**A station still on the shared token** (the hub's one `SIZEUP_STATION_TOKEN`, how the first station was set up):
-
-1. On the hub, **Settings > Station > Stations**: the shared token's row shows the hub's id for the station (the
-   **Id** column: the one to enrol, never its display name) and `shared · now`; the chip next to its name is the
-   `[station] id` its config says. Use the row's ⋯ > **Add its token** (or the Add form, which starts with that id):
-   Add the **Id column's id**, and a name. Copy the token (shown once). The form warns before it makes a token for any
-   other id: it would be refused.
-
-   If the chip differs from the Id column (the hub renamed the station with Set id, and the station only adopted the
-   new id at runtime), the Id column's id is still the one to enrol: on its own token the hub keeps taking the former
-   id from it as that id. Then set `[station] id` to the same id in `/etc/sizeup/config.toml` (the card says so: "Enrol
-   X and set [station] id = X on the station"), so nothing depends on the former id. Enrolling the config's id instead
-   is refused (`multi_station_off`: the hub's one station is the Id column's).
-2. On the station, the one change:
-
-   ```sh
-   sudo sizeup-station secrets      # paste the new token as the station token; Enter keeps the Access pair
-   ```
-
-   It restarts. Nothing is lost meanwhile: the outbox keeps what it hears and sends it once it's back.
-3. Check on the hub: the station's row says `online` and Token `own` (`own · on shared` means it still comes on the
-   shared token: step 2 again). The shared row's last use stops moving.
-4. Copy the status token too and put it in the GitHub secret `SIZEUP_STATUS_TOKEN` (the deploy check).
-5. Once **every** station shows Token `own`: the shared row's ⋯ > **Retire**. It asks again if the shared token was
-   used in the last 2 minutes (a station still on it would go offline). Restore undoes it.
-
-Until an admin retires it the shared token keeps working (the default), so no step here can lock a station out.
-
 **A new station:** install it as above ([Quick start](#quick-start)) with its own `[station] id` in
-`/etc/sizeup/config.toml`, Add that id on the hub first, and enter that token when the installer asks for the station
-token. Until multi-station lands the hub takes one station: a second one shows on Settings > Station > Stations
+`/etc/sizeup/config.toml`, Add that id on the hub first (Settings > Platform > Stations: the token is shown once), and enter that token when the installer asks for the station
+token. Until multi-station lands the hub takes one station: a second one shows on Settings > Platform > Stations
 (`refused`, with its build and health) but its events are refused.
 
 **Refused?** A station whose token the hub refuses gets a red line under its row: `Refused: id mismatch (station says

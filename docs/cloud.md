@@ -881,17 +881,16 @@ the token is refused, or when 15 min pass; a failed workflow emails as usual, an
 alert follows. Without the secrets the step is skipped with a warning.
 
 `GET /api/station/status` is read only: the hub's build, the station's build, update state, last update
-(with its log line) and the alerts; nothing else. It takes the station token or the **status token**, which
-opens nothing else (posting events, state or jobs with it is a 401). The status token is derived from the
-station token (HMAC-SHA256), so nothing new needs deploying; `SIZEUP_STATUS_TOKEN` / `[cloud] status_token`
-sets another one instead. A station with its own token has its own status token, derived the same way and shown
-with the token when it is issued ([How station authentication works](#how-station-authentication-works)).
+(with its log line) and the alerts; nothing else. It takes a station's token or a **status token**, which
+opens nothing else (posting events, state or jobs with it is a 401). Each station has its own status token, derived from
+its token (HMAC-SHA256) and shown with it when it is issued; `SIZEUP_STATUS_TOKEN` / `[cloud] status_token` on the hub
+sets one more, besides those ([How station authentication works](#how-station-authentication-works)).
 
 **GitHub secrets to add** (Settings → Secrets and variables → Actions → New repository secret):
 
 | secret | value |
 |---|---|
-| `SIZEUP_STATUS_TOKEN` | the status token: `SIZEUP_STATION_TOKEN="$(aws ssm get-parameter --name /sizeup-hub/station-token --with-decryption --query Parameter.Value --output text)" python -m sizeup.cloud.health status-token` (or `printf %s sizeup-status-token-v1 \| openssl dgst -sha256 -hmac "$SIZEUP_STATION_TOKEN"`) |
+| `SIZEUP_STATUS_TOKEN` | the station's status token: shown with its token when one is issued (Add / Rotate), or `python -m sizeup.cloud.health status-token` with that station's token in `SIZEUP_STATION_TOKEN` |
 | `SIZEUP_ACCESS_CLIENT_ID` | a Cloudflare Access service token's Client ID that the `/api/station/` Access application lets through (the station's, or better a second one for CI: Zero Trust → Access → Service auth → Create, then add it to that application's Service Auth policy) |
 | `SIZEUP_ACCESS_CLIENT_SECRET` | its Client Secret |
 
@@ -900,9 +899,8 @@ otherwise.
 
 ## Auth and security
 
-* Every `/api/station/*` request carries `Authorization: Bearer <token>`: the station's own token, or
-  the older shared token. The hub turns it into a station id in constant time and refuses everything
-  when it has neither a shared token nor any station added (403). On the station the token comes from
+* Every `/api/station/*` request carries `Authorization: Bearer <token>`: the station's own token. The hub turns it
+  into a station id in constant time and refuses everything else (401). On the station the token comes from
   `SIZEUP_STATION_TOKEN` (preferred; `[cloud] token` also works). A refused request never has its body
   read. All of it: [How station authentication works](#how-station-authentication-works).
 * The station needs `https://` for the hub (plain http only to this machine, for tests) and never
@@ -937,8 +935,6 @@ A station proves who it is to the hub twice on every request:
 |---|---|---|---|---|
 | A station's own token | `sz1.<id>.<secret>`: the format version, the station id, 43 random characters (256 bits) | `SIZEUP_STATION_TOKEN` in `/etc/sizeup/station.env` (root 0600), as before | only its SHA-256, in `hub.sqlite` table `stations` | every `/api/station/` route, as station `<id>` |
 | Its status token | 64 hex digits: HMAC-SHA256 of the token (`python -m sizeup.cloud.health status-token`) | nowhere: it is the deploy check's GitHub secret `SIZEUP_STATUS_TOKEN` | only its SHA-256, same row | `GET /api/station/status` only |
-| The shared token (the old way) | anything of 16+ characters | `SIZEUP_STATION_TOKEN`, until the station has its own | `SIZEUP_STATION_TOKEN` from SSM `/sizeup-hub/station-token` | every route, as **one** station (below), until an admin retires it |
-| The shared status token | HMAC of the shared token, or `SIZEUP_STATUS_TOKEN` / `[cloud] status_token` | nowhere | derived at start / the env | `GET /api/station/status` only |
 | Cloudflare Access service token | a Client ID and Secret | `SIZEUP_ACCESS_CLIENT_ID` / `_SECRET` in `station.env` | nothing (Cloudflare checks it) | the `/api/station/` path at the edge |
 
 The hub never stores a station's token, only `sha256(token)`. A hash of 256 random bits can't be turned back or
@@ -948,25 +944,15 @@ guessed, so a slow password hash or a pepper would add nothing: those protect se
 nothing about the token. The token is shown **once**, when it is issued, and can't be read back: lose it and you
 Rotate.
 
-**The shared token is one station.** `[cloud] legacy_station_id` in `deploy/hub/config.hub.toml` names it: the
-`[station] id` that `deploy/station/config.station.toml` gives the station (a test keeps the two equal). The shared
-token is refused for any other id, so a new station can't use it. An admin can override the id without a deploy
-(Settings > Station > Stations, the shared row's **Set id**, or the CLI's `reset-shared-id --id <id>`; kept in
-`hub.sqlite` meta `station_legacy_id`, which outranks the config). With no config value at all, the hub learns it from
-the first id the shared token posts as.
-
-**Wrong id?** If the station's real `[station] id` differs, its posts on the shared token are refused with
-`id_mismatch` (its log says so, the Station row goes offline; its outbox keeps everything). Fix: **Set id** to the
-station's real id (or `python -m sizeup.cloud.stations reset-shared-id --id <id>` in the hub task). Set id empty goes
-back to the config's (or, with none, learns again from the next post). Then correct `legacy_station_id` in the
-config in a PR, and once that is deployed **clear the Set id override** (Set id empty, or `reset-shared-id` with no
-`--id`): a stored override outranks the config for good, so a later config change would otherwise never take effect.
-
 **One station until multi-station.** Per-station state, outbox cursors and jobs come with design steps A2-A4. Until
-then the hub takes only that station (the shared token's): a second station's events, state, jobs, aircraft and
-vessels are refused with `409` reason `multi_station_off`, logged once an hour, and shown on Settings > Station >
-Health and the Stations card. Its hello, status and logs (its own stream) still go through. A second station is not
-accepted until the multi-station work lands; Add is for the existing station's own token.
+then the hub takes one station, its **primary**: another station's events, state, jobs, aircraft and vessels are refused
+with `409` reason `multi_station_off`, logged once an hour, and shown on Settings > Platform > Health and the Stations
+card. Its hello, status and logs (its own stream) still go through.
+
+Which one is the primary is kept in `hub.sqlite` meta `station_legacy_id` (the key is named for the shared token the
+hub once had, and an older build reads it after a rollback); it is written when that station posts. With no record, the
+only station with a token that isn't revoked is the primary; with several, the first to post. A record naming a station
+that has no token yet still stands: Add that id (the card's Add form starts with it). To move the hub to another station: Revoke the old one, then Delete it (which clears the record).
 
 ### What happens on each request
 
@@ -975,12 +961,11 @@ accepted until the multi-station work lands; Add is for the existing station's o
    - a bearer starting `sz1.`: the id from the token picks the row; `sha256(bearer)` must equal the row's hash (or,
      after a Rotate, the previous one until the station first comes on the new one, 24 hours at most). A revoked row:
      refused;
-   - else the shared token: refused once retired, else it is the shared token's station;
    - else a status token, on `GET /api/station/status` only.
    Anything else: `401 {"error", "reason"}`.
 3. The body is read. The id the payload names (`station` on events and logs, the status `id` on state) must be the
-   token's, or be absent (an older station leaves it out of some posts), or, on the shared token, one of its former
-   ids (a renamed station's: [Renaming the shared token's station](#renaming-the-shared-tokens-station)). Another id
+   token's, or be absent (an older station leaves it out of some posts), or, from the primary, one of its
+   [former ids](#former-ids). Another id
    is a `401` with reason `id_mismatch`, logged at most once a minute with both ids (never the token), and Health
    raises **Station rejected: id mismatch (station says X, token is Y)** (critical) while it goes on (from the second
    refusal; pushed once it has gone on 45 s).
@@ -998,28 +983,27 @@ route that isn't listed):
 | `POST /api/station/logs` | `station` (and names the log stream) |
 | `GET /api/station/jobs`, `POST /api/station/jobs/<id>` | none sent |
 | `POST /api/station/aircraft`, `POST /api/station/vessels` | none sent |
-| `GET /api/station/hello` (Test connection; answers `{station, token: own \| shared}`) | none sent |
+| `GET /api/station/hello` (Test connection; answers `{station, token: own}`) | none sent |
 | `GET /api/station/status` (the deploy check; status tokens too) | none sent |
 
 **Refusals** (`401`, `reason`): `no_token`, `token_unknown` (wrong, mistyped, or a rotated one the station has
-replaced, or past its 24 hours), `token_revoked` (said only to the right token, so a guess learns nothing), `token_retired` (the shared
-token after Retire), `read_only` (a status token on a write), `id_mismatch`; and `409` `multi_station_off` (a
+replaced, or past its 24 hours), `token_revoked` (said only to the right token, so a guess learns nothing), `read_only` (a status token on a write), `id_mismatch`; and `409` `multi_station_off` (a
 second station, below). The station logs the reason and what to
 do, once when it starts and again if it changes (`hub link: HubError 401: hub refused this station (token_revoked) · <what to do>`: the error's type, our word for the reason and our hint, never the hub's text;
-`sizeup/cloud/client.py`), never the token. With no shared token and no station added the hub answers `403`
-"station ingest is off".
+`sizeup/cloud/client.py`), never the token. A hub with no station added answers `401` to everything here; its
+Station row says no station has been added.
 
 **Failed attempts** (#1069, `FailLimit` in `stations.py`): past 20 refusals in a minute from one client
 (Cloudflare's `CF-Connecting-IP`), that client's further unknown tokens are a `429` (`reason: rate_limited`, not
-logged; the station's log says to check its token). A known station's revoked or retired token always gets its own
+logged; the station's log says to check its token). A known station's revoked token always gets its own
 `401` reason. The token is checked first, so a valid one is always served: a station behind the same NAT as a
 misconfigured one, or one that was just given its right token, is never limited. (The secret is 256 random bits behind
 Cloudflare Access, so guessing was never possible: the limit bounds the noise.)
 
 ### Managing stations
 
-**Settings > Station > Stations** (admins with a verified sign-in, the hub only): one row per station and the shared
-token's row. Each station's row shows it the way Settings > Station > STT workers shows a worker (#1069,
+**Settings > Platform > Stations** (admins with a verified sign-in, the hub only): one row per station. Each
+station's row shows it the way Settings > Station > STT workers shows a worker (#1069,
 `sizeup/cloud/stationview.py`, `Hub.station_live`), one fact per cell, the details on hover:
 
 | column | from |
@@ -1032,11 +1016,12 @@ token's row. Each station's row shows it the way Settings > Station > STT worker
 | Outbox | events waiting to go up · the oldest's age; STT inputs and their lag on hover |
 | Live | the live-audio lane (#986): off / on / streams now; its counts and the station's caps on hover |
 | Errors 1h | error lines in the logs it shipped in the last hour (`—`: no logs from it, e.g. shipping off) |
-| Token | `own`, `own · on shared` (its own token added but the station still comes on the shared one), `rotated · old until …`, `revoked`; the shared row: `shared · <last used>` |
+| Token | `own`, `rotated · old until …`, `revoked` |
 
 Everything is keyed by the token's station id. A second station (its own token, refused until multi-station) still
 gets its row: its state post's status is read for the row only, nothing of it applied. The actions (Rename, Rotate,
-Revoke, Whisper in pool; New token, Delete on a revoked row; Set id, Retire, Restore on the shared row) are in each row's ⋯ menu.
+Revoke, Whisper in pool; New token, Delete on a revoked row) are in each row's ⋯ menu. Revoke asks, and says so when
+it is the only station with a token (or the primary).
 
 | action | what happens |
 |---|---|
@@ -1044,10 +1029,7 @@ Revoke, Whisper in pool; New token, Delete on a revoked row; Set id, Retire, Res
 | Rename | the display name only; the id never changes |
 | Rotate | a new token **and a new status token** (shown once). The old token keeps working until the station itself first posts on the new one (its state, events or job poll; a Test connection / hello doesn't count), 24 hours at most (#1069: never a lockout while someone gets to the station's PC). Rotated again before that, the station's token still opens (the never-used one in between ends); the old status token the whole 24 hours: put the new one in the GitHub secret `SIZEUP_STATUS_TOKEN` within that (the card says so), or the next deploy check is refused. A leaked token: Revoke (at once), then New token |
 | Revoke | refused from the station's next request, its previous token and status token too. New token (Rotate) brings it back with a fresh token. Its signal metrics stop counting at once (kept, not deleted): a revoked, deleted or unknown station id never stands beside the real one in the paging guard's "one station reports it", the suggestions, sparks, shifts, the STT arrival stats or the Signal graphs (`StationRegistry.metrics_ignored`) |
-| Delete (revoked only, #1113) | its entry and token hash go (a minimal record keeps its token refused as revoked), and its signal metrics are removed in the background (resumed by the leader's janitor after a restart, a failover or the CLI's `delete`; the id can't be added again until that is done). Never the shared token's station (or a former id of it) while the shared token is in use |
-| Retire (shared token) | the shared token is refused from now on. It asks again if the shared token was used in the last 2 minutes (a station still runs on it) |
-| Restore (shared token) | undoes Retire (a station put back on the shared token, a rollback) |
-| Set id (shared token) | renames the shared token's station; empty: back to the config's ([above](#the-tokens-and-where-each-lives)). Never a lockout: [below](#renaming-the-shared-tokens-station). While its station is connected (seen in the last 10 minutes) it asks first; the audit says it was confirmed |
+| Delete (revoked only, #1113) | its entry and token hash go (a minimal record keeps its token refused as revoked), and its signal metrics are removed in the background (resumed by the leader's janitor after a restart, a failover or the CLI's `delete`; the id can't be added again until that is done). The primary's also clears the record, so another station can take over |
 
 Each one is in the Settings audit (System, key `stations/<id>`) and the person's activity: who, what, which station;
 never a token. The answer carrying a new token is sent `Cache-Control: no-store`.
@@ -1065,100 +1047,23 @@ python -m sizeup.cloud.stations add st-hq --name "HQ"           # prints the tok
 python -m sizeup.cloud.stations rotate st-hq
 python -m sizeup.cloud.stations revoke st-hq
 python -m sizeup.cloud.stations rename st-hq "Headquarters"
-python -m sizeup.cloud.stations retire-shared [--force] | restore-shared
-python -m sizeup.cloud.stations reset-shared-id [--id <id>] [--force]   # the shared token's station: set, or back to
-                                                                         # the config's; --force while it's connected
 ```
 
 `--state` defaults to `SIZEUP_STATE_DIR` (`/data` in the task). The running hub reads the table on each request,
-so a CLI revoke takes effect at the station's next request too. `retire-shared` reads the shared token's last use
-from `hub.sqlite` (written at most every 5 minutes), so it asks for `--force` if the token was used in the last 7.
+so a CLI revoke takes effect at the station's next request too.
 
-**After a deploy, check revokes and retires again.** A revoke, retire or Set id made in the seconds before a hot/cold
-handover can be inside the replication lag and missing on the new task. Open Settings > Station > Stations once the
-deploy is done and redo anything that isn't there.
+**After a deploy, check revokes again.** A revoke made in the seconds before a hot/cold handover can be inside the
+replication lag and missing on the new task. Open Settings > Platform > Stations once the deploy is done and redo
+anything that isn't there.
 
-**Revoking a station's own token doesn't stop the shared token.** While the shared token isn't retired, it still
-works as that same station id. To shut a station out completely, revoke its own token **and** retire the shared
-token (and revoke its Access service token).
+### Former ids
 
-### Renaming the shared token's station
-
-The hub is the source of truth for a station's id. Renaming the shared token's station (e.g. naming the station for
-where it is: `station-a` to `station-b`) is one step and never refuses it:
-
-1. **Settings > Station > Stations > Set id** on the shared token's row: the new id, Save. If the station is
-   connected the card asks: "station-a is connected with this token right now. It becomes station-b: the hub keeps
-   taking station-a from it and moves its history. Change anyway?" Change.
-2. That's it. From the station's next state post (seconds) the hub answers with `station: station-b` and the station
-   adopts it (`StationLink.adopt`): its events, status, logs and metrics say `station-b`, and log batches spooled
-   before are stamped `station-b` when they go up. Health and the card show `station-b`; the row says "was
-   station-a". The station's own page shows `station-b (config station-a)`.
-3. **Optional, any time later:** set `[station] id = "station-b"` in the station's `/etc/sizeup/config.toml` and restart
-   it. The station reports its config's id (`config_id`); once it has posted as `station-b` with its config saying
-   so for an hour, the hub stops taking `station-a` (logged). Until then anything still stamped `station-a` (in
-   flight, spooled) is taken.
-
-The card also asks first when the new id has **its own token** (the shared token's station becomes that station; its
-history isn't moved into it, and the shared token takes no former id any more, so a shared-token machine still saying
-the old id is rejected rather than becoming that station), and when a rename would forget a former id (at most 8 are kept). Renaming to the id of
-an own-token station that is connected while the shared token's station is connected too is refused: two machines
-can't share an id. Each confirmed change says why in the Settings audit.
-
-What moves with the id, and how:
-
-| keyed by the id | after a rename |
-|---|---|
-| who the shared token is (`hub.sqlite` meta `station_legacy_id`) | the new id; the old one kept as an alias (`station_legacy_aliases`): still taken from the shared token, as the new id. They were that token's ids already, so nothing new can use it; an id it never had is still refused |
-| the station's status (Health) | the new id at once |
-| signal metrics (`metrics.sqlite`: raw, events, hourly, series) | moved by the hub in the background, in chunks (`MetricStore.rename_station`), from the renames kept in `hub.sqlite` (meta `station_renames`, replicated): after the rename, at each janitor turn and once a takeover has restored its copy (`metrics.sqlite` isn't replicated, so a copy from before the rename is moved again); a copy goes up soon after. Only rows from **before** the rename move: after it the station's posts are filed under the new id, so a later row under the old id is another station's (an own token reusing the id) and stays. Never from the current id or an id with its own token; none once the id is cleared to learned. An hour both ids had, and the rename's hour, are rolled up again; rollups wait while a move runs. Not when the new id is an own-token station's |
-| CloudWatch log streams (`<id>-<date>`) | new streams get the new id; the old ones stay in `/sizeup/station`, which the Logs view reads whole |
-| the station's own token (`sz1.<id>.…`) | can't be renamed (the id is in the token). A station on its own token under the old id is refused (`multi_station_off`) after the rename until it has a token for the new id: the confirm says so ("... will be rejected until it's reconfigured to station-b") |
-
-Why aliases and adoption, not a station config change: a station's `/etc/sizeup/config.toml` is never rewritten,
-and an older release after a switch back still starts with the config's id. The adopted id is memory only; a
-restart starts with the config's, which the alias still takes, and is told again. Clearing the id (empty: learned
-from the next post) drops the aliases. The CLI (`reset-shared-id --id ... [--force]`) does the same; it never writes
-`metrics.sqlite` (the hub moves them at its next turn).
-
-**Its own token takes the former ids too.** The station adopts the hub's id at runtime only, so the first post of a
-station moved to its own token (it restarts) names its config's id: a former one, after a rename. The station's own
-token **for the current id** takes the former ids as that id, so enrolling the id the card shows works without
-touching the station's config (and the station adopts the id again). Safe because the token alone proves the id: the
-former ids are only ever an admin's rename (Set id, the CLI), never learned from a claim; one that is another
-station's own (not revoked) id is never taken; and any other token (another id's, or one for the former id itself)
-takes no former id. The aliases still go once the station posts as the current id from its config for an hour.
-
-A station only adopts an id from a post the hub **took**. One refused as another id (`id_mismatch`) is never told
-the id to post as: otherwise a second machine given the shared token would quietly become the station. Health raises
-**Station rejected: id mismatch (station says X, token is Y)** instead (from the second refusal, pushed once it has
-gone on 45 s): Set id to the one the station says, or fix its `[station] id`.
-
-### Moving the existing station to its own token
-
-Nothing breaks at any step; the station is never refused in between.
-
-1. **Deploy this.** Nothing else to do: the station keeps posting on the shared token. Settings > Station > Stations
-   shows the shared token's row with the station's id, `online` and `shared · now`. If it shows the station refused
-   instead (`id_mismatch`: the configured id is wrong), use **Set id** ([above](#the-tokens-and-where-each-lives)).
-2. **Add** a station with **exactly the Id column's id** (the hub's id for it: the shared row's ⋯ > Add its token
-   fills it in; never the display name). Copy the token, then the status token. (An id must be lower case letters,
-   digits, `-` and `_`.) When the station was renamed with Set id, its `[station] id` (the chip by its name) is a
-   former id: enrol the Id column's id all the same (its own token takes the former ids too, see below), then set
-   `[station] id` to it on the station. A token for the config's former id is refused (`multi_station_off`); the
-   form warns before making one.
-3. **On the station:** `sudo sizeup-station secrets`, paste the new token as the station token, Enter to keep the
-   Access pair. It restarts. Check: the station's row says `online` and Token `own` (not `own · on shared`), and the
-   shared row's last use stops moving; the station page's Hub row is connected.
-4. **The deploy check:** replace the GitHub secret `SIZEUP_STATUS_TOKEN` with the status token from step 2 (or set
-   `SIZEUP_STATUS_TOKEN` on the hub as a separate SSM parameter). The old one is derived from the shared token and
-   stops working when it is retired.
-5. **Wait about a week** with the shared token still configured. A rolled-back hub (a build from before this) knows
-   no `sz1.` tokens and would refuse the station on its own token; the fix then is putting the shared token back in
-   the station's `station.env`.
-6. **Retire** the shared token (its row's Retire). It is refused from then on; Restore undoes it.
-7. **Later, an operator step:** drop `SIZEUP_STATION_TOKEN` from `deploy/aws/taskdef.json` and delete the SSM
-   parameter `/sizeup-hub/station-token` (retired is already enough: the hub refuses it).
+A hub before this one could rename its station. Where such a rename happened, `hub.sqlite` still holds the former ids
+(meta `station_legacy_aliases`): they are taken from the primary's own token as the current id, so a station whose
+`[station] id` still says one keeps working (the hub answers each state post with the current id and the station adopts
+it, `StationLink.adopt`). One that is another station's own (not revoked) id is never taken. They are dropped once the
+station has posted as the current id, with its config saying it too, for an hour. Nothing makes new ones. Signal
+metrics of such a rename not moved yet (meta `station_renames`) are still moved at the janitor's turns.
 
 ### Cloudflare Access: a service token per station (an operator step)
 
@@ -1175,7 +1080,6 @@ station keeps the service token it has.
   station's jobs off the long poll and read the station status. It **cannot** post as any other station (the id is
   checked), sign in to the CAD or read it (that is behind Access for people), or reveal another station's token.
   Revoke it (immediate), Rotate, put the new one on the station; revoke its Access service token too if that leaked.
-- **The shared token:** the same, as the shared token's station only, until it is retired.
 - **A status token:** builds, update state and alerts from `GET /api/station/status`; nothing else.
 - **A copy of `hub.sqlite`:** hashes only; no token can be made from them.
 - **Another station's token** (one an admin added for an id other than the existing station's): until multi-station
@@ -1622,7 +1526,7 @@ db = "cad.sqlite"        # under SIZEUP_STATE_DIR (/data in the image)
 ```
 
 Environment overrides (any role): `SIZEUP_HOST`, `SIZEUP_PORT`, `SIZEUP_STATE_DIR` (where relative
-storage paths go: `cad.db`, `storage.clips_dir`, `cloud.outbox`), `SIZEUP_STATION_TOKEN`,
+storage paths go: `cad.db`, `storage.clips_dir`, `cloud.outbox`), `SIZEUP_STATION_TOKEN` (station only),
 `SIZEUP_PUBLIC_URL`, `SIZEUP_HUB_URL`, `SIZEUP_ACCESS_CLIENT_ID` / `_SECRET`, `SIZEUP_ACCESS_TEAM` /
 `SIZEUP_ACCESS_AUD`, `SIZEUP_STATUS_TOKEN`. `[cloud]` values are
 only read with a `[cloud]` section: all-in-one ignores them. Everything the hub's task sets:
@@ -1632,8 +1536,10 @@ the real `access_team` and `access_aud` (neither is a secret); the block above i
 Run a hub on any machine without radios:
 
 ```sh
-SIZEUP_STATE_DIR=$(mktemp -d) SIZEUP_STATION_TOKEN=$(openssl rand -hex 32) \
-  python -m sizeup --config deploy/hub/config.hub.toml        # http://localhost:8090/cad, /healthz
+export SIZEUP_STATE_DIR=$(mktemp -d)
+python -m sizeup --config deploy/hub/config.hub.toml          # http://localhost:8090/cad, /healthz
+# a second shell, same SIZEUP_STATE_DIR, for a station's token:
+python -m sizeup.cloud.stations --no-lease add <station id>
 ```
 
 ### The app's API switches (`[mobile]`, #619)
@@ -5703,7 +5609,7 @@ account's own values). Each is run by hand, once unless noted, and is safe to ru
 |---|---|---|---|
 | 1 | `1-base.sh` | the backups bucket's settings, the log group, the ECS cluster, a security group with no inbound rules | [The hub's storage](#the-hubs-storage) |
 | 2 | `2-iam.sh` | the task's two roles (execution: image, logs, `/sizeup-hub/*` secrets; task: its bucket), GitHub's OIDC provider, the deploy role | the task, [the deploy](#a-deploy-that-checks-itself) |
-| 3 | `3-station-token.sh` | the station ↔ hub token, into SSM and the station's Keychain | [Auth and security](#auth-and-security) |
+| 3 | `3-station-token.sh` | the one token every station request once shared, into SSM and the station's Keychain; the hub no longer reads it | nothing (each station has its own token) |
 | 4 | `4-tunnel.sh` | the Cloudflare Tunnel; its token into SSM | the `cloudflared` container |
 | 5 | `5-access-keychain.sh` | the Access service token into the station's Keychain | [Auth and security](#auth-and-security) |
 | 6 | `6-github-vars.sh` | the repository variables the deploy workflow reads | `deploy.yml` |
@@ -5780,7 +5686,6 @@ What `deploy/aws/taskdef.json` sets (values and SSM names are in that file), and
 | `SIZEUP_ATTACHMENTS_BUCKET` | task definition | [Incident attachments](#incident-attachments-323) |
 | `SIZEUP_AUDIO_BUCKET` | task definition (#454) | [Audio in S3](#audio-in-s3-414) |
 | `SIZEUP_PREPLAN_DOCS_BUCKET` | task definition | [site documents](#pre-plan-points-and-site-documents-456-459), prefix `preplan-docs/` |
-| `SIZEUP_STATION_TOKEN` | SSM secret | the station's bearer token |
 | `SIZEUP_ALERT_TOPIC`, `SIZEUP_STATUS_TOPIC` | SSM secrets | [the push topics](#the-alert-and-status-topics-ntfy) |
 | `SIZEUP_511NY_USER`, `SIZEUP_511NY_PASS` | SSM secrets | [511NY](#highway-layers-cameras-incidents-signs-mileposts-the-thruway-511ny) |
 | `SIZEUP_AISSTREAM_KEY` | SSM secret | [Vessels](#vessels-ais) |

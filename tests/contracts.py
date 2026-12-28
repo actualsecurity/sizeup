@@ -611,7 +611,7 @@ def example(path: str) -> str:
 # -- a real hub and a real station, with made-up names -------------------------------------------------------------------
 
 STATION, WORKER = "st-north", "gpu-1"
-SHARED = "contracts-shared-station-token-0123456789"
+OWN = f"sz1.{STATION}.{'contracts-station-token'.ljust(43, 'x')}"   # the station's token (made up)
 DONGLES = [(0, "RTL2838UHIDIR", "00000101"), (1, "Blog V4", "00000102"), (2, "RTL2838UHIDIR", "00000103"),
            (3, "RTL2838UHIDIR", "00000104"), (4, "RTL2838UHIDIR", "00000105")]
 TALKGROUPS = {4101: "Fire Dispatch 1", 4102: "Fire Ops 2"}       # the "county" system's, made up
@@ -628,7 +628,7 @@ def _cfg_names() -> dict:
 
 class Live:
     """A hub on an ephemeral port (tests/test_cloud.py HubRun) that takes one station, STATION, by its own token (sz1)
-    and by the shared token, and one GPU worker, WORKER (sw1). Every state post the hub handles is kept as it came
+    and one GPU worker, WORKER (sw1). Every state post the hub handles is kept as it came
     and as it was answered: `seen` = [(request bytes, status, answer bytes)]; every request to the workers' API
     likewise: `worker_seen` = [(path, request bytes, status, answer bytes)]. answer_with: keys added to every state
     answer (what a newer hub would send); answer_without: keys left out of it (what an older one would not);
@@ -643,11 +643,12 @@ class Live:
         self.tmp = tmp_path
         if state_delay_s is None:
             state_delay_s = float(os.environ.get("SIZEUP_CONTRACTS_STATE_DELAY_S") or 0.0)
-        self.hub = HubRun(hub_cfg(tmp_path, cloud_token=SHARED, cloud_legacy_station_id=STATION, **_cfg_names()))
+        self.hub = HubRun(hub_cfg(tmp_path, cloud_token=OWN, **_cfg_names()))
         h = self.hub.app.hub
-        self.own = h.stations.add(STATION, "North firehouse")
+        h.stations.rename(STATION, "North firehouse")    # (HubRun added it, with OWN)
+        self.own = OWN
         self.worker = h.workers.add(WORKER, "GPU box")
-        self.tokens = {"sz1": self.own, "shared": SHARED, "status": status_token(self.own), "sw1": self.worker}
+        self.tokens = {"sz1": self.own, "status": status_token(self.own), "sw1": self.worker}
         self.answer_with = answer_with          # (may be set later: the hub's answers from then on)
         self.seen: list[tuple[bytes, int, bytes]] = []
         self.worker_seen: list[tuple[str, bytes, int, bytes]] = []
