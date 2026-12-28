@@ -108,6 +108,9 @@ SCHEMA = (
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "PRIMARY KEY (person, unit, incident))",
+    # who came to a rig's firehouse from away on a call, and when (#1482): times alone, never a place
+    "CREATE TABLE IF NOT EXISTS responder_follow_came (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
+    "gone INTEGER NOT NULL, at REAL, noted REAL NOT NULL, PRIMARY KEY (person, unit, incident))",
     # cards that have been one call (the made columns: each incident's created_at, so a reused id is not it)
     "CREATE TABLE IF NOT EXISTS responder_linked (card INTEGER NOT NULL, card_made REAL NOT NULL, call INTEGER NOT NULL, "
     "call_made REAL NOT NULL, PRIMARY KEY (card, card_made, call, call_made))",
@@ -1212,6 +1215,15 @@ class Responders:
             return None
         now = next((s["name"] for s in self._sites() if s["id"] == stored["id"]), None)
         return {"id": stored["id"], "name": now or stored["name"]}
+
+    def house_of(self, person: str) -> str | None:
+        """The firehouse their phone's own report has them at now (never anything typed); None: not said. From the copy
+        in memory alone: this is asked under locks the CAD takes, so never a read of the store."""
+        kept = self._cache
+        if self.blob is None or kept is None:
+            return None
+        value = self._value(self._sharing(person), kept[0]["people"].get(person))
+        return value.get("house") if value else None
 
     def _auto_of(self, person: str) -> dict | None:
         """Their automatic duty as of now, from the copy in memory (no store call). It stands only while automatic duty
