@@ -10,7 +10,7 @@ ETC=$T/etc
 
 install -d -m 0755 "$LIB" "$ETC/sizeup-usb" "$ETC/systemd/system" "$T/var/lib/sizeup-usb"
 install -m 0755 "$SRC/first-start" "$LIB/first-start"
-install -m 0644 "$SRC/screen.py" "$LIB/screen.py"
+install -m 0644 "$SRC/screen.py" "$SRC/netcheck.py" "$LIB/"
 install -m 0644 "$SRC/VERSION" "$ETC/sizeup-usb/VERSION"
 install -m 0644 "$SRC/sizeup-usb-first-start.service" "$SRC/sizeup-usb-screen.service" "$ETC/systemd/system/"
 printf 'REPO=https://github.com/actualsecurity/sizeup.git\nREF=main\n' > "$ETC/sizeup-usb/first-start.conf"
@@ -40,6 +40,10 @@ WAIT
 # nothing answers the network: no name service of our own (resolved stays on 127.0.0.53)
 install -d -m 0755 "$ETC/systemd/resolved.conf.d"
 printf '[Resolve]\nLLMNR=no\nMulticastDNS=no\n' > "$ETC/systemd/resolved.conf.d/sizeup.conf"
+
+# no news fetched at sign-in (one outside name fewer)
+[ ! -f "$ETC/default/motd-news" ] || sed -i.bak 's/^ENABLED=.*/ENABLED=0/' "$ETC/default/motd-news"
+rm -f "$ETC/default/motd-news.bak"
 
 # never sleeps
 for t in sleep suspend hibernate hybrid-sleep suspend-then-hibernate; do

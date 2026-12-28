@@ -365,6 +365,26 @@ def assert_ports(m: Machine) -> None:
     assert refused(SSH_FWD) and refused(WEB_FWD), "a port answers from the network"
 
 
+NETCHECK = "python3 -I /usr/local/lib/sizeup-usb/netcheck.py"
+GITHUB = "curl -fsS --max-time 10 -o /dev/null https://github.com"
+
+
+def network_settings(m: Machine) -> None:
+    """What a person can set on the screen: kept when it works, put back when it doesn't."""
+    m.run(f"{NETCHECK} fixed 10.0.2.15/24 10.0.2.2 10.0.2.3", timeout=600)
+    m.run("grep -q 10.0.2.15/24 /etc/netplan/60-sizeup-fixed.yaml")
+    m.until(GITHUB, 120)
+    out = m.run(f"{NETCHECK} fixed 192.0.2.5/24 192.0.2.1 192.0.2.1", timeout=900, check=False)
+    assert "put back" in out, out
+    m.run("grep -q 10.0.2.15/24 /etc/netplan/60-sizeup-fixed.yaml && test ! -e /var/lib/sizeup-usb/net-trial")
+    m.until(GITHUB, 120)
+    out = m.run(f"{NETCHECK} time 192.0.2.1", timeout=120, check=False)
+    assert "nothing changed" in out, out
+    m.run(f"{NETCHECK} auto")
+    m.run("test ! -e /etc/netplan/60-sizeup-fixed.yaml")
+    m.until(GITHUB, 120)
+
+
 HEALTH = "curl -fsS --max-time 5 http://127.0.0.1:8091/healthz"
 
 
@@ -429,6 +449,9 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.type("\n")
         m.until("grep -q 'This station is set up' /run/sizeup-usb/screen.txt", 120)
         m.shot("set-up")
+        # what the network's owner is told: the card, and the one place this test blocks
+        m.run("grep -qi 'Card 52:54:00' /run/sizeup-usb/screen.txt")
+        m.until(f"grep -q 'does not let {HUB} through' /run/sizeup-usb/screen.txt", 300)
         m.run(f"! grep -qE '{TOKEN}|{CLIENT_SECRET}|{PASSWORD}' /run/sizeup-usb/screen.txt /var/log/sizeup-install.log")
         m.run(f"! journalctl -b --no-pager | grep -E '{TOKEN}|{CLIENT_SECRET}|{PASSWORD}'", timeout=180)
 
@@ -443,9 +466,12 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.run(HEALTH)
         time.sleep(60)
         m.link(True)
-        m.until("curl -fsS --max-time 10 -o /dev/null https://github.com", 180)
+        m.until(GITHUB, 180)
         m.until("grep -q 'This station is set up' /run/sizeup-usb/screen.txt", 120)
         m.run(HEALTH)
+        network_settings(m)
+        print("received from the network since this start, bytes:",
+              m.run("cat /sys/class/net/e*/statistics/rx_bytes"))
         m.run("sync")
         m.power_off()
     finally:

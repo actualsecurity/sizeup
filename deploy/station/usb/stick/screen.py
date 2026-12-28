@@ -11,9 +11,13 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))     # (python3 -I: its own folder, root's, is not there)
+import netcheck  # noqa: E402
 
 USER = "station"
 RUN = Path("/run/sizeup-usb")
@@ -65,13 +69,16 @@ def token_set(env: str) -> bool:
 
 
 def render(info: dict) -> list[str]:
-    out = [f"sizeup station            made from {info.get('commit', '?')[:12]}", "-" * 60, ""]
+    out = [f"sizeup station            made from {info.get('commit', '?')[:12]}", "-" * 66, ""]
+    code, problem = info.get("problem", ("", ""))
+    if problem:
+        out += [problem, ""]
     if not info["done"]:
         state, _, arg = info.get("state", "").partition(" ")
-        if not info["online"]:
-            out += ["No network: check the cable", "", "It goes on by itself when the network is back."]
-        elif state == "no-internet":
-            out += ["No internet: the network answers, but GitHub does not", "", "It goes on by itself."]
+        if code in ("no-card", "no-cable", "no-address", "portal", "no-internet", "dns", "certificate", "clock"):
+            out += ["It goes on by itself when this is put right.", info.get("step", "")]
+        elif state in ("no-network", "no-internet"):
+            out += ["No internet: GitHub does not answer yet", "", "It goes on by itself."]
         elif state == "retrying":
             out += ["Something went wrong. It tries again by itself.",
                     f"Next try in about {max(1, int(arg or 60) // 60)} min.", "", info.get("step", ""),
@@ -86,21 +93,10 @@ def render(info: dict) -> list[str]:
                 "You need: a new password for this computer, the station token and",
                 "the Cloudflare Client ID and Client Secret (from the admin).", "", "Press Enter to start."]
     else:
-        out += ["This station is set up." if info["online"] else "No network: check the cable", "",
-                f"sizeup: {info.get('service', '?')}", f"Hub:    {info.get('hub', '?')}", "",
-                "To enter the keys again: type K and press Enter (asks for the password)."]
+        out += ["This station is set up.", "", f"sizeup: {info.get('service', '?')}", f"Hub:    {info.get('hub', '?')}",
+                "", "To enter the keys again: type K and press Enter (asks for the password)."]
+    out += ["", *info.get("cards", []), "Network settings: type N and press Enter."]
     return out
-
-
-def online() -> bool:
-    """A wired card with a cable, and a way out."""
-    if not any(read(card / "carrier").strip() == "1" for card in Path("/sys/class/net").glob("e*")):
-        return False
-    for args in (["-4"], ["-6"]):
-        r = subprocess.run(["ip", *args, "route", "show", "default"], capture_output=True, text=True, check=False)
-        if r.stdout.strip():
-            return True
-    return False
 
 
 def station_status() -> tuple[str, str]:
@@ -114,12 +110,31 @@ def station_status() -> tuple[str, str]:
     return ("running" if active == "active" else active or "not running"), str(hub)
 
 
-def gather(started: float) -> dict:
+class Network:
+    """What is wrong with the network, looked up on the side: a probe that hangs never freezes the screen."""
+
+    def __init__(self) -> None:
+        self.problem = ("", "")
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            try:
+                self.problem = netcheck.check()
+            except Exception as e:  # noqa: BLE001 - the screen goes on
+                print(f"netcheck: {e}", file=sys.stderr)
+            time.sleep(20 if self.problem[0] else 120)
+
+
+def gather(started: float, problem: tuple[str, str]) -> dict:
     version = dict(ln.split("=", 1) for ln in read(VERSION).splitlines() if "=" in ln)
-    info = {"commit": version.get("commit", "?"), "done": DONE.exists(), "online": online(),
-            "state": read(RUN / "state").strip()}
+    cards = netcheck.cards()
+    if not any(c["cable"] for c in cards):                  # (said at once, not at the next probe)
+        problem = netcheck.diagnose(cards, lambda: False, lambda *a: "ok")
+    info = {"commit": version.get("commit", "?"), "done": DONE.exists(), "problem": problem,
+            "cards": netcheck.describe(cards, netcheck.NETPLAN.exists()), "state": read(RUN / "state").strip()}
+    info["password"] = password_set(read(SHADOW))
     if info["done"]:
-        info["password"] = password_set(read(SHADOW))
         info["token"] = token_set(read(ENVFILE))
         if info["password"] and info["token"]:
             info["service"], info["hub"] = station_status()
@@ -152,12 +167,43 @@ def enter_keys() -> None:
         print("\nSaved.")
 
 
+def network_menu() -> None:
+    print("\033[2J\033[HNetwork\n")
+    print("\n".join(netcheck.describe(netcheck.cards(), netcheck.NETPLAN.exists())))
+    print("\n  1  Automatic address\n  2  Fixed address\n  3  This network's own time server\n  Enter  back\n")
+    choice = input("Which? ").strip()
+    try:
+        if choice == "1":
+            netcheck.set_auto()
+            print("Automatic again.")
+        elif choice == "2":
+            address = input("Address and size (like 192.168.1.50/24): ")
+            gateway = input("Gateway: ")
+            dns = input("DNS server: ")
+            print("Trying it (up to a minute)...", flush=True)
+            print("Kept." if netcheck.set_fixed(address, gateway, dns) else "That did not work: put back as before.")
+        elif choice == "3":
+            server = input("Time server (empty: the usual ones): ")
+            print("Trying it...", flush=True)
+            print("Kept." if netcheck.set_time(server) else "That server does not answer: nothing changed.")
+        else:
+            return
+    except ValueError as e:
+        print(e)
+    input("\nPress Enter to go on. ")
+
+
 def act(line: str, info: dict) -> None:
+    word = line.strip().lower()
+    if word == "n":
+        if not info["password"] or may_change():             # before a password is set, whoever is at the machine
+            network_menu()
+        return
     if not info["done"]:
         return
     if not info["password"] or not info["token"]:
         enter_keys()
-    elif line.strip().lower() == "k" and may_change():
+    elif word == "k" and may_change():
         enter_keys()
     else:
         return
@@ -170,8 +216,10 @@ def main() -> int:
     shown: list[str] = []
     drawn_at = 0.0
     RUN.mkdir(parents=True, exist_ok=True)
+    netcheck.revert_trial()                                     # the power went while a setting was being tried
+    network = Network()
     while True:
-        info = gather(started)
+        info = gather(started, network.problem)
         lines = render(info)
         if lines != shown or time.monotonic() - drawn_at > 30:      # (again now and then: boot messages over it)
             print("\033[2J\033[H" + "\n".join("  " + ln for ln in lines), flush=True)

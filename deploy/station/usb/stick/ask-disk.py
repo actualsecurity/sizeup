@@ -68,7 +68,18 @@ def answer(text: str, disks: list[dict]) -> dict | None:
     return None
 
 
-def screen(disks: list[dict], commit: str) -> str:
+def macs() -> list[str]:
+    """The wired cards' addresses: a managed network may want one registered before anything works."""
+    out = []
+    for card in sorted(Path("/sys/class/net").glob("e*")):
+        try:
+            out.append((card / "address").read_text().strip())
+        except OSError:
+            pass
+    return out
+
+
+def screen(disks: list[dict], commit: str, cards: list[str] = ()) -> str:
     lines = ["", "=" * 70, f"  sizeup station installer   (stick made from {commit[:12]})", "=" * 70, ""]
     if len(disks) == 1:
         lines += ["  This computer's disk will be ERASED and sizeup installed on it:", "",
@@ -80,6 +91,7 @@ def screen(disks: list[dict], commit: str) -> str:
         lines += ["", "  Everything on that disk is lost.", "", "  Type  ERASE 1  (or its number) and press Enter."]
     lines += ["", "  To stop: hold the power button until it turns off, then take the stick out.",
               "  Already installed? Turn it off, take the stick out, turn it on.", ""]
+    lines += [f"  Network card: {mac}" for mac in cards]
     return "\n".join(lines)
 
 
@@ -132,7 +144,7 @@ def main() -> int:
             time.sleep(60)
             continue
         print("\033[2J\033[H", end="")
-        say(screen(disks, version.get("commit", "?")))
+        say(screen(disks, version.get("commit", "?"), macs()))
         say("sizeup-usb: waiting for the answer")
         try:
             text = input("  > ")

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -35,6 +36,7 @@ def load(path: Path):
 make = load(USB / "make-image.py")
 ask = load(STICK / "ask-disk.py")
 screen = load(STICK / "screen.py")
+net = screen.netcheck
 vm = load(ROOT / ".github" / "scripts" / "station-usb-test.py")
 
 
@@ -137,6 +139,7 @@ def test_one_disk_takes_erase_several_take_a_number():
     for wrong in ("erase", "erase 0", "erase 3", "2", "yes"):
         assert ask.answer(wrong, two) is None, wrong
     text = ask.screen(two, "abc1234def5678")
+    assert "Network card: 02:00:00:00:00:01" in ask.screen(two, "abc", ["02:00:00:00:00:01"])
     assert "stick made from abc1234def56" in text and "1.  500 GB  Invented Disk" in text and "now has: Windows" in text
 
 
@@ -177,7 +180,7 @@ def test_the_new_system_gets_its_services_and_settings(tmp_path):
         assert want in grub
     assert 'Automatic-Reboot "false"' in (etc / "apt" / "apt.conf.d" / "99-sizeup-station").read_text()
     lib = target / "usr" / "local" / "lib" / "sizeup-usb"
-    assert os.access(lib / "first-start", os.X_OK) and (lib / "screen.py").is_file()
+    assert os.access(lib / "first-start", os.X_OK) and (lib / "screen.py").is_file() and (lib / "netcheck.py").is_file()
     assert (etc / "sizeup-usb" / "first-start.conf").read_text() == \
         "REPO=https://github.com/actualsecurity/sizeup.git\nREF=main\n"
     calls = (tmp_path / "curtin.log").read_text()
@@ -239,15 +242,137 @@ LOG = """2026-01-02 03:04:05  == packages (apt)
 def test_the_screen_says_it_in_plain_words():
     assert screen.progress(LOG) == "Building the P25 recorder (the long one) (45%)"
     assert screen.progress("") == ""
-    base = {"commit": "abc1234def5678", "done": False, "online": True, "state": "installing", "step": "", "minutes": 3}
+    base = {"commit": "abc1234def5678", "done": False, "problem": ("", ""), "state": "installing", "step": "", "minutes": 3,
+            "cards": ["Card 02:00:00:00:00:01   192.0.2.10/24"]}
     assert "Installing (about 30 minutes)" in screen.render(base)
-    assert "No network: check the cable" in screen.render({**base, "online": False})
+    cut = screen.render({**base, "problem": ("no-cable", "No network: check the cable")})
+    assert "No network: check the cable" in cut and "Card 02:00:00:00:00:01   192.0.2.10/24" in cut
+    assert not any("Installing" in ln for ln in cut)
+    blocked = screen.render({**base, "problem": ("blocked", "Blocked: x")})
+    assert "Blocked: x" in blocked and "Installing (about 30 minutes)" in blocked
     assert any("try" in ln for ln in screen.render({**base, "state": "retrying 120"}))
     ready = {**base, "done": True, "password": False, "token": False}
     assert "Ready: enter the station's keys" in screen.render(ready)
     up = screen.render({**ready, "password": True, "token": True, "service": "running", "hub": "connected"})
     assert "This station is set up." in up and "Hub:    connected" in up
     assert all(len(ln) <= 76 for ln in up)
+
+
+CARD = {"name": "eth0", "mac": "02:00:00:00:00:01", "cable": True, "addresses": ["192.0.2.10/24"], "addresses6": []}
+
+
+def diagnose(card=CARD, portal=False, **hosts) -> tuple[str, str]:
+    return net.diagnose([card] if card else [], lambda: portal,
+                        lambda host, port: hosts.get(host.split(".")[-2].replace("-", "_"), hosts.get("all", "ok")))
+
+
+def test_each_kind_of_network_trouble_is_told_apart():
+    assert diagnose() == ("", "")
+    assert diagnose(None)[0] == "no-card"
+    assert diagnose({**CARD, "cable": False})[0] == "no-cable"
+    assert diagnose({**CARD, "addresses": []})[0] == "no-address"
+    assert diagnose(portal=True)[0] == "portal"
+    assert diagnose(github="blocked") == ("blocked", "Blocked: this network does not let github.com through")
+    code, words = diagnose(actualsecurity="certificate")
+    assert code == "certificate" and "sizeup.actualsecurity.org is not the site's own" in words
+    assert diagnose(all="certificate")[0] == "certificate"
+    assert diagnose(all="clock")[0] == "clock"
+    assert diagnose(all="name")[0] == "dns"
+    assert diagnose(all="blocked")[0] == "no-internet"
+    for _, words in (diagnose(all="certificate"), diagnose(all="blocked"), diagnose(portal=True),
+                     diagnose(github="blocked", huggingface="blocked")):
+        assert len(words) <= 110
+
+
+def test_a_certificate_is_never_accepted_and_checking_never_turned_off():
+    for p in STICK.iterdir():
+        if p.is_file():
+            text = p.read_text()
+            for bad in ("CERT_NONE", "_create_unverified", "check_hostname = False", "--insecure", "curl -k",
+                        "sslVerify", "NO_SSL_VERIFY", "update-ca-certificates"):
+                assert bad not in text, (p.name, bad)
+
+
+def test_the_probe_says_certificate_not_blocked(monkeypatch):
+    class Sock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Context:
+        def __init__(self, code):
+            self.code = code
+
+        def wrap_socket(self, s, server_hostname):
+            e = net.ssl.SSLCertVerificationError("invented")
+            e.verify_code = self.code
+            raise e
+
+    monkeypatch.setattr(net.socket, "create_connection", lambda *a, **kw: Sock())
+    for code, want in ((19, "certificate"), (20, "certificate"), (9, "clock"), (10, "clock")):
+        monkeypatch.setattr(net.ssl, "create_default_context", lambda code=code: Context(code))
+        assert net.probe("example.invalid", 443) == want
+
+
+@pytest.fixture
+def netfiles(tmp_path, monkeypatch):
+    for name in ("NETPLAN", "TRIAL", "CHRONY", "TIMESYNCD"):
+        monkeypatch.setattr(net, name, tmp_path / name.lower())
+    monkeypatch.setattr(net, "cards", lambda: [CARD])
+    monkeypatch.setattr(net, "apply", lambda: None)
+    monkeypatch.setattr(net.subprocess, "run", lambda *a, **kw: None)
+    return tmp_path
+
+
+def test_a_fixed_address_is_tried_and_put_back_when_it_does_not_work(netfiles):
+    assert net.set_fixed("192.0.2.20/24", "192.0.2.1", "192.0.2.53", tried=lambda: True)
+    good = json.loads(net.NETPLAN.read_text())["network"]["ethernets"]["fixed"]
+    assert good["addresses"] == ["192.0.2.20/24"] and good["match"] == {"macaddress": CARD["mac"]} and not good["dhcp4"]
+    assert not net.TRIAL.exists()
+    before = net.NETPLAN.read_text()
+    assert not net.set_fixed("198.51.100.5/24", "198.51.100.1", "198.51.100.1", tried=lambda: False)
+    assert net.NETPLAN.read_text().strip() == before.strip() and not net.TRIAL.exists()
+    net.set_auto()
+    assert not net.NETPLAN.exists()
+    assert not net.set_fixed("198.51.100.5/24", "198.51.100.1", "198.51.100.1", tried=lambda: False)
+    assert not net.NETPLAN.exists()                          # back to automatic, as before
+
+
+def test_a_setting_being_tried_when_the_power_went_is_taken_out(netfiles):
+    net.TRIAL.write_text("")
+    net.NETPLAN.write_text("half tried")
+    assert net.revert_trial() and not net.NETPLAN.exists() and not net.revert_trial()
+
+
+def test_what_a_person_types_is_checked():
+    assert net.parse_fixed(" 192.0.2.20/24", "192.0.2.1", "192.0.2.53, 192.0.2.54")[2] == ["192.0.2.53", "192.0.2.54"]
+    for bad in (("192.0.2.20", "192.0.2.1", "192.0.2.1"), ("192.0.2.20/24", "198.51.100.1", "192.0.2.1"),
+                ("192.0.2.20/24", "192.0.2.20", "192.0.2.1"), ("192.0.2.20/24", "192.0.2.1", ""),
+                ("192.0.2.20/24", "192.0.2.1", "dns.example")):
+        with pytest.raises(ValueError):
+            net.parse_fixed(*bad)
+
+
+def test_a_time_server_is_kept_only_when_it_answers(netfiles):
+    assert not net.set_time("ntp.example", answers=lambda s: False) and not net.CHRONY.exists()
+    assert net.set_time("ntp.example", answers=lambda s: True)
+    assert net.CHRONY.read_text() == "server ntp.example iburst prefer\n" and "NTP=ntp.example" in net.TIMESYNCD.read_text()
+    assert net.set_time("") and not net.CHRONY.exists()
+    with pytest.raises(ValueError):
+        net.set_time("x; rm -rf /", answers=lambda s: True)
+
+
+def test_the_network_owners_sheet_names_every_host_the_screen_probes():
+    sheet = (USB / "README.md").read_text().split("## For whoever runs the network", 1)[1]
+    for host, _ in net.HOSTS:
+        assert host in sheet, host
+    for host in ("connectivity-check.ubuntu.com", "ntp.ubuntu.com", "pool.ntp.org", "hf.co"):
+        assert host in sheet, host
+    installer = (ROOT / "deploy" / "station" / "install-linux.sh").read_text()
+    for host in re.findall(r'(?:REPO="|url=")https://([^/"]+)', installer):
+        assert host in sheet, host
 
 
 def test_the_screen_knows_a_set_password_and_token():
