@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from itertools import islice
 
 from . import audio
@@ -33,6 +34,7 @@ class Fresh:
         self._lock = threading.Lock()
         self._at, self._rows = -1e9, []
         self.reads = 0
+        self.bare: list[dict] = []                       # the last read's fresh rows with no audio (missed.py)
 
     def rows(self, cad, log=lambda m: None) -> list[dict]:
         """[{id, source, start, stop (the station's clock), ended (the hub's), emergency}], oldest keyed first. While
@@ -56,14 +58,16 @@ class Fresh:
         skew = getattr(cad, "station_skew", None)
         skew = float(skew()) if skew is not None else 0.0
         now = self.clock()
-        out = []
+        out, bare = [], []
         for row in cad.comms.newest(now - skew - FRESH_S - LOOKBACK_S, MAX_ROWS):
             start, stop = float(row["start"]), float(row["end"])
-            if now - (stop + skew) <= FRESH_S and cad.has_clip(row["id"]):
-                out.append({"id": row["id"], "source": audio.source_of(row), "start": start, "stop": max(start, stop),
-                            "ended": stop + skew, "emergency": bool(row["emergency"]),
-                            **{k: row.get(k) or "" for k in ("system", "talkgroup", "talker", "radio_id", "rig")}})
+            if now - (stop + skew) <= FRESH_S:
+                (out if cad.has_clip(row["id"]) else bare).append(
+                    {"id": row["id"], "source": audio.source_of(row), "start": start, "stop": max(start, stop),
+                     "ended": stop + skew, "emergency": bool(row["emergency"]),
+                     **{k: row.get(k) or "" for k in ("system", "talkgroup", "talker", "radio_id", "rig")}})
         out.reverse()
+        self.bare = bare
         return out
 
 

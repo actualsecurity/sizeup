@@ -42,7 +42,7 @@ def test_the_line_types_are_these_and_each_is_held_to_its_shape():
     assert errors(schema, {"type": "audio", "sid": "x"}) and errors(schema, {})
     # "a line whose type the app does not know is ignored" is the app's rule; the hub sends only these
     assert {s["properties"]["type"]["const"] for s in schema["oneOf"]} == {
-        "listen", "stream", "audio", "end", "recording", "talker", "alert", "status", "close"}
+        "listen", "stream", "audio", "end", "recording", "coming", "not_coming", "talker", "alert", "status", "close"}
 
 
 def test_how_a_channel_is_heard_is_optional_and_open():

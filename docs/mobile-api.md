@@ -1319,6 +1319,22 @@ encode each clip for each listener, and hold live audio behind it.
   to the station's posts, no write. Who may hear each is checked as for the listen's channels.
 - **Older apps** don't ask, so get none; their parser skips a line type it does not know.
 
+#### A missed transmission, said early (#1509)
+
+A transmission can miss live and be named as a recording only after the next one has played. So when a stream of a P25
+talkgroup is first sent to a listen with recordings, the hub looks at who keyed up on that channel since the stream before
+it (the station's talking-now posts, as for `talker`), and for each key-up with no stream sends
+`{type: "coming", ref, channel, at, hold_s}`: after the stream's `stream` line, before its first audio, in one piece of
+the answer. `at` is the missing one's key-up; `hold_s` counts from the later one's `at` (county 2.5, MRRS 8: one constant
+each, `sizeup/api/v1/missed.py`). The app holds that channel only, until the `recording` line with the same `ref`,
+`not_coming {ref}`, or the time; then plays what it has in order. The hub sends `not_coming` when the missing one's stream
+comes after all (after that stream's lines), when the radio log has it with no audio, when the channel leaves the listen,
+and at `hold_s`. A renewed listen says nothing of the old one's: the app lets go.
+
+Nothing is delayed on the hub, and nothing is held where nothing follows. None for an emergency's stream, for analog or
+airband (not every key-up there is posted), for a key-up over 30 s before the later one, or for a stream cut part way
+(its recording comes with `from_s`). The hold is rarely met unless the recording is named as soon as it is stored (#1514).
+
 #### Cost and limits
 
 Measured on 2026-12-24 on a development Mac over loopback (no TLS, no tunnel), with the real relay and ring, one
