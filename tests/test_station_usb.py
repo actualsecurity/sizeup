@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -187,23 +188,35 @@ def test_the_new_system_gets_its_services_and_settings(tmp_path):
     assert "systemctl enable sizeup-usb-first-start.service sizeup-usb-screen.service" in calls and "update-grub" in calls
 
 
-def first_start(tmp_path: Path, clone_fails: int = 0, done: bool = False) -> tuple[subprocess.CompletedProcess, str]:
-    """The real first-start, with stand-ins for the network, git and the installer it fetches."""
+def first_start(tmp_path: Path, clone_fails: int = 0, done: bool = False, install_fails: int = 0,
+                answers_early: bool = False, broken: str = "") -> tuple[subprocess.CompletedProcess, str]:
+    """The real first-start, with stand-ins for the network, git, apt and the installer it fetches. The station answers
+    once the installer has succeeded (or, answers_early, from the start: one that has run)."""
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    calls = tmp_path / "calls"
+    calls, up = tmp_path / "calls", tmp_path / "up"
     calls.write_text("")
+    if answers_early:
+        up.write_text("")
+    grep = shutil.which("grep")
     shim(bin_, "ip", "echo default via 192.0.2.1\n")
-    shim(bin_, "grep", f'case "$*" in *carrier*) exit 0;; esac\nexec {subprocess.run(["bash", "-c", "command -v grep"], capture_output=True, text=True).stdout.strip()} "$@"\n')
-    for name in ("curl", "dpkg", "sync"):
-        shim(bin_, name, "exit 0\n")
+    shim(bin_, "grep", f'case "$*" in *carrier*) exit 0;; esac\nexec {grep} "$@"\n')
+    shim(bin_, "curl", f'case "$*" in *healthz*) [ -e "{up}" ] || exit 7;; esac\nexit 0\n')
+    shim(bin_, "sync", "exit 0\n")
+    for name in ("dpkg", "apt-get"):
+        shim(bin_, name, f'echo "{name} $*" >> "{calls}"\n')
+    shim(bin_, "dpkg-query", f"printf '{broken}'\n")
     shim(bin_, "timeout", "shift 2\nexec \"$@\"\n")
     shim(bin_, "git", f'''echo "git $*" >> "{calls}"
-n=$(grep -c '^git ' "{calls}")
+n=$({grep} -c '^git ' "{calls}")
 [ "$n" -gt {clone_fails} ] || exit 128
 for a; do dst=$a; done
 mkdir -p "$dst/deploy/station"
-echo 'echo "install $*" >> "{calls}"' > "$dst/deploy/station/install-linux.sh"
+cat > "$dst/deploy/station/install-linux.sh" <<'SH'
+echo "install $*" >> "{calls}"
+[ "$({grep} -c '^install ' "{calls}")" -gt {install_fails} ] || exit 1
+: > "{up}"
+SH
 ''')
     shim(bin_, "sleep", "exit 0\n")
     conf = tmp_path / "first-start.conf"
@@ -211,9 +224,12 @@ echo 'echo "install $*" >> "{calls}"' > "$dst/deploy/station/install-linux.sh"
     if done:
         (tmp_path / "state").mkdir()
         (tmp_path / "state" / "done").write_text("")
+    for folder in ("builds/half", "releases/half", "src"):
+        (tmp_path / "opt" / folder).mkdir(parents=True)
     env = {"PATH": f"{bin_}:{os.environ['PATH']}", "SIZEUP_USB_STATE": str(tmp_path / "state"),
            "SIZEUP_USB_RUN": str(tmp_path / "run"), "SIZEUP_USB_CONF": str(conf),
-           "SIZEUP_USB_OPT": str(tmp_path / "opt"), "SIZEUP_USB_POLL": "0", "SIZEUP_USB_BACKOFF": "1"}
+           "SIZEUP_USB_OPT": str(tmp_path / "opt"), "SIZEUP_USB_POLL": "0",
+           "SIZEUP_USB_BACKOFF": "1" if clone_fails else "0"}
     r = subprocess.run(["bash", str(STICK / "first-start")], env=env, capture_output=True, text=True, timeout=120)
     return r, calls.read_text()
 
@@ -230,6 +246,33 @@ def test_the_first_start_installs_over_https_and_marks_itself_done(tmp_path):
 def test_the_first_start_never_runs_again(tmp_path):
     r, calls = first_start(tmp_path, done=True)
     assert r.returncode == 0 and calls == ""
+
+
+def test_after_many_failures_half_made_programs_and_releases_go_too(tmp_path):
+    r, _ = first_start(tmp_path, install_fails=6)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (tmp_path / "opt" / "builds").exists() and not (tmp_path / "opt" / "releases").exists()
+
+
+def test_a_few_failures_keep_the_compiled_programs(tmp_path):
+    r, _ = first_start(tmp_path, install_fails=4)
+    assert r.returncode == 0 and (tmp_path / "opt" / "builds" / "half").is_dir()
+    assert not (tmp_path / "opt" / "src").exists()
+
+
+def test_a_station_that_has_answered_keeps_its_programs_whatever_fails(tmp_path):
+    r, _ = first_start(tmp_path, install_fails=7, answers_early=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (tmp_path / "opt" / "builds" / "half").is_dir() and (tmp_path / "opt" / "releases" / "half").is_dir()
+    assert (tmp_path / "state" / "answered").is_file()
+
+
+def test_a_package_cut_mid_unpack_is_unpacked_again(tmp_path):
+    r, calls = first_start(tmp_path, broken="iHR|libinvented1:amd64\\nii |fine\\n")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "apt-get install -y -q --reinstall libinvented1:amd64\n" in calls
+    assert "apt-get -f install -y -q\n" in calls
+    assert calls.index("--reinstall") < calls.index("apt-get -f install") < calls.index("git clone")
 
 
 LOG = """2026-01-02 03:04:05  == packages (apt)
@@ -321,7 +364,7 @@ def netfiles(tmp_path, monkeypatch):
     for name in ("NETPLAN", "TRIAL", "CHRONY", "TIMESYNCD"):
         monkeypatch.setattr(net, name, tmp_path / name.lower())
     monkeypatch.setattr(net, "cards", lambda: [CARD])
-    monkeypatch.setattr(net, "apply", lambda: None)
+    monkeypatch.setattr(net, "apply", lambda: True)
     monkeypatch.setattr(net.subprocess, "run", lambda *a, **kw: None)
     return tmp_path
 
@@ -341,7 +384,7 @@ def test_a_fixed_address_is_tried_and_put_back_when_it_does_not_work(netfiles):
 
 
 def test_a_setting_being_tried_when_the_power_went_is_taken_out(netfiles):
-    net.TRIAL.write_text("")
+    net.TRIAL.write_text(json.dumps({"old": None}))
     net.NETPLAN.write_text("half tried")
     assert net.revert_trial() and not net.NETPLAN.exists() and not net.revert_trial()
 
@@ -404,3 +447,196 @@ def test_the_workflow_parses_and_pins_like_the_others():
     assert all(re.search(r"@v\d+$", u) for u in re.findall(r"uses: (\S+)", text))
 
 
+
+
+# -- the review's findings --------------------------------------------------------------------------------------
+
+def test_a_command_on_the_screen_sends_its_errors_to_the_screen(capfd):
+    """PAM writes "New password:" to stderr; the screen service's stderr is the journal."""
+    assert screen.run([sys.executable, "-c", "import sys; sys.stderr.write('New password: ')"])
+    got = capfd.readouterr()
+    assert "New password: " in got.out and "New password" not in got.err
+
+
+class Screen:
+    """The machine as the VM test sees it: what it waits for and what it types, in order."""
+
+    def __init__(self):
+        self.did = []
+
+    def type(self, text):
+        self.did.append(("type", text))
+
+    def on_screen(self, words, timeout=0):
+        self.did.append(("see", words))
+
+    def shot(self, what):
+        self.did.append(("shot", what))
+
+
+def test_the_vm_test_waits_for_each_prompt_on_the_screen(monkeypatch):
+    monkeypatch.setattr(vm.time, "sleep", lambda s: None)
+    m = Screen()
+    vm.enter_password_and_keys(m)
+    seen = [w for kind, w in m.did if kind == "see"]
+    assert seen == ["New password:", "Retype new password:", "Station token:", "Access Client ID:",
+                    "Access Client Secret:"]
+    for i, (kind, _) in enumerate(m.did[1:], 1):
+        if kind == "type":
+            assert m.did[i - 1][0] in ("see", "shot"), m.did[i]
+    assert ("shot", "password-prompt") in m.did
+
+
+@pytest.mark.parametrize("password,token,line,right,asked,entered", [
+    (False, False, "", False, 0, True),       # the first time: nothing to ask for
+    (True, False, "", False, 1, False),       # a password, no token yet: asked
+    (True, False, "", True, 1, True),
+    (True, True, "", True, 0, False),         # set up: Enter does nothing
+    (True, True, "k", False, 1, False),
+    (True, True, "k", True, 1, True),
+])
+def test_once_a_password_is_set_the_keys_need_it(tmp_path, monkeypatch, password, token, line, right, asked, entered):
+    shadow = tmp_path / "shadow"
+    shadow.write_text("station:$y$invented:1::::::\n" if password else "station:!:1::::::\n")
+    did = []
+    monkeypatch.setattr(screen, "SHADOW", shadow)
+    monkeypatch.setattr(screen, "may_change", lambda: did.append("asked") or right)
+    monkeypatch.setattr(screen, "enter_keys", lambda: did.append("keys"))
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    screen.act(line, {"done": True, "password": False, "token": token})   # (the last redraw's word isn't taken)
+    assert did.count("asked") == asked and ("keys" in did) == entered
+
+
+def test_a_setting_netplan_refuses_is_not_kept(netfiles, monkeypatch):
+    monkeypatch.undo()
+    for name in ("NETPLAN", "TRIAL"):
+        monkeypatch.setattr(net, name, netfiles / name.lower())
+    monkeypatch.setattr(net, "cards", lambda: [CARD])
+    net.NETPLAN.write_text("good before")
+    ran = []
+
+    def netplan(argv, **kw):
+        ran.append(argv[1])
+        refuse = argv[1] == "generate" and "192.0.2.20" in net.NETPLAN.read_text()
+        return subprocess.CompletedProcess(argv, 1 if refuse else 0)
+
+    monkeypatch.setattr(net.subprocess, "run", netplan)
+    assert not net.set_fixed("192.0.2.20/24", "192.0.2.1", "192.0.2.53", tried=lambda: True)
+    assert net.NETPLAN.read_text() == "good before" and not net.TRIAL.exists()
+    assert ran == ["generate", "generate", "apply"]          # refused, never applied; the old one applied again
+
+
+@pytest.mark.parametrize("address,gateway,dns", [
+    ("192.0.2.20/0", "192.0.2.1", "192.0.2.53"), ("192.0.2.20/32", "192.0.2.1", "192.0.2.53"),
+    ("192.0.2.20/31", "192.0.2.21", "192.0.2.53"), ("10.1.2.3/7", "10.0.0.1", "192.0.2.53"),
+    ("192.0.2.0/24", "192.0.2.1", "192.0.2.53"), ("192.0.2.255/24", "192.0.2.1", "192.0.2.53"),
+    ("192.0.2.20/24", "192.0.2.255", "192.0.2.53"), ("127.0.0.5/8", "127.0.0.1", "192.0.2.53"),
+    ("192.0.2.20/24", "192.0.2.1", "fe80::1%eth0"), ("192.0.2.20/24", "192.0.2.1", "fe80::1"),
+    ("192.0.2.20/24", "192.0.2.1", "0.0.0.0"), ("192.0.2.20/24", "192.0.2.1", "127.0.0.1"),
+    ("192.0.2.20/24", "192.0.2.1", "224.0.0.1"), ("192.0.2.20/24", "192.0.2.1", "::ffff:192.0.2.1"),
+])
+def test_senseless_addresses_are_refused(address, gateway, dns):
+    with pytest.raises(ValueError):
+        net.parse_fixed(address, gateway, dns)
+
+
+def test_an_empty_marker_takes_no_good_setting_away(netfiles):
+    for nothing in ("", "{", "[]", '{"old": 3}'):
+        net.NETPLAN.write_text("good from before")
+        net.TRIAL.write_text(nothing)
+        assert not net.revert_trial()
+        assert net.NETPLAN.read_text() == "good from before" and not net.TRIAL.exists()
+
+
+def test_the_network_files_are_written_whole_and_synced(netfiles, monkeypatch):
+    net.NETPLAN.write_text("good before")
+    synced = []
+    monkeypatch.setattr(net.os, "fsync", lambda fd: synced.append(fd))
+    net.write(net.NETPLAN, "new")
+    assert net.NETPLAN.read_text() == "new" and len(synced) == 2          # the file and its folder
+    assert net.NETPLAN.stat().st_mode & 0o777 == 0o600
+
+    def power_cut(*a):
+        raise OSError("cut")
+
+    monkeypatch.setattr(net.os, "replace", power_cut)
+    with pytest.raises(OSError):
+        net.set_fixed("192.0.2.20/24", "192.0.2.1", "192.0.2.53", tried=lambda: True)
+    assert net.NETPLAN.read_text() == "new" and not net.TRIAL.exists()
+
+
+def test_what_was_typed_before_the_question_does_not_answer_it(tmp_path, monkeypatch):
+    conf = tmp_path / "autoinstall.yaml"
+    conf.write_text(yaml.safe_dump(autoinstall()))
+    did = []
+    monkeypatch.setattr(ask.sys, "argv", ["ask-disk.py", str(conf)])
+    monkeypatch.setattr(ask.subprocess, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(ask.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ask, "lsblk", lambda: [disk("sda")])
+    monkeypatch.setattr(ask, "serial_say", lambda t: did.append("marker") if "waiting" in t else None)
+    monkeypatch.setattr(ask.termios, "tcflush", lambda f, q: did.append(("flush", q)))
+    answers = iter(["no", "erase"])
+    monkeypatch.setattr("builtins.input", lambda *a: did.append("input") or next(answers))
+    assert ask.main() == 0
+    assert did == [("flush", ask.termios.TCIFLUSH), "marker", "input"] * 2
+
+
+def test_the_question_says_what_is_on_each_disk():
+    def parts(*kinds):
+        return disk("sda", children=[{"name": f"sda{i}", "type": "part", "fstype": k} for i, k in enumerate(kinds)])
+
+    for kind, words in (("BitLocker", "Windows (BitLocker)"), ("LVM2_member", "Linux volumes (LVM)"),
+                        ("linux_raid_member", "part of a RAID"), ("isw_raid_member", "part of a RAID"),
+                        ("xfs", "data"), (None, "data"), ("vfat", "data")):
+        assert f"now has: {words}" in ask.describe(parts(kind)), kind
+    assert "now has: data" in ask.describe(disk("sda", fstype="btrfs"))
+    assert "now has" not in ask.describe(disk("sda"))
+
+
+def test_sd_cards_are_never_offered_emmc_is():
+    cards = {"mmcblk0": "SD", "mmcblk1": "MMC", "mmcblk2": ""}
+    tree = [disk(name, 64, None) for name in cards]
+    assert [d["name"] for d in ask.candidates(tree, kind=cards.get)] == ["mmcblk1"]
+
+
+def test_only_a_run_started_by_hand_on_main_keeps_an_image():
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "station-usb.yml").read_text())
+    by_hand_on_main = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+    assert wf["jobs"]["keep"]["if"] == by_hand_on_main
+    assert wf["env"]["IMAGE"] == "${{ " + by_hand_on_main + \
+        " && 'sizeup-station-usb-untested' || 'sizeup-station-usb-for-tests-only' }}"
+    for step in wf["jobs"]["image"]["steps"]:
+        if "upload-artifact" in step.get("uses", ""):
+            assert step["with"]["name"] == "${{ env.IMAGE }}" and step["with"]["retention-days"] == 1
+    paths = wf[True]["pull_request"]["paths"]                # (yaml reads "on" as true)
+    assert {"deploy/station/install-linux.sh", "deploy/station/trunk-recorder.patch"} <= set(paths)
+    readme = " ".join((USB / "README.md").read_text().split())
+    assert "newest green run" not in readme
+    assert "only from a run on `main` that was started with \"Run workflow\"" in readme
+
+
+def test_the_screen_and_the_readme_say_who_can_get_in():
+    ready = screen.render({"done": True, "password": False, "token": False})
+    text = " ".join(ready)
+    assert "anyone at this keyboard can set the password" in text and "not encrypted" in text
+    assert all(len(ln) <= 76 for ln in ready)
+    half = " ".join(screen.render({"done": True, "password": True, "token": False}))
+    assert "asks for this computer's password" in half
+    readme = " ".join((USB / "README.md").read_text().split())
+    assert "Set the password and the keys first" in readme and "not encrypted" in readme
+
+
+def test_the_vm_test_checks_the_security_updates():
+    asked = []
+
+    class M:
+        def run(self, command, **kw):
+            asked.append(command)
+            if command == "cat /proc/cmdline":
+                return "usbcore.autosuspend=-1 fsck.repair=yes"
+            if command.startswith("systemctl is-enabled sleep"):
+                return "masked\nmasked\nmasked"
+            return '"false"' if "Automatic-Reboot" in command else '"1"'
+
+    vm.assert_system(M())
+    assert "systemctl is-enabled unattended-upgrades.service apt-daily-upgrade.timer" in asked

@@ -7,8 +7,10 @@ The stick (8 GB or more) holds no password and no key, so it can be used again a
 
 ## Write the stick (on a Mac)
 
-1. GitHub > the repo > **Actions** > **station-usb** > the newest green run > **Artifacts** > `sizeup-station-usb`.
-   Unzip it: `sizeup-station-usb.iso`. (Kept a few days. **Run workflow** makes a new one, a few hours with its test.)
+1. GitHub > the repo > **Actions** > **station-usb**. Take the image **only from a run on `main` that was started with
+   "Run workflow"** (never from a pull request's run: anyone's changes can be in it). None there: press **Run
+   workflow** (branch `main`) and wait for green, a few hours with its test. Then **Artifacts** > `sizeup-station-usb`
+   (kept 3 days) and unzip it: `sizeup-station-usb.iso`.
 2. Put the stick in. Write the file to it with [balenaEtcher](https://etcher.balena.io): **Flash from file**, pick the
    stick, **Flash**. (Or in Terminal: `diskutil list` to find the stick's `/dev/diskN`, then
    `diskutil unmountDisk /dev/diskN` and `sudo dd if=sizeup-station-usb.iso of=/dev/rdiskN bs=4m`. A wrong N erases
@@ -29,6 +31,14 @@ Press the key shown at power-on (often `F2`, `Del` or `F10`):
    the disk's number (`erase 2`). USB drives are never offered.
 3. Wait. When it says so, **take the stick out** and press Enter. The PC restarts.
 4. It installs sizeup by itself (about 30 minutes; an older PC can take over an hour). Leave it on.
+
+## Before you leave it in a firehouse
+
+**Set the password and the keys first.** Until the password is set, anyone at the PC's keyboard can set it (and then
+owns the station), enter keys of their own and change the network. After that the screen asks for it.
+
+A person who has the PC in their hands can **always** get in, password or not: the disk is not encrypted (it has to
+start by itself after a power cut). A stolen or lost PC: tell the admin, who replaces the station's keys.
 
 ## What the screen says
 

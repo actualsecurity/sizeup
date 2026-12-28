@@ -88,10 +88,17 @@ def render(info: dict) -> list[str]:
                     f"{info.get('minutes', 0)} min so far. Leave it on."]
         else:
             out += ["Starting"]
-    elif not info["password"] or not info["token"]:
+    elif not info["password"]:
         out += ["Ready: enter the station's keys", "",
                 "You need: a new password for this computer, the station token and",
-                "the Cloudflare Client ID and Client Secret (from the admin).", "", "Press Enter to start."]
+                "the Cloudflare Client ID and Client Secret (from the admin).", "", "Press Enter to start.", "",
+                "Until then, anyone at this keyboard can set the password, the keys and",
+                "the network: do it before you leave the PC in a firehouse. Whoever has",
+                "the PC in their hands can always get in: its disk is not encrypted."]
+    elif not info["token"]:
+        out += ["Ready: enter the station's keys", "",
+                "You need: the station token and the Cloudflare Client ID and Client",
+                "Secret (from the admin).", "", "Press Enter (it asks for this computer's password first)."]
     else:
         out += ["This station is set up.", "", f"sizeup: {info.get('service', '?')}", f"Hub:    {info.get('hub', '?')}",
                 "", "To enter the keys again: type K and press Enter (asks for the password)."]
@@ -145,9 +152,11 @@ def gather(started: float, problem: tuple[str, str]) -> dict:
 
 
 def run(argv: list[str]) -> bool:
-    """A command on this screen, with Ctrl-C working for it (not for us)."""
-    return subprocess.run(argv, check=False, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)
-                          ).returncode == 0
+    """A command on this screen, with Ctrl-C working for it (not for us). Its errors go to the screen too (fd 1): the
+    password prompts are written there (PAM), and the service's own stderr is the journal."""
+    sys.stdout.flush()
+    return subprocess.run(argv, check=False, stderr=1,
+                          preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)).returncode == 0
 
 
 def may_change() -> bool:
@@ -195,19 +204,24 @@ def network_menu() -> None:
 
 def act(line: str, info: dict) -> None:
     word = line.strip().lower()
+    password = password_set(read(SHADOW))                    # as it is now, not at the last redraw
     if word == "n":
-        if not info["password"] or may_change():             # before a password is set, whoever is at the machine
+        if not password or may_change():                     # before a password is set, whoever is at the machine
             network_menu()
+        else:
+            refused()
         return
-    if not info["done"]:
+    if not info["done"] or (password and info["token"] and word != "k"):
         return
-    if not info["password"] or not info["token"]:
-        enter_keys()
-    elif word == "k" and may_change():
-        enter_keys()
-    else:
+    if password and not may_change():                        # once it is set, everything here asks for it
+        refused()
         return
+    enter_keys()
     input("\nPress Enter to go on. ")
+
+
+def refused() -> None:
+    input("\nThat is not the computer's password. Press Enter to go on. ")
 
 
 def main() -> int:

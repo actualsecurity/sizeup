@@ -7,13 +7,15 @@ import json
 import os
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
 PLACEHOLDER = "/dev/sizeup-the-chosen-disk"
 MIN_BYTES = 30 * 1000 ** 3
 SKIP = ("loop", "ram", "zram", "fd", "sr", "nbd", "dm-", "md")
-FOUND = {"ntfs": "Windows", "crypto_LUKS": "encrypted data", "ext4": "Linux", "apfs": "macOS", "hfsplus": "macOS"}
+FOUND = {"ntfs": "Windows", "BitLocker": "Windows (BitLocker)", "crypto_LUKS": "encrypted data", "ext4": "Linux",
+         "LVM2_member": "Linux volumes (LVM)", "apfs": "macOS", "hfsplus": "macOS"}
 
 
 def mounts(node: dict) -> set[str]:
@@ -23,19 +25,37 @@ def mounts(node: dict) -> set[str]:
     return got
 
 
-def fstypes(node: dict) -> set[str]:
-    got = {node["fstype"]} if node.get("fstype") else set()
+def contents(node: dict, part: bool = False) -> set[str]:
+    """What is on a disk, in words. A partition or a signature that isn't known is still "data"."""
+    kind = node.get("fstype") or ""
+    got = set()
+    if kind in FOUND:
+        got.add(FOUND[kind])
+    elif kind.endswith("_raid_member"):
+        got.add("part of a RAID")
+    elif kind or part:
+        got.add("data")
     for child in node.get("children") or []:
-        got |= fstypes(child)
+        got |= contents(child, True)
     return got
 
 
-def candidates(tree: list[dict]) -> list[dict]:
+def card_type(name: str) -> str:
+    """"SD" or "MMC" (eMMC, soldered in), for an mmcblk disk; lsblk doesn't say."""
+    try:
+        return Path(f"/sys/block/{name}/device/type").read_text().strip()
+    except OSError:
+        return ""
+
+
+def candidates(tree: list[dict], kind=card_type) -> list[dict]:
     """The disks that may be erased, from `lsblk -J -b` (a tree)."""
     out = []
     for d in tree:
         name = d.get("name") or ""
         if d.get("type") != "disk" or name.startswith(SKIP) or (name.startswith("mmcblk") and "boot" in name):
+            continue
+        if name.startswith("mmcblk") and kind(name) != "MMC":    # an SD card (or one that doesn't say): never
             continue
         if d.get("tran") == "usb" or d.get("rm") in (True, "1") or d.get("ro") in (True, "1"):
             continue
@@ -51,7 +71,7 @@ def describe(d: dict) -> str:
     size = int(d.get("size") or 0) / 1000 ** 3
     model = " ".join((d.get("model") or "disk").split())
     serial = (d.get("serial") or "").strip()
-    has = sorted({FOUND[t] for t in fstypes(d) if t in FOUND})
+    has = sorted(contents(d))
     return (f"{size:.0f} GB  {model}{'  serial ' + serial if serial else ''}  ({d['path']})"
             f"{'  now has: ' + ', '.join(has) if has else ''}")
 
@@ -114,6 +134,14 @@ def say(text: str) -> None:
     serial_say(text)
 
 
+def flush() -> None:
+    """What was typed before the question was on the screen doesn't answer it."""
+    try:
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except (termios.error, OSError, ValueError):
+        pass
+
+
 def lsblk() -> list[dict]:
     subprocess.run(["udevadm", "settle", "--timeout=60"], check=False)
     out = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,FSTYPE,MOUNTPOINTS"],
@@ -145,7 +173,8 @@ def main() -> int:
             continue
         print("\033[2J\033[H", end="")
         say(screen(disks, version.get("commit", "?"), macs()))
-        say("sizeup-usb: waiting for the answer")
+        flush()
+        say("sizeup-usb: waiting for the answer")        # (after the flush: the test types when it sees this)
         try:
             text = input("  > ")
         except (EOFError, KeyboardInterrupt):

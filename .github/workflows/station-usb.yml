@@ -3,13 +3,17 @@ name: station-usb
 # The station USB stick (deploy/station/usb/): make the image from the pinned Ubuntu Server 24.04 ISO and our unattended
 # setup, then in QEMU (KVM): install to an empty disk by answering its one question, boot, the first start (with this
 # branch), a restart, the network cut and back, the power pulled (.github/scripts/station-usb-test.py). UEFI does all of
-# it; BIOS installs and boots. A green run keeps the image as an artifact for a few days.
+# it; BIOS installs and boots. Only a green run on main started by hand ("Run workflow") keeps the image to install
+# stations with; every other run's image is for its own test (1 day).
 on:
   pull_request:
     paths:
       - "deploy/station/usb/**"
       - ".github/workflows/station-usb.yml"
       - ".github/scripts/station-usb-test.py"
+      # what the first start runs: the whole test again (these change a few times a month)
+      - "deploy/station/install-linux.sh"
+      - "deploy/station/trunk-recorder.patch"
   workflow_dispatch:
 
 permissions:
@@ -24,6 +28,8 @@ env:
   TEST_REPO: https://github.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
   TEST_REF: ${{ github.head_ref || github.ref_name }}
   COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  # the image between the jobs; anything but a run on main started by hand says it is for tests
+  IMAGE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'sizeup-station-usb-untested' || 'sizeup-station-usb-for-tests-only' }}
 
 jobs:
   image:
@@ -59,7 +65,7 @@ jobs:
           ! grep -rEi 'PRIVATE KEY|authorized.keys:|ssh-(rsa|ed25519) AAAA|SIZEUP_(STATION_TOKEN|ACCESS_CLIENT_(ID|SECRET))=[A-Za-z0-9]' added-nocloud added-sizeup
       - uses: actions/upload-artifact@v4
         with:
-          name: sizeup-station-usb-untested
+          name: ${{ env.IMAGE }}
           path: ${{ runner.temp }}/sizeup-station-usb.iso
           retention-days: 1
           compression-level: 0
@@ -86,12 +92,12 @@ jobs:
           df -h /
       - uses: actions/download-artifact@v4
         with:
-          name: sizeup-station-usb-untested
+          name: ${{ env.IMAGE }}
           path: ${{ runner.temp }}
       # the programs install-linux.sh compiles (trunk-recorder alone is 20 to 40 minutes): kept by its pins and patch
       - name: the key of the compiled programs
         id: pins
-        run: echo "key=$(sha256sum deploy/station/install-linux.sh | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "key=$(cat deploy/station/install-linux.sh deploy/station/trunk-recorder.patch 2>/dev/null | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: builds
         with:
@@ -122,12 +128,13 @@ jobs:
 
   keep:
     needs: vm
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: sizeup-station-usb-untested
+          name: ${{ env.IMAGE }}
       - uses: actions/upload-artifact@v4
         with:
           name: sizeup-station-usb

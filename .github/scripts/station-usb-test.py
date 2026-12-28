@@ -138,6 +138,10 @@ class Machine:
         log(f"{self.name}: network {'on' if up else 'CUT'}")
         self.hmp(f"set_link net0 {'on' if up else 'off'}")
 
+    def on_screen(self, words: str, timeout: float = 180) -> None:
+        """Until these words are ON the machine's first screen (its text memory, read over the serial shell)."""
+        self.until(f"grep -qaF '{words}' /dev/vcs1", timeout, every=3)
+
     def shot(self, what: str) -> None:
         """A picture of the machine's screen, kept with the logs."""
         self.hmp(f"screendump {self.work / f'screen-{self.name}-{what}.ppm'}")
@@ -355,6 +359,9 @@ def assert_system(m: Machine) -> None:
     m.run("! grep -q 'set timeout=30' /boot/grub/grub.cfg")
     assert '"false"' in m.run("apt-config dump Unattended-Upgrade::Automatic-Reboot")
     m.run("! systemctl is-enabled ssh.service && ! test -x /usr/sbin/sshd")
+    # security updates stay on
+    m.run("systemctl is-enabled unattended-upgrades.service apt-daily-upgrade.timer")
+    assert '"1"' in m.run("apt-config dump APT::Periodic::Unattended-Upgrade")
 
 
 def assert_ports(m: Machine) -> None:
@@ -388,6 +395,21 @@ def network_settings(m: Machine) -> None:
     m.run(f"{NETCHECK} auto")
     m.run("test ! -e /etc/netplan/60-sizeup-fixed.yaml")
     m.until(GITHUB, 120)
+
+
+def enter_password_and_keys(m: Machine) -> None:
+    """The person at the screen: a password and the keys, typed hidden, each when its prompt is there to be read."""
+    m.type("\n")
+    m.on_screen("New password:")
+    m.shot("password-prompt")
+    m.type(PASSWORD + "\n")
+    m.on_screen("Retype new password:")
+    m.type(PASSWORD + "\n")
+    for prompt, value in (("Station token:", TOKEN), ("Access Client ID:", CLIENT_ID),
+                          ("Access Client Secret:", CLIENT_SECRET)):
+        m.on_screen(prompt, 300)
+        time.sleep(1)
+        m.type(value + "\n")
 
 
 HEALTH = "curl -fsS --max-time 5 http://127.0.0.1:8091/healthz"
@@ -440,19 +462,12 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.run("test \"$(cat /sys/module/usbcore/parameters/usbfs_memory_mb)\" = 0")
         m.run("test ! -e /etc/sizeup/station.env && test ! -e /etc/sizeup/deploy_key")
 
-        # the person at the screen: a password and the keys, typed hidden
-        m.type("\n")
-        time.sleep(4)
-        for line in (PASSWORD, PASSWORD):
-            m.type(line + "\n")
-            time.sleep(3)
-        time.sleep(8)
-        for line in (TOKEN, CLIENT_ID, CLIENT_SECRET):
-            m.type(line + "\n")
-            time.sleep(3)
+        enter_password_and_keys(m)
         m.until(f"grep -qx 'SIZEUP_STATION_TOKEN={TOKEN}' /etc/sizeup/station.env", 120)
         m.run("grep -q '^station:\\$' /etc/shadow")
+        m.on_screen("Press Enter to go on")
         m.shot("keys-entered")
+        m.run(f"! grep -qaE '{TOKEN}|{CLIENT_SECRET}|{PASSWORD}' /dev/vcs1")
         m.type("\n")
         m.until("grep -q 'This station is set up' /run/sizeup-usb/screen.txt", 120)
         m.shot("set-up")

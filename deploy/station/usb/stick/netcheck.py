@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
@@ -138,12 +139,29 @@ def parse_fixed(address: str, gateway: str, dns: str) -> tuple[str, str, list[st
         raise ValueError("The address needs its size, for example 192.168.1.50/24")
     iface = ipaddress.IPv4Interface(address.strip())
     gw = ipaddress.IPv4Address(gateway.strip())
-    if gw not in iface.network or gw == iface.ip:
+    net = iface.network
+    if not 8 <= net.prefixlen <= 30:
+        raise ValueError("The size after the / must be from 8 to 30 (most networks: 24)")
+    for what, ip in (("address", iface.ip), ("gateway", gw)):
+        if not usable(ip) or ip in (net.network_address, net.broadcast_address):
+            raise ValueError(f"That {what} cannot be used by a computer")
+    if gw not in net or gw == iface.ip:
         raise ValueError("The gateway must be another address in the same network")
-    servers = [str(ipaddress.ip_address(x)) for x in re.split(r"[ ,]+", dns.strip()) if x]
+    servers = []
+    for text in (x for x in re.split(r"[ ,]+", dns.strip()) if x):
+        server = ipaddress.ip_address(text)
+        if "%" in text or not usable(server) or getattr(server, "ipv4_mapped", None):
+            raise ValueError(f"Not a DNS server's address: {text}")
+        servers.append(str(server))
     if not servers:
         raise ValueError("At least one DNS server")
     return str(iface), str(gw), servers
+
+
+def usable(ip) -> bool:
+    """An address another computer can be reached at."""
+    zero = ip.version == 4 and int(ip) >> 24 == 0
+    return not (zero or ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_link_local or ip.is_reserved)
 
 
 def netplan(mac: str, address: str, gateway: str, dns: list[str]) -> str:
@@ -153,8 +171,42 @@ def netplan(mac: str, address: str, gateway: str, dns: list[str]) -> str:
         "routes": [{"to": "default", "via": gateway}], "nameservers": {"addresses": dns}}}}}, indent=2) + "\n"
 
 
-def apply() -> None:
-    subprocess.run(["netplan", "apply"], check=False)
+def apply() -> bool:
+    """False when netplan refuses what is there: such a file must not stay, the next boot would read it."""
+    for step in ("generate", "apply"):
+        try:
+            if subprocess.run(["netplan", step], check=False).returncode != 0:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def sync_dir(folder: Path) -> None:
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(path: Path, text: str) -> None:
+    """Whole or not at all, and on the disk when this returns (the power may go at any moment). Root only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")             # (netplan reads *.yaml only)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    sync_dir(path.parent)
+
+
+def remove(path: Path) -> None:
+    if path.exists():
+        path.unlink()
+        sync_dir(path.parent)
 
 
 def works() -> bool:
@@ -170,12 +222,22 @@ def works() -> bool:
 
 
 def revert_trial() -> bool:
-    """A setting that was being tried when the power went: taken out again."""
+    """A setting that was being tried when the power went: taken out again. The marker says what was there before; one
+    that says nothing (empty, unreadable) changes nothing."""
     if not TRIAL.exists():
         return False
-    old = read(TRIAL)
-    NETPLAN.write_text(old + "\n") if old else NETPLAN.unlink(missing_ok=True)
-    TRIAL.unlink(missing_ok=True)
+    try:
+        old = json.loads(TRIAL.read_text())["old"]
+        if old is not None and not isinstance(old, str):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        remove(TRIAL)
+        return False
+    if old is None:
+        remove(NETPLAN)
+    else:
+        write(NETPLAN, old)
+    remove(TRIAL)
     apply()
     return True
 
@@ -185,21 +247,18 @@ def set_fixed(address: str, gateway: str, dns: str, tried=works) -> bool:
     with_cable = [c for c in cards() if c["cable"]]
     if not with_cable:
         raise ValueError("Plug the cable in first")
-    TRIAL.parent.mkdir(parents=True, exist_ok=True)
-    TRIAL.write_text(read(NETPLAN))                      # what to go back to
-    NETPLAN.write_text(netplan(with_cable[0]["mac"], address, gateway, servers))
-    NETPLAN.chmod(0o600)
-    apply()
-    if tried():
-        TRIAL.unlink()
+    write(TRIAL, json.dumps({"old": NETPLAN.read_text() if NETPLAN.exists() else None}))     # what to go back to
+    write(NETPLAN, netplan(with_cable[0]["mac"], address, gateway, servers))
+    if apply() and tried():
+        remove(TRIAL)
         return True
     revert_trial()
     return False
 
 
 def set_auto() -> None:
-    TRIAL.unlink(missing_ok=True)
-    NETPLAN.unlink(missing_ok=True)
+    remove(TRIAL)
+    remove(NETPLAN)
     apply()
 
 
