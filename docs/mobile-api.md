@@ -3095,8 +3095,15 @@ a driving qualification counts for the unit they count for and for no other. A p
 | on duty elsewhere, or at no firehouse | `could_be` | `could_be` |
 | in the area, not on duty | `could_be` | `could_be` |
 | a chief on duty (their car), wherever or nowhere | `manned` | `could_be` |
-| a chief only in the area | `could_be` | `could_be` |
+| a chief only in the area (their own car) | `manned`, with no `by` and no `area` | `could_be` |
 | on a call, or their rig has left | nothing | nothing |
+
+**A chief's own car is `manned` whenever its chief is in the area** (10.4), on duty or not, and also while they are on
+their way to the station for it (decided 2026-12-27). It then has no `area`, and no `by` unless somebody mans it in
+another way too: the area gives no names. What takes them off the car stays as below: "Not in the rig", an answer to
+the scene, being in a rig, a pick of another rig, the rig their phone is tied to having left, and the car itself being
+on a call, returning or out of service. It is only their own car (the unit they count for): a car they merely drive,
+and every rig, goes by the table.
 
 **An answer to an open call counts too,** as the call's list shows it (the latest one, where there are several; "not
 coming" never takes the place of an answer to another call):
@@ -3188,7 +3195,8 @@ shows who.
 **The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
 area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
 there; what can be read from the two together is that they drive the rig, and on the website, which shows nothing of the
-area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows.
+area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows. A chief's car is
+one person's: `manned` with no `by` says, on the website too, that its chief is near or there. Accepted (2026-12-27).
 
 **Flags.** `manning` needs `responders` (duty): the hub refuses to start without it. It reads, when they are on:
 

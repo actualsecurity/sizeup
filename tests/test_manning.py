@@ -65,9 +65,52 @@ def test_a_chief_on_duty_mans_their_car_wherever_they_are(house):
     assert got["99X"] == {"state": "manned", "by": ["c"]} and got["E98"]["state"] == "could_be"
 
 
-def test_a_chief_only_in_the_area():
-    got = run({"c": who("99X", ["99X"])}, area=["c"])
+CHIEF = who("99X", ["99X", "E98"])
+
+
+def test_a_chief_only_in_the_area_mans_their_car():
+    got = run({"c": CHIEF}, area=["c"])
+    assert got["99X"] == {"state": "manned"}                          # no name, no number
+    assert got["E98"] == {"state": "could_be", "area": 1}             # a rig: as before
+
+
+def test_a_chief_on_duty_and_in_the_area_is_named_as_before():
+    assert run({"c": CHIEF}, duty={"c": H3}, area=["c"])["99X"] == {"state": "manned", "by": ["c"]}
+
+
+@pytest.mark.parametrize("answered", [answer(rig="99X"), answer(place=H2)], ids=["the car picked", "a firehouse, no rig"])
+def test_a_chief_in_the_area_on_the_way_for_their_car_mans_it(answered):
+    chief = who("99X", ["99X"], home=H2)
+    assert run({"c": chief}, area=["c"], answers={"c": answered})["99X"] == {"state": "manned"}
+
+
+def test_a_chief_an_answer_put_at_a_firehouse_still_mans_their_car():
+    at = answer(place=H1, status="arrived")
+    assert run({"c": CHIEF}, area=["c"], answers={"c": at})["99X"] == {"state": "manned"}
+
+
+@pytest.mark.parametrize("why", ["not in the rig", "to the scene", "arrived at the scene", "in a rig", "another rig",
+                                 "their tied rig left", "the car left", "the car out of service"])
+def test_what_takes_a_chief_in_the_area_off_their_car(why):
+    units = [unit("E98"), unit("R99", left=why == "their tied rig left"),
+             car(left=why == "the car left", oos=why == "the car out of service")]
+    chief = who("99X", ["99X", "E98"], tie="R99")
+    if why == "not in the rig":
+        chief["not_in"] = {"99X"}
+    answers = {"to the scene": answer(to="scene"), "arrived at the scene": answer(to=None, status="arrived"),
+               "in a rig": {"in_rig": "E98"}, "another rig": answer(rig="E98")}
+    got = run({"c": chief}, units, area=["c"], answers={"c": answers[why]} if why in answers else {})
+    assert got.get("99X", {}).get("state") != "manned"
+
+
+def test_a_car_that_is_not_theirs_is_not_manned_from_the_area():
+    got = run({"a": who("E99", ["E99", "99X"])}, area=["a"])
     assert got["99X"] == {"state": "could_be", "area": 1}
+
+
+def test_the_cars_other_drivers_in_the_area_are_not_counted_on_it():
+    got = run({"c": CHIEF, "a": who("E99", ["99X"])}, area=["a", "c"])
+    assert got["99X"] == {"state": "manned"}
 
 
 @pytest.mark.parametrize("why", ["to the scene", "in a rig", "their rig has left"])

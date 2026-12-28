@@ -49,6 +49,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     could: dict[str, set] = {}
     near: dict[str, set] = {}
     crew_coming: dict[str, set] = {}
+    home_car: set = set()                                # chiefs' cars whose own chief is in the area: manned, no name
     gone: set = set()                                    # on a call, or left: they man nothing and are nobody's crew
     on_way: set = set()                                  # counted in coming or crew_coming: not as crew too
     at: dict = {}                                        # id -> the firehouse they are at, for crew
@@ -78,6 +79,8 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
             return live.get("status") == "arrived" or bool(live.get("seen")) or (on and duty[pid] in houses)
 
         if pick is not None:                             # a pick wins, and they count for nothing else
+            if pick["car"] and pick["name"] == p["counts"] and pid in area:
+                home_car.add(pick["name"])                # (their own, and they are near: manned before they are there)
             if pick["left"]:
                 gone.add(pid)
                 continue
@@ -102,6 +105,9 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
         drives = set(p["drives"]) | ({p["counts"]} if p["qualified"] and p["counts"] else set())
         listed, drives = drives, drives - no            # (`counts` stays: no other rig becomes theirs by it)
         in_area = not on and pid in area and pid not in at
+        # (their own car, on duty or not, wherever in the area they are: an answer for another rig never gets here)
+        if pid in area and counts is not None and counts["car"] and counts["name"] not in no:
+            home_car.add(counts["name"])
 
         # an answer to a firehouse with no rig picked: the unit they count for, if it is kept there, and only that
         if live.get("to") == "station" and place and counts is not None and counts["name"] in drives \
@@ -146,8 +152,8 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
             continue
         m, c = manned.get(code, set()), coming.get(code, {})
         cb, ar, cc = could.get(code, set()), near.get(code, set()), len(crew_coming.get(code, ()))
-        if m:
-            got, by = {"state": "manned", "by": sorted(m)}, m
+        if m or code in home_car:                        # (`by` never from the area: it promises a number only)
+            got, by = {"state": "manned", **({"by": sorted(m)} if m else {})}, m
         elif c:
             got, by = {"state": "coming", "coming": sorted(
                 c.values(), key=lambda x: (x.get("eta_at", math.inf), x["at"], x["person"]))}, set()
@@ -157,7 +163,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
             got, by = {"state": "crew_coming"}, set()
         else:
             continue
-        if ar:
+        if ar and code not in home_car:
             got["area"] = len(ar)
         if cc:
             got["crew_coming"] = cc

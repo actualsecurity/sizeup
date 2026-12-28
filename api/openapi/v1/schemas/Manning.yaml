@@ -15,7 +15,8 @@ properties:
     minItems: 1
     description: >
       With manned, those it is manned by (on duty, or there after answering a call); with could_be, those on duty who
-      drive it. Left out with coming, and when there is none (could_be from the area alone).
+      drive it. Left out with coming, and when there is none: could_be from the area alone, and a chief's car manned
+      because its chief is in the area (never named from the area).
     items:
       $ref: ./Person.yaml
   coming:
@@ -33,7 +34,9 @@ properties:
   area:
     type: integer
     minimum: 1
-    description: How many who drive it are in the area and not on duty. A number only, never who. Left out when none.
+    description: >
+      How many who drive it are in the area and not on duty. A number only, never who. Left out when none, and on a
+      chief's car whose chief is in the area (it is manned).
   crew_coming:
     type: integer
     minimum: 1
