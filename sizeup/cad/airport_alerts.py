@@ -70,11 +70,12 @@ from datetime import datetime
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
-from sizeup.cad.store import TZ, CadError, OPERATOR_MAX
+from sizeup.cad.store import TZ, CadError, OPERATOR_MAX, OPEN
 
 SOURCES = {"atc": "HPN ATC", "adsb": "ADS-B", "radio": "60 Control"}
 KEEP_S = 90 * 24 * 3600
 LIST_S = 24 * 3600
+FOLLOW_KEEP_S = 6 * 3600.0      # an alert level's aircraft followed this long at most, with its event open (#1463)
 GROUP_S = 90.0                 # the same group (ATC: the channel) this recently: the same exchange, one pre-alert
 MAX_SNIPPETS = 12
 MAX_AIRCRAFT = 4
@@ -345,6 +346,9 @@ class AirportAlerts:
             body.append(f"“{s.get('text', '')[:160]}”")
         for x in (d.get("aircraft") or [])[:1]:
             body.append(aircraft_line(x))
+            old = self.clock() - float(x.get("pos_at") or self.clock())
+            if x.get("found") and old > 60:              # (#1463: lost: where it was, said so)
+                body.append(f"last fix {int(old // 60)} min ago")
         loc = d.get("location") or {}
         if loc.get("basis"):
             body.append(("approx. location: " if loc.get("lat") is not None else "location: ") + loc["basis"])
@@ -444,6 +448,44 @@ class AirportAlerts:
         if changed:
             self.on_change()
         return self.get(row["id"])
+
+    def set_data(self, pid: int, patch: dict) -> bool:
+        """data keys of a pre-alert not dismissed, in place, updated_at untouched (#1463: an aircraft followed, also once
+        it is its event's, must not change when it expires). True: something changed."""
+        with self._lock:
+            row = self.store.one("SELECT data FROM airport_alerts WHERE id = ? AND status != 'dismissed'", (int(pid),))
+            if row is None:
+                return False
+            d = json.loads(row["data"] or "{}")
+            before = json.dumps(d, sort_keys=True)
+            d.update(patch)
+            if json.dumps(d, sort_keys=True) == before:
+                return False
+            with self.store.tx() as db:
+                db.execute("UPDATE airport_alerts SET data = ? WHERE id = ?", (json.dumps(d), int(pid)))
+        self.on_change()
+        return True
+
+    def levels(self) -> list[dict]:
+        """The alert levels whose aircraft is still followed (#1463), newest first: the pre-alert open, or its event
+        (accepted, expired or ended, the pre-alert is that event's still). Each with "event_id": its open event, through
+        any merge, else None."""
+        rows = self._rows("a.status != 'dismissed' AND a.at >= ? AND a.data LIKE '%\"alert_level\"%'",
+                          (self.clock() - FOLLOW_KEEP_S,), 20)
+        for r in rows:
+            r["event_id"] = self._open_event_id(r["incident_id"])
+        return [r for r in rows if r["status"] == "open" or r["event_id"]]
+
+    def _open_event_id(self, iid: int | None) -> int | None:
+        for _ in range(5):                                   # (merged into a county call, and that one on)
+            if iid is None:
+                return None
+            m = self.store.one("SELECT into_id FROM incident_merges WHERE incident_id = ?", (iid,))
+            if m is None:
+                break
+            iid = m["into_id"]
+        inc = self.store.one("SELECT status FROM incidents WHERE id = ?", (iid,))
+        return iid if inc is not None and inc["status"] in OPEN else None
 
     def end_id(self, pid: int, why: str) -> dict | None:
         """Open pre-alert pid is over ("60 Control: alert canceled", "ADS-B: landed at HPN"): status "ended"."""
@@ -650,7 +692,16 @@ class AirportAlerts:
         # an alert level declared on 60 Control first (#369: the highest), then the newest
         opened = sorted((r for r in items if r["status"] == "open"),
                         key=lambda r: -int((r["data"].get("alert_level") or {}).get("level") or 0))
-        return {"items": items, "open": opened, "expire_s": self.expire_s}
+        # ... and the ones no longer open whose event is: their aircraft stays on the maps and the event (#1463)
+        events = []
+        try:
+            levels = {r["id"]: r for r in self.levels()}
+            for r in items:
+                r["event_id"] = levels.get(r["id"], {}).get("event_id")
+            events = [r for r in levels.values() if r["status"] != "open"]
+        except Exception as e:  # noqa: BLE001 - the pre-alerts stand
+            self.log(f"airport pre-alert: events: {errkind(e)}")
+        return {"items": items, "open": opened, "events": events, "expire_s": self.expire_s}
 
 
 def _who(body: dict) -> str:
@@ -683,6 +734,10 @@ def aircraft_line(x: dict) -> str:
         parts.append(("near HPN" if x["phase"] == "near" else f"{x['phase']}") + (f" {x['rwy']}" if x.get("rwy") else ""))
     if x.get("hex") is None and x.get("spoken"):
         parts.append("heard, not on ADS-B")
+    elif x.get("found"):                                 # (#1463: found for a 60 Control alert)
+        if x.get("status") == "probable":                # never read as the aircraft: said first
+            parts[0] = f"Probable aircraft {parts[0]}"
+        parts.append("picked" if x["found"] == "pick" else str(x.get("status") or ""))
     elif x.get("match"):
         parts.append(f"ADS-B match {round(float(x['match']) * 100)}%")      # the callsign to aircraft match, not the alert's
     if x.get("adsb"):

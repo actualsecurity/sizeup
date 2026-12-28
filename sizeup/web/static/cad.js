@@ -814,7 +814,7 @@ function renderPrealert() {
   // airport pre-alerts (airport-alerts.js, #233): HPN ATC; accept makes a pending event (never a dispatch)
   const aa = cad.state && cad.state.airport_alerts;
   if (window.AirportAlerts) {
-    AirportAlerts.column($(BOARD ? "#b-airport" : "#q-airport"), aa, { ...deps, readonly: BOARD || !canDo("dispatch"), more: !BOARD, select: selectIncident, alarms: cad.state && cad.state.alarms });
+    AirportAlerts.column($(BOARD ? "#b-airport" : "#q-airport"), aa, { ...deps, readonly: BOARD || !canDo("dispatch"), more: !BOARD, select: selectIncident, alarms: cad.state && cad.state.alarms, now: serverNow });
     AirportAlerts.notify(aa);
   }
   show($("#csv-airport-alerts"), !!aa);
@@ -1162,6 +1162,10 @@ function renderDetail() {
   }
   setText($("#d-empty .big"), "No incident");
   if (!inc) return;
+  if (window.AirportAlerts) {                    // its alert's aircraft, live (airport-alerts.js, #1463)
+    AirportAlerts.event($("#d-aircraft"), cad.state && cad.state.airport_alerts, inc,
+                        { api, operator, readonly: !canDo("dispatch"), now: serverNow });
+  }
   const open = isOpen(inc);
   const dh = $("#d-card > .card-head");                // the event's reminder flashes its head, "Pending 6 min" (reminders.js)
   if (open) { if (dh.dataset.remInc !== String(inc.id)) dh.dataset.remInc = String(inc.id); } else { delete dh.dataset.remInc; delete dh.dataset.rem; $("#d-rem").replaceChildren(); }

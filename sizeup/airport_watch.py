@@ -1443,7 +1443,8 @@ class AirportWatch:
                 d["level"] = max(int(d["level"]), p)
         target = cur or self._tower_row(d)
         if target is not None and not d.get("type"):     # the type the tower's aircraft has on ADS-B
-            d["type"] = next((x.get("type") for x in target["data"].get("aircraft") or [] if (x or {}).get("type")), "")
+            d["type"] = next((x.get("type") for x in target["data"].get("aircraft") or []          # (never one found on
+                              if (x or {}).get("type") and not x.get("found")), "")               # ADS-B for it, #1463)
         n = int(d["level"])
         title = level_title(d)
         hm = datetime.fromtimestamp(at, TZ).strftime("%H:%M")
@@ -1586,7 +1587,8 @@ class AirportWatch:
             row = self.alerts.get(r["id"])
             was = row["data"].get("alert_level") or {}
             if d.get("type"):
-                types = [was.get("type", "")] + [(x or {}).get("type", "") for x in row["data"].get("aircraft") or []]
+                types = [was.get("type", "")] + [(x or {}).get("type", "") for x in row["data"].get("aircraft") or []
+                                                 if (x or {}).get("found") in (None, "tower")]      # (#1463: not one found)
                 if not any(t and (t.lower() == d["type"].lower() or type_fits(d["type"], t) or type_fits(t, d["type"]))
                            for t in types):
                     continue

@@ -46,18 +46,72 @@ window.AirportAlerts = (() => {
     st.audio.play().catch((e) => { done(); UI.toast(`Can't play: ${e.message}`, "alert"); });
   }
 
-  function aircraftLine(x) {
+  // now (unix s): an aircraft found for a 60 Control alert (#1463: x.found) whose fix is older than LOST_S is shown as
+  // lost, "last fix 3 min", never its old distance, altitude and speed as live
+  const LOST_S = 60;
+  function aircraftLine(x, now) {
     const parts = [x.callsign || x.spoken || "aircraft"];
     if (x.type || x.model) parts[0] += ` (${x.type || x.model})`;
+    const how = x.found === "pick" ? "picked" : x.status || "";
+    if (x.found && x.landed_at) return [...parts, "landed", how].filter(Boolean).join(" · ");
+    if (x.found && now && x.pos_at && now - x.pos_at > LOST_S) {
+      return [...parts, `last fix ${Math.floor((now - x.pos_at) / 60)} min`, how].filter(Boolean).join(" · ");
+    }
     if (x.dist !== undefined && x.dist !== null) parts.push(`${x.dist} NM`);
     if (typeof x.alt === "number") parts.push(`${x.alt.toLocaleString()} ft`);
+    if (x.found && typeof x.gs === "number") parts.push(`${Math.round(x.gs)} kt`);
     if (x.phase) parts.push((x.phase === "near" ? "near HPN" : x.phase) + (x.rwy ? ` ${x.rwy}` : ""));
-    parts.push(x.hex ? `ADS-B match ${Math.round((x.match || 0) * 100)}%` : "heard, not on ADS-B");
+    parts.push(x.found ? how : x.hex ? `ADS-B match ${Math.round((x.match || 0) * 100)}%` : "heard, not on ADS-B");
     if (x.adsb) parts.push(x.adsb);
     return parts.join(" · ");
   }
 
   const MATCH_TIP = "ADS-B match: how sure the callsign heard is this aircraft (not the alert's confidence)";
+  const FOUND_TIP = { tail: "Its tail or callsign was heard", type: "The only arriving aircraft of the type heard",
+                      fits: "The only arriving aircraft that fits the runway or distance heard", pick: "Picked by a person",
+                      tower: "Heard on HPN tower" };
+
+  // one found aircraft's line, its words redrawn as its fix ages (no state comes while nothing changes)
+  function liveLine(x, deps) {
+    const text = () => aircraftLine(x, deps.now && deps.now());
+    const n = acftLine(x, text());
+    n.title = `${FOUND_TIP[x.found] || ""}\nClick: follow it on the map`;
+    if (deps.now && typeof setInterval === "function") {
+      let seen = false;
+      const t = setInterval(() => {
+        if (n.isConnected) { seen = true; const v = text(); if (n.textContent !== v) n.textContent = v; }
+        else if (seen) clearInterval(t);
+      }, 10e3);
+      if (t && t.unref) t.unref();
+    }
+    return n;
+  }
+
+  // two or more fit and none is chosen: each to pick (a dispatcher), never a guess
+  function candidates(a, deps) {
+    const d = a.data || {};
+    const list = (d.aircraft || []).some((x) => x && x.hex) ? [] : d.candidates || [];
+    if (!list.length) return null;
+    const box = el("div", "aa-cands");
+    box.append(el("div", "aa-acft", `Which aircraft? ${list.length} fit`));
+    for (const c of list) {
+      const text = [c.callsign, c.type, c.dist !== undefined ? `${c.dist} NM` : "", typeof c.alt === "number" ? `${c.alt.toLocaleString()} ft` : ""]
+        .filter(Boolean).join(" · ");
+      if (deps.readonly) { box.append(el("div", "aa-acft", text)); continue; }
+      const b = el("button", "mini aa-pick", text);
+      b.type = "button";
+      b.dataset.pick = c.hex;
+      b.title = "This is the aircraft";
+      b.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        b.disabled = true;
+        try { await deps.api("POST", `/api/cad/airport-alert/${a.id}/aircraft`, { hex: c.hex, operator: deps.operator() }); }
+        catch (err) { b.disabled = false; UI.toast(`Pick failed: ${err.message}`, "err"); }
+      });
+      box.append(b);
+    }
+    return box;
+  }
   // the aircraft line: on ADS-B (a hex), a button that follows it on the map
   function acftLine(x, text, tag) {
     if (!x.hex || !window.AircraftLayer || !AircraftLayer.follow) return el(tag || "div", tag ? "" : "aa-acft", text);
@@ -146,13 +200,16 @@ window.AirportAlerts = (() => {
       heard.append(r);
     }
     if (heard.children.length) li.append(heard);
-    if (!(d.lines || []).length) {
-      for (const x of d.aircraft || []) {
-        const n = acftLine(x, aircraftLine(x));           // on ADS-B: a button that follows it on the map
-        if (x.hex && !n.title) n.title = MATCH_TIP;
-        li.append(n);
-      }
+    const named = (d.lines || []).some(([k]) => k === "Aircraft");
+    for (const x of d.aircraft || []) {
+      if (x.found) { li.append(liveLine(x, deps)); continue; }
+      if (named || (d.lines || []).length) continue;
+      const n = acftLine(x, aircraftLine(x));             // on ADS-B: a button that follows it on the map
+      if (x.hex && !n.title) n.title = MATCH_TIP;
+      li.append(n);
     }
+    const which = candidates(a, deps);
+    if (which) li.append(which);
     const loc = d.location;
     if (loc && loc.basis) {
       const placed = loc.lat !== undefined && loc.lat !== null;
@@ -216,16 +273,35 @@ window.AirportAlerts = (() => {
   function column(list, s, deps) {
     if (!list) return;
     const items = open(s);
-    if (window.AircraftLayer && AircraftLayer.alerts) AircraftLayer.alerts(items);    // ringed on the map while open
+    // ringed on the map while it, or its event, is open (#1463)
+    if (window.AircraftLayer && AircraftLayer.alerts) AircraftLayer.alerts([...items, ...((s && s.events) || [])]);
     list.hidden = !items.length;
     const sig = JSON.stringify(items.map((a) => [a.id, a.title, a.count, a.confidence, st.busy.has(a.id), st.playing,
                                                  (a.data || {}).lines, alarmWord(a.data || {}, deps.alarms),
-                                                 a.incident_id, (a.data || {}).acknowledged]));
+                                                 a.incident_id, (a.data || {}).acknowledged,
+                                                 ((a.data || {}).aircraft || []).filter((x) => x.found), (a.data || {}).candidates]));
     if (list._sig === sig) return;
     list._sig = sig;
     if (st.hovered && window.AircraftLayer && AircraftLayer.hover) AircraftLayer.hover([]);   // the hovered card is redrawn
     st.hovered = null;
     list.replaceChildren(...items.map((a) => card(a, deps)));
+  }
+
+  // an event's own page: its alert's aircraft, the card's line, and which one when two fit (#1463)
+  function event(box, s, inc, deps) {
+    if (!box) return;
+    const items = inc ? [...open(s), ...((s && s.events) || [])].filter((a) => a.event_id === inc.id && (a.data || {}).alert_level) : [];
+    const sig = JSON.stringify([inc && inc.id, deps.readonly, items.map((a) => [a.id, a.data.aircraft, a.data.candidates])]);
+    if (box._sig === sig) return;
+    box._sig = sig;
+    const kids = [];
+    for (const a of items) {
+      for (const x of a.data.aircraft || []) if (x && x.hex) kids.push(liveLine(x, deps));
+      const which = candidates(a, deps);
+      if (which) kids.push(which);
+    }
+    box.hidden = !kids.length;
+    box.replaceChildren(...kids);
   }
 
   function notify(s) {
@@ -240,5 +316,5 @@ window.AirportAlerts = (() => {
     if (st.seen.size > 200) st.seen = new Set(items.map((a) => a.id));
   }
 
-  return { column, notify };
+  return { column, event, notify };
 })();
