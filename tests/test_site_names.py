@@ -414,7 +414,8 @@ def photos(named, n):
 def test_pictures_are_loaded_in_view_and_kept_across_a_redraw(browser, named):
     photos(named, 30)
     pg = open_page(browser, named, height=700)
-    asked = thumbs_asked(pg)
+    asked = []                             # answered ("busy", on a loaded machine, is asked again as it should be)
+    pg.on("response", lambda r: asked.append(r.url) if r.url.endswith("/thumb") and r.ok else None)
     pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
     pg.wait_for_selector("#sv-photo-rows .pp-thumb >> nth=29", state="attached")
     pg.locator("#sv-photo-rows .pp-thumb").first.scroll_into_view_if_needed()
