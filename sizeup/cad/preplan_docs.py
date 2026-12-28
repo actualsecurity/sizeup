@@ -263,6 +263,8 @@ class PreplanDocs:
                                  "bldg_key", "addr_label", "building_ref", "lat", "lon", "created_at", "updated_at",
                                  "aligned_at", "at_lat", "at_lon", "heading", "note", "version")}
         out["building_ref"] = self.cad.own_buildings.ref_of(d)       # (ours, when it stands in one: #1181)
+        if d.get("at_address"):
+            out["at_address"] = d["at_address"]
         out["corners"] = json.loads(d["corners"]) if d["corners"] else None
         out["plan"] = bool(d["plan"])
         out["admin_only"] = bool(d["admin_only"])
@@ -274,19 +276,15 @@ class PreplanDocs:
     @staticmethod
     def order(docs: list[dict]) -> list[dict]:
         kinds = list(KINDS)
-        return sorted(docs, key=lambda d: (kinds.index(d["kind"]) if d["kind"] in kinds else 99, floor_key(d["floor"]),
+        return sorted(docs, key=lambda d: (bool(d.get("at_address")), kinds.index(d["kind"]) if d["kind"] in kinds else 99, floor_key(d["floor"]),
                                            d["title"].lower(), d["id"]))
 
     def _at(self, bldg_key: str, lat, lon) -> list[dict]:
-        """A building's active documents; with no building key on the call or the document, those whose building is the
-        footprint the call's pin is in (both with a footprint), else within addrkey.GROUP_M of it ("nearby"). Two keyed
-        buildings never share."""
-        rows = addrkey.building_rows(self.db.q, "preplan_docs", bldg_key,     # (a range and each of its numbers)
-                                     also=self.cad.own_buildings.keys(bldg_key))
-        have = {r["id"] for r in rows}
-        rows += [r for r in self.cad.own_buildings.standing("preplan_docs", bldg_key) if r["id"] not in have]
-        for r in rows:
-            r["nearby"] = False
+        """A building's active documents (atbuilding.py: its key's, and its outline's under any address); with no building
+        key on the call or the document, also those whose building is the footprint the call's pin is in (both with a
+        footprint), else within addrkey.GROUP_M of it ("nearby")."""
+        from sizeup.cad import atbuilding
+        rows = atbuilding.at_building(self.cad, "preplan_docs", bldg_key, lat, lon)     # (and its outline's: nearby if another's)
         if lat is not None and lon is not None:
             fp = footprint(getattr(self.cad, "gis", None), lat, lon)
             ref = fp["ref"] if fp else None

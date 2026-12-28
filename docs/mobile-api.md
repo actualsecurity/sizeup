@@ -2409,6 +2409,12 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
 - **Hydrants with no known lay come after all that have one:** a short straight line may be a long way round.
 - **The tax record is the lot's the call's point is in**, when the building stands on it. One roof may cover a row of
   houses, and a neighbour's record is worse than none. The living area is the lot's, and null when the record is a unit's.
+- **What is in the building's outline is at every address in it** (`sizeup/cad/atbuilding.py`, the console's rule too):
+  premise notes, pre-plan points and documents, on a call, a look-up, a typed address and `/api/v1/site`. The outline
+  is the one the point is truly in and the one the address resolves to, never the nearest. An item filed under another
+  of the building's addresses (or another shop under its roof) has `at_address` and `nearby: true`, comes after this
+  address's own, and keeps its `priority` but is not critical for this place: an app leaves it out of the critical facts.
+  One of our own buildings that lists both addresses makes them one. With no footprints loaded: by address, as before.
 - **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
   minutes before (the same call on two cards). The console's History here still lists them.
 - **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.

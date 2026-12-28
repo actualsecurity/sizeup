@@ -1,0 +1,272 @@
+"""What is in a building's outline shows for every address in it (sizeup/cad/atbuilding.py): pre-plan points, site
+documents and address notes, on a call, a look-up, a typed address and the app's site. Everything is invented: Example
+Ave runs north along LON with its house numbers 10 m apart; one long building holds 100 to 108 (a row of shops is the
+same thing), another 110."""
+
+from urllib.parse import urlencode
+
+import pytest
+
+from sizeup.api.v1.handler import V1
+from sizeup.api.v1.limits import Limits
+from sizeup.api.v1.switches import Switches
+from sizeup.docstore import FsDocStore
+from sizeup.geo.gazetteer import Gazetteer
+from sizeup.gis import DEFAULT_LAYERS, Gis
+from tests.test_api_v1_places import with_places
+from tests.test_api_v1_reads import LAT, LON, TICK, conforms, get, resolver, seed
+from tests.test_api_v1_site import add_doc, add_point, allow, get_site
+from tests.test_api_v1_size_up import put
+from tests.test_preplan_docs import pdf
+from tests.test_roles import CASEY, JORDAN
+
+SHOWN = ("100", "102", "104", "108", "102-104")
+
+
+def lat_of(n):
+    return LAT + n * 0.00009
+
+
+def outline(fid, south, north, half_lon=0.00006):
+    s, n = lat_of(south), lat_of(north)
+    return {"type": "Feature", "id": fid, "properties": {}, "geometry": {"type": "Polygon", "coordinates": [[
+        [LON - half_lon, s], [LON + half_lon, s], [LON + half_lon, n], [LON - half_lon, n], [LON - half_lon, s]]]}}
+
+
+def key(c, number):
+    return c.premise._key_text(f"{number} Example Ave, Port Chester").bldg_key
+
+
+def file_under(c, table, iid, number):
+    """As found in real data: a row in the outline, filed under one of its addresses."""
+    column = "label" if table == "premise_notes" else "addr_label"
+    c.store.db.execute(f"UPDATE {table} SET bldg_key = ?, {column} = ? WHERE id = ?",
+                       (key(c, number), f"{number} Example Ave", iid))
+    for s in (c.premise, c.preplan):
+        s._bump()
+
+
+def point(c, number, at=None, kind="fdc", **more):
+    at = at if at is not None else int(number)
+    out = c.preplan.create({"kind": kind, "lat": lat_of(at), "lon": LON, "label": f"{kind} of {number}", "operator": "Casey",
+                            **more})
+    pid = out["point"]["id"]
+    file_under(c, "preplan_points", pid, number)
+    return pid
+
+
+def note(c, number, text=None, category="hazard", priority=1):
+    out = c.premise.create({"where": f"{number} Example Ave", "text": text or f"Hazard of {number}", "category": category,
+                            "priority": priority, "operator": "Casey"})
+    nid = out["note"]["id"]
+    c.store.db.execute("UPDATE premise_notes SET lat = ?, lon = ? WHERE id = ?", (lat_of(int(number)), LON, nid))
+    file_under(c, "premise_notes", nid, number)
+    return nid
+
+
+def document(c, number, admin_only=False):
+    at = {"lat": lat_of(int(number)), "lon": LON}
+    status, out = add_doc(c.v1, who="casey", data=pdf(extra=number.encode()), kind="floor_plan", title=f"Plan of {number}",
+                          site=at, admin_only=admin_only, **at)
+    assert status == 200, out
+    file_under(c, "preplan_docs", int(out["document"]["id"]), number)
+
+
+@pytest.fixture
+def cad(tmp_path):
+    c, _ = seed(tmp_path, calls=1)
+    with_places(c, tmp_path / "gaz.sqlite")
+    c.footprints.gaz = Gazetteer(tmp_path / "gaz.sqlite")
+    g = Gis(layers=tuple(l for l in DEFAULT_LAYERS if l.key in ("buildings", "parcels")), load=False)
+    g.cache_loaded = True
+    c.gis = g
+    put(g, "buildings", [outline(1, 99.6, 108.4), outline(2, 109.6, 110.4)])
+    put(g, "parcels", [])
+    c.preplan_docs.store = FsDocStore(tmp_path / "docs")
+    c.site_info = True
+    allow(c, CASEY)
+    allow(c, JORDAN)
+    c.v1 = V1(switches=Switches(lambda: True, lambda: {"reads": True, "lookup": True, "documents": True, "site_info": True}),
+              resolver=resolver, cad=c, limits=Limits(clock=lambda: float(next(TICK))))
+    return c
+
+
+@pytest.fixture
+def filled(cad):
+    point(cad, "100")
+    note(cad, "104")
+    document(cad, "106")
+    point(cad, "110", kind="knox_box")                 # the neighbour's own
+    note(cad, "110")
+    return cad
+
+
+def call(c, number, at=None, **more):
+    at = at if at is not None else int(number.split("-")[0])
+    iid = c.create({"type": "STRU", "address": f"{number} Example Ave", "lat": lat_of(at), "lon": LON,
+                    "operator": "Casey", **more})["id"]
+    c.addrs.catch_up()
+    return iid
+
+
+def place_id(c, number, at=None):
+    at = at if at is not None else int(number.split("-")[0])
+    return c.lookup.place_id({"kind": "address", "label": f"{number} Example Ave", "detail": "", "town": "Port Chester",
+                              "lat": lat_of(at), "lon": LON, "approximate": False})
+
+
+def api(c, path, query="", who="val", template=None):
+    code, body, _ = get(c.v1, path, query, who=who)
+    assert code == 200, body
+    conforms(body, "GET", template or path)
+    return body
+
+
+def everywhere(c, number, who="val", at=None):
+    """{where it is read: (point labels -> at_address, note texts -> at_address, document titles -> at_address)}."""
+    may = {"val": "viewer", "jordan": "dispatcher", "casey": "admin"}[who]
+    iid = call(c, number, at)
+    here = f"{number} Example Ave, Port Chester"
+    card = next(i for i in c.state()["incidents"] if i["id"] == iid)
+    detail = api(c, f"/api/v1/incidents/{iid}", who=who, template="/api/v1/incidents/{id}")
+    size = api(c, f"/api/v1/incidents/{iid}/size-up", who=who, template="/api/v1/incidents/{id}/size-up")
+    looked = api(c, "/api/v1/places/size-up", urlencode({"id": place_id(c, number, at)}), who)
+    site = get_site(c.v1, who, {"lat": lat_of(104), "lon": LON})[1]           # (by a spot in the middle of the building)
+
+    def of(rows, name):
+        return None if rows is None else {r[name]: r.get("at_address") for r in rows}
+    got = {
+        "website ?incident": (of(c.preplan.get({"incident": [str(iid)]}, may)["points"], "label"),
+                              of(c.premise.for_incident(c.store.incident(iid), may), "text"),
+                              of(c.preplan_docs.get({"incident": [str(iid)]}, may)["docs"], "title")),
+        "website ?where": (of(c.preplan.get({"where": [here]}, may)["points"], "label"),
+                           of(c.premise.listing({"where": [here]}, may)["notes"], "text"),
+                           of(c.preplan_docs.get({"where": [here]}, may)["docs"], "title")),
+        "call": (of(detail["preplan"], "label"), of(detail["premise"], "text"), of(size["documents"], "title")),
+        "look-up": (of(looked["preplan"], "label"), of(looked["premise"], "text"), of(looked["documents"], "title")),
+    }
+    if may == "viewer":                       # the state push: what everyone may see
+        got["card"] = (of(card["preplan"], "label"), of(card["premise"], "text"), None)
+    return got, site
+
+
+@pytest.mark.parametrize("number", SHOWN)
+def test_every_address_in_the_outline_is_given_all_of_it_and_never_the_neighbours(filled, number):
+    got, site = everywhere(filled, number)
+    mine = {int(n) for n in (number.split("-") if "-" in number else [number])}
+    if "-" in number:
+        mine = set(range(min(mine), max(mine) + 1, 2))
+
+    def label(n):
+        return None if n in mine else f"{n} Example Ave"
+    for where, (points, notes, docs) in got.items():
+        assert points == {"fdc of 100": label(100)}, where
+        assert notes == {"Hazard of 104": label(104)}, where
+        if docs is not None:
+            assert docs == {"Plan of 106": label(106)}, where
+    assert {p["label"] for p in site["points"]} == {"fdc of 100"}
+    assert {d["title"] for d in site["documents"]} == {"Plan of 106"}
+
+
+def test_the_neighbouring_outline_has_only_its_own(filled):
+    got, _ = everywhere(filled, "110")
+    for where, (points, notes, docs) in got.items():
+        assert points == {"knox_box of 110": None} and notes == {"Hazard of 110": None} and not docs, where
+
+
+def test_the_fdc_of_a_call(cad):
+    point(cad, "100")
+    iid = call(cad, "108")
+    got = api(cad, f"/api/v1/incidents/{iid}", template="/api/v1/incidents/{id}")["preplan"]
+    assert [(p["kind"], p["at_address"], p["nearby"]) for p in got] == [("fdc", "100 Example Ave", True)]
+
+
+def test_a_row_of_shops_reads_as_the_other_shops_and_this_one_comes_first(cad):
+    note(cad, "100", "Cylinders at the welder's", priority=1)
+    note(cad, "104", "Dog in this one", priority=3)
+    point(cad, "100", kind="fdc", priority=1)
+    point(cad, "104", kind="gas_shutoff", priority=3)
+    iid = call(cad, "104")
+    body = api(cad, f"/api/v1/incidents/{iid}", template="/api/v1/incidents/{id}")
+    assert [(n["text"], n.get("at_address"), n["priority"]) for n in body["premise"]] == [
+        ("Dog in this one", None, 3), ("Cylinders at the welder's", "100 Example Ave", 1)]
+    assert [(p["kind"], p.get("at_address"), p["priority"]) for p in body["preplan"]] == [
+        ("gas_shutoff", None, 3), ("fdc", "100 Example Ave", 1)]
+    assert body["premise"][1]["label"] == "100 Example Ave" and body["premise"][1]["nearby"] is True
+
+
+def test_restricted_notes_and_admin_only_documents_stay_so_under_another_address(cad):
+    from tests.test_settings import post
+    post(cad, "premise_visibility", action="set", key="medical", value="admin")
+    note(cad, "100", "Invented medical note", category="medical")
+    document(cad, "102", admin_only=True)
+    for who, sees in (("val", False), ("jordan", False), ("casey", True)):
+        got, site = everywhere(cad, "108", who)
+        for where, (_points, notes, docs) in got.items():
+            assert bool(notes) is sees, (who, where)
+            if docs is not None:
+                assert bool(docs) is sees, (who, where)
+        assert bool(site["documents"]) is sees
+
+
+def test_one_of_our_buildings_listing_both_addresses_makes_them_one(cad):
+    point(cad, "100")
+    note(cad, "100")
+    cad.own_buildings.act("edit", {"ref": "buildings/1", "addresses": [
+        "100 Example Ave, Port Chester", "108 Example Ave, Port Chester"], "unlink": ["104 Example Ave, Port Chester"]})
+    got, _ = everywhere(cad, "108")
+    for where, (points, notes, _docs) in got.items():
+        assert points == {"fdc of 100": None} and notes == {"Hazard of 100": None}, where
+    got, _ = everywhere(cad, "104")           # an address it does not list: still another's
+    for where, (points, notes, _docs) in got.items():
+        assert points == {"fdc of 100": "100 Example Ave"} and notes == {"Hazard of 100": "100 Example Ave"}, where
+
+
+def test_an_outline_split_and_merged_in_the_editor_stays_so(cad):
+    point(cad, "100")
+    note(cad, "108")
+    south, north = outline(0, 99.6, 104.4)["geometry"], outline(0, 104.6, 108.4)["geometry"]
+    out = cad.own_buildings.act("split", {"source": {"ref": "buildings/1"}, "parts": [
+        {"geometry": south, "addresses": ["102 Example Ave, Port Chester"]},
+        {"geometry": north, "addresses": ["106 Example Ave, Port Chester"]}],
+        "unlink": [f"{n} Example Ave, Port Chester" for n in (100, 104, 108)]})
+    got, _ = everywhere(cad, "102")
+    for where, (points, notes, _docs) in got.items():
+        # (a point standing in one of ours is that building's, as before: sizeup/cad/ownbuildings.py standing())
+        assert points == {"fdc of 100": None} and not notes, where
+    got, _ = everywhere(cad, "106")
+    for where, (points, notes, _docs) in got.items():
+        assert not points and notes == {"Hazard of 108": "108 Example Ave"}, where
+    cad.own_buildings.act("merge", {"sources": [{"id": b["id"], "version": b["version"]} for b in out["buildings"]
+                                                 if b["state"] == "live"]})
+    got, _ = everywhere(cad, "104")
+    for where, (points, notes, _docs) in got.items():
+        assert set(points) == {"fdc of 100"} and set(notes) == {"Hazard of 108"}, where
+
+
+def test_the_address_alone_finds_the_outline_when_the_point_is_not_in_it(cad):
+    point(cad, "100")
+    got, _ = everywhere(cad, "104", at=98)          # a pin just off the building
+    for where, (points, _notes, _docs) in got.items():
+        assert points == {"fdc of 100": "100 Example Ave"}, where
+
+
+def test_with_no_outlines_loaded_it_is_by_key_as_before(cad):
+    point(cad, "100")
+    note(cad, "100")
+    cad.gis.status["buildings"]["at"] = None
+    iid = call(cad, "108")
+    assert cad.preplan.for_incident(cad.store.incident(iid)) == []
+    assert cad.premise.for_incident(cad.store.incident(iid)) == []
+    assert [p["label"] for p in cad.preplan.for_incident(cad.store.incident(call(cad, "100")))] == ["fdc of 100"]
+
+
+def test_outlines_loaded_later_and_new_points_are_seen_at_once(cad):
+    cad.gis.status["buildings"]["at"] = None
+    point(cad, "100")
+    iid = call(cad, "108")
+    assert cad.preplan.for_incident(cad.store.incident(iid)) == []
+    cad.gis.status["buildings"]["at"] = 1.8e9
+    assert [p["label"] for p in cad.preplan.for_incident(cad.store.incident(iid))] == ["fdc of 100"]
+    point(cad, "102", kind="knox_box")
+    assert len(cad.preplan.for_incident(cad.store.incident(iid))) == 2
