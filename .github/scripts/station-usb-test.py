@@ -471,6 +471,15 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.type("\n")
         m.until("grep -q 'This station is set up' /run/sizeup-usb/screen.txt", 120)
         m.shot("set-up")
+        # network settings: the computer's password first (su asks for it), then the questions, all on the screen
+        m.type("n\n")
+        m.on_screen("Password:")
+        time.sleep(1)
+        m.type(PASSWORD + "\n")
+        m.on_screen("Which?")
+        m.shot("network-menu")
+        m.type("\n")
+        m.on_screen("This station is set up", 60)
         # what the network's owner is told: the card, and the one place this test blocks
         m.run("grep -qi 'Card 52:54:00' /run/sizeup-usb/screen.txt")
         m.until(f"grep -q 'does not let {HUB} through' /run/sizeup-usb/screen.txt", 300)

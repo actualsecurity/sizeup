@@ -151,6 +151,15 @@ def gather(started: float, problem: tuple[str, str]) -> dict:
     return info
 
 
+def ask(prompt: str) -> str:
+    """A question on this screen. Not input(): on a terminal Python writes its prompt to stderr, which is the journal."""
+    print(prompt, end="", flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError
+    return line.rstrip("\n")
+
+
 def run(argv: list[str]) -> bool:
     """A command on this screen, with Ctrl-C working for it (not for us). Its errors go to the screen too (fd 1): the
     password prompts are written there (PAM), and the service's own stderr is the journal."""
@@ -180,26 +189,26 @@ def network_menu() -> None:
     print("\033[2J\033[HNetwork\n")
     print("\n".join(netcheck.describe(netcheck.cards(), netcheck.NETPLAN.exists())))
     print("\n  1  Automatic address\n  2  Fixed address\n  3  This network's own time server\n  Enter  back\n")
-    choice = input("Which? ").strip()
+    choice = ask("Which? ").strip()
     try:
         if choice == "1":
             netcheck.set_auto()
             print("Automatic again.")
         elif choice == "2":
-            address = input("Address and size (like 192.168.1.50/24): ")
-            gateway = input("Gateway: ")
-            dns = input("DNS server: ")
+            address = ask("Address and size (like 192.168.1.50/24): ")
+            gateway = ask("Gateway: ")
+            dns = ask("DNS server: ")
             print("Trying it (up to a minute)...", flush=True)
             print("Kept." if netcheck.set_fixed(address, gateway, dns) else "That did not work: put back as before.")
         elif choice == "3":
-            server = input("Time server (empty: the usual ones): ")
+            server = ask("Time server (empty: the usual ones): ")
             print("Trying it...", flush=True)
             print("Kept." if netcheck.set_time(server) else "That server does not answer: nothing changed.")
         else:
             return
     except ValueError as e:
         print(e)
-    input("\nPress Enter to go on. ")
+    ask("\nPress Enter to go on. ")
 
 
 def act(line: str, info: dict) -> None:
@@ -217,11 +226,11 @@ def act(line: str, info: dict) -> None:
         refused()
         return
     enter_keys()
-    input("\nPress Enter to go on. ")
+    ask("\nPress Enter to go on. ")
 
 
 def refused() -> None:
-    input("\nThat is not the computer's password. Press Enter to go on. ")
+    ask("\nThat is not the computer's password. Press Enter to go on. ")
 
 
 def main() -> int:

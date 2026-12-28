@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -502,7 +503,7 @@ def test_once_a_password_is_set_the_keys_need_it(tmp_path, monkeypatch, password
     monkeypatch.setattr(screen, "SHADOW", shadow)
     monkeypatch.setattr(screen, "may_change", lambda: did.append("asked") or right)
     monkeypatch.setattr(screen, "enter_keys", lambda: did.append("keys"))
-    monkeypatch.setattr("builtins.input", lambda *a: "")
+    monkeypatch.setattr(screen, "ask", lambda *a: "")
     screen.act(line, {"done": True, "password": False, "token": token})   # (the last redraw's word isn't taken)
     assert did.count("asked") == asked and ("keys" in did) == entered
 
@@ -640,3 +641,24 @@ def test_the_vm_test_checks_the_security_updates():
 
     vm.assert_system(M())
     assert "systemctl is-enabled unattended-upgrades.service apt-daily-upgrade.timer" in asked
+
+
+def test_every_question_shows_on_the_screen_not_in_the_journal():
+    """On a terminal, as the service runs it: stderr elsewhere. input() would send its prompt there."""
+    import pty
+    main, sub = pty.openpty()
+    code = f"import sys; sys.path.insert(0, {str(STICK)!r}); import screen; print('got', screen.ask('Which? '))"
+    p = subprocess.Popen([sys.executable, "-B", "-c", code], stdin=sub, stdout=sub, stderr=subprocess.PIPE)
+    os.close(sub)
+    seen = b""
+    while b"Which? " not in seen:
+        assert select.select([main], [], [], 20)[0], f"no question on the screen: {seen!r}"
+        seen += os.read(main, 1000)
+    os.write(main, b"2\n")
+    while b"got 2" not in seen:
+        assert select.select([main], [], [], 20)[0], seen
+        seen += os.read(main, 1000)
+    assert p.wait(20) == 0 and p.stderr.read() == b""
+    p.stderr.close()
+    os.close(main)
+    assert "input(" not in re.sub(r'""".*?"""', "", (STICK / "screen.py").read_text(), flags=re.S)
