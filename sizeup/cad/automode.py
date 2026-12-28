@@ -1213,6 +1213,8 @@ class AutoDispatch:
         """A unit's status from the feed's time: only a unit on this incident now, forward only against this
         assignment's own times and its status (H1: never (re)assigns; a late time never undoes a later step)."""
         L = self.store.lists
+        if intent == "enroute" and source == "county":
+            self._county_left(iid, u["id"], t)
 
         def person():                                    # a person's, but for its release after what they did
             return not self.rel.after_person(iid, u["name"], t) if intent == "free" else self._manual(iid, f"unit:{u['name']}")
@@ -1247,6 +1249,27 @@ class AutoDispatch:
                 self.store.dispatch_not_after_status(db, a["id"])
         return self._step(iid, "status", source, f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}", t, unit=u,
                           prev=u["status"], status=code, col=col if fresh else "", ref=ref, event_kind="status")
+
+    def _county_left(self, iid: int, uid: int, t: float) -> None:
+        """A unit already Responding with no en route time (set by hand, the app or the radio): the county's time is
+        kept, and nothing else: no step, no event, no status. Not an earlier trip's time, and never one a person took
+        back by undoing."""
+        u, a = self.store.unit(uid), self._on_here(iid, uid)
+        if a is None or u["incident_id"] != iid or u["status"] != self._code("enroute") or a["enroute_at"] is not None \
+                or a["onscene_at"] is not None:
+            return
+        since = a["dispatched_at"]
+        if since is None:                                # (put on with none: after its last trip here, else the call)
+            since = self.store.one("SELECT MAX(cleared_at) AS at FROM assignments WHERE incident_id = ? AND unit_id = ?",
+                                   (iid, uid))["at"] or self.store.incident(iid)["created_at"]
+        if t < since:
+            return
+        if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND col = 'enroute_at' "
+                          "AND undone_at IS NOT NULL AND made_at >= ?", (iid, uid, since)):
+            return
+        with self.store.tx() as db:
+            db.execute("UPDATE assignments SET enroute_at = ? WHERE id = ?", (t, a["id"]))
+            self.store.dispatch_not_after_status(db, a["id"])
 
     def _close(self, iid: int, t: float | None, op: str, label: str, listed, alone=()) -> None:
         """The county closed it (the head's "close"): closed, COMPLETE, everything on it released, one undo. The units
