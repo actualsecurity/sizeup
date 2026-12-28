@@ -1,0 +1,15 @@
+[Unit]
+Description=sizeup station: install sizeup on the first start
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/sizeup-usb/done
+
+[Service]
+Type=simple
+Environment=HOME=/root
+ExecStart=/usr/local/lib/sizeup-usb/first-start
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

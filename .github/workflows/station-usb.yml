@@ -1,0 +1,135 @@
+name: station-usb
+
+# The station USB stick (deploy/station/usb/): make the image from the pinned Ubuntu Server 24.04 ISO and our unattended
+# setup, then in QEMU (KVM): install to an empty disk by answering its one question, boot, the first start (with this
+# branch), a restart, the network cut and back, the power pulled (.github/scripts/station-usb-test.py). UEFI does all of
+# it; BIOS installs and boots. A green run keeps the image as an artifact for a few days.
+on:
+  pull_request:
+    paths:
+      - "deploy/station/usb/**"
+      - ".github/workflows/station-usb.yml"
+      - ".github/scripts/station-usb-test.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: station-usb-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # what the first start in the virtual machine fetches: the branch under test
+  TEST_REPO: https://github.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
+  TEST_REF: ${{ github.head_ref || github.ref_name }}
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - name: lint
+        run: |
+          shellcheck -x deploy/station/usb/stick/first-start deploy/station/usb/stick/install-target.sh
+          python3 -I -c 'import ast, sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]' \
+            deploy/station/usb/make-image.py deploy/station/usb/stick/*.py .github/scripts/station-usb-test.py
+      - name: make the image
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xorriso
+          python3 deploy/station/usb/make-image.py --commit "$COMMIT" --out "$RUNNER_TEMP/sizeup-station-usb.iso" \
+            --cache "$RUNNER_TEMP/iso"
+          rm -rf "$RUNNER_TEMP/iso"
+      - name: nothing secret on it, and BIOS and UEFI boot
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP"
+          xorriso -indev sizeup-station-usb.iso -report_el_torito plain | tee boot.txt
+          grep -q BIOS boot.txt
+          grep -q UEFI boot.txt
+          xorriso -osirrox on -indev sizeup-station-usb.iso -extract /nocloud added/nocloud -extract /sizeup added/sizeup
+          cat added/sizeup/VERSION
+          grep -qx "commit=$COMMIT" added/sizeup/VERSION
+          grep -q 'password: "!"' added/nocloud/user-data
+          ! grep -rEi 'PRIVATE KEY|authorized.keys:|ssh-(rsa|ed25519) AAAA|SIZEUP_(STATION_TOKEN|ACCESS_CLIENT_(ID|SECRET))=[A-Za-z0-9]' added
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sizeup-station-usb-untested
+          path: ${{ runner.temp }}/sizeup-station-usb.iso
+          retention-days: 1
+          compression-level: 0
+
+  vm:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {firmware: uefi, stop: full}
+          - {firmware: bios, stop: boot}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - name: room, QEMU and KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf
+          test -e /dev/kvm
+          df -h /
+      - uses: actions/download-artifact@v4
+        with:
+          name: sizeup-station-usb-untested
+          path: ${{ runner.temp }}
+      # the programs install-linux.sh compiles (trunk-recorder alone is 20 to 40 minutes): kept by its pins and patch
+      - name: the key of the compiled programs
+        id: pins
+        run: echo "key=$(sha256sum deploy/station/install-linux.sh | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: builds
+        with:
+          path: ${{ runner.temp }}/builds
+          key: station-usb-builds-${{ steps.pins.outputs.key }}
+      - name: install, boot, first start, cuts
+        run: |
+          sudo python3 -I .github/scripts/station-usb-test.py --image "$RUNNER_TEMP/sizeup-station-usb.iso" \
+            --work "$RUNNER_TEMP/vm" --firmware "${{ matrix.firmware }}" --stop-after "${{ matrix.stop }}" \
+            --repo "$TEST_REPO" --ref "$TEST_REF" --builds "$RUNNER_TEMP/builds"
+      - uses: actions/cache/save@v4
+        if: success() && matrix.stop == 'full' && steps.builds.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/builds
+          key: station-usb-builds-${{ steps.pins.outputs.key }}
+      - name: collect the logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          sudo cp "$RUNNER_TEMP"/vm/serial-*.log "$RUNNER_TEMP"/vm/screen-*.ppm "$RUNNER_TEMP/logs/" || true
+          sudo chmod -R a+r "$RUNNER_TEMP/logs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: station-usb-logs-${{ matrix.firmware }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 7
+
+  keep:
+    needs: vm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sizeup-station-usb-untested
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sizeup-station-usb
+          path: sizeup-station-usb.iso
+          retention-days: 3
+          compression-level: 0

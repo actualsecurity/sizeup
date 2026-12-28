@@ -1,0 +1,44 @@
+#cloud-config
+# sizeup station USB stick: Ubuntu Server's unattended install (README.md). It holds no secret and nothing about a real
+# station. The kernel line has "autoinstall", so Ubuntu asks nothing itself: the ONE question is ask-disk.py's, which
+# names the disk. It puts that disk where the placeholder is below; if it doesn't, no disk matches and nothing is erased.
+autoinstall:
+  version: 1
+  early-commands:
+    - openvt -s -w -- python3 -I /cdrom/sizeup/ask-disk.py /autoinstall.yaml
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  refresh-installer:
+    update: false
+  source:
+    id: ubuntu-server
+    search_drivers: false
+  network:
+    version: 2
+    ethernets:
+      wired:
+        match:
+          name: "e*"
+        dhcp4: true
+        optional: true
+  apt:
+    geoip: false
+    fallback: offline-install      # no network: install from the stick
+  storage:
+    layout:
+      name: direct
+      match:
+        path: /dev/sizeup-the-chosen-disk
+    grub:
+      reorder_uefi: false          # the installed system boots first, even with the stick left in
+  identity:
+    hostname: sizeup-station
+    username: station
+    password: "!"                  # locked: someone sets it at the machine's own screen
+  ssh:
+    install-server: false
+  updates: security
+  late-commands:
+    - bash /cdrom/sizeup/install-target.sh /target
+  shutdown: reboot

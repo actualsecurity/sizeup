@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# The first start of a station installed from the USB stick (sizeup-usb-first-start.service): fetch sizeup over HTTPS
+# and run its deploy/station/install-linux.sh, again and again until the station answers. Never runs again once done.
+# What it is doing is in /run/sizeup-usb/state (screen.py shows it).
+set -uo pipefail
+STATE_DIR=${SIZEUP_USB_STATE:-/var/lib/sizeup-usb}
+RUN_DIR=${SIZEUP_USB_RUN:-/run/sizeup-usb}
+CONF=${SIZEUP_USB_CONF:-/etc/sizeup-usb/first-start.conf}
+OPT=${SIZEUP_USB_OPT:-/opt/sizeup}
+PORT=8091
+REPO=https://github.com/actualsecurity/sizeup.git
+REF=main
+if [ -f "$CONF" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in REPO) REPO=$v ;; REF) REF=$v ;; esac
+  done < "$CONF"
+fi
+[ ! -e "$STATE_DIR/done" ] || exit 0
+mkdir -p "$STATE_DIR" "$RUN_DIR" "$STATE_DIR/curl"
+
+# a transfer that stalls fails (and is retried) instead of hanging
+printf 'speed-limit = 1000\nspeed-time = 120\nconnect-timeout = 30\n' > "$STATE_DIR/curl/.curlrc"
+export CURL_HOME="$STATE_DIR/curl" GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=120 GIT_TERMINAL_PROMPT=0
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1     # needrestart must not restart this service mid-install
+
+say() { printf '%s  %s\n' "$(date '+%F %T')" "$*"; }
+state() {   # WORD [number]
+  printf '%s %s\n' "$1" "${2:-}" > "$RUN_DIR/state.tmp" && mv -f "$RUN_DIR/state.tmp" "$RUN_DIR/state"
+  say "state: $1 ${2:-}"
+}
+cable() { grep -qs 1 /sys/class/net/e*/carrier; }
+online() { cable && [ -n "$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ]; }
+reachable() { curl -fsS --max-time 20 -o /dev/null "${REPO%/}/info/refs?service=git-upload-pack" 2>/dev/null; }
+
+wait_for_network() {
+  local said=""
+  while :; do
+    if ! online; then
+      [ "$said" = no-network ] || state no-network
+      said=no-network
+    elif ! reachable; then
+      [ "$said" = no-internet ] || state no-internet
+      said=no-internet
+    else
+      return 0
+    fi
+    sleep "${SIZEUP_USB_POLL:-10}"
+  done
+}
+
+attempt() {
+  local src=$STATE_DIR/src
+  dpkg --configure -a || return 1                       # (a power cut half-way through apt)
+  if ! command -v git >/dev/null || ! command -v curl >/dev/null; then
+    apt-get update -q && apt-get install -y -q git curl ca-certificates || return 1
+  fi
+  rm -rf "$src"
+  git clone -q --depth 1 --branch "$REF" "$REPO" "$src" || return 1
+  timeout --kill-after=60 5h bash "$src/deploy/station/install-linux.sh" --repo "$REPO" --ref "$REF" < /dev/null \
+    || return 1
+  for _ in $(seq 1 60); do
+    curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null && return 0
+    sleep 5
+  done
+  say "installed, but the station doesn't answer on port $PORT"
+  return 1
+}
+
+failures=0
+while :; do
+  wait_for_network
+  state installing
+  if attempt; then
+    break
+  fi
+  failures=$((failures + 1))
+  say "the install failed ($failures)"
+  # a power cut can leave a half-written download or object file that fails for good: after three, start those fresh
+  if [ "$failures" -ge 3 ] && [ $((failures % 3)) -eq 0 ] && online && reachable; then
+    say "fetching and compiling from scratch"
+    rm -rf "$OPT/src" "$OPT/repo.git"
+  fi
+  delay=$((failures * ${SIZEUP_USB_BACKOFF:-60}))
+  [ "$delay" -le 600 ] || delay=600
+  state retrying "$delay"
+  # sooner when the network goes and comes back
+  end=$((SECONDS + delay))
+  while [ "$SECONDS" -lt "$end" ] && online; do sleep "${SIZEUP_USB_POLL:-10}"; done
+done
+sync
+date -u '+%FT%TZ' > "$STATE_DIR/done"
+rm -rf "$STATE_DIR/src"
+sync
+state "done"
