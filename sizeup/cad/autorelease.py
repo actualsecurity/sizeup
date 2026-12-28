@@ -473,6 +473,7 @@ class AutoRelease:
             return
         op = f"{label} · auto"
         self.store.reopen(iid, op)
+        self.cad.notices.reopened(iid)
         with self.store.tx() as db:                      # done with: the call may be closed by automation again
             db.execute("UPDATE auto_steps SET kind = 'close-past', undone_at = ?, undone_by = ? WHERE id = ?",
                        (self.clock(), op, s["id"]))

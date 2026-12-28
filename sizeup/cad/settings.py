@@ -163,7 +163,7 @@ REMOVE = object()
 EMAIL = re.compile(r"[^@\s<>]{1,64}@[^@\s<>]{1,190}\.[^@\s<>]{1,63}")
 
 # Where each stored section shows in Settings (the audit log's section).
-PAGE_SECTION = {**{s: "lists" for s in LIST_SECTIONS}, "event_class": "lists", "event_notice": "lists", "geo_town_order": "lists", "status_flow": "lists",
+PAGE_SECTION = {**{s: "lists" for s in LIST_SECTIONS}, "event_class": "lists", "event_notice": "lists", "notice_choices": "lists", "geo_town_order": "lists", "status_flow": "lists",
                 "type_subtypes": "lists",
                 "units": "units", "dispatch_wording": "dispatch", "dispatch_tones": "dispatch", "dispatch": "dispatch",
                 "channels": "radios", "stt": "radios", "places": "lists", "tones": "radios", "alarms": "system",
@@ -490,11 +490,11 @@ def overlay(d: dict, ov: dict) -> dict:
         def dead(k: str) -> bool:
             t, _, s = k.partition("/")
             return (t in gt) or (s in gs) or (t == "*" and s in gs)
-        for m in ("event_class", "event_notice", "spoken"):
+        for m in ("event_class", "event_notice", "notice_choices", "spoken"):
             d[m] = {k: v for k, v in (d.get(m) or {}).items() if not dead(k)}
         d["type_subtypes"] = {t: [s for s in v if s not in gs] for t, v in (d.get("type_subtypes") or {}).items() if t not in gt}
         d["run_cards"] = [c for c in d.get("run_cards") or [] if not dead(str(c.get("type", "")))]
-    for sec in ("event_class", "event_notice"):
+    for sec in ("event_class", "event_notice", "notice_choices"):
         o = ov.get(sec) or {}
         if o:
             ec = dict(d.get(sec) or {})
@@ -972,6 +972,9 @@ class Editor:
                         + [{"key": k, "value": None, "state": "deleted", "default": base.get(k)}
                            for k, v in o.items() if v is None and k in base],
                         "edited": bool(o)}
+        out["notice_choices"] = {"set": {k: L.notice_choice(k) for k in L.notice_choices}, "choice": lists_mod.NOTICE_CHOICE,
+                                 "defaults": {k: {**lists_mod.NOTICE_CHOICE, **v} for k, v in lists_mod.NOTICE_DEFAULTS.items()},
+                                 "about": list(lists_mod.NOTICE_ABOUT)}
         o = ov.get("status_flow", {})
         out["status_flow"] = {"rows": [{"key": k, "next": list(v), "state": "edited" if k in o else "default",
                                         "default": list(self.base.status_flow.get(k, ())) or None}
@@ -1977,7 +1980,7 @@ class Editor:
     def ops(self) -> dict:
         """Every settings section that is not a list: its op (post() below). tests/test_roles.py checks each has a tier
         in rbac.SECTION_TIER."""
-        return {"event_class": self._class_op, "event_notice": self._notice_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
+        return {"event_class": self._class_op, "event_notice": self._notice_op, "notice_choices": self._choice_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
               "dispatch": self._dispatch_op, "users": self._users_op, profiles.SECTION: self._profiles_op, driverlists.SECTION: self._drivers_op, "runcards": self._cards_op,
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
@@ -2121,6 +2124,39 @@ class Editor:
 
     def _notice_op(self, action: str, body: dict, op: str) -> dict:
         return self._rule_op("event_notice", NOTICE_CLASSES, action, body, op)
+
+    def _choice_op(self, action: str, body: dict, op: str) -> dict:
+        """A notice kind's "Stays up until closed" and "About" (lists.NOTICE_CHOICE). key: kind:CODE, TYPE[/SUBTYPE]."""
+        o, L = self.overrides().get("notice_choices", {}), self.cad.lists
+        if action == "reset_section":
+            return self._commit([("notice_choices", k, REMOVE) for k in o], op,
+                                [("lists", "notice_choices", f"{len(o)} edits", "reset")])
+        head, _, code = _text(body.get("key"), "key", 60).partition(":")
+        key = f"kind:{code.upper()}" if code and head.lower() == "kind" else head.upper()
+        if key.startswith("kind:"):
+            known = key[5:] in {k["code"] for k in L.notification_kinds}
+        else:
+            t, _, s = key.partition("/")
+            known = (t == "*" or t in L.type_codes) and (not s or s in L.subtype_codes) and (t != "*" or bool(s))
+        if not known:
+            raise CadError(f"key: {key} is not a notice kind on the lists")
+        old = L.notice_choice(key)
+        if action == "reset":
+            return self._commit([("notice_choices", key, REMOVE)], op, [("lists", f"notice_choices/{key}", old, None)])
+        if action != "set":
+            raise CadError("action: set, reset or reset_section")
+        new = dict(old)
+        if "stays" in body:
+            if not isinstance(body["stays"], bool):
+                raise CadError("stays: true or false")
+            new["stays"] = body["stays"]
+        if "about" in body:
+            if body["about"] not in lists_mod.NOTICE_ABOUT:
+                raise CadError(f"about: one of {', '.join(lists_mod.NOTICE_ABOUT)}")
+            new["about"] = body["about"]
+        base = {**lists_mod.NOTICE_CHOICE, **lists_mod.NOTICE_DEFAULTS.get(key, {})}
+        return self._commit([("notice_choices", key, REMOVE if new == base else new)], op,
+                            [("lists", f"notice_choices/{key}", old, new)])
 
     def _rule_op(self, sec: str, values: tuple, action: str, body: dict, op: str) -> dict:
         """A rule per TYPE, TYPE/SUBTYPE or */SUBTYPE: event_class, event_notice."""
