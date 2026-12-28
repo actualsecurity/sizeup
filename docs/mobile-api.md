@@ -1275,11 +1275,20 @@ encode each clip for each listener, and hold live audio behind it.
   live, whatever the reason.
 - **Never one heard live, however late its clip.** A clip can come well after its stream: some county transmissions get
   theirs only with the whole call's file. So the match is by channel and air time, not by the `end`'s ids, which a
-  stream may never get. A listen remembers the span of air time it sent of each stream (a bounded number, at least the
-  last 60 s' worth; where one had to be forgotten early, nothing as old as it is sent). A row inside a span, within
-  1 s, gets no line. One partly sent gets `from_s`, where live stopped. While a stream still sending covers a row, the
-  row waits. One id is sent once. A gap at a stream's start or middle is not refilled (#1406): the line could only say from where to the end. The app holds the same rule over its reconnects, where a new listen remembers
-  nothing: it keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps it.
+  stream may never get. A listen remembers the parts of air time it was sent of each stream, from its pieces' own `t0` and
+  `ms` (a bounded number, at least the last 60 s' worth; where one had to be forgotten early, nothing as old as it is
+  sent). While a stream still sending covers a row, the row waits. One id is sent once.
+- **Partly sent is named too** (#1406). A row gets a line when a part of it was not sent: more than 0.3 s at the stream's
+  start, 0.75 s in its middle, or 1 s at the end; less is let go, and a clip may begin up to 1 s before its stream. In the
+  middle it counts only where a `seq` is missing too: an FM stream's times also jump over a pause inside a transmission,
+  with nothing lost. A pause between two transmissions in one recording is no gap. `from_s` is where the first missing
+  part begins: 0 for a missed start. What the station left out at a start with nothing said in it (the stream's
+  `quiet_s`) is not missed; without that field it counts as missed.
+- **What the app plays of it.** From version 41 on, only what it hasn't heard, by position: it knows its own gaps, and
+  `from_s` only when it knows nothing else of the transmission. An older one plays from `from_s` to the end, so after a
+  missed start or a gap it says again what came live after it.
+- **Over a reconnect** the app holds the same rule: a new listen remembers nothing but the pieces before the `have` it was
+  opened with. The app keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps.
 - **A late clip not heard live** is sent only if its transmission ended at most 60 s ago (by the station's clock, set
   right by the skew the hub already keeps), and after the listen opened (or after `since`). Later than that it is not
   played by itself: it is in the channel's recordings (`/api/v1/channels/{key}/recordings`) and the call's radio. The
