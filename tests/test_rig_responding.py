@@ -1,5 +1,8 @@
 """Whose phone is the rig, and responding from it (#1482, the `rig_signs` feature): all of the pick, the phone leaving
 the firehouse and the rig's radio. Invented people and places."""
+import contextlib
+import threading
+
 import pytest
 
 from tests.test_api_v1_rigs import fits
@@ -406,7 +409,9 @@ def test_only_their_own_no_takes_it_back_and_it_marks_nothing_a_persons(hub, mon
     key_up(hub)
     leave(hub)
     e60 = uid(hub.cad, "E60")
-    hub.f.not_in_step("another", e60, inc["id"])
+    with monkeypatch.context() as m:
+        m.setattr(hub.f, "_another_in", lambda who, unit: False)
+        hub.f.not_in_step("another", e60, inc["id"])
     assert responding(hub)
     with monkeypatch.context() as m:
         m.setattr(hub.f, "_another_in", lambda who, unit: True)
@@ -424,21 +429,30 @@ def test_another_phone_in_the_rig_is_seen(hub):
 
 
 def test_a_yes_alone_shows_no_place_with_the_flag_off_either(tmp_path):
+    """A yes given while the rig was out, its en route then taken back: the yes alone shows nothing."""
     hub = tied(tmp_path)
     inc = empty(hub)
     county(hub, inc, "E60")
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.clock.t += 400                       # long before the phone: not left with it
     home(hub)
     leave(hub)
     hub.cad.rigs.choose_phone(DEE, PD)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE assignments SET enroute_at = NULL")
     at(hub, 900)
     at(hub, 1200)
     assert "E60" not in hub.cad.positions()
 
 
-def test_the_firehouse_report_is_never_a_read_of_the_store(hub, monkeypatch):
+COLD_OR_OLD = [None, ({"people": {}}, None, -1e9)]       # no copy in memory yet, or one due to be read again
+
+
+@pytest.mark.parametrize("kept", COLD_OR_OLD)
+def test_the_firehouse_report_is_never_a_read_of_the_store(hub, monkeypatch, kept):
     read = []
     monkeypatch.setattr(hub.r, "blob", object())
-    monkeypatch.setattr(hub.r, "_cache", None)
+    monkeypatch.setattr(hub.r, "_cache", kept)
     monkeypatch.setattr(hub.r, "_state", lambda: read.append(1) or {"people": {}})
     assert hub.r.house_of(person(hub.cad, DEE)) is None and not read
 
@@ -538,3 +552,31 @@ def test_a_status_that_failed_is_tried_again(hub, monkeypatch):
     assert not responding(hub)
     hub.f.turn()
     assert responding(hub)
+
+
+@pytest.mark.parametrize("kept", COLD_OR_OLD)
+def test_a_stalled_store_never_holds_the_lock_the_cad_takes(hub, monkeypatch, kept):
+    stalled = threading.Event()
+
+    class Stalled:
+        def get(self, *a, **kw):
+            stalled.wait(5)
+            raise OSError("stalled")
+
+    answered(hub)
+    monkeypatch.setattr(hub.r, "blob", Stalled())
+    monkeypatch.setattr(hub.r, "_cache", kept)
+
+    def fix():
+        with contextlib.suppress(Exception):
+            place(hub, 400)
+
+    phone = threading.Thread(target=fix, daemon=True)
+    phone.start()
+    phone.join(1)
+    free = hub.cad.rigs._home.acquire(timeout=1)          # as the CAD does when a unit clears
+    if free:
+        hub.cad.rigs._home.release()
+    stalled.set()
+    phone.join(10)
+    assert free
