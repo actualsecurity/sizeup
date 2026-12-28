@@ -135,33 +135,17 @@ class Departures:
         self.last_near: dict = {}      # ... the latest one near it
         self.away: dict = {}           # ... the first of a run away from it
         self.first_metres: dict = {}   # (time, metres) of that first one away
-        self.came: dict = {}           # (*who, pick, a fix away since the last arrival, when it arrived)
 
     def forget(self, key) -> None:
         for runs in (self.first, self.last_near, self.away, self.first_metres):
             runs.pop(key, None)
 
     def drop(self, whose) -> None:
-        for runs in (self.first, self.last_near, self.away, self.came):
+        for runs in (self.first, self.last_near, self.away):
             for key in [k for k, v in runs.items() if whose(v[:2])]:
                 del runs[key]
         for key in [k for k in self.first_metres if k not in self.away]:
             del self.first_metres[key]
-
-    def note(self, key, who: tuple, pick: float, pos: dict, houses: list) -> None:
-        """Has the phone come to the firehouse from away on this pick, and when (`rig_signs`)?"""
-        kept = self.came.get(key)
-        *_, gone, at = kept if kept is not None and kept[:3] == (*who, pick) else (False, None)
-        metres = _metres(pos, houses)
-        if metres - pos.get("accuracy", 0.0) > FOLLOW_AWAY_M:
-            gone = True
-        elif gone and metres <= FOLLOW_AT_M:
-            gone, at = False, pos["at"]
-        self.came[key] = (*who, pick, gone, at)
-
-    def arrived_at(self, key) -> float | None:
-        kept = self.came.get(key)
-        return None if kept is None else kept[4]
 
     @staticmethod
     def run(runs: dict, key, who: tuple, at: float, not_before: float) -> float | None:
@@ -628,8 +612,6 @@ class Rigs:
         pick = self.choice.tied_station(unit) if self.choice is not None else None
         good = bool(pick and houses) and _metres(pos, houses) <= FOLLOW_AT_M and pos.get("accuracy", 0.0) <= GOOD_M
         gone = bool(houses) and _metres(pos, houses) > FOLLOW_AWAY_M
-        if pick and houses:
-            self._runs.note(unit, who, pick["acted_at"], pos, houses)
         if a is None or (pick and a["incident_id"] not in self.choice._family(pick["incident"])):
             if good:                                            # not on the call yet: only that it was there
                 self._early[unit] = (*who, pos["at"], pick["acted_at"])
@@ -684,12 +666,16 @@ class Rigs:
             self._mark_put(u["id"], now_mark)
         radio = None
         if pick and away:
-            now_mark, radio = self.choice.signs_of(unit, now_mark, who, self._runs, pos, houses, unit, a)
+            now_mark, radio = self.choice.signs_of(unit, now_mark, who, self._runs, pos, houses, unit, a,
+                                                   (str(row["id"]), u["id"]))
         elif pick and "away_at" in now_mark and _metres(pos, houses) <= FOLLOW_AT_M:
             now_mark = {k: v for k, v in now_mark.items() if k != "away_at"}
         why = self._runs.counts(now_mark, a["enroute_at"] if a["out"] is not None else None, radio) if away else None
         if why == "their_word" and a["out"] is None:
             why = None                                          # a yes is kept until the rig is responding
+        elif why == "their_word" and pick and now_mark.get("kept") and a["out"] - now_mark["went"] > FOLLOW_ASK_S:
+            why = None                                          # ... if that is soon after leaving: ask again
+            now_mark = {**{k: v for k, v in now_mark.items() if k not in ("tap", "kept", "went")}, "reask": now}
         if now_mark != mark:
             self._mark_put(u["id"], now_mark)
         if why is None:
@@ -725,7 +711,9 @@ class Rigs:
             self._mark_put(u["id"], {**kept, "counts": True, "tap": True, "ok": [*mark.get("ok", []), mark["disputed"]]})
         elif a and mark.get("call") == a["assigned_at"] and (a["out"] is not None or self.choice is not None
                                                              and self.choice.tied_station(unit)):
-            self._mark_put(u["id"], {**mark, "tap": True})
+            kept = {} if a["out"] is not None else {"kept": True, "went": mark.get("left", mark.get("away_at",
+                                                                                    self.cad.clock()))}
+            self._mark_put(u["id"], {**mark, "tap": True, **kept})
 
     # -- fixes in -----------------------------------------------------------------------------------------------
 
@@ -760,6 +748,8 @@ class Rigs:
             self._proof(unit, row, pos)
             raise FixRefused("too_old", "taken before this sharing began")
         signs: list = []
+        if not car and self.choice is not None:                 # (written here: nothing is under _home)
+            self.choice.tied_came(unit, pos)
         with self._home:                                        # (_alone: from the look to the mark's write)
             if self._forgot.get(email, 0) != forgot:
                 raise FixRefused("not_sharing", f"{unit} is not sharing its location")

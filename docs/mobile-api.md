@@ -1920,6 +1920,15 @@ farther out: a phone found far off may be coming in. A transmission minutes late
 **Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
 transmission that would count, is not the rig by the radio. One there from its first fix is.
 
+**Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none. "From away"
+is two fixes away in a row, or one over 500 m off.
+
+**A yes given before the rig is out** counts only if the rig goes out within 15 minutes of the phone leaving; later
+they are asked again.
+
+**Known limit:** with no en route time anywhere, a rig that keys up before a person reaches the firehouse and again from
+the road as they leave makes them look to be on it.
+
 **The transmission** is one logged to the unit (any radio the website gives it) on a county fire talkgroup or a
 fireground channel, not a dispatcher's and not a page, in a radio call **the rig opened** (`turn` 0, or none). The unit
 named only on a later part of another's call does not count: the log can put a rig's ID on another's voice.
