@@ -174,9 +174,10 @@ def test_an_etag_until_an_answer_which_moves_no_cad_rev(site):
     code, raw, h = site.get()
     assert code == 200 and json.loads(raw)["calls"] == {} and h["Cache-Control"] == "private, no-cache"
     assert site.get(etag=h["ETag"])[0] == 304
-    rev = site.cad.store.rev
-    site.answer(a)
-    assert site.cad.store.rev == rev
+    with site.cad.store.lock:                                  # (nobody else writes meanwhile: the incident sources settle)
+        rev = site.cad.store.rev
+        site.answer(a)
+        assert site.cad.store.rev == rev
     code, raw, h2 = site.get(etag=h["ETag"])
     assert code == 200 and h2["ETag"] != h["ETag"] and str(a) in json.loads(raw)["calls"]
     site.duty()
