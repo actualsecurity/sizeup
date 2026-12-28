@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from sizeup import dispatch
 from sizeup.cad import sources as src
 from sizeup.cad.sources import same_place
 from sizeup.dispatch import addresses, parse
@@ -120,3 +121,46 @@ def test_a_typed_address_comes_before_a_name_with_no_type(words, first):
     text = f"Rye Brook Fire Department, respond to a fire alarm, {words}."
     assert addresses(text)[0] == first and parse(text).location == first
 
+
+
+@pytest.fixture
+def town_streets(monkeypatch):
+    """The lists the gazetteer gives (names from it): with the direction, without it, both."""
+    monkeypatch.setattr(dispatch, "_town_streets", {})
+    dispatch.set_town_streets({"Port Chester": ["Bowman Ave", "King St", "Greyrock Rd N"],
+                               "Rye Brook": ["Wyman St", "Wyman St N", "Bowman Ave"],
+                               "Rye": ["Ridge St"]})
+
+
+@pytest.mark.parametrize("tail", ["in Rye Brook", "and a smell of smoke", "at the dead end", "reporting smoke",
+                                  "for a fire alarm", "Rye Brook"])
+def test_a_direction_stays_when_ordinary_words_follow(town_streets, tail):
+    text = f"Port Chester Fire Department, respond to 12 Sample Street North {tail}."
+    assert parse(text).location == "12 sample street north"
+
+
+@pytest.mark.parametrize("said, street", [
+    ("12 Wyman Street North in Rye Brook", "12 wyman street north"),       # listed with it (and without)
+    ("12 Greyrock Road North reporting smoke", "12 greyrock road north"),  # ... with it only
+    ("12 Bowman Avenue North reporting smoke", "12 bowman avenue"),        # only without it: as before
+    ("12 King Street South and a smell of smoke", "12 king street"),
+    ("12 Ridge Street East reporting smoke in Rye", "12 ridge street")])
+def test_the_towns_list_decides_when_both_readings_are_possible(town_streets, said, street):
+    assert page(said).location == street
+
+
+@pytest.mark.parametrize("tail", ["north end", "north bound", "north side of the building", "north of the school",
+                                  "north wing", "south Main Street entrance", "North White Plains", "West Harrison"])
+def test_a_part_a_street_or_a_town_after_is_no_part_of_the_name(town_streets, tail):
+    assert page(f"12 Sample Street {tail}").location == "12 sample street"
+
+
+@pytest.mark.parametrize("words", ["2 patients in cir", "1 male trapped in the mews", "4 females in the cir"])
+def test_people_in_a_place_are_no_address(words):
+    assert addresses(f"Rye Brook Fire Department, {words}.") == []
+    assert not parse(words).location[:1].isdigit()
+
+
+def test_a_street_after_people_is_read_as_before():
+    assert addresses("2 patients in 40 Sample Road") == ["40 sample road"]
+    assert addresses("2 females stuck inside Sample Terrace") == ["2 females stuck inside sample terrace"]
