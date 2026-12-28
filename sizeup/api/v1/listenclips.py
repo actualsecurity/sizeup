@@ -110,11 +110,12 @@ class Sent:
             edge = (old or new or [(have, st.until)])[0]
             if edge[0] <= have and edge[1] > st.first_at:         # (its oldest pieces are no longer in the ring)
                 old.insert(0, (edge[0] - 1, st.first_at, edge[1]))
-        self.stream(st.sid, st.channel, st.start, old + new)
+        # (getattr: the relay's Stream, with __slots__, gets quiet_s with #1504; until that is on main it has none)
+        self.stream(st.sid, st.channel, st.start, old + new, getattr(st, "quiet_s", 0.0))
 
     def stream(self, sid: str, channel: str, start: float, pieces, silent: float = 0.0) -> None:
         """These pieces of a stream that began at `start` went to the listen: (seq, from, to) each, air time. silent: so
-        much of its start was only silence and is no speech missed (the station does not say so yet: 0)."""
+        much of its start the station left out with nothing said in it (its quiet_s): no speech missed."""
         span = self.spans.get(sid)
         if span is None:
             span = self.spans[sid] = Span(channel, start)

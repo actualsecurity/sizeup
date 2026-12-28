@@ -1270,8 +1270,8 @@ encode each clip for each listener, and hold live audio behind it.
   start, 0.75 s in its middle, or 1 s at the end; less is let go, and a clip may begin up to 1 s before its stream. In the
   middle it counts only where a `seq` is missing too: an FM stream's times also jump over a pause inside a transmission,
   with nothing lost. A pause between two transmissions in one recording is no gap. `from_s` is where the first missing
-  part begins: 0 for a missed start. What the station leaves out at a start because nothing was said in it counts as
-  missed until it says so.
+  part begins: 0 for a missed start. What the station left out at a start with nothing said in it (the stream's
+  `quiet_s`) is not missed; without that field it counts as missed.
 - **What the app plays of it.** From version 41 on, only what it hasn't heard, by position: it knows its own gaps, and
   `from_s` only when it knows nothing else of the transmission. An older one plays from `from_s` to the end, so after a
   missed start or a gap it says again what came live after it.

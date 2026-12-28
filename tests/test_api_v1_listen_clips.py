@@ -214,6 +214,15 @@ def test_a_start_that_was_only_silence_is_not_missed():
         assert sent.from_s(a_row(dur=10.0), "c", nothing) == want
 
 
+def test_the_silence_a_stream_says_it_left_out_is_not_missed():
+    chunks = [(n, b"", 0, 0.25, 103.0 + n * 0.25) for n in range(28)]        # 100 to 110, live from 3 s in
+    for quiet, want in (({"quiet_s": 3.0}, None), ({"quiet_s": 1.0}, 1.0), ({"quiet_s": 0.0}, 0.0), ({}, 0.0)):
+        st = SimpleNamespace(sid="s", channel="c", start=100.0, until=110.0, first_at=103.0, chunks=chunks, **quiet)
+        sent = listenclips.Sent(0.0)
+        sent.follow(st, len(chunks))
+        assert sent.from_s(a_row(dur=10.0), "c", nothing) == want, quiet
+
+
 def test_times_that_jump_with_no_piece_missing_are_a_pause_and_jitter_is_nothing():
     sent = listenclips.Sent(0.0)
     sent.stream("s", "c", 100.0, [(0, 99.8, 100.05), (1, 100.05, 100.3), (2, 103.0, 103.25), (3, 103.24, 103.5)])
