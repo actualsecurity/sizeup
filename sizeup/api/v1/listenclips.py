@@ -1,12 +1,13 @@
 """Recordings in a listen (#1394, feature `listen_clips`, docs/mobile-api.md section 5.1): a `recording` line names each
 finished transmission of a listen's channel that the listen was not sent whole live; the app fetches it as any clip.
 
-Fresh is the one read of the radio log for all listens together. Sent is what one listen has had, by channel and air time
-(a clip can come long after its stream, and a stream may never get its clip's id), in bounded memory: the parts of each
-stream really sent, by its pieces' own times (#1406). Nothing is
+Fresh is the one read of the radio log for all listens together, and is handed each row as it is written. Sent is what
+one listen has had, by channel and air time (a clip can come long after its stream, and a stream may never get its clip's
+id), in bounded memory: the parts of each stream really sent, by its pieces' own times (#1406). Nothing is
 written, nothing is asked of the station, and both run on the listens' own threads only."""
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 from itertools import islice
@@ -18,6 +19,8 @@ READ_S = 2.0                    # the radio log is read at most this often, for 
 LOOK_S = 1.0                    # ... and one listen looks at what was read this often
 LOOKBACK_S = 300.0              # a transmission this long at most: rows keyed within FRESH_S + this are read
 MAX_ROWS = 500                  # ... the newest of them
+IDLE_S = 10.0                   # no listen has looked for this long: rows handed in are not kept
+LIVE_LAG_S = 2.0                # a row handed in is not offered this soon after its key-up: its stream may still land
 MAX_SPANS = 256                 # streams a listen remembers
 COVERED_S = 1.0                 # this much of a row past what was sent live, or before its stream, still counts as heard
 START_S = 0.3                   # ... of the start of a stream: a piece or a held key-up, not a word
@@ -33,12 +36,29 @@ class Fresh:
         self._lock = threading.Lock()
         self._at, self._rows = -1e9, []
         self.reads = 0
+        self._looked = -1e9                              # when a listen last asked
+        self._told: dict[str, dict] = {}                 # rows handed in (add) that no read has had yet
+        self._count = itertools.count(1)
+        self.news = 0                                    # changes with each row handed in
+
+    def add(self, cad, row: dict) -> bool:
+        """A row just written (Comms.on_row), on the writer's thread: kept beside the read's until a read has it, with
+        no database touched. True: the listens have something to look at."""
+        if self.mono() - self._looked > IDLE_S or row["id"] in self._told or any(r["id"] == row["id"] for r in self._rows):
+            return False
+        got = self._shape(row, self._skew(cad), self.clock())
+        if got is None:
+            return False
+        self._told[got["id"]] = got
+        self.news = next(self._count)
+        return True
 
     def rows(self, cad, log=lambda m: None) -> list[dict]:
         """[{id, source, start, stop (the station's clock), ended (the hub's), emergency}], oldest keyed first. While
-        another listen is reading, what was read last."""
+        another listen is reading, what was read last. With the rows handed in since."""
+        self._looked = self.mono()
         if not self._lock.acquire(blocking=False):
-            return self._rows
+            return self._with_told(cad, self._rows)
         try:
             if self.mono() - self._at >= READ_S:
                 self._at = self.mono()
@@ -48,21 +68,52 @@ class Fresh:
                 except Exception as e:  # noqa: BLE001 - the radio goes on; the recordings list still has them
                     log(f"api v1: listen recordings not read: {type(e).__name__}")
                     self._rows = []
-            return self._rows
+            got = self._rows
         finally:
             self._lock.release()
+        return self._with_told(cad, got)
+
+    def _with_told(self, cad, rows: list) -> list:
+        if not self._told:
+            return rows
+        read, now, more = {r["id"] for r in rows}, self.clock(), []
+        for rid, row in list(self._told.items()):
+            if rid in read or now - row["ended"] > FRESH_S:
+                self._told.pop(rid, None)
+                continue
+            if not row.get("heard"):                     # its audio: looked for once, on a listen's thread
+                try:
+                    row["heard"] = bool(cad.has_clip(rid))
+                except Exception:  # noqa: BLE001
+                    row["heard"] = False
+                if not row["heard"]:                     # none (yet): the read finds it when it has it
+                    self._told.pop(rid, None)
+                    continue
+            if now - (row["ended"] - (row["stop"] - row["start"])) >= LIVE_LAG_S:
+                more.append(row)
+        return sorted(rows + more, key=lambda r: r["start"]) if more else rows
+
+    @staticmethod
+    def _skew(cad) -> float:
+        skew = getattr(cad, "station_skew", None)
+        return float(skew()) if skew is not None else 0.0
+
+    @staticmethod
+    def _shape(row: dict, skew: float, now: float) -> dict | None:
+        start, stop = float(row["start"]), float(row["end"])
+        if now - (stop + skew) > FRESH_S:
+            return None
+        return {"id": row["id"], "source": audio.source_of(row), "start": start, "stop": max(start, stop),
+                "ended": stop + skew, "emergency": bool(row["emergency"]),
+                **{k: row.get(k) or "" for k in ("system", "talkgroup", "talker", "radio_id", "rig")}}
 
     def _read(self, cad) -> list[dict]:
-        skew = getattr(cad, "station_skew", None)
-        skew = float(skew()) if skew is not None else 0.0
-        now = self.clock()
+        skew, now = self._skew(cad), self.clock()
         out = []
         for row in cad.comms.newest(now - skew - FRESH_S - LOOKBACK_S, MAX_ROWS):
-            start, stop = float(row["start"]), float(row["end"])
-            if now - (stop + skew) <= FRESH_S and cad.has_clip(row["id"]):
-                out.append({"id": row["id"], "source": audio.source_of(row), "start": start, "stop": max(start, stop),
-                            "ended": stop + skew, "emergency": bool(row["emergency"]),
-                            **{k: row.get(k) or "" for k in ("system", "talkgroup", "talker", "radio_id", "rig")}})
+            got = self._shape(row, skew, now)
+            if got is not None and cad.has_clip(row["id"]):
+                out.append(got)
         out.reverse()
         return out
 
