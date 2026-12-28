@@ -46,6 +46,7 @@ window.AddrHistory = (() => {
       st.iid = inc.id;
       st.here = null;
       st.site = null;
+      st.where = st.built = "";
       st.allNotes = false;
       closeForm($("#d-premise-form"));
     }
@@ -55,6 +56,21 @@ window.AddrHistory = (() => {
       if (located(inc)) load(inc.id);
       else st.here = null;
     }
+    // the building's facts are those of where the call is now: gone at once when that changes, and read again when a
+    // building or a site note has been written since (state site_gen): once for each change, not for each push
+    const where = JSON.stringify([inc.id, inc.bldg_key || "", inc.addr_key || "", inc.lat, inc.lon]);
+    if (where !== st.where) {
+      st.where = where;
+      st.site = null;
+      st.built = "";
+    }
+    const built = JSON.stringify([where, st.sig, (cad.state && cad.state.site_gen) || ""]);
+    if (built !== st.built) {
+      st.built = built;
+      st.siteSeq = (st.siteSeq || 0) + 1;          // (an answer asked for before this is not for it)
+      clearTimeout(st.retry);
+      if (located(inc)) loadBuilding(inc.id, st.siteSeq, 0);
+    }
     renderNotes(inc);
     renderHere(inc);
     renderBuilding();
@@ -63,7 +79,6 @@ window.AddrHistory = (() => {
 
   async function load(iid) {
     const seq = ++st.seq;
-    loadBuilding(iid, seq);
     try {
       const h = await api("GET", `/api/cad/incident/${iid}/here`);
       if (seq !== st.seq || st.iid !== iid) return;
@@ -75,18 +90,21 @@ window.AddrHistory = (() => {
     if (st.inc && st.inc.id === iid) { renderNotes(st.inc); renderHere(st.inc); }
   }
   function reload() {
-    st.sig = "";
+    st.sig = st.built = "";
     if (st.inc) card(st.inc, { readonly: st.readonly });
   }
 
   // ---- the building: what we recorded and what the county has, here and on Site information's page (#1478) ------------
-  async function loadBuilding(iid, seq) {
+  const RETRIES = 6;                              // after 2, 4, 8 ... 64 s, then left until something changes
+  async function loadBuilding(iid, seq, tries) {
     try {
       const got = await api("GET", `/api/cad/site?incident=${iid}`);
-      if (seq !== st.seq || st.iid !== iid) return;
+      if (seq !== st.siteSeq || st.iid !== iid) return;
       st.site = got;
       renderBuilding();
-    } catch (_) { /* History here says when the hub can't be read */ }
+    } catch (_) {                                 // History here says when the hub can't be read
+      if (seq === st.siteSeq && tries < RETRIES) st.retry = setTimeout(() => loadBuilding(iid, seq, tries + 1), 2000 * 2 ** tries);
+    }
   }
   // our name, floors, height and notes, as [name, value]; own: {name, floors, height_ft, notes}
   function ownRows(own) {

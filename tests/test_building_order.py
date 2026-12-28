@@ -445,3 +445,58 @@ def test_our_own_outline_has_no_county_record(quiet):
     row = {"id": None, "bldg_key": "", "lat": north, "lon": LON}
     assert cad.surroundings.county_only(row) is None
     assert cad.surroundings.building(row)["height_ft"] == 12
+
+
+# facts on an open call ------------------------------------------------------------------------------------------------
+
+def named(quiet, name):
+    ours = next(b for b in quiet.ours() if b["addresses"][0].startswith("104"))
+    quiet.act("edit", id=ours["id"], version=ours["version"], name=name)
+
+
+def test_a_changed_address_never_keeps_the_last_buildings_facts(browser, quiet):
+    named(quiet, "Sample Hall")
+    pg = open_page(browser, quiet, height=1500)
+    open_call(pg, quiet, ADDRESS)
+    pg.wait_for_selector("#d-building >> text=Sample Hall")
+    pg.route("**/api/cad/site?*", lambda r: r.abort())
+    quiet.cad.update(quiet.call["id"], {"address": "900 Nowhere Rd", "lat": None, "lon": None, "operator": "JD"})
+    pg.wait_for_selector("#d-building", state="hidden")
+    assert "Sample Hall" not in texts(pg, "#d-card")
+
+
+def test_the_facts_are_asked_again_after_a_failure(browser, quiet):
+    named(quiet, "Sample Hall")
+    pg = open_page(browser, quiet, height=1500)
+    asked, down = [], [True]
+
+    def flaky(route):
+        asked.append(1)
+        if down:                                            # (an error the page's own api() does not try again)
+            route.fulfill(status=500, json={"error": "broken"})
+        else:
+            route.continue_()
+
+    pg.route("**/api/cad/site?*", flaky)
+    open_call(pg, quiet, ADDRESS)
+    pg.wait_for_timeout(3500)                               # (nothing else about the call changes from here)
+    down.clear()
+    pg.wait_for_selector("#d-building >> text=Sample Hall")
+    pg.wait_for_timeout(1000)
+    assert 2 <= len(asked) <= 5, asked                      # backed off: not a loop
+
+
+def test_facts_added_while_the_call_is_open_show_on_it(browser, quiet):
+    pg = open_page(browser, quiet, height=1500)
+    asked = []
+    pg.on("request", lambda r: asked.append(r.url) if "/api/cad/site?" in r.url else None)
+    logs = []
+    pg.on("console", lambda m: logs.append(m.text) if "DBGC" in m.text else None)
+    open_call(pg, quiet, ADDRESS)
+    pg.wait_for_selector("#d-building >> text=County record")
+    pg.wait_for_timeout(2500)
+    before = len(asked)
+    named(quiet, "Sample Hall")
+    pg.wait_for_selector("#d-building >> text=Sample Hall")
+    pg.wait_for_timeout(2500)
+    assert len(asked) == before + 1, asked                  # once for the change, not for each push

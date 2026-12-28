@@ -579,7 +579,8 @@ class Cad:
         # state_rev, not rev: a transmission on no incident and not in the feed moves rev (comms_rev) and rebuilds
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
-        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.radios.labels_rev)
+        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.radios.labels_rev,
+               self.own_buildings.gen, self.premise.gen)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             self.addrs.key_open()                         # a new or moved address keyed first: its notes show (#403)
@@ -622,6 +623,7 @@ class Cad:
                 "feed": self.feed.state(),
                 "overview": mapview.overview(incs, self.s.tactical),
                 "preplan": self.preplan.state(),          # #456: the write generation, the kinds kept to some roles
+                "site_gen": f"{self.own_buildings.gen}.{self.premise.gen}",    # #1478: a call reads its building again
                 "places_rev": self.settings.places_rev(),  # the place names' version: the Common places layer asks again
                 # the settings' own version: the Settings page reloads when it moves, not with every call (settings.js)
                 "settings_rev": self.settings.settings_rev(),
