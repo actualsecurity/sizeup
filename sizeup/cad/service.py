@@ -401,6 +401,8 @@ class Cad:
         self.clip_local: Callable[[str], bytes | None] = lambda cid: None     # ... only if no store need be asked
         self.channel_record: Callable[[str], bool] = lambda label: False
         self.station_here: Callable[[], bool] = lambda: False
+        # (#1585) this page card's second reading is on its way (the hub sets it; None: no second reading here)
+        self.second_owed: Callable[[str], bool] | None = None
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these

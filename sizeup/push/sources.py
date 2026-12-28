@@ -213,6 +213,24 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
         return _dispatches(cad, now, since)
 
 
+# (#1585) a new page card's alert waits this long at most for its second reading, and one composed this soon after its
+# card (held, or a restart in between) still lives its whole TTL from then
+HOLD_S = 20.0
+HELD_TTL_S = 60.0
+
+
+def _waits(cad, r: dict, now: float) -> bool:
+    """This page card's alert waits (the card itself shows at once): unconfirmed, its second reading still coming, and
+    an open county call it may turn out to be. Any trouble: it alerts now."""
+    try:
+        owed = getattr(cad, "second_owed", None)
+        return bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
+                    and 0 <= now - float(r["created_at"]) < HOLD_S and owed(r["source_ref"])
+                    and cad.sources.may_be_a_county_call(cad.store.incident(r["id"])))
+    except Exception:  # noqa: BLE001 - never a reason to keep an alert back
+        return False
+
+
 def _dispatches(cad, now: float, since: float) -> list[Alert]:
     rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
@@ -253,6 +271,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         late = False if upgraded else _first_seen_late(cad, r, now)
         if late is None:
             continue
+        if not paged and not now_is and _waits(cad, r, now):
+            continue
         where = address_of(r)
         if r["source"] == PAGE_SOURCE and not r["geo_label"]:
             where = f"{where} (unconfirmed)" if where else NO_ADDRESS
@@ -267,7 +287,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             title, where = word, " · ".join(x for x in (title, where) if x)
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
                          quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded,
-                         told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
+                         first_until=born + HELD_TTL_S if r["source"] == PAGE_SOURCE and not upgraded
+                         and 0 <= now - born <= HELD_TTL_S else 0.0, told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
     return out
 
 
