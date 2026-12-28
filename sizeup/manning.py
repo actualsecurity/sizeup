@@ -27,6 +27,11 @@ NOT_IN = ("CREATE TABLE IF NOT EXISTS responder_not_in (person TEXT NOT NULL, un
           "PRIMARY KEY (person, unit))")
 
 
+def _qualified(p: dict, code: str) -> bool:
+    """Does a driving qualification, with no list, make them this rig's driver? can: None, any rig."""
+    return p["qualified"] and (p.get("can") is None or code in p["can"])
+
+
 def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dict, now: float) -> dict[str, dict]:
     """unit code -> {state, by?, coming?, area?, crew?, crew_coming?}, people by their ids; a unit nothing is known of
     is left out.
@@ -82,7 +87,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
                 gone.add(pid)
                 continue
             code = pick["name"]
-            if code in p["drives"] or p["qualified"]:
+            if code in p["drives"] or _qualified(p, code):
                 if there(pick):
                     manned.setdefault(code, set()).add(pid)
                     at[pid] = place or duty.get(pid) or pick["house"]          # where they said, before where on duty
@@ -99,7 +104,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
         if any(u is not None and u["left"] for u in (counts, tie)):   # their rig has left: taken to be with it
             gone.add(pid)
             continue
-        drives = set(p["drives"]) | ({p["counts"]} if p["qualified"] and p["counts"] else set())
+        drives = set(p["drives"]) | ({p["counts"]} if p["counts"] and _qualified(p, p["counts"]) else set())
         listed, drives = drives, drives - no            # (`counts` stays: no other rig becomes theirs by it)
         in_area = not on and pid in area and pid not in at
 
@@ -435,7 +440,7 @@ class Manning:
         counted = self.counted(self.store, have["companies"], rows)
         units = self._units(sites, rows, set(counted.values()), now)
         cars = {u["name"] for u in units if u["car"]}
-        people = {}
+        people, ours = {}, None
         for row in rows:
             listed = set(driverlists.codes(row.get("rigs")))
             counts = counted.get(row["id"])
@@ -444,7 +449,12 @@ class Manning:
             drives = listed | tied
             if counts in cars:                           # a chief: their own car is theirs to man
                 drives.add(counts)
-            people[str(row["id"])] = {"counts": counts, "drives": drives, "qualified": qualified,
+            can = None                                   # without a list: the kinds they are qualified for (#1475)
+            if lists_on and qualified:
+                if ours is None:
+                    ours = driverlists.ours(self.store.units(), self.cad.lists.unit_kinds)
+                can = driverlists.by_quals(have["quals"], set((row.get("quals") or "").split(",")), ours)
+            people[str(row["id"])] = {"counts": counts, "drives": drives, "qualified": qualified, "can": can,
                                       "home": homes.get(row.get("company")), "tie": row["rig_unit"] or None}
         for person, units_ in self._not_in().items():
             if person in people:

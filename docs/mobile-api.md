@@ -2753,7 +2753,7 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 
 **Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
 says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
-permission role: any rank is an officer, a driving qualification (ECC, LCC or RCC; one the admins add does not count) a
+permission role: any rank is an officer, any qualification ticked as driving (one the admins add too) makes a
 driver, and someone can be both. For everyone else "to the station" stays one tap.
 
 - `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
@@ -2761,6 +2761,8 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
 - **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
   call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
   another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.
+  Those dispatched to the call come first and spares last. With `driver_lists`, a person with a list is offered only it
+  and the unit they are tied to, their company's rigs first ([10.5](#105-profiles-and-titles-1273)).
 - The answer's `PUT` takes optional `place` and `rig` with responding to the station. The app sends "to the station" at
   the first tap and again, with a new `seq`, as each is picked: a choice not finished never costs the answer.
 - **Two people on one rig** are both kept: a driver and an officer ride together. The app shows who already has a rig.
@@ -3142,7 +3144,7 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
 
 - **What it does:** after "to the station" that person is offered only the units on their list that can be taken then
   (`rig_choice.rigs`, `from_list`). Having a list is enough to be asked, without a rank or a driving qualification.
-- **No list** (the start, for everyone): asked and offered exactly as today.
+- **No list** (the start, for everyone): see the table below.
 - **It puts nobody in a rig.** Which one they are in still comes from their pick and the firehouse rule.
 - **Beside the tie (6.1).** The tie stays what it is, "this person's phone is that rig's", one person a unit; a list is
   who may be offered what, and many people can have the same rig. No tie is turned into a list. A tied person with a
@@ -3156,6 +3158,36 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
   is seen there. A deactivated person's list is kept with their profile.
 - An answer naming a rig not on the list is taken and the rig left out, as for an unknown id; one picked before the list
   changed stands.
+
+**The list decides (#1475).** With `driver_lists`, the rigs a person can be in are the same everywhere one is offered or
+accepted: the rig choice, "to the station", "Responding with the rig" (#1401) and "In E99?". Several people can be on
+one rig's list. A pick made before a list or a qualification changed stands.
+
+| The person | Offered | Counts as driving |
+|---|---|---|
+| has a list | the list and the unit they are tied to | those |
+| no list, a rank or a driving qualification | every unit, as today | the kinds their driving qualifications stand for |
+| no list, neither | not asked (as today) | none |
+
+Only a list narrows the choice. Without one, a rank or a title changes nothing in what is offered; a pick outside a
+person's kinds is kept and shown, and alone never makes a rig manned.
+
+- **Kinds.** Each qualification says which unit kinds it stands for, a setting the admins keep beside it (`kinds` in
+  `POST /api/cad/settings/profiles`, list `quals`), never in code. **None is set to start, and none means every kind**,
+  so nothing changes until an admin sets them. With kinds set, a kind no driving qualification names (utility, marine,
+  say) still counts for anyone who holds a driving qualification and has no list.
+- **A pick sent again** (a new ETA) keeps the rig of the standing answer on that call, whatever the list says by then.
+  A rig no longer on the list is kept only while the standing answer still has it: "To station" said again without a rig
+  drops it, and it can't then be picked again.
+- **Order.** Dispatched to the call first, spares last, and between them a listed person's company rigs first.
+- **A pick by someone who does not drive the rig** never says it is manned ([10.6](#106-which-rigs-are-manned-1441)):
+  they are counted as crew.
+- **A chief's own car** is as before: one set for them or tied, never on a list.
+- **The unit shown with their name is not narrowed.** It says where a person belongs: a chief's own car first, else
+  their company's rig (the backup while it is out of service), as above, whatever their list says. Nothing takes it
+  for them when it is not on their list: after "to the station" or "with the rig" they are offered their list, their
+  company's rigs in it first, in the company's order (after those dispatched to the call; spares last).
+- **The tie** (6.1) stays. It counts as one more rig on the list.
 
 The web console's On duty and Responding lists show the same (`GET /api/cad/responders`, #1342): the short forms after
 the name, rank first, the full names and the company on hover. The wall board has neither list.
@@ -3190,7 +3222,8 @@ backup included: a chief officer's own car; else the first rig of their company 
 members' unit. The function here takes its answer and works nothing out itself. With profiles off only the tie counts.
 
 **Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
-a driving qualification counts for the unit they count for and for no other. A person with neither counts for nothing.
+a driving qualification counts for the unit they count for and for no other, and with `driver_lists` only when that
+unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-titles-1273)). A person with neither counts for nothing.
 **One person mans one rig.**
 
 | The person | The rig they count for | Other rigs they drive |
@@ -3230,8 +3263,8 @@ coming" never takes the place of an answer to another call):
   meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
   state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
   (as above) they leave that number, and are in none unless on duty, when `crew` counts them as anyone; a rig with
-  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig they
-  are offered.
+  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig of
+  the kinds it stands for (#1475; none set: any).
 - **A rig they count for and do not drive** (the company's rig is out of service and its backup is not on their list):
   they man none, and the rigs they do drive are `could_be`.
 - **No unit to count for:** on duty at a firehouse where exactly one rig on their list is kept (not counting one out
