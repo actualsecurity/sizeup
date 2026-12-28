@@ -48,7 +48,8 @@ GET|POST /auth/v1/..., GET /.well-known/{apple-app-site-association,assetlinks.j
                                 (sizeup/api/v1/auth.py, #558)
 GET  /api/v1/...                the mobile app's versioned API (sizeup/api/v1, spec in api/openapi/v1/, #557): the hub only
                                (409 on the station), errors always {"error": {"code", "message", "retry_after_s"?}}
-PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/); its
+PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/), how
+                               long its alerts took to arrive (alert-times, #1431); its
                                adds to a building's points and documents, an upload read to a file (#1327)
 GET  /healthz                   {"ok": true, version, build, role}: cheap, for the container health check
 GET  /api/session               {"expires_at": unix s | null, "now": unix s}: when the console's Cloudflare Access sign-in
@@ -757,6 +758,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
             who.responders.on_change = v1.changes.poke
             who.responders.on_area = v1.changes.area_changed
+            if who.manning is not None:
+                who.manning.on_change = v1.changes.manning_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid

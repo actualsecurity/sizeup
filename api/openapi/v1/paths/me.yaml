@@ -22,6 +22,8 @@ get:
             app_role_name: Officer
             site_info:
               add: true
+              note_kinds:
+                - {kind: hazard, label: Hazard}
               point_kinds:
                 - {kind: elevator, label: Elevator}
               document_kinds:

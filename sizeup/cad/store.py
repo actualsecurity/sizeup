@@ -591,6 +591,7 @@ class Store:
         # to a notification): fn(db, iid) -> "2 hydrants OOS" | '' (in the caller's transaction); None: nothing
         self.holds = None
         self.county_held = None      # (iid) -> the county's close left this notice up until its time (automode)
+        self.clock_keeps = None      # (iid) -> this one's Until closes nothing: the county's words on a PCFD call (notices)
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
         # state_rev: what the console's state is built from (Cad.state): it moves with rev (and with every `rev += 1`
@@ -2226,7 +2227,8 @@ class Store:
             return (inc is not None and inc["status"] in ("pending", "active") and not inc["emergency"]
                     and inc["until_at"] is not None and inc["until_at"] <= now
                     and self.notice(inc["id"])          # never a call, or one that was, unless the county's close left it up
-                    and (not self.was_worked(inc["id"]) or (self.county_held is not None and self.county_held(inc["id"]))))
+                    and (not self.was_worked(inc["id"]) or (self.county_held is not None and self.county_held(inc["id"])))
+                    and not (self.clock_keeps is not None and self.clock_keeps(inc["id"])))
 
         def held_line(inc, on) -> str:
             if on and isinstance(on[-1], tuple):         # what else holds it (self.holds): "2 hydrants OOS"

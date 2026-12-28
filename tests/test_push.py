@@ -12,6 +12,7 @@ import sqlite3
 
 import pytest
 
+from sizeup import airport_watch
 from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import sources as cad_sources
 from sizeup.cad.service import Cad, Settings
@@ -705,18 +706,590 @@ def test_a_radio_prealert_ntfy_could_not_queue_still_reaches_phones_and_sounds_a
 
 def airport(hub, **kw):
     from sizeup.cad.airport_alerts import AirportAlert
-    a = AirportAlert(source="radio", kind="abnormal", subject=kw.pop("subject", "acft:N1EX"),
-                     title="HPN ATC: heard: we have smoke, says Jordan", confidence=1.0, **kw)
+    a = AirportAlert(source=kw.pop("source", "atc"), kind="abnormal", subject=kw.pop("subject", "acft:N1EX"),
+                     title=kw.pop("title", "HPN ATC: go-around · flaps · N1EX (C172)"), confidence=kw.pop("confidence", 0.75), **kw)
     return hub.cad.airport_alerts.raise_alert(a)[0]
 
 
-def test_an_airport_alert_needs_no_ntfy_and_carries_no_words_heard(hub):
+def said(hub, n, text, **kw):
+    return {"id": f"tx{n}", "at": hub.clock.t, "channel": "HPN Tower", "text": text, "hits": ["x"], "context": False, **kw}
+
+
+def plane(**kw):
+    return {"callsign": "N1EX", "hex": "a00001", "type": "C172", "dist": 3.1, "alt": 1500, "phase": "arriving", "rwy": "16",
+            "match": 1.0, **kw}
+
+
+def add(hub, r, **kw):
+    from sizeup.cad.airport_alerts import AirportAlert
+    hub.cad.airport_alerts.add_to(r["id"], AirportAlert(source="atc", kind="abnormal", subject="acft:N1EX", title="",
+                                                        confidence=0.75, rank=0, **kw))
+
+
+def watch(hub):
+    """The fire radio, as the hub hears it: 60 Control's alert levels."""
+    n = iter(range(1000))
+    w = hub.cad.airport_watch
+    w.alerts.cad.sources.poke = lambda why: None
+    return lambda text: w.heard_radio({"id": f"r{next(n)}", "channel": "Example Fire", "talkgroup": 301, "start": hub.clock.t,
+                                       "text": text})
+
+
+def alert_of(hub, i=-1):
+    return tuple(hub.sns.sent[i][1]["aps"]["alert"][k] for k in ("title", "body"))
+
+
+DECLARED = "60 Control, car 9901, declaring an alert level 1 for a Citation with flap issues, 5 mile final runway 16"
+
+
+def test_an_airport_alert_needs_no_ntfy_and_says_what_was_heard(hub):
     hub.phone()
     assert hub.cad.airport_alerts.notifier is None
-    airport(hub)
+    airport(hub, snippets=[said(hub, 1, "N1EX going around"), said(hub, 2, "We have a flap failure, we need a minute")],
+            aircraft=[plane()], location={"placed": False, "basis": "off the end of runway 16"})
     airport(hub, subject="other", push=False)          # one not to be told (the county's own feed)
     hub.tick()
-    assert titles(hub) == ["Airport pre-alert"] and "smoke" not in json.dumps(hub.sns.sent[0][1])
+    assert [alert_of(hub, i) for i in range(len(hub.sns.sent))] == [
+        ("Airport pre-alert", "go-around · flaps · “We have a flap failure, we need a minute” · N1EX (C172) · 3.1 NM from HPN · "
+                              "1,500 ft · arriving 16 · location: off the end of runway 16 · not dispatched")]
+
+
+def test_an_alert_level_from_the_radio_to_its_cancel(hub):
+    hub.phone()
+    radio = watch(hub)
+    radio(DECLARED)
+    hub.tick()
+    assert alert_of(hub) == ("Airport alert level 1 (local standby)",
+                             f"Citation · flaps · 5 mi final RWY 16 · “{DECLARED}” · not dispatched")
+    radio("60 Control received, alert level 1, HPN airport, Citation, runway 16")
+    hub.tick(service.WORDS_AFTER_LOUD_S)
+    assert len(hub.sns.sent) == 1                        # read back: nothing new in it
+    radio("60 Control to all units, alert level 1, HPN airport, Citation, 40 souls on board")
+    hub.tick()
+    title, body = alert_of(hub)
+    assert title == "Airport alert level 1 (local standby)" and "40 souls on board” · “60 Control received" in body
+    assert body.endswith("…” · not dispatched") and len(body) <= sources.BODY_MAX
+    hub.tick(30)
+    radio("Car 9901 to 60 Control, the aircraft landed without incident, alert level 1 canceled")
+    hub.tick()
+    at = datetime.fromtimestamp(hub.clock.t, TZ).strftime("%H:%M")
+    assert alert_of(hub) == ("Ended: Airport alert level 1 (local standby)",
+                             f"Aircraft landed {at} · Citation · flaps · 5 mi final RWY 16 · “Car 9901 to 60 Control, the aircraft "
+                             "landed without incident, alert level 1 canceled”")
+    assert sounds(hub) == [True, False, False]
+    for s in (30, 4000):
+        hub.tick(s)
+    assert len(hub.sns.sent) == 3
+
+
+def test_a_new_problem_said_in_a_repeat_of_the_level_is_sent(hub):
+    hub.phone()
+    radio = watch(hub)
+    radio("60 Control, car 9901, declaring an alert level 1 for a Citation with flap issues")
+    hub.tick()
+    for text, new in (("alert level 1, Citation with flap issues, now reporting smoke in the cockpit", True),
+                      ("alert level 1, Citation with flap issues and smoke in the cockpit", False),
+                      ("alert level 1, HPN airport, Citation with flap problems, smoke, now a sick passenger", True)):
+        n = len(hub.sns.sent)
+        radio(text)
+        hub.tick(service.WORDS_AFTER_LOUD_S)
+        assert len(hub.sns.sent) == n + new, text
+        assert not new or text[:40] in alert_of(hub)[1]
+    assert sounds(hub) == [True, False, False]
+
+
+def test_a_call_that_comes_and_goes_is_not_sent_each_time(hub):
+    hub.phone()
+    airport(hub, snippets=[said(hub, 1, "We have a flap failure")])
+    hub.tick()
+    hub.call(type="AIRPORT")
+    hub.tick(service.WORDS_AFTER_LOUD_S)
+    n = len(hub.sns.sent)
+    for k in range(120):
+        raw(hub, f"UPDATE incidents SET status = '{'queued' if k % 5 else 'active'}'")
+        hub.tick(1)
+    assert len([1 for _, p, _ in hub.sns.sent[n:] if p["sizeup"]["kind"] == "aircraft"]) <= 2
+
+
+def test_an_alert_level_2_still_says_nobody_is_sent_until_somebody_is(hub):
+    hub.phone()
+    watch(hub)(DECLARED.replace("level 1", "level 2"))
+    hub.tick()
+    mine = [i for i, (_, p, _) in enumerate(hub.sns.sent) if p["sizeup"]["kind"] == "aircraft"]
+    title, body = alert_of(hub, mine[0])
+    assert title == "Airport alert level 2 (full emergency)" and body.endswith("not dispatched")
+    raw(hub, "UPDATE incidents SET status = 'active'")
+    hub.tick(service.WORDS_AFTER_LOUD_S)
+    last = [p for _, p, _ in hub.sns.sent if p["sizeup"]["kind"] == "aircraft"][-1]
+    assert "not dispatched" not in last["aps"]["alert"]["body"] and "sound" not in last["aps"]
+
+
+def test_an_airport_alerts_movement_and_chatter_send_nothing_and_its_news_not_often(hub):
+    hub.phone()
+    r = airport(hub, snippets=[said(hub, 1, "We have a flap failure")], aircraft=[plane()])
+    hub.tick()
+    for n in range(40):                                  # ten minutes of positions and of ordinary talk
+        hub.cad.airport_alerts.update_id(r["id"], aircraft=[plane(dist=n / 10, alt=1000 + n, phase="near")])
+        add(hub, r, snippets=[said(hub, 100 + n, f"turn left heading {n}", hits=[], context=True)])
+        hub.tick(15)
+    assert len(hub.sns.sent) == 1
+    add(hub, r, snippets=[said(hub, 200, "Our left engine is out too")])
+    hub.tick()
+    assert "Our left engine is out too" in alert_of(hub)[1] and "3.9 NM" in alert_of(hub)[1]
+    for n in range(60):                                  # a minute of news every second: one more
+        add(hub, r, snippets=[said(hub, 300 + n, f"smoke in the cabin {n}")])
+        hub.tick()
+    assert len(hub.sns.sent) == 3 and "smoke in the cabin 59" in alert_of(hub)[1]
+    for n in range(180):
+        add(hub, r, snippets=[said(hub, 400 + n, f"fuel remaining {n}")])
+        hub.tick(20)
+    assert len(hub.sns.sent) == 1 + service.MAX_WORDS and sounds(hub).count(True) == 1
+    # words are used up: another level and a call being run still go
+    for level, title in ((2, "Airport alert level 2 (full emergency)"), (1, "Airport alert level 1 (local standby)")):
+        hub.cad.airport_alerts.update_id(r["id"], data={"alert_level": {"level": level}})
+        hub.tick()
+        assert alert_of(hub)[0] == title and "not dispatched" in alert_of(hub)[1]
+    hub.call(type="AIRPORT")                             # (not linked to it: somebody is sent all the same)
+    raw(hub, "UPDATE incidents SET status = 'active'")
+    hub.tick(service.WORDS_EVERY_S)
+    last = [p for _, p, _ in hub.sns.sent if p["sizeup"]["kind"] == "aircraft"][-1]
+    assert "not dispatched" not in last["aps"]["alert"]["body"] and "sound" not in last["aps"]
+    hub.cad.airport_alerts.end_id(r["id"], "ADS-B: landed at HPN")
+    hub.tick()
+    assert alert_of(hub)[1].startswith("Aircraft landed ") and sounds(hub).count(True) == 2      # (the call's own)
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_an_airport_alert_from_before_this_release_is_not_sent_again_at_the_restart(hub, over):
+    hub.phone()
+    r = airport(hub, snippets=[said(hub, 1, "We have a flap failure")], aircraft=[plane()])
+    squawk(hub)
+    hub.tick()
+    if over:
+        hub.cad.airport_alerts.end_id(r["id"], "ADS-B: landed at HPN")
+        hub.cad.alarms.aircraft_cleared({"hex": "a00000"}, 1, "no longer reported", push=False)
+        hub.tick(service.QUIET_AFTER_LOUD_S)
+    n = len(hub.sns.sent)
+    assert n == (4 if over else 2)
+    # as the release before left its database: its own words, and no such columns
+    hub.svc.store.run("UPDATE push_alerts SET title = 'Airport pre-alert', body = 'HPN · not dispatched'")
+    for c in ("matter", "matter_at", "words"):
+        hub.svc.store.run(f"ALTER TABLE push_alerts DROP COLUMN {c}")
+    hub.svc.store.close()
+    hub.svc = hub.make()
+    for _ in range(3):
+        hub.tick(service.WORDS_AFTER_LOUD_S)
+    assert len(hub.sns.sent) == n
+    if not over:                                         # and from then on as any other
+        add(hub, r, snippets=[said(hub, 2, "Our left engine is out too")])
+        hub.tick(service.WORDS_EVERY_S)
+        hub.cad.airport_alerts.end_id(r["id"], "ADS-B: left the area (41 NM out)")
+        hub.tick(service.QUIET_AFTER_LOUD_S)
+        assert "Our left engine is out too" in alert_of(hub, -2)[1]
+        assert alert_of(hub)[1].startswith("Left the area ") and sounds(hub) == [True, True, False, False]
+
+
+def test_an_airport_alert_ended_during_the_restart_is_told_once(hub):
+    hub.phone()
+    r = airport(hub, snippets=[said(hub, 1, "We have a flap failure")])
+    hub.tick()
+    hub.svc.store.run("UPDATE push_alerts SET title = 'Airport pre-alert', body = 'HPN · not dispatched', matter = ''")
+    hub.cad.airport_alerts.end_id(r["id"], "ADS-B: landed at HPN")
+    hub.svc.store.close()
+    hub.svc = hub.make()
+    for _ in range(3):
+        hub.tick(5)
+    assert len(hub.sns.sent) == 2 and alert_of(hub)[1].startswith("Aircraft landed ")
+
+
+@pytest.mark.parametrize("status,note,heard,says", [
+    ("ended", "60 Control: alert level 1 canceled, the aircraft is on the ground safely", "", "Aircraft landed"),
+    ("ended", "60 Control: cancel the alert, the aircraft has not landed", "", "Alert canceled"),
+    ("ended", "60 Control: cancel the alert", "cancel the alert, the plane landed without incident", "Aircraft landed"),
+    ("ended", "60 Control: cancel the alert", "Example Hose is on scene, the plane landed safely", "Alert canceled"),
+    ("ended", "ADS-B: left the area (41 NM out)", "", "Left the area"),
+    ("ended", "ADS-B: squawk ended (now 1200)", "", "Emergency cleared"),
+    ("ended", "ADS-B: no longer reported", "", "Signal lost"),
+    ("ended", "re-heard: no alert level in it", "", "Not an alert"),
+    ("ended", "Jordan Sample said so", "", "Ended"),
+    ("dismissed", "Jordan Sample: a sales flight", "", "Dismissed"),
+    ("dismissed", "ADS-B: landed, says Jordan", "", "Dismissed"),
+    ("expired", "", "", "Expired"),
+    ("accepted", "", "", "Now a call")])
+def test_how_an_airport_alert_ended_in_fixed_words(status, note, heard, says):
+    at = datetime(2026, 1, 2, 17, 22, tzinfo=TZ).timestamp()
+    r = {"status": status, "note": note, "outcome_at": at, "title": "", "data": {"snippets": [{"text": heard}] if heard else []}}
+    assert sources.how_ended(r) == f"{says} 17:22"
+
+
+OURS = ["Citation", "C68A", "N1EX"]
+
+
+@pytest.mark.parametrize("text", [
+    "the aircraft landed without incident, alert level 1 canceled", "alert canceled, the Citation landed safely",
+    "cancel the alert the plane is safely on the ground", "alert canceled, it's down safely",
+    "they have now landed safely, cancel the alert", "the aircraft has landed without incident at HPN alert canceled",
+    "alert is no longer needed, N1EX is down safely", "alert level one canceled, the aircraft landed",
+    "alert canceled, aircraft is on the ground", "alert canceled, N1EX has landed", "the plane's on the ground, cancel the alert"])
+def test_the_alerts_own_aircraft_down_at_the_airport_is_a_landing(text):
+    assert airport_watch.landed(text, OURS)
+
+
+@pytest.mark.parametrize("text", [
+    "the aircraft has not landed", "the aircraft hasn't landed yet", "the aircraft will be landing in five minutes",
+    "the aircraft is about to land", "it will have landed by then", "cancel once the aircraft is on the ground",
+    "not down safely yet", "the other aircraft landed without incident", "another plane landed safely, ours diverted",
+    "the traffic ahead has landed", "the King Air landed safely", "N2EX landed without incident",
+    "units on the ground are clearing", "Example Air 1234 landed without incident", "helicopter has landed at the hospital",
+    "crew is on the ground safe, plane went into the trees", "car 9901 is on the ground", "the engine is on the ground",
+    "fuel is on the ground", "the last plane landed", "the next aircraft landed", "the earlier plane landed",
+    "one of the two aircraft landed", "has the aircraft landed?", "has the aircraft landed", "car 9901 has the aircraft landed",
+    "is the aircraft on the ground", "the aircraft landed?", "confirm the aircraft landed",
+    "unable to confirm the aircraft landed", "unknown whether the aircraft landed",
+    "waiting for confirmation the plane landed", "advise the minute the aircraft landed", "negative, aircraft on the ground",
+    "the aircraft crash landed", "the aircraft landed short of the runway", "the aircraft landed hard, gear collapsed",
+    "the plane landed gear up", "the aircraft landed in the reservoir", "the aircraft landed on 684",
+    "the aircraft has not landed safely", "it will have landed safely by then", "once the aircraft is on the ground safely",
+    "another plane landed safely, ours diverted", "the King Air landed without incident", "the last plane landed safely",
+    "the helicopter landed safely at the hospital", "Example Air 1234 landed safely", "has the aircraft landed safely",
+    "waiting for confirmation the plane landed safely", "negative, aircraft down safely",
+    "the aircraft landed safely in the reservoir",
+    pytest.param("the aircraft landed without incident on 684", marks=pytest.mark.xfail(     # (with a cancel before it)
+        reason="airport_watch.landed (#1471)", strict=False)),
+    "the plane is on the ground safely and on fire",
+    "the earlier plane landed safely", "one of the two aircraft landed without incident", "the aircraft landed safely?",
+    "the aircraft landed without incident short of the runway", "the plane landed safely gear up",
+    "N2EX is on the ground", "will advise when the aircraft is on the ground",
+    "the aircraft landed at another field", "the plane is on the ground and on fire", "the plane landed, it is on fire"])
+def test_any_doubt_is_no_landing(text):
+    for said in (text, f"alert canceled, {text}", f"alert canceled {text}"):
+        assert not airport_watch.landed(said, OURS), said
+
+
+@pytest.mark.parametrize("after", ["", ", the aircraft landed"])
+@pytest.mark.parametrize("text", ["alert canceled by mistake", "the airport alert was canceled in error"])
+def test_a_cancel_taken_back_ends_nothing(text, after):
+    assert not airport_watch.canceled(text + after, OURS) and not airport_watch.landed(text + after, OURS)
+
+
+def test_a_dismissed_airport_alert_names_nobody_and_no_reason(hub):
+    hub.phone()
+    r = airport(hub, snippets=[said(hub, 1, "We have a flap failure")], aircraft=[plane()])
+    hub.tick()
+    hub.cad.airport_alerts.dismiss(r["id"], {"operator": "Jordan Sample", "reason": "a sales flight"})
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    title, body = alert_of(hub)
+    assert title == "Ended: Airport pre-alert" and re.fullmatch(r"Dismissed \d\d:\d\d · go-around · flaps · N1EX \(C172\)", body)
+    assert "Jordan" not in json.dumps(hub.sns.sent) and "sales" not in json.dumps(hub.sns.sent)
+
+
+def test_words_do_not_take_the_place_of_a_sound_but_a_level_and_the_end_do(hub):
+    hub.phone()
+    radio = watch(hub)
+    radio(DECLARED)
+    hub.tick()
+    radio("60 Control to all units, alert level 1, HPN airport, Citation, 40 souls on board")
+    for _ in range(9):
+        hub.tick(30)
+    assert len(hub.sns.sent) == 1
+    hub.tick(30)
+    assert len(hub.sns.sent) == 2 and "40 souls" in alert_of(hub)[1]
+    radio("Car 9901, upgrade to an alert level 2 for the aircraft at the airport")
+    hub.tick()
+    mine = [p for _, p, _ in hub.sns.sent if p["sizeup"]["kind"] == "aircraft"]
+    assert len(mine) == 3 and "sound" in mine[-1]["aps"] and "level 2" in mine[-1]["aps"]["alert"]["title"]
+    radio("Car 9901, downgrade to an alert level 1 for the aircraft at the airport")
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    assert alert_of(hub)[0] == "Airport alert level 1 (local standby)"
+    radio("alert level 1 canceled at the airport, the aircraft landed safely")
+    hub.tick()
+    assert alert_of(hub)[0].startswith("Ended: ") and alert_of(hub)[1].startswith("Aircraft landed ")
+
+
+def test_a_level_heard_wrong_is_not_quoted_against_the_corrected_one(hub):
+    hub.phone()
+    w = hub.cad.airport_watch
+    hub.cad.sources.poke = lambda why: None
+    t = {"id": "r1", "channel": "Example Fire", "talkgroup": 301, "start": hub.clock.t}
+    w.heard_radio({**t, "text": "Car 9901, declaring an alert level 3 for a Citation, runway 16"})
+    hub.tick()
+    assert alert_of(hub, 0)[0].startswith("Airport alert level 3") or alert_of(hub)[0].startswith("Airport alert level 3")
+    w.heard_radio({**t, "text": "Car 9901, declaring an alert level 1 for a Citation, runway 16"})
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    title, body = [tuple(p["aps"]["alert"].values()) for _, p, _ in hub.sns.sent if p["sizeup"]["kind"] == "aircraft"][-1]
+    assert title.startswith("Airport alert level 1") and "level 3" not in body and body.startswith("Citation · RWY 16")
+
+
+@pytest.mark.parametrize("title,level,shown", [
+    ("HPN ATC: go-around · flaps · N2EX (BE20)", None, "N2EX"), ("HPN ATC: go-around · flaps", None, None),
+    ("HPN Alert 1 · standby · King Air", {"level": 1, "type": "King Air"}, "N2EX"),
+    ("HPN Alert 1 · standby · Falcon", {"level": 1, "type": "Falcon"}, None)])
+def test_only_the_aircraft_the_title_is_about(hub, title, level, shown):
+    hub.phone()
+    r = airport(hub, title=title, aircraft=[plane(), plane(callsign="N2EX", hex="a00002", type="BE20", dist=9.9)])
+    if level:
+        hub.cad.airport_alerts.update_id(r["id"], data={"alert_level": level})
+    hub.tick()
+    body = alert_of(hub)[1]
+    assert "N1EX" not in body and "3.1 NM" not in body
+    assert ("N2EX (BE20) · 9.9 NM" in body) if shown else "NM" not in body
+
+
+BAD = {"no snippet": '{"snippets": [null]}', "a word": '{"snippets": ["x"]}', "snippets": '{"snippets": {"a": 1}}',
+       "aircraft": '{"aircraft": [null]}', "match": '{"aircraft": [{"callsign": "N1EX", "hex": "a", "match": "x"}]}',
+       "location": '{"location": "x"}', "basis": '{"location": {"basis": 5}}', "level": '{"alert_level": {"level": "x"}}',
+       "a number": '{"alert_level": 2}', "json": '{"snippets": [', "a list": "[1]"}
+
+
+@pytest.mark.parametrize("data", BAD.values(), ids=BAD)
+def test_a_bad_airport_alert_is_still_told_and_costs_no_other(hub, data):
+    hub.phone()
+    bad = airport(hub)
+    raw(hub, "UPDATE airport_alerts SET data = ? WHERE id = ?", (data, bad["id"]))
+    airport(hub, subject="other", title="HPN ATC: go-around · gear · N3EX")
+    mayday(hub)
+    hub.tick()
+    got = {p["sizeup"]["id"]: p["aps"]["alert"] for _, p, _ in hub.sns.sent}
+    assert got[f"aircraft:{bad['id']}"] == {"title": "Airport pre-alert", "body": "HPN · not dispatched"}
+    assert len(got) == 3 and any("gear" in x["body"] for x in got.values()) and any("MAYDAY" in x["title"] for x in got.values())
+    row = hub.svc.health_row()
+    assert row["state"] == "error" and f"airport {bad['id']}:" in row["why"]
+    hub.tick()
+    assert len(hub.sns.sent) == 3 and sum("not read" in x for x in hub.logs) == 1
+    hub.cad.airport_alerts.store.db.execute("UPDATE airport_alerts SET status = 'ended', outcome_at = ? WHERE id = ?",
+                                            (hub.clock.t, bad["id"]))
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    assert alert_of(hub)[0] == "Ended: Airport pre-alert"
+
+
+@pytest.mark.parametrize("column", ["keywords", "spans", "named", "at", "updated_at", "late", "ack_at", "drill", "end"])
+@pytest.mark.parametrize("words", [True, False], ids=("mayday", "button"))
+def test_an_unreadable_mayday_or_button_still_sounds(hub, column, words):
+    hub.phone()
+    (mayday if words else button)(hub)
+    raw(hub, f"UPDATE alarms SET {column} = 'zz'")
+    hub.tick()
+    (_, p, _), = hub.sns.sent
+    title = p["aps"]["alert"]["title"]
+    assert "sound" in p["aps"] and p["aps"]["interruption-level"] == "critical"
+    if column in ("keywords", "late") or column == "at" and words:
+        assert (title, p["aps"]["alert"]["body"]) == ("Radio emergency", "See the app")
+    else:
+        assert title == ("MAYDAY · Emergency button" if words else "Emergency button")
+    if column not in ("spans", "named", "end") and (words or column != "at"):       # (these its words don't need)
+        assert "not read: alarm" in hub.svc.health_row()["why"]
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    hub.tick()
+    assert len(hub.sns.sent) == 1 and sum("push decision" in x or "not read" in x for x in hub.logs) <= 2
+    raw(hub, "UPDATE alarms SET clear_at = ?", (hub.clock.t,))
+    hub.tick()
+    assert titles(hub)[1:] == [f"All clear: {title}"] and sounds(hub) == [True, False]
+
+
+@pytest.mark.parametrize("column", ["created_at", "level", "clear_at"])
+def test_a_mayday_without_a_readable_time_or_state_is_in_health(hub, column):
+    hub.phone()
+    mayday(hub)
+    raw(hub, f"UPDATE alarms SET {column} = 'zz'")
+    mayday(hub, id="t2", start=hub.clock.t + 400, end=hub.clock.t + 403, radio_id="2")
+    hub.tick()
+    assert sounds(hub) == [True] and "not read: alarm" in hub.svc.health_row()["why"]
+
+
+def test_an_unreadable_one_known_to_be_somebody_elses_stays_quiet(hub, monkeypatch):
+    hub.phone()
+    decides(hub, monkeypatch, lambda alarm: False)
+    button(hub)
+    raw(hub, "UPDATE alarms SET updated_at = 'zz', late = 'zz'")
+    hub.tick()
+    assert hub.sns.sent == [] and "not read: alarm" in hub.svc.health_row()["why"]
+
+
+def test_an_unreadable_notice_stays_one(hub):
+    hub.phone()
+    mayday(hub)
+    raw(hub, "UPDATE alarms SET keywords = 'zz', level = 'notice'")
+    hub.tick()
+    assert hub.sns.sent == []
+
+
+def test_the_landing_rule_is_given_the_aircrafts_callsign(hub, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sources.airport_watch, "landed", lambda text, ours=(): seen.append(list(ours)) or False)
+    r = airport(hub)
+    raw(hub, "UPDATE airport_alerts SET status = 'ended', note = '60 Control: canceled', outcome_at = ?, data = ? WHERE id = ?",
+        (hub.clock.t, json.dumps({"aircraft": [{"callsign": "N1EX", "spoken": "one echo xray", "type": "C68A"}],
+                                  "snippets": [{"text": "N1EX is down safely", "hits": ["x"]}]}), r["id"]))
+    sources.airport(hub.cad, hub.clock.t, 0)
+    assert seen and {"N1EX", "one echo xray", "C68A"} <= set(seen[0])
+
+
+@pytest.mark.parametrize("data", ['{"alert_level": {"level": 2}, "aircraft": [null]}', "{"])
+def test_a_level_that_can_be_read_is_said_when_the_rest_cannot(hub, data):
+    hub.phone()
+    r = airport(hub, title="HPN Alert 2 · Citation")
+    raw(hub, "UPDATE airport_alerts SET data = ? WHERE id = ?", (data, r["id"]))
+    hub.tick()
+    assert alert_of(hub) == ("Airport alert level 2 (full emergency)", "HPN · not dispatched")
+
+
+def test_a_level_is_told_when_the_departments_list_cannot_be_read(hub, monkeypatch):
+    hub.phone()
+    watch(hub)(DECLARED)
+
+    def broken(*a, **kw):
+        raise KeyError("x")
+    monkeypatch.setattr(hub.cad.lists, "name_if_any", broken)
+    hub.tick()
+    assert alert_of(hub) == ("Airport alert level 1", "HPN · not dispatched") and sounds(hub) == [True]
+    assert "not read: airport" in hub.svc.health_row()["why"]
+
+
+@pytest.mark.parametrize("why", ["not_ours", "over"])
+def test_one_that_turns_bad_after_it_was_held_back_is_not_told(hub, monkeypatch, why):
+    if why == "not_ours":
+        decides(hub, monkeypatch, lambda alarm: False)
+    hub.phone()
+    button(hub)
+    if why == "over":
+        raw(hub, "UPDATE alarms SET clear_at = ?", (hub.clock.t,))
+    hub.tick()
+    assert hub.svc.store.one("SELECT skipped FROM push_alerts")["skipped"] == why
+    monkeypatch.undo()
+    raw(hub, "UPDATE alarms SET keywords = 'zz'")
+    hub.tick()
+    hub.tick()
+    assert hub.sns.sent == []
+
+
+def test_a_mayday_seen_while_the_database_is_busy_is_told_once_in_full(hub, monkeypatch):
+    hub.phone()
+    mayday(hub)
+    real, tries = sources._units, []
+
+    def busy(cad, a):
+        tries.append(1)
+        if len(tries) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(cad, a)
+    monkeypatch.setattr(sources, "_units", busy)
+    hub.tick()
+    assert hub.sns.sent == []
+    for _ in range(5):
+        hub.tick()
+    assert titles(hub) == ["MAYDAY · Emergency button"] and sounds(hub) == [True]
+
+
+@pytest.mark.parametrize("data", ['{"alert_level": {"level": 1}, "aircraft": [null]}', "{"])
+def test_one_that_turns_bad_leaves_the_better_words_but_for_another_level_or_its_end(hub, data):
+    hub.phone()
+    watch(hub)(DECLARED)
+    hub.tick()
+    told = alert_of(hub)
+    raw(hub, "UPDATE airport_alerts SET data = ?", (data,))
+    for s in (1, service.WORDS_AFTER_LOUD_S, service.WORDS_EVERY_S):
+        hub.tick(s)
+    assert len(hub.sns.sent) == 1 and "not read: airport" in hub.svc.health_row()["why"]
+    assert tuple(hub.svc.store.one("SELECT title, body FROM push_alerts WHERE kind = 'aircraft'").values()) == told
+    raw(hub, "UPDATE airport_alerts SET data = ?", ('{"alert_level": {"level": 3}, "aircraft": [null]}',))
+    hub.tick()
+    assert alert_of(hub)[0].startswith("Airport alert level 3") and len(hub.sns.sent) == 2
+    raw(hub, "UPDATE airport_alerts SET status = 'ended', outcome_at = ?", (hub.clock.t,))
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    assert alert_of(hub)[0].startswith("Ended: Airport alert level 3")
+
+
+def test_a_mayday_that_turns_bad_leaves_the_better_words_but_for_acknowledged_and_the_all_clear(hub):
+    hub.phone()
+    mayday(hub)
+    hub.tick()
+    raw(hub, "UPDATE alarms SET keywords = 'zz', updated_at = updated_at + 1")
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    hub.tick()
+    assert len(hub.sns.sent) == 1
+    raw(hub, "UPDATE alarms SET ack_at = ?", (hub.clock.t,))
+    hub.tick()
+    raw(hub, "UPDATE alarms SET clear_at = ?", (hub.clock.t,))
+    hub.tick()
+    assert titles(hub) == ["MAYDAY · Emergency button", "Acknowledged: Radio emergency", "All clear: Radio emergency"]
+
+
+def test_a_bad_row_is_in_health_once_and_hides_nothing_after_it(hub):
+    hub.phone()
+    r = airport(hub)
+    raw(hub, "UPDATE airport_alerts SET data = '{' WHERE id = ?", (r["id"],))
+    hub.tick()
+    assert f"not read: airport {r['id']}" in hub.svc.health_row()["why"]
+    hub.svc._fail("something else")
+    for _ in range(5):
+        hub.tick()
+    assert "something else" in hub.svc.health_row()["why"]
+    other = airport(hub, subject="other")
+    raw(hub, "UPDATE airport_alerts SET data = '{' WHERE id = ?", (other["id"],))
+    hub.tick()
+    assert f"not read: airport {other['id']}: " in hub.svc.health_row()["why"]
+    assert sum("not read" in x for x in hub.logs) == 2
+
+
+def test_a_lone_surrogate_heard_costs_nothing(hub):
+    hub.phone()
+    r = airport(hub)
+    raw(hub, "UPDATE airport_alerts SET data = ? WHERE id = ?",
+        (r'{"snippets": [{"text": "flap \ud800 failure", "hits": ["x"]}]}', r["id"]))
+    hub.tick()
+    assert "“flap failure”" in alert_of(hub)[1] and "not read" not in hub.svc.health_row()["why"]
+
+
+@pytest.mark.parametrize("column", ["ack_at", "created_at"])
+def test_a_bad_squawk_never_costs_a_mayday(hub, column):
+    hub.phone()
+    squawk(hub)
+    raw(hub, "UPDATE alarms SET ack_at = ?, ack_by = 'ADS-B: no longer reported'", (hub.clock.t,))
+    raw(hub, f"UPDATE alarms SET {column} = 'zz'")
+    mayday(hub)
+    hub.tick()
+    assert [t for t in titles(hub) if "MAYDAY" in t] and "not read" in hub.svc.health_row()["why"]
+    if column == "ack_at":                               # and is told in fewer words itself
+        told = [a for a in sources.alarms(hub.cad, hub.clock.t, 0) if a.kind == "aircraft"]
+        assert [(a.title, a.body) for a in told] == [("Aircraft emergency ended", "General emergency")]
+
+
+@pytest.mark.parametrize("text", ["we have smoke in the cabin and " * 12, "é日本🔥 " * 60, "🔥" * 400, 'say "again" \\ \n\t ' * 40,
+                                  "\x00\u202e broken " * 30], ids=("words", "accents", "one word", "escapes", "broken"))
+def test_a_long_airport_alert_fits(hub, text):
+    from sizeup.push import payload
+    hub.phone()
+    airport(hub, title="HPN ATC: " + text, snippets=[said(hub, n, text) for n in range(3)],
+            aircraft=[plane(callsign="N1EX" * 20, type=text[:80])], location={"lat": 41.0, "lon": -73.7, "basis": text})
+    hub.tick()
+    title, body = alert_of(hub)
+    assert len(title) <= sources.TITLE_MAX and len(body) <= sources.BODY_MAX and "not dispatched" in body and "“" in body
+    assert len(json.dumps(hub.sns.sent[0][1], ensure_ascii=False).encode()) <= payload.APNS_MAX / 2
+
+
+def test_the_countys_event_type_is_not_told_as_heard(hub):
+    hub.phone()
+    hub.cad.airport_watch.standby("Example CAD", "7", "Example CAD: AIRPORT ALERT 1", hub.clock.t, push=False)
+    hub.tick()
+    assert hub.sns.sent == []
+    watch(hub)(DECLARED)
+    hub.tick()
+    assert DECLARED in alert_of(hub)[1] and "Example CAD" not in alert_of(hub)[1]
+
+
+def test_a_squawk_says_what_ntfy_says_and_how_it_ended(hub):
+    hub.phone()
+    ev = {"hex": "a00000", "code": "7700", "at": hub.clock.t, "callsign": "N1EX", "type": "C172", "alt": 1500,
+          "where": "3 NM NE of HPN", "phase": "arriving", "runway": "16", "meaning": "squawk 7700 (emergency)"}
+    aid = hub.cad.alarms.on_aircraft(ev, push=False)
+    hub.tick()
+    hub.cad.alarms.aircraft_cleared(ev, aid, "squawk ended (now 1200)", push=False)
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    at = datetime.fromtimestamp(hub.clock.t, TZ).strftime("%H:%M")
+    line = "N1EX, C172 · squawk 7700 (emergency) · 1,500 ft · 3 NM NE of HPN · arriving HPN · RWY 16 · via ADS-B. Public ADS-B data, not official."
+    assert alert_of(hub, 0) == ("Aircraft emergency near HPN", line)
+    assert alert_of(hub)[0] == "Aircraft emergency ended"
+    assert alert_of(hub)[1].startswith(f"Emergency cleared {at} · N1EX, C172 · squawk 7700 (emergency)")
 
 
 def test_an_alert_level_declared_later_sounds(hub):
@@ -727,7 +1300,7 @@ def test_an_alert_level_declared_later_sounds(hub):
     hub.cad.airport_alerts.update_id(r["id"], data={"alert_level": {"level": 2}})
     hub.cad.airport_alerts.repush(r["id"])
     hub.tick()
-    assert titles(hub)[-1] == "Airport alert level 2" and sounds(hub) == [True, True]
+    assert titles(hub)[-1] == "Airport alert level 2 (full emergency)" and sounds(hub) == [True, True]
 
 
 def mayday(hub, **kw):

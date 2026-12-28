@@ -134,6 +134,19 @@ def test_a_rig_answering_the_console_gives_its_status_as_today(tmp_path):
     assert hints(c) == [("E91", "RS")]
 
 
+@pytest.mark.parametrize("voice", ["", "console", "unsure"])
+def test_a_marked_row_never_makes_a_status_whatever_its_words(tmp_path, voice):
+    """The mark alone decides (consider): also for words the rule would never mark, e.g. a wording added later."""
+    c, clock, _inc = setup(tmp_path)
+    c.record_traffic(console(c, clock))
+    c.record_traffic(turn(c, clock, 1, "Go ahead", rig="E91"))
+    assert hints(c) == []
+    with c.store.tx() as db:
+        db.execute("UPDATE radio_traffic SET text = 'Engine 91 on location', voice = ? WHERE id = ?", (voice, row(c, 1)["id"]))
+    c.hints.consider(row(c, 1)["id"])
+    assert hints(c) == ([] if voice else [("E91", "OL")])
+
+
 @pytest.mark.parametrize("change", ["opens the call", "not after the console", "emergency", "another talkgroup"])
 def test_the_rig_is_believed_otherwise(tmp_path, change):
     c, clock, _inc = setup(tmp_path)

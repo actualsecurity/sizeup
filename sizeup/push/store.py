@@ -6,6 +6,8 @@ an older release never reads them.
     push_choices   a person's level per kind (only the ones they set)
     push_alerts    every alert composed, sent or not: what stops a second sound after a restart or a hand-off
     push_outbox    one row per alert and phone, updated in place when the alert changes
+    push_sends     with `alert_times` (#1431): one row per send SNS took or may have taken, 2 days
+    push_times     ... and how long one took to reach a phone, 30 days: nobody and no call named
 
 hub.sqlite is replicated, and writes go through the fence (sizeup/fence.py): a task that is not the leader refuses."""
 from __future__ import annotations
@@ -44,10 +46,30 @@ SCHEMA = (
   device_id TEXT NOT NULL, call TEXT NOT NULL, level INTEGER NOT NULL, step INTEGER NOT NULL, sound_at REAL NOT NULL,
   rev INTEGER NOT NULL, push_id TEXT NOT NULL, loud_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (device_id, call))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
+    # sent_at: as the payload said; kept: the id of its row in push_times once a phone has reported it, the ONLY link
+    # between a kept time and a phone or an alert, gone with this row
+    """CREATE TABLE IF NOT EXISTS push_sends (
+  device_id TEXT NOT NULL, push_id TEXT NOT NULL, rev INTEGER NOT NULL, sent_at REAL NOT NULL, kind TEXT NOT NULL,
+  level TEXT NOT NULL, drill INTEGER NOT NULL, test INTEGER NOT NULL, kept INTEGER,
+  PRIMARY KEY (device_id, push_id, rev, sent_at))""",
+    # Nothing here names a person, a phone or a call, and no column is one to match them by: only the UTC day of the send
+    # (its midnight; on a quiet day, or with a rare app version, who or which call can still be inferred, section 4.3),
+    # and an id of chance, so that rows don't even lie in the order they came. received_s, delivered_s: seconds after the
+    # send, null: not told
+    """CREATE TABLE IF NOT EXISTS push_times (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, level TEXT NOT NULL, app_version TEXT NOT NULL, day INTEGER NOT NULL,
+  received_s REAL, delivered_s REAL)""",
+    "CREATE INDEX IF NOT EXISTS push_times_day ON push_times (day)",
+    "CREATE INDEX IF NOT EXISTS push_sends_at ON push_sends (sent_at)",
 )
 # columns added since a table was first made: (table, column, its declaration), added before the first write
 # push_given.loud_at: when a send with a sound was last made to the phone (accepted, or not known), 0: never
-ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),)
+# push_alerts.matter, matter_at: what an alert whose words move all the time was last sent for (sources.py Alert.matter)
+# and when; '': an alert of another kind, or one from a release before this. words: how many sends were only that
+ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),
+         ("push_alerts", "matter", "TEXT NOT NULL DEFAULT ''"),
+         ("push_alerts", "matter_at", "REAL NOT NULL DEFAULT 0"),
+         ("push_alerts", "words", "INTEGER NOT NULL DEFAULT 0"))
 
 
 class Store:
@@ -73,17 +95,15 @@ class Store:
             self._db = _connect(self.path)
         if self._may_write is not None:
             self._db.may_write = self._may_write                # type: ignore[attr-defined]
-        if not self._made:
-            if create:
-                for stmt in SCHEMA:
-                    self._db.execute(stmt)
-                self._made = True
-            elif self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'push_outbox'").fetchone():
-                self._made = True
-            else:
-                return None
-        if create and not self._added:
+        if create and not self._added:       # (a read having found an older release's tables never stands for this)
+            for stmt in SCHEMA:
+                self._db.execute(stmt)
             self._add_columns()
+            self._made = True
+        elif not self._made:
+            if not self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'push_outbox'").fetchone():
+                return None
+            self._made = True
         return self._db
 
     def _add_columns(self) -> None:
@@ -91,6 +111,10 @@ class Store:
             if column not in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         self._added = True
+
+    def has(self, table: str) -> bool:
+        """Is that table there yet (one added since the file was made waits for the next write)? Creates nothing."""
+        return bool(self.q("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)))
 
     def q(self, sql: str, args=()) -> list[dict]:
         with self._lock:
@@ -109,20 +133,30 @@ class Store:
         with self._lock:
             return self._conn(True).execute(sql, args).rowcount
 
-    def run_briefly(self, sql: str, args=(), wait_s: float = 0.2) -> None:
-        """run, for a shutdown: waits wait_s at most for this process and for another's lock, else raises."""
+    @contextmanager
+    def briefly(self, wait_s: float = 0.2):
+        """locked, for what may give up: waits wait_s at most for this process (else TimeoutError) and for another's
+        lock on the file (else sqlite3.OperationalError)."""
         if not self._lock.acquire(timeout=wait_s):
             raise TimeoutError("push: the store is busy")
         try:
-            db = self._conn(True)
-            usual = db.execute("PRAGMA busy_timeout").fetchone()[0]
-            db.execute(f"PRAGMA busy_timeout = {int(wait_s * 1000)}")
+            self._conn(False)                      # (opens the file if it is there; creates nothing)
+            db, usual = self._db, None
+            if db is not None:
+                usual = db.execute("PRAGMA busy_timeout").fetchone()[0]
+                db.execute(f"PRAGMA busy_timeout = {int(wait_s * 1000)}")
             try:
-                db.execute(sql, args)
+                yield self
             finally:
-                db.execute(f"PRAGMA busy_timeout = {int(usual)}")
+                if usual is not None:
+                    db.execute(f"PRAGMA busy_timeout = {int(usual)}")
         finally:
             self._lock.release()
+
+    def run_briefly(self, sql: str, args=(), wait_s: float = 0.2) -> int:
+        """run, inside briefly(): for a shutdown, and whatever nothing may wait for."""
+        with self.briefly(wait_s):
+            return self.run(sql, args)
 
     @contextmanager
     def locked(self):
