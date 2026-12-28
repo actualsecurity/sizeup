@@ -3,12 +3,14 @@ belongs to (the addressee, lists, the talker), and a heard status never leaving 
 times and IDs are invented."""
 
 import re
+import time
 
 import pytest
 
 from sizeup.cad.feed import load_cfg
 from sizeup.cad.lists import load
 from sizeup.cad.statushints import Phrases, StatusHints
+from sizeup.cad.statusrepair import repair
 from sizeup.channels import vocabulary_suggestions
 from sizeup.transcribe import build_vocabulary
 from tests.test_dispatch_modes import AutoRig
@@ -346,8 +348,8 @@ def test_an_unknown_radio_never_repairs_is_fine_or_a_clause_final_on_route():
 
 # -- a unit just dispatched: "is running", "responded", "Sixty's responding" (#1483) -------------------------------
 
-def going(text, rig="E61", dispatcher=0, ok=YES, unsure=False):
-    return P.repair(text, rig, None, bool(dispatcher), ok, unsure)[0]
+def going(text, rig="E61", dispatcher=0, ok=YES):
+    return P.repair(text, rig, None, bool(dispatcher), ok)[0]
 
 
 @pytest.mark.parametrize("heard,rig,shown", [
@@ -357,6 +359,8 @@ def going(text, rig="E61", dispatcher=0, ok=YES, unsure=False):
     (". Engine 61 responded, 1412.", "E61", ". Engine 61 responding, 1412."),
     ("60 Control, Rescue 40 responded", "R40", "60 Control, Rescue 40 responding"),
     ("Sixty's responding, Main Street.", "E60", "Engine 60 responding, Main Street."),
+    ("Sixty's responding, North Main Street", "E60", "Engine 60 responding, North Main Street"),
+    ("Engine 61 is running, 14:12.", "E61", "Engine 61 en route, 14:12."),
     ("60's responding", "E60", "Engine 60 responding"),
 ])
 def test_a_unit_just_dispatched_saying_it_goes(heard, rig, shown):
@@ -380,26 +384,13 @@ def test_a_unit_just_dispatched_saying_it_goes(heard, rig, shown):
     ("Is sixty's responding.", "E60"), ("Sixty's responding, is the patient OK", "E60"),
 ])
 def test_the_going_words_otherwise_stay_as_heard(text, rig):
-    assert going(text, rig, unsure=True) == text
+    assert going(text, rig) == text
 
 
 def test_the_going_words_need_the_units_own_radio_and_the_dispatch():
     assert going("Engine 61 responded.", dispatcher=1) == "Engine 61 responded."
     assert going("Engine 61 responded.", ok=lambda code: False) == "Engine 61 responded."
     assert going("Engine 61 responded.", ok=None) == "Engine 61 responded."
-
-
-@pytest.mark.parametrize("text,shown,intent", [
-    ("Rescue 40 was lost.", "Rescue 40 en route.", "enroute"),
-    ("Rescue 40, unloading.", "Rescue 40, on location.", "onscene"),
-])
-def test_the_unsure_words_are_only_ever_asked(text, shown, intent):
-    assert going(text, "R40") == text                                   # the Radio row: as heard
-    assert going(text, "R40", unsure=True) == shown
-    h = StatusHints.__new__(StatusHints)
-    h.phrases = P
-    got = h._read({"text": text, "rig": "R40", "dispatcher": 0}, None, YES)
-    assert {u: (f.intent, who) for u, (f, who) in got.items()} == {"R40": (intent, "unsure")}
 
 
 def test_responded_moves_the_dispatched_unit_and_the_row_stays_put_back(rig):
@@ -412,11 +403,12 @@ def test_responded_moves_the_dispatched_unit_and_the_row_stays_put_back(rig):
     assert rig.cad.store.one("SELECT 1 AS x FROM status_hints WHERE traffic_id = '307-31-call_31-t0'") is None
 
 
-def test_an_unsure_word_waits_for_a_person_and_holds_back_no_sure_one(rig):
-    rig.created(units=("E60", "L31"))
-    rig.radio("307-32-call_32-t0", T0 + 20, "Ladder 31 was lost.", rig="L31", unit="L31")
-    h = rig.cad.store.one("SELECT * FROM status_hints WHERE traffic_id = '307-32-call_32-t0'")
-    assert (h["outcome"], h["who"]) == ("pending", "unsure")
-    assert rig.status("L31") != rig.cad.hints.status_for("enroute")
-    rig.radio("307-33-call_33-t0", T0 + 30, "Ladder 31 responding.", rig="L31", unit="L31")
-    assert rig.status("L31") == rig.cad.hints.status_for("enroute")
+@pytest.mark.parametrize("stutter", ["a" * 2000, "a-" * 1000, "a " * 1000, "a' " * 700, "street" * 330])
+@pytest.mark.parametrize("head", ["Sixty's responding, ", "Engine 60 responded ", "Engine 60 is running "])
+def test_a_long_stutter_is_read_at_once(head, stutter):
+    took = []
+    for k in range(3):
+        t = time.perf_counter()
+        repair(f"{head}{stutter}{k}!x", P.named, P.spoken, "E60", None, False, YES)
+        took.append(time.perf_counter() - t)
+    assert min(took) < 0.05

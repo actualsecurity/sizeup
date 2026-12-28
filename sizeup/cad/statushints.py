@@ -245,7 +245,6 @@ TO_BEFORE = re.compile(r"(?<![\w'])to\s*$", re.I)
 RANK = {"dispatched": 1, "": 1, "enroute": 2, "staging": 2, "onscene": 3, "command": 4}
 NEEDS_CALL = ("onscene", "staging", "command")     # off any call, with no call on the channel: not suggested
 CALLED = "called"          # who: only called before another unit's status: a suggestion, never taken by automation
-UNSURE = "unsure"          # who: words too unsure to act on (statusrepair.py): a suggestion, never taken by automation
 
 
 @dataclass
@@ -320,8 +319,8 @@ class Phrases:
         self._repaired: OrderedDict[tuple, tuple[str, list[dict], tuple[tuple[int, str, bool], ...]]] = OrderedDict()
         self._repaired_lock = threading.Lock()
 
-    def repair(self, text: str, talker: str = "", fine_ok=None, dispatcher: bool = False, going_ok=None,
-               unsure: bool = False) -> tuple[str, list[dict]]:
+    def repair(self, text: str, talker: str = "", fine_ok=None, dispatcher: bool = False, going_ok=None
+               ) -> tuple[str, list[dict]]:
         """The text with misheard status words after our callsigns put back (sizeup/cad/statusrepair.py).
 
         Memoised: every CAD rebuild repairs every radio row of every open event again. The result depends on the
@@ -329,7 +328,7 @@ class Phrases:
         dispatch state): an entry keeps the answers it was made with, in the order asked, and is used only while
         they still give them all (the repair is deterministic, so the same answers replay the same path); otherwise it
         is made again."""
-        key = (text, talker, bool(dispatcher), fine_ok is None, going_ok is None, unsure)
+        key = (text, talker, bool(dispatcher), fine_ok is None, going_ok is None)
         checks = (fine_ok, going_ok)
         with self._repaired_lock:
             hit = self._repaired.get(key)
@@ -345,7 +344,7 @@ class Phrases:
                 asked.append((i, code, said))
                 return said
             return None if checks[i] is None else one
-        fixed, fixes = repair(text, self.named, self.spoken, talker, ask(0), dispatcher, ask(1), unsure)
+        fixed, fixes = repair(text, self.named, self.spoken, talker, ask(0), dispatcher, ask(1))
         with self._repaired_lock:
             self._repaired[key] = (fixed, [dict(x) for x in fixes], tuple(asked))
             self._repaired.move_to_end(key)
@@ -694,7 +693,7 @@ class StatusHints:
         return made
 
     def _read(self, t: dict, fine_ok=None, going_ok=None) -> dict[str, tuple[Found, str]]:
-        """unit code -> (what was said of it, who: named | talker | caller | called | unsure), the last phrase for each unit.
+        """unit code -> (what was said of it, who: named | talker | caller), the last phrase for each unit.
 
         Who gets a status (the radio format is "<addressee>, <who is talking> <status>"):
           60 Control: the units it names right before the status ("Engine 61, be advised Ladder 31 on location": L31);
@@ -709,7 +708,7 @@ class StatusHints:
         disp = bool(t["dispatcher"])
         # the text as shown: its channel's terms put back as it was written (#879),
         # COALESCE(NULLIF(corr_text, ''), text)
-        text, fixes = self.phrases.repair(stt_correct.shown_text(t), talker, fine_ok, disp, going_ok, unsure=True)
+        text, fixes = self.phrases.repair(stt_correct.shown_text(t), talker, fine_ok, disp, going_ok)
         known_other = disp or (bool(rigs) and not talker)
         caller = "" if known_other or talker else self.phrases.caller(text)
         out: dict[str, tuple[Found, str]] = {}
@@ -755,8 +754,6 @@ class StatusHints:
             for f in self.phrases.cleared(text):
                 for u in f.units:
                     out.setdefault(u, (f, "named"))
-        if any(x.get("unsure") for x in fixes):        # alone in its transmission: all of it is unsure
-            out = {u: (f, UNSURE) for u, (f, _) in out.items()}
         return out
 
     def going_ok(self, code: str) -> bool:
@@ -808,8 +805,7 @@ class StatusHints:
         if iid is None and f.intent in NEEDS_CALL:
             return None
         if self.store.one("SELECT 1 FROM status_hints WHERE unit = ? AND status = ? AND outcome = 'pending' "
-                          "AND expires_at > ? AND created_at >= ? AND (who != ? OR ?)",   # an unsure one asked never
-                          (code, status, now, u["status_at"], UNSURE, who == UNSURE)):    # holds back a sure one
+                          "AND expires_at > ? AND created_at >= ?", (code, status, now, u["status_at"])):
             return None                            # already suggested (60 Control repeating it back)
         with self.store.tx() as db:
             db.execute("UPDATE status_hints SET outcome = 'superseded', decided_at = ? WHERE unit = ? AND outcome = 'pending'",
