@@ -108,6 +108,9 @@ SCHEMA = (
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "PRIMARY KEY (person, unit, incident))",
+    # who came to a rig's firehouse from away on a call, and when (#1482): times alone, never a place
+    "CREATE TABLE IF NOT EXISTS responder_follow_came (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
+    "gone INTEGER NOT NULL, at REAL, noted REAL NOT NULL, PRIMARY KEY (person, unit, incident))",
     # cards that have been one call (the made columns: each incident's created_at, so a reused id is not it)
     "CREATE TABLE IF NOT EXISTS responder_linked (card INTEGER NOT NULL, card_made REAL NOT NULL, call INTEGER NOT NULL, "
     "call_made REAL NOT NULL, PRIMARY KEY (card, card_made, call, call_made))",

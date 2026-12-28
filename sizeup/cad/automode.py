@@ -1213,6 +1213,8 @@ class AutoDispatch:
         """A unit's status from the feed's time: only a unit on this incident now, forward only against this
         assignment's own times and its status (H1: never (re)assigns; a late time never undoes a later step)."""
         L = self.store.lists
+        if intent == "enroute" and source == "county":
+            self._county_left(iid, u["id"], t)
 
         def person():                                    # a person's, but for its release after what they did
             return not self.rel.after_person(iid, u["name"], t) if intent == "free" else self._manual(iid, f"unit:{u['name']}")
@@ -1247,6 +1249,27 @@ class AutoDispatch:
                 self.store.dispatch_not_after_status(db, a["id"])
         return self._step(iid, "status", source, f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}", t, unit=u,
                           prev=u["status"], status=code, col=col if fresh else "", ref=ref, event_kind="status")
+
+    def _county_left(self, iid: int, uid: int, t: float) -> None:
+        """A unit already Responding with no en route time (set by hand, the app or the radio): the county's time is
+        kept, and nothing else: no step, no event, no status. Not an earlier trip's time, and never one a person took
+        back by undoing."""
+        u, a = self.store.unit(uid), self._on_here(iid, uid)
+        if a is None or u["incident_id"] != iid or u["status"] != self._code("enroute") or a["enroute_at"] is not None \
+                or a["onscene_at"] is not None:
+            return
+        since = a["dispatched_at"]
+        if since is None:                                # (put on with none: after its last trip, and the call)
+            last = self.store.one("SELECT MAX(cleared_at) AS at FROM assignments WHERE unit_id = ?", (uid,))["at"]
+            since = max(self.store.incident(iid)["created_at"], last or 0)
+        if t < since:
+            return
+        if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND col = 'enroute_at' "
+                          "AND undone_at IS NOT NULL AND made_at >= ?", (iid, uid, since)):
+            return
+        with self.store.tx() as db:
+            db.execute("UPDATE assignments SET enroute_at = ? WHERE id = ?", (t, a["id"]))
+            self.store.dispatch_not_after_status(db, a["id"])
 
     def _close(self, iid: int, t: float | None, op: str, label: str, listed, alone=()) -> None:
         """The county closed it (the head's "close"): closed, COMPLETE, everything on it released, one undo. The units
@@ -1623,6 +1646,25 @@ class AutoDispatch:
                    event_kind="status")
 
     # -- one click: undo -------------------------------------------------------------------------------------------
+
+    def heard_responding(self, cards: set[int], name: str, uid: int) -> bool:
+        """Does the county's report have an en route time for this unit, or has the radio heard it say so?"""
+        for card in cards:
+            a = self._on_here(card, uid)
+            if a is not None and self.store.one(
+                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = 'enroute' AND who IN "
+                    "('talker', 'named') AND outcome != 'dismissed' AND heard_at >= ? AND "
+                    "(incident_id IS NULL OR incident_id = ?)", (uid, a["assigned_at"], card)):
+                return True
+            for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),
+                      *self.store.q("SELECT seen FROM auto_runs WHERE incident_id = ?", (card,))]:
+                seen = json.loads(r["seen"] or "{}")
+                units = [_key(n) for n in seen.get("units") or []]
+                times = {_key(n): v for n, v in (seen.get("unit_times") or {}).items()}
+                mine = times.get(_key(name)) or (seen.get("times") if units == [_key(name)] and not times else None)
+                if (mine or {}).get("responding") is not None:
+                    return True
+        return False
 
     def rig_step(self, iid: int, uid: int, t: float, person: str) -> bool:
         """A phone left with a rig as its radio keyed up (#1482): responding, as the radio's own word would make it, on

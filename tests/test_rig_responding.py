@@ -1,6 +1,7 @@
 """Whose phone is the rig, and responding from it (#1482, the `rig_signs` feature): all of the pick, the phone leaving
 the firehouse and the rig's radio. Invented people and places."""
 import contextlib
+import json
 import threading
 
 import pytest
@@ -421,13 +422,6 @@ def test_only_their_own_no_takes_it_back_and_it_marks_nothing_a_persons(hub, mon
     assert not responding(hub) and not hub.cad.store.q("SELECT * FROM manual_edits WHERE field = 'unit:E60'")
 
 
-def test_another_phone_in_the_rig_is_seen(hub):
-    e60 = uid(hub.cad, "E60")
-    assert not hub.f._another_in("me", e60)
-    hub.cad.rigs._mark_put(str(e60), {"who": "other", "unit": "E60", "counts": True})
-    assert hub.f._another_in("me", e60) and not hub.f._another_in("other", e60)
-
-
 def test_a_yes_alone_shows_no_place_with_the_flag_off_either(tmp_path):
     """A yes given while the rig was out, its en route then taken back: the yes alone shows nothing."""
     hub = tied(tmp_path)
@@ -580,3 +574,307 @@ def test_a_stalled_store_never_holds_the_lock_the_cad_takes(hub, monkeypatch, ke
     stalled.set()
     phone.join(10)
     assert free
+
+
+# -- the second look, again --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("every", [30, 45, 60])
+@pytest.mark.parametrize("part", [0, 1, 2, 3, 4])
+def test_a_key_up_forty_seconds_before_rolling_counts_whenever_the_phone_reports(hub, every, part):
+    """In the house; the rig says so, rolls 40 s later at about 20 mph; the phone reports on its own clock."""
+    answered(hub)
+    start = hub.clock.t + 10
+    roll, said, keyed = start + 200, start + 160, False
+    lat, lon = hub.home
+    t = start + every * part / 5
+    while t < roll + 4 * every:
+        if not keyed and t >= said:
+            hub.clock.t, keyed = said, True
+            key_up(hub, after=0)
+        hub.clock.t = t
+        north = 20 + max(0.0, t - roll) * 9
+        with contextlib.suppress(Exception):
+            hub.cad.rigs.take({"lat": lat + north / 111_000, "lon": lon, "at": t}, DEE, PD)
+        hub.turn()
+        t += every
+    assert responding(hub)
+
+
+@pytest.mark.parametrize("gone", ["keyed up", "en route"])
+def test_who_got_to_the_firehouse_after_the_rig_is_not_it_by_the_radio(hub, gone):
+    answered(hub)
+    at(hub, 900)
+    if gone == "en route":
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+        hub.clock.t += 40
+    else:
+        key_up(hub, after=5)
+    at(hub, 20)
+    if gone == "en route":
+        key_up(hub)                          # from the road
+    leave(hub)
+    assert "E60" not in hub.cad.positions() and not steps(hub)
+
+
+@pytest.mark.parametrize("by", ["county", "radio"])
+def test_not_in_the_rig_keeps_a_responding_the_county_or_radio_has(hub, by):
+    inc = answered(hub)
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    with hub.cad.store.tx() as db:
+        if by == "county":
+            db.execute("UPDATE auto_incidents SET seen = ? WHERE incident_id = ?",
+                       (json.dumps({"units": ["E60"], "unit_times": {"E60": {"responding": hub.clock.t}}}), inc["id"]))
+        else:
+            db.execute("INSERT INTO status_hints (traffic_id, unit, unit_id, status, intent, who, heard_at, created_at, expires_at) "
+                       "VALUES ('t1', 'E60', ?, 'RS', 'enroute', 'talker', ?, 0, 0)",
+                       (uid(hub.cad, "E60"), hub.clock.t))
+    hub.cad.rigs.not_in_rig(DEE, PD)
+    hub.f.tied_out(DEE, "E60")
+    assert responding(hub)
+
+
+def test_a_failed_status_is_not_written_after_not_in_the_rig(hub, monkeypatch):
+    answered(hub)
+    home(hub)
+    key_up(hub)
+    with monkeypatch.context() as m:
+        m.setattr(hub.cad.auto, "_unit_step", lambda *a: 1 / 0)
+        leave(hub)
+    hub.cad.rigs.not_in_rig(DEE, PD)
+    hub.f.tied_out(DEE, "E60")
+    hub.f.turn()
+    assert not responding(hub)
+
+
+def test_a_failed_status_is_given_up_after_three_minutes(hub, monkeypatch):
+    answered(hub)
+    home(hub)
+    key_up(hub)
+    with monkeypatch.context() as m:
+        m.setattr(hub.cad.auto, "_unit_step", lambda *a: 1 / 0)
+        leave(hub)
+    hub.clock.t += 200
+    hub.f.turn()
+    assert not responding(hub)
+
+
+def test_a_yes_is_kept_when_the_rig_goes_out_with_them_far_off(tmp_path):
+    hub = signs(All(tmp_path))
+    hub.yes(hub.cy, "phone-cy")
+    inc = a_call(hub)
+    county(hub, inc, "E60")
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    for north in (20, 20, 400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.f.say(hub.cy, "phone-cy", True)
+    hub.near_call(hub.cy, "phone-cy", 3000)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for north in (3400, 3800):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.turn()
+    assert "E60" in hub.cad.positions()
+
+
+def test_when_both_riders_say_no_the_last_no_takes_it_back(hub, monkeypatch):
+    inc = answered(hub)
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    hub.cad.rigs.not_in_rig(DEE, PD)
+    with monkeypatch.context() as m:
+        m.setattr(hub.f, "_another_in", lambda who, unit: True)
+        hub.f.tied_out(DEE, "E60")
+    assert responding(hub)
+    hub.f.not_in_step("the other rider", uid(hub.cad, "E60"), inc["id"])
+    assert not responding(hub)
+
+
+# -- the last look -----------------------------------------------------------------------------------------------
+
+
+def restart(hub):
+    """What a restart of the hub forgets."""
+    hub.f._strayed.clear()
+    hub.f._moving.clear()
+    for runs in (hub.f._runs, hub.cad.rigs._runs):
+        for held in (runs.first, runs.last_near, runs.away, runs.first_metres):
+            held.clear()
+
+
+def again(hub, inc, said, who, phone):
+    """A new answer: "arrived", or "to the station" sent once more."""
+    if said == "arrived":
+        hub.answer(inc, status="arrived", who=who, phone=phone, turn=False)
+    else:
+        pick(hub, inc, "E60", who, phone)
+
+
+@pytest.mark.parametrize("between", ["arrived", "station", "restart"])
+@pytest.mark.parametrize("gone", ["keyed up", "en route"])
+def test_a_late_comer_stays_one_through_a_new_answer_or_a_restart(hub, between, gone):
+    inc = answered(hub)
+    at(hub, 900)
+    if gone == "en route":
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+        hub.clock.t += 40
+    else:
+        key_up(hub, after=5)
+    at(hub, 20)
+    hub.clock.t += 5
+    if between == "restart":
+        restart(hub)
+    else:
+        again(hub, inc, between, hub.dee, PD)
+    home(hub)
+    if gone == "en route":
+        key_up(hub)
+    leave(hub)
+    assert "E60" not in hub.cad.positions() and not steps(hub)
+
+
+@pytest.mark.parametrize("between", ["arrived", "station", "restart"])
+def test_an_untied_late_comer_too(tmp_path, between):
+    hub = signs(All(tmp_path))
+    hub.yes(hub.cy, "phone-cy")
+    inc = a_call(hub)
+    county(hub, inc, "E60")
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    hub.near_call(hub.cy, "phone-cy", 900)
+    key_up(hub, after=5)
+    hub.near_call(hub.cy, "phone-cy", 20)
+    if between == "restart":
+        restart(hub)
+    else:
+        again(hub, inc, between, hub.cy, "phone-cy")
+    for north in (20, 20, 400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.turn()
+    assert not responding(hub) and "E60" not in hub.cad.positions()
+
+
+def test_one_stray_fix_is_not_coming_from_away(hub):
+    answered(hub)
+    home(hub)
+    key_up(hub)                              # (and one wild fix while still in the house)
+    at(hub, 420)
+    home(hub)
+    leave(hub)
+    assert responding(hub)
+
+
+def test_two_fixes_away_are(hub):
+    answered(hub)
+    home(hub)
+    at(hub, 420)
+    at(hub, 430)
+    key_up(hub)
+    home(hub)
+    leave(hub)
+    assert not responding(hub)
+
+
+def test_an_old_yes_is_asked_again_when_the_rig_goes_out_much_later(hub):
+    answered(hub)
+    home(hub)
+    leave(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)
+    at(hub, 3000)
+    hub.clock.t += 1200
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    at(hub, 3400)
+    at(hub, 3800)
+    assert "E60" not in hub.cad.positions() and asked(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)
+    at(hub, 4200)
+    at(hub, 4400)
+    assert "E60" in hub.cad.positions()
+
+
+def test_an_old_yes_of_an_untied_phone_too(tmp_path):
+    hub = signs(All(tmp_path))
+    hub.yes(hub.cy, "phone-cy")
+    inc = a_call(hub)
+    county(hub, inc, "E60")
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    for north in (20, 20, 400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.f.say(hub.cy, "phone-cy", True)
+    hub.near_call(hub.cy, "phone-cy", 3000)
+    hub.clock.t += 1200
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for north in (3400, 3800):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.turn()
+    assert "E60" not in hub.cad.positions()
+    hub.f.say(hub.cy, "phone-cy", True)
+    hub.near_call(hub.cy, "phone-cy", 4200)
+    assert "E60" in hub.cad.positions()
+
+
+def test_an_earlier_calls_mark_is_not_another_phone_in_the_rig(hub):
+    inc = answered(hub)
+    e60 = uid(hub.cad, "E60")
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    assert hub.f._another_in("me", e60)
+    hub.cad.unit_status(e60, {"status": "AQ"})
+    hub.clock.t += 7200
+    later = a_call(hub)
+    county(hub, later, "E60")
+    assert later["id"] != inc["id"] and not hub.f._another_in("me", e60)
+
+
+def picked_e59_coming_from_away(tmp_path, first="E59"):
+    """Two rigs of one firehouse; Cy drives in for one of them, after E60 has keyed up and gone."""
+    hub = signs(All(tmp_path))
+    hub.yes(hub.cy, "phone-cy")
+    hub.cad.unit_station(uid(hub.cad, "E59"), {"station": "PCFD Headquarters"})
+    inc = a_call(hub)
+    county(hub, inc, "E59", "E60")
+    pick(hub, inc, first, hub.cy, "phone-cy")
+    hub.near_call(hub.cy, "phone-cy", 900)
+    key_up(hub, "E60", after=5)
+    hub.near_call(hub.cy, "phone-cy", 20)
+    return hub, inc
+
+
+def on_to(hub, inc, *units):
+    for unit in units:
+        hub.clock.t += 5
+        pick(hub, inc, unit, hub.cy, "phone-cy")
+    for north in (20, 20):
+        hub.near_call(hub.cy, "phone-cy", north)
+
+
+def drive_off(hub, unit=None):
+    if unit:
+        key_up(hub, unit)
+    for north in (400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.turn()
+
+
+@pytest.mark.parametrize("picks", [("E60",), ("E59", "E60")])
+def test_coming_in_for_one_rig_does_not_make_them_one_that_had_left(tmp_path, picks):
+    hub, inc = picked_e59_coming_from_away(tmp_path)
+    on_to(hub, inc, *picks)
+    drive_off(hub)
+    assert not responding(hub, "E60") and "E60" not in hub.cad.positions()
+
+
+def test_back_to_the_rig_they_missed_is_still_refused(tmp_path):
+    hub, inc = picked_e59_coming_from_away(tmp_path, first="E60")
+    on_to(hub, inc, "E59", "E60")
+    drive_off(hub)
+    assert not responding(hub, "E60") and "E60" not in hub.cad.positions()
+
+
+def test_missed_one_rig_and_went_with_the_next(tmp_path):
+    hub, inc = picked_e59_coming_from_away(tmp_path, first="E60")
+    on_to(hub, inc, "E59")
+    drive_off(hub, "E59")
+    assert responding(hub, "E59") and "E59" in hub.cad.positions()
