@@ -61,7 +61,8 @@ ROAD_OPEN = re.compile(rf"(?:^|\b{_ROAD}\b[^.;,]{{0,20}}?)\b(?:RE-?OPENED|BACK O
 # ... never with a time, one to come, a limit, a denial, a question, or anything said to be closed
 NOT_OPEN = re.compile(r"\b(?:AT|BY|UNTILL?|TILL?|ETA|EXPECT\w*|WILL|SHOULD|TO BE|WHEN|ONCE|IF|NOT|NO|LANES?|ALTERNAT\w*|"
                       r"LOCAL|ONE|OTHERS?|DETOUR\w*|PARTIAL\w*|PART|SOME|ONLY|EXCEPT|BUT|SIDE|DIRECTION|\w+BOUND|CLOSED|"
-                      r"CLOSURE|SHUT|BLOCKED)\b|N'T\b|\?|\b\d{1,2}:\d{2}\b|\b\d{4}\b")
+                      r"CLOSURE|SHUT|BLOCKED|UNABLE|CANNOT|TRYING|ASK\w*|REQUEST\w*|WHETHER)\b|^\W*(?:IS|ARE|HAS|GET|CAN)\b|"
+                      r"N'T\b|\?|\b\d{1,2}:\d{2}\b|\b\d{4}\b")
 SHUT_AGAIN = re.compile(r"\b(?:CLOSED|CLOSURE|RE-?CLOSED|SHUT)\b")      # after a reopening
 UNIT_IS = re.compile(r"\b[A-Z]{1,3}\d{1,3}\b[^.;,]{0,10}\bI/S\b")
 # whose "back in service" it is (_ends)
