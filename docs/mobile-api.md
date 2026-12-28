@@ -1072,7 +1072,17 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
 - **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
   closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
   top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
-  stands above the calls like any other.
+  stands above the calls like any other. For an airport one that is an active airport call that came in around it by any way,
+  made up to 20 minutes after its last word or 5 before it was raised (20 for a call that is an alert already), not one
+  placed off the airport or for another aircraft; left out when more than one fits. Only the answer says so: nothing is
+  linked by it.
+- **Nobody sent yet**: `dispatched` is `false` on an open airport one only when the hub knows it: a county feed acts and has
+  said "ok" since the hub started and in the last 3 minutes (`Sources.seen_until`), and no call at the airport can be the
+  one: none open, in whatever status, nor one made from 20 minutes before it on and closed. Its own call doesn't count
+  while it waits here, is in no feed and no page, and never had a unit. `true` once the call made from it is active. Left out otherwise, and a client
+  never reads a missing one as `false`. A call is known when the feed has been read, some seconds after 60 Control makes it.
+- **How sure**: the detail's `confidence` (`low`, `medium`, `high`) and, for an airport one, `confidence_percent`, as ntfy
+  says them. It is the alert's own, not the aircraft's match, which is in `aircraft_words`.
 - **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to
   the row by `alarm_id`; the detail answers that id too while the pre-alert is listed.
 - **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
@@ -1090,18 +1100,18 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
 - **One event kept as both** (the tower's own pre-alert and intel's airport event) is one row, by the console's rule
   (`sizeup/intel/airrows.py` `twins`): the pre-alert's, or intel's when only intel pushed it, and then a person who may
   not see intel has the pre-alert's. The other id opens the one shown, while it is listed: the answer's `id` is that one's.
-- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call or
-  ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not announced
-  and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
+- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call, has one
+  near it, is dispatched or ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not
+  announced and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
   `prealert` change. The change with the id `access` says that who may see radio intel changed (the setting, or
   somebody's role): the snapshot has the person's rows as they are now.
 - **Old apps** ignore the field, but not the kind: at a change of a kind they don't know they read the board and the
   followed calls again. That is why the changes above are few. **Later**: an `aircraft` object with a position and its time can be added
   to the detail; clients must ignore fields they don't know.
 - **No switch of its own**: on with `reads`.
-- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
-  queries without the JSON, one for the calls they are tied to, one for the rows that changed, and one for the twins when
-  an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
+- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: three indexed
+  queries without the JSON (one of them the last day's calls), one for the feeds' health while one is open, one for the calls they are tied to, one for the rows
+  that changed, and one for the twins when an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
   row is still the same. A detail is shared for up to 5 s. Measured
   with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
   time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no

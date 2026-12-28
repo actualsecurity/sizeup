@@ -7,6 +7,9 @@ about: Citation · flaps · 5 mi final RWY 16
 at: 1767225000.0
 status: open
 incident_id: null
+dispatched: false
+confidence: high
+confidence_percent: 100
 facts:
   - {label: Alert, text: "Alert 1 18:50 · 60 Control"}
 place: null
