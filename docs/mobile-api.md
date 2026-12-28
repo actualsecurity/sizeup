@@ -1,6 +1,7 @@
 # Mobile app and `/api/v1`: design
 
-> **Status:** design, not built. Decisions open: D1-D11 ([§11](#11-decisions)), tracked in #556.
+> **Status:** design; parts are built, and sign-in and reads have been live since 2026-12-25. Decisions:
+> [§11](#11-decisions), tracked in #556.
 >
 > **For:** a developer building the native iOS and Android app, and the maintainers who will build the API it uses.
 > **Owners:** the hub, `/api/v1`, its OpenAPI specs, sign-in, pushes and the change log are **Platform** work, done by
@@ -268,7 +269,7 @@ The web console is not migrated to `/api/v1`. It may adopt v1 endpoints where us
 **Can people sign in through Cloudflare Access and come back into the app? Yes.** The app sends the person to
 Cloudflare Access in a system browser sheet, and they sign in exactly as on the web. The hub sees the Access JWT it
 already verifies and hands a one-time code back to the app. The app trades the code for **hub-issued per-device
-tokens**. This is option **B** below, recommended (D1).
+tokens**. This is option **B** below, decided and deployed (D1).
 
 **What Access is configured with today:** email one-time PIN, no identity provider ([architecture.md](architecture.md),
 [ROADMAP.md](ROADMAP.md), `sizeup/cloud/access.py`; [cloud.md](cloud.md) names an identity provider only as an
@@ -308,10 +309,10 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
   particular app, which is why both this rule and the confirm page apply. A custom scheme (`<bundle id>:/callback`) works
   only on the local `tools/mobile_hub.py`, which serves its own machine. `ASWebAuthenticationSession` with an https
   callback needs **iOS 17.4+**, so that is the oldest iOS that can sign in to a deployed hub.
-- **The link-association files must be reachable without Access.** Apple's CDN fetches
-  `/.well-known/apple-app-site-association` and Google fetches `/.well-known/assetlinks.json`, with no cookie, so they
-  need a **Bypass** on `/.well-known/`. The files are public by nature (team ID, bundle ID, certificate fingerprint).
-  Alternatively, host them on a separate small domain used only for the redirect.
+- **Apple's association file is the one thing public.** Apple's CDN fetches `/.well-known/apple-app-site-association`
+  with no credential, so that exact path has an Access application of its own that lets everyone read it (team ID and
+  bundle ID, public by nature). Nothing else under `/.well-known/` is open: `assetlinks.json` (Android) stays behind
+  Access, so Android's app links are not set up.
 - The code is bound to the PKCE challenge and is never reusable; the confirm page is bound to the Access session.
 - Access's own JWT is **never** given to the app. The hub reads it once at enrollment and discards it.
 
@@ -371,30 +372,30 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
   sooner or later in the middle of a call.
 - Revocation is per user, not per device, and the token opens the **whole hostname** (web UI, every `/api/cad` route).
 
-**(B) The app's API paths bypass Access at the edge; the hub enforces its own tokens. Recommended.**
-(Not yet: no Bypass until #558 and #581 are merged and deployed, and the request-body fix deployed: see "Sharing the
-production hub".)
+**(B) Access on the app's paths admits only the app; the hub enforces its own tokens. Decided and deployed.**
+**No Access Bypass policy on an app path, ever: only authenticated requests, nothing open to the internet.**
 
-- **Access configuration:**
-  - One more Access application on the same hostname with paths `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke` and
-    `/.well-known/`, with a **Bypass** policy. Path-scoped applications on a hostname are how `/api/station/` is already
-    done ([cloud.md](cloud.md)).
-  - **`/auth/v1/authorize` stays under the main application.** That is the one place a person meets Access.
-  - **Unverified:** that Access always gives the more specific path application precedence. Test on staging with
-    `curl`: no cookie on `/api/cad/state` must get Access's login; no cookie on `/api/v1/meta` must reach the hub's 401.
+- **Access configuration** (`36-cloudflare-app.py` in `sizeup-aws`):
+  - An Access application of their own for `/api/v1`, `/auth/v1/token` and `/auth/v1/revoke`, whose **only** policy is
+    **Service Auth** for the app's own service token. The app sends it on every request (`CF-Access-Client-Id` /
+    `CF-Access-Client-Secret`); without it Access refuses before the hub sees anything, the token paths included. It is
+    built into the app from private settings and says nothing about who is using it: the hub's per-device token does.
+  - **`/auth/v1/authorize` stays under the main application.** That is the one place a person meets Access, once per
+    sign-in.
+  - Apple's association file, above.
 - **Tunnel, web app, station:** unchanged.
-- **The risk: the hub is the only gate on `/api/v1/`.** Mitigations:
+- **The hub still trusts nothing from the edge on `/api/v1/`:**
   - **A strict verifier, before any body is read:** `Authorization: Bearer` only; a fixed format and alg;
     constant-time MAC compare; `exp` with at most 60 s leeway; known `kid`; device and user active. Anything else is
     `401` and the connection is closed (as `/api/station/` does).
   - **No fall-through:** on `/api/v1/` the resolver never consults `access is None` and never yields `who=None`, which
     closes the `CadApi.permit` trap ([§1.4](#14-identity-today)). Cookies are ignored on `/api/v1/` (so CSRF does not
     apply). Device tokens are refused on `/api/cad/*`, and Access cookies on `/api/v1/*`.
-  - **Rate limits:** a Cloudflare WAF rate-limiting rule on `/api/v1/` and `/auth/v1/token` (**unverified** on the
-    account's plan); in the hub, a token bucket per address for requests with no token the hub issued and per device for the rest (the
-    sign-in's numbers: [what shipped](#device-sign-in-558-what-shipped)); 429 with `Retry-After`.
-  - **Small surface:** only `/auth/v1/token`, `/auth/v1/revoke`, `/api/v1/meta` and `/.well-known/` answer without a
-    token, and `meta` reveals nothing beyond versions.
+  - **Rate limits** in the hub, a token bucket per address for requests with no token the hub issued and per device for
+    the rest (the sign-in's numbers: [what shipped](#device-sign-in-558-what-shipped)); 429 with `Retry-After`. A
+    Cloudflare rate-limiting rule is not part of the setup (#580).
+  - **Small surface:** without a device token only `/auth/v1/token`, `/auth/v1/revoke` and `/api/v1/meta` answer (to
+    the app), and `meta` reveals nothing beyond versions.
   - **Tests, required in the PR:** every `/api/v1` route returns 401 without a token, and with an expired, tampered,
     wrong-`kid`, `alg`-swapped, revoked-device or deactivated-user token, and with a station bearer, a feed bearer or an
     Access cookie; every `/api/cad` route refuses a device bearer; a code replay, a wrong verifier and a wrong
@@ -406,13 +407,14 @@ production hub".)
 **(C) Cloudflare Access for SaaS (OIDC). Second choice.** Access can act as a standard OIDC provider with optional
 PKCE, a configurable access-token lifetime and refresh tokens; a refresh re-checks the user against the policies with no
 browser. The app would run AppAuth against Cloudflare, and the hub would verify Cloudflare-issued tokens against that
-client's JWKS. `/api/v1/` would still need B's Bypass. Second choice because revocation is per user session, not per
+client's JWKS. `/api/v1/` would still need B's Access application. Second choice because revocation is per user session, not per
 device (the hub still needs its `devices` table and per-request check); there are two token issuers to reason about; and
 **unverified:** whether a public client without a secret is allowed, whether app-link redirect URIs are accepted, and
 whether the account's Zero Trust plan includes it. Pick C over B only to avoid running a token issuer in the hub; the
 hub-side work is almost the same.
 
-**Rejected outright:** Access service tokens for people (shared, extractable from the app), and WARP device enrollment
+**Rejected outright:** an Access service token as a person's sign-in (the app's one token is shared by every phone and
+identifies nobody), and WARP device enrollment
 on volunteers' own phones (too heavy; revisit for department-managed devices).
 
 **What the app developer gets from the platform side.**
@@ -953,15 +955,15 @@ and `items`, 1 to 20 of:
 | `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
 | `sent_at` | as the payload said, on the hub's clock |
 | `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
-| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped, phone's clock |
+| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped or a button on it was used, phone's clock |
 
 - **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
   and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
   not mean the alert did not arrive.
-- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped
-  leaves Notification Center, and the app takes iOS's date from the tap. There is none for an alert cleared, or replaced
-  (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left unread. Null does not mean the
-  alert did not arrive.
+- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped,
+  or has a button on it used, leaves Notification Center, and the app takes iOS's date from that. There is none for an
+  alert cleared, or replaced (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left
+  unread. Null does not mean the alert did not arrive.
 
 **Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
 an answer or duty. An item is for one send (`push_id`, `rev`, `sent_at`). The app reports what it has at once, and a
@@ -1979,7 +1981,7 @@ documents → cameras. Settings and admin are **never** in v1: admins use the we
 
 | Concern | Proposal |
 |---|---|
-| Rate limiting | Per principal (device, station, feed token), an in-memory token bucket: reads 10/s burst 30, writes 2/s burst 10, 2 concurrent streams per device. 429 + `Retry-After`. Plus the Cloudflare WAF rule on the bypassed paths. The existing `ResetLimit` is the per-action pattern |
+| Rate limiting | Per principal (device, station, feed token), an in-memory token bucket: reads 10/s burst 30, writes 2/s burst 10, 2 concurrent streams per device. 429 + `Retry-After`. No Cloudflare rate rule yet (#580). The existing `ResetLimit` is the per-action pattern |
 | CORS | None for v1 (native apps don't need it). A future third-party web consumer gets an explicit allow-list, never `*`. The console's same-origin model is unchanged (#447) |
 | Pagination | Cursor (`after`, `limit`, `next`) everywhere in v1. `/api/cad/search` keeps page numbers for the web |
 | Idempotency (DEFERRED: writes are out of scope, see Scope) | `Idempotency-Key` on every v1 POST; table `(principal, key) → (status, body, at)` kept 24 h. "I'm responding", status and ack retried on a flaky network never apply twice. The same key with a different body gets 422 |
@@ -2014,11 +2016,10 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 Rollback: an older release refuses a config file that has `[mobile]`, so a rollback reverts the code and the config together. Turn it off: `[mobile] enabled = false` and a restart (`meta.features` then reads all false: no app release). Undo: revert
 the pull request; a table a feature created lazily may stay, nothing reads it once the flag is off.
 
-**No Cloudflare Access Bypass for `/api/v1/` until #558 (app sign-in) and #581 (every route enforces its `need`) are
-both merged and deployed, and the request-body fix deployed.** Until then Access at the edge covers `/api/v1/*` too, so every request needs a signed-in
-person there, `meta` included, although the hub itself and the spec (`security: []`) ask nothing for it. After that a
-person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` still gets Access's login; none on
-`/api/v1/meta` reaches the hub).
+**No Cloudflare Access Bypass on the app's paths, ever.** At the edge `/api/v1`, `/auth/v1/token` and `/auth/v1/revoke`
+let only the app's service token through, and behind that the hub checks its own per-device token
+([§3.3](#33-auth-for-the-native-app)). `meta` too needs the service token there, although the hub itself and the spec
+(`security: []`) ask nothing for it.
 
 `tests/test_api_v1_safeguards.py` walks the route table: every route that isn't public is a 401 without a person and a
 403 for a deactivated one, and roles are refused as the CAD API refuses them, so a new route is covered as it lands.
@@ -2037,35 +2038,40 @@ In this order. `<hub host>` is the hub's hostname.
    makes the signing key and leaves the switch at `false`.
 2. **Merge** the pull request that reads these variables, then the one that names the parameters in
    `deploy/aws/taskdef.json`. Wait for the deploy.
-3. **Cloudflare.** First the rate rule on `/api/v1/` and `/auth/v1/token` (#580). Then one more Access application on `<hub host>`, policy **Bypass**, Everyone, with these paths:
-   `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke`, `/.well-known/`. Not `/auth/v1/authorize`.
-4. **Check, still off** (no cookie: plain `curl -si`):
+3. **Cloudflare.** `python3 -I 36-cloudflare-app.py locked` (the app's service token, and the application that lets only
+   it through on `/api/v1`, `/auth/v1/token` and `/auth/v1/revoke`), then `... apple` (Apple's association file alone).
+   It puts the token in 1Password and in the app's private settings. Never add a Bypass policy for an app path.
+4. **Check, still off.** "With the token" adds `-H "CF-Access-Client-Id: ..." -H "CF-Access-Client-Secret: ..."` to a
+   plain `curl -si`; no cookie either way.
 
    | `https://<hub host>` + | must answer |
    |---|---|
-   | `/api/cad/state` | 302 to Cloudflare Access's login |
-   | `/auth/v1/authorize` | 302 to Cloudflare Access's login |
-   | `/api/v1/meta` | 200, every feature `false` |
-   | `/api/v1/snapshot` | 404 `not_found` |
-   | `/.well-known/apple-app-site-association` | 401 (the hub's "Sign in through Cloudflare Access") |
+   | `/api/cad/state`, `/auth/v1/authorize` | 302 to Cloudflare Access's login |
+   | `/api/v1/meta`, `/api/v1/me`, `/auth/v1/token` (POST), without the token | Access's refusal, not the hub's answer |
+   | `/api/v1/meta`, with the token | 200, every feature `false` |
+   | `/api/v1/snapshot`, with the token | 404 `not_found` |
+   | `/.well-known/apple-app-site-association`, without | 401 (the hub's "Sign in through Cloudflare Access") |
 
-   If either of the first two is not Access's login, delete the Bypass application and stop.
+   If anything without the token is answered by the hub, other than the association file, switch nothing on.
 5. **Switch on.** `bash 35-mobile.sh on`. The log must say `mobile sign-in: on`.
 6. **Check, on:**
 
    | `https://<hub host>` + | must answer |
    |---|---|
    | `/api/cad/state`, `/auth/v1/authorize` | 302 to Cloudflare Access's login, as before |
-   | `/api/v1/meta` | 200, `auth` and `reads` `true`, the rest `false` |
-   | `/api/v1/me`, `/api/v1/snapshot` | 401 `unauthorized` |
-   | `/.well-known/apple-app-site-association` | 200, JSON naming `<team id>.<bundle id>` |
-   | `curl -si -d grant_type=refresh_token -d refresh_token=x https://<hub host>/auth/v1/token` | 400 `invalid_grant` |
+   | `/api/v1/meta`, `/api/v1/me`, `/auth/v1/token`, `/auth/v1/revoke`, without the token | Access's refusal, as before |
+   | `/api/v1/meta`, with the token | 200, `auth` and `reads` `true`, the rest `false` |
+   | `/api/v1/me`, `/api/v1/snapshot`, with the token | 401 `unauthorized` |
+   | `/.well-known/apple-app-site-association`, without | 200, JSON naming `<team id>.<bundle id>` |
+   | `/auth/v1/token`, with the token, `-d grant_type=refresh_token -d refresh_token=x` | 400 `invalid_grant` |
 
 7. **The phone.** Install from TestFlight now, not earlier (iOS reads the association file when an app is installed),
    and sign in. The person must be on Settings > Users.
 
-**To close it fast:** delete the Bypass application first, then `bash 35-mobile.sh off` (the parameter and a new hub
-task; no build). Off, every `/api/v1` path but `meta` is a 404.
+**To close it fast:** `bash 35-mobile.sh off` (the parameter and a new hub task; no build). Off, every `/api/v1` path but
+`meta` is a 404. To shut the app out at the edge too, delete the Access application for its paths: they then fall under
+the main application, which wants a person's sign-in; `36-cloudflare-app.py locked` puts it back. Keep the service
+token: a new one needs a new app build.
 
 **`off` is a pause, not a sign-out.** Switching on again revives every session. To end a phone for good, revoke it
 (Settings > Users > the person > Phones) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
@@ -2073,8 +2079,8 @@ Settings > Users: removing them from Cloudflare Access alone doesn't end their p
 
 With `reads` alone and no device push, a phone not opened for 30 days signs in again.
 
-**A long stream behind Access.** Where Access lets only the app's service token through on `/api/v1/`, every request
-carries it, and the hub gets an Access JWT of that other application with it, which `/api/v1` ignores: the device token
+**A long stream behind Access.** Every request on `/api/v1/` carries the app's service token, and the hub
+gets an Access JWT of that other application with it, which `/api/v1` ignores: the device token
 is the only identity. Access checks the service token when the stream **opens**, so changing or revoking it does not by
 itself end an open stream. The next opening needs a good one, at most 30 minutes later (`max_age`). What ends one
 person's stream is the hub's own checks (revoke, sign-out, deactivation, demotion), within about 5 s.
@@ -2085,6 +2091,8 @@ Built, inert until switched on (`[mobile] enabled`, `features = ["auth"]`, and t
 `tokens.py` (HMAC tokens, opaque codes and refresh tokens), `devices.py` (the `hub.sqlite` tables), `auth.py` (the
 endpoints and the resolver), `people.py` (who a person is now), `devadmin.py` (Settings), `wire.py` (builds it from the
 hub's config); spec in `api/openapi/v1/auth.openapi.yaml` (the `/auth/v1` and `/.well-known/` paths) and `paths/me.yaml`.
+
+The door is the hub's own; at the edge, see (B) above.
 
 | Endpoint | Door | Notes |
 |---|---|---|
@@ -2178,17 +2186,13 @@ code and the config together): `features = ["auth"]` (`"stream"` may join it, ne
 2. **Turn it on:** `[mobile] enabled = true`, `features = ["auth"]` and `clients` in the hub's config, and a restart. The
    sign-in is only built on the hub role with a hub database, with Cloudflare Access configured (`[cloud] access_team`
    and `access_aud`: authorize needs a verified person) and a usable key; otherwise it logs one line and stays off.
-3. **Cloudflare Bypass (only after #558 and #581 are merged and deployed, and the request-body fix deployed; a person makes it in the dashboard):** one more
-   Access application on the hub's hostname with a Bypass policy for the paths `/auth/v1/token`, `/auth/v1/revoke`,
-   `/api/v1/` and `/.well-known/`. `/auth/v1/authorize` stays under the main application (the one place a person meets
-   Access). Then verify with `curl`: no cookie on `/api/cad/state` still gets Access's login; no cookie on `/api/v1/meta`
-   reaches the hub's 200; no cookie on `/api/v1/me` is the hub's `401 unauthorized`; no cookie on `/auth/v1/authorize` still
-   gets Access's login. Add a WAF rate-limit rule on `/auth/v1/token` if the plan has one (unverified).
+3. **Cloudflare** (a person): as in [Switching on](#switching-on-sign-in-and-reads), step 3. Never a Bypass policy on
+   an app path.
 4. **Link association** (needed before anyone can sign in). The redirect is exactly `https://<hub host>/app/signed-in`,
    listed like that in the iOS client's `redirect_uris`. From the app developer: the Apple Team ID and bundle id(s), the
    Android package and the signing certificate's SHA-256, into `apple_team_id`, `apple_bundle_ids`, `android_package`,
-   `android_sha256`. The hub then serves `https://<hub host>/.well-known/apple-app-site-association` (no Access, no
-   token: the `/.well-known/` Bypass):
+   `android_sha256`. The hub then serves `https://<hub host>/.well-known/apple-app-site-association` (the one public
+   path):
 
    ```json
    {"applinks": {"details": [{"appIDs": ["<TEAM ID>.<bundle id>"], "components": [{"/": "/app/signed-in"}]}]},
@@ -2271,7 +2275,7 @@ native client (private repo). **Both** = needs work or inputs from each side.
 | # | PR | Owner | Unblocks | Issue |
 |---|---|---|---|---|
 | 1 | `sizeup/api/v1` skeleton: route table, error envelope, `GET /api/v1/meta`, OpenAPI root + contract-test harness + spec/route parity test + synthetic-example check | Platform | spec-first work in the app | #557 |
-| 2 | Principal resolver in `_admit`; `devices` table; `/auth/v1/authorize` (behind Access) + `/auth/v1/{token,revoke}`; `/.well-known/` association files; Access path application with Bypass (staging first); HMAC tokens (key in SSM); Settings > Users devices and Revoke; fail-closed tests ([§3.3](#33-auth-for-the-native-app)) | Platform (App supplies bundle/team IDs, tests on a device) | sign-in on a real device | #558 |
+| 2 | Principal resolver in `_admit`; `devices` table; `/auth/v1/authorize` (behind Access) + `/auth/v1/{token,revoke}`; `/.well-known/` association files; the app's own Access application (service token only); HMAC tokens (key in SSM); Settings > Users devices and Revoke; fail-closed tests ([§3.3](#33-auth-for-the-native-app)) | Platform (App supplies bundle/team IDs, tests on a device) | sign-in on a real device | #558 |
 | 3 | Staging hub: task, hostname, Access app, synthetic seed, review account | Platform | TestFlight / Play internal | #559 |
 | 4 | Read resources: `/api/v1/snapshot`, `/incidents` (active + recent, cursor), `/incidents/{id}`, `/units`, `/alarms`, `/me`; per-object `rev` + ETag; role and sourcekeys filtering | Platform | the main screens | #560 |
 | 5 | Change log (shared with the machine feed) + `/api/v1/changes` + `/api/v1/stream` (SSE, `Last-Event-ID`) | Platform | a live app, resume after background | #561 |
@@ -3208,9 +3212,10 @@ With `manning` off no unit has the field and no `manning` event is sent.
 
 Tracked as a checklist in #556.
 
-- **D1** Auth model: (B) Access sign-in hands off to hub-issued per-device tokens, with an Access Bypass on `/api/v1/`,
-  `/auth/v1/token|revoke` and `/.well-known/` (recommended); or (C) Access for SaaS OIDC tokens verified by the hub. (A)
-  is rejected. Also: add an identity provider to Access, or stay on email PIN?
+- **D1** Auth model: **decided, live since 2026-12-25.** (B): a person signs in through Access once, and the hub issues
+  per-device tokens. The app's paths have their own Access application whose only policy is the app's service token
+  (Service Auth); no Bypass, so only authenticated requests arrive ([§3.3](#33-auth-for-the-native-app)). (A) and (C) are
+  not used. Still open: an identity provider in Access instead of email PIN.
 - **D2** Push provider: SNS (recommended, no new hub dependencies) or direct APNs/FCM (new dependencies
   `h2`/`cryptography`).
 - **D3** Does sizeup push **dispatches** to members' phones (a new responsibility next to the department's official
@@ -3237,7 +3242,7 @@ Tracked as a checklist in #556.
 | Risk | Mitigation |
 |---|---|
 | A new auth path reaches `CadApi` without a person and is treated as unrestricted (`cad/api.py:697`) | The principal resolver; v1 handlers build a person `Identity` or answer 401; tests for every negative case |
-| The Bypass on `/api/v1/` exposes the origin path to the internet | A fail-closed bearer check before any body is read, the WAF rate limit, short tokens, reuse detection, no unauthenticated endpoints beyond `/auth/v1/token`, `/auth/v1/revoke`, `/api/v1/meta` and `/.well-known/` |
+| An app path opened to the internet | Never a Bypass: Access admits only the app's service token, and the hub still refuses any request without a device token, before any body is read; short tokens, reuse detection |
 | A lost or stolen phone with a cached session | Revoke in Settings, role re-read per request, Keychain / Keystore, the app's cache wiped on `device_revoked`, no offline documents by default |
 | Push content leaks through Apple / Google | References plus a scrubbed title and body only; the no-names rule enforced in the one compose path |
 | Critical Alerts entitlement refused | Time-sensitive notifications and guidance to members. Don't promise "breaks through silent mode" until approved |
@@ -3258,8 +3263,7 @@ Tracked as a checklist in #556.
   a wrong key means Android silently receives nothing): all unproven until tried on a real sandbox iOS build and an
   Android device (#563).
 - OpenFreeMap's terms for native and offline use; the camera sources' redistribution terms.
-- Cloudflare plan features (WAF rate limiting, Access for SaaS); Access path precedence with a Bypass application beside
-  the main one (test on staging); whether Access for SaaS OIDC allows public clients and app-link redirect URIs.
+- Cloudflare plan features (WAF rate limiting, Access for SaaS); whether Access for SaaS OIDC allows public clients and app-link redirect URIs.
 - Whether the department will add an identity provider to Access (today: email PIN).
 - Which hub tables already have monotonic change sequences for the shared change log.
 - Whether the department can get an Apple organisation account (D-U-N-S) and the Critical Alerts entitlement.
