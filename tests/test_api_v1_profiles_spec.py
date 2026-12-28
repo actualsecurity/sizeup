@@ -26,6 +26,14 @@ def test_a_person_with_no_company_and_no_title_is_as_before():
     assert not errors(person, {"id": "1", "name": "Casey Example", "callsign": ""})
 
 
+def test_a_persons_primary_unit_is_an_optional_board_code():
+    person = load("schemas/Person.yaml")
+    assert "primary_unit" not in person["required"] and person["properties"]["primary_unit"]["type"] == "string"
+    assert load("examples/MyProfile.yaml")["person"]["primary_unit"] == "E99"
+    assert set(load("schemas/ProfileWrite.yaml")["properties"]) == {"company"}      # not the person's to write
+    assert not errors(load("schemas/MyProfile.yaml"), load("examples/MyProfile.yaml"))
+
+
 def test_the_examples_with_titles_fit():
     for name in ("ResponseList", "DutyRoster"):
         assert not errors(load(f"schemas/{name}.yaml"), load(f"examples/{name}.yaml"))

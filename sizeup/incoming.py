@@ -200,8 +200,11 @@ class IncomingPages:
         """The sender's company and titles as they are now (#1273); {} with profiles off."""
         if not self.pa.cad.profiles:
             return {}
-        row = self.store.one("SELECT company, rank, quals FROM operators WHERE id = ?", (person_id,))
-        return profiles.person_fields(row or {}, self.settings.profile_lists())
+        row = self.store.one("SELECT id, company, rank, quals, primary_unit, rig_unit FROM operators WHERE id = ?",
+                             (person_id,))
+        have = self.settings.profile_lists()
+        units = profiles.primary_units(self.store, have["companies"], [row] if row else [])
+        return profiles.person_fields(row or {}, have, units.get(person_id, ""))
 
     def _page(self, pid: int | None, me: int | None) -> dict | None:
         if pid is None:

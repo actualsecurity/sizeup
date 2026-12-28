@@ -1059,7 +1059,8 @@ function noticeCard(inc) {
   box._sig = sig;
   const who = acks.map((a) => {
     const n = el("span", "d-ack");
-    n.append(el("b", "", a.name || a.callsign || "Unnamed"), ` ${fmtTime(a.at)}`);
+    n.append(...Who.spaced(Who.nodes(a, { tag: "b", callsign: false })), ` ${fmtTime(a.at)}`);
+    n.title = Who.hover(a).join("\n");
     return n;
   });
   box.replaceChildren(el("span", "dim", "Acknowledged"), ...(who.length ? who : [el("span", "dim", "None")]),

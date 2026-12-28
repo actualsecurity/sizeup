@@ -302,11 +302,11 @@ def _off(a: str, b: str, most: int) -> bool:
     return d[-1][-1] <= most
 
 
-def emergency(text: str, typ: str, sub: str, is_unit, streets=(), also=()) -> str:
+def emergency(text: str, typ: str, sub: str, is_unit, streets=(), also=(), near_misses: bool = True) -> str:
     """The first kind of emergency the page's words have that the county's type (typ, sub) does not already cover, ''
     none. Read from the words, so also for a page with no address or a blank parsed type; a word the call's own phrases
     and the streets don't account for is also read one letter off (two, from five letters). A veto only: a weak tie
-    needs explained(). also: kinds the caller knows are covered."""
+    needs explained(). also: kinds the caller knows are covered. near_misses False: only the words as written."""
     t, _ = _without_units(text, is_unit)
     t = re.sub(r"\bc p r\b", "cpr", t)
     t = APPARATUS_SAID.sub(" , ", AGENCY.sub(" , ", ALARMS.sub(" , ", t)))
@@ -318,7 +318,7 @@ def emergency(text: str, typ: str, sub: str, is_unit, streets=(), also=()) -> st
     m = EMD.search(t)
     if m and int(m.group(1)) in MPDS and not _EMS(typ, sub):
         return "ems"
-    for w in explained(t, typ, sub, is_unit, streets)[1]:
+    for w in explained(t, typ, sub, is_unit, streets)[1] if near_misses else ():
         if len(w) >= 4:
             for kind, near in NEAR_WORDS.items():
                 if not covered[kind] and any(_off(w, x, 1 if len(x) == 4 or len(w) == 4 else 2) for x in near):

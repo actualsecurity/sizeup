@@ -681,7 +681,12 @@
   .duty-at { flex: 1 1 0; }
   .duty-end { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
   /* rank and qualifications after a name (#1342): the name stays whole; the place shortens, the titles wrap */
-  .who-title { white-space: nowrap; }
+  .who-title, .who-unit { white-space: nowrap; }
+  .duty-who .who-unit { font-weight: 400; }          /* the name alone is bold, as under Responding */
+  /* (#1438) a long name in a narrow row: only the name shrinks, the unit stays readable (also Settings > Users) */
+  .duty-who, .s-p-name { display: flex; align-items: baseline; column-gap: 0.3em; }
+  :is(.duty-who, .s-p-name) > .who-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+  :is(.duty-who, .s-p-name) > .who-unit { flex: none; }
   .duty-row.titled { flex-wrap: wrap; row-gap: var(--s-0); }
   .duty-row.titled .duty-who { white-space: normal; overflow-wrap: anywhere; }
   .duty-row.titled .who-titles { min-inline-size: 0; }
