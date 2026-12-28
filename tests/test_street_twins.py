@@ -128,6 +128,8 @@ def rigged(tmp_path, gaz) -> Rig:
     """A CAD over the made-up map; a page is placed by its house number's address point."""
     rig = Rig(tmp_path)
     rig.cad.street_source, rig.cad.ground_source = gaz.streets_by_town, gaz
+    rig.cad.sources.load_streets()
+    rig.cad.sources.twins_thread.join(60)             # (worked out behind the calls: tests/test_street_twins_start.py)
 
     def place(q: str) -> list[dict]:
         return [{k: getattr(m, k) for k in ("label", "lat", "lon", "kind", "municipality", "precision")}
