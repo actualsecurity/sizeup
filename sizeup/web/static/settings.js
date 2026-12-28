@@ -2558,6 +2558,7 @@ function sTitleList(p, list, title, help) {
     if (roles && x.id === S_APP_DEFAULT) li.append(el("span", "chip s-state added", "default"));
     else li.append(sBtn("Remove", "", () => sAsk(roles ? sRemoveRole(p, x) : `Remove ${label}? It comes off everyone who has it.`,
       () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
+    if (co) li.append(sCompanyRigs(p, x, send));
     ol.append(li);
   });
   if (!rows.length) ol.append(el("li", "empty", "None"));
@@ -2600,11 +2601,19 @@ function sTitles(panel, p) {
     sTitleList(p, "quals", "Qualifications"), sTitleList(p, "app_roles", "App roles", "Lowest first."));
 }
 
-// a person's line: rank and company, short
+// a person as Who writes them (who.js): the unit is the one the hub says is shown, set for them or their rig
+function sAsWho(o) {
+  const p = S.data.profiles;
+  return { name: sWho(o), callsign: o.callsign, primary_unit: o.shown_unit, chief: p && p.chiefs.includes(o.shown_unit),
+           rank: p && p.ranks.find((r) => r.id === o.rank),
+           quals: p ? p.quals.filter((q) => (o.quals || []).includes(q.id)) : [] };
+}
+
+// a person's line after the name and unit: rank, qualifications and company, short
 function sTitleShort(o) {
   const p = S.data.profiles;
   if (!p) return "";
-  return [(p.ranks.find((r) => r.id === o.rank) || {}).short, (p.companies.find((c) => c.id === o.company) || {}).name]
+  return [Who.parts(sAsWho(o)).titles.map((t) => t.short).join(" "), (p.companies.find((c) => c.id === o.company) || {}).name]
     .filter(Boolean).join(" · ");
 }
 
@@ -2645,8 +2654,11 @@ function sPersonRow(o) {
   const quiet = Object.assign(el("span", "chip s-state pending s-p-alerts", "Alerts not set up"),
     { hidden: true, title: "None of their signed-in phones has alerts set up" });
   state.append(quiet);
-  const title = sTitleShort(o);
-  a.append(...[Object.assign(el("span", "s-p-name", sWho(o)), { title: sWho(o) }), el("span", "s-p-call", o.callsign),
+  const title = sTitleShort(o), me = sAsWho(o), line = Who.parts(me);
+  const name = el("span", "s-p-name");      // (the name alone is cut with an ellipsis)
+  name.append(...Who.spaced(Who.nodes(me, { callsign: false, titled: false })));
+  name.title = [Who.text(me, { callsign: false }), ...Who.hover(me)].join("\n");
+  a.append(...[name, el("span", "s-p-call", line.callsign),
     S.data.profiles ? Object.assign(el("span", "s-p-title", title), { title }) : null,
     el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `Rig ${rig}` : ""),
     el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state].filter(Boolean));
@@ -2842,6 +2854,7 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     (v, back) => assign({ company: v }, `${who}: company saved`, back)));
   const co = p.companies.find((c) => c.id === o.company), house = co && p.sites.find((s) => s.id === co.firehouse);
   person.append(field("Home firehouse", el("output", "s-home", house ? house.name : "None")));
+  sPrimaryUnit(o, who, { person, assign, pick, field });
   // (the hub tells app roles to admins, and each person their own)
   if (o.app_role !== undefined) access.append(pick("app_role", "App role", p.app_roles.map((r) => [r.id, r.name]), o.app_role,
     (v, back) => assign({ app_role: v }, `${who}: app role saved`, back)));
@@ -2861,6 +2874,71 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     quals.append(label);
   }
   if (p.quals.length) access.append(quals);
+}
+
+// The unit shown with their name (#1438, profiles.primary_units on the hub). Where their company gives it, it is said
+// and only a chief's car can be picked over it; else any of our units. A set one that isn't used stays, marked.
+function sPrimaryUnit(o, who, { person, assign, pick, field }) {
+  const p = S.data.profiles, tied = S.data.rig_location.ties[o.id], set = o.primary_unit, theirs = o.company_unit;
+  const offered = theirs ? p.units.filter((u) => p.chiefs.includes(u)) : p.units;
+  const mark = (u) => (!p.units.includes(u) ? " (not offered)" : u !== o.shown_unit ? " (set, not used)" : "");
+  const items = [["", !tied || (theirs && !p.chiefs.includes(tied)) ? "None" : `${tied} (their ${theirs ? "car" : "rig"})`],
+                 ...offered.map((u) => [u, u === set ? u + mark(u) : u]),
+                 ...(set && !offered.includes(set) ? [[set, set + mark(set)]] : [])];
+  if (theirs) {
+    const said = o.shown_unit === theirs ? `${theirs}, from their company` : `${o.shown_unit} (company: ${theirs})`;
+    person.append(field("Primary unit", el("output", "s-home s-unit", said)));
+  }
+  const s = pick("primary_unit", theirs ? "Chief car" : "Primary unit", items, set,
+    (v, back) => assign({ primary_unit: v }, `${who}: ${v ? `primary unit ${v}` : "primary unit removed"}`, back));
+  s.title = theirs ? "A chief officer's car goes before the company's rig" : "Shown after their name. Gives no access.";
+  person.append(s);
+}
+
+// A company's rigs (#1438): the main one first, then the ones used while it is out of service. One change a press, so
+// two admins don't undo each other; the focus stays with the rig that moved.
+function sCompanyRigs(p, co, send) {
+  const box = el("div", "s-co-rigs"), ol = el("ol"), rigs = co.rigs || [];
+  const head = el("span", "dim small", "Rigs, main one first");
+  head.title = "A member's unit is the first of these that is not out of service";
+  const key = (rig, what) => `rig-${co.id}-${rig}-${what}`;
+  const act = async (action, rig, what, body = {}) => {
+    if (!await send({ action, id: co.id, rig, ...body })) return;
+    sRender(true, true);        // (now, also with the focus still in a select, which would put the redraw off)
+    // (the same button, else another of that rig's, else the list's "Add rig")
+    for (const k of [...[what, "up", "down", "remove"].map((w) => key(rig, w)), key("", "add")]) {
+      const n = $("#s-users").querySelector(`[data-key="${k}"]`);
+      if (n) return void n.focus({ preventScroll: true });
+    }
+  };
+  rigs.forEach((rig, i) => {
+    const li = el("li");
+    const button = (text, what, label, fn) => {
+      const b = sBtn(text, "", fn);
+      b.setAttribute("aria-label", label);
+      b.dataset.key = key(rig, what);
+      return b;
+    };
+    li.append(el("span", "s-co-rig", p.rigs.includes(rig) ? rig : `${rig} (not offered)`),
+      ...[i ? button("Up", "up", `Move ${rig} up`, () => act("move_rig", rig, "up", { up: true })) : null,
+          i < rigs.length - 1 ? button("Down", "down", `Move ${rig} down`, () => act("move_rig", rig, "down", { up: false })) : null,
+          button("Remove", "remove", `Remove ${rig} from ${co.name}`, () => act("remove_rig", rig, "remove"))].filter(Boolean));
+    ol.append(li);
+  });
+  const left = p.rigs.filter((r) => !rigs.includes(r));
+  // (picked, then added by the button: some browsers fire change at every rig the arrow keys pass)
+  const add = sSelect([["", "Add rig"], ...left.map((r) => [r, r])], "", null, `${co.name}: add rig`);
+  add.dataset.key = key("", "add");
+  const go = sBtn("Add", "", () => {
+    const v = add.value;
+    add.value = "";
+    if (v) act("add_rig", v, "down");
+  });
+  go.setAttribute("aria-label", `Add rig to ${co.name}`);
+  const row = el("div", "row");
+  row.append(add, go);
+  box.append(head, ol, row);
+  return box;
 }
 
 // Drivers lists (#1393): the rigs this person is on the drivers list for, a tick a unit; only admins are sent it. One listed that can't be

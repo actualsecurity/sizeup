@@ -3,12 +3,15 @@ put:
   summary: How long alerts took to reach this phone
   description: >
     For every member (the `alert_times` feature, #1431). Best effort: sent after the call has loaded, in the background,
-    never before or in the way of a read, an answer or duty; what cannot be sent is dropped after a day. The hub finds an
-    item by the phone, push_id, rev and sent_at in its log of sends (a retry keeps the rev and has a new sent_at), and
-    each send counts once. It drops, without saying so, an item it does not find, one of a drill or a test, and one with
-    neither time or a time that makes no sense once clock_offset is taken off (more than 2 s before sent_at, or over an
-    hour after it). A time up to 2 s before counts as sent_at, for clocks and iOS's rounding, or the fastest alerts would
-    be thrown away.
+    never before or in the way of a read, an answer or duty; what cannot be sent is dropped after a day. The app reports
+    what it has at once, and a later report may add a time that is missing: it never overwrites one, and each send counts
+    once. The hub finds an item by the phone, push_id, rev and sent_at in its log of sends, kept 2 days (a retry has a
+    new sent_at; after a publish whose outcome isn't known it also gets the next rev). It drops, without saying so, an
+    item it does not find, one of a drill or a test, and one with neither time or a time that makes no sense once
+    clock_offset is taken off (more than 2 s before sent_at, or over an hour after it). A time up to 2 s before counts as
+    sent_at, for clocks and iOS's rounding, or the fastest alerts would be thrown away. While the send is in the 2-day
+    log, the log ties the kept times to the phone and the alert; after that a kept row has only the kind, level, app
+    version, the day and the seconds taken.
   requestBody:
     required: true
     content:

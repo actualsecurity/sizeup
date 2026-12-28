@@ -5,6 +5,16 @@ properties:
   id: {type: string, description: "The hub's id for the person, stable across their phones."}
   name: {type: string, description: "As set in Settings > Users; empty if nobody has named them yet."}
   callsign: {type: string, description: "Empty for none."}
+  primary_unit:
+    type: string
+    description: >
+      The unit shown with their name (a board code, such as E99 or a chief's number), as the hub works it out: a chief
+      officer's car; else their company's first rig that is not out of service (an unmanned one is not; the first, if
+      all are); else the one an admin set for them; else the one their phone is tied to. #1441 (which rigs are manned)
+      will use it. It gives no permission, location, recommendation or status. With the `profiles` feature, left out when
+      there is none.
+      It can change without the person changing: a client shows what the last read said. A callsign that says the same is
+      not shown twice.
   company:
     $ref: ./CompanyRef.yaml
   rank:

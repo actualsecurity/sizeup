@@ -1022,7 +1022,8 @@ class Watched:
         return got
 
     def release(self):
-        self.mine.n -= 1
+        # (taken before the swap, by a thread still at work: freed all the same, or it hangs the next)
+        self.mine.n = max(getattr(self.mine, "n", 0) - 1, 0)
         self.lock.release()
 
     def __enter__(self):

@@ -5,6 +5,7 @@ items:
       id: "7"
       name: Alex Sample
       callsign: ""
+      primary_unit: E99
       company: {id: example-engine-co, name: Example Engine Co.}
       quals: [{id: ecc, short: ECC, name: Engine Company Chauffeur}]
     status: responding

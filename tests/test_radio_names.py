@@ -142,6 +142,8 @@ NOT_DISPLAY = {
     ("health.js", "x.channel"): "a station health hint's subject (a receiver, the station), not a radio source",
     ("radio-nav.js", "e.channel"): "a source key being built (fm:<label>, air:<label>)",
     ("radio.js", 'e.channel || ""'): "a source key being built (fm:<label>: the recent talkers' link)",
+    ("prealert-info.js", "r.following.channel"): "named by the hub already (radionames.short, context_bundle._follow)",
+    ("prealert-info.js", "r.moved.channel"): "named by the hub already (radionames.short, context_bundle._follow)",
 }
 TEMPLATE = re.compile(r"\$\{((?:[^{}]|\{[^{}]*\})*?\.channel\b(?:[^{}]|\{[^{}]*\})*?)\}")
 EL_TEXT = re.compile(r'\bel\(\s*"[a-z0-9]+",\s*[`"][^`"]*[`"],\s*([^()]*\.channel)\s*\)')
