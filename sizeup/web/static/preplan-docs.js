@@ -157,7 +157,7 @@ window.PreplanDocs = (() => {
   if (typeof document === "undefined") return api_;
 
   // ---- the state ----------------------------------------------------------------------------------------------------
-  const st = { inc: null, readonly: true, docs: null, key: "", fetching: "", pick: {}, opacity: prefOpacity(), align: null,
+  const st = { inc: null, readonly: true, docs: null, pick: {}, opacity: prefOpacity(), align: null,
                search: null,
                spots: {} };                                       // the open document forms' marks on the map, by host
   function prefOpacity() {
@@ -186,15 +186,30 @@ window.PreplanDocs = (() => {
     return pickPlan(docs);
   }
 
+  // the call's: read again per place, write generation and role; kept while read or not answered (forget drops it)
+  let reads = 0, forced = 0;
+  const callRead = listReader((w) => api("GET", `/api/cad/preplan/docs?incident=${encodeURIComponent(w.id)}`), (d, w, err) => {
+    if (!st.inc || st.inc.id !== w.id) return;
+    if (err) {
+      if (!st.docs) { st.docs = []; redraw(); }
+      return;
+    }
+    took(st.docs, d.docs || []);
+    st.docs = d.docs || [];
+    st.configured = d.configured;
+    redraw();
+  });
+  // a document that left a list, open in the viewer, is closed with it
+  function took(was, now) {
+    const kept = new Set(now.map((d) => d.id));
+    if (viewing && (was || []).some((d) => d.id === viewing && !kept.has(d.id))) closeViewer();
+  }
   function load(force) {
     const inc = st.inc;
     if (!inc) return;
-    const key = JSON.stringify([inc.id, gen(), inc.bldg_key || "", inc.lat, inc.lon, role()]);
-    if (!force && (st.key === key || st.fetching === key)) return;
-    st.fetching = key;
-    api("GET", `/api/cad/preplan/docs?incident=${encodeURIComponent(inc.id)}`)
-      .then((d) => { if (st.fetching !== key) return; st.key = key; st.fetching = ""; st.docs = d.docs || []; st.configured = d.configured; redraw(); })
-      .catch(() => { if (st.fetching === key) { st.fetching = ""; st.key = key; st.docs = st.docs || []; redraw(); } });
+    if (force) forced++;
+    const place = JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon]);
+    callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, gen(), role(), forced]) });
   }
   function redraw() {
     if (st.inc) renderBox($("#d-docs"), { inc: st.inc }, st.docs || [], st.readonly, $("#d-docs-form"));
@@ -225,20 +240,26 @@ window.PreplanDocs = (() => {
 
   // ---- the call's box: "Documents (3)", the plan's floors and opacity, a row per document --------------------------------
   function card(inc, opts = {}) {
-    if (!st.inc || st.inc.id !== inc.id) { if (st.align && st.align.ctx.inc) cancelAlign(); st.docs = null; st.key = ""; }
+    if (!st.inc || st.inc.id !== inc.id) { if (st.align && st.align.ctx.inc) cancelAlign(); st.docs = null; }
     st.inc = inc;
     st.readonly = !!opts.readonly;
     load(false);
     renderBox($("#d-docs"), { inc }, st.docs || [], st.readonly, $("#d-docs-form"));
     for (const m of maps) if (m.isCall()) m.sync();
   }
+  // a document drawn in this box is no longer listed: taking it away is never held back
+  function gone(box, docs) {
+    const now = new Set(docs.map((d) => String(d.id)));
+    return (box.dataset.ids || "").split(",").some((i) => i && !now.has(i));
+  }
   function renderBox(box, ctx, docs, readonly, host) {
     if (!box) return;
     const located = !!(ctx.where || (ctx.inc && (ctx.inc.bldg_key || ctx.inc.lat != null)));      // (show() takes a boolean)
     const pick = chosen(ctx, docs);
     const sig = JSON.stringify([ctxKey(ctx), docs, readonly, located, pick]);      // (not the opacity: its slider is in it)
-    if (box.dataset.sig && box.dataset.ctx === ctxKey(ctx) && heldOpen(box)) return;     // (drawn with a later push)
+    if (box.dataset.sig && box.dataset.ctx === ctxKey(ctx) && !gone(box, docs) && heldOpen(box)) return;   // (later)
     box.dataset.ctx = ctxKey(ctx);
+    box.dataset.ids = docs.map((d) => d.id).join(",");
     show(box, docs.length > 0 || (!readonly && located));
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
@@ -306,8 +327,9 @@ window.PreplanDocs = (() => {
     show($("#sv-doc-add"), !readonly);
     show($("#sv-photo-add"), !readonly);
     const sig = JSON.stringify([ctxKey(ctx), s.docs, s.err, readonly, pick]);
-    if (box.dataset.sig === sig || (s.docs && box.dataset.sig && heldOpen(box, $("#sv-photo-rows")))) return;
+    if (box.dataset.sig === sig || (s.docs && box.dataset.sig && !gone(box, docs) && heldOpen(box, $("#sv-photo-rows")))) return;
     box.dataset.sig = sig;
+    box.dataset.ids = docs.map((d) => d.id).join(",");
     const host = $("#sv-pp-docs-form"), others = docs.filter((d) => !isPhoto(d));
     if (s.err || !s.docs) box.replaceChildren(el("div", "empty", s.err ? `Not loaded: ${s.err}` : "Loading"));
     else box.replaceChildren(...(others.length ? parts(ctx, others, readonly, host, pick) : []));
@@ -417,7 +439,7 @@ window.PreplanDocs = (() => {
   }
 
   // ---- the viewer: the document itself, in the app ----------------------------------------------------------------------
-  let viewer = null;
+  let viewer = null, viewing = null;                   // viewing: the document open in it
   function buildViewer() {
     const ov = el("div", "overlay");
     ov.hidden = true;
@@ -453,6 +475,7 @@ window.PreplanDocs = (() => {
   }
   function view(d) {
     if (!viewer) buildViewer();
+    viewing = d.id;
     setText(viewer.title, d.title);
     setText(viewer.sub, [KINDS[d.kind], levelOf(d.floor), d.note, d.heading == null ? "" : `faces ${facing(d.heading)}`, d.pages > 1 ? `${d.pages} pages` : "", `${d.by || "?"} ${day(d.created_at)}`]
       .filter(Boolean).join(" · "));
@@ -470,14 +493,24 @@ window.PreplanDocs = (() => {
     }
     node.src = fileUrl(d);
     viewer.body.replaceChildren(node);
-    if (window.UI && UI.dialog) UI.dialog.open(viewer.ov, { onClose: () => viewer.body.replaceChildren() });
+    if (window.UI && UI.dialog) UI.dialog.open(viewer.ov, { onClose: blankViewer });
     else viewer.ov.hidden = false;
   }
   function closeViewer() {
     if (!viewer) return;
+    viewing = null;
     if (window.UI && UI.dialog) UI.dialog.close(viewer.ov);
     else viewer.ov.hidden = true;
+    blankViewer();
+  }
+  // nothing of the document is left in a closed viewer
+  function blankViewer() {
+    viewing = null;
     viewer.body.replaceChildren();
+    setText(viewer.title, "");
+    setText(viewer.sub, "");
+    viewer.open.removeAttribute("href");
+    viewer.dl.removeAttribute("href");
   }
 
   // ---- the upload / edit form -------------------------------------------------------------------------------------------
@@ -884,22 +917,18 @@ window.PreplanDocs = (() => {
   }
 
   // ---- the Search page's Pre-plan tab: the building's documents (preplan.js search() calls this) -------------------------
-  async function loadSearch() {
+  const lookRead = listReader((w) => api("GET", `/api/cad/preplan/docs?where=${encodeURIComponent(w.subject)}`), (d, w, err) => {
     const s = st.search;
-    if (!s || !s.where) return;
-    const seq = ++s.seq;
-    try {
-      const d = await api("GET", `/api/cad/preplan/docs?where=${encodeURIComponent(s.where)}`);
-      if (seq !== s.seq) return;
-      s.docs = d.docs || [];
-      s.err = "";
-    } catch (e) {
-      if (seq !== s.seq) return;
-      if (!s.docs) s.err = e.message;           // (what was there stays, if anything was)
-    }
+    if (!s || s.where !== w.subject) return;
+    if (err) { if (!s.docs) s.err = err.message; }       // (what was there stays, if anything was)
+    else { took(s.docs, d.docs || []); s.docs = d.docs || []; s.err = ""; }
     redraw();
     const pm = searchPlanMap();
     if (pm) pm.sync();
+  });
+  function loadSearch() {
+    const s = st.search;
+    if (s && s.where) lookRead.ask({ subject: s.where, key: `${s.where} ${++reads}` });
   }
   function search(where, pmOf) {
     if (st.align && st.align.ctx.where !== undefined) cancelAlign();
@@ -908,14 +937,14 @@ window.PreplanDocs = (() => {
     st.search.pmOf = pmOf;
     st.search.docs = null;                      // (not answered yet)
     st.search.err = "";
-    st.search.seq++;                            // (an answer for the last building is not this one's)
+    lookRead.forget();                          // (an answer for the last building is not this one's)
     if (!st.search.where) return;
     redraw();
     loadSearch();
   }
   function closeSearch() {
     if (!st.search) return;
-    st.search.seq++;
+    lookRead.forget();
     if (st.align && st.align.ctx.where !== undefined) cancelAlign();
     st.search.docs = [];
     st.search.where = "";
@@ -934,6 +963,24 @@ window.PreplanDocs = (() => {
     $("#sv-doc-add").addEventListener("click", () => form({ ctx: { where: st.search.where }, host: $("#sv-pp-docs-form") }));
     $("#sv-photo-add").addEventListener("click", () => form({ ctx: { where: st.search.where }, host: $("#sv-pp-docs-form"), kind: "photo" }));
   }
+  // access changed (cad.js accessMoved): every document held or drawn goes (its pictures, plan, marks and the viewer)
+  if (cadNow().forgetters) cadNow().forgetters.push((other) => {
+    seen = null;                                       // (read again here: not by the hook below as well)
+    callRead.forget();
+    lookRead.forget();
+    closeViewer();
+    st.docs = null;
+    if (other) { cancelAlign(); for (const id of ["#d-docs-form", "#sv-pp-docs-form", "#sv-docs-list-form"]) if ($(id)) { $(id).replaceChildren(); show($(id), false); } }
+    for (const url of drawn.values()) URL.revokeObjectURL(url);
+    drawn.clear();
+    for (const id of ["#d-docs", "#sv-pp-docs", "#sv-photo-rows"]) {
+      const box = $(id);
+      if (box) { box.replaceChildren(); delete box.dataset.sig; delete box.dataset.ids; }
+    }
+    if (st.search) st.search.docs = null;
+    for (const m of maps) { if (m.control.closeInfo) m.control.closeInfo(); m.marked = null; m.sync(); }
+    loadSearch();
+  });
   // the call's documents are read by these in its own render (load); a look-up's are read again here, once per change
   let seen = null;
   if (cadNow().hooks) cadNow().hooks.push(() => {

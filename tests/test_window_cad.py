@@ -325,3 +325,200 @@ def test_times_are_in_the_consoles_time_zone(tmp_path, name, fn):
     for before, want in (("const cad = { scene: { timezone: 'Asia/Tokyo' } };", "Asia/Tokyo"), ("", "America/New_York")):
         out = run_node(tmp_path, [], f"{before}\n{helper}\n{line}\nout.tz = {fn}();\n")
         assert out["tz"] == want, name
+
+
+# ---- access taken away while the page is open: gone at once, whether or not the read that follows is answered ----------
+
+class Broken:
+    """The hub answering 500 to the reads matched, until mend()."""
+
+    def __init__(self, pg, *parts):
+        self.n = 0
+        self.pg = pg
+        self.match = lambda url: any(p in url for p in parts) and "/thumb" not in url
+
+        def fail(route):
+            self.n += 1
+            route.fulfill(status=500, content_type="application/json", body='{"error": "out of order"}')
+        pg.route(self.match, fail)
+
+    def mend(self):
+        self.pg.unroute(self.match)
+
+
+def everywhere(pg):
+    """Every word the page holds in its document and its storage."""
+    return pg.evaluate("document.documentElement.textContent + JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
+
+
+def restricted_hub(hub):
+    hub.keep("knox_box", "dispatcher")
+    hub.point("knox_box", "Key box one")
+    hub.point("fdc", "Front inlet")
+    hub.doc("Admins plan", admin_only=True, _may="admin")
+    hub.doc("Open plan")
+
+
+def test_on_a_call_what_is_taken_away_goes_although_the_read_after_it_fails(browser, hub):
+    restricted_hub(hub)
+    pg = signed(browser, hub, AMY)
+    open_call(pg, hub)
+    pg.wait_for_selector("#d-preplan >> text=Key box one")
+    pg.wait_for_selector("#d-docs >> text=Admins plan")
+    broken = Broken(pg, "/api/cad/preplan?incident=", "/api/cad/preplan/docs?incident=")
+    post(hub.cad, "users", action="edit", id=hub.ids["Amy"], role="viewer")
+    pg.wait_for_selector("#d-preplan >> text=Key box one", state="detached", timeout=4000)
+    pg.wait_for_selector("#d-docs >> text=Admins plan", state="detached", timeout=4000)
+    assert "Key box one" not in everywhere(pg) and "Admins plan" not in everywhere(pg)
+    assert broken.n >= 1
+    broken.mend()
+    pg.wait_for_selector("#d-docs >> text=Open plan", timeout=12000)     # read again by itself
+    pg.wait_for_selector("#d-preplan >> text=Front inlet")
+    assert "Key box one" not in everywhere(pg) and "Admins plan" not in everywhere(pg) and pg.errors == []
+
+
+@pytest.mark.parametrize("path,box,add", [("/api/cad/preplan/docs?incident=", "#d-docs", "doc"),
+                                          ("/api/cad/preplan?incident=", "#d-preplan", "point")])
+def test_a_read_that_failed_is_asked_again_and_the_old_answer_stays(browser, hub, path, box, add):
+    hub.keep("knox_box", "dispatcher")
+    hub.point("knox_box", "Key box one")
+    hub.doc("Open plan")
+    pg = signed(browser, hub, JORDAN)
+    open_call(pg, hub)
+    old = "Open plan" if add == "doc" else "Key box one"
+    pg.wait_for_selector(f"{box} >> text={old}")
+    broken = Broken(pg, path)
+    hub.doc("Newer plan") if add == "doc" else hub.point("knox_box", "Key box two")
+    pg.wait_for_timeout(3500)
+    assert old in words(pg, box) and broken.n >= 2                       # again, and ever further apart
+    assert broken.n <= 3
+    broken.mend()
+    pg.wait_for_selector(f"{box} >> text={'Newer plan' if add == 'doc' else 'Key box two'}", timeout=12000)
+    assert pg.errors == []
+
+
+def test_frequent_changes_do_not_stop_the_list_moving(browser, hub, monkeypatch):
+    real = hub.cad.preplan_docs.for_incident
+
+    def slow(inc, may):
+        out = real(inc, may)
+        time.sleep(1.6)
+        return out
+    pg = signed(browser, hub, JORDAN)
+    open_call(pg, hub)
+    pg.wait_for_timeout(2000)
+    monkeypatch.setattr(hub.cad.preplan_docs, "for_incident", slow)
+    for i in range(8):                                                   # a write a second, a read takes longer
+        hub.doc(f"Sheet {i}")
+        pg.wait_for_timeout(1000)
+    assert "Sheet 0" in words(pg, "#d-docs") and "Sheet 3" in words(pg, "#d-docs"), words(pg, "#d-docs")
+    pg.wait_for_selector("#d-docs >> text=Sheet 7", timeout=8000)
+    assert pg.errors == []
+
+
+def look_up(browser, hub, email):
+    hub.cad.premise.create({"where": ADDRESS, "category": "other", "text": "Side bell", "priority": 2, "operator": "JD"})
+    pg = signed(browser, hub, email, height=1500)
+    on_page(pg, hub)
+    pg.wait_for_selector("#sv-pp-rows >> text=Front inlet")
+    pg.wait_for_selector("#si-note-rows >> text=Side bell")
+    pg.wait_for_selector("#sv-pp-docs >> text=Open plan")
+    pg.wait_for_timeout(1500)
+    return pg
+
+
+@pytest.mark.parametrize("role", ["dispatcher", "viewer"])
+def test_a_role_lowered_on_a_look_up_keeps_the_building_with_what_is_still_theirs(browser, hub, role):
+    restricted_hub(hub)
+    pg = look_up(browser, hub, AMY)
+    pg.wait_for_selector("#sv-pp-docs >> text=Admins plan")
+    broken = Broken(pg, "/api/cad/preplan?where=", "/api/cad/preplan/docs?where=", "/api/cad/premise?where=",
+                    "/api/cad/buildings/at?")
+    post(hub.cad, "users", action="edit", id=hub.ids["Amy"], role=role)
+    pg.wait_for_selector("#sv-pp-docs >> text=Admins plan", state="detached", timeout=4000)
+    if role == "viewer":
+        assert "Key box one" not in everywhere(pg)
+    assert "Admins plan" not in everywhere(pg)
+    pg.wait_for_timeout(1000)
+    broken.mend()
+    for sel, text in (("#sv-pp-rows", "Front inlet"), ("#si-note-rows", "Side bell"), ("#sv-pp-docs", "Open plan")):
+        pg.wait_for_selector(f"{sel} >> text={text}", timeout=20000)
+    assert ("Key box one" in words(pg, "#sv-pp-rows") + words(pg, "#si-crit-points")) == (role == "dispatcher")
+    assert "Admins plan" not in everywhere(pg) and pg.errors == []
+
+
+def test_another_person_on_the_same_browser_is_left_nothing_of_the_firsts(browser, hub):
+    restricted_hub(hub)
+    hub.cad.premise.create({"where": ADDRESS, "category": "other", "text": "Side bell", "priority": 2, "operator": "JD"})
+    pg = signed(browser, hub, AMY, height=1500)
+    open_call(pg, hub)
+    pg.wait_for_selector("#d-preplan >> text=Key box one")
+    pg.wait_for_selector("#d-docs >> text=Admins plan")
+    on_page(pg, hub)
+    pg.wait_for_selector("#sv-pp-docs >> text=Admins plan")
+    pg.wait_for_timeout(1000)
+    pg.set_extra_http_headers({"X-Test-User": VAL})
+    pg.evaluate("loadWho(true)")
+    pg.wait_for_function(f"cad.who.email === '{VAL}'")
+    pg.wait_for_selector("#sv-pp-docs >> text=Open plan", timeout=6000)
+    pg.wait_for_timeout(1500)
+    assert "Admins plan" not in everywhere(pg) and "Key box one" not in everywhere(pg)
+    pg.evaluate("location.hash = ''")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").first.click()
+    pg.wait_for_selector("#d-docs >> text=Open plan")
+    assert "Admins plan" not in everywhere(pg) and "Key box one" not in everywhere(pg) and pg.errors == []
+
+
+def test_a_document_taken_away_closes_its_viewer_and_a_point_its_map_popup(browser, hub):
+    restricted_hub(hub)
+    pg = signed(browser, hub, AMY, height=1200)
+    open_call(pg, hub)
+    pg.wait_for_selector("#d-docs >> text=Admins plan")
+    pg.locator("#d-docs .pp-go >> text=Admins plan").click()
+    pg.wait_for_selector("#ppd-title >> text=Admins plan")
+    post(hub.cad, "users", action="edit", id=hub.ids["Amy"], role="viewer")
+    pg.wait_for_selector("#ppd-title", state="hidden", timeout=4000)
+    assert "Admins plan" not in everywhere(pg) and pg.errors == []
+
+
+def test_a_slider_or_a_menu_never_keeps_what_was_taken_away(browser, hub):
+    restricted_hub(hub)
+    pg = signed(browser, hub, AMY, height=1200)
+    open_call(pg, hub)
+    pg.wait_for_selector("#d-docs >> text=Admins plan")
+    held = pg.evaluate("""() => { const box = document.querySelector('#d-docs'), out = {};
+        for (const [k, html] of [['range', '<input type=range>'], ['checkbox', '<input type=checkbox>'], ['radio', '<input type=radio>'],
+                                 ['button', '<button></button>'], ['text', '<input>'], ['area', '<textarea></textarea>'],
+                                 ['rich', '<div contenteditable=true></div>']]) {
+          const s = document.createElement('span'); s.innerHTML = html; box.append(s); s.firstChild.focus();
+          out[k] = heldOpen(box); s.remove(); }
+        return out; }""")
+    assert held == {"range": False, "checkbox": False, "radio": False, "button": False, "text": True, "area": True, "rich": True}
+    # deleted on another console while a row's menu is open, or a point's while its list's is: not held back
+    gone = hub.doc("Deleted elsewhere")
+    pg.wait_for_selector("#d-docs >> text=Deleted elsewhere")
+    open_menu(pg, "#d-docs [aria-label='Document: Open plan']")
+    hub.cad.preplan_docs.edit(gone["doc"]["id"], {"action": "delete", "operator": "JD", "_may": "admin"})
+    pg.wait_for_selector("#d-docs >> text=Deleted elsewhere", state="detached", timeout=4000)
+    assert pg.errors == []
+
+
+def test_a_points_map_popup_open_during_a_demotion_is_closed_and_emptied(browser, hub):
+    hub.keep("knox_box", "dispatcher")
+    hub.cad.preplan.create({"where": ADDRESS, "kind": "knox_box", "label": "Key box one", "lat": lat_of(104) + 0.00012,
+                            "lon": LON, "operator": "JD"})
+    pg = signed(browser, hub, JORDAN, height=1500)
+    pg.evaluate("localStorage.setItem('sizeup.preplanLayer', '1')")
+    open_call(pg, hub)                                     # its map is close enough in for the layer
+    pg.wait_for_selector("#d-map canvas")
+    pg.wait_for_timeout(5000)
+    r = pg.locator("#d-map canvas").first.bounding_box()
+    for dy in range(0, -200, -5):                          # up from the call's mark to the point's icon
+        pg.mouse.click(r["x"] + r["width"] / 2, r["y"] + r["height"] / 2 + dy)
+        pg.wait_for_timeout(60)
+        if pg.locator(".ml-info >> text=Key box one").count():
+            break
+    pg.wait_for_selector(".ml-info >> text=Key box one")
+    post(hub.cad, "users", action="edit", id=hub.ids["Jordan"], role="viewer")
+    pg.wait_for_selector(".ml-info >> text=Key box one", state="detached", timeout=4000)
+    assert "Key box one" not in everywhere(pg) and pg.errors == []

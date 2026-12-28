@@ -22,12 +22,48 @@
 // cad.js's state for the scripts that may run without it. Its `const cad` is a global binding, no property of window:
 // `window.cad` is never there, so every script asks here.
 function cadNow() { return typeof cad !== "undefined" && cad ? cad : {}; }
-// Whether a list must not be drawn again just now: a row's menu is open in one of these boxes, or a field in one of them
-// has the focus. What draws them in the background asks, and draws with a later push.
+// Whether a list must not be drawn again just now: a row's menu is open in one of these boxes, or a field with text to
+// lose has the focus (not a slider, a tick box or a button). What draws them in the background asks, and draws with a
+// later push. Never asked before taking something away (a role or restriction change drops it all first: cad.js).
+const TYPED_IN = 'textarea, [contenteditable]:not([contenteditable="false"]), '
+  + "input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=file])";
 function heldOpen(...boxes) {
   const on = document.activeElement;
-  return boxes.some((b) => !!b && (!!b.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')
-    || (!!on && b.contains(on) && on.matches("input, select, textarea"))));
+  const typing = !!on && (on.matches(TYPED_IN) || (on.tagName === "SELECT" && !!window.CSS && CSS.supports("selector(:open)") && on.matches(":open")));
+  return boxes.some((b) => !!b && (!!b.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || (typing && b.contains(on))));
+}
+// One list read again as it changes. ask({key, subject, ...}): one read at a time; asked for another while one is out,
+// the finished one is taken (if of the same subject) and the newest read after it, so the list keeps moving under
+// frequent changes. A read that fails is never done: read again after 2, 4 ... 64 s, then when something changes.
+// forget(): what is out is not taken (access changed, the list closed).
+function listReader(read, take) {
+  let want = null, out = false, tries = 0, timer = 0, epoch = 0;
+  function go() {
+    const w = want, mine = epoch;
+    if (out || !w) return;
+    out = true;
+    clearTimeout(timer);
+    read(w).then((d) => {
+      out = false;
+      tries = 0;
+      if (mine === epoch && want && want.subject === w.subject) take(d, w, null);
+      if (want !== w) go();
+    }, (e) => {
+      out = false;
+      if (want !== w) { go(); return; }
+      take(null, w, e);
+      if (tries < 6) timer = setTimeout(go, 2000 * 2 ** tries++);
+    });
+  }
+  return {
+    ask(w) {
+      if (want && want.key === w.key) return;
+      if (!want || want.subject !== w.subject) tries = 0;
+      want = w;
+      go();
+    },
+    forget() { clearTimeout(timer); want = null; tries = 0; epoch++; },
+  };
 }
 
 window.UI = (() => {

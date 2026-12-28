@@ -710,7 +710,7 @@ window.MapLayers = (() => {
       this.info.hidden = false;
       x.focus({ preventScroll: true });
     }
-    closeInfo() { this.info.hidden = true; }
+    closeInfo() { this.info.hidden = true; this.info.replaceChildren(); }   // (nothing kept: access may have changed)
   }
 
   // a viewer's set changed from outside a map's box (profile: "overview" | "incident")

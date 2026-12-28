@@ -77,8 +77,9 @@ window.AddrHistory = (() => {
     show($("#note-premise"), !st.readonly && located(inc));
   }
 
-  async function load(iid) {
+  async function load(iid, tries = 0) {
     const seq = ++st.seq;
+    clearTimeout(st.hereRetry);
     try {
       const h = await api("GET", `/api/cad/incident/${iid}/here`);
       if (seq !== st.seq || st.iid !== iid) return;
@@ -86,9 +87,18 @@ window.AddrHistory = (() => {
     } catch (e) {
       if (seq !== st.seq) return;
       st.here = { error: e.message };
+      if (tries < RETRIES) st.hereRetry = setTimeout(() => { if (seq === st.seq && st.iid === iid) load(iid, tries + 1); }, 2000 * 2 ** tries);
     }
     if (st.inc && st.inc.id === iid) { renderNotes(st.inc); renderHere(st.inc); }
   }
+  // access changed (cad.js accessMoved): every note held or drawn goes (kept categories), and is read again
+  if (cadNow().forgetters) cadNow().forgetters.push((other) => {
+    st.seq++;
+    clearTimeout(st.hereRetry);
+    Object.assign(st, { here: null, points: null, sig: "", built: "", notesSig: "", hereSig: "" });
+    for (const id of ["#d-premise", "#d-here-body", ...(other ? ["#d-premise-form"] : [])]) if ($(id)) $(id).replaceChildren();
+    if (other && $("#d-premise-form")) show($("#d-premise-form"), false);
+  });
   function reload() {
     st.sig = st.built = "";
     if (st.inc) card(st.inc, { readonly: st.readonly });

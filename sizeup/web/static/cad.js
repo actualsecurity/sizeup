@@ -59,6 +59,7 @@ const cad = {
   commentsAll: false,        // the comments box shows every Timeline entry too (#221; remembered: commentsAll)
   ask: null,                 // {uid, status, where}: asking why (out of service / unmanned)
   hooks: [],                 // more renderers (settings.js), called on every render
+  forgetters: [],            // fn(otherPerson): drop what was read as someone else (accessMoved)
   txRev: 0,                  // bumped when a transmission row's own state changes (re-transcribe waiting): redraw them
   openBoards: new Set(),     // folded boards (cad_lists.json unit_boards folded) opened here
   emergTouched: false,       // the operator set Emergency on the form: the type no longer does
@@ -4589,7 +4590,24 @@ function showRunCards() {           // settings.js, when the Run cards section o
 
 // ---- state ----------------------------------------------------------------------------------
 
+// What the page holds was read as one person, with one standing, under one set of kept kinds and categories. Any of
+// them changed: dropped at once (memory, what is drawn, map popups), before anything is drawn or read again
+const readAs = { who: "", kept: "", email: "" };
+function accessMoved() {
+  const w = cad.who, s = cad.state;
+  const who = w ? JSON.stringify([w.email, w.may, w.active]) : "";
+  const kept = s && s.preplan ? JSON.stringify([s.preplan.levels, s.premise_levels]) : "";
+  const moved = !!(who && readAs.who && who !== readAs.who) || !!(kept && readAs.kept && kept !== readAs.kept);
+  const other = !!(w && readAs.email && w.email !== readAs.email);     // another person: their half-filled forms too
+  Object.assign(readAs, { who: who || readAs.who, kept: kept || readAs.kept, email: (w && w.email) || readAs.email });
+  if (!moved) return false;
+  if (window.UI && UI.menu) UI.menu.close();
+  for (const forget of cad.forgetters) forget(other);
+  return true;
+}
+
 function render() {
+  accessMoved();
   fillListSelects();
   renderQueue();
   if (window.Radio && Radio.feedIncidents) Radio.feedIncidents(cad.state && cad.state.incidents, serverNow());   // a new county-feed incident: its tone
@@ -4962,8 +4980,14 @@ function whoami(fresh) {
 async function loadWho(fresh) {
   const w = await whoami(fresh);
   cad.whoFailed = !w && !cad.who;                    // never learnt who this is (notices: nothing folded unseen)
+  clearTimeout(whoFetch.retry);
+  if (!w && cad.who) {                  // asked because it may have changed, and not answered: again, ever further apart
+    whoFetch.retry = setTimeout(() => loadWho(true), Math.min(64000, 2000 * 2 ** (whoFetch.tries = (whoFetch.tries || 0) + 1) / 2));
+  }
   if (!w || w.source !== "access") return;
+  whoFetch.tries = 0;
   cad.who = w;
+  if (accessMoved()) render();
   const input = $("#operator"), tip = w.email + (w.name === w.email ? " (no name yet: Settings, Users)" : "");
   input.value = w.callsign ? `${w.name} ${w.callsign}` : w.name;
   input.readOnly = true;
