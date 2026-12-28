@@ -295,13 +295,6 @@ def static_db(open_db: float | None) -> float:
     return min((10.0 if open_db is None else open_db) + PAGING_STATIC_OVER_DB, PAGING_STATIC_MAX_DB)
 
 
-def check_squelch(m) -> dict:
-    """A whole squelch map from the hub: checked, cleaned. ValueError."""
-    if not isinstance(m, dict) or len(m) > 50:
-        raise ValueError("squelch: an object")
-    return {k: c for k, v in m.items() if (c := clean_squelch(k, v))}
-
-
 def phrases_sig(phrases: list[str]) -> str:
     """The vocabulary as sent: whether the list in Settings is the one AWS has."""
     return hashlib.sha1(json.dumps(list(phrases)).encode()).hexdigest()[:12]

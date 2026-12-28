@@ -528,6 +528,7 @@ window.IntelPage = (() => {
       mp.qs = qs;
       if (st.sel != null && !pinned(st.sel)) select(null);    // its pin gone (dismissed, unplaced, filtered out)
       mapDraw();
+      if (st.sel != null && st.sel < 0) trailRead(st.sel);     // an alert's aircraft found or picked since it was selected
     } catch (e) {
       if (seq !== mp.seq) return;
       mp.pending = false;
@@ -592,8 +593,8 @@ window.IntelPage = (() => {
   async function trailRead(id) {
     const seq = ++mp.tseq;
     clearTimeout(mp.tpoll);
-    const pin = id != null && id > 0 && mp.data && mp.data.pins.find((p) => p.id === id);
-    if (!pin || !(pin.air || pin.category === "squawk")) { if (mp.pins) mp.pins.trail([]); return; }
+    const pin = id != null && mp.data && mp.data.pins.find((p) => p.id === id);     // (< 0: an airport alert's row)
+    if (!pin || !(id < 0 || pin.air || pin.category === "squawk")) { if (mp.pins) mp.pins.trail([]); return; }
     try {
       const t = await api("GET", `/api/cad/intel/aircraft-trail?id=${id}`);
       if (seq !== mp.tseq || !mp.pins) return;

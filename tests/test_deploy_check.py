@@ -144,10 +144,44 @@ def test_main_needs_a_token_and_says_so(monkeypatch, capsys):
         h.close()
 
 
+def test_a_newer_build_on_the_hub_ends_the_station_check_well_an_older_one_does_not():
+    newer, older, c, over = "e" * 40, OLD, Clock(), []
+    seq = [status(), status(hub=newer, state="failed", text="made up")]           # (the state is the newer build's)
+    ok, msg = dc.wait_for(lambda: (seq.pop(0) if len(seq) > 1 else seq[0], "", 200), NEW, 900.0, 15.0, clock=c,
+                          sleep=c.sleep, out=lambda m: None, newer=lambda b: b == newer, over=over)
+    assert ok and c.t == 15 and over == [msg] and "the newer eeeeeee" in msg
+    c, over = Clock(), []                                                         # rolled back: waited out, red
+    ok, msg = dc.wait_for(lambda: (status(hub=older), "", 200), NEW, 900.0, 15.0, clock=c, sleep=c.sleep,
+                          out=lambda m: None, newer=lambda b: b == newer, over=over)
+    assert not ok and c.t == 900 and over == []
+
+
+def test_newer_than_is_by_ancestry_asked_once_and_no_when_github_does_not_answer(capsys):
+    gh = FakeGitHub(C, side={"e" * 40})
+    newer = dc.newer_than(REPO, C[3], gh)
+    assert newer(C[5]) and newer(C[5]) and len(gh.paths) == 1
+    assert not newer(C[1]) and not newer("e" * 40) and not newer("") and not newer(C[3])      # older, off main, itself
+    assert not newer("f" * 40) and "can't ask GitHub" in capsys.readouterr().out              # unknown: goes on waiting
+    n = len(gh.paths)
+    assert not newer("f" * 40) and len(gh.paths) == n + 1                                     # ... and asked again
+    assert not dc.newer_than("", C[3], gh)(C[5])                                              # no --repo: never
+
+
+def test_main_says_a_newer_build_took_over(monkeypatch, capsys):
+    h = FakeHub(status(hub=C[5]))
+    try:
+        monkeypatch.setenv("SIZEUP_STATUS_TOKEN", "tok-123")
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setattr(dc, "github_get", lambda token, tries=5: FakeGitHub(C))
+        assert dc.main(["--url", h.url, "--build", C[3], "--repo", REPO]) == 0
+        assert "::notice title=A newer build took over::" in capsys.readouterr().out
+    finally:
+        h.close()
+
+
 def test_the_workflow_runs_it_after_the_deploy_and_skips_without_the_secret():
-    wf = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+    wf = (ROOT / ".github" / "workflows" / "deploy-checks.yml").read_text()
     step = wf.split("- name: Wait for the station to run this build", 1)[1]
-    assert wf.index("amazon-ecs-deploy-task-definition") < wf.index("Wait for the station")
     assert "secrets.SIZEUP_STATUS_TOKEN" in step and "secrets.SIZEUP_ACCESS_CLIENT_ID" in step
     assert '-z "$SIZEUP_STATUS_TOKEN"' in step and "::warning" in step and "exit 0" in step
     assert "tools/deploy_check.py" in step and "--timeout 900" in step
@@ -243,6 +277,28 @@ def test_the_last_deploy_is_what_ecs_runs_whatever_the_checks_after_said():
     assert dc.pick(gh, REPO, C[3])[0] == ""                            # not again
     gh.deploys = [(8, "success", None, True)]                         # before pick existed: "deploy", no sha
     assert dc.last_deployed(gh, REPO) == ("", "") and dc.pick(gh, REPO, C[3])[0] == C[3]
+
+
+def test_rolled_names_the_commit_a_deploy_run_rolled_or_nothing(monkeypatch, tmp_path, capsys):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    gh = FakeGitHub(C, deploys=[(12, "success", None, False),               # pick chose nothing
+                                (11, "failure", C[4], False),               # the roll failed
+                                (10, "failure", C[3], True)])               # rolled, a later step failed
+    monkeypatch.setattr(dc, "github_get", lambda token: gh)
+    for run, sha in (("12", ""), ("11", ""), ("10", C[3])):
+        out.write_text("")
+        assert dc.main(["rolled", "--repo", REPO, "--run-id", run]) == 0
+        assert out.read_text() == f"sha={sha}\n"
+    assert "::notice title=Nothing to check::" in capsys.readouterr().out
+
+    def down(path):
+        raise dc.GitHubError(f"HTTP 502 for {path}")
+    monkeypatch.setattr(dc, "github_get", lambda token: down)
+    out.write_text("")
+    assert dc.main(["rolled", "--repo", REPO, "--run-id", "10"]) == 1       # red, never "nothing to check"
+    assert out.read_text() == "" and "::error title=Deploy not checked::" in capsys.readouterr().out
 
 
 def test_pick_deploys_nothing_that_is_not_on_main_and_fails_closed_on_an_unknown_commit():
@@ -367,6 +423,53 @@ def test_the_deploy_workflow_picks_first_and_names_the_job_after_the_commit():
     group = wf[wf.index("concurrency:"):wf.index("jobs:")]
     assert "github.event_name == 'workflow_dispatch' || (vars.DEPLOY_PAUSED != 'true'" in group
     assert "DEPLOY_PAUSED" not in wf[wf.index("  pick:"):wf.index("    runs-on:", wf.index("  pick:"))]
+
+
+def workflow(name):
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+    wf["on"] = wf.pop(True, None) or wf.get("on")                    # (YAML 1.1 reads the key `on` as true)
+    return wf
+
+
+def test_nothing_waits_in_the_deploy_queue_after_the_roll():
+    """#1515: the whole of deploy.yml holds the "deploy" group, so no check may be in it: only pick and its guard."""
+    wf = workflow("deploy.yml")
+    assert "&& 'deploy' ||" in wf["concurrency"]["group"] and wf["concurrency"]["cancel-in-progress"] is False
+    assert set(wf["jobs"]) == {"pick", "deploy"}
+    assert not any("concurrency" in j for j in wf["jobs"].values())
+    for job in wf["jobs"].values():
+        for step in job["steps"]:
+            for line in step.get("run", "").splitlines():
+                if "deploy_check.py" in line:
+                    assert "deploy_check.py pick " in line, f"{step.get('name')}: a check inside the deploy queue: {line}"
+    steps = wf["jobs"]["deploy"]["steps"]
+    names = [s.get("name") for s in steps]
+    assert names.count(dc.ROLL_STEP) == 1                            # pick and rolled read "deployed" from this name
+    roll = names.index(dc.ROLL_STEP)
+    assert steps[roll]["uses"].startswith("aws-actions/amazon-ecs-deploy-task-definition@")
+    after = steps[roll + 1:]                                         # only the no-service-yet step
+    assert len(after) == 1 and after[0]["if"] == "steps.svc.outputs.exists != '1'"
+    assert dc.DEPLOY_JOB.fullmatch(wf["jobs"]["deploy"]["name"].replace("${{ needs.pick.outputs.sha }}", NEW))
+
+
+def test_the_checks_run_in_a_workflow_of_their_own_outside_every_queue():
+    wf = workflow("deploy-checks.yml")
+    assert "concurrency" not in wf and not any("concurrency" in j for j in wf["jobs"].values())
+    run = wf["on"]["workflow_run"]
+    assert list(wf["on"]) == ["workflow_run"] and run["types"] == ["completed"] and run["branches"] == ["main"]
+    assert run["workflows"] == [workflow("deploy.yml")["name"]]      # renamed: these checks would silently never run
+    jobs = wf["jobs"]
+    assert set(jobs) == {"rolled", "replicas", "station"}
+    assert "deploy_check.py rolled" in jobs["rolled"]["steps"][-1]["run"]
+    assert jobs["rolled"]["permissions"]["actions"] == "read"
+    for name in ("replicas", "station"):                             # side by side: neither waits for the other
+        job, step = jobs[name], jobs[name]["steps"][-1]
+        assert job["needs"] == "rolled" and job["if"] == "needs.rolled.outputs.sha != ''"
+        assert '--repo "$GITHUB_REPOSITORY"' in step["run"] and step["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+        assert not any("continue-on-error" in x for x in (job, *job["steps"]))         # a failed check: a red run
+        assert job["timeout-minutes"] > step["timeout-minutes"]
+    assert jobs["replicas"]["permissions"] == {"id-token": "write", "contents": "read"}
 
 
 def pick_step(tmp_path, **env):

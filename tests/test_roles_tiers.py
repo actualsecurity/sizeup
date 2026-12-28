@@ -482,7 +482,7 @@ def test_the_secret_gets_are_403_for_an_app_admin(api):
     assert json.loads(api.get("/api/cad/activity", "", Identity(email=AMY))[1])["all"] is False
     assert json.loads(api.get("/api/cad/activity", "", Identity(email=CASEY))[1])["all"] is True
     # the app tier's: an app admin reads, a dispatcher doesn't; the data sources: app admins and dispatchers, not a viewer
-    for path in ("/api/cad/search.csv", "/api/cad/hydrants", "/api/cad/comms/activity", "/api/cad/stt/corrections", "/api/cad/intel"):
+    for path in ("/api/cad/search.csv", "/api/cad/hydrants", "/api/cad/stt/corrections", "/api/cad/intel"):
         assert api.read_refused(path, Identity(email=AMY)) is None, path
         assert api.read_refused(path, Identity(email=JORDAN))[0] == 403, path
     assert [api.get("/api/cad/datasources", "", Identity(email=e))[0] for e in (CASEY, AMY, JORDAN, VAL)] == [200, 200, 200, 403]

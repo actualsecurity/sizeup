@@ -1075,11 +1075,6 @@ def test_a_few_dead_cameras_never_stop_the_probes_of_the_others_on_their_host(mo
 # ---- the stream pump, the frame rate, the status; snapshots at the source's cadence (hls-smooth, refs #101) ------
 
 
-def test_frames_are_counted_from_the_transport_stream():
-    from sizeup.roads import ts_frames
-    assert ts_frames(synthetic_ts(4)) == 4 and ts_frames(synthetic_ts(93)) == 93 and ts_frames(b"garbage") == 0
-
-
 class PumpFetch(StreamFetch):
     """A live chunklist that moves on: three segments, the sequence advancing when `advance()` is called."""
 

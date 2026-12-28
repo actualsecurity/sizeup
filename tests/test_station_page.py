@@ -19,7 +19,7 @@ STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
 
 # Every CAD route the console uses, as (method, path): all refused on a station
 CAD_GETS = ("/api/cad/state", "/api/cad/stream", "/api/cad/settings", "/api/cad/settings/export", "/api/cad/settings/audit",
-            "/api/cad/runcards", "/api/cad/history", "/api/cad/admin", "/api/cad/radios", "/api/cad/comms", "/api/cad/feed",
+            "/api/cad/runcards", "/api/cad/history", "/api/cad/admin", "/api/cad/radios", "/api/cad/comms",
             "/api/cad/rigs", "/api/cad/whoami", "/api/cad/incident/1", "/api/cad/export/incidents.csv",
             "/api/cad/tts/voices", "/api/cad/geocode")
 CAD_POSTS = ("/api/cad/incident", "/api/cad/incident/1/dispatch", "/api/cad/unit/1/status", "/api/cad/runcards",

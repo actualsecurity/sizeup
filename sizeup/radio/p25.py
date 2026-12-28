@@ -203,13 +203,6 @@ def _levels(d: dict) -> tuple[float | None, float | None]:
     return float(sig), float(noise)
 
 
-def _mtime(p: Path) -> float:
-    try:
-        return p.stat().st_mtime
-    except OSError:                                          # removed between listing and sorting
-        return 0.0
-
-
 def wav_complete(path: Path, size: int) -> bool:
     """Whether a WAV's header says it is whole: its RIFF length is the file's and its data chunk fits in it. Both
     writers of a call's audio put a placeholder there when they open the file (trunk-recorder's sink 0, ffmpeg

@@ -305,15 +305,12 @@ def test_feed_slice_filters_talkgroup_newest_first_and_limit(tmp_path):
     s = c.state()["feed"]
     assert s["title"] == "60 Control · Fire/EMS 15" and s["talkgroups"] == [307] and s["channel"] == "Fire/EMS 15"
     assert [r["id"] for r in s["rows"]] == [f"307-d-call_9-t{k}" for k in (7, 6, 5, 4, 3, 2)]   # newest 6
-    api = CadApi(c)
-    get = lambda q: json.loads(api.get("/api/cad/feed", q)[1])
-    rows = get("limit=20")["rows"]
+    rows = c.feed.rows(limit=20)
     assert [r["id"] for r in rows][-2:] == ["307-a-call_1-t1", "307-a-call_1-t0"] and len(rows) == 10
     assert all(r["talkgroup"] == 307 for r in rows) and rows[0]["has_audio"] is False
-    both = get("limit=20&tg=307,333")["rows"]
+    both = c.feed.rows(20, (307, 333))
     assert "333-c-call_3" in [r["id"] for r in both] and "309-b-call_2" not in [r["id"] for r in both]
     assert next(r for r in both if r["id"] == "333-c-call_3")["pc"] == "Port Chester"
-    assert api.get("/api/cad/feed", "limit=many")[0] == 400
     # a new transmission changes the state that is pushed
     rev = c.state()["rev"]
     c.record_traffic(tx("307-e-call_10", t + 30, "Fire/EMS 15", "", "60 Ctrl OP 7", 307, "60 Control to Port Chester"))
@@ -409,8 +406,7 @@ def test_every_page_is_in_the_feed_only_ours_as_an_event(tmp_path):
     assert rows["S2-ours"]["voice_at"] == 4.2 and rows["S2-none"]["voice_at"] is None
     s = c.state()["feed"]
     assert s["channel"] == "Fire/EMS 15" and s["rows"][0]["id"] == "S2-none"       # the title's channel is the talkgroup's
-    api = CadApi(c)
-    assert [r["page"] for r in json.loads(api.get("/api/cad/feed", "limit=3")[1])["rows"]] == ["none", "unknown", "other"]
+    assert [r["page"] for r in c.feed.rows(limit=3)] == ["none", "unknown", "other"]
     # the Radio view's rows say the same
     assert {r["id"]: r["page"] for r in c.comms.query(limit=10)}["S2-other"] == "other"
 

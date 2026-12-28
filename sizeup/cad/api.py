@@ -116,6 +116,8 @@ GET  /api/cad/preplan/docs?incident=<id> | where=<address> | all=1 (admins)
 GET  /api/cad/preplan/docs/<id>           {doc, footprint}: one, and its building's county footprint (the align tool)
 GET  /api/cad/preplan/docs/<id>/file | /plan (?dl=1)
 GET  /api/cad/preplan/docs/<id>/thumb     a picture, small (a JPEG), for the lists; who may see the document
+GET  /api/cad/site?incident=<id> | where= a building's own record, the county's, its notices and, by where, its earlier
+                                          calls (sizeup/cad/sitepage.py)
                                           the file, or a floor plan's picture, streamed by the hub from the store (no
                                           links to it): nosniff, Content-Disposition, no-store, a CSP; 503 when busy;
                                           in the person's activity ("Opened site doc 12")
@@ -270,8 +272,6 @@ POST /api/cad/radio-id                    {system: mdc | fleetsync, radio_id, un
                                           new FG1 radio is (#163, the state's radio_ids; sizeup/cad/newids.py): unit
                                           names it (its transmissions go on that unit's events), label just says who,
                                           ignore stops asking; dispatchers and admins, only for an ID nobody has set
-GET  /api/cad/comms/activity?source=&hours=   per-minute activity per source (#409: an encrypted talkgroup's key-ups
-                                          and which radios keyed, a week at most); admins only (ADMIN_READS)
 GET  /api/cad/comms?unit=&channel=&event=&pcfd=1&emergency=1&since=&until=&main_limit=&limit=&rev=
                                           every transmission (newest first) with its rig, radio ID, events, the
                                           emergency button and its alarm (emergency=1: only those, #128); Main
@@ -286,8 +286,6 @@ GET  /api/cad/radio-names              {rev, names, shorts, systems, freqs}: wha
 GET  /api/cad/comms/sources?rev=          the Radio page's tree: {live, sources: [{key, system, group, name, service,
                                           tier, ours, last, counts: [[minutes ago, calls]], emergency}], folders: the
                                           admins' folders (#607) | null, views: the rail's views} (Cad.comms_sources)
-GET  /api/cad/feed?limit=&tg=307,333      the pinned 60 Control feed: newest transmissions on the incident
-                                          talkgroup(s), pc = why it is talking to us (sizeup/cad/feed.py)
 POST /api/cad/incident/<id>/link          {traffic_id, operator}  put a transmission on the event (why manual)
 POST /api/cad/incident/<id>/unlink        {traffic_id, operator}  take it off: an auto link (unit, channel,
                                           dispatcher) stays off (sizeup/cad/comms.py radio_link_exclusions)
@@ -477,6 +475,8 @@ GET  /api/cad/intel/squawk-trail?id=   a squawk event's aircraft: its whole trai
 GET  /api/cad/intel/aircraft-trail?id= an airport event's aircraft (sizeup/intel/airtrail.py): {hex, state (live | landed |
                                           left | ended | lost), trails: [{hex, cs, on, pts}], fix (where it was at the
                                           event's time), live (the map's aircraft while live), sos}; signed in
+                                          (id < 0: an airport alert's row, -its pre-alert id, the same gate; and
+                                          "note": sizeup/alert_aircraft.py air_trail)
 POST /api/cad/intel/<id>/aircraft      {hex}: one of a not-identified airport event's candidates is its aircraft
                                           (engine.pick_aircraft; a labelled example in intel_feedback); as a note: anyone
                                           signed in and active; in their activity
@@ -533,10 +533,11 @@ from urllib.parse import parse_qs, unquote
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
-from sizeup.cad import airport, driverlists, profiles
+from sizeup.cad import airport, driverlists, profiles, sitepage
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
+from sizeup.cad.preplan import Conflict as NoteConflict
 from sizeup.cad.service import Cad
 from sizeup import rbac
 from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken, TierRefused
@@ -604,7 +605,6 @@ ADMIN_READS = {
     "/api/cad/health": "station health is for admins (Settings > Station > Health)",   # #203: off the header, on an admin tab
     "/api/reception": "reception tests are the admins' (Settings > Radios)",          # #410 (server.py serves both)
     "/api/reception/sample": "a reception test's audio is for the admin running it",
-    "/api/cad/comms/activity": "radio activity (which radios keyed) is for admins",   # #409: encrypted talkgroups
     "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Station > Health)",          # #425 (sizeup/perf.py)
     "/api/cad/perf/profile": "the hub's CPU profile is for admins (Settings > Station > Health)",
     "/api/cad/perf/mem": "what grows in the hub's memory is for admins (sizeup/memdiag.py)",
@@ -1796,18 +1796,6 @@ class CadApi:
                 return _json(200, self.cad.comms_sources(parse_qs(query)))
             if path == "/api/cad/radio-names":        # one name per source, every label on the page (sizeup/radionames.py)
                 return _json(200, self.cad.radio_names())
-            if path == "/api/cad/comms/activity":      # per-minute activity per source (#409); ?source=&hours= (24)
-                # which radios keyed an encrypted talkgroup: a verified, signed-in admin only (read_refused checks the
-                # admin when someone is signed in; with nobody verified, never: sourcekeys.may_see_context)
-                if not sourcekeys.may_see_context():
-                    return _json(403, {"error": "radio activity needs a sign-in (Cloudflare Access)"})
-                q = parse_qs(query)
-                try:
-                    hours = min(24.0 * 90, max(0.1, float((q.get("hours") or ["24"])[0])))
-                except ValueError:
-                    hours = 24.0
-                return _json(200, {"rows": self.cad.comms.activity_rows(self.cad.clock() - hours * 3600,
-                                                                        (q.get("source") or [""])[0][:80])})
             if m := INTEL_EXPORT.fullmatch(path):
                 return self._intel_export(m.group(1), query, who)
             if (m := INTEL_NOTES.fullmatch(path)) or (mi := INCIDENT_INTEL.fullmatch(path)):    # notes: signed in
@@ -1828,7 +1816,9 @@ class CadApi:
                 if path == "/api/cad/intel/search":     # Search's opt-in Intel events (#937)
                     return _json(200, ia.search(parse_qs(query)))
                 if path == "/api/cad/intel/aircraft-trail":     # an airport event's aircraft: trail, live (airtrail.py)
-                    eid = (parse_qs(query).get("id") or [""])[0][:9]
+                    eid = (parse_qs(query).get("id") or [""])[0][:10]
+                    if eid[:1] == "-" and eid[1:].isascii() and eid[1:].isdigit():     # an airport alert's row (#1463)
+                        return _json(200, self.cad.alert_aircraft.air_trail(int(eid[1:])))
                     return _json(200, self.cad.intel.air_trail(int(eid)) if eid.isascii() and eid.isdigit() else {"trails": []})
                 if path == "/api/cad/intel/squawk-trail":   # a squawk event's aircraft trail, by its hex (aircraft.py)
                     ly = getattr(self.cad, "aircraft_layer", None)
@@ -1839,8 +1829,6 @@ class CadApi:
                 return _json(200, ia.page() if path == "/api/cad/intel" else ia.events(parse_qs(query), self._admin(who)))
             if m := PREALERT_INFO.fullmatch(path):
                 return self._prealert_info(m.group(1), int(m.group(2)), who)
-            if path == "/api/cad/feed":
-                return _json(200, self.cad.feed_query(parse_qs(query)))
             if path == "/api/cad/rigs":
                 return _json(200, self.cad.rig_list())
             if path == "/api/cad/alarms":
@@ -1849,6 +1837,8 @@ class CadApi:
                 return self._search(parse_qs(query), who, csv=path.endswith(".csv"))
             if m := BUILDING.fullmatch(path):
                 return self._buildings_get(m.group(1), parse_qs(query), who)
+            if path == "/api/cad/site":
+                return _json(200, sitepage.read(self.cad, parse_qs(query)))
             if path == "/api/cad/premise":
                 return _json(200, self.cad.premise.listing(parse_qs(query), self._may(who)))
             if path in ("/api/cad/preplan", "/api/cad/preplan/where", "/api/cad/preplan.csv"):
@@ -1967,6 +1957,9 @@ class CadApi:
             return _json(429, {"error": str(e)})
         except (BuildingAssign, BuildingHides) as e:     # the admin has to say more (the body says what)
             return _json(400, e.body())
+        except NoteConflict as e:              # an item changed since the editor read it; a note's answer says to what
+            note = getattr(e, "note", None)
+            return _json(400, {"error": str(e)} | ({"note": note} if note else {}))
         except BuildingConflict as e:          # a building changed under the editor (#1181): look again
             return _json(409, e.body())
         except CadError as e:

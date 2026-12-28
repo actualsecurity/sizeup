@@ -132,7 +132,7 @@ VOICE_BAND = (300.0, 3000.0)
 # Paging: the longer hang and the continuation window (GitHub #61, South 2 2026-10-13 13:04: a page cut
 # after the second read of the address, its "60 Control ... time out" never recorded).
 CONTENT_DB = 10.0              # a frame whose voice-band energy is this far over its own 4-7.5 kHz energy
-CONTENT_FRAMES = 6             # carries tones or speech (so does one over its own dead air: content_mask's floor
+CONTENT_FRAMES = 6             # carries tones or speech (so does one over its own dead air: content_flags's floor
                                # rules, below); 0.3 s of those: the long hang applies
 CONT_FRAMES = 3                # in the continuation window, 0.15 s at the close threshold reopens
 CHAIN_S = MAX_FRAMES * FRAME / RATE   # a page and its continuations: no window once they span 2 minutes
@@ -152,7 +152,7 @@ CARRIER_ROW_S = 600.0          # a strong carrier with nothing on it: one record
 STEADY_DB = 3.0                # content: voice-band energy this far over the frame's own 4-7.5 kHz energy.
                                # Hiss is flat or falls toward the voice band (0 dB or under); voice under a
                                # weak carrier (8 dB of quieting, test_long_page_with_quieting_dips) 2-8 dB.
-# ... or measured against the transmission's own dead air (content_mask). rtl_fm's audio is not de-emphasised, so a dead
+# ... or measured against the transmission's own dead air (content_flags). rtl_fm's audio is not de-emphasised, so a dead
 # carrier's noise rises with frequency: its voice band reads ~8 dB under its 4-7.5 kHz band in theory, an estimated 0-6
 # dB under on South 2. STEADY_DB alone put the bar for content up to ~11 dB over dead air, and weak speech (7-15 dB over
 # its own dead air on real South 2 pages) and tones on a carrier at 9-13 dB of quieting never reached it: a weak carrier
@@ -577,11 +577,6 @@ def content_flags(st: np.ndarray, qs, close_db: float, floors: tuple[float, floa
     return (out | tone, (v - h >= STEADY_DB) | tone) if parts else out | tone
 
 
-def content_mask(S: np.ndarray, qs, close_db: float, floors: tuple[float, float] | None) -> np.ndarray:
-    """content_flags for rows of power spectra (50 ms frames)."""
-    return content_flags(_frame_stats(S), qs, close_db, floors)
-
-
 def _dense_last(flags) -> int:
     """The last frame that is content with DENSE_FRAMES of the 20 up to it content (the squelch's rule); -1: none."""
     f = np.asarray(flags, int)
@@ -707,7 +702,7 @@ class NoiseSquelch:
         self._held: deque[tuple[np.ndarray, float]] = deque(maxlen=REOPEN_FRAMES)  # closed: the last 1 s
         self._up_db = open_db               # quieting that counts as carrier-up in this transmission
         self._content = 0                   # frames with tones / speech in this transmission
-        self._recent: deque[bool] = deque(maxlen=20)   # content (content_mask) in the last 20 frames
+        self._recent: deque[bool] = deque(maxlen=20)   # content (content_flags) in the last 20 frames
         self._vdb: list[float] = []         # each frame's voice band and 4-7.5 kHz band (dB), for the dead air ...
         self._hdb: list[float] = []
         self._floors: tuple[float, float] | None = None   # ... (_floors, once there are FLOOR_FRAMES)
@@ -806,10 +801,6 @@ class NoiseSquelch:
     def hiss_db(self) -> float | None:
         """The idle hiss reference (relative dB): quieting is measured down from it."""
         return float(10 * np.log10(self.hiss)) if self.hiss > 0 else None
-
-    def hf_level(self, frame: np.ndarray) -> float:
-        spec = np.abs(np.fft.rfft(frame * self._win)) ** 2
-        return float(spec[self._hf].mean()) + 1e-12
 
     @property
     def carrier_held(self) -> bool:
@@ -1374,7 +1365,7 @@ class NoiseSquelch:
 
     def _watch_carrier(self, frame: np.ndarray, spec: np.ndarray, lvl: float) -> bool:
         """Closed after a steady hold (the hiss reference relearned from the carrier that held it): that carrier, frame
-        by frame, against the reference from before it. Content on it (tones or speech: content_mask's rules, against
+        by frame, against the reference from before it. Content on it (tones or speech: content_flags's rules, against
         the held carrier's own dead air, in DENSE_FRAMES of the last 20, as an open squelch counts it) opens a
         transmission there, from PRE_CONTENT_FRAMES before the first of it, with the old reference back: a page keyed
         on a carrier that was already up is never lost to the relearned reference (under it, the carrier reads ~0 dB,

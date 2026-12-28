@@ -1032,10 +1032,11 @@ def test_the_deploy_check_polls_until_verified_or_times_out(monkeypatch, capsys)
 
 
 def test_the_workflow_reads_the_record_and_never_restores_a_database():
-    wf = (ROOT / ".github/workflows/deploy.yml").read_text()
+    wf = (ROOT / ".github/workflows/deploy-checks.yml").read_text()
     step = wf[wf.index("- name: The new leader verified the replicas"):wf.index("- name: Wait for the station")]
-    assert 'python3 tools/deploy_check.py replicas --build "$SHA"' in step and "steps.deploy.outcome == 'success'" in step
-    assert "litestream" not in wf.lower() and "integrity_check" not in step     # no database ever reaches a runner
+    assert 'python3 tools/deploy_check.py replicas --build "$SHA"' in step
+    for text in (wf, (ROOT / ".github/workflows/deploy.yml").read_text()):      # no database ever reaches a runner
+        assert "litestream" not in text.lower() and "integrity_check" not in text
 
 
 @pytest.fixture
@@ -1472,17 +1473,91 @@ def _skipped(**kw):
     return d
 
 
+def _wait(get, wall0=1140.0, **kw):
+    """wait_replicas over get() on made-up clocks (record()'s leader serves at 1000, its checks are at 1130)."""
+    c = Clock(0.0)
+    ok, msg = dc.wait_replicas(get, BUILD, timeout=600, every=20, clock=c, sleep=lambda s: setattr(c, "t", c.t + s),
+                               out=lambda m: None, wall=lambda: wall0 + c.t, **kw)
+    return ok, msg, c.t
+
+
+def test_the_deploy_check_stops_waiting_once_the_hub_will_not_check_again_inside_the_window():
+    """#1515: audio "too slow" ends the round; the next is 6 h away, so the rest of the 10 min brought nothing."""
+    first = _skipped()
+    del first["checks"]["audio"]                                          # not every file yet: waited for
+    got, warn = iter([first] * 5 + [_skipped()] * 50), []
+    ok, msg, t = _wait(lambda: next(got), warn=warn)
+    assert ok and t == 100 and len(warn) == 1 and "won't check again" in warn[0] and "audio.sqlite: skipped" in warn[0]
+    deferred, warn = _skipped(), []                                       # the hub busy: looked at again in ~5 min
+    deferred["checks"]["audio"].update(deferred=True)
+    ok, msg, t = _wait(lambda: deferred, warn=warn)
+    assert ok and t == 600 and len(warn) == 1
+    assert _wait(lambda: _skipped(), interval=300.0, warn=[])[2] == 600   # a round due inside the window: waited for
+    assert _wait(lambda: _skipped(), interval=0.0, warn=[])[2] == 0       # no later rounds at all
+
+
+def test_the_interval_the_deploy_check_counts_with_is_the_hubs(tmp_path):
+    assert dc.LEADER_CHECK_MIN * 60.0 == rw.LEADER_INTERVAL_S
+    td = tmp_path / "td.json"
+
+    def interval(*env):
+        td.write_text(json.dumps({"containerDefinitions": [{"name": "hub", "environment": list(env)}]}))
+        return dc.taskdef_interval(str(td))
+    key = "SIZEUP_REPLICA_LEADER_CHECK_MIN"
+    assert interval() == rw.LEADER_INTERVAL_S and interval({"name": key, "value": "15"}) == 900.0
+    for v in ("", "x", "0", "-1", "45"):
+        assert interval({"name": key, "value": v}) == rw._minutes({key: v}, key, rw.LEADER_INTERVAL_S), v
+
+
+def test_a_newer_build_taking_over_ends_the_deploy_check_well_unless_a_file_is_failing():
+    newer = lambda b: b == "e" * 40                                       # noqa: E731
+    waiting = record()
+    del waiting["checks"]["audio"]
+
+    def over_by(build="e" * 40, **kw):
+        return record(leader={"task": "t-next", "build": build, "serving_at": 2000.0}, **kw)
+    got, over = iter([waiting, waiting] + [over_by()] * 50), []
+    ok, msg, t = _wait(lambda: next(got), newer=newer, over=over)
+    assert ok and t == 40 and over == [msg] and "the newer eeeeeee took over" in msg
+    ok, msg, t = _wait(lambda: over_by(build="d" * 40), newer=newer)      # an older one (a rollback): waited out, red
+    assert not ok and t == 600
+    for at in (900.0, 1130.0, 2100.0):                                    # the build before's, ours, the newer one's
+        corrupt, restore = over_by(), over_by(failing={"hub": at})
+        corrupt["checks"]["cad"].update(at=at, ok=False, result="*** in database main ***")
+        restore["checks"]["hub"].update(at=at, ok=None, restore_failed=True, result="litestream restore failed: checksum")
+        for bad, name in ((corrupt, "cad.sqlite: corrupt"), (restore, "hub.sqlite: not verifiable")):
+            over = []
+            ok, msg, t = _wait(lambda: bad, newer=newer, over=over)
+            assert not ok and t == 0 and name in msg and over == []
+    stale = over_by(failing={"audio": 1100.0})                            # no verdict for 24 h: pushed by the hub, no fault
+    stale["checks"]["audio"].update(ok=None, skipped=True, result="no verdict since ...")
+    assert _wait(lambda: stale, newer=newer)[0]
+
+
+def test_replicas_main_says_a_newer_build_took_over_and_is_red_on_a_corrupt_file(monkeypatch, capsys):
+    doc = record(leader={"task": "t-next", "build": "e" * 40, "serving_at": 2000.0})
+    monkeypatch.setattr(dc, "fetch_watch", lambda bucket, key: doc)
+    monkeypatch.setattr(dc, "github_get", lambda token, tries=5: lambda path: {"status": "ahead"})
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    args = ["replicas", "--build", BUILD, "--taskdef", str(ROOT / "deploy/aws/taskdef.json"), "--repo", "o/r"]
+    assert dc.main(args) == 0 and "::notice title=A newer build took over::" in capsys.readouterr().out
+    doc["checks"]["cad"].update(ok=False, result="*** in database main ***")
+    assert dc.main(args) == 1 and "::error title=Replica check failed::cad.sqlite: corrupt" in capsys.readouterr().out
+
+
 def test_the_deploy_check_passes_with_a_warning_when_a_file_was_only_skipped_after_the_whole_window():
     v = dc.replica_verdict
     assert v(_skipped(), BUILD)[0] == dc.SKIP and "audio.sqlite: skipped (skipped: too slow" in v(_skipped(), BUILD)[1]
     c, warn = Clock(0.0), []
     ok, msg = dc.wait_replicas(lambda: _skipped(), BUILD, timeout=600, every=20, clock=c,
-                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=warn)
+                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=warn, interval=300.0,
+                               wall=lambda: 1140.0 + c.t)             # (a round due inside it)
     assert ok and c.t >= 600 and len(warn) == 1 and "audio.sqlite: skipped" in warn[0]   # waited the full window
     c, warn = Clock(0.0), []
     got = iter([_skipped()] * 5 + [record()] * 50)                       # a real verdict within the window: taken
     ok, msg = dc.wait_replicas(lambda: next(got), BUILD, timeout=600, every=20, clock=c,
-                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=warn)
+                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=warn, interval=300.0,
+                               wall=lambda: 1140.0 + c.t)
     assert ok and warn == [] and c.t < 600 and "audio.sqlite: ok" in msg
     corrupt = _skipped()
     corrupt["checks"]["cad"].update(ok=False, result="*** in database main ***")

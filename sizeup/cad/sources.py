@@ -1418,6 +1418,16 @@ def same_place(a: str, b: str) -> bool:
     return _same_street(ka[2:], kb[2:], towns)
 
 
+def two_streets(a: str, b: str) -> bool:
+    """Two addresses on streets that differ only by a direction ("12 Sample St" / "12 North Sample Street"), each
+    spelled as a street of its own on the map: same_place takes them for one, and whoever keeps what was heard must not."""
+    x, y = place_key(a), place_key(b)
+    if x is None or y is None or x[0] != "addr" or y[0] != "addr" or x[4] != y[4] or (x[2], x[5]) == (y[2], y[5]):
+        return False
+    listed = [st for _t, st, _w in _by_name(x[4])]
+    return x[2:] in listed and y[2:] in listed
+
+
 def street_of(s: str) -> tuple[bool, tuple] | None:
     """(has a house number, (pre, suffix, name, post)) for a street address with a suffix ('9 Example Ter', 'Example
     Terrace'); None for anything else (an intersection, a named place, a street with no suffix: too loose)."""
@@ -1485,7 +1495,10 @@ _UNINDEXED: frozenset = frozenset()    # known streets whose name is only "the" 
                                                    # streets (set_streets); empty: no street list, no snapping
 APPARATUS: set[str] = set()                        # the board's units, norm_unit (set_apparatus): run-together splits
 # town -> {(pre, suffix, post, name words): the county's name words}: the names that are one street's two spellings there
-TWINS: dict[str, dict[tuple, frozenset]] = {}
+TWINS: dict[str, dict[tuple, frozenset]] = {}       # (of the STREETS there now; empty until they are worked out)
+_SWAP = threading.Lock()                           # held only while the lists or their twins are put in place
+_asked, _in = 0, 0                                 # set_streets calls so far, and the one whose lists are STREETS
+TWIN_PACE_N = 32                                   # _find_twins: names between two calls of pace()
 
 
 def _twin_spelling(a: frozenset, b: frozenset) -> bool:
@@ -1497,10 +1510,10 @@ def _twin_spelling(a: frozenset, b: frozenset) -> bool:
     return all(x.isalpha() for x in sa | sb) and bool({fold(x) for x in sa} & {fold(y) for y in sb})
 
 
-def _find_twins(town: str, rows: list, ground) -> dict[tuple, frozenset]:
+def _find_twins(town: str, rows: list, ground, pace=None) -> dict[tuple, frozenset]:
     """One town's twins (TWINS' value) from its streets (rows: STREETS'): names with the same directions and suffix,
     _twin_spelling, on the same ground (ground.same_ground: the gazetteer's lines and address points). The county's
-    spelling: the one with most of its address points there."""
+    spelling: the one with most of its address points there. pace(): called every TWIN_PACE_N names."""
     kinds: dict[tuple, dict[frozenset, list[str]]] = {}
     for _, (pre, suffix, name, post), written in rows:
         kinds.setdefault((pre, suffix, post), {}).setdefault(name, []).append(written)
@@ -1510,6 +1523,8 @@ def _find_twins(town: str, rows: list, ground) -> dict[tuple, frozenset]:
         order = sorted(names, key=lambda n: (size[n], sorted(n)))
         group = {n: {n} for n in order}
         for i, a in enumerate(order):
+            if pace is not None and i % TWIN_PACE_N == 0:
+                pace()
             for b in order[i + 1:]:
                 if size[b] - size[a] > 2:                  # (by length: nothing longer is a spelling of it)
                     break
@@ -1524,10 +1539,8 @@ def _find_twins(town: str, rows: list, ground) -> dict[tuple, frozenset]:
     return out
 
 
-def set_streets(by_town, ground=None) -> None:
-    """The known streets of each town ({town: [street name]}, the gazetteer's: sizeup/geo/gazetteer.py). ground: what
-    says two of them lie on each other (the gazetteer: same_ground, address_points) for TWINS; None: no twins."""
-    global STREETS, TWINS, _UNINDEXED
+def _street_rows(by_town) -> tuple[dict, frozenset]:
+    """(STREETS' value, _UNINDEXED's) for {town: [street name]}, with the towns known now (set_towns)."""
     out: dict[str, list[tuple[str, tuple, str]]] = {}
     unindexed: set[str] = set()
     for town, names in (by_town or {}).items():
@@ -1537,12 +1550,74 @@ def set_streets(by_town, ground=None) -> None:
                 out.setdefault(str(town).lower(), []).append((" ".join(sorted(name)), (pre, suffix, name, post), str(n).strip()))
             elif not name and not num and str(n).strip():
                 unindexed.add(str(n).strip())      # "The Avenue": known, as written (alert_location's _known_street)
-    STREETS = out
-    _UNINDEXED = frozenset(unindexed)
-    TWINS = {}
-    if ground is not None:
-        shown = {str(t).lower(): t for t in by_town or {}}
-        TWINS = {t: got for t, rows in out.items() if (got := _find_twins(shown[t], rows, ground))}
+    return out, frozenset(unindexed)
+
+
+def _all_twins(rows: dict, shown: dict, ground, pace=None) -> dict[str, dict[tuple, frozenset]]:
+    """TWINS' value for these rows (STREETS'). shown: {town: as the ground writes it}."""
+    return {t: got for t, r in rows.items() if (got := _find_twins(shown[t], r, ground, pace))}
+
+
+def _shown_towns(by_town) -> dict[str, str]:
+    return {str(t).lower(): t for t in by_town or {}}
+
+
+def warm_twins(by_town, ground, pace=None) -> tuple:
+    """The twins worked out ahead (the hub's standby: sizeup/app.py warm_matching), with what they were made from: for
+    set_streets, which uses them only for the same ground and the same streets. Nothing is put in place here."""
+    rows, shown = _street_rows(by_town)[0], _shown_towns(by_town)
+    return ground, shown, rows, _all_twins(rows, shown, ground, pace)
+
+
+def _rest() -> None:
+    time.sleep(0.005)
+
+
+def set_streets(by_town, ground=None, warm: tuple | None = None, background: bool = False,
+                log: Callable[[str], None] = print) -> threading.Thread | None:
+    """The known streets of each town ({town: [street name]}, the gazetteer's: sizeup/geo/gazetteer.py), in place at
+    once. ground: what says two of them lie on each other (the gazetteer: same_ground, address_points) for TWINS; None:
+    no twins. The twins take seconds: from warm (warm_twins) when it is these streets on this ground, else worked out
+    here, or with background on a thread of their own (returned), and put in place whole when done. Until then there are
+    none: two spellings are two streets. Twins are never put beside another list than theirs, nor a list over a later one."""
+    global STREETS, TWINS, _UNINDEXED, _asked, _in
+    with _SWAP:
+        _asked += 1
+        mine = _asked
+    rows, unindexed = _street_rows(by_town)
+    shown = _shown_towns(by_town)
+    ready = warm is not None and ground is not None and warm[0] is ground and warm[1] == shown and warm[2] == rows
+    with _SWAP:
+        if mine < _in:
+            return None                            # a later call's lists are in already
+        _in = mine
+        TWINS = {}                                 # (first: the old list's never go with the new list)
+        STREETS, _UNINDEXED = rows, unindexed
+        if ready:
+            TWINS = warm[3]
+    if ground is None or ready:
+        return None
+
+    def work(pace=None) -> None:
+        global TWINS
+        got = _all_twins(rows, shown, ground, pace)
+        with _SWAP:
+            if STREETS is rows:                    # (else: another list came meanwhile)
+                TWINS = got
+
+    def behind() -> None:
+        t0 = time.monotonic()
+        try:
+            work(_rest)
+            log(f"incident sources: street twins worked out in {time.monotonic() - t0:.1f} s, after the street lists")
+        except Exception as e:  # noqa: BLE001 - no twins: two spellings stay two streets
+            log(f"incident sources: street twins: {type(e).__name__}")
+    if not background:
+        work()
+        return None
+    th = threading.Thread(target=behind, name="street-twins", daemon=True)
+    th.start()
+    return th
 
 
 def set_apparatus(codes) -> None:
@@ -1878,6 +1953,8 @@ class Sources:
         except Exception:  # noqa: BLE001 - only the log's starting point
             pass
         self._streets_loaded, self._streets_lock = False, threading.Lock()
+        self.warm_twins: tuple | None = None       # the standby's (warm_twins), for load_streets; the app sets it
+        self.twins_thread: threading.Thread | None = None      # the twins being worked out (load_streets), else None
         self._common: tuple[tuple | None, object] = (None, None)
         self._towns()
 
@@ -1950,7 +2027,8 @@ class Sources:
 
     def load_streets(self) -> None:
         """The gazetteer's streets, once. What an alert may say of an address (alert_location) differs with and without
-        them, so the push looks only after this (sizeup/push/sources.py current)."""
+        them, so the push looks only after this (sizeup/push/sources.py current). The twins never hold anyone up: the
+        standby's when they fit, else worked out on a thread of their own (set_streets)."""
         src = getattr(self.cad, "street_source", None)
         if src is None or self._streets_loaded:
             return
@@ -1958,10 +2036,11 @@ class Sources:
             if self._streets_loaded:
                 return
             try:
-                set_streets(src(), getattr(self.cad, "ground_source", None))
+                self.twins_thread = set_streets(src(), getattr(self.cad, "ground_source", None), self.warm_twins,
+                                                background=True, log=self.log)
             except Exception as e:  # noqa: BLE001 - no street list: no snapping, matching goes on
                 self.log(f"incident sources: street list: {type(e).__name__}")
-            self._streets_loaded = True
+            self._streets_loaded, self.warm_twins = True, None
 
     def _towns(self) -> None:
         """The known towns from the lists, again whenever Settings > Lists replaced them."""
@@ -5412,7 +5491,7 @@ class Sources:
         if None not in holding:                              # (once a build, not a clip: it reads files and Settings)
             self._towns()
             fn = getattr(getattr(self.cad, "settings", None), "places_rev", None)
-            holding[None] = env = (self.cad.lists, STREETS, TOWNS, fn() if fn is not None else "")
+            holding[None] = env = (self.cad.lists, STREETS, TWINS, TOWNS, fn() if fn is not None else "")
             with self._loose_lock:
                 if env != self._loose_env:
                     self._loose.clear()

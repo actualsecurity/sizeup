@@ -241,17 +241,6 @@ def reset_all(store: Store) -> None:
     seed(store)
 
 
-def replace_all(store: Store, new: list[dict]) -> None:
-    """The cards from a settings import (checked first by the caller)."""
-    with store.tx() as db:
-        db.execute("DELETE FROM run_cards")
-        for k, c in enumerate(new):
-            cid = db.execute("INSERT INTO run_cards (type, spoken, is_default, sort, remarks) VALUES (?, ?, ?, ?, ?)",
-                             (c["type"], c.get("spoken", ""), int(bool(c.get("is_default"))), k,
-                              str(c.get("remarks") or "")[:MAX_REMARKS])).lastrowid
-            _write_slots(db, cid, c["slots"])
-
-
 def delete(store: Store, k: str) -> None:
     c = card(store, k)
     if c is None:

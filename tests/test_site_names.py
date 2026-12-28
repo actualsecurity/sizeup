@@ -2,11 +2,13 @@
 Search > Calls says about an address or place, and a photo added in the phone app on the website. Invented names."""
 
 import sqlite3
+import threading
+import time
 
 import pytest
 
 from sizeup import docfiles, docstore
-from sizeup.cad import atbuilding, lookup
+from sizeup.cad import atbuilding, lookup, preplan_docs
 from sizeup.cad.api import CadApi
 from sizeup.geo.gazetteer import Gazetteer
 from sizeup.geo.places import PlaceIndex
@@ -134,8 +136,8 @@ def test_search_opens_the_buildings_page_by_its_name_with_the_photo(browser, nam
     pg.wait_for_selector(f"#be-side .be-row >> text={NAME}")          # typing: listed
     pg.press("#sv-where", "Enter")
     pg.wait_for_selector("#si-more", state="visible")
-    pg.wait_for_selector("#sv-pp-docs .pp-row >> text=Front of the house")
-    pg.wait_for_function("() => { const i = document.querySelector('#sv-pp-docs .pp-row img'); return !!i && i.naturalWidth > 0; }")
+    pg.wait_for_selector("#sv-photo-rows .pp-row >> text=Front of the house")
+    pg.wait_for_function("() => { const i = document.querySelector('#sv-photo-rows .pp-row img'); return !!i && i.naturalWidth > 0; }")
     assert "104-106 Example Ave" in pg.inner_text("#be-side")
     shot(pg, "60-by-name")
 
@@ -393,6 +395,134 @@ def test_a_typed_range_finds_the_same_building_as_the_apps_look_up(named):
     lit = named.cad.footprints.for_incident(lookup.subject(named.cad, app))
     web = named.read("/api/cad/buildings/at", typed)[1]["buildings"]
     assert [f["ref"] for f in lit["footprints"]] == [b["ref"] for b in web] and len(web) == 1
+
+
+# -- a long list of pictures ----------------------------------------------------------------------------------------------
+
+def thumbs_asked(pg):
+    asked = []
+    pg.on("request", lambda r: asked.append(r.url) if r.url.endswith("/thumb") else None)
+    return asked
+
+
+def photos(named, n):
+    for i in range(n):
+        named.cad.preplan_docs.upload({"kind": "photo", "title": f"Side {i}", "where": "104 Example Ave", "operator": "JD"},
+                                      png(300 + i, 300))
+
+
+def test_pictures_are_loaded_in_view_and_kept_across_a_redraw(browser, named):
+    photos(named, 30)
+    pg = open_page(browser, named, height=700)
+    asked = thumbs_asked(pg)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_selector("#sv-photo-rows .pp-thumb >> nth=29", state="attached")
+    pg.locator("#sv-photo-rows .pp-thumb").first.scroll_into_view_if_needed()
+    pg.wait_for_function("() => document.querySelector('#sv-photo-rows .pp-thumb').naturalWidth > 0")
+    pg.wait_for_timeout(1500)
+    assert 0 < len(asked) < 30
+    pg.locator("#sv-photo-rows .pp-thumb").last.scroll_into_view_if_needed()
+    pg.wait_for_function("() => [...document.querySelectorAll('#sv-photo-rows .pp-thumb')].at(-1).naturalWidth > 0")
+    pg.goto(named.url + "/cad#search?where=100+Example+Ave&tab=site")
+    pg.wait_for_function("() => !document.querySelector('#sv-photo-rows .pp-thumb')")
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_selector("#sv-photo-rows .pp-thumb >> nth=29", state="attached")
+    for i in (0, 29):
+        pg.locator("#sv-photo-rows .pp-thumb").nth(i).scroll_into_view_if_needed()
+        pg.wait_for_function(f"() => document.querySelectorAll('#sv-photo-rows .pp-thumb')[{i}].naturalWidth > 0")
+    pg.wait_for_timeout(800)
+    assert len(asked) == len(set(asked)) and pg.errors == []
+
+
+def test_a_busy_pictures_retries_stop_when_search_is_left(browser, named, monkeypatch):
+    photos(named, 1)
+
+    def busy(did, may):
+        raise preplan_docs.Busy("busy")
+
+    monkeypatch.setattr(named.cad.preplan_docs, "thumb", busy)
+    pg = open_page(browser, named)
+    asked = thumbs_asked(pg)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_selector("#sv-photo-rows .pp-thumb", state="attached")
+    pg.locator("#sv-photo-rows .pp-thumb").scroll_into_view_if_needed()
+    pg.wait_for_timeout(1200)
+    assert len(asked) >= 2
+    for leave in (lambda: pg.click("#sv-tabs button[data-tab=calls]"), lambda: pg.evaluate("() => { location.hash = '#overview'; }")):
+        leave()
+        pg.wait_for_timeout(1000)
+        before = len(asked)
+        pg.wait_for_timeout(4000)
+        assert len(asked) == before
+
+
+def test_a_missing_file_is_gone_a_failing_store_is_busy_and_said_once(named, monkeypatch):
+    did = app_photo(named)["id"]
+    docs, said = named.cad.preplan_docs, []
+    monkeypatch.setattr(named.cad, "log", said.append)
+    for reason, answers in (("missing", [404, 404]), ("S3 GET: 404", [404, 404]), ("S3 GET: 500", [503, 503, 503])):
+        def down(d, reason=reason):
+            raise docstore.DocStoreError(reason)
+
+        monkeypatch.setattr(docs, "original", down)
+        docs._unread.clear()
+        said.clear()
+        assert [preview(named, did) for _ in answers] == answers, reason
+        assert len([m for m in said if "preview" in m]) == 1, reason
+
+
+def test_a_picture_too_slow_to_read_is_tried_again(named, monkeypatch):
+    did = app_photo(named)["id"]
+    run = docfiles.subprocess.run
+
+    def slow(*a, **k):
+        raise docfiles.subprocess.TimeoutExpired("draw", 1)
+
+    monkeypatch.setattr(docfiles.subprocess, "run", slow)
+    assert preview(named, did) == 404
+    monkeypatch.setattr(docfiles.subprocess, "run", run)
+    assert preview(named, did) == 200
+
+
+def test_a_picture_found_broken_while_waiting_is_not_read(named, monkeypatch):
+    did = app_photo(named)["id"]
+    docs, read, got = named.cad.preplan_docs, [], []
+    monkeypatch.setattr(docs, "original", lambda d: read.append(1))
+    assert docfiles.PREVIEW.acquire(timeout=5)
+    try:
+        t = threading.Thread(target=lambda: got.append(preview(named, did)))
+        t.start()
+        time.sleep(0.5)
+        docs._broken[docs._row(did, "admin")["sha256"]] = time.monotonic()
+    finally:
+        docfiles.PREVIEW.release()
+    t.join(10)
+    assert got == [404] and read == []
+
+
+def test_a_picture_found_broken_is_tried_again_after_a_while(named):
+    did = app_photo(named)["id"]
+    docs = named.cad.preplan_docs
+    sha = docs._row(did, "admin")["sha256"]
+    docs._broken[sha] = time.monotonic()
+    assert preview(named, did) == 404
+    docs._broken[sha] = time.monotonic() - preplan_docs.BROKEN_S - 1
+    assert preview(named, did) == 200
+
+
+# -- notices of a calls search ----------------------------------------------------------------------------------------
+
+def test_notices_of_a_calls_search_stay_with_the_calls(browser, named, monkeypatch):
+    monkeypatch.setattr(named.cad.notices, "at_place",
+                        lambda row: [{"incident_id": 999999, "title": "Alarm offline until 18:00", "why": "place"}])
+    pg = open_page(browser, named)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=calls")
+    pg.wait_for_selector("#sv-notices button", state="visible")
+    for tab in ("site", "hydrants"):
+        pg.click(f"#sv-tabs button[data-tab={tab}]")
+        assert not pg.is_visible("#sv-notices"), tab
+    pg.click("#sv-tabs button[data-tab=calls]")
+    pg.wait_for_selector("#sv-notices button", state="visible")
 
 
 def test_a_note_of_another_address_says_it_on_the_buildings_page_and_is_counted(browser, named, monkeypatch):

@@ -864,23 +864,6 @@ def facts(norm: str) -> dict:
     return {"type": f.get("acft_type", ""), "problem": problem, "runway": f.get("acft_runway", ""), "final_nm": fnm}
 
 
-def declaration(text: str, context: bool = True) -> dict | None:
-    """60 Control's "alert level N" declared for the airport: {level, type, problem, runway, final_nm, drill}; None when
-    it isn't one: no level, a cancel, another airport, or nothing about the airport or an aircraft in it (context=False:
-    the caller knows the airport's alert is open)."""
-    norm = airport._norm(text)
-    if other_airport(norm, OUR_AIRPORT):
-        return None
-    ctx = has_context(norm)
-    change = CHANGE.search(norm)
-    lv = levels(norm, loose=ctx)
-    if not lv or (CANCEL.search(norm) and not change):
-        return None
-    if context and not ctx:
-        return None
-    return {"level": lv[-1] if change else lv[0], **facts(norm), "drill": bool(DRILL.search(norm))}
-
-
 def level_title(d: dict) -> str:
     """'HPN Alert 1 · standby · Citation · flaps · 5 mi final RWY 16' (Alert 1: PCFD stands by; 2 and 3: responds)."""
     parts = [f"HPN Alert {d['level']}"] + (["standby"] if int(d["level"]) == 1 else [])

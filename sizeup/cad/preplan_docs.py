@@ -54,6 +54,7 @@ OVERLAY = ("floor_plan", "site_plan")       # the kinds drawn on the map
 MAX_BYTES = 25 * 1024 * 1024
 PLAN_MAX_SIDE = docfiles.MAX_PX             # a plan picture's side: bigger ones are scaled down (one iPad texture)
 TITLE_MAX, FLOOR_MAX, NOTE_MAX = 80, 20, 300
+BROKEN_S = 3600.0
 THUMB_PX, THUMBS = 160, 200                    # a photo's preview in a list: its longer side; how many are kept
 CORNER_M = 1000.0                           # every corner this close to the building's point
 SIDE_M = (1.0, 1000.0)                      # a plan's side, metres
@@ -243,7 +244,8 @@ class PreplanDocs:
         self.cad, self.db = cad, cad.store
         self.store = None
         self._thumbs: dict[str, bytes] = {}
-        self._broken: dict[str, None] = {}
+        self._broken: dict[str, float] = {}     # pictures that could not be drawn: when (BROKEN_S)
+        self._unread: dict[str, None] = {}     # the store failed for these: said once
         self.gen = int(time.time() * 1000)
         self._lock = threading.Lock()
         self._viewed: dict[tuple, float] = {}
@@ -380,13 +382,19 @@ class PreplanDocs:
         fp = footprint(getattr(self.cad, "gis", None), d["lat"], d["lon"]) if d["lat"] is not None else None
         return {"doc": self.shown(d), "footprint": fp["geometry"] if fp else None, "gen": self.gen}
 
+    def _is_broken(self, sha: str) -> bool:
+        """Found broken lately: after BROKEN_S it is tried again (a fixed renderer, a restored file)."""
+        at = self._broken.get(sha)
+        return at is not None and time.monotonic() - at < BROKEN_S
+
     def thumb(self, did: int, may: str) -> bytes:
         """GET /api/cad/preplan/docs/<id>/thumb: a picture as a small JPEG, drawn as the app's is (docfiles.page_image) and
         kept in memory (THUMBS of them), as is which pictures can't be drawn. Drawn one at a time in a slot of their own,
-        taken before the original is read. Busy: ask again (the slot, or the store)."""
+        taken before the original is read. Busy: ask again (the slot, or a store that failed: logged once until it reads
+        again). No preview: a final answer (a broken or missing file, or one not read in time: not remembered)."""
         d = self._row(did, may)
         gone = CadError(f"no preview of document {did}")
-        if self.store is None or not d["mime"].startswith("image/") or d["sha256"] in self._broken:
+        if self.store is None or not d["mime"].startswith("image/") or self._is_broken(d["sha256"]):
             raise gone
         if jpeg := self._thumbs.get(d["sha256"]):
             return jpeg
@@ -395,6 +403,8 @@ class PreplanDocs:
         try:
             if jpeg := self._thumbs.get(d["sha256"]):        # (drawn while this one waited)
                 return jpeg
+            if self._is_broken(d["sha256"]):                  # (or found broken)
+                raise gone
             opened = self.original(d)
             try:
                 data = b"".join(opened.pieces())
@@ -402,14 +412,20 @@ class PreplanDocs:
                 opened.close()
             jpeg = docfiles.page_image(data, d["mime"], 1, THUMB_PX, held=True)
         except OSError as e:                                  # DocStoreError too: not the picture's fault
-            self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
+            if d["sha256"] not in self._unread:
+                _keep(self._unread, d["sha256"], None)
+                self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
+            if str(e) in ("missing", "S3 GET: 404", "S3 GET: NoSuchKey"):     # (sizeup/docstore.py)
+                raise gone from None
             raise Busy("The picture couldn't be read just now: try again in a moment") from None
         except docfiles.Refused as e:
             self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
-            _keep(self._broken, d["sha256"], None)
+            if not isinstance(e, docfiles.TooSlow):
+                _keep(self._broken, d["sha256"], time.monotonic())
             raise gone from None
         finally:
             docfiles.PREVIEW.release()
+        self._unread.pop(d["sha256"], None)
         _keep(self._thumbs, d["sha256"], jpeg)
         return jpeg
 

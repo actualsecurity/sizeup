@@ -318,7 +318,7 @@ def test_a_fenced_hub_serves_its_pages_and_writes_none_of_its_databases(fenced_h
              f"/api/cad/incident/{old['id']}/here", "/api/cad/search?text=Made-up", "/api/cad/search?where=200+Sample+Ave",
              "/api/cad/search.csv?text=Made-up", "/api/cad/preplan.csv", "/api/cad/export/incidents.csv",
              "/api/cad/export/activity.csv", "/api/cad/activity", "/api/cad/settings", "/api/cad/runcards", "/api/cad/comms",
-             "/api/cad/feed", "/api/cad/premise?all=1", "/api/cad/radios", "/api/cad/admin", "/api/cad/alarms",
+             "/api/cad/premise?all=1", "/api/cad/radios", "/api/cad/admin", "/api/cad/alarms",
              f"/api/cad/incident/{iid}/attachments", "/static/cad.js", "/healthz"]
     for who in (new, again):
         for p in pages:

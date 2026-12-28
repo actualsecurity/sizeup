@@ -277,6 +277,9 @@ class Comms:
         # (#1484, consolevoice.py)
         self.voice_units = None
         self.on_text = None     # traffic id -> None: a transcript arrived or changed (status suggestions, #37)
+        # {id, source, system, talkgroup, channel, start, end, emergency, talker, radio_id, rig} -> None: a row was just written, so the app's
+        # listens can name its recording at once (api/v1/listen.py). Runs on the writer's thread: it only hands on.
+        self.on_row = None
         # {talkgroup, channel, system} -> whether the console's state shows such a row whatever its links (the 60 Control
         # feed's: Feed.shows), set by the CAD. None: every transmission is taken as shown (record() rebuilds the state)
         self.in_state = None
@@ -482,6 +485,14 @@ class Comms:
                     and not shown({"talkgroup": t.get("talkgroup"), "channel": t.get("source") or "", "system": system}) \
                     and not (have and shown(dict(have))):
                 self.store.quiet_for_state()
+        if self.on_row is not None:
+            try:
+                self.on_row({"id": tid, "source": skey, "system": system, "talkgroup": t.get("talkgroup"),
+                             "channel": t.get("source") or "", "start": start, "end": float(t.get("end") or start),
+                             "emergency": bool(t.get("emergency")), "talker": talker,
+                             "radio_id": t.get("radio_id") or "", "rig": ", ".join(rigs)})
+            except Exception as e:  # noqa: BLE001 - the radio log never stops the write
+                self.log(f"CAD: row told: {errkind(e)}")
         late = bool(t.get("late"))
         if redo and not late:                       # (#1484) what the hooks took from it is looked at again
             self._heard(redo)
@@ -661,12 +672,6 @@ class Comms:
                 self.store.quiet_for_state()             # radio_activity: never in the console's state
             if sources.is_context({"system": (sources.parse(source) or ("", 0))[0]}):
                 self.quiet()                             # another system's key-ups: no reader's rev but theirs moves
-
-    def activity_rows(self, since: float, source: str = "", limit: int = 2000) -> list[dict]:
-        """[{source, minute, calls, seconds, radios}] since then, newest first (GET /api/cad/comms/activity, admins)."""
-        return self.store.q("SELECT source, minute, calls, seconds, radios FROM radio_activity WHERE minute >= ? "
-                            + ("AND source = ? " if source else "") + "ORDER BY minute DESC LIMIT ?",
-                            (int(since // 60), *([source] if source else []), int(limit)))
 
     def audio_per_day(self, days: float = 7.0) -> dict[str, float]:
         """Seconds of audio logged per day, per tier, over the last `days` (the expected storage, sizeup/tiers.py)."""

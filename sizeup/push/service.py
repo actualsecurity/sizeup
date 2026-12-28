@@ -1349,13 +1349,3 @@ def install(service: PushService | None) -> None:
 
 def installed() -> PushService | None:
     return _service
-
-
-def working_registration(device_id: str) -> bool:
-    """For the sign-in (a phone with a working registration is not signed out for being idle): PushService.working, and
-    False where push is not set up or cannot be read."""
-    service = installed()
-    try:
-        return service is not None and service.working(device_id)
-    except Exception:  # noqa: BLE001 - unknown is not working
-        return False

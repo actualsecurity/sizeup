@@ -237,6 +237,7 @@ async function apiCall(method, path, body) {
         if (!r.ok) {                     // a question the hub asks first (409 {error, confirm: true}): e.confirm
           const err = new Error((data && data.error) || `${r.status} ${r.statusText}`);
           if (data && data.confirm) err.confirm = true;
+          if (data && data.note) err.note = data.note;     // a site note changed meanwhile: what it says now
           throw err;
         }
         return data;

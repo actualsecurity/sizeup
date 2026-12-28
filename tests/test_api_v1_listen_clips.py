@@ -401,6 +401,7 @@ def test_what_lands_while_the_listen_waits_is_not_named_and_sent_too(cad, monkey
     it = rig.open()
     rig.next(it)
     start, relay, landed = cad.clock() - 4.2, cad.live_relay, []
+    cad.comms.on_row = None                                    # the read's row (one handed in wakes the wait anyway)
     said(cad, FM, "c1", start=start, end=start + 4.2)          # the row is read before the wait ...
 
     def wait(timeout=None):                                    # ... and its stream lands during it
@@ -553,6 +554,53 @@ def test_many_listens_with_recordings_get_each_once_and_leave_nothing(tmp_path, 
         srv.shutdown()
 
 
+def test_a_row_is_named_as_it_is_written_without_another_read(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    assert rig.recordings(it) == []
+    reads = rig.listens.fresh.reads
+    rig.listens.fresh.mono = lambda: rig.t                      # the read is not due again
+    rig.listens.fresh._at = rig.t + 1e6
+    said(cad, FM, "now", ago=4.2)
+    said(cad, FM, "silent", ago=2.0)
+    del cad.audio["silent"]                                     # no audio: never named
+    assert [g["id"] for g in rig.recordings(it)] == ["now"]
+    assert rig.listens.fresh.reads == reads and rig.recordings(it) == []
+
+
+def test_a_waiting_listen_is_woken_by_the_row(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    got = []
+
+    def listen():
+        for chunk in it:
+            got.extend((time.monotonic(), x) for x in lines(chunk) if x["type"] == "recording")
+            if got:
+                return
+    reader = threading.Thread(target=listen, daemon=True)
+    reader.start()
+    time.sleep(0.3)                                             # waiting on the relay, up to a second
+    began = time.monotonic()
+    cad.audio["woken"] = b"x"
+    add(cad, FM, "woken", ago=4.2)
+    reader.join(5)
+    assert got and got[0][1]["id"] == "woken" and got[0][0] - began < 0.4
+
+
+def test_one_keyed_a_moment_ago_waits_for_its_stream_to_have_had_time(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    rig.listens.fresh.mono = lambda: rig.t
+    rig.recordings(it)
+    rig.listens.fresh._at = rig.t + 1e6                        # no read
+    cad.audio["brief"] = b"x"
+    add(cad, FM, "brief", start=cad.clock() - 0.5, end=cad.clock())
+    assert rig.recordings(it) == []
+    cad.clock.t += 1.5
+    assert [g["id"] for g in rig.recordings(it)] == ["brief"]
+
+
 def test_a_recording_names_who_talked_when_its_row_does(cad):
     rig = Rig(cad)
     it = rig.open()
@@ -561,3 +609,13 @@ def test_a_recording_names_who_talked_when_its_row_does(cad):
     said(cad, FM, "nobody", ago=2.0, unit="")
     got = rig.recordings(it)
     assert [g["id"] for g in got] == ["nobody"] and "unit" not in got[0]
+
+
+def test_a_row_handed_in_says_who_talked_too(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    rig.recordings(it)
+    rig.listens.fresh.mono = lambda: rig.t
+    rig.listens.fresh._at = rig.t + 1e6                        # no read
+    said(cad, FM, "handed", ago=4.2)
+    assert [(g["id"], g["unit"]) for g in rig.recordings(it)] == [("handed", "E99")]

@@ -137,8 +137,10 @@ RETRY_S = (300.0, 900.0, 3600.0, 3600.0)   # a stage that broke for another reas
 MAX_STAGES = 5             # ... is tried this often per sha, then recorded as failed
 KEEP_EQUIVALENT = 10
 # Changes here don't change what the station runs: the hub's build moves on, the station stays as it is
-# (no restart) and counts as up to date. Conservative: anything not listed restarts.
-NOT_RUNTIME = ("docs/", "tests/", ".github/", "deploy/hub/", "deploy/aws/", "Dockerfile", ".dockerignore",
+# (no restart) and counts as up to date. Conservative: anything not listed restarts. api/ is the mobile app's API spec
+# (read by tests only); the example config is documentation (the station's own is deploy/station/config.station.toml).
+NOT_RUNTIME = ("docs/", "tests/", ".github/", "api/", "config.example.toml",
+               "deploy/hub/", "deploy/aws/", "Dockerfile", ".dockerignore",
                ".gitignore", "deploy/station/install-windows.ps1", "deploy/station/uninstall-windows.ps1")
 NOT_RADIOS = ("Hub", "STT")
 TR_UNIT = "sizeup-trunk-recorder.service"      # trunk-recorder's own service (#71, sizeup/radio/trunkrecd.py)

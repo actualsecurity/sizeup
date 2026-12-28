@@ -3,12 +3,9 @@ name: deploy
 # After the tests pass on main: build the arm64 hub image, push it to ECR and roll the ECS
 # service. AWS access is a short-lived OIDC role, no stored keys. Both containers of the task run this
 # image: "hub" (sizeup/handoff.py) and "cloudflared" (deploy/hub/connector.sh), #247.
-# Then the deploy checks itself (#79): it waits up to 15 min for the station to report the new build
-# (tools/deploy_check.py) and fails if it doesn't. Secrets (docs/cloud.md "Station health and alerts"):
-# SIZEUP_STATUS_TOKEN (read only), SIZEUP_ACCESS_CLIENT_ID / _SECRET (a Cloudflare Access service token);
-# without SIZEUP_STATUS_TOKEN the check is skipped with a warning. vars.SIZEUP_HUB_URL overrides the URL.
-# Before that, the replicas: the new leader's own check of each must pass (tools/deploy_check.py replicas reads its
-# record, replica-watch.json, and nothing else: sizeup-aws/28-replica-watch.sh).
+# This run ends with the roll. What checks the deploy after that (the replicas, the station) is deploy-checks.yml, started
+# when this run completes: here it held the queue 6 to 10 min per deploy while the new hub already served (#1515). So
+# add no step after the roll that waits for anything (tests/test_deploy_check.py).
 #
 # Back-to-back merges (docs/cloud.md "Back-to-back merges"): main's test runs are never cancelled (test.yml), so each
 # merge that passes starts a run here, in any order. Runs wait in one queue (the "deploy" group: one at a time; GitHub
@@ -177,25 +174,3 @@ jobs:
         run: |
           aws ecs register-task-definition --cli-input-json "file://${{ steps.td2.outputs.task-definition }}" >/dev/null
           echo "::notice::Task definition registered; the ECS service isn't created yet (sizeup-aws/9-service.sh)."
-      # The replicas as the new leader verified them (2026-11-13: a corrupt cad.sqlite replica sat unnoticed for ~110 min,
-      # until the next takeover failed). The hub checks them itself (sizeup/replicawatch.py, 2 min after it serves); this
-      # reads ONLY its record, replica-watch.json: no database leaves AWS (the deploy role may GetObject that one key:
-      # sizeup-aws/28-replica-watch.sh).
-      - name: The new leader verified the replicas
-        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
-        timeout-minutes: 12
-        run: python3 tools/deploy_check.py replicas --build "$SHA" --timeout 600
-      - name: Wait for the station to run this build
-        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
-        timeout-minutes: 17
-        env:
-          SIZEUP_STATUS_TOKEN: ${{ secrets.SIZEUP_STATUS_TOKEN }}
-          SIZEUP_ACCESS_CLIENT_ID: ${{ secrets.SIZEUP_ACCESS_CLIENT_ID }}
-          SIZEUP_ACCESS_CLIENT_SECRET: ${{ secrets.SIZEUP_ACCESS_CLIENT_SECRET }}
-          SIZEUP_HUB_URL: ${{ vars.SIZEUP_HUB_URL || 'https://sizeup.actualsecurity.org' }}
-        run: |
-          if [ -z "$SIZEUP_STATUS_TOKEN" ]; then
-            echo "::warning title=Station check skipped::Add the SIZEUP_STATUS_TOKEN secret (and SIZEUP_ACCESS_CLIENT_ID / SIZEUP_ACCESS_CLIENT_SECRET) to check that the station follows: docs/cloud.md, Station health and alerts"
-            exit 0
-          fi
-          python3 tools/deploy_check.py --url "$SIZEUP_HUB_URL" --build "$SHA" --timeout 900

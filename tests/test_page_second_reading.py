@@ -364,7 +364,7 @@ def test_amazon_transcribe_first_and_no_gpu_asks_the_station_after(hubs, monkeyp
     assert card["address"].startswith("412 Sample Rd") and not getattr(h.the_page(), "alt_model", "")
 
 
-def test_review_a_later_pages_second_reading_never_moves_the_card_it_merged_into(hubs):
+def test_review_a_later_pages_other_address_never_moves_the_first_card(hubs):
     h = hubs(said=RIGHT.replace("412 Sample Road", "88 Specimen Street"))
     assert hub_post(h.run, "channels", {"action": "set", "key": "South 2", "second": False})[0] == 200
     h.page("pg0")
@@ -375,8 +375,9 @@ def test_review_a_later_pages_second_reading_never_moves_the_card_it_merged_into
     assert h.second_in()
     h.whisper(RIGHT.replace("412 Sample Road", "88 Specimen Street"))
     assert h.settled()
-    (card,) = h.cards()
+    card, other = sorted(h.cards(), key=lambda c: c["id"])             # another address: its own call (#1528)
     assert card["address"].startswith("412 Sample Rd") and not card["geo_alts"]
+    assert other["address"].startswith("88 Specimen") and "412" not in other["geo_alts"]
 
 
 @pytest.mark.parametrize("how", ["page_text", "retext"])

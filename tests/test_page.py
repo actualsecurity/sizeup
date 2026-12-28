@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from sizeup.radio.fm import FRAME, RATE, NoiseSquelch
+from sizeup.radio.fm import FRAME, HF_BAND, RATE, NoiseSquelch
 from sizeup.radio.page import assemble
 from sizeup.radio.tones import ToneCode, TonePlan
 
@@ -297,8 +297,10 @@ def test_a_key_up_into_the_background_is_not_held_open_by_its_id(over_db):
     from sizeup.radio.mdc1200 import decode
     burst, body = wav("FG1-1791491541708.mdc.wav")[:4000], wav("FG1-1791491541708.src.wav")
     body = np.concatenate([body] + [body[3 * FRAME:]] * 4)                      # ~56 s of it
-    probe = NoiseSquelch()
-    bg = np.median([probe.hf_level(body[i:i + FRAME]) for i in range(0, len(body) - FRAME + 1, FRAME)])
+    hf = np.fft.rfftfreq(FRAME, 1 / RATE)
+    hf = (hf >= HF_BAND[0]) & (hf <= HF_BAND[1])
+    bg = np.median([(np.abs(np.fft.rfft(body[i:i + FRAME] * np.hanning(FRAME))) ** 2)[hf].mean() + 1e-12
+                    for i in range(0, len(body) - FRAME + 1, FRAME)])
     amp = np.sqrt(bg * 10 ** (11 / 10) / (FRAME * 0.375))   # hiss whose 4-7.5 kHz level is 11 dB over it
     ku = np.concatenate([dead(0.3), voice_like(1.0), dead(0.1), burst])
     ku = ku + carrier(len(ku), 11 + over_db, amp)

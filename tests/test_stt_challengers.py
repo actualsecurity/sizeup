@@ -209,14 +209,14 @@ def test_on_a_hub_the_same_input_and_context_a_private_run_promote_on_evidence_a
         code, out, _ = promote(False)
         assert code == 200 and "over 45 clips" in json.loads(out)["confirm"]    # the evidence, before it applies
         assert app.stt_choices.model_for("FG1", "fire") == QWEN
-        before = app.stt_champion_log()
+        before = app.mdb.champion_changes(None, None, None)
         at_hook = []                                                # (intel told BEFORE the change applies)
         app.stt_champion_hooks.append(lambda r: at_hook.append(app.stt_choices.model_for("FG1", "fire")))
         code, out, _ = promote(True)
         assert code == 200, out
         assert app.stt_choices.model_for("FG1", "fire") == Q8 and app.stt_choices.challenger_for("FG1")[0] == QWEN
         assert at_hook == [QWEN]                                    # (still the old champion when intel heard)
-        told = app.stt_champion_log()[len(before):]
+        told = app.mdb.champion_changes(None, None, None)[len(before):]
         assert told[-1]["why"] == "promote" and told[-1]["new"] == Q8 and told[-1]["by"]
         audit = app.cad.store.q("SELECT key, old, new FROM settings_audit WHERE key LIKE 'stt_models/FG1/%'")
         assert {"key": "stt_models/FG1/model", "old": QWEN, "new": Q8} in audit
@@ -235,7 +235,7 @@ def test_on_a_hub_the_same_input_and_context_a_private_run_promote_on_evidence_a
                                                                  "chall": 0.6, "champion": Q8, "challenger": QWEN})
         app._challenge_watch("FG1")
         assert app.stt_choices.model_for("FG1", "fire") == QWEN and app.stt_choices.challenger_for("FG1") is None
-        assert app.stt_champion_log()[-1]["why"] == "rollback"
+        assert app.mdb.champion_changes(None, None, None)[-1]["why"] == "rollback"
         assert app.cad.store.one("SELECT operator FROM settings_audit WHERE key = 'stt_models/FG1/model' "
                                  "ORDER BY id DESC LIMIT 1")["operator"] == "system: automatic rollback"
         assert pushed and pushed[-1][0] == "STT rollback: FG1"

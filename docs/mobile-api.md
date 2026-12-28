@@ -118,7 +118,7 @@ roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone
 | Units | `POST /api/cad/unit/<id>/status`, `/station`; `GET /api/cad/incident/<id>/units?q=`, `/api/cad/rigs` | dispatch / admin | units have no standalone GET; they come only in the blob |
 | Dispatch | `POST /api/cad/dispatch-mode`; `GET /api/cad/dispatch/<id>.wav`, `/api/cad/audio/<key>.wav`, `/tts/voices` | dispatch | actions + WAV |
 | Alerts | `POST /api/cad/{prealert,airport-alert,hint,alarm}/<id>/...`, `GET /api/cad/alarms`, `POST /api/cad/intel/<id>/{dismiss,feedback}`, `GET /api/cad/intel/events?since=` | dispatch / read | resources (intel events: `since` cursor) |
-| Radio / audio | `GET /api/cad/comms` (cursor pages), `/comms/sources`, `/comms/activity` (admin), `/feed`; `GET /api/audio/<id>.wav`; `POST /api/cad/radio-id`, `/radios` | read / admin | resources; audio is **WAV only** |
+| Radio / audio | `GET /api/cad/comms` (cursor pages), `/comms/sources`; `GET /api/audio/<id>.wav`; `POST /api/cad/radio-id`, `/radios` | read / admin | resources; audio is **WAV only** |
 | Map layers | `/api/cad/{roads,gis,gis/<key>?bbox=,roadprojects,trains,weather,radar tiles,vessels,aircraft,airport,geocode,places}` | read | reusable resources with ETag, gzip and max-age (`server.py:633-645`) |
 | Cameras / DVR | `/api/cad/cameras[?for=,area=]`, `/<id>/image`, `/<id>/stream/*.m3u8,.ts`, `/<id>/dvr`, `/dvr/index.m3u8`; `POST .../dvr/{pin,clip}` | read / dispatch | HLS proxied through the hub, cookie auth; at most 8 live streams hub-wide (`roads.py:237 STREAM_MAX`) |
 | Pre-plans / docs / premise | `/api/cad/preplan[?bbox=]`, `/preplan/docs[/<id>/file]`, `/premise`; POST variants; upload with `X-Sizeup-Doc` (25 MB) | read / dispatch; restricted kinds filtered per role | resources |
@@ -1003,7 +1003,7 @@ auth does not start), and this hub is the leader. Tests use a fake SNS only: not
 A registration belongs to the signed-in device. Sign-out, a revoke and a deactivation remove it at once (the sign-in's
 revoke hook); a sign-in that has run out, which calls no hook, is asked about at every send, and gets nothing.
 
-**A working registration** (`sizeup.push.service.working_registration(device_id)`, for the sign-in: such a phone is
+**A working registration** (`PushService.working(device_id)` in `sizeup/push/service.py`, for the sign-in: such a phone is
 not to be signed out for being idle) is: push on, the phone registered and allowing notifications, not disabled or
 refused by SNS or Apple since the app last registered it or a send was last accepted, and, within the last 30 days, registered by the app or sent
 something SNS accepted. The expiry rule itself is the sign-in's and is not changed here.
@@ -1314,6 +1314,8 @@ encode each clip for each listener, and hold live audio behind it.
   time): one sound at a time. An alert goes first: a recording is paused for it and resumed.
 - **Fetching.** After a short random wait (under 1 s: many phones hear of one clip together); on 503 again after
   `Retry-After`, while it is still fresh.
+- **When.** As the clip is stored: the row just written is handed to the listens, which are woken. The read below
+  finds any that was not.
 - **Hub work.** The radio log is read at most every 2 s for all listens together, by its start index, the newest rows of
   the last few minutes (bounded), and only while a listen with `recordings` is open. Nothing per channel, nothing added
   to the station's posts, no write. Who may hear each is checked as for the listen's channels.
@@ -1333,7 +1335,7 @@ and at `hold_s`. A renewed listen says nothing of the old one's: the app lets go
 
 Nothing is delayed on the hub, and nothing is held where nothing follows. None for an emergency's stream, for analog or
 airband (not every key-up there is posted), for a key-up over 30 s before the later one, or for a stream cut part way
-(its recording comes with `from_s`). The hold is rarely met unless the recording is named as soon as it is stored (#1514).
+(its recording comes with `from_s`). It rests on the recording being named as soon as its row is written (#1514).
 
 #### Cost and limits
 

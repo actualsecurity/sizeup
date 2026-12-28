@@ -56,7 +56,7 @@ from sizeup.cad.feed import Feed
 from sizeup.cad.newids import NewIds
 from sizeup.cad.oos import OosNotices
 from sizeup.cad.statushints import StatusHints
-from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, proper_case, same_place
+from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, proper_case, same_place, two_streets
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
@@ -77,6 +77,7 @@ from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
 from sizeup.geo.places import typed_range
 from sizeup.radio.tones import base_name
+from sizeup.timing import lap
 from sizeup.tts import VoiceCfg
 from sizeup.tts import voices as tts_voices
 
@@ -228,6 +229,12 @@ def _readings(v) -> list[dict]:
         except ValueError:
             return []
     return [a for a in v if isinstance(a, dict)] if isinstance(v, list) else []
+
+
+def _shows(shown, address) -> bool:
+    """The card's text `shown` already says `address`."""
+    return bool(shown and address) and (shown == address or same_place(shown, address)
+                                        and not two_streets(shown, address))
 
 
 class Cad:
@@ -579,22 +586,30 @@ class Cad:
         # state_rev, not rev: a transmission on no incident and not in the feed moves rev (comms_rev) and rebuilds
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
-        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.radios.labels_rev)
+        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.own_buildings.gen, self.premise.gen,
+               self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
+            lap("run_cards")
             self.addrs.key_open()                         # a new or moved address keyed first: its notes show (#403)
+            lap("addresses")
             incs = self._with_radio(self.store.incidents())
+            lap("incidents")
             self.premise.decorate(incs)
             self.preplan.decorate(incs)                   # its building's pre-plan points (#456)
             self.hydrants.decorate(incs)                  # its nearest hydrants, the out-of-service ones (#799)
             self.notif.decorate(incs)                     # a notification's sub-type and its hydrants OOS (notif.py)
             self.notices.decorate(incs)                   # what is out until when, on it and at its building (notices.py)
+            lap("buildings")
             self.footprints.decorate(incs)                # its building's footprint(s), lit on its maps
+            lap("footprints")
             try:
                 self.sources.decorate(incs)               # a feed's jurisdiction and run numbers on the incident (#297)
             except Exception as e:  # noqa: BLE001
                 self.log(f"CAD: incident sources: {type(e).__name__}")
+            lap("sources")
             self._decorate_auto(incs)
+            lap("dispatch_mode")
             units = self.store.units()
             self._state = (key, {
                 "department": self.s.department,
@@ -622,6 +637,7 @@ class Cad:
                 "feed": self.feed.state(),
                 "overview": mapview.overview(incs, self.s.tactical),
                 "preplan": self.preplan.state(),          # #456: the write generation, the kinds kept to some roles
+                "site_gen": f"{self.own_buildings.gen}.{self.premise.gen}",    # #1478: a call reads its building again
                 "places_rev": self.settings.places_rev(),  # the place names' version: the Common places layer asks again
                 # the settings' own version: the Settings page reloads when it moves, not with every call (settings.js)
                 "settings_rev": self.settings.settings_rev(),
@@ -650,9 +666,11 @@ class Cad:
                 "op_channels": [{"tg": tg, "name": radionames.name({"talkgroup": tg, "channel": n})}
                                 for tg, n in sorted(self.opchan.names().items())],
             })
+            lap("lists")
         st = self._state[1]
         now = self.clock()
         pos = self._positions(now)
+        lap("positions")
         # a sign-in's fix is on its map marker only: on the units too, every fix would send every page the unit list again
         shown = {k: v for k, v in pos.items() if v.get("source") != mapview.RIG_LOGIN}
         units = [dict(u, position=shown[u["name"]]) if u["name"] in shown else u for u in st["units"]] if shown else st["units"]
@@ -2820,15 +2838,6 @@ class Cad:
         except Exception:  # noqa: BLE001 - a heading's name, never in the way of the tree
             return []
 
-    def feed_query(self, q: dict) -> dict:
-        """GET /api/cad/feed?limit=&tg=307,333: the 60 Control feed (default: the data file's talkgroups)."""
-        try:
-            limit = int((q.get("limit") or ["0"])[0] or 0) or None
-            tgs = tuple(int(x) for x in (q.get("tg") or [""])[0].split(",") if x.strip()) or None
-        except ValueError:
-            raise CadError("limit, tg: numbers (tg: comma-separated talkgroups)") from None
-        return dict(self.feed.state(), rows=self.feed.rows(limit, tgs))
-
     def link_traffic(self, iid: int, body: dict) -> dict:
         """POST /api/cad/incident/<id>/link {traffic_id, operator}: "Add to event" in a transmission's menu."""
         inc = self.store.incident(iid)
@@ -3209,6 +3218,9 @@ class Cad:
         """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
         notes: list[str] = []
         ev = self._from_monitor(inc, notes)
+        if ev:
+            self._page_also(ev["id"], inc, notes)
+            ev = self.store.incident(ev["id"])
         worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
         if ev and notes:
             with self.store.tx() as db:
@@ -3342,6 +3354,10 @@ class Cad:
                     self.log(f"CAD: Alert 1 page: {errkind(e)}")
                 return None
             iid = self._create_from_page(data)
+            # another address than a recent card's (closed too), not clearly another call (IncidentStore.on_page): noted on both
+            near = self.page_card(inc.near, []) if getattr(inc, "near", "") else None
+            if near and near["status"] in ("queued", "pending", "active", "closed") and all(x["id"] != near["id"] for x in got):
+                got = [*got, near]
             self.sources.created_by_page(str(inc.id), iid, got)
             self._page_scope(iid, inc)
             return self.store.incident(iid)
@@ -3399,10 +3415,31 @@ class Cad:
         kept = [a for a in _readings(old["geo_alts"]) if a.get("second")]    # "Also heard" outlives the page's repeats
         if kept and ("geo_alts" in fill or "address" in fill or "lat" in fill):
             now = fill.get("address") or old["address"]
-            kept = [a for a in kept if not (now and same_place(a["label"], now))]
+            kept = [a for a in kept if not (now and _shows(now, a["label"]))]
             fill["geo_alts"] = json.dumps(json.loads(fill.get("geo_alts") or "[]") + kept) if kept \
                 or fill.get("geo_alts") else ""
         return self.store.update_incident(old["id"], fill, log=False, announce=False, unheard=True)
+
+    def _page_also(self, iid: int, inc, notes: list[str]) -> None:
+        """The other addresses the pages joined into this monitor incident said (Incident.also): each kept visible on
+        the card, as a second reading is; where the card takes none (a feed's, a person's location, two already), a
+        timeline line says it."""
+        for a in getattr(inc, "also", []) or []:
+            g = a.get("geo") or {}
+            sure = bool(g.get("label")) and g.get("confirmed", True) is not False
+            road = highway(a["location"])                       # (a highway position is written its one way)
+            label = g["label"] if sure else road.shown() if road else \
+                self._page_address(a["location"].title(), {}, self._page_towns(inc))
+            alt = {"label": label, "lat": g.get("lat") if sure else None, "lon": g.get("lon") if sure else None,
+                   "town": g.get("town", "") if sure else "", "why": "the other reading",
+                   "kept": True}            # said by a joined page: no doubt about a confirmed place (streetnotices)
+            card = self.store.incident(iid)
+            if self.page_other_address(card, alt, a["location"]):
+                continue
+            shown = [match_address(card), card.get("address"), card.get("geo_label"),
+                     *(x.get("label") for x in _readings(card.get("geo_alts")))]
+            if not any(_shows(x, n) for x in shown for n in (label, a["location"])):
+                notes.append(f"Also heard on a page: {label}")
 
     def page_card(self, monitor_id: str, pages) -> dict | None:
         """The event a monitor incident's page is on (from_monitor's ways of finding it), None for none."""
@@ -3432,8 +3469,13 @@ class Cad:
         seconds = [a for a in have if a.get("second")]
         shown = [match_address(card), card.get("address"), card.get("geo_label"),
                  *(a.get("label") for a in seconds)]
-        if len(seconds) >= 2 or any(x and (x == n or same_place(x, n))
-                                    for x in shown for n in (alt["label"], heard) if n):
+        if any(_shows(x, n) for x in shown for n in (alt["label"], heard)):
+            return False
+        if len(seconds) >= 2:                     # no room beside the card: a timeline line, once per address
+            line = f"Also heard on a page: {alt['label']}"
+            with self.store.tx() as db:
+                if not db.execute("SELECT 1 FROM events WHERE incident_id = ? AND text = ?", (card["id"], line)).fetchone():
+                    self.store._event(db, card["id"], "tones", line, "Paging", at=self.clock())
             return False
         have = [a for a in have if not a.get("second")][:4] + seconds + [dict(alt, second=True)]
         self.store.update_incident(card["id"], {"geo_alts": json.dumps(have)}, operator="Paging", log=False)

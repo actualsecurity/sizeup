@@ -690,6 +690,9 @@ def test_docs_only_changes_dont_restart(station):
     assert au.runtime_changes(["docs/a.md", "README.md", "tests/t.py", "sizeup/cloud/x.py"]) == ["sizeup/cloud/x.py"]
     assert au.runtime_changes(["deploy/station/windows/usb-attach.ps1", "data/notes.md"]) == \
         ["deploy/station/windows/usb-attach.ps1", "data/notes.md"]
+    assert au.runtime_changes(["api/openapi/v1/openapi.yaml", "config.example.toml"]) == []
+    assert au.runtime_changes(["sizeup/api/v1/reads.py", "deploy/station/config.station.toml", "new/thing.txt"]) == \
+        ["sizeup/api/v1/reads.py", "deploy/station/config.station.toml", "new/thing.txt"]
     del docs
 
 

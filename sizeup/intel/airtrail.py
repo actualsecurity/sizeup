@@ -79,8 +79,8 @@ def landed(now_ac: dict | None, pts: list) -> bool:
 class AirTrails:
     """The live trails (event id -> {hex, pts, state, saved, missing}), on the event store's trail calls."""
 
-    def __init__(self, events, log=print):
-        self.events, self.log = events, log
+    def __init__(self, events, log=print, missing_s: float = MISSING_S):
+        self.events, self.log, self.missing_s = events, log, missing_s
         self._live: dict[int, dict] | None = None
         self._frozen: dict[int, str] = {}               # event id -> hex of a trail frozen for good (never read again)
 
@@ -128,7 +128,8 @@ class AirTrails:
 
     def tick(self, evs, layer, now: float) -> list[int]:
         """Every open airport event with an aircraft on ADS-B: its trail grown, frozen at its end; an event no longer
-        open: frozen "ended". -> the ids whose trail froze."""
+        open: frozen "ended". One with .since (an airport alert's, sizeup/alert_aircraft.py): no history from before it.
+        -> the ids whose trail froze."""
         live, froze = self.live(), []
         want = {}
         for ev in evs:
@@ -150,16 +151,16 @@ class AirTrails:
                 # stored trail goes on, live)
                 t = live[eid] = (stored and stored["hex"] == hx and {**stored, "state": "live", "saved": 0.0 if stored["state"] == "ended" else now,
                                                                        "missing": None}) or {
-                    "hex": hx, "pts": seed((ev.aircraft or {}).get("fix"), _history(layer, hx)), "state": "live",
+                    "hex": hx, "pts": seed((ev.aircraft or {}).get("fix"), _history(layer, hx, getattr(ev, "since", None))), "state": "live",
                     "saved": 0.0, "missing": None}
-            changed = grow(t["pts"], _history(layer, hx))
+            changed = grow(t["pts"], _history(layer, hx, getattr(ev, "since", None)))
             if changed:
                 t["pts"] = bound(t["pts"])
             now_ac = _now(layer, hx)
             state = "live"
             if now_ac is None:
                 t["missing"] = t["missing"] or now
-                if now - t["missing"] >= MISSING_S:
+                if now - t["missing"] >= self.missing_s:
                     state = "left" if t["pts"] else ("lost" if now - ev.first_at >= LOST_S else "live")
             else:
                 t["missing"] = None
@@ -183,11 +184,11 @@ class AirTrails:
         return froze
 
 
-def _history(layer, hex_: str) -> list:
+def _history(layer, hex_: str, since: float | None = None) -> list:
     if layer is None or not hex_:
         return []
     try:
-        return list(layer.history(hex_) or [])
+        return [p for p in layer.history(hex_) or [] if since is None or float(p[0]) >= since]
     except Exception:  # noqa: BLE001 - none: the trail as it is
         return []
 

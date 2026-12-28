@@ -415,6 +415,7 @@ def test_the_gated_app_warms_waits_opens_the_databases_then_listens_at_once(tmp_
         assert h["serving"] is True and h["hub_role"] == "active"
         out = capsys.readouterr().out
         assert "warm-up timing: imports" in out and "gazetteer" in out
+        assert "warm-up: street twins and address points: " in out          # (after "warm": ready, or cut short by "init")
         line = next(ln for ln in out.splitlines() if "startup timing:" in ln)
         for phase in ("init-state", "replicated", "listen", "cad", "start", "server"):
             assert f" {phase} " in line, line

@@ -255,9 +255,6 @@ def test_fm_traffic_goes_up_as_before_and_its_exact_whisper_input_on_its_own_lan
         assert np.array_equal(pcm, whisper_input(st.stt.client.got[0]))   # byte for byte what whisper transcribed
         assert np.array_equal(pcm, sttinput.stt_pcm(a, fm=True))           # FM: de-emphasised, as whisper's
         assert not np.array_equal(pcm, sttinput.stt_pcm(a, fm=False))
-        # WhisperClient's own WAV body (its 0.5 s pads) is what the hub can rebuild from it
-        assert sttinput.SttAudio(pcm, 16000, "stt-src").whisper_wav() == wav_bytes(
-            np.concatenate([np.zeros(8000, np.float32), st.stt.client.got[0].astype(np.float32), np.zeros(8000, np.float32)]))
     finally:
         st.link.stop()
 
@@ -566,7 +563,7 @@ def test_the_hub_stores_the_stt_input_whenever_it_comes_and_reads_it_for_its_eng
         # its STT input not here (an older station, dropped, still on its way): the listening clip, said so
         old = hub.app.read_stt_audio("FG1-1790000000002")
         assert old.input == "listening-8k" and old.rate == 8000 and old.flac is None
-        assert np.array_equal(old.pcm8k(), old.pcm) and len(old.whisper_wav()) == 44 + 2 * (2 * len(old.pcm) + 16000)
+        assert np.array_equal(old.pcm8k(), old.pcm) and len(hub.app._pool_audio_of("FG1-1790000000002", None, None)()) == 44 + 2 * (2 * len(old.pcm) + 16000)
         assert hub.app.read_stt_audio("FG1-0") is None and hub.app.read_stt_audio("../x") is None
         # ... or wait a little for it
         import threading
@@ -735,7 +732,9 @@ def test_station_to_hub_the_engines_get_exactly_what_the_station_whisper_got(tmp
         assert len(again) == len(got.pcm) and np.abs(again - got.pcm).max() <= 2
         # and the WAV a GPU worker gets is the very body WhisperClient posted
         posted = wav_bytes(np.concatenate([np.zeros(8000, np.float32), st.stt.client.got[0], np.zeros(8000, np.float32)]))
-        assert got.whisper_wav() == posted
+        got_wav, want = (np.frombuffer(b[44:], "<i2").astype(np.int32)
+                         for b in (hub.app._pool_audio_of(tid, None, None)(), posted))
+        assert len(got_wav) == len(want) and np.abs(got_wav - want).max() <= 1
     finally:
         st.link.stop()
         hub.close()

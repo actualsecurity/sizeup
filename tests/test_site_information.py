@@ -86,10 +86,12 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
     pg.wait_for_selector("#si-note-rows .si-row")
     pg.wait_for_selector("#sv-pp-rows .pp-row")
     pg.wait_for_selector("#sv-pp-docs .pp-row")
-    heads = [t.split("\n")[0].strip() for t in pg.locator("#be-side .si-head h3, #si-more h3").all_inner_texts()]
-    assert [h.split(" (")[0].upper() for h in heads] == ["BUILDING", "NOTES", "PRE-PLAN", "DOCUMENTS"], heads
+    heads = [t.split("\n")[0].strip() for t in pg.locator("#si-more h3:visible").all_inner_texts()]
+    # (no photo yet: its heading only for who may add one)
+    want = ["NOTES", "PRE-PLAN", "DOCUMENTS"] + ([] if role == "viewer" else ["PHOTOS"]) + ["BUILDING"]
+    assert [h.upper() for h in heads] == want, heads
     assert "Hazard" in pg.inner_text("#si-note-rows") and "Site note" in pg.inner_text("#si-note-rows")
-    add = [pg.is_visible(s) for s in ("#si-note-add", "#sv-pp-add", "#sv-doc-add", "#be-side [data-key='edit']")]
+    add = [pg.is_visible(s) for s in ("#si-note-add", "#sv-pp-add", "#sv-doc-add", "#si-building [data-key='edit']")]
     assert add == {"viewer": [False] * 4, "dispatcher": [True, True, True, False], "admin": [True] * 4}[role]
     assert pg.locator("#si-more .menu-btn, #si-more [aria-haspopup]").count() == 0 if role == "viewer" else True
     assert not any(pg.is_visible(s) for s in ("#be-filter", "#sv-notes-all", "#sv-pp-csv"))    # the list's, not a building's
@@ -145,10 +147,12 @@ def test_an_address_with_none_still_has_its_sections(browser, parts, role):
     pg.unroute("**/api/cad/preplan/docs?where=*")
     pg.goto(parts.url + "/cad")
     pg.goto(parts.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
-    pg.wait_for_function("document.querySelector('#sv-pp-docs').innerText === 'None'")
-    assert docs.is_visible() and pg.is_visible("#sv-doc-add") is (role != "viewer")
-    for rows in ("#si-note-rows", "#sv-pp-rows"):
-        pg.wait_for_function("(s) => document.querySelector(s).innerText === 'None'", arg=rows)
+    # nothing there: the heading and "+" for who may add, else no section (#1478)
+    pg.wait_for_function("(shown) => { const s = document.querySelector('#si-doc-sec'); return !s.hidden === shown && !document.querySelector('#sv-pp-docs').innerText; }",
+                         arg=role != "viewer")
+    for sec in ("#si-notes-sec", "#si-pp-sec", "#si-doc-sec", "#si-photo-sec"):
+        pg.wait_for_function("([s, shown]) => !document.querySelector(s).hidden === shown && !document.querySelector(s + ' li')",
+                             arg=[sec, role != "viewer"])
     assert pg.errors == []
     pg.context.close()
 
@@ -207,7 +211,7 @@ def test_typed_work_survives_every_switch(browser, parts, kind):
     pg.wait_for_selector("#sv-site", state="hidden")
     go(pg, "#search")
     kept("Overview and back")
-    pg.click("#be-side [data-key='edit']")
+    pg.click(".be-col [data-key='edit']")
     pg.wait_for_selector("#be-side [data-key='f-name']")
     pg.click("#be-side [data-key='done']")
     kept("Edit and Done")
@@ -248,7 +252,7 @@ def test_the_last_buildings_points_never_show_under_the_next(browser, parts):
     assert pg.evaluate("BldgEdit.state.map.getSource('pp-points')?.serialize().data.features.length || 0") == 0
     for r in held:
         r.continue_()
-    pg.wait_for_function("document.querySelector('#sv-pp-rows').innerText === 'None'")
+    pg.wait_for_function("document.querySelector('#sv-pp-rows').innerText === ''")
     pg.context.close()
 
 
@@ -295,7 +299,7 @@ def test_the_editor_has_a_way_back_to_the_page(browser, parts):
     open_editor(pg)
     shot(pg, "6-done-button")
     pg.click("#be-side [data-key='done']", timeout=4000)
-    pg.wait_for_selector("#be-side [data-key='edit']")
+    pg.wait_for_selector(".be-col [data-key='edit']")
     open_editor(pg)
     pg.fill("[data-key='f-name']", "Sample Annex")
     pg.click("#be-side [data-key='done']")
@@ -304,11 +308,11 @@ def test_the_editor_has_a_way_back_to_the_page(browser, parts):
     tap(pg, mid(102))
     pg.click(f"{ASKED} button:text-is('Discard')")
     pg.wait_for_function("document.querySelector('#be-side').innerText.includes('102 Example Ave')")
-    pg.wait_for_selector("#be-side [data-key='edit']", timeout=4000)
+    pg.wait_for_selector(".be-col [data-key='edit']", timeout=4000)
     assert pg.locator("#be-side input").count() == 0
     open_editor(pg)
     tap(pg, mid(104))                                                    # nothing unsaved: no question
-    pg.wait_for_selector("#be-side [data-key='edit']", timeout=4000)
+    pg.wait_for_selector(".be-col [data-key='edit']", timeout=4000)
     assert pg.errors == []
     pg.context.close()
 

@@ -173,20 +173,20 @@ def test_find_in_full_page(gaz):
     page = ("Port Chester Fire Department, Engine 4, Ladder 1, respond to a reported "
             "structure fire at two zero nine Westchester Avenue, cross of Pearl Street, "
             "time out one four three two")
-    m = gaz.find_in_text(page)
+    m = gaz.geocode(page)
     assert m and m.kind == "address" and m.house_number == "209"
     assert m.cross_street in ("Pearl St", "N Pearl St")
     assert m.confidence >= 0.95
     page2 = ("Rye Brook Fire Department, alarm activation, Blind Brook High School, "
              "eight forty King Street, time out zero nine one five")
-    m2 = gaz.find_in_text(page2)
+    m2 = gaz.geocode(page2)
     assert m2 and m2.label == "840 King St, Rye Brook"
 
 
 def test_time_and_unit_numbers_are_not_house_numbers(gaz):
-    m = gaz.find_in_text("Engine four respond to Poningo Street, time out one four three two")
+    m = gaz.geocode("Engine four respond to Poningo Street, time out one four three two")
     assert m is None or m.house_number is None
-    m = gaz.find_in_text("box twelve King Street and Westchester Avenue")
+    m = gaz.geocode("box twelve King Street and Westchester Avenue")
     assert m and m.kind == "intersection"
 
 
@@ -198,7 +198,7 @@ def test_time_and_unit_numbers_are_not_house_numbers(gaz):
     "",
 ])
 def test_no_location(gaz, text):
-    assert gaz.find_in_text(text) is None
+    assert gaz.geocode(text) is None
 
 
 def test_street_only_is_low_confidence(gaz):
@@ -276,7 +276,7 @@ def test_spoken_neighbourhood_glenville(gaz):
     assert m and m.kind == "intersection" and m.municipality == "Greenwich"
     assert {m.street, m.cross_street} == {"King St", "Glenville St"}
     # the place name alone is not a street ("Glenville Rd" is)
-    assert gaz.find_in_text("Greenwich units respond to Glenville") is None
+    assert gaz.geocode("Greenwich units respond to Glenville") is None
     r = gaz.geocode("Glenville Road and Pemberwick Road")
     assert r and r.kind == "intersection" and r.municipality == "Greenwich"
 

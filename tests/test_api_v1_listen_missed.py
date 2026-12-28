@@ -124,3 +124,15 @@ def test_a_listen_that_asks_no_recordings_is_as_before(cad):
     air.keyed(4.0, 1.2)
     air.stream("s2", 1.2)
     assert types(air.got()) == ["stream", "audio"]
+
+
+def test_a_row_handed_in_with_no_sound_takes_it_back_without_a_read(cad):
+    air = Air(cad)
+    air.keyed(4.0, 1.2)
+    air.stream("s2", 1.2)
+    assert "coming" in types(air.got())
+    air.rig.listens.fresh.mono = lambda: air.rig.t
+    air.rig.listens.fresh._at = air.rig.t + 1e6                 # no read
+    said(cad, COUNTY_TG, "c1", start=air.now - 4.0, end=air.now - 3.5)
+    del cad.audio["c1"]
+    assert types(air.got()) == ["not_coming"]

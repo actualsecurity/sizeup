@@ -69,7 +69,7 @@ import numpy as np
 
 from sizeup.audiostore import STT_SRC
 from sizeup.cloud import flac
-from sizeup.stt import radio_voice, wav_bytes
+from sizeup.stt import radio_voice
 
 RATE = 16000                    # what the station's whisper gets
 INPUT_SRC = "stt-src"           # the station's speech-to-text input itself
@@ -82,7 +82,6 @@ QUEUE_ITEMS = 200               # the encoder's queue: at most this many waiting
 QUEUE_S = 600.0                 # ... and this much audio (~77 MB: the frames are float64, kept as they are because
                                 # whisper's input is made from them bit for bit): over either, dropped and counted
 NICE = 10                       # the encoder thread's niceness (Linux: per thread), under the radio threads
-WHISPER_PAD = 8000              # WhisperClient's silence each side (0.5 s at 16 kHz)
 DROP_REASONS = ("queue", "too_big", "failed", "outbox", "refused")
 PRE, FIRE, NORMAL, LOW = 3, 2, 1, 0   # an STT input's priority in the lane (#677, App._stt_lane; outbox.py STT_*)
 
@@ -572,20 +571,6 @@ class SttAudio:
         if self.rate == 8000:
             return self.pcm
         raise ValueError(f"audio at {self.rate} Hz")
-
-    def whisper_wav(self) -> bytes:
-        """A 16 kHz WAV with 0.5 s of silence each side, as WhisperClient posts it to whisper-server: for stt-src the
-        very bytes the station's whisper got. listening-8k is brought to 16 kHz by linear interpolation."""
-        x = self.pcm
-        if self.rate == 8000:
-            f = x.astype(np.float32) / 32768.0
-            if len(f) > 1:
-                f = np.interp(np.arange(2 * len(f)) / 2.0, np.arange(len(f)), f).astype(np.float32)
-            x = (np.clip(f, -1, 1) * 32767).astype(np.int16)
-        elif self.rate != 16000:
-            raise ValueError(f"audio at {self.rate} Hz")
-        pad = np.zeros(WHISPER_PAD, np.int16)
-        return wav_bytes(np.concatenate([pad, x, pad]), 16000)
 
 
 def _wav(data: bytes) -> tuple[np.ndarray, int] | None:
