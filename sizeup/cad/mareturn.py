@@ -204,7 +204,7 @@ class MaReturn:
         fire channels) the one such call open. Two or none: nothing. Sure when linked, on its channel or its street
         named; a street that isn't its: nothing on our own channel, asked on its own."""
         t = self.store.one("SELECT * FROM radio_traffic WHERE id = ?", (tid,))
-        if t is None or not t["dispatcher"] or sourcekeys.is_context(t):
+        if t is None or not t["dispatcher"] or t["voice"] or sourcekeys.is_context(t):
             return
         said, where = read(t["text"])
         if not said:
