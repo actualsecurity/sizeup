@@ -156,6 +156,13 @@ def pcm16_encode(x: np.ndarray) -> bytes:
     return np.clip(np.round(np.asarray(x, np.float64) * 32767.0), -32768, 32767).astype("<i2").tobytes()
 
 
+def pcm16_decode(data: bytes) -> np.ndarray:
+    """16-bit little-endian PCM bytes -> float -1..1 (an odd length is refused)."""
+    if len(data) % 2:
+        raise ValueError("pcm16 data of odd length")
+    return (np.frombuffer(data, "<i2").astype(np.float32) / 32768.0)
+
+
 def encode(x: np.ndarray, codec: str = CODEC) -> bytes:
     """The one encode: the voice's float samples as `codec` ("pcm16_8k", else "mulaw8k")."""
     return pcm16_encode(x) if codec == CODEC_PCM16 else mulaw_encode(x)
