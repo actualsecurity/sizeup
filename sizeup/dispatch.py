@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from sizeup.geo.normalize import STREET_TYPES
 from sizeup.geo import houserange
 
 # (display type, category, phrases). First match wins, so specific before generic.
@@ -119,9 +120,29 @@ MPDS = {1: "Abdominal pain", 2: "Allergic reaction", 3: "Animal bite", 4: "Assau
         21: "Hemorrhage", 22: "Entrapment", 23: "Overdose / poisoning", 24: "Pregnancy / childbirth",
         25: "Psychiatric", 26: "Sick person", 27: "Stab / gunshot", 28: "Stroke", 29: "MVA",
         30: "Traumatic injury", 31: "Unconscious / fainting", 32: "Unknown problem", 33: "Transfer"}
-SUFFIX = (r"(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|place|pl|court|ct|boulevard|blvd|terrace|"
-          r"parkway|pkwy|way|circle|highway|turnpike|plaza|square|path|crescent|close|walk|trail|run|"
-          r"post road|ridge|hill|heights|extension|expressway|thruway)")
+_TYPES = ("street|st|avenue|ave|road|rd|drive|dr|lane|ln|place|pl|court|ct|boulevard|blvd|terrace|parkway|pkwy|way|"
+          "circle|highway|turnpike|plaza|square|path|crescent|close|walk|trail|run|post road|ridge|hill|heights|"
+          "extension|expressway|thruway")
+# ... and the other ways one is written, as the gazetteer's reader knows them (sizeup/geo/normalize.py STREET_TYPES),
+# but those that are words of ordinary radio talk ("av" block, "sq" feet, "the hwy", "route", "green", "mount")
+_WRITTEN = {"ter", "cir", "cres", "trl", "plz", "tpke", "expy", "mews"}
+_SHORT = "|".join(sorted(w for w in STREET_TYPES if STREET_TYPES[w] in _WRITTEN))
+SUFFIX = rf"(?:{_TYPES}|{_SHORT})"
+# A type word inside a street's own name ("Sample Ridge Drive", "Terrace Avenue", "Sample Hill Road"): the name runs
+# on to the type right after it. Where an address is read; SUFFIX alone where a type is taken off a name
+_INNER = "ridge|hill|heights|path|terrace|circle|crescent|close|court|plaza|square|trail|parkway"
+_LAST = "street|st|avenue|ave|road|rd|drive|dr|lane|ln|place|pl|court|ct|boulevard|blvd"
+# ... or a closing one ("Sample Ridge Circle", "Sample Hill Close": never "close to the school")
+_CLOSING = "circle|cir|crescent|cres|plaza|plz|close(?!\\s+to\\b)"
+# (a short form only after a word of a name: "80 ter" is no street)
+_ENDS = rf"(?:(?:{_INNER})\s+(?=(?:{_LAST}|{_CLOSING})\b))?(?:{_TYPES}|(?<=[a-z]\s)(?:{_SHORT}))"
+# The direction a street's name ends in ("Sample Road North"): only where the words end or go on to something else
+# ("north of", "south main street", "southbound", "north side" and the next sentence are no part of the name; a stop
+# set off by a space is where parse() blanked words like "north side of"), and never
+# on a highway, where it is the way of travel
+_POST = (r"(?:(?<!way)(?<!pike)(?<!hwy)(?<!expy)\s+(?:north|south|east|west)\b(?=[.,;:]|$|"
+         r"\s+(?:apartment|apt|unit|suite|floor|cross|between|corner|off|near|for|time|port chester|rye brook)\b|"
+         r"\s+\1\b))?")            # (\1: ADDRESS's house number, the address read again)
 # (a house-number range, "14-16": _norm wrote it so; sizeup/geo/houserange.py)
 # "Sample Landing" is a street; an aircraft's landing is not. After a house number only, with a word or two of a name
 _NOT_NAME = (r"(?:emergency|forced|crash|hard|rough|safe|gear|aircraft|plane|jet|helicopter|chopper|engines?|unit|units|"
@@ -129,9 +150,19 @@ _NOT_NAME = (r"(?:emergency|forced|crash|hard|rough|safe|gear|aircraft|plane|jet
              r"their|his|floor|stairs?|stairwell|flight|until|priority|expected|stat|medevac|minutes|souls|"
              r"clear|cleared|clearance|cle|final|full|stop|requesting|patrol|approach|runway|story|storey|building)")
 LANDING = rf"(?:(?!{_NOT_NAME}\b)[a-z]+\s+){{1,2}}?landing(?!\s+(?:gear|zone|strip|area|pattern|light)s?\b)"
-ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+((?:[a-z]+\s+){{0,4}}?{SUFFIX}|{LANDING})\b")
+# Streets whose names end in no type word: after a house number only, like a landing
+_ALONE = "broadway|crossway"                                   # a name by itself ("40 Broadway", "The Crossway")
+_NAMED_ONLY = "hollow|bluff|roost|manor|pointe|oval|byway|driftway"
+# what a number counts ("2 patients Broadway", "3 cars ..."): never a word of such a name
+_COUNTED_NOUN = (r"(?:patients?|males?|females?|cars?|vehicles?|hours?|minutes?|years?|engines?|ladders?|units?|"
+                 r"victims?|persons?|people|feet|foot|floors?)")
+_NAME_WORD = rf"(?:(?!(?:{_NOT_NAME}|{_COUNTED_NOUN})\b)[a-z]+\s+)"
+_UNTYPED = (rf"(?:the\s+)?{_NAME_WORD}?(?:{_ALONE})|{_NAME_WORD}{{1,2}}?(?:{_NAMED_ONLY})|the\s+pointe")
+# (a typed street's words never run over one, unless a type follows: "Broadway Terrace")
+_A_WORD = rf"(?:(?!(?:{_ALONE})\b(?!\s+{SUFFIX}\b))[a-z]+\s+)"
+ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+({_A_WORD}{{0,4}}?{_ENDS}{_POST}|{LANDING}|{_UNTYPED})\b")
 # "One Sample Landing": a house number said as one word (two or more in a row are _spoken_digits')
-STREET = re.compile(rf"\b((?:[a-z]+\s+){{1,4}}?{SUFFIX})\b")
+STREET = re.compile(rf"\b((?:[a-z]+\s+){{1,4}}?{_ENDS})\b")
 STOP_WORDS = {"the", "a", "an", "and", "in", "at", "on", "of", "to", "for", "cross", "between", "corner",
               "respond", "responding", "report", "reported", "female", "male", "year", "old"}
 
@@ -439,6 +470,10 @@ def doubled_candidates(text: str) -> set[str]:
 
 def _clean_street(s: str) -> str:
     words = s.split()
+    # right after the house number, "old" and "cross" may be the street's own word ("Old Sample Road", "Cross Street")
+    if len(words) > 1 and (words[0] == "old" and words[1] not in STOP_WORDS
+                           or words[0] == "cross" and len(words) == 2 and words[1] in _LAST.split("|")):
+        return " ".join(words)
     while words and words[0] in STOP_WORDS:
         words.pop(0)
     return " ".join(words)
@@ -851,11 +886,12 @@ def _said_before(text: str, at: int, quals: list[tuple[str, str]]) -> str:
 
 
 # "... Landing" is read only where the words have no address of another suffix, and never after 16 or 34 (the county
-# airport's runway)
+# airport's runway). A name with no type ("40 Broadway") comes after every other address said
 def _addresses_in(t: str) -> list:
     found = [m for m in ADDRESS.finditer(t)
              if not (m.group(2).endswith("landing") and m.group(1) in ("16", "34"))]
-    return [m for m in found if not m.group(2).endswith("landing")] or found
+    found = [m for m in found if not m.group(2).endswith("landing")] or found
+    return sorted(found, key=lambda m: re.fullmatch(_UNTYPED, m.group(2)) is not None)
 
 
 # A page opens with the dispatcher's own call sign, however garbled, and often "<town> full response" (garbled too):
