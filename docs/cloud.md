@@ -5187,7 +5187,12 @@ supervisor ([Deploys](#deploys-the-hotcold-handoff)) the app runs only after a t
 * **The standby warms the app** (#264): once the caches are back its supervisor starts the app gated
   (`SIZEUP_APP_GATE`, `sizeup/app.py run_gated`): it imports everything and builds what needs no database (the
   gazetteer, the map providers with their caches, the ATC rules), says "warm" and waits; the standby is healthy
-  only then. It has no lease file and is told nothing until the takeover.
+  only then. It has no lease file and is told nothing until the takeover. After "warm", while it waits, it works out
+  the streets under two spellings and the address points' index (`warm_matching`; the log's `warm-up: street twins and
+  address points: ready in ...`), which no health check and no takeover waits for: cut short, or with no standby at all,
+  the app loads the street lists at once and works the twins out behind the calls (`incident sources: street twins
+  worked out in ...`). In those seconds a page and the county's event for one call on such a street may be two cards;
+  they become one when the page repeats or the county changes the call's units or location, or closes it.
 * **In the app, after it serves**: the map caches' restore (whatever the standby didn't bring), the county GIS
   layers' cache (28 layers, ~50 MB of GeoJSON, paced so requests keep going), then the providers (roads, road
   projects, trains, aircraft, weather, the data sources' schedule, the cache mirror): `App._load_layers`. Until a

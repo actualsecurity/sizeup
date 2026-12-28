@@ -289,6 +289,37 @@ def prewarm(cfg: Config, phases=None) -> None:
         log(f"sizeup: warm-up incomplete ({type(e).__name__}: {e}): the rest is built at the takeover")
 
 
+class _TakenOver(Exception):
+    pass
+
+
+def warm_matching(cfg: Config, stop: Callable[[], bool] = lambda: False) -> str:
+    """What the first call, page and push look of a hub need from the gazetteer and take seconds: the streets under two
+    spellings (sizeup/cad/sources.py TWINS) and the address points' index (sizeup/cad/footprints.py). After prewarm() and
+    its "warm", so nothing waits for it: stop() (the takeover has begun) ends it, and what is missing is built by the app,
+    the twins behind the calls. No database, nothing written: the towns are the lists file's (a town order edited in
+    Settings that reads a street otherwise: sources.set_streets sees it and works them out again). For the log: how it went."""
+    gaz = _WARM.get("gaz")
+    if gaz is None:
+        return "nothing (no gazetteer)"
+
+    def pace() -> None:
+        if stop():
+            raise _TakenOver
+    t0 = time.monotonic()
+    try:
+        from sizeup.cad import footprints, lists, sources as cad_sources
+        L = lists.load(cfg.cad_lists or None)
+        cad_sources.set_towns(L.geo_town_order, L.geo_town_aliases)        # (set again by the CAD, from its own lists)
+        _WARM["twins"] = cad_sources.warm_twins(gaz.streets_by_town(), gaz, pace)
+        _WARM["addresses"] = (gaz, *footprints.index_addresses(gaz, pace))
+    except _TakenOver:
+        return f"cut short by the takeover after {time.monotonic() - t0:.1f} s"
+    except Exception as e:  # noqa: BLE001 - the app builds what isn't here
+        return f"incomplete ({type(e).__name__})"
+    return f"ready in {time.monotonic() - t0:.1f} s"
+
+
 def renamed_overrides(ov: dict, kinds: dict) -> dict:
     """Settings > Radios > Channels choices saved under a channel's old name (#275: RENAMED) count for its new one, unless
     the new one has its own, or the old one is still a channel here. The old name's is then dropped (#307: a channel
@@ -693,7 +724,9 @@ class App:
             self.cad.place_source = lambda: PlaceIndex(self.gaz, crossings=self.cad.crossings())
             self.cad.street_source = self.gaz.streets_by_town     # a page's misheard street: the one it snaps to
             self.cad.ground_source = self.gaz                     # one street under two spellings (sources.TWINS)
+            self.cad.sources.warm_twins = _take_warm("twins", cfg)
             self.cad.footprints.gaz = self.gaz                    # a call's building: its address points' footprints
+            self.cad.footprints.warm_addr = _take_warm("addresses", cfg)
             # a new call's location: its place's address, its block's cross streets, what is at a map click (#204)
             from sizeup.geo.pagegeo import location_detail, what_is_here
             self.cad.detail_source = lambda m: location_detail(self.gaz, m)
@@ -7580,7 +7613,8 @@ def run_gated(cfg: Config, gate: Path) -> int:
     """The hub's app started by its supervisor while the task stands by (sizeup/handoff.py, #264). Nothing here may
     write until the supervisor says so through the gate file (and the lease file says the lock is ours):
 
-        (standby)  prewarm(): imports, the gazetteer, the map providers and their caches, the ATC rules; then wait
+        (standby)  prewarm(): imports, the gazetteer, the map providers and their caches, the ATC rules; "warm"; then
+                   warm_matching() until the gate says something; then wait
         "init"     the takeover: the databases promoted and Litestream already replicating each (the supervisor
                    confirmed it: docs/cloud.md "Replicate before migrate"). --init-state's work, here (no new Python
                    to start): the migrations; the answer ("ok" / "error: ...") in <gate>.answer; then wait while the
@@ -7595,6 +7629,7 @@ def run_gated(cfg: Config, gate: Path) -> int:
     prewarm(cfg, warm)
     _answer_gate(gate, "warm")
     log(warm.line("waiting for the takeover"))
+    log(f"warm-up: street twins and address points: {warm_matching(cfg, lambda: bool(_gate_says(gate)))}")
     said = _wait_gate(gate, ("init", "run"))
     t = Phases("startup")
     fence = Fence.from_env(log=log)

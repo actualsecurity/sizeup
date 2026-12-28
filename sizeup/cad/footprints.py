@@ -68,6 +68,7 @@ MAX_FOOTPRINTS = 16          # a call's at most (a campus with more is not added
 SPAN_MAX = 50                # a range's ends at most this far apart (houserange.SPAN_MAX, until it lands)
 CACHE_N = 256
 ADDRS_MAX = 120              # the hover line's characters at most
+ADDR_PACE_N = 64             # index_addresses: streets between two calls of pace()
 PACE_N = 1024                # an index built in the background: a short rest every this many features
 MAX_VERTICES = 4000          # a call's footprints' vertices at most on the push (more: the rest left out)
 SITE_SPAN_M = 200.0          # a place name with no pin: its entries within this of one another are one place
@@ -273,6 +274,23 @@ def _rest() -> None:
     time.sleep(0.005)
 
 
+def index_addresses(gaz, pace=None) -> tuple[Grid, dict, dict]:
+    """The gazetteer's address points: on the grid, by street key (-> street ids) and by (street id, number). pace():
+    called every ADDR_PACE_N streets."""
+    grid, by_street, by_num = Grid(), {}, {}
+    for i, (sid, st) in enumerate(getattr(gaz, "streets", {}).items()):
+        if pace is not None and i % ADDR_PACE_N == 0:
+            pace()
+        for k in {getattr(st, "key", ""), street_key(getattr(st, "name", ""))} - {""}:
+            by_street.setdefault(k, set()).add(sid)
+        for muni, rows in (getattr(st, "addrs", None) or {}).items():
+            for num, suf, lat, lon in rows:
+                p = Pt(float(lat), float(lon), sid, int(num), str(suf or "").lower(), muni)
+                grid.add((p.lon, p.lat, p.lon, p.lat), p)
+                by_num.setdefault((sid, p.num), []).append(p)
+    return grid, by_street, by_num
+
+
 def index_layer(layer: str, feats: list[dict], pace=None) -> Grid:
     """A polygon layer's features on the grid (Fp each). pace(): called every PACE_N features (warm(): a background
     build gives way to the requests, as the GIS cache read does: sizeup/gis.py _pace)."""
@@ -306,6 +324,8 @@ class Footprints:
         self._tl = threading.local()
         self._building: dict[str, threading.Lock] = {LAYER: threading.Lock(), PARCELS: threading.Lock()}   # one build each
         self._addr: tuple[object, Grid | None, dict, dict] = (None, None, {}, {})   # (gazetteer, grid, by street, by number)
+        self._addr_building = threading.Lock()                    # one build
+        self.warm_addr: tuple | None = None                       # the standby's (gazetteer, *index_addresses), likewise
         self._cache: OrderedDict = OrderedDict()
 
     # -- the data, indexed once per version ---------------------------------------------------------------------------
@@ -359,25 +379,16 @@ class Footprints:
         return got
 
     def _addresses(self) -> tuple[Grid | None, dict, dict]:
-        """The gazetteer's address points: on the grid, by street key (-> street ids) and by (street id, number)."""
+        """The gazetteer's address points (index_addresses): the standby's (warm_addr) when they are this gazetteer's,
+        else indexed here, once."""
         gaz = self.gaz
         if gaz is None:
             return None, {}, {}
-        with self._lock:
-            if self._addr[0] is gaz:
-                return self._addr[1], self._addr[2], self._addr[3]
-        grid, by_street, by_num = Grid(), {}, {}
-        for sid, st in getattr(gaz, "streets", {}).items():
-            for k in {getattr(st, "key", ""), street_key(getattr(st, "name", ""))} - {""}:
-                by_street.setdefault(k, set()).add(sid)
-            for muni, rows in (getattr(st, "addrs", None) or {}).items():
-                for num, suf, lat, lon in rows:
-                    p = Pt(float(lat), float(lon), sid, int(num), str(suf or "").lower(), muni)
-                    grid.add((p.lon, p.lat, p.lon, p.lat), p)
-                    by_num.setdefault((sid, p.num), []).append(p)
-        with self._lock:
-            self._addr = (gaz, grid, by_street, by_num)
-        return grid, by_street, by_num
+        with self._addr_building:
+            if self._addr[0] is not gaz:
+                warm, self.warm_addr = self.warm_addr, None
+                self._addr = warm if warm is not None and warm[0] is gaz else (gaz, *index_addresses(gaz))
+            return self._addr[1], self._addr[2], self._addr[3]
 
     def _munis(self, sid: int) -> list[str]:
         st = getattr(self.gaz, "streets", {}).get(sid) if self.gaz is not None else None
