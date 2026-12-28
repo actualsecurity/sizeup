@@ -1896,7 +1896,9 @@ All three also make the rig responding, when nothing else has. A tap alone gives
 leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
 it replaces nothing: it only settles which phone gives the place and which stands by, as above.
 
-**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`.
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
+is the rig its place is used for this rule alone: not on any map, not as the rig's, and a tied person is never listed
+among people on the way. It is kept as every other place is (memory only, never written).
 
 **At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
 accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
@@ -1916,7 +1918,7 @@ person set, out of service refused, only on a tracked call, one click to undo. T
 is the departure. While **PCFD dispatching** it is a suggestion for the dispatcher. **Not in the rig** takes back the
 place and undoes that step.
 
-**"In <rig>?"** (`ask: true`), on the screen and as the app's own notification, when the pick (or own rig) stands, the
+**"In <rig>?"** (`ask: true`, from 30 s after leaving, the time a transmission takes to reach the log), on the screen and as the app's own notification, when the pick (or own rig) stands, the
 rig isn't responding by any way, and either the phone left with no clean transmission, or it was never seen at the
 firehouse but is moving away from near it (first fix within 1 km, the next at least 100 m farther) after the rig keyed
 up. **A yes is kept and used only once the rig is responding**: it sets no status and gives no place before that. A phone
@@ -1926,7 +1928,8 @@ never told it will be shown once it leaves.
 **Records** which signs there were and the seconds between the departure and the transmission, never a place, so the
 limits can be set from real calls.
 
-**Cost.** One indexed read of the radio log for each open call that has a phone at a firehouse, at most every 2 s.
+**Cost.** One read of the radio log by time (16 minutes of rows) for a call, at most every 2 s, and only when a phone with
+a pick of a rig on it has left a firehouse or is moving near one. A phone at the firehouse, or nobody with a pick: none.
 
 **The app** (optional for older ones): sends its last known fix when sharing starts; says "Are you in <rig>?" where it
 now says "once you leave the firehouse"; raises the notification.

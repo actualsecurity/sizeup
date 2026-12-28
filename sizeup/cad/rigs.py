@@ -340,6 +340,7 @@ class Rigs:
         row = self._chosen(email, device)
         self._drop(row["email"])
         self._unmark(row["id"])
+        self._early.pop(row["rig_unit"], None)
         r = self.cad.store.one("SELECT MAX(a.id) AS id FROM assignments a JOIN units u ON u.id = a.unit_id "
                                f"WHERE u.name = ? AND NOT {assumed('a')}", (row["rig_unit"],))
         mark = str(r["id"] or 0)
@@ -725,6 +726,7 @@ class Rigs:
                 raise FixRefused("off", f"{unit}: this phone has not been allowed to share its location")
             not_before = max(not_before, self.car.allowed_since(email, device) + EARLY_SLACK_S)
         if pos["at"] < not_before:
+            self._proof(unit, row, pos)
             raise FixRefused("too_old", "taken before this sharing began")
         signs: list = []
         with self._home:                                        # (_alone: from the look to the mark's write)
@@ -805,6 +807,16 @@ class Rigs:
             else:
                 mark()                                  # (as the board has it now)
         return not_before
+
+    def _proof(self, unit: str, row: dict, pos: dict) -> None:
+        """The phone's last known place, taken before this sharing began (`rig_signs`): that it was at the rig's
+        firehouse, and nothing else."""
+        u = self._board(self.cad.clock())[0].get(unit)
+        if u is None or self.choice is None or not self.choice.tied_station(unit) or pos.get("accuracy", 0.0) > GOOD_M:
+            return
+        houses = [f["ll"] for f in self.cad.firehouses if not u.get("station") or f["name"] == u["station"]]
+        if houses and _metres(pos, houses) <= FOLLOW_AT_M:
+            self._early[unit] = (row["email"], row["rig_phone"], pos["at"])
 
     def _left_station(self, unit: str) -> None:
         for key in [k for k in self._near if k[0] == unit]:
@@ -929,3 +941,5 @@ class Rigs:
                 self._jump.pop(key[0], None)
                 self._near.pop((key[0], email), None)
             self._runs.drop(lambda who: who[0] == email)
+            for unit in [u for u, v in list(self._early.items()) if v[0] == email]:
+                self._early.pop(unit, None)

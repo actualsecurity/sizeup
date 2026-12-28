@@ -2,6 +2,7 @@
 the firehouse and the rig's radio. Invented people and places."""
 import pytest
 
+from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import a_call
 from tests.test_rig_follow import FAR_AWAY, PD, DEE, All, empty, place, tied
 from tests.test_rig_location import status_of, uid
@@ -206,6 +207,7 @@ def test_a_tap_alone_gives_neither_and_a_yes_waits_for_the_rig_to_be_responding(
     hub.clock.t += 400                       # long after the departure: by a dispatcher
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
     at(hub, 1200)
+    at(hub, 1300)                            # (two places away, as always)
     assert "E60" in hub.cad.positions() and not steps(hub)
 
 
@@ -281,7 +283,9 @@ def test_until_it_is_the_rig_a_tied_phones_place_is_shown_to_nobody(hub):
     """Sharing from the answer is for this rule alone: nothing held for a map, no person on the way, no rig."""
     inc = empty(hub)
     pick(hub, inc, "E60", hub.dee, PD)
-    assert hub.cad.rigs.sharing("E60").on and hub.f.my_tied_rig(hub.dee, PD)["share"]
+    mine = hub.f.my_tied_rig(hub.dee, PD)
+    fits("MyRig", mine)
+    assert hub.cad.rigs.sharing("E60").on and mine["share"]
     for north in (900, 20, 400):
         at(hub, north)
         assert hub.cad.positions() == {} and hub.f.people() == [] and hub.f.positions() == {}
@@ -325,4 +329,15 @@ def test_the_radio_is_read_once_by_time_and_only_for_a_phone_that_has_left(hub, 
                        [(f"old{n}", n, n + 1, "FG1", f"E{n % 40}") for n in range(20000)])
         db.execute("ANALYZE")
     plan = " ".join(r["detail"] for r in q("EXPLAIN QUERY PLAN " + sql, (0.0, 1.0, *args)))
+    print("PLAN", plan)
     assert "radio_traffic_start" in plan and "start>? AND start<?" in plan, plan
+
+
+def test_nobody_with_a_pick_reads_no_radio(hub, monkeypatch):
+    read, q = [], hub.cad.store.q
+    monkeypatch.setattr(hub.cad.store, "q", lambda sql, *a: (read.append(sql) if "+rig != ''" in sql else None) or q(sql, *a))
+    inc = empty(hub)
+    county(hub, inc, "E60")
+    for north in (20, 400, 700):
+        at(hub, north)
+    assert read == []
