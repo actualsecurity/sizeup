@@ -871,3 +871,12 @@ def test_a_guess_never_ends_the_alert(world):
     say(world, 0, AT + "a Cirrus")
     say(world, 60, "November one two three sierra alpha is down safe")
     assert len(world.open()) == 1
+
+
+def test_the_intel_page_never_shows_a_guess_as_the_aircraft(world):
+    from sizeup.intel import airport as intel_air, airrows
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    ac = airrows.aircraft_of(world.open()[0])
+    assert intel_air.line(ac).startswith("Probable aircraft N123SA")
+    assert "no callsign" not in intel_air.line(ac)
