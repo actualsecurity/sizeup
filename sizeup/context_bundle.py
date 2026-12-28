@@ -245,7 +245,7 @@ def _nearby(cad, key: dict, lat, lon, may: str, address: str = "") -> dict:
         out["preplan"] = _empty([], "no pre-plan points here")
     else:
         pts = pp.for_incident(pseudo, may)[:CAP["preplan"]]
-        out["preplan"] = _empty([{k: p.get(k) for k in ("id", "kind", "label", "note", "lat", "lon", "addr_label", "nearby", "at_address")}
+        out["preplan"] = _empty([{k: p.get(k) for k in ("id", "kind", "label", "note", "lat", "lon", "addr_label", "priority", "nearby", "at_address")}
                                  for p in pts], "no pre-plan points at this address")
     cams = getattr(cad, "cameras_near", None)
     if cams is None or lat is None:

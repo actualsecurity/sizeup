@@ -3,7 +3,9 @@ at_place() (#1466) answer fixed things here, in their shapes."""
 
 import pytest
 
+from sizeup import context_bundle
 from tests.test_buildings_editor import VIEWER, browser, mid, open_page, shot  # noqa: F401
+from tests.test_prealert_info import bundle_for_page, intel
 from tests.test_preplan import LON, lat_of
 from tests.test_preplan_docs import png
 from tests.test_site_names import Named
@@ -285,3 +287,33 @@ def test_the_building_page_reads_in_the_calls_order(browser, full, width):
     pg.goto(full.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
     page = down_the_page(pg, "#si-more")
     assert call == page == SHARED and pg.errors == []
+
+
+# a pre-alert's page: the same words, High and hazards as a call has them ----------------------------------------------
+
+@pytest.mark.parametrize("width", [1400, 390])
+def test_a_prealert_names_and_ranks_them_as_a_call_does(browser, next_door, tmp_path, width):
+    other = tmp_path / "intel"
+    other.mkdir()
+    bundle = bundle_for_page(intel.__wrapped__(other))        # (a test pre-alert, given this building's notes and points)
+    cad = next_door.cad
+    key = context_bundle._site(cad, ADDRESS, lat_of(104), LON)
+    bundle["place"] = {"label": ADDRESS, "point": {"lat": lat_of(104), "lon": LON},
+                       "nearby": context_bundle._nearby(cad, key, lat_of(104), LON, "viewer", ADDRESS)}
+    bundle["site_history"]["notes"] = context_bundle._notes(cad, key, lat_of(104), LON, "viewer", ADDRESS)
+    pg = open_page(browser, next_door, width=width, height=1500 if width > 600 else 780)
+    pg.route("**/api/cad/prealerts/**", lambda r: r.fulfill(json=bundle))
+    pg.goto(next_door.url + "/cad#prealert/intel/1")
+    pg.wait_for_selector("#pi-site .pi-note")
+    pg.wait_for_selector("#pi-place >> text=Pre-plan")
+    rows = pg.eval_on_selector_all("#pi-site .pi-note", "(els) => els.map((e) => [e.innerText, e.matches('.p1')])")
+    assert [text for text, _ in rows] == [
+        "Hazard: Hole in the rear floor", "Knox box · Rear key box", "Hazard · Roof tank",                   # (the other address's)
+        "At 106 Example Ave · Hazard: Gas meter outside", "At 106 Example Ave · Site note: Ring the side bell",
+        "Hazard · Old oil tank · At 106 Example Ave"]
+    assert [red for _, red in rows] == [True, True, False, False, False, False]
+    place = texts(pg, "#pi-place")
+    assert "FDC · Front left" in place and "Knox box · Side key box · At 106 Example Ave" in place
+    assert "Rear key box" not in place and "knox_box" not in texts(pg, "#prealert-view") and pg.errors == []
+    pg.locator("#pi-site").scroll_into_view_if_needed()
+    shot(pg, f"81-prealert-{width}")
