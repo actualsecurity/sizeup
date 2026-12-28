@@ -165,7 +165,7 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
                              "lookup", "listen", "documents", "site_info", "auto_answers", "profiles", "area",
                              "dispatching", "listen_clips", "response_location",
                              "chief_cars", "driver_lists",
-                             "manning"}
+                             "manning", "alert_times"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------
