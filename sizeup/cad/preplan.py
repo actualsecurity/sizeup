@@ -380,7 +380,8 @@ class Preplan:
                 raise CadError("incident: a number") from None
             return {"points": self.for_incident(inc, may), "gen": self.gen}
         if one("where"):
-            k = self.cad.premise._key_text(one("where"))
+            where = self.cad.own_buildings.site_address(one("where"))     # (a place's name: its address)
+            k = self.cad.premise._key_text(where)
             if not k.bldg_key:
                 raise CadError("Not an address the map knows")
             rows = addrkey.building_rows(self.store.q, "preplan_points", k.bldg_key,     # (a range and its numbers)
@@ -388,7 +389,7 @@ class Preplan:
             have = {r["id"] for r in rows}
             rows += [r for r in self.cad.own_buildings.standing("preplan_points", k.bldg_key) if r["id"] not in have]
             return {"points": [self.shown(r, now) for r in self.order(rows) if self.can_see(r, may)], "gen": self.gen,
-                    "key": {"bldg_key": k.bldg_key, "label": k.label}, "point": self._point_of(one("where"))}
+                    "key": {"bldg_key": k.bldg_key, "label": k.label}, "point": self._point_of(where)}
         if may != "admin":
             raise PermissionError("every pre-plan point at once is for admins")
         rows = self.store.q("SELECT * FROM preplan_points" + ("" if one("all") == "1" else " WHERE active = 1")

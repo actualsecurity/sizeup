@@ -54,6 +54,7 @@ OVERLAY = ("floor_plan", "site_plan")       # the kinds drawn on the map
 MAX_BYTES = 25 * 1024 * 1024
 PLAN_MAX_SIDE = docfiles.MAX_PX             # a plan picture's side: bigger ones are scaled down (one iPad texture)
 TITLE_MAX, FLOOR_MAX, NOTE_MAX = 80, 20, 300
+THUMB_PX, THUMBS = 160, 200                    # a photo's preview in a list: its longer side; how many are kept
 CORNER_M = 1000.0                           # every corner this close to the building's point
 SIDE_M = (1.0, 1000.0)                      # a plan's side, metres
 SECTION = "preplan_docs"
@@ -234,6 +235,7 @@ class PreplanDocs:
     def __init__(self, cad):
         self.cad, self.db = cad, cad.store
         self.store = None
+        self._thumbs: dict[str, bytes] = {}
         self.gen = int(time.time() * 1000)
         self._lock = threading.Lock()
         self._viewed: dict[tuple, float] = {}
@@ -336,10 +338,11 @@ class PreplanDocs:
                 raise CadError("incident: a number") from None
             return {"docs": self.for_incident(inc, may), "gen": self.gen, "configured": self.store is not None}
         if one("where"):
-            k = self.cad.premise._key_text(one("where"))
+            where = self.cad.own_buildings.site_address(one("where"))     # (a place's name: its address)
+            k = self.cad.premise._key_text(where)
             if not k.bldg_key:
                 raise CadError("Not an address the map knows")
-            pt = self.cad.preplan._point_of(one("where"))
+            pt = self.cad.preplan._point_of(where)
             docs = self._at(k.bldg_key, *(pt or (None, None)))
             return {"docs": [self.shown(d) | {"nearby": d.get("nearby", False)} for d in self.order(docs)
                              if self.may_see(d, may)], "gen": self.gen, "configured": self.store is not None}
@@ -367,6 +370,31 @@ class PreplanDocs:
         d = self._row(did, may)
         fp = footprint(getattr(self.cad, "gis", None), d["lat"], d["lon"]) if d["lat"] is not None else None
         return {"doc": self.shown(d), "footprint": fp["geometry"] if fp else None, "gen": self.gen}
+
+    def thumb(self, did: int, may: str) -> bytes:
+        """GET /api/cad/preplan/docs/<id>/thumb: a picture as a small JPEG, drawn as the app's is (docfiles.page_image) and
+        kept in memory (THUMBS of them)."""
+        d = self._row(did, may)
+        if self.store is None or not d["mime"].startswith("image/"):
+            raise CadError(f"no preview of document {did}")
+        if jpeg := self._thumbs.get(d["sha256"]):
+            return jpeg
+        try:
+            opened = self.original(d)
+            try:
+                data = b"".join(opened.pieces())
+            finally:
+                opened.close()
+            jpeg = docfiles.page_image(data, d["mime"], 1, THUMB_PX)
+        except docfiles.Busy as e:
+            raise Busy(str(e)) from None
+        except (OSError, docfiles.Refused) as e:                       # DocStoreError too
+            self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
+            raise CadError(f"no preview of document {did}") from None
+        while len(self._thumbs) >= THUMBS:
+            self._thumbs.pop(next(iter(self._thumbs)), None)
+        self._thumbs[d["sha256"]] = jpeg
+        return jpeg
 
     def file(self, did: int, part: str, may: str, email: str = "", dl: bool = False) -> dict:
         """GET /api/cad/preplan/docs/<id>/file | plan: {stream (sizeup/attachments.py Stream: the store's pieces as they

@@ -1,0 +1,271 @@
+"""Site information found by a place's name (#1448): every name the location box's place search finds a building by, what
+Search > Calls says about an address or place, and a photo added in the phone app on the website. Invented names."""
+
+import pytest
+
+from sizeup import docstore
+from sizeup.cad.api import CadApi
+from sizeup.geo.gazetteer import Gazetteer
+from sizeup.geo.places import PlaceIndex
+
+from tests.test_api_v1_reads import TICK, resolver
+from tests.test_api_v1_site import add_doc
+from tests.test_buildings_editor import VIEWER, Site, browser, mid, open_page, shot  # noqa: F401
+from tests.test_places import fixture_gazetteer
+from tests.test_preplan import LON, lat_of
+from tests.test_preplan_docs import get, png
+from tests.test_roles import CASEY, VAL, call, people
+from sizeup.api.v1.handler import V1
+from sizeup.api.v1.limits import Limits
+from sizeup.api.v1.switches import Switches
+
+NAME = "Sample Firehouse"
+
+
+class Named(Site):
+    """The buildings editor's hub, with a place search, one of our buildings at a range, and department places."""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        gaz = Gazetteer(fixture_gazetteer(tmp_path / "gaz.sqlite"))
+        self.cad.place_source = lambda: PlaceIndex(gaz)
+        self.cad.preplan_docs.store = docstore.FsDocStore(tmp_path / "docs")
+        self.cad.site_info = True
+        people(self.cad)
+        self.act("edit", ref="buildings/7104", addresses=["104-106 Example Ave"])
+        self.place(NAME, 104, aliases=["Company Nine"])
+        self.api = CadApi(self.cad)
+        self.v1 = V1(switches=Switches(lambda: True, lambda: {"reads": True, "site_info": True}), resolver=resolver,
+                     cad=self.cad, limits=Limits(clock=lambda: float(next(TICK))))
+
+    def place(self, name, number, aliases=()):
+        code, out = call(CadApi(self.cad), "/api/cad/settings/places",
+                         {"action": "set", "name": name, "aliases": list(aliases),
+                          "place": {"label": f"{number} Example Ave", "lat": lat_of(number), "lon": LON, "sub": "Port Chester"}}, None)
+        assert code == 200, out
+
+    def read(self, path, where, email=None):
+        code, out = get(self.api, path, f"where={where.replace(' ', '+')}", email)[:2]
+        return code, out
+
+    def titles(self, where, email=None):
+        code, out = self.read("/api/cad/preplan/docs", where, email)
+        assert code == 200, (where, out)
+        return sorted(d["title"] for d in out["docs"])
+
+
+@pytest.fixture
+def named(tmp_path):
+    s = Named(tmp_path)
+    yield s
+    s.ws.shutdown()
+
+
+def app_photo(s, title="Front of the house", number=104, **meta):
+    code, out = add_doc(s.v1, meta.pop("who", "jordan"), data=png(), title=title, site={"lat": lat_of(number), "lon": LON}, **meta)
+    assert code == 200, out
+    return out["document"]
+
+
+def test_an_apps_photo_is_found_by_the_range_either_number_and_the_places_names(named):
+    app_photo(named)
+    app_photo(named, title="Alarm codes", who="casey", admin_only=True)
+    for where in ("104-106 Example Ave", "104 Example Ave", "106 Example Ave", NAME, "sample fire", "Company Nine"):
+        assert named.titles(where, VAL) == ["Front of the house"], where
+        assert named.titles(where, CASEY) == ["Alarm codes", "Front of the house"], where
+
+
+def test_a_name_answers_the_building_and_its_address(named):
+    r = named.read("/api/cad/buildings/at", NAME)[1]
+    assert not r["label"] and len(r["places"]) == 1, r
+    p = r["places"][0]
+    assert p["label"] == NAME and p["address"].startswith("104") and [b["addresses"] for b in p["buildings"]] == [["104-106 Example Ave, Port Chester"]]
+    assert named.read("/api/cad/buildings/at", "Nowhere at all")[1]["places"] == []
+    named.place("Sample Annex", 100)
+    assert sorted(p["label"] for p in named.read("/api/cad/buildings/at", "Sample")[1]["places"]) == ["Sample Annex", NAME]
+    # two places of that word: neither one's documents
+    assert named.read("/api/cad/preplan/docs", "Sample")[0] == 400
+
+
+def test_notes_and_points_are_found_by_the_name_too(named):
+    named.cad.premise.create({"where": "106 Example Ave", "category": "other", "text": "Side bell", "operator": "JD"})
+    named.cad.preplan.create({"where": "104 Example Ave", "kind": "fdc", "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    assert [n["text"] for n in named.read("/api/cad/premise", NAME)[1]["notes"]] == ["Side bell"]
+    assert len(named.read("/api/cad/preplan", NAME)[1]["points"]) == 1
+
+
+def test_a_house_number_does_not_bring_the_notes_of_a_longer_one(named):
+    named.cad.premise.create({"where": "106 Example Ave", "category": "other", "text": "Side bell", "operator": "JD"})
+    assert named.read("/api/cad/premise", "6 Example Ave")[1]["notes"] == []
+
+
+def test_a_photo_has_a_small_preview_for_whoever_may_see_it(named):
+    seen = app_photo(named)["id"]
+    hidden = app_photo(named, title="Alarm codes", who="casey", admin_only=True)["id"]
+    code, body, ctype = named.api.get(f"/api/cad/preplan/docs/{seen}/thumb", "", _who(VAL))[:3]
+    assert code == 200 and ctype == "image/jpeg" and body.startswith(b"\xff\xd8\xff")
+    assert named.api.get(f"/api/cad/preplan/docs/{hidden}/thumb", "", _who(VAL))[0] == 404
+    assert named.api.get(f"/api/cad/preplan/docs/{hidden}/thumb", "", _who(CASEY))[0] == 200
+
+
+def _who(email):
+    from tests.test_preplan_docs import who
+    return who(email)
+
+
+# -- in the browser ------------------------------------------------------------------------------------------------------
+
+def site_tab(pg, named, q=""):
+    pg.goto(named.url + "/cad#search?tab=site")
+    pg.wait_for_selector("#sv-where")
+    pg.fill("#sv-where", q)
+
+
+def test_search_opens_the_buildings_page_by_its_name_with_the_photo(browser, named):
+    app_photo(named)
+    pg = open_page(browser, named)
+    site_tab(pg, named, NAME)
+    pg.wait_for_selector(f"#be-side .be-row >> text={NAME}")          # typing: listed
+    pg.press("#sv-where", "Enter")
+    pg.wait_for_selector("#si-more", state="visible")
+    pg.wait_for_selector("#sv-pp-docs .pp-row >> text=Front of the house")
+    pg.wait_for_function("() => { const i = document.querySelector('#sv-pp-docs .pp-row img'); return !!i && i.naturalWidth > 0; }")
+    assert "104-106 Example Ave" in pg.inner_text("#be-side")
+    shot(pg, "60-by-name")
+
+
+def test_two_hits_are_a_short_list_to_pick_from(browser, named):
+    named.place("Sample Annex", 100)
+    pg = open_page(browser, named)
+    site_tab(pg, named, "Sample")
+    pg.press("#sv-where", "Enter")
+    pg.wait_for_selector(f"#be-side .be-row >> text={NAME}")
+    pg.wait_for_selector("#be-side .be-row >> text=Sample Annex")
+    assert not pg.is_visible("#si-more")
+    pg.click("#be-side .be-row >> text=Sample Annex")
+    pg.wait_for_selector("#si-more", state="visible")
+    assert "100 Example Ave" in pg.inner_text("#be-side")
+
+
+def test_the_calls_search_says_what_site_information_there_is(browser, named):
+    for text in ("Side bell", "Rear gate"):
+        named.cad.premise.create({"where": "104 Example Ave", "category": "other", "text": text, "operator": "JD"})
+    named.cad.preplan.create({"where": "104 Example Ave", "kind": "fdc", "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    app_photo(named)
+    app_photo(named, title="Alarm codes", who="casey", admin_only=True)
+    pg = open_page(browser, named, who=VIEWER | {"role": "viewer", "may": "viewer"})
+    for where in ("104 Example Ave", NAME):
+        pg.goto(named.url + f"/cad#search?where={where.replace(' ', '+')}&tab=calls")
+        pg.wait_for_selector("#sv-site-line", state="visible")
+        # (no sign-in here: the hub shows no admin-only document, so it isn't counted)
+        assert " ".join(pg.inner_text("#sv-site-line").split()) == "Site information: 2 notes · 1 pre-plan · 1 photo", where
+    pg.click("#sv-site-line a")
+    pg.wait_for_selector("#si-more", state="visible")
+    for where in ("100 Example Ave", "Example", ""):
+        pg.goto(named.url + f"/cad#search?where={where.replace(' ', '+')}&tab=calls")
+        pg.click("#sv-tabs button[data-tab=calls]")
+        pg.wait_for_selector("#sv-calls", state="visible")
+        pg.wait_for_timeout(800)
+        assert not pg.is_visible("#sv-site-line"), where
+
+
+# -- what is typed is never saved to another building, and a phone shows what was tapped ---------------------------------
+
+def note_typed(pg, named, at):
+    pg.goto(named.url + f"/cad#search?where={at.replace(' ', '+')}&tab=site")
+    pg.wait_for_selector("#si-more", state="visible")
+    pg.click("#si-note-add")
+    pg.fill("#si-note-form textarea", "Side bell")
+
+
+def go(pg, at):
+    pg.fill("#sv-where", at)
+    pg.press("#sv-where", "Enter")
+
+
+def test_the_same_street_in_another_town_is_another_building(browser, named):
+    pg = open_page(browser, named)
+    note_typed(pg, named, "104 Example Ave, Port Chester")
+    go(pg, "104 Example Ave, Rye Brook")
+    pg.wait_for_selector(".dialog[role=alertdialog] >> text=Discard note?")
+    pg.click("button:text-is('Keep editing')")
+    assert pg.input_value("#si-note-form textarea") == "Side bell"
+    # the same building written another way: no question
+    go(pg, "104 Example Ave")
+    pg.wait_for_timeout(800)
+    assert not pg.is_visible(".dialog[role=alertdialog]") and pg.input_value("#si-note-form textarea") == "Side bell"
+
+
+def test_a_call_closes_the_question_for_a_dispatcher_too(browser, named):
+    from tests.test_buildings_editor import call_comes_in
+    pg = open_page(browser, named, who=VIEWER | {"role": "dispatcher", "may": "dispatcher"})
+    note_typed(pg, named, "104 Example Ave")
+    go(pg, "100 Example Ave")
+    pg.wait_for_selector(".dialog[role=alertdialog]")
+    call_comes_in(named)
+    pg.wait_for_selector(".dialog[role=alertdialog]", state="detached")
+
+
+def test_a_phone_shows_the_form_and_the_map_that_a_row_opens(browser, named):
+    for n in range(14):
+        named.cad.preplan.create({"where": "104 Example Ave", "kind": "fdc", "label": f"Inlet {n}", "lat": lat_of(104), "lon": LON,
+                                  "operator": "JD"})
+    pg = open_page(browser, named, width=390, height=780)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_selector("#sv-pp-rows .pp-row")
+
+    def seen(sel):
+        return pg.eval_on_selector(sel, "(e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }")
+
+    pg.wait_for_timeout(1500)                                             # (the map made: the rows drawn again)
+    last = pg.locator("#sv-pp-rows .pp-row").last
+    last.scroll_into_view_if_needed()
+    last.locator(".pp-go").click()
+    pg.wait_for_timeout(500)
+    assert seen("#sv-site .be-mapbox")
+    last.scroll_into_view_if_needed()
+    last.locator("[aria-haspopup]").click()
+    pg.click("[role=menu] >> text=Edit")
+    pg.wait_for_selector("#sv-pp-form form")
+    pg.wait_for_timeout(500)
+    assert seen("#sv-pp-form form")
+
+
+def test_a_row_picked_before_the_words_search_stands(browser, named):
+    named.cad.premise.create({"where": "104 Example Ave", "category": "other", "text": "Side bell", "operator": "JD"})
+    pg = open_page(browser, named)
+    site_tab(pg, named)
+    pg.select_option("#be-filter", "notes")
+    pg.wait_for_selector("#be-side .si-open")
+    pg.evaluate("""() => { const w = document.querySelector('#sv-where'); w.value = '999 Nowhere';
+                   w.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#be-side .si-open').click(); }""")
+    pg.wait_for_selector("#si-more", state="visible")
+    pg.wait_for_timeout(600)
+    assert pg.is_visible("#si-more")
+
+
+def test_small_things(browser, named):
+    named.cad.premise.create({"where": "104 Example Ave", "category": "other", "text": "Side bell", "operator": "JD"})
+    named.cad.preplan.create({"where": "104 Example Ave", "kind": "fdc", "label": "Inlet", "lat": lat_of(104), "lon": LON,
+                              "operator": "JD"})
+    pg = open_page(browser, named)
+    site_tab(pg, named)
+    assert pg.evaluate("() => [SiteInfo.has('100 example ave', ['10'], true), SiteInfo.has('10 example ave', ['10'], true)]") == [False, True]
+    # a note at an address the map doesn't know says so
+    named.cad.store.q("SELECT 1")
+    with named.cad.store.tx() as db:
+        db.execute("UPDATE premise_notes SET label = 'Old barn'")
+    pg.select_option("#be-filter", "notes")
+    pg.click("#be-side .si-open")
+    pg.wait_for_selector("text=Not an address the map knows")
+    # a point typed into on the list: something to lose, and "+ Point" asks first
+    pg.select_option("#be-filter", "preplan")
+    pg.click("#be-side .pp-row [aria-haspopup]")
+    pg.click("[role=menu] >> text=Edit")
+    pg.wait_for_selector("#sv-pp-list-form form")
+    pg.fill("#sv-pp-list-form input[type=text] >> nth=0", "Rear inlet")
+    assert pg.evaluate("() => [SiteInfo.dirty(), SiteInfo.typed()]") == [True, ""]
+    go(pg, "104 Example Ave")
+    pg.wait_for_selector("#sv-pp-add", state="visible")
+    pg.click("#sv-pp-add")
+    pg.wait_for_selector(".dialog[role=alertdialog] >> text=Discard point?")

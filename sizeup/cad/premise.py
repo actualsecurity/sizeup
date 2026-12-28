@@ -197,12 +197,13 @@ class Premise:
             conds.append("active = 1")
         where = one("where")
         if where:
-            k = self._key_text(where)
-            like = "%" + where.lower().replace("%", "") + "%"
+            words = where.lower().replace("%", "")
+            like = f"% {words}%" if words[:1].isdigit() else f"%{words}%"     # ("6 Example" is not "106 Example")
+            k = self._key_text(self.cad.own_buildings.site_address(where))    # (a place's name: its address)
             ids = ([r["id"] for r in addrkey.building_rows(self.store.q, "premise_notes", k.bldg_key, False,
                                                            self.cad.own_buildings.keys(k.bldg_key))]
                    if k.bldg_key else [])
-            conds.append("(lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
+            conds.append("(' ' || lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
             args += [like] + ids                          # (the building's: a range and each of its numbers)
         rows = self.store.q("SELECT * FROM premise_notes" + (f" WHERE {' AND '.join(conds)}" if conds else "")
                             + " ORDER BY updated_at DESC, id DESC LIMIT 500", args)

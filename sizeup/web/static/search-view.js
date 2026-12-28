@@ -23,7 +23,7 @@ window.SearchView = (() => {
   const INPUT = { where: "#sv-where", text: "#sv-text", type: "#sv-type", unit: "#sv-unit", disposition: "#sv-disp",
                   from: "#sv-from", to: "#sv-to" };
   const st = { q: {}, page: 0, list: "", tab: "calls", seq: 0, data: null, map: null, mapReady: false, listsSig: "", hyTimer: null,
-               intel: false, iseq: 0, idata: null, isig: "", ipins: null, iq: null, paging: false };
+               intel: false, iseq: 0, lseq: 0, idata: null, isig: "", ipins: null, iq: null, paging: false };
   const IKEY = "sizeup.searchIntel";
   const TABS = ["site", "hydrants"];
   const OLD = { notes: "notes", preplan: "preplan", buildings: "ours" };   // the tabs that are in Site information now (#1448)
@@ -112,7 +112,34 @@ window.SearchView = (() => {
   }
 
   // ---- calls ----------------------------------------------------------------------------------------------------
+  // above the calls: what Site information has for the address or place searched (#1448). Nothing: no line
+  async function siteLine(q) {
+    const line = $("#sv-site-line"), seq = ++st.lseq;
+    show(line, false);
+    if (!q) return;
+    try {
+      const r = await api("GET", `/api/cad/buildings/at?where=${encodeURIComponent(q)}`);
+      const address = r.label ? q : r.places && r.places.length === 1 ? r.places[0].address : "";
+      if (!address || seq !== st.lseq) return;
+      const w = encodeURIComponent(address);
+      const read = async (path, key) => { try { return (await api("GET", `${path}?where=${w}`))[key]; } catch (_) { return []; } };
+      const [notes, points, docs] = await Promise.all([read("/api/cad/premise", "notes"), read("/api/cad/preplan", "points"),
+                                                       read("/api/cad/preplan/docs", "docs")]);
+      if (seq !== st.lseq) return;
+      const own = docs.filter((d) => !d.nearby);
+      const photos = own.filter((d) => d.kind === "photo").length;
+      const n = (count, one, many = `${one}s`) => (count ? `${count} ${count === 1 ? one : many}` : "");
+      const parts = [n(notes.length, "note"), n(points.length, "pre-plan", "pre-plan"), n(photos, "photo"),
+                     n(own.length - photos, "document")].filter(Boolean);
+      if (!parts.length) return;
+      const a = el("a", "", parts.join(" · "));
+      a.href = `#search?where=${w}&tab=site`;
+      line.replaceChildren("Site information: ", a);
+      show(line, true);
+    } catch (_) { /* the calls are what was asked for */ }
+  }
   async function run() {
+    siteLine((st.q.where || "").trim());
     runIntel(st.paging);
     st.paging = false;
     const seq = ++st.seq;
@@ -427,6 +454,8 @@ window.SearchView = (() => {
     if (window.MePrefs) MePrefs.changed("search");             // the person's, on the hub (#823)
     if (st.tab === "calls") runIntel();
   });
+  // a row picked before the typed words have searched: the pick stands (#1448)
+  $("#sv-site").addEventListener("click", (e) => { if (e.target.closest(".si-row, .pp-row, .be-row")) clearTimeout(st.hyTimer); }, true);
   $("#sv-prev").addEventListener("click", () => submit(Math.max(0, st.page - 1), true));
   $("#sv-next").addEventListener("click", () => submit(st.page + 1, true));
   for (const b of document.querySelectorAll("#sv-tabs button")) b.addEventListener("click", () => tab(b.dataset.tab));

@@ -55,8 +55,23 @@ window.SiteInfo = (() => {
 
   // ---- what is typed on a building's page: the building's until saved, dropped only when asked -----------------------
   const FORMS = { "#si-note-form": "note", "#sv-pp-form": "point", "#sv-pp-docs-form": "document" };
-  const same = (a, b) => [a, b].map((x) => String(x || "").split(",")[0].trim().replace(/\s+/g, " ").toLowerCase())
+  const LIST_FORMS = ["#sv-note-form", "#sv-pp-list-form", "#sv-docs-list-form"];
+  const same = (a, b) => [a, b].map((x) => String(x || "").trim().replace(/\s+/g, " ").toLowerCase())
     .reduce((x, y) => x === y);
+  // one building, however its address is written (the town counts: the hub's key has it)
+  async function sameBuilding(a, b) {
+    if (!a || !b) return false;
+    if (same(a, b)) return true;
+    const keys = await Promise.all([a, b].map(async (x) => {
+      try { return (await api("GET", `/api/cad/buildings/at?where=${encodeURIComponent(x)}`)).key || ""; } catch (_) { return ""; }
+    }));
+    return !!keys[0] && keys[0] === keys[1];
+  }
+  // something typed anywhere here, the lists' own forms too (a reload for a new version waits for it)
+  const dirty = () => !!typed() || LIST_FORMS.some((id) => $(`${id} form[data-typed]`));
+  // every word in the text; for an address, a number is a whole number ("10" is not "100")
+  const has = (text, words, address) => words.every((w) => (address && /^\d+$/.test(w)
+    ? new RegExp(`(^|\\D)${w}(\\D|$)`).test(text) : text.includes(w)));
   const typed = () => {
     const at = Object.keys(FORMS).find((id) => $(`${id} form[data-typed]`));
     return at ? FORMS[at] : "";
@@ -71,7 +86,8 @@ window.SiteInfo = (() => {
   // may the tab go to `to` (an address; null: the list)? asked once, only when something is typed
   async function leave(to) {
     const what = typed();
-    if (!what || (to && same(to, S.bound))) return true;
+    if (!what) return true;
+    if (to && await sameBuilding(to, S.bound)) { S.bound = to; return true; }
     if (!(await BldgEdit.ask(`Discard ${what}?`, { ok: "Discard", cancel: "Keep editing" }))) return false;
     drop();
     return true;
@@ -157,7 +173,7 @@ window.SiteInfo = (() => {
       if (!named.length && !address) return null;
     }
     const rows = new Map(direct.map((x) => [x.id, x]));
-    for (const x of pool) if (words.every((w) => textOf(x).includes(w))) rows.set(x.id, x);
+    for (const x of pool) if (has(textOf(x), words, address)) rows.set(x.id, x);
     if (!rows.size && err) throw err;
     return [...rows.values()];
   }
@@ -193,13 +209,16 @@ window.SiteInfo = (() => {
         flyTo(x);
         const page = where ? await open(where, at) : false;
         if (!page && kind === "docs") PreplanDocs.view(x);
+        else if (page === null) UI.toast("Not an address the map knows", "err");
       };
       let li, button;
       if (kind === "notes") {
         li = noteRow(x, $("#sv-note-form"), go);
         button = li.querySelector(".si-open");
       } else {
-        li = kind === "preplan" ? Preplan.listRow(x, $("#sv-pp-list-form"), readonly, where ? () => open(where, at) : null)
+        li = kind === "preplan" ? Preplan.listRow(x, $("#sv-pp-list-form"), readonly, where ? async () => {
+          if ((await open(where, at)) === null) UI.toast("Not an address the map knows", "err");
+        } : null)
           : PreplanDocs.listRow(x, $("#sv-docs-list-form"), readonly, go);
         button = li.querySelector(".pp-go");
         if (kind === "preplan") button.addEventListener("click", () => flyTo(x));
@@ -241,15 +260,26 @@ window.SiteInfo = (() => {
 
   if (typeof cad !== "undefined" && $("#sv-site")) {
     // typed into: what leaving the building would lose (a point's or a photo's place on the map counts too)
-    for (const id of Object.keys(FORMS)) {
+    for (const id of [...Object.keys(FORMS), ...LIST_FORMS]) {
       for (const type of ["input", "change"]) {
         $(id).addEventListener(type, (e) => { const f = e.target.closest("form"); if (f) f.dataset.typed = "1"; });
       }
     }
+    // a form opened, or a point tapped: brought to the screen (a phone's is above, or below, what was tapped)
+    for (const id of [...Object.keys(FORMS), ...LIST_FORMS]) {
+      new MutationObserver((seen) => {
+        if (seen.some((m) => m.addedNodes.length)) requestAnimationFrame(() => $(id).scrollIntoView({ block: "nearest" }));
+      }).observe($(id), { childList: true });
+    }
+    $("#sv-site").addEventListener("click", (e) => {
+      if (e.target.closest("#sv-pp-rows .pp-go, ol.pp-list .pp-go") && !e.target.closest("#sv-pp-docs")) {
+        $("#sv-site .be-mapbox").scrollIntoView({ block: "nearest" });
+      }
+    });
     $("#sv-pp-csv").href = "/api/cad/preplan.csv";
     $("#sv-notes-all").addEventListener("change", refresh);
     $("#sv-note-add").addEventListener("click", () => AddrHistory.noteForm($("#sv-note-form"), { where: $("#sv-where").value.trim() }, refresh));
     $("#si-note-add").addEventListener("click", () => AddrHistory.noteForm($("#si-note-form"), { where: S.place }, refresh));
   }
-  return { KINDS, page, list, refresh, stale, remap, head, typed, leave, moved, sync };
+  return { KINDS, page, list, refresh, stale, remap, head, typed, dirty, has, leave, moved, sync };
 })();

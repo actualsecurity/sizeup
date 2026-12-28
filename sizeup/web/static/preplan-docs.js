@@ -302,6 +302,15 @@ window.PreplanDocs = (() => {
     go.type = "button";
     go.title = [KINDS[d.kind], levelOf(d.floor), d.addr_label].filter(Boolean).join(" · ");
     go.addEventListener("click", () => (open ? open() : view(d)));
+    if (String(d.mime).startsWith("image/")) {       // a picture: seen small before it is opened
+      const img = el("img", "pp-thumb");
+      img.src = `/api/cad/preplan/docs/${d.id}/thumb`;
+      img.alt = "";
+      img.loading = "lazy";
+      img.addEventListener("click", () => go.click());
+      img.addEventListener("error", () => img.remove());
+      li.append(img);
+    }
     li.append(go);
     if (d.floor) li.append(el("span", "dim small", levelOf(d.floor)));
     if (d.heading != null) li.append(el("span", "dim small", facing(d.heading)));

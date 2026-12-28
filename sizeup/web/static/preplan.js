@@ -698,9 +698,15 @@ window.Preplan = (() => {
     map.fitBounds(b, { padding: 60, maxZoom: 18.5, duration: 0 });
   }
   const listRow = (p, host, readonly, open) => row(p, searchMap, host, readonly, open);
-  function searchAdd() {
+  async function searchAdd() {
     const s = st.search;
     if (!s || !s.where || !s.pm) return;
+    // a point left open on the list, something typed into it: asked, never dropped by starting another
+    const other = [st.edit, st.held].find((e) => e && e.host.id === "sv-pp-list-form" && e.form.dataset.typed);
+    if (other) {
+      if (!(await BldgEdit.ask("Discard point?", { ok: "Discard", cancel: "Keep editing" }))) return;
+      drop(other);
+    }
     const at = s.data && s.data.point;
     edit({ map: s.pm, host: $("#sv-pp-form"), ctx: { where: s.where }, center: at ? [at[1], at[0]] : null, done: () => loadSearch() });
   }

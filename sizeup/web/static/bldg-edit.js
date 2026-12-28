@@ -1307,8 +1307,7 @@ window.BldgEdit = (() => {
   // the Search page's box: every word in the name, the notes or an address
   const words = () => S.q.toLowerCase().split(/\s+/).filter(Boolean);
   function matches(text) {
-    const t = text.toLowerCase();
-    return words().every((x) => t.includes(x));
+    return SiteInfo.has(text.toLowerCase(), words(), /^\d+\S*\s+\S{2}/.test(S.q));
   }
   const textOf = (b) => [b.name, b.notes, ...(b.addresses || []), ...(b.former || [])].join(" ");
   const label = (b) => b.name || (b.addresses || [])[0] || `Building ${b.id}`;
@@ -1316,7 +1315,8 @@ window.BldgEdit = (() => {
   async function search(q, open = false) {
     q = (q || "").trim();
     const address = /^\d+\S*\s+\S{2}/.test(q);
-    const wants = open && address && (q !== S.q || q !== S.opened);      // (a link to it after ‹ List too)
+    const named = !address && q.length >= 3;          // a place's name: the hub's place search has it
+    const wants = open && (address || named) && (q !== S.q || q !== S.opened);      // (a link to it after ‹ List too)
     if (q === S.q && !wants) return;
     const changed = q !== S.q;
     S.q = q;
@@ -1331,14 +1331,27 @@ window.BldgEdit = (() => {
       if (!(await SiteInfo.leave(wants ? q : null)) || mine !== S.qseq) return;
       back();
     }
-    if (wants && (asked || !unsaved())) await openPlace(q);
-    else if (address && changed) {                 // (the buildings there, for the list)
+    if (wants && address && (asked || !unsaved())) await openPlace(q);
+    else if ((address && changed) || (named && (changed || wants))) {      // (what is there, for the list)
       const r = await call(`/at?where=${encodeURIComponent(q)}`);
       if (mine !== S.qseq) return;
       S.found = r.ok ? r.data : null;
       S.err = r.ok ? "" : `Not looked up: ${r.error}`;
-      if (!onPage()) render();
+      const hits = (S.found && S.found.places) || [];
+      // one place, and no other building of ours under those words: its page. Else the short list to pick from
+      const another = () => ((S.lists.ours && S.lists.ours.buildings) || []).some((b) => b.state !== "retired"
+        && matches(textOf(b)) && !hits[0].buildings.some((x) => x.id === b.id));
+      if (wants && hits.length === 1 && (asked || !unsaved()) && !another()) await openHit(hits[0]);
+      else if (!onPage()) render();
     }
+  }
+  const openHit = (p) => openPlace(p.address || null, p.point);
+  function placeRows() {
+    const hits = (S.q && S.found && S.found.places) || [];
+    if (!hits.length) return [];
+    const list = h("ul", "be-list");
+    for (const [i, p] of hits.entries()) list.append(row(`place-${i}`, p.label, p.address || p.town, () => openHit(p)));
+    return [list];
   }
   function forget() { S.opened = ""; S.asked = true; }   // Search pressed: the same address opens again
   // a building's page by address: what a call there would light; ll: where, for a row with no address
@@ -1352,7 +1365,7 @@ window.BldgEdit = (() => {
       if (chosen) fly(ll);
       return chosen;
     }
-    if (!r.data.label) return false;               // not an address the map knows: the list has it
+    if (!r.data.label) return null;                // not an address the map knows: the list has it
     const ours = r.data.buildings.filter((b) => b.state === "live" || b.state === "provisional");
     const one = ours.length + r.data.county.length === 1;
     const w = !one ? null : ours.length ? ofBuilding(ours[0]) : ofCounty(r.data.county[0]);
@@ -1407,10 +1420,10 @@ window.BldgEdit = (() => {
     if (SiteInfo.KINDS.includes(filter)) {
       const got = SiteInfo.list(filter, S.q, openPlace);
       setText($("#sv-count"), got.count);
-      if (!(S.work && unsaved())) return got.nodes;
+      if (!(S.work && unsaved())) return [...placeRows(), ...got.nodes];
       const kept = h("ul", "be-list");
       kept.append(unsavedRow());
-      return [kept, ...got.nodes];
+      return [kept, ...placeRows(), ...got.nodes];
     }
     const count = (n) => setText($("#sv-count"), `${n} ${filter === "history" ? "change" : "building"}${n === 1 ? "" : "s"}`);
     const list = h("ul", "be-list");
@@ -1456,7 +1469,8 @@ window.BldgEdit = (() => {
       count(list.children.length - kept);
       flyFound(ours);
     }
-    return list.children.length > kept ? [list] : [list, h("div", "empty", "None")];
+    const named = placeRows();
+    return list.children.length > kept || named.length ? [...named, list] : [list, h("div", "empty", "None")];
   }
   // a new one, not from a spot on the map: drawn from where the map is
   async function addNew() {
@@ -1499,6 +1513,7 @@ window.BldgEdit = (() => {
       reload();
     }
     if (!S.active) return;
+    if (news) closeAsk();                             // (a question in the call's way: "Keep editing", anyone's)
     if (news && adm) aside();
     else if (!S.paused && !$("#be-root").getClientRects().length) hide();
     else if (!S.paused && !S.map) ensureMap();
@@ -1535,7 +1550,7 @@ window.BldgEdit = (() => {
     cad.hooks.push(watch);
     document.addEventListener("keydown", keys);
     window.addEventListener("beforeunload", (e) => { if (S.active && unsaved()) { e.preventDefault(); e.returnValue = ""; } });
-    if (window.StaleTab) StaleTab.editing("buildings", () => S.active && (unsaved() || !!SiteInfo.typed()));
+    if (window.StaleTab) StaleTab.editing("buildings", () => S.active && (unsaved() || SiteInfo.dirty()));
   }
 
   return { show, hide, search, forget, exit, redraw: render, ask, state: S };

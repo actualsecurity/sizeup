@@ -85,6 +85,7 @@ SCHEMA = (
 
 SECTION = "buildings"                     # the Settings audit log's section
 PREFIX = "own-"
+PLACES_MAX = 5                            # places a name answers with: a short list
 COVER = 0.5
 NAME_MAX, NOTES_MAX, ADDRESS_MAX = 80, 1000, 120
 ADDRESSES_MAX = 200                    # beyond it a change is refused: none is dropped
@@ -884,16 +885,21 @@ class OwnBuildings:
 
     def find(self, where: str) -> dict:
         """?where=<address>: the buildings a call there would light ({buildings: ours, county: [...], how, point:
-        [lon, lat], label}; label "" for an address the map doesn't know."""
+        [lon, lat], label}; label "" for an address the map doesn't know, and then places: what the words name."""
         out: dict = {"buildings": [], "county": [], "how": "", "label": "", "point": None, "gen": self.gen}
         try:
             w = self.cad.premise._where({"where": where})
         except CadError:
-            return out
-        out["label"] = w["label"]
+            return out | {"places": self.places(where)}
+        out["label"], out["key"] = w["label"], w["bldg_key"]       # (key: two ways of writing one building)
         out["point"] = None if w["lat"] is None else [w["lon"], w["lat"]]
-        got = self.cad.footprints.for_incident({"address": where, "bldg_key": w["bldg_key"], "addr_key": w["addr_key"],
-                                                "lat": w["lat"], "lon": w["lon"]})
+        self._standing({"address": where, "bldg_key": w["bldg_key"], "addr_key": w["addr_key"],
+                        "lat": w["lat"], "lon": w["lon"]}, out)
+        return out
+
+    def _standing(self, row: dict, out: dict) -> None:
+        """Into out: the buildings a call with this location would light."""
+        got = self.cad.footprints.for_incident(row)
         s = self.snap()
         for f in (got or {}).get("footprints") or []:
             out["how"] = got["how"]
@@ -908,7 +914,51 @@ class OwnBuildings:
             except CadError:
                 continue
             out["county"].append({**_outline(_base_of(c)), "addresses": [a["label"] for a in self._derived(c["geometry"])]})
-        return out
+
+    def places(self, text: str) -> list[dict]:
+        """The places the words name, by the phone app's search (sizeup/cad/lookup.py: every name the location box knows),
+        that have a building or an address: {label, town, address ("" without one the map knows), point, buildings,
+        county}. One place found twice is one."""
+        from sizeup.cad import lookup                 # (it reads the surroundings, which read the buildings)
+        try:
+            hits, _ = lookup.search(self.cad, text, limit=lookup.LIMIT)
+        except lookup.NoSearch:
+            return []
+        out, seen = [], set()
+        names = {(r.get("label") or r["name"], r.get("lat"), r.get("lon")): r["name"] for r in self.cad.local_places()}
+        for h in (h for h in hits if h["kind"] == "place"):
+            # (the department's own are labelled where they are: listed by name)
+            e = {"label": names.get((h["label"], h["lat"], h["lon"]), h["label"]), "town": h["town"], "address": "",
+                 "point": [h["lon"], h["lat"]], "buildings": [], "county": []}
+            if at := next((t for t in (h["detail"], h["label"]) if re.match(r"\d", t)), ""):
+                street = ", ".join(p for p in (at, h["town"]) if p)
+                found = self.find(street)                  # (a street address: never a name again)
+                if found["label"]:
+                    e.update(address=street, buildings=found["buildings"], county=found["county"])
+            if not (e["buildings"] or e["county"]):
+                here = self.at({"lat": [str(h["lat"])], "lon": [str(h["lon"])]})
+                e.update(buildings=[here["building"]] if here["building"] else [],
+                         county=[here["county"]] if here["county"] else [])
+            # one of ours: by its own address (a range, or several), which a note at any of its numbers answers to
+            if len(e["buildings"]) == 1 and not e["county"] and e["buildings"][0]["addresses"]:
+                e["address"] = e["buildings"][0]["addresses"][0]
+            if not e["address"]:
+                for a in (a for b in e["buildings"] + e["county"] for a in b["addresses"]):
+                    if self.cad.premise._key_text(a).bldg_key:
+                        e["address"] = a
+                        break
+            same = tuple(b["ref"] for b in e["buildings"] + e["county"]) or (e["address"],)
+            if same != ("",) and same not in seen:
+                seen.add(same)
+                out.append(e)
+        return out[:PLACES_MAX]
+
+    def site_address(self, text: str) -> str:
+        """text, or for a place's name (one place only) its address: what a read by ?where= is about."""
+        if self.cad.premise._key_text(text).bldg_key:
+            return text
+        found = self.places(text)
+        return found[0]["address"] or text if len(found) == 1 else text
 
     def _merged_at(self, lat: float, lon: float) -> list[dict]:
         g = self._gis()
