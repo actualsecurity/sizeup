@@ -58,8 +58,9 @@ import re
 import sqlite3
 from datetime import datetime
 
-from sizeup import radionames, sourcekeys
+from sizeup import airport_watch, radionames, sourcekeys
 from sizeup.cad import addrkey
+from sizeup.cad.airport import _norm as airport_norm
 from sizeup.cad.store import TZ, CadError, assumed
 from sizeup.intel.events import VOTE_ROWS
 from sizeup.intel.model import lowest
@@ -380,6 +381,35 @@ ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", 
          "called_off": "Called off", "lost": "Signal lost", "ended": "Ended"}
 
 
+def alert_aircraft(r: dict, level: dict) -> list[dict]:
+    """The aircraft the pre-alert's title is about: the only one, or the one it names (a level's title: by its type). Two
+    tower alerts made one may hold several: none rather than another's position."""
+    all_ = (r.get("data") or {}).get("aircraft") or []
+    if len(all_) < 2:
+        return all_
+    title, typ = f" {airport_norm(r.get('title'))} ", str(level.get("type") or "")
+    named = [x for x in all_ if any(n and f" {n} " in title for n in (airport_norm(x.get("callsign")), airport_norm(x.get("spoken"))))]
+    named = named or [x for x in all_ if typ and (typ == x.get("type") or airport_watch.type_fits(typ, x.get("type") or ""))]
+    return named if len(named) == 1 else []
+
+
+def _said_landed(a: dict, said: str) -> bool:
+    """60 Control's words that ended it (the note keeps their start: said) tell that its own aircraft is down
+    (airport_watch.landed). Read from the transmission itself when the row has it; ours: its types and callsigns."""
+    try:
+        data = a.get("data") or {}
+        data = json.loads(data) if isinstance(data, str) else data
+        level = data.get("alert_level") or {}
+        full = [t for x in data.get("snippets") or [] if said and (t := " ".join(str(x.get("text") or "").split())).startswith(said)]
+        mine = [x for x in alert_aircraft({"title": a.get("title") or "", "data": data}, level)
+                if x.get("found") in (None, "pick")]                                  # (never a guess's, #1463)
+        ours = [str(v) for x in (level, *mine)
+                for v in dict.fromkeys(x.get(k) for k in ("type", "callsign", "spoken")) if str(v or "").strip()]
+    except (AttributeError, TypeError, ValueError):       # (a row that can't be read: by the note alone)
+        full, ours = [], []
+    return airport_watch.landed(full[-1] if full else said, ours)
+
+
 def ended(a: dict) -> dict | None:
     """{code (a key of ENDED), words, at}: how an airport_alerts row ended, from its status and the note end() / end_id()
     keep, whose own words never get out; None: open. The one reading of it: the page's, the app's and the push's.
@@ -400,7 +430,8 @@ def ended(a: dict) -> dict | None:
     if st != "ended":                                  # (a dismissal's note is what a person typed)
         code = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}.get(st, "ended")
     elif str(a.get("note") or "").startswith("60 Control:"):
-        code = "canceled"          # a cancel or a landing said: "canceled" (true of both; a landing heard isn't read yet)
+        said = " ".join(str(a["note"]).removeprefix("60 Control:").split())
+        code = "landed" if _said_landed(a, said) else "canceled"
     else:
         note = str(a.get("note") or "").lower()
         code = next((code for start, code in (
