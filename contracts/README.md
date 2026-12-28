@@ -32,7 +32,7 @@ new key, or a new schema, behind a capability string.
 
 | schema | status | version | what |
 |---|---|---|---|
-| `station-state` | as built | 3 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
+| `station-state` | as built | 4 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
 | `station-state-answer` | as built | 1 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station` |
 | `station-hello-answer` | as built | 1 | the hub's 200 answer to `GET /api/station/hello` |
 | `station-error` | as built | 2 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |
@@ -47,10 +47,10 @@ new key, or a new schema, behind a capability string.
 | `node-state` | designed | 1 | `station-state` plus `capabilities`, `capabilities_rev`, `roles_applied` |
 | `node-state-answer` | designed | 1 | `station-state-answer` plus `capabilities_wanted`, `roles_rev`, `roles`, `leases` |
 | `node-worker-hello` | designed | 1 | `stt-worker-hello` plus `capabilities`, `capabilities_rev` |
-| `station-events` | as built | 3 | the body of `POST /api/station/events`: `{epoch, station, events: [{seq, at, type, data, audio, audio_dropped}]}`, with one sub-schema per event `type` (12) |
+| `station-events` | as built | 4 | the body of `POST /api/station/events`: `{epoch, station, events: [{seq, at, type, data, audio, audio_dropped}]}`, with one sub-schema per event `type` (12) |
 | `station-events-answer` | as built | 1 | the hub's 200 answer: `ok`, `acked` (its cursor), `applied`, and `rejected` (the events it did not take: `{i, seq, type, reason, error}`) when there is one |
-| `station-jobs` | as built | 1 | the hub's 200 answer to `GET /api/station/jobs?wait=`: `jobs`, each `{id, type, args}`; the arguments of `tts`, `sources_reset` and of each of the 19 functions of `call` |
-| `station-job-result` | as built | 1 | the body of `POST /api/station/jobs/<id>`: `ok`, `error`, `result`, `label`, `audio`; what `result` is per function |
+| `station-jobs` | as built | 2 | the hub's 200 answer to `GET /api/station/jobs?wait=`: `jobs`, each `{id, type, args}`; the arguments of `tts`, `sources_reset` and of each of the 18 functions of `call` |
+| `station-job-result` | as built | 2 | the body of `POST /api/station/jobs/<id>`: `ok`, `error`, `result`, `label`, `audio`; what `result` is per function |
 | `station-job-result-answer` | as built | 1 | the hub's 200 answer to a job's result: `ok` |
 | `station-live` | as built | 1 | the body of `POST /api/station/live` (#986): live audio chunks of the channels the hub wants, codec `pcm16_8k` (16-bit LE PCM, 8 kHz mono, only to a hub with cap `live_pcm16`) or `mulaw8k`; `{v, station, streams: [{sid, kind, key, source, system, channel, start, provisional, chunks: [{seq, t0, ms, codec, data}], talkgroup?, emergency?, quiet_s?, closed?, end}]}` |
 | `station-live-answer` | as built | 1 | the hub's 200 answer to it: `ok`, and `live_want` (`{rev, lease_s, channels, priority?}`), which the hub puts in every answer to a station with `live_audio` |

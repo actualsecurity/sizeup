@@ -2114,12 +2114,6 @@ flag. It shows "Transcribing on the station (whisper)", and the text fills the s
   run at the close.
 - **Gated:** only for a hub whose caps say `traffic_pending`. An older hub gets the one `traffic` after the text. Pages
   keep their own way (PageHold, `page_text`).
-- **Withdraw (for the pool, #896):** `HubApp.stt_withdraw_station(ids)` calls the station's `stt_withdraw`. It is
-  sent only to a connected station whose status `caps` has `stt_withdraw`, and returns None otherwise. The station takes
-  a waiting landed clip out of whisper's queue and sends nothing for it, not even a `skipped`. A clip whisper has begun
-  runs on, and its text goes up as a fill with `authoritative: false`: the hub keeps it as a run, never as the text by
-  itself. The answer is `{withdrawn, running, sent, unknown}` (sent: its text went up already or is about to; unknown:
-  the station doesn't know it, as after its restart). A withdrawn or running one no longer waits for the station.
 - **Volume:** one more event per whisper clip (about 7–10k a day), each a `retext` of about 350 bytes with no audio.
   The audio moves to the event at the close.
 

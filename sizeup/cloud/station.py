@@ -127,7 +127,6 @@ CALLS = ("set_mode", "set_talkgroup", "set_talkgroup_group", "retranscribe", "se
          "set_stt_alert_keys",        # the sources the hub's pre-alerts push from: HIGH at least in whisper (#639 ph. 2)
          "set_stt_terms",             # the private term lists' top for whisper's prompt (sizeup/stt_terms.py)
          "quarantine_dismiss",        # Health's Dismiss: the stuck / late events the hub refused (outbox.py dismiss)
-         "stt_withdraw",              # the hub's pool took these clips: this whisper skips them (#927; status caps)
          "stt_held")                  # after this process started again: which waiting clips it still has (#927)
 # A call's arguments that must be given, never left to the function's default: a default that means "everything"
 # (retranscribe's ids=None: every recording on the disk). Given as null, it is asked for; left out, it is refused. The
@@ -208,9 +207,9 @@ def health_text(h: dict) -> str:
 
 
 POOL_CAP = "stt_pool"      # the hub takes clips handed to its pool (sizeup/cloud/hub.py POOL_CAP, #639 phase 2)
-# what this station takes from the hub (its status' "caps", station-state status.caps): the hub's pool withdrawing clips
-# from its whisper (the stt_withdraw call, App.stt_withdraw), and the hub asking which it still has (stt_held), #927
-STATION_CAPS = ("stt_withdraw", "stt_held",
+# what this station takes from the hub (its status' "caps", station-state status.caps): the hub asking which clips it
+# still has (stt_held, #927), and live audio
+STATION_CAPS = ("stt_held",
                 "live_audio",      # (#986) it streams the channels the hub's live_want names (sizeup/cloud/livelane.py)
                 "live_phone")      # (#1291) ... and ranks those only phones want (live_want.phone) under Normal
 # this process's own id (#927): a new one in the state post tells the hub sizeup started again (boot_id says only the
@@ -1203,7 +1202,7 @@ class StationLink:
                "stt_input": self.stt_stats(),                # (each clip's STT input: waiting, sent, dropped by reason)
                "pool_worker": dict(self.pool_worker.stats),  # (its whisper as a pool worker, #639 phase 2)
                "stt_alert_rev": app.stt_alert_rev,           # (the alert sources' revision it has: the hub resends on a change)
-               "caps": list(STATION_CAPS),                   # (what it takes from the hub: stt_withdraw, #927)
+               "caps": list(STATION_CAPS),                   # (what it takes from the hub: stt_held, #927)
                "live_audio": self.live_stats(),              # (#986) the live lane: streams, chunks sent / dropped
                "version": self.version()}
         try:

@@ -4,7 +4,7 @@
   "title": "Station job result",
   "description": "The body of POST /api/station/jobs/<id> (StationLink._run_job, sizeup/cloud/station.py): the outcome of one job of station-jobs, read by the hub's caller that waits for it (Hub.call, sizeup/cloud/hub.py). <id> is the job's 16 hex characters. Plain JSON, not gzipped, at most 16 MiB. The hub keeps the whole object and reads `ok`, `error`, `result`, `label` and `audio`. Sent once the job is done, tried 3 times in all (a 5xx or no answer: again after 1 s, then 2 s; a 4xx: given up), then dropped (J2). What `result` is depends on the job, which the body does not name: `$defs` has one schema per function of `call` (result.<fn>) and one for sources_reset; a `tts` job answers with `label` and `audio` instead.",
   "x-status": "as-built",
-  "x-version": 1,
+  "x-version": 2,
   "x-complete": true,
   "type": "object",
   "required": [
@@ -197,20 +197,6 @@
       "type": "integer",
       "minimum": 0,
       "description": "How many of the station's stuck and late quarantined events of that type were dropped; 0 when none (or no hub link). The hub logs it, audits it with who asked and answers the admin {ok: true, dismissed: n}."
-    },
-    "result.stt_withdraw": {
-      "title": "What the station did with each id",
-      "description": "App.stt_withdraw's answer (#927): each id it was sent in one of three lists.",
-      "x-complete": true,
-      "type": "object",
-      "required": ["withdrawn", "running", "sent", "unknown"],
-      "additionalProperties": true,
-      "properties": {
-        "withdrawn": {"type": "array", "items": {"type": "string"}, "description": "Taken out of whisper's queue: nothing goes up for them."},
-        "running": {"type": "array", "items": {"type": "string"}, "description": "On whisper already: it runs on, and its text goes up as a fill with `authoritative: false` (a run for the hub's rule)."},
-        "sent": {"type": "array", "items": {"type": "string"}, "description": "Its text went up already or is about to: the hub decides between the texts."},
-        "unknown": {"type": "array", "items": {"type": "string"}, "description": "The station doesn't know it: never sent at its close, or from before the station's restart."}
-      }
     },
     "result.stt_held": {
       "title": "Which clips the new process has",

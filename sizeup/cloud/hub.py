@@ -527,7 +527,7 @@ class Hub:
             return {"state": "unknown", "text": f"the station's version not read ({type(e).__name__})"}
 
     def station_caps(self) -> frozenset:
-        """What the station says it takes from the hub (its status' "caps", #927: "stt_withdraw"): none from a station
+        """What the station says it takes from the hub (its status' "caps", #927: "stt_held"): none from a station
         before it, or one not heard lately (its word may be stale)."""
         caps = _part(self.status, "caps", list) if self.connected() else None
         return frozenset(c for c in caps or () if isinstance(c, str))
@@ -1996,8 +1996,7 @@ class HubApp(SecondReading, App):
         Durable: a row no longer in memory (1000 newer ones, a restart) is filled by its id in the radio log; a fill
         that came before its transmission (that event held back, sent again later) is kept (hub.sqlite early_fill) and
         applied when it comes. Only a row still waiting for it (station_wait) with no text: another engine's text that
-        came first stays, and so does any text; this one is then a run of its own ("late"), as is a fill that says
-        `authoritative: false` (whisper finished a clip the hub had withdrawn from it: the hub's rule decides)."""
+        came first stays, and so does any text; this one is then a run of its own ("late")."""
         t, key = self._find(pid)
         if t is not None and not isinstance(t, Traffic):
             self.hub.log(f"hub: the station's fill for {pid} is a page's id: dropped")
@@ -2022,7 +2021,7 @@ class HubApp(SecondReading, App):
                                      or (have_status in ("pending", "remote")
                                          and have_model.startswith(WHISPER_FALLBACK_STATION)))
         late_fill = self._late_fill(getattr(t, "end", None) if t is not None else row["end"])  # (words long after air)
-        if d.get("authoritative") is False or not waiting:
+        if not waiting:
             if status in LANDED:
                 self._stt_ran(pid, self._engine_of(d), model, text, status, conf, key=key, item=t, role="late",
                               vocab_v=vocab_v)
@@ -2033,9 +2032,7 @@ class HubApp(SecondReading, App):
                     self._alarm(tr, text)
                 finally:
                     tr.__dict__.pop("late_fill", None)
-            self.hub.log(f"hub: the station's text for {pid}: "
-                         + ("withdrawn from its whisper" if d.get("authoritative") is False else "another engine's first")
-                         + ": kept as a run, not the text")
+            self.hub.log(f"hub: the station's text for {pid}: another engine's first: kept as a run, not the text")
             return
         self.mdb.wait_drop([pid])
         held = t is not None                                  # (in memory: _retext reaches it, its alarm and ATC too)
@@ -4608,30 +4605,6 @@ class HubApp(SecondReading, App):
         if n:
             self.hub.log(f"speech-to-text: the station started again without {n} waiting clip(s): marked shed")
         return n
-
-    def stt_withdraw_station(self, ids: list[str]) -> dict | None:
-        """(#927) The station's whisper skips these clips (its "stt_withdraw" call): the pool has them now. For the
-        caller that takes a transmission still "Transcribing on the station" into the pool (#896). None when it can't be
-        asked: a station that doesn't say it takes it (its status' caps), or one not connected; it then transcribes them
-        as ever and its text fills the row as it comes (the hub's own rule picks between the texts). Else the station's
-        answer: {withdrawn, running, sent, unknown}: running: whisper had begun, its text comes as a fill with
-        `authoritative: false` (a run only); sent: its text went up already or is about to; unknown: the station doesn't
-        know it (never sent at its close, or from before its restart). A withdrawn or running one is the pool's from
-        now: no longer waiting for the station (the sweep, AWS's resend)."""
-        ids = [str(x) for x in ids or [] if CLIP_ID.fullmatch(str(x))][:500]
-        if not ids or "stt_withdraw" not in self.hub.station_caps():
-            return None
-        try:
-            got = self.hub.remote("stt_withdraw", ids)
-        except (StationOffline, RuntimeError) as e:
-            self.hub.log(f"stt pool: withdraw of {len(ids)} clip(s) from the station: {str(e)[:120]}")
-            return None
-        if not isinstance(got, dict):
-            return None
-        mine = [x for k in ("withdrawn", "running") for x in (got.get(k) or []) if isinstance(x, str)]
-        if mine:
-            self.mdb.wait_drop(mine)
-        return got
 
     # -- shed clips caught up (sizeup/sttcatchup.py): driven here, the station's whisper runs them (catch_up) ------
 
