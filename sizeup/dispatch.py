@@ -118,6 +118,18 @@ def _number_said() -> re.Pattern:
     return re.compile(_NUMBER_SAID.replace("%s", SUFFIX))          # (SUFFIX is made below)
 
 
+# wires or what carries them, named: "electrical fire" is theirs, else a fire in a building
+_WIRES_NAMED = re.compile(r"\b(?:wires?|power lines?|pole|transformer|car|vehicle|auto|truck|bus|van)\b")
+
+
+def electrical_fire_as(text: str, words: str) -> str:
+    """A normalised page's text with "electrical fire" said as `words`, unless it names wires, a pole, a transformer
+    (or a vehicle): then as it is."""
+    if _WIRES_NAMED.search(UNIT.sub(" , ", text)):
+        return text
+    return re.sub(r"\belectrical fire\b", words, text)
+
+
 def _landing_number(text: str) -> str:
     """"one sample landing" -> "1 sample landing" (a house number said as a word, before that street)."""
     return re.sub(rf"\b({'|'.join(WORD_NUM)})\s+(?={LANDING}\b)", lambda m: WORD_NUM[m.group(1)] + " ", text)
@@ -990,10 +1002,14 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     if d.by_kind:                                   # "your Rescue" is a rig too
         tt = re.sub(rf"\b{_YOUR} rescue\b", " , ", tt)
     tt = heard_co(UNIT.sub(" , ", tt))
+    heard_electrical = "electrical fire" in tt
+    tt = electrical_fire_as(tt, "structure fire")
     if d.incident_type == "Unknown" or d.category == "fire" and d.incident_type.startswith("Fire call"):
         for label, cat, phrases in INCIDENT_TYPES:
             hit = next((p for p in phrases if re.search(rf"\b{re.escape(p)}\b", tt)), None)
             if hit:
+                if label == "Structure fire" and heard_electrical and hit not in t:
+                    hit = "electrical fire"                     # (the page's own words: where the place is read from)
                 d.incident_type, d.category, d.type_phrase = label, cat, hit
                 break
     m = TIME_OUT.search(t)
