@@ -1,0 +1,106 @@
+name: deploy checks
+
+# After each run of deploy.yml that rolled the ECS service: did the new leader verify the replicas, and does the station
+# run the new build (tools/deploy_check.py, docs/cloud.md "A deploy that checks itself")? A failed check turns this run red.
+#
+# Why a workflow of its own (#1515): neither check can stop a release (the new hub already serves), yet as steps of the
+# deploy job they held the "deploy" concurrency group for 6 to 10 min and more, and the next tested commit waited. Here
+# the deploy run is complete, so out of the queue, before a check starts; deploy.yml's queue, pick and guard stay as they
+# were. So: no concurrency group here, ever, and none of these steps back in deploy.yml (tests/test_deploy_check.py).
+#
+# The next deploy may roll while a check waits. A check that sees a newer build serving says so and ends well; a replica
+# the record holds as corrupt or not restorable fails it all the same, whichever build found it.
+# "Re-run failed jobs" here checks again and deploys nothing.
+#
+# Secrets (docs/cloud.md "Station health and alerts"): SIZEUP_STATUS_TOKEN (read only), SIZEUP_ACCESS_CLIENT_ID / _SECRET
+# (a Cloudflare Access service token); without SIZEUP_STATUS_TOKEN the station check is skipped with a warning.
+# vars.SIZEUP_HUB_URL overrides the URL.
+#
+# GitHub runs this file, and the checkout below takes tools/, from main's tip, not from the commit deployed.
+on:
+  workflow_run:
+    workflows: [deploy]     # deploy.yml's name
+    types: [completed]
+    branches: [main]
+
+run-name: deploy checks (deploy run ${{ github.event.workflow_run.id }})
+
+permissions:
+  contents: read
+
+jobs:
+  rolled:
+    # A failed deploy run may still have rolled (a later step failed), so its jobs are read, not its conclusion. One that
+    # was skipped, or cancelled (from the queue, mostly), has nothing to check.
+    if: github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read     # the deploy run's jobs
+      contents: read
+    outputs:
+      sha: ${{ steps.rolled.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+      - id: rolled
+        name: The commit that deploy run rolled out
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_RUN: ${{ github.event.workflow_run.id }}
+        run: python3 tools/deploy_check.py rolled --repo "$GITHUB_REPOSITORY" --run-id "$DEPLOY_RUN"
+
+  # The replicas as the new leader verified them (2026-11-13: a corrupt cad.sqlite replica sat unnoticed for ~110 min,
+  # until the next takeover failed). The hub checks them itself (sizeup/replicawatch.py, 3 min after it serves); this
+  # reads ONLY its record, replica-watch.json: no database leaves AWS (the deploy role may GetObject that one key:
+  # sizeup-aws/28-replica-watch.sh).
+  replicas:
+    needs: rolled
+    if: needs.rolled.outputs.sha != ''
+    name: replicas ${{ needs.rolled.outputs.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SHA: ${{ needs.rolled.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: The new leader verified the replicas
+        timeout-minutes: 12
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/deploy_check.py replicas --build "$SHA" --repo "$GITHUB_REPOSITORY" --timeout 600
+
+  station:
+    needs: rolled
+    if: needs.rolled.outputs.sha != ''
+    name: station ${{ needs.rolled.outputs.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SHA: ${{ needs.rolled.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+      - name: Wait for the station to run this build
+        timeout-minutes: 17
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SIZEUP_STATUS_TOKEN: ${{ secrets.SIZEUP_STATUS_TOKEN }}
+          SIZEUP_ACCESS_CLIENT_ID: ${{ secrets.SIZEUP_ACCESS_CLIENT_ID }}
+          SIZEUP_ACCESS_CLIENT_SECRET: ${{ secrets.SIZEUP_ACCESS_CLIENT_SECRET }}
+          SIZEUP_HUB_URL: ${{ vars.SIZEUP_HUB_URL || 'https://sizeup.actualsecurity.org' }}
+        run: |
+          if [ -z "$SIZEUP_STATUS_TOKEN" ]; then
+            echo "::warning title=Station check skipped::Add the SIZEUP_STATUS_TOKEN secret (and SIZEUP_ACCESS_CLIENT_ID / SIZEUP_ACCESS_CLIENT_SECRET) to check that the station follows: docs/cloud.md, Station health and alerts"
+            exit 0
+          fi
+          python3 tools/deploy_check.py --url "$SIZEUP_HUB_URL" --build "$SHA" --repo "$GITHUB_REPOSITORY" --timeout 900

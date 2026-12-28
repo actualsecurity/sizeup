@@ -791,20 +791,40 @@ uses it too.
 
 `.github/workflows/deploy.yml` runs after the `test` workflow passes on main (or by hand), one deploy at a time.
 First it picks the commit: the newest one on main that passed `test` ([Back-to-back merges](#back-to-back-merges)).
+It ends with the roll. Its end starts `.github/workflows/deploy-checks.yml` (steps 3 and 4, side by side), which is in
+no queue: the next deploy can start while they wait. So a green `deploy` run says the new hub serves; the `deploy
+checks (deploy run <id>)` run after it says whether the replicas and the station are good, and is the one that goes red.
 
 | Step | What | Fails when |
 |---|---|---|
 | 0. Pick and guard | `tools/deploy_check.py pick`: the newest commit on main that passed `test`, or nothing if it (or a newer one) was the last deploy; the deploy job is named `deploy <sha>`. Then, with the AWS credentials, `pick --guard`: what ECS runs (the PRIMARY deployment's hub image tag) must be this commit or an ancestor of it | GitHub or ECS can't be read, or a commit is unknown: nothing is deployed (red). The guard: ECS runs something newer, or a commit off main |
 | 1. SSM guard (#469) | `tools/taskdef_params.py` lists every SSM parameter `deploy/aws/taskdef.json` names (each a full ARN in the deploy's region and account); `aws ssm describe-parameters` must find them all. Names only, never a value (`ssm:DescribeParameters`: sizeup-aws `23-deploy-ssm-describe.sh`) | one is missing ("Missing SSM parameter"), or AWS couldn't be asked ("Could not check SSM"): nothing is built or deployed. A task whose secret is missing never starts |
 | 2. Build and roll | the arm64 image to ECR with `SIZEUP_BUILD` = the full sha, both containers rendered, the service updated, waiting for stability | ECS's circuit breaker rolls back |
-| 3. Replicas | `tools/deploy_check.py replicas --build <sha> --timeout 600` ([Replica checks](#replica-checks)) | a replica is corrupt or not verifiable, or nothing was verified in 10 min |
+| 3. Replicas | `tools/deploy_check.py replicas --build <sha> --timeout 600` ([Replica checks](#replica-checks)) | a replica is corrupt or not verifiable, or a file got no check in 10 min |
 | 4. Station | `tools/deploy_check.py --url <hub> --build <sha> --timeout 900` (below) | the station's update failed, was rolled back or is paused; the token is refused; 15 min pass |
 
-Tests: `tests/test_deploy_ssm_guard.py`, `tests/test_deploy_check.py`.
+**Why two workflows (#1515).** Steps 3 and 4 can't stop a release (the new hub already serves), but as steps of the
+deploy job they held the queue: 309 to 601 s, 531 on average, over 29 deploys in December 2026. With a workflow of their
+own the queue, pick and the guard stay exactly as they were: a deploy run is complete once it has rolled, which is what
+the next `pick` reads.
+
+**When a newer build takes over first.** Both checks ask GitHub whether the build they now see is a descendant of theirs.
+If so they say "A newer build took over" and end green: that build's own checks follow. In a run of quick merges only the
+last deploy may therefore get a full replica check. Two things stay red: a file the record holds as failing (corrupt, a
+failed restore, a follower that can't apply), whichever build found it; and an older build serving (a rollback), which
+is waited past and then fails.
+
+**A red check.** The hub already serves the new build, and later deploys are not held back. A red replica check: fix it
+before the next deploy, whose takeover would restore from that replica (set `DEPLOY_PAUSED`; see [Replica
+checks](#replica-checks)). "Re-run failed jobs" on a `deploy checks` run checks again and deploys nothing. If a deploy
+has no `deploy checks` run after it at all, it wasn't checked: look at Settings > Station > Health.
+
+Tests: `tests/test_deploy_ssm_guard.py`, `tests/test_deploy_check.py`, `tests/test_replicawatch.py`.
 
 ### Back-to-back merges
 
-PRs can be merged one after another without waiting for each deploy (about 9 min, plus up to 15 for the station):
+PRs can be merged one after another without waiting for each deploy (about 7 min; its checks run after it, outside the
+queue):
 
 * **Every merge is tested to the end.** `test` runs on main are never cancelled or queued behind each other
   (`.github/workflows/test.yml`: each has its own concurrency group). A PR's own runs still cancel each other.
@@ -849,7 +869,7 @@ turn it on: Settings → Rules → Rulesets (or Branches → the rule for `main`
 build concurrency, "Only merge non-failing pull requests"), with `pytest` and `image` as required status checks. The
 queue then tests each PR on top of the ones ahead of it before merging; the deploy still starts from the push to main.
 
-**The station step.** After the hub is deployed, the workflow waits up to 15 min for the station to report the
+**The station step.** After the hub is deployed, `deploy-checks.yml` waits up to 15 min for the station to report the
 new build (`tools/deploy_check.py`, polling `GET /api/station/status` every 15 s) and prints the station's
 update log line ("update abc1234 -> def5678: ok in 674 s (built 40 s, waited 10 min: settle 10 min; went: a quiet
 moment; web back 6 s after the switch)"). A docs-only deploy counts as soon as the station records it as "no runtime
@@ -5591,7 +5611,7 @@ failed its quick_check. Then every new task crash-looped for ~35 min (Cloudflare
 | **Confirm** (leader and standby) | a check copy that fails its check, or (leader) one written after its `-txid` (its follower stopped part way through applying) | A fresh `litestream restore` from S3 into the work dir, at nice 19, checked the same way. Fresh ok: the copy drifted, the replica is fine: the result is ok, counted in the record (`reseeds`), no push, no "replica check FAILED" line; on the leader the fresh file becomes the follower's copy (it resumes from its txid). Unless its follower logged apply errors, or (standby) the copy is the takeover's own: then "Replica follower failing", with the FAILED line. Re-seeded 2 rounds running or more than 4 times a day: "keeps drifting". Fresh fails the check: "Replica corrupt" (the push says a fresh restore fails it too). The restore itself fails: "restore failed (possible corruption)". |
 | **The check** | | It runs read-only (not immutable) on a copy, never the live file, in a child process at nice 19 and in the idle IO class (`ionice -c3`, else `ioprio_set` itself), with a 2 MB page cache, no mmap, and the copy's pages dropped from the OS page cache every 2 s and after (`posix_fadvise DONTNEED`). It is killed when the role changes, a drain starts or the task stops. It runs `quick_check`, and `integrity_check` once every `SIZEUP_REPLICA_FULL_H` (24) hours per file. |
 | **Task failure** | a takeover fails, the app exits, the task is fenced, a release is unclean, the supervisor crashes | The event goes into S3 and is pushed before the task exits, all within 20 s (DNS included). Three or more failures in 10 min send a separate push, "Hub crash-looping". The next task that serves pushes "Hub serving again". |
-| **Deploy check** | after each deploy (`deploy.yml`) | `tools/deploy_check.py replicas` reads **only** `replica-watch.json`; no database ever reaches a GitHub runner. It waits until the leader of this build has recorded that it serves and every file has a check after that. The job fails if one of those checks is failing (corrupt, a failed restore, or not verifiable), or if a file has no check at all within 10 min. A file whose check was only *skipped* (too slow on a busy new task: no verdict, no fault) is waited past for the whole 10 min; if that is all there is at the end, the job passes with a warning in its summary (2026-12-02: audio "skipped: too slow" on a saturated new task marked a good deploy failed). The new leader's first round checks hub, then cad, then audio (the cheapest first). It records each result the moment it is known, and gives each quick_check its share of what is left until 540 s after it serves (`FIRST_DEADLINE_S`): at most 240 s (`FIRST_BUDGET_S`), at least 30 s. Later rounds give 90 s. So even when every check is slow, each file has a verdict or a skip inside the 10 min. An older leader's results still in the record are waited past, never judged (2026-11-15: the old leader's "corrupt" failed a deploy in 0 s while the new leader's first check passed). |
+| **Deploy check** | after each deploy (`deploy-checks.yml`, outside the deploy queue) | `tools/deploy_check.py replicas` reads **only** `replica-watch.json`; no database ever reaches a GitHub runner. It waits until the leader of this build has recorded that it serves and every file has a check after that. The job fails if one of those checks is failing (corrupt, a failed restore, or not verifiable), or if a file has no check at all within 10 min. A file whose check was only *skipped* (too slow on a busy new task: no verdict, no fault) lets the job pass with a warning in its summary: at once when the hub's next round is past the window (6 h, so nothing more would come), at the end of the 10 min when a file was *deferred* (the hub looks again in about 5 min). A newer build taking over ends the job well unless the record holds a file as failing ([A deploy that checks itself](#a-deploy-that-checks-itself)) (2026-12-02: audio "skipped: too slow" on a saturated new task marked a good deploy failed). The new leader's first round checks hub, then cad, then audio (the cheapest first). It records each result the moment it is known, and gives each quick_check its share of what is left until 540 s after it serves (`FIRST_DEADLINE_S`): at most 240 s (`FIRST_BUDGET_S`), at least 30 s. Later rounds give 90 s. So even when every check is slow, each file has a verdict or a skip inside the 10 min. An older leader's results still in the record are waited past, never judged (2026-11-15: the old leader's "corrupt" failed a deploy in 0 s while the new leader's first check passed). |
 
 #### A drifted check copy (2026-11-15)
 
@@ -5610,12 +5630,14 @@ A takeover never used this copy: `/data` is the task's own (only `/data/dvr` is 
 from S3 into `/data/standby`, and the takeover stops them only once they reached the released position (nothing left
 to apply), refuses one that didn't exit 0 and quick_checks what it promotes.
 
-**A red replica check that may be spurious.** The deploy check allows 10 min from the end of the ECS step. The
+**A red replica check that may be spurious.** The deploy check allows 10 min from its own start, just
+after the deploy run ends. The
 leader's followers start 3 min after it serves and restore one at a time, so if the first restore of `cad.sqlite`
 takes longer than ~8 min (a big file, slow S3), the check times out with "not verified within 10 min … hasn't verified
 cad yet" although nothing is wrong. That message is not a failure of the replica. Look at Settings > Station > Health
-> Replicas: `ok` for all three with a time after the deploy settles it. Don't re-run the deploy job for this: GitHub
-re-runs the whole job, which deploys again. To have the check itself say so, run it by hand with AWS credentials that
+> Replicas: `ok` for all three with a time after the deploy settles it. "Re-run failed jobs" on
+that `deploy checks` run checks again and deploys nothing (never re-run the `deploy` run for this: that deploys again).
+Or run the check by hand with AWS credentials that
 may read the record: `python3 tools/deploy_check.py replicas --build <sha>`. A message naming a file as **corrupt** or
 **not verifiable** is never a timeout: treat it as real.
 
