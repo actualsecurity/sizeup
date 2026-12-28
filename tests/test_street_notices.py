@@ -190,11 +190,11 @@ def up(rig, n):
     return n in rig.cad.notices.up()
 
 
-@pytest.mark.parametrize("words", ["ROAD REOPENED", "ROAD OPEN", "ROAD BACK OPEN", "SAMPLE RD IS NOW OPEN"])
-@pytest.mark.parametrize("where", ["SAMPLE RD PORT_CHESTER"])
-def test_the_county_says_the_road_is_open(rig, words, where):
+@pytest.mark.parametrize("words", ["ROAD REOPENED", "REOPENED", "ROAD RE-OPENED", "BACK OPEN", "ROAD BACK OPEN",
+                                   "ROAD IS NOW OPEN", "SAMPLE RD IS NOW OPEN", "ROAD OPEN", "~ROAD OPEN."])
+def test_the_county_says_the_road_is_open(rig, words):
     n = county_road(rig)
-    put(rig, "N2", where, typ="NOTIF/FIRE", comments=(words,))
+    put(rig, "N2", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(words,))
     assert not up(rig, n) and rig.cad.store.incident(n)["status"] not in ("queued", "pending", "active")
 
 
@@ -207,7 +207,13 @@ def test_said_on_the_closure_itself(rig):
 
 @pytest.mark.parametrize("words", ["ROAD TO BE REOPENED AT 1800", "ROAD NOT REOPENED", "ROAD NOT OPEN", "IS THE ROAD OPEN?",
                                    "ROAD WILL BE OPEN BY 1800", "ROAD OPEN ONE LANE ONLY", "ONE LANE OF THE ROAD OPEN",
-                                   "ROAD OPEN TO LOCAL TRAFFIC", "ALARM BACK ONLINE", "HYDRANT OPEN"])
+                                   "ROAD OPEN TO LOCAL TRAFFIC", "ALARM BACK ONLINE", "HYDRANT OPEN",
+                                   "ROAD OPEN AT 1800", "ETA ROAD OPEN 1800", "ROAD REOPENED AT 1800", "ROAD REOPENED BY 1800",
+                                   "EXPECT ROAD REOPENED", "ROAD REOPENED UNTIL 1800", "ALL OTHER ROADS OPEN",
+                                   "ALL OTHER ROADS REOPENED", "KEEPING ONE ROAD OPEN", "ROAD OPEN WITH ALTERNATING TRAFFIC",
+                                   "ROAD REOPENED, ALTERNATING TRAFFIC", "ROAD OPEN, LOCAL TRAFFIC ONLY",
+                                   "ROAD REOPENED PARTIALLY", "ROAD REOPENED, DETOUR REMOVED AT MODEL ST",
+                                   "ROAD CLOSED UNTIL 1800. EXAMPLE ST IS OPEN", "EXAMPLE ST OPEN", "STORE REOPENED"])
 def test_words_that_do_not_open_it(rig, words):
     n = county_road(rig)
     put(rig, "N2", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(words,))
@@ -228,3 +234,56 @@ def test_an_open_road_ends_no_other_kind(rig):
     m, _ = closure(rig, "Sample Rd" + PC, kind="UTILITY")
     put(rig, "N2", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=("ROAD REOPENED",))
     assert up(rig, m) and up(rig, n)
+
+
+@pytest.mark.parametrize("words", ["SAMPLE RD CLOSED UNTIL {t}, MODEL ST OPEN AS DETOUR",
+                                   "ROAD CLOSED UNTIL {t}. EXAMPLE ST IS OPEN", "ROAD CLOSED UNTIL {t}, ALL OTHER ROADS OPEN"])
+def test_a_closure_naming_an_open_road_is_a_closure_with_its_time(rig, words):
+    until, hhmm = later(rig, 3)
+    n = put(rig, location="SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(words.format(t=hhmm),))
+    county_close(rig)
+    assert up(rig, n) and rig.cad.store.incident(n)["until_at"] == until
+
+
+@pytest.mark.parametrize("words", ["CLOSED AGAIN UNTIL {t}", "CLOSURE EXTENDED UNTIL {t}"])
+def test_closed_again_after_a_reopening(rig, words):
+    n = put(rig, location="SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(f"ROAD CLOSED UNTIL {later(rig, 2)[1]}",))
+    say(rig, "ROAD REOPENED")
+    until, hhmm = later(rig, 4)
+    say(rig, words.format(t=hhmm))
+    assert up(rig, n) and rig.cad.store.incident(n)["until_at"] == until
+
+
+BLOCK = "SAMPLE RD BETWEEN EXAMPLE AVE AND MODEL ST PORT_CHESTER"
+
+
+@pytest.mark.parametrize("closed, opened, ends", [
+    (BLOCK, "SAMPLE RD BETWEEN MODEL ST AND EXAMPLE AVE PORT_CHESTER", True),
+    (BLOCK, "SAMPLE RD PORT_CHESTER", True),
+    (BLOCK, "SAMPLE RD BETWEEN EXAMPLE AVE AND OTHER ST PORT_CHESTER", False),
+    (BLOCK, "SAMPLE RD & EXAMPLE AVE PORT_CHESTER", False),
+    ("SAMPLE RD PORT_CHESTER", BLOCK, False),
+    ("SAMPLE RD PORT_CHESTER", "SAMPLE RD & EXAMPLE AVE PORT_CHESTER", False),
+    ("SAMPLE RD & EXAMPLE AVE PORT_CHESTER", "EXAMPLE AVE & SAMPLE RD PORT_CHESTER", True)])
+def test_only_the_same_block_or_the_whole_street_opens_it(rig, closed, opened, ends):
+    n = county_road(rig, street=closed)
+    put(rig, "N2", opened, typ="NOTIF/FIRE", comments=("ROAD REOPENED",))
+    assert up(rig, n) is not ends
+
+
+@pytest.mark.parametrize("closed, opened, ends", [
+    ({}, {"cross_street": "Example Ave"}, False),
+    ({"cross_street": "Example Ave & Model St"}, {"cross_street": "Model St & Example Ave"}, True),
+    ({"cross_street": "Example Ave & Model St"}, {"cross_street": "Example Ave & Other St"}, False),
+    ({"cross_street": "Example Ave & Model St"}, {}, True)])
+def test_the_cross_streets_say_which_block_is_open(closed, opened, ends):
+    row = {"address": "Sample Rd" + PC, "address_raw": "SAMPLE RD PORT_CHESTER"}
+    assert streetnotices.opens(dict(row, **opened), dict(row, **closed)) is ends
+
+
+@pytest.mark.parametrize("a, b, same", [("US 9", "NY 9", False), ("US Route 9", "NYS Route 9", False),
+                                        ("Route 9", "US 9", True), ("Route 9", "NY 9", True), ("Rt 9", "SR 9", True),
+                                        ("NY 9", "NYS 9", True)])
+def test_a_us_road_is_not_the_state_road_of_that_number(rig, a, b, same):
+    n, _ = closure(rig, a + PC)
+    assert bool(told(rig, call(rig, "40 " + b + PC))) is same
