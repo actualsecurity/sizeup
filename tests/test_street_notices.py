@@ -210,7 +210,8 @@ def test_said_on_the_closure_itself(rig):
                                    "ROAD OPEN TO LOCAL TRAFFIC", "ALARM BACK ONLINE", "HYDRANT OPEN",
                                    "ROAD OPEN AT 1800", "ETA ROAD OPEN 1800", "ROAD REOPENED AT 1800", "ROAD REOPENED BY 1800",
                                    "EXPECT ROAD REOPENED", "ROAD REOPENED UNTIL 1800", "ALL OTHER ROADS OPEN",
-                                   "ALL OTHER ROADS REOPENED", "KEEPING ONE ROAD OPEN", "ROAD OPEN WITH ALTERNATING TRAFFIC",
+                                   "ALL OTHER ROADS REOPENED", "IS THE ROAD REOPENED", "UNABLE TO GET ROAD REOPENED",
+                                   "PD ASKING ROAD REOPENED", "KEEPING ONE ROAD OPEN", "ROAD OPEN WITH ALTERNATING TRAFFIC",
                                    "ROAD REOPENED, ALTERNATING TRAFFIC", "ROAD OPEN, LOCAL TRAFFIC ONLY",
                                    "ROAD REOPENED PARTIALLY", "ROAD REOPENED, DETOUR REMOVED AT MODEL ST",
                                    "ROAD CLOSED UNTIL 1800. EXAMPLE ST IS OPEN", "EXAMPLE ST OPEN", "STORE REOPENED"])
