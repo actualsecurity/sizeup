@@ -308,6 +308,11 @@ class AuthService:
         d = self.db.device(device_id)
         return bool(d and d["active"] and self.clock() <= d["ends_at"] and self._person_of(d))
 
+    def app_version(self, device_id: str) -> str:
+        """The app's version as its sign-in last said it, "": not known (kept with alert times, #1431)."""
+        d = self.db.device(device_id)
+        return d["app_version"] if d else ""
+
     def session_live(self, device_id: str) -> bool:
         """Is it still signed in: can it still refresh (the push sender asks)? No hook fires when a session runs out,
         so it is asked at each send."""
