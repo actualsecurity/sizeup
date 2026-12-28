@@ -21,11 +21,13 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from sizeup import hoselay
 from sizeup.cad import preplan
 from sizeup.cad.hydrants import DOWN, metres
 from sizeup.cad.hydrants import LAYER as HYDRANTS
+from sizeup.cad.ownbuildings import own_id
 from sizeup.cad.routes import street_of
 from sizeup.gis import contains
 from sizeup.logerr import kind as errkind
@@ -165,6 +167,31 @@ class Surroundings:
                 raise
             county = None
         return county if ours is None else _with_ours(county, ours)
+
+    def county_only(self, inc: dict) -> dict | None:
+        """The county's record of the building, none of ours over it, for a page that shows ours apart (sitepage.py).
+        None: it has none, or what is at the point is another building than ours. Never "nearest" for our own outline."""
+        lat, lon, gis = inc.get("lat"), inc.get("lon"), self._cad.gis
+        try:
+            if lat is None or lon is None or not _loaded(gis, preplan.LAYER):
+                return None
+            roll = _loaded(gis, preplan.PARCELS)
+        except Loading:
+            return None
+        theirs = SimpleNamespace(layers=gis.layers, features_in=getattr(gis, "county_in", gis.features_in))
+        key = ("county", lat, lon, gis.status[preplan.LAYER]["rev"], gis.status[preplan.PARCELS]["rev"] if roll else None)
+        county = self._keep(key, lambda: self._records(theirs, lat, lon, roll))
+        if county is None:
+            return None
+        ours = self._ours(inc)
+        if ours is None:                               # nothing recorded on ours: which outline the point is in
+            at = preplan.footprint(gis, lat, lon)
+            if at is None or at["how"] != "inside" or own_id(at["ref"]) is None:
+                return county
+            ours = {"ref": at["ref"], "outline": True, "inside": True}
+        if county["ref"] in self._cad.own_buildings.bases(ours["ref"]):
+            return dict(county, at_point=county["at_point"] or ours["inside"])
+        return None if ours["outline"] or not county["at_point"] else county
 
     def _ours(self, inc: dict) -> dict | None:
         """Read on every ask, never kept with the county's part: an edit shows at once."""

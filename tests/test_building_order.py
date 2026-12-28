@@ -419,3 +419,29 @@ def test_every_item_is_drawn_once_when_all_are_another_addresss(browser, quiet):
         drawn = texts(pg, root)
         assert {t: drawn.count(t) for t in sent} == {t: 1 for t in sent}, root
     assert pg.errors == []
+
+
+# the county's record is the county's own -----------------------------------------------------------------------------
+
+def test_the_county_record_is_the_countys_own_values(browser, quiet):
+    ours = next(b for b in quiet.ours() if b["addresses"][0].startswith("104"))
+    quiet.act("edit", id=ours["id"], version=ours["version"], height_ft=44)
+    cad = quiet.cad
+    county = cad.surroundings.county_only(cad.store.incident(quiet.call["id"]))
+    assert county and county["height_ft"] == 30 and county["at_point"], county
+    pg = open_page(browser, quiet, height=1500)
+    open_call(pg, quiet, ADDRESS)
+    pg.wait_for_selector("#d-building >> text=County record")
+    said = texts(pg, "#d-building")
+    assert "Height 44 ft" in said and "Height 30 ft" in said and "Nearest building" not in said and pg.errors == []
+
+
+def test_our_own_outline_has_no_county_record(quiet):
+    cad = quiet.cad
+    north = lat_of(130)                                    # no county footprint anywhere near
+    ring = [[LON + a, north + b] for a, b in ((-4e-5, -3e-5), (4e-5, -3e-5), (4e-5, 3e-5), (-4e-5, 3e-5), (-4e-5, -3e-5))]
+    quiet.act("add", geometry={"type": "Polygon", "coordinates": [ring]}, name="Shed", height_ft=12,
+              addresses=["130 Example Ave"])
+    row = {"id": None, "bldg_key": "", "lat": north, "lon": LON}
+    assert cad.surroundings.county_only(row) is None
+    assert cad.surroundings.building(row)["height_ft"] == 12

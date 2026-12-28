@@ -648,6 +648,11 @@ class OwnBuildings:
             return None
         return footprint(SimpleNamespace(layers=g.layers, features_in=g.county_in), lat, lon, near_m)
 
+    def bases(self, ref: str | None) -> set[str]:
+        """The county's footprints a building of ours was made from, as stored() writes them; empty: drawn by us."""
+        rec = self.snap().records.get(own_id(ref)) if own_id(ref) is not None else None
+        return {_short(b["ref"]) for b in rec["base"]} if rec else set()
+
     def stored(self, ref: str | None, lat, lon) -> str | None:
         """What a row is written with: never a ref of ours (see ref_of)."""
         bid = own_id(ref)

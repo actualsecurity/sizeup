@@ -37,7 +37,7 @@ def read(cad, q: dict) -> dict:
 
     history = part("history", lambda: cad.addrs.past(row, before=False)) if past else None
     return {"own": part("our record", lambda: cad.own_buildings.facts(row)),
-            "county": part("county record", lambda: cad.around.building(row)),
+            "county": part("county record", lambda: cad.surroundings.county_only(row)),
             "notices": [n for n in part("notices", lambda: cad.notices.at_place(row), []) if n["incident_id"] != row["id"]],
             "history": history and history | {"key": {"bldg_key": row["bldg_key"], "addr_how": row.get("addr_how", ""),
                                                       "addr_label": row.get("addr_label", "")}}}
