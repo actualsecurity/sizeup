@@ -1593,7 +1593,7 @@ class AutoDispatch:
         u = self.store.unit(h["unit_id"])
         if u["response"] != "fire":
             return
-        on = u["incident_id"]
+        on, back = u["incident_id"], []
         was_assumed = bool(u.get("assumed"))
         if on is not None and was_assumed and h["intent"] in ("enroute", "onscene", "staging"):
             # assumed there (fulldept.py): with another call just opened it may be going to that one. Not tied to the
@@ -1610,7 +1610,8 @@ class AutoDispatch:
             if not self._own_rig(h, u):
                 return                                   # only that unit's own identified rig saying it: never 60 Control
                                                          # sending it, a radio nobody named, or another rig (#163, L1)
-            cands = self._just_opened()
+            back = self.store.app_taken_off(u["id"], h["heard_at"])
+            cands = self._just_opened() or back          # (or the call automation took it off, the app's unit)
             if len(cands) != 1 or not self.tracked(cands[0]):
                 return                                   # none, or which? (any open call counts, tracked or not)
             iid = cands[0]
@@ -1618,7 +1619,7 @@ class AutoDispatch:
                 return                                   # a notification (non-emergency): never put on by itself
         if self.store.incident(iid)["status"] not in ("pending", "active"):
             return
-        if on is None and not self.store.full_dropped(iid, u["id"]) and self.store.one(
+        if on is None and iid not in back and not self.store.full_dropped(iid, u["id"]) and self.store.one(
                 f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND NOT {app_left('a')}",
                 (iid, u["id"])):
             return                                       # it was on this one and cleared: a person puts it back

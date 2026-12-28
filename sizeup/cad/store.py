@@ -1447,6 +1447,22 @@ class Store:
         db.execute(f"INSERT OR IGNORE INTO app_left (assignment_id) SELECT a.id FROM assignments a WHERE a.id = ? AND "
                    f"{app_only('a')}", (aid,))
 
+    def app_put_since(self, uid: int, at: float) -> bool:
+        """The app alone has this unit on a call it put it on after `at`."""
+        return self.one(f"SELECT 1 AS x FROM assignments a JOIN app_units p ON p.assignment_id = a.id WHERE a.unit_id = ? "
+                        f"AND a.cleared_at IS NULL AND p.added_at > ? AND {app_only('a')}", (uid, at)) is not None
+
+    def app_taken_off(self, uid: int, at: float) -> list[int]:
+        """The open calls automation took this unit off before `at`, where its last time was one the app put it on,
+        and it has gone to no call since (no en route or on location time): its own "responding" puts it back there
+        (not after a person's take-off: the caller's manual_edits)."""
+        return [r["iid"] for r in self.q(
+            "SELECT a.incident_id AS iid FROM assignments a JOIN app_units p ON p.assignment_id = a.id JOIN incidents i "
+            "ON i.id = a.incident_id WHERE a.unit_id = ? AND a.cleared_at < ? AND i.status IN ('pending', 'active') "
+            "AND a.id = (SELECT MAX(b.id) FROM assignments b WHERE b.unit_id = a.unit_id AND b.incident_id = "
+            "a.incident_id) AND NOT EXISTS (SELECT 1 FROM assignments c WHERE c.unit_id = a.unit_id AND c.id > a.id "
+            "AND (c.enroute_at IS NOT NULL OR c.onscene_at IS NOT NULL))", (uid, at))]
+
     def app_heard(self, iid: int, uid: int) -> None:
         """The county or the radio has a status of this unit on the call: a unit the app put there is confirmed."""
         r = self.one("SELECT a.id FROM assignments a JOIN app_units p ON p.assignment_id = a.id WHERE a.incident_id = ? "
@@ -2227,6 +2243,7 @@ class Store:
                         "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,)).fetchall()
         left = self._left_on(db, iid)
         for a in on:
+            self._app_leaves(db, a["id"])            # (one only the app put there: never on it, if it is reopened)
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
         for r in [dict(a, id=a["unit_id"]) for a in on] + [dict(u) for u in left]:
             if L.placeholder(r["name"]):                 # back in quarters once on no other call
@@ -2518,8 +2535,9 @@ class Store:
                 if a is not None:
                     db.execute(f"UPDATE full_rigs SET off = 'moved' WHERE assignment_id IN (SELECT a.id FROM assignments a "
                                f"WHERE a.id = ? AND {assumed('a')})", (a["id"],))
-                    if app is not None:
+                    if by != PERSON:                       # (a move by automation: it may come back)
                         self._app_leaves(db, a["id"])
+                    if app is not None:
                         app.setdefault("cleared", []).append(a["id"])
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
                     if was is None:
@@ -2613,8 +2631,9 @@ class Store:
                             (a["id"], json.dumps(app.get("moving") or []))).fetchone():
             app["number"] = a["number"] or f"#{a['incident_id']}"
             return "busy"
-        for r in db.execute("SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "
-                            "WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NOT NULL", (iid, uid)):
+        for r in db.execute(f"SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "
+                            f"WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NOT NULL AND NOT "
+                            f"{app_left('a')}", (iid, uid)):
             if r["id"] not in app["ours"] and not r["off"]:      # a person, the radio or the county took it off
                 return "removed"
         return None

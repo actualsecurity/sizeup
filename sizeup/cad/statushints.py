@@ -791,7 +791,13 @@ class StatusHints:
             return None
         L = self._lists()
         cur, cur_role = u["status"], L.role(u["status"])
-        since = self.store.said_at(u["id"], u["status_at"])      # (an app write never outranks the radio)
+        # an app write never outranks the radio: for a status with a time of its own. Free words are judged against
+        # the app's write too, and nothing said "on location" before the call was opened is that call's
+        opened = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (u["incident_id"],))
+        timed = f.intent == "enroute" or (f.intent == "onscene" and (opened is None or t["start"] >= opened["created_at"]))
+        since = self.store.said_at(u["id"], u["status_at"]) if timed else u["status_at"]
+        if f.intent in ("free", "quarters") and self.store.app_put_since(u["id"], t["start"]):
+            return None                            # said before the app put it on: not about this call
         # shown already only on the app's word, with no time on the assignment: the radio's is still news
         col = {"enroute": "enroute_at", "onscene": "onscene_at"}.get(L.role(status))
         untimed = since != u["status_at"] and u["incident_id"] is not None and col is not None and u[col] is None
@@ -839,11 +845,12 @@ class StatusHints:
     def sweep(self, now: float | None = None) -> None:
         """Pending suggestions past their time (expired) or whose unit's status changed since (stale): ended."""
         now = self.store.clock() if now is None else now
-        rows = self.store.q("SELECT h.id, h.expires_at, h.created_at, h.unit_id, u.status_at FROM status_hints h JOIN units u ON u.id = h.unit_id "
+        rows = self.store.q("SELECT h.id, h.expires_at, h.created_at, h.unit_id, h.intent, u.status_at FROM status_hints h JOIN units u ON u.id = h.unit_id "
                             "WHERE h.outcome = 'pending'")
         gone = [(("expired" if r["expires_at"] <= now else "stale"), r["id"]) for r in rows
                 if r["expires_at"] <= now or (r["status_at"] > r["created_at"]
-                                             and self.store.said_at(r["unit_id"], r["status_at"]) > r["created_at"])]
+                                             and (r["intent"] not in ("enroute", "onscene")
+                                                  or self.store.said_at(r["unit_id"], r["status_at"]) > r["created_at"]))]
         if gone:
             with self.store.tx() as db:
                 db.executemany("UPDATE status_hints SET outcome = ?, decided_at = ? WHERE id = ? AND outcome = 'pending'",

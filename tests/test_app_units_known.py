@@ -271,3 +271,227 @@ def test_an_app_write_is_not_a_persons_work_and_times_nothing(tmp_path):
     assert not rig.cad.store.q("SELECT * FROM manual_edits WHERE incident_id = ?", (inc["id"],))
     [a] = hub.rows()
     assert a["dispatched_at"] is a["enroute_at"] is a["onscene_at"] is None
+
+
+# -- words said before the tap, heard after it (the review of #1424) -----------------------------------------------
+
+
+@pytest.mark.parametrize("words", ["2391 returning", "2391 available", "2391 in quarters"])
+def test_free_words_said_before_the_tap_never_take_the_car_off_the_new_call(tmp_path, words):
+    rig, hub, inc = start(tmp_path)
+    rig.clock.t += 10
+
+    def tap():
+        rig.clock.t += 3
+        hub.answer(inc)
+    heard(rig, "307-i-call_i-t0", words, before=tap)
+    assert hub.on(inc) and rig.status(CAR) == "RS"
+    heard(rig, "307-j-call_j-t0", "2391 on location")
+    assert hub.on(inc)["onscene_at"] is not None
+
+
+def test_a_late_returning_never_takes_off_the_rig_a_phone_put_on(tmp_path):
+    rig, hub, inc = start(tmp_path)
+
+    def tap():
+        rig.clock.t += 3
+        hub.answer(inc, to="station", unit=RIG)
+        hub.house()
+        assert hub.on(inc, RIG)
+    heard(rig, "307-k-call_k-t0", "Engine 60 returning", unit=RIG, before=tap)
+    assert hub.on(inc, RIG)
+
+
+def test_a_suggestion_to_free_it_made_before_the_tap_is_dropped_by_the_tap(tmp_path):
+    rig, hub, inc = start(tmp_path, mode="pcfd")
+    rig.cad.unit_status(rig.uid(CAR), {"status": "OL", "operator": "Lt. Test"})
+    rig.cad.unit_status(rig.uid(CAR), {"status": "AV", "operator": "Lt. Test"})
+    rig.cad.store.db.execute("UPDATE units SET status = 'RS' WHERE id = ?", (rig.uid(CAR),))
+    rig.clock.t += 5
+    heard(rig, "307-l-call_l-t0", "2391 returning")
+    assert rig.cad.hints.active()
+    rig.clock.t += 3
+    hub.answer(inc)
+    rig.cad.hints.sweep()
+    assert hub.on(inc) is None or not rig.cad.hints.active()
+
+
+def county_moves_it(rig, hub, inc):
+    """The county lists the car on another call by mistake, then takes it off there; that call ends."""
+    rig.clock.t += 60
+    other = {"type": "ALARM/COMM", "location": "88 Invented Avenue"}
+    rig.feed.put("B2", **other, units=(CAR,), times={"dispatched": rig.clock.t})
+    rig.poll()
+    second = rig.iid("B2")
+    assert hub.on(inc) is None and hub.on({"id": second})
+    rig.clock.t += 60
+    rig.feed.put("B2", **other, units=("L31",), times={"dispatched": rig.clock.t})
+    rig.poll()
+    wait(rig, 120)
+    assert hub.on({"id": second}) is None
+    rig.cad.close(second, {"disposition": rig.cad.store.lists.disposition_codes[0], "operator": "Lt. Test"})
+
+
+def test_the_county_lists_it_back_after_moving_it_by_mistake(tmp_path):
+    rig, hub, inc = start(tmp_path)
+    hub.answer(inc)
+    county_moves_it(rig, hub, inc)
+    rig.clock.t += 30
+    rig.change_(units=("R40", CAR))
+    assert hub.on(inc)
+    rig.clock.t += 30
+    heard(rig, "307-m-call_m-t0", "2391 on location")
+    assert hub.on(inc)["onscene_at"] is not None
+
+
+# -- said before the call was opened -------------------------------------------------------------------------------
+
+
+def said_before_the_call(tmp_path, words, county_lists=(), tap=False):
+    rig = R(tmp_path)
+    rig.cad.auto.set_mode("60control", "x")
+    hub = Hub(tmp_path, rig.cad, rig.clock)
+    hub.yes()
+    made = {}
+
+    def opened():
+        rig.clock.t += 30
+        rig.county(units=("R40", *county_lists), kind="ALARM/COMM")
+        made.update(id=rig.iid())
+        if tap:
+            rig.clock.t += 3
+            hub.answer(made)
+    rig.clock.t += 60
+    t = heard(rig, "307-n-call_n-t0", words, before=opened)
+    return rig, hub, made, t
+
+
+def test_on_location_said_before_the_call_gives_it_no_on_scene_time(tmp_path):
+    rig, hub, inc, _ = said_before_the_call(tmp_path, "2391 on location", tap=True)
+    assert hub.on(inc)["onscene_at"] is None and rig.status(CAR) == "RS"
+
+
+@pytest.mark.parametrize("tap", [False, True])
+def test_responding_said_a_little_before_the_call_is_kept_as_before(tmp_path, tap):
+    """As main has it for a unit on no call: put on, en route at the time heard."""
+    rig, hub, inc, t = said_before_the_call(tmp_path, "2391 responding", tap=tap)
+    assert hub.on(inc)["enroute_at"] == t
+
+
+def test_the_countys_listing_stands_over_words_said_before_it(tmp_path):
+    """As main: the county put it on after the words, so they change nothing."""
+    rig, hub, inc, _ = said_before_the_call(tmp_path, "2391 responding", county_lists=(CAR,))
+    assert hub.on(inc)["enroute_at"] is None and rig.status(CAR) == "DP"
+
+
+# -- taken off or moved by automation: what brings it back ---------------------------------------------------------
+
+
+SAYS = {CAR: "2391", RIG: "Engine 60"}
+
+
+def tap(hub, inc, unit):
+    """Their own answer that puts the unit on: a chief's car to the scene, a rig picked at the firehouse."""
+    if unit == CAR:
+        hub.answer(inc)
+    else:
+        hub.answer(inc, to="station", unit=unit)
+        hub.house()
+
+
+def with_rig(hub, inc, unit):
+    """"Responding with the rig", their phone at the firehouse."""
+    hub.r.scene = hub.f.following = True
+    hub.answer(inc, unit=unit)
+    hub.at(5)
+    hub.turn()
+
+
+def by_answer(rig, hub, inc, unit):
+    hub.answer(inc, status="not_coming")
+
+
+def by_apps_move(rig, hub, inc, unit):
+    """The same person goes "with the rig" to another call, which moves it, then takes that answer back."""
+    rig.clock.t += 60
+    rig.feed.put("B2", type="ALARM/COMM", location="88 Invented Avenue", units=("L31",), times={"dispatched": rig.clock.t})
+    rig.poll()
+    second = {"id": rig.iid("B2")}
+    hub.answer(second, unit=unit)
+    hub.turn()
+    assert hub.on(second, unit) and hub.on(inc, unit) is None
+    hub.answer(second, status="not_coming")
+    rig.cad.close(second["id"], {"disposition": rig.cad.store.lists.disposition_codes[0], "operator": "Lt. Test"})
+
+
+def by_county_move(rig, hub, inc, unit):
+    county_moves_it(rig, hub, inc)
+
+
+def by_radio_returning(rig, hub, inc, unit):
+    rig.clock.t += 60
+    heard(rig, "307-o-call_o-t0", f"{SAYS[unit]} returning", unit=unit)
+
+
+def by_county_in_service(rig, hub, inc, unit):
+    rig.clock.t += 60
+    rig.change_(units=("R40", unit), unit_times={unit: {"in_service": rig.clock.t}})
+
+
+def by_a_person(rig, hub, inc, unit):
+    rig.cad.unit_status(rig.uid(unit), {"status": "AV", "operator": "Lt. Test"})
+
+
+def radio_brings(rig, hub, inc, unit):
+    rig.clock.t += 1500                                     # no call just opened: the one it was taken off
+    heard(rig, "307-p-call_p-t0", f"{SAYS[unit]} responding", unit=unit)
+
+
+def county_brings(rig, hub, inc, unit):
+    rig.clock.t += 30
+    rig.change_(units=("R40", unit), unit_times={unit: {"dispatched": rig.clock.t}})
+
+
+def console_brings(rig, hub, inc, unit):
+    rig.mode("pcfd")                                      # (under 60 Control the console dispatches nothing)
+    rig.cad.dispatch(inc["id"], {"unit_ids": [rig.uid(unit)], "operator": "Lt. Test"})
+
+
+def answer_brings(rig, hub, inc, unit):
+    tap(hub, inc, unit)
+
+
+BRINGS = (radio_brings, county_brings, console_brings, answer_brings)
+# (what takes it off or moves it, the unit, whether each of BRINGS puts it back)
+TABLE = [
+    (by_answer, CAR, (True, True, True, True)),
+    (by_answer, RIG, (True, True, True, True)),
+    (by_apps_move, RIG, (True, True, True, True)),          # (a car is never moved by an answer: "busy")
+    (by_county_move, CAR, (True, True, True, True)),
+    (by_radio_returning, CAR, (True, True, True, False)),   # real news: a new answer alone does not (#1424)
+    (by_county_in_service, CAR, (True, True, True, False)),
+    (by_a_person, CAR, (False, True, True, False)),         # (the county sends it again: as main, for any rig)
+]
+
+
+@pytest.mark.parametrize("off,unit,brings,back", [(off, u, b, yes) for off, u, row in TABLE for b, yes in zip(BRINGS, row)],
+                         ids=lambda x: getattr(x, "__name__", str(x)))
+def test_what_brings_it_back(tmp_path, off, unit, brings, back):
+    rig, hub, inc = start(tmp_path)
+    (with_rig if off is by_apps_move else tap)(hub, inc, unit)        # (only a rig taken "with the rig" is moved)
+    assert hub.on(inc, unit)
+    off(rig, hub, inc, unit)
+    assert hub.on(inc, unit) is None
+    brings(rig, hub, inc, unit)
+    assert (hub.on(inc, unit) is not None) is back
+
+
+@pytest.mark.parametrize("brings", BRINGS, ids=lambda x: x.__name__)
+def test_one_only_the_app_had_on_a_call_closed_and_reopened_comes_back(tmp_path, brings):
+    rig, hub, inc = start(tmp_path)
+    hub.answer(inc)
+    rig.cad.close(inc["id"], {"disposition": rig.cad.store.lists.disposition_codes[0], "operator": "Lt. Test"})
+    assert hub.on(inc) is None
+    rig.cad.reopen(inc["id"], {"operator": "Lt. Test"})
+    brings(rig, hub, inc, CAR)
+    assert hub.on(inc)
