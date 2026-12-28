@@ -234,6 +234,16 @@ def open_page(browser, site, email=JORDAN, width=1600, height=1000, path="/cad")
     return pg
 
 
+def settled(pg, site):
+    """The store's rev once what the start and the page set going has written (#1496): the same for a second."""
+    for _ in range(30):
+        rev = site.cad.store.rev
+        pg.wait_for_timeout(1000)
+        if site.cad.store.rev == rev:
+            return rev
+    raise AssertionError("the store never came to rest")
+
+
 def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
     a = site.call()
     pg = open_page(browser, site)
@@ -241,7 +251,7 @@ def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
     pg.wait_for_selector("#coming:visible .empty")                   # nobody yet
     pg.wait_for_selector("#duty:visible .empty")
     assert pg.locator(".resp-line").count() == 0
-    rev = site.cad.store.rev
+    rev = settled(pg, site)
     site.answer(a, place="st1", rig=str(uid(site.cad, "E60")), eta_s=300)
     site.duty(place="st1")
     assert site.cad.store.rev == rev                                 # no push will bring these
