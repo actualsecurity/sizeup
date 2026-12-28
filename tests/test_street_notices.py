@@ -6,7 +6,7 @@ import pytest
 
 from sizeup.cad import streetnotices
 from tests.test_dispatch_modes import AutoRig
-from tests.test_notice_until import answers, by_hand, choose, county_close, hm, inc, later, put, tick
+from tests.test_notice_until import answers, by_hand, choose, county_close, hm, inc, later, put, say, tick
 
 pytestmark = pytest.mark.hand_dispatch_gate
 PC, RB = ", Port Chester", ", Rye Brook"
@@ -128,3 +128,103 @@ def test_a_town_the_stored_address_only_shows_is_not_taken():
     assert streetnotices.town(row) == ""
     assert streetnotices.town(dict(row, lat=1.0, geo_label="40 Sample Road, Rye Brook")) == streetnotices.town(
         {"address": "40 Sample Rd" + RB})
+
+
+@pytest.mark.parametrize("joined", ["and", "&", "/"])
+def test_a_block_written_between_with_any_joiner_is_its_own_street_alone(rig, joined):
+    closure(rig, f"Sample Rd between Example Ave {joined} Model St" + PC)
+    got = told(rig, call(rig, "40 Sample Rd" + PC))
+    assert [x["place"] for x in got] == ["Sample Rd between Example Ave and Model St"]
+    assert got[0]["title"].endswith(", Sample Rd between Example Ave and Model St")
+    assert told(rig, call(rig, "7 Model St" + PC, "C2")) == []
+
+
+@pytest.mark.parametrize("first, second", [(10, 1), (1, 10), (None, 2), (2, None)])
+def test_two_for_one_spot_the_later_end_is_said(rig, first, second):
+    made = {h: closure(rig, "Sample Rd" + PC, hours=h)[0] for h in (first, second)}
+    keep = max((first, second), key=lambda h: 0 if h is None else h)         # a given time over none (_lines)
+    assert [x["incident_id"] for x in told(rig, call(rig, "40 Sample Rd" + PC))] == [made[keep]]
+
+
+def test_two_of_one_kind_at_the_calls_building_are_one_line(rig):
+    closure(rig, "40 Sample Rd" + PC, hours=1)
+    n, _ = closure(rig, "40 Sample Rd" + PC, hours=5)
+    assert [(x["incident_id"], x["why"]) for x in told(rig, call(rig, "40 Sample Rd" + PC))] == [(n, "building")]
+
+
+def test_an_unsure_map_points_town_is_not_taken():
+    row = {"address": "40 Sample Rd", "address_raw": "40 SAMPLE RD", "geo_label": "40 Sample Road, Rye Brook"}
+    assert streetnotices.town(dict(row, geo_alts='[{"town": "Port Chester"}]')) == ""
+
+
+@pytest.mark.parametrize("where", ["Sample Rd & Example Ave", "Sample Rd", "40 Sample Rd"])
+def test_the_look_ups_have_it_at_a_crossing_and_a_bare_street(rig, where):
+    n, _ = closure(rig, "Sample Rd" + PC)
+    assert [x["incident_id"] for x in rig.cad.notices.at_address(where + PC)] == [n]
+    assert [x["incident_id"] for x in rig.cad.notices.at_place({"bldg_key": "", "address": where + PC})] == [n]
+
+
+def test_a_house_numbers_closure_takes_no_cross_street(rig):
+    n, _ = closure(rig, "40 Sample Rd" + PC)
+    rig.cad.update(n, {"cross_street": "Example Ave", "operator": "Lt. Test"})
+    assert [x["place"] for x in told(rig, call(rig, "44 Sample Rd" + PC))] == ["40 Sample Rd"]
+
+
+@pytest.mark.parametrize("a, b", [("Route 1", "US 1"), ("US Route 1", "Rt 1"), ("Rte 1", "Route 1")])
+def test_a_numbered_route_by_either_name(rig, a, b):
+    n, _ = closure(rig, a + PC)
+    assert [x["incident_id"] for x in told(rig, call(rig, "40 " + b + PC))] == [n]
+    assert told(rig, call(rig, "40 Route 2" + PC, "C2")) == []
+
+
+# -- "road reopened" ------------------------------------------------------------------------------------------------------
+
+def county_road(rig, eid="N1", street="SAMPLE RD PORT_CHESTER", hours=3):
+    n = put(rig, eid, street, typ="NOTIF/FIRE", comments=(f"ROAD CLOSED UNTIL {later(rig, hours)[1]}",))
+    county_close(rig, eid)
+    return n
+
+
+def up(rig, n):
+    tick(rig)
+    return n in rig.cad.notices.up()
+
+
+@pytest.mark.parametrize("words", ["ROAD REOPENED", "ROAD OPEN", "ROAD BACK OPEN", "SAMPLE RD IS NOW OPEN"])
+@pytest.mark.parametrize("where", ["SAMPLE RD PORT_CHESTER"])
+def test_the_county_says_the_road_is_open(rig, words, where):
+    n = county_road(rig)
+    put(rig, "N2", where, typ="NOTIF/FIRE", comments=(words,))
+    assert not up(rig, n) and rig.cad.store.incident(n)["status"] not in ("queued", "pending", "active")
+
+
+def test_said_on_the_closure_itself(rig):
+    n = put(rig, location="SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(f"ROAD CLOSED UNTIL {later(rig, 3)[1]}",))
+    assert up(rig, n)
+    say(rig, "ROAD REOPENED")
+    assert not up(rig, n)
+
+
+@pytest.mark.parametrize("words", ["ROAD TO BE REOPENED AT 1800", "ROAD NOT REOPENED", "ROAD NOT OPEN", "IS THE ROAD OPEN?",
+                                   "ROAD WILL BE OPEN BY 1800", "ROAD OPEN ONE LANE ONLY", "ONE LANE OF THE ROAD OPEN",
+                                   "ROAD OPEN TO LOCAL TRAFFIC", "ALARM BACK ONLINE", "HYDRANT OPEN"])
+def test_words_that_do_not_open_it(rig, words):
+    n = county_road(rig)
+    put(rig, "N2", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(words,))
+    assert up(rig, n)
+
+
+@pytest.mark.parametrize("where", ["SAMPLE RD RYE_BROOK", "EXAMPLE AVE PORT_CHESTER", "SAMPLE RD & EXAMPLE AVE PORT_CHESTER"])
+def test_another_town_street_or_crossing_opens_nothing(rig, where):
+    n = county_road(rig)
+    put(rig, "N2", where, typ="NOTIF/FIRE", comments=("ROAD REOPENED",))
+    assert up(rig, n)
+
+
+def test_an_open_road_ends_no_other_kind(rig):
+    n = put(rig, location="SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(f"WATER MAIN BREAK UNTIL {later(rig, 3)[1]}",))
+    say(rig, "ROAD OPEN")
+    assert up(rig, n)
+    m, _ = closure(rig, "Sample Rd" + PC, kind="UTILITY")
+    put(rig, "N2", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=("ROAD REOPENED",))
+    assert up(rig, m) and up(rig, n)

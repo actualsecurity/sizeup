@@ -29,7 +29,7 @@ STEP_M = 15.0        # a block's samples, none this near its ends (a route cross
 END_M = 10.0
 BLOCK_M = 1500.0     # a longer "block" is taken for a mistake
 PASSED_M = 25.0      # this far beyond the spot: passed
-FIELDS = ("address", "address_raw", "place_address", "cross_street", "lat", "lon", "geo_label")
+FIELDS = ("address", "address_raw", "place_address", "cross_street", "lat", "lon", "geo_label", "geo_alts")
 
 
 # -- where a notice is ------------------------------------------------------------------------------------------------
@@ -39,8 +39,7 @@ def parts(row) -> tuple[str, str, list[str]] | None:
     part = src.street_part(row.get("address") or "") or src.street_part(row.get("place_address") or "")
     if not part:
         return None
-    m = re.match(r"^(.*?)\s+between\s+(.+?)\s+and\s+(.+)$", part, re.I)
-    if m:
+    if m := streetnotices.BETWEEN.match(part):
         return "block", m.group(1), [m.group(2), m.group(3)]
     pieces = [p.strip() for p in src.INTERSECTION.split(part) if p.strip()]
     if len(pieces) > 1:
@@ -66,8 +65,8 @@ def streets_of(g) -> dict[str, list[int]]:
 def spot(g, streets: dict, row) -> list[tuple[float, float, float | None]] | None:
     """[(x, y, bearing or None)] on the graph: where the notice is; None when that isn't sure."""
     got = parts(row)
-    if got is None or row.get("lat") is None or row.get("lon") is None:
-        return None
+    if got is None or row.get("lat") is None or row.get("lon") is None or row.get("geo_alts") not in (None, "", "[]"):
+        return None                      # no map point, or one the geocoder wasn't sure of
     label = [p.strip() for p in (row.get("geo_label") or "").split(",")]
     there = src.TOWN_OF.get(tuple(re.findall(r"[a-z0-9]+", label[-1].lower()))) if len(label) > 1 else None
     if there and there != streetnotices.town(row):

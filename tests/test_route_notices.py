@@ -186,3 +186,36 @@ def test_with_no_console_the_sweep_looks(rig):
     c = rig.call(6, 1, "3 Delta Ave" + PC)
     tick(rig)
     assert [x["incident_id"] for x in inc(rig, c)["route_notices"]] == [n]
+
+
+def test_a_block_written_with_an_ampersand(rig):
+    n = rig.closed("Sample Rd between Alpha Ave & Cedar Ave" + PC, 2)
+    rig.fix("E60", 0)
+    assert rig.ahead(rig.call(6, 1, "3 Delta Ave" + PC)) == [(n, ["E60"])]
+
+
+def test_an_unsure_map_point_is_on_no_route(rig):
+    n = rig.closed("Sample Rd & Bravo Ave" + PC, 2)
+    rig.cad.store.update_incident(n, {"geo_alts": '[{"label": "Sample Road"}]'}, "Lt. Test")
+    rig.fix("E60", 0)
+    assert rig.ahead(rig.call(6, 1, "3 Delta Ave" + PC)) == []
+
+
+def test_two_for_one_spot_on_the_way_are_one_with_the_later_end(rig):
+    rig.closed("Sample Rd & Bravo Ave" + PC, 2, hours=1)
+    later_ = rig.closed("Sample Rd & Bravo Ave" + PC, 2, hours=9)
+    rig.fix("E60", 0)
+    assert rig.ahead(rig.call(6, 1, "3 Delta Ave" + PC)) == [(later_, ["E60"])]
+
+
+def test_one_the_street_line_stands_for_is_not_said_again_on_the_way(rig):
+    rig.closed("Sample Rd" + PC, 2, hours=1)
+    rig.closed("Sample Rd" + PC, 2, hours=9)
+    first = rig.closed("Sample Rd & Bravo Ave" + PC, 2, hours=1)
+    last = rig.closed("Sample Rd & Bravo Ave" + PC, 2, hours=9)
+    rig.fix("E60", 0)
+    c = rig.call(6, 0, "Sample Rd & Delta Ave" + PC)
+    rig.look()
+    got = inc(rig, c)
+    assert first not in [x["incident_id"] for x in got["place_notices"]]
+    assert last in [x["incident_id"] for x in got["place_notices"]] and "route_notices" not in got

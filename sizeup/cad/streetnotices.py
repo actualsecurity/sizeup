@@ -7,8 +7,11 @@ import re
 
 from sizeup.cad import sources as src
 
-BETWEEN = re.compile(r"^(.*?)\s+between\s+.+?\s+and\s+.+$", re.I)     # a block: its own street alone is closed
-FIELDS = ("address", "address_raw", "place_address", "geo_label", "cross_street")
+# a block, "A between B and C" ("&", "/"): its own street alone is closed
+BETWEEN = re.compile(r"^(.*?)\s+between\s+(.+?)(?:\s+and\s+|\s*[&/]\s*)(.+)$", re.I)
+# one numbered road by any of its names ("US 1", "Route 1", "Rt 1"); not "CT", a court
+ROUTE_WORDS = frozenset(("us", "rt", "rte", "ny", "nys", "sr"))
+FIELDS = ("address", "address_raw", "place_address", "geo_label", "cross_street", "geo_alts")
 
 
 def _texts(row) -> list[str]:
@@ -21,6 +24,14 @@ def _part(text: str) -> str:
     return m.group(1) if m else part
 
 
+def _road(st: tuple) -> tuple:
+    """A street (pre, suffix, name, post) with a numbered road's name said one way."""
+    number = [w for w in st[2] if w[0].isdigit()]
+    if len(number) == 1 and len(st[2]) > 1 and st[2] - set(number) <= ROUTE_WORDS:
+        return st[0], st[1], frozenset(("rt", number[0])), st[3]
+    return st
+
+
 def streets(row) -> set:
     """{(direction, suffix, name words, direction after)} of the streets a place is on; none for a place only."""
     out: set = set()
@@ -29,9 +40,9 @@ def streets(row) -> set:
         if k is None:
             continue
         if k[0] == "addr" and k[4]:
-            out.add(k[2:])
+            out.add(_road(k[2:]))
         elif k[0] == "x":
-            out |= set(k[1])
+            out |= {_road(x) for x in k[1]}
     return out
 
 
@@ -43,7 +54,8 @@ def town(row) -> str:
         t = src._town(text)
         if t:
             return t
-    for part in reversed((row.get("geo_label") or "").split(",")[1:]):
+    label = "" if row.get("geo_alts") not in (None, "", "[]") else row.get("geo_label") or ""   # unsure: no town
+    for part in reversed(label.split(",")[1:]):
         t = src.TOWN_OF.get(tuple(re.findall(r"[a-z0-9]+", part.lower())))
         if t:
             return t
@@ -55,6 +67,18 @@ def on(mine: tuple, theirs: tuple) -> bool:
     """(town, streets) twice: a street of one is a street of the other, in one town."""
     (town_a, a), (town_b, b) = mine, theirs
     return bool(town_a) and town_a == town_b and any(src._same_street(x, y, (town_a,)) for x in a for y in b)
+
+
+def opens(said, closed) -> bool:
+    """Words that the road is open, said at `said`, are about the closure at `closed`: the same town and street, said of
+    the whole street or of the very same spot (the same streets and house number)."""
+    mine, theirs = of(said), of(closed)
+    if not on(mine, theirs):
+        return False
+    parts = [src.street_part(src.match_address(r)) for r in (said, closed)]
+    bare = not BETWEEN.match(parts[0]) and (src.place_key(parts[0]) or ("", "x"))[:2] == ("addr", "")
+    number = [(src.place_key(_part(p)) or ("", ""))[:2] for p in parts]
+    return bare or (mine[1] == theirs[1] and number[0] == number[1])
 
 
 def of(row) -> tuple[str, set]:
@@ -69,11 +93,13 @@ def where(row) -> str:
     part = src.street_part(text)
     if not part:
         return ""
-    if BETWEEN.match(part):
-        return part
+    if m := BETWEEN.match(part):
+        return f"{m.group(1)} between {m.group(2)} and {m.group(3)}"
     pieces = [p.strip() for p in src.INTERSECTION.split(part) if p.strip()]
     if len(pieces) > 1:
         return " at ".join(pieces)
+    if re.match(r"\d+[a-z]?(-\d+[a-z]?)?\s", part, re.I):                  # a house: the nearest corner is not closed
+        return part
     cross = [p.strip() for p in src.INTERSECTION.split(src.street_part(row.get("cross_street") or "")) if p.strip()]
     if len(cross) > 1:
         return f"{part} between {cross[0]} and {cross[1]}"

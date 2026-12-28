@@ -2415,6 +2415,9 @@ made by hand. The county closes its event at once; the hub keeps the notice up.
   out when it is not known. A notice that can't be put on the map is on no route.
 - **Changes.** A rig's notice goes when it has passed it, is on location or is off the call, and does not come back by
   itself on the same trip. Only a changed list moves the event's `rev`, never a rig's movement alone.
+- **A sure place only.** A notice is on a route when its crossing, its block between two streets or its house number
+  is found on the road map by its own map point, in its town. A street with none of these, a notice with no map point
+  or one the geocoder was unsure of is on no route (it still shows on calls on its street).
 - **It informs only**: no route, recommendation or alert changes by it.
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.

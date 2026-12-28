@@ -1064,7 +1064,10 @@ class Cad:
             return
         now = self.clock()
         incs = self.store.q("SELECT * FROM incidents WHERE status IN ('queued', 'pending', 'active')")
-        self.map_slice(self.store.units(), incs, self._positions(now), now)
+        try:
+            self.map_slice(self.store.units(), incs, self._positions(now), now)
+        except Exception as e:  # noqa: BLE001 - never the sweep's other work
+            self.log(f"CAD: routes: {errkind(e)}")
 
     def _on_location(self, ids: list[int]) -> list[dict]:
         """Store.on_location with each rig's icon, re-read only when something changed."""
