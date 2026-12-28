@@ -240,11 +240,13 @@ function short(v) {
 // redraw (sKeep); a card that only reports (Push notifications) is updated in place, node by node (sMorph).
 
 const S_TEXTY = "input:not([type=file]):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=range]), textarea";
+// (and a select that waits for a button, data-pick: one saved as it changes is not held, a refusal puts it back)
+const S_HELD = `${S_TEXTY}, select[data-pick]`;
 // key -> field: its data-key; else its row's (data-row: a unit's or a list item's code), its label and which of them it
 // is in that row; with no row, its label and which of them it is in the section (n: how many of each there are).
 function sFields(root) {
   const out = new Map(), n = {};
-  for (const f of root.querySelectorAll(S_TEXTY)) {
+  for (const f of root.querySelectorAll(S_HELD)) {
     let k = f.dataset.key;
     if (!k) {
       const row = f.closest("[data-row]");
@@ -260,23 +262,20 @@ function sFields(root) {
   return out;
 }
 function sStamp(root) {            // what each field showed when it was drawn: differs = typed, not saved
-  for (const f of root.querySelectorAll(S_TEXTY)) if (f._base === undefined) f._base = f.value;
+  for (const f of root.querySelectorAll(S_HELD)) if (f._base === undefined) f._base = f.value;
 }
 function sKeep(root, build, text = true) {
   const sc = $("#settings .s-content"), page = document.scrollingElement;
   const top = sc ? sc.scrollTop : 0, ptop = page ? page.scrollTop : 0;
   const held = [];
-  let was = {};
-  if (text) {
-    const fields = sFields(root);
-    was = fields.n;
-    for (const [k, f] of fields) {
-      const on = f === document.activeElement;
-      if (!on && (f._base === undefined || f.value === f._base)) continue;
-      let a = null, b = null;
-      try { a = f.selectionStart; b = f.selectionEnd; } catch (e) { /* a number field has none */ }
-      held.push({ k, f, value: f.value, base: f._base, on, a, b });
-    }
+  const fields = sFields(root), was = fields.n;
+  for (const [k, f] of fields) {
+    if (!text && !f.dataset.pick) continue;        // (a pick not yet added is in no save: held over a fresh redraw too)
+    const on = f === document.activeElement;
+    if (!on && (f._base === undefined || f.value === f._base)) continue;
+    let a = null, b = null;
+    try { a = f.selectionStart; b = f.selectionEnd; } catch (e) { /* a number field has none */ }
+    held.push({ k, f, value: f.value, base: f._base, on, a, b });
   }
   build();
   if (held.length) {
@@ -288,7 +287,8 @@ function sKeep(root, build, text = true) {
       // are as many of them as before and it still shows what it showed: rows that came, went or moved are not guessed
       // at (the text is dropped rather than put in another row's field).
       if (!(f === h.f || f.dataset.key || f._rowed) && (was[f._label] !== now.n[f._label] || (h.base !== undefined && f.value !== h.base))) continue;
-      if (f !== h.f) { f._base = f.value; f.value = h.value; }
+      // (a pick no longer offered: the list's own first line, not a blank)
+      if (f !== h.f && (!f.options || [...f.options].some((o) => o.value === h.value))) { f._base = f.value; f.value = h.value; }
       if (h.on && document.activeElement !== f) {
         f.focus({ preventScroll: true });
         try { if (h.a !== null) f.setSelectionRange(h.a, h.b); } catch (e) { /* a number field */ }
@@ -2986,6 +2986,7 @@ function sCompanyRigs(p, co, send) {
   // (picked, then added by the button: some browsers fire change at every rig the arrow keys pass)
   const add = sSelect([["", "Add rig"], ...left.map((r) => [r, r])], "", null, `${co.name}: add rig`);
   add.dataset.key = key("", "add");
+  add.dataset.pick = "1";          // (kept over a redraw until "Add": the last save's may come after the next pick)
   const go = sBtn("Add", "", () => {
     const v = add.value;
     add.value = "";

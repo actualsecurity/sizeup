@@ -191,6 +191,32 @@ def test_a_companys_rigs_are_picked_and_ordered_in_settings(browser, site, width
     pg.context.close()
 
 
+def test_a_rig_picked_outlives_the_last_saves_redraw(browser, site):  # noqa: F811
+    for code in ("E99", "E98"):
+        post(site.cad, "units", action="add", code=code, unit={"kind": "engine"})
+    cid = titled(site)
+    pg = open_page(browser, site, email=CASEY, path="/cad#settings/app/users/titles")
+    add = pg.get_by_label("Example Engine Co.: add rig")
+    button = pg.get_by_role("button", name="Add rig to Example Engine Co.")
+    held = []
+    pg.route("**/api/cad/settings/profiles", lambda r: held.append((r, r.fetch())))     # (saved, its answer held)
+    add.select_option("E98")
+    button.click()
+    pg.wait_for_selector(".s-co-rigs .s-co-rig:text-is('E98')")       # drawn by the state's push, before the answer
+    add.select_option("E99")
+    pg.evaluate("window.before = document.querySelector('.s-co-rigs')")
+    route, answer = held.pop()
+    route.fulfill(response=answer)
+    pg.unroute("**/api/cad/settings/profiles")
+    pg.wait_for_function("document.querySelector('.s-co-rigs') !== window.before")      # the answer's redraw
+    assert add.input_value() == "E99"
+    button.click()
+    pg.wait_for_selector(".s-co-rigs .s-co-rig:text-is('E99')", timeout=10000)
+    assert rigs_stored(site, cid) == ["E98", "E99"]
+    assert pg.errors == []
+    pg.context.close()
+
+
 def rigs_stored(site, cid):  # noqa: F811
     return next(c for c in site.cad.settings.profile_lists()["companies"] if c["id"] == cid)["rigs"]
 
