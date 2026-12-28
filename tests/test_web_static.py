@@ -118,7 +118,7 @@ def test_every_post_the_scripts_make_is_in_the_permission_map():
 
 def test_every_admin_only_get_the_scripts_make_is_in_the_read_map():
     """The admin-only GETs (sizeup/cad/api.py ADMIN_READS, checked by CadApi.get and server.py's /api/cad/health): the push
-    topics (Settings > System), station health (Settings > Station > Health, #203) and the Search page's CSV (#403). A dispatcher or
+    topics (Settings > Platform > Alerts), station health (Settings > Station > Health, #203) and the Search page's CSV (#403). A dispatcher or
     viewer gets a 403."""
     scripts = "".join(js(n) for n in JS_FILES)
     for path, literal, script in (("/api/cad/notify", '"/api/cad/notify"', "settings.js"),

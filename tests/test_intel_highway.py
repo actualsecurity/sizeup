@@ -409,7 +409,7 @@ def test_the_models_own_hour_cap():
     assert len(b.asked) == 20                       # highway.json's model_hour_cap: the police lane's budget is apart
 
 
-# -- Settings > Intel and the hub (review) --------------------------------------------------------------------------
+# -- Settings > Platform > Alerts > Intel and the hub (review) --------------------------------------------------------------------------
 
 def test_the_admin_sets_the_highway_numbers_and_stt_high(tmp_path):
     from sizeup.cad.api import CadApi

@@ -492,7 +492,7 @@ class SqlEvents:
                 db.execute("DELETE FROM intel_hits WHERE traffic_id = ?", (tid,))
 
     def stats(self, since: float) -> dict:
-        """{rule id: {hits, events}} since then (Settings > Intel's table)."""
+        """{rule id: {hits, events}} since then (Settings > Platform > Alerts > Intel's table)."""
         out: dict = {}
         for r in self.store.q("SELECT rule_id, COUNT(*) AS hits, COUNT(DISTINCT event_id) AS events FROM intel_hits "
                               "WHERE at >= ? GROUP BY rule_id", (since,)):

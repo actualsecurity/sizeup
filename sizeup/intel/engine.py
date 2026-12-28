@@ -18,8 +18,8 @@
                           corrected text when there is one, #901's corr_text; its #747 late flag), feed()s it
     engine.tick(now)      expires events past their until, sends a due digest, forgets old windows
     engine.ruleset_hash()
-    engine.counts(now)    what it did with what it was handed, per pack (sizeup/intel/counters.py): Settings > System >
-                          Intel and Settings > Station > Health; one "intel: considered N, ..." log line an hour
+    engine.counts(now)    what it did with what it was handed, per pack (sizeup/intel/counters.py): Settings > Platform >
+                          Alerts > Intel and Settings > Station > Health; one "intel: considered N, ..." log line an hour
     engine.push_sources() (frozenset of source keys, revision): the sources intel could push from right now, for
                           speech-to-text's priority (see "Push sources" below); sizeup.intel.push_sources() without
                           the engine at hand
@@ -622,7 +622,7 @@ class IntelEngine:
 
     def airport_mode(self) -> str:
         """Who pushes HPN ATC's pre-alerts (#1070): "legacy" (sizeup/atc.py) | "intel" (the airport pack): Settings >
-        System > Intel's airport_prealerts, else [atc] prealerts (airport_default)."""
+        Platform > Alerts > Intel's airport_prealerts, else [atc] prealerts (airport_default)."""
         from sizeup.intel.airport import mode_of
         return mode_of((self.cfg.get("intel") or {}).get("airport_prealerts") or "", mode_of(self.airport_default))
 
@@ -2739,7 +2739,7 @@ class IntelEngine:
             return e
 
     def _squawk_push(self, pack, e: Event, now: float, changed: bool = False, ended: str = "", key: str = "") -> bool:
-        """The squawk's push: no policy hold but the kill switch (Settings > System > Intel > Push). True: the sink
+        """The squawk's push: no policy hold but the kill switch (Settings > Platform > Alerts > Intel > Push). True: the sink
         took it (queued for ntfy). key: its start's: a delivery that fails later pages the alarm (_delivery)."""
         from sizeup.intel import airport as air
         msg = air.squawk_message(e, pack.label, self.public_url, self.tz, changed=changed, ended=ended)

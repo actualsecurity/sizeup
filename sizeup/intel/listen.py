@@ -9,7 +9,7 @@ pre-alert (intel, and later the airport and 60 Control ones): a small interface.
     listen.status()                                                     # {configured, why, active}
 
 What goes in: the pre-alert's own transmissions, and every transmission on the same sources from before_s before its
-first to after_s after its last (Settings > System > Intel), oldest first, a short silence and a soft tick between two.
+first to after_s after its last (Settings > Platform > Alerts > Intel), oldest first, a short silence and a soft tick between two.
 Never a source that is only recorded or encrypted (tiers record / off / activity: there is no audio of an encrypted
 talkgroup anyway), never a row whose audio is gone.
 

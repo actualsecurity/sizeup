@@ -24,7 +24,7 @@ from sizeup.intel.events import MemoryEvents, SqlEvents
 from sizeup.intel.model import Event, Place
 from sizeup.intel.policy import Policy
 from tests.test_cad import make_cad
-from tests.test_roles import CASEY, JORDAN, VAL, call, people
+from tests.test_roles import AMY, CASEY, JORDAN, VAL, call, people
 
 KEY = "p25:mrrs:9211"                 # the police dispatch source key, as the pack's scope names it
 
@@ -694,6 +694,33 @@ def test_dismiss_is_a_dispatchers_and_feedback_anyones(rig):
     assert counts(cad)["incidents"] == 0
 
 
+def test_an_app_admin_keeps_every_intel_action_outside_the_settings_card(rig):
+    """The rules and settings moved to Platform (403 for an app admin); notes, aliases, done, the vote, dismiss, the
+    aircraft pick and the exports did not."""
+    cad, api = rig
+    [ev] = cad.intel.events.open_events()
+    assert get(api, "/api/cad/intel", who=AMY)[0] == 403
+    assert call(api, "/api/cad/settings/intel", {"action": "set", "key": "push", "value": False}, AMY)[0] == 403
+    assert cad.intel.policy.cfg["push"] is True
+    code, out = call(api, f"/api/cad/intel/{ev.id}/notes", {"text": "example note"}, JORDAN)
+    assert code == 200, out
+    [note] = get(api, f"/api/cad/intel/{ev.id}/notes", who=AMY)[1]["notes"]
+    for path, body in ((f"/api/cad/intel/notes/{note['id']}", {"text": "example note, edited"}),     # another's note
+                       (f"/api/cad/intel/notes/{note['id']}/done", {"done": "PR #1"}),
+                       (f"/api/cad/intel/{ev.id}/feedback", {"verdict": "useful"})):
+        code, out = call(api, path, body, AMY)
+        assert code == 200, (path, out)
+    for path in (f"/api/cad/intel/notes/{note['id']}/alias", f"/api/cad/intel/{ev.id}/aircraft"):
+        assert call(api, path, {}, AMY)[0] != 403, path                  # (nothing to alias or pick here: the op's own no)
+    for fmt in ("csv", "jsonl"):
+        assert api.get(f"/api/cad/intel/export.{fmt}", "", Identity(email=AMY))[0] == 200, fmt
+    assert call(api, f"/api/cad/intel/{ev.id}/dismiss", {}, AMY)[0] == 200
+    # ... and More info still gives an app admin the rule phrases
+    code, raw = api.get(f"/api/cad/prealerts/intel/{ev.id}", "", Identity(email=AMY))[:2]
+    out = json.loads(raw)
+    assert code == 200 and out["why"]["matched"] and not out["why"].get("phrases_hidden"), out["why"]
+
+
 def test_settings_change_modes_caps_and_rules_audited_and_checked(rig):
     cad, api = rig
     code, out = get(api, "/api/cad/intel")
@@ -768,7 +795,7 @@ def test_push_pii_is_an_admins_setting_audited_and_exported(rig):
     ("nope", True, "not an intel setting"),
 ])
 def test_an_import_with_a_bad_intel_value_is_refused_whole(rig, key, value, why):
-    """The settings import checks the "intel" section as Settings > System > Intel does (admin.clean_value): one bad
+    """The settings import checks the "intel" section as Settings > Platform > Alerts > Intel does (admin.clean_value): one bad
     value refuses the whole file (400, the field named), dry run or apply, and nothing of it is applied."""
     cad, api = rig
     post = lambda b: call(api, "/api/cad/settings/intel", b, CASEY)      # noqa: E731
@@ -971,9 +998,10 @@ def test_m3_the_kill_switch_enabled_and_quiet_hours_stop_the_digest():
         assert sink.digests == [], extra
 
 
-def test_m4_the_rules_are_admins_only_and_l3_shadow_events_too(rig):
+def test_m4_the_rules_are_platform_admins_only_and_l3_shadow_events_too(rig):
     cad, api = rig
     assert get(api, "/api/cad/intel", who=JORDAN)[0] == 403 and get(api, "/api/cad/intel", who=VAL)[0] == 403
+    assert get(api, "/api/cad/intel", who=AMY)[0] == 403              # the rules page: a platform admin's
     assert get(api, "/api/cad/intel", who=CASEY)[0] == 200
     cad.intel_admin.settings_op("category", {"pack": "police", "category": "alarm", "mode": "shadow"}, "test")
     cad.comms.record(ctx_row("c7-t0", "commercial fire alarm activation at the plaza", cad.clock() + 1))

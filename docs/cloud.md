@@ -1306,8 +1306,8 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 
 | Role | May |
 |---|---|
-| platform_admin | everything: the hub itself (push topics and other secrets, station / STT-worker / adapter tokens, AWS spend and engine per channel, audio and transcript retention, logs, receivers and radio hardware, data-source schedules, import, deleting attachments, every platform admin's account) |
-| app_admin | the department's own: Settings lists, run cards, units, dispatch wording and tones, places and addresses, hydrants, radio names / services / folders / views / Main, alarms, intel rules, map and display, premise levels, transcript corrections, the vocabulary phrases, and users **below** platform (add / edit / deactivate dispatchers, viewers and app admins). Everything a dispatcher may. Never grants platform_admin, never touches a platform admin's row |
+| platform_admin | everything: the hub itself (push topics and other secrets, station / STT-worker / adapter tokens, AWS spend and engine per channel, audio and transcript retention, logs, receivers and radio hardware, data-source schedules, import, deleting attachments, the radio pre-alert rules and settings and the ATC talkers switches (Platform > Alerts > Intel), every platform admin's account) |
+| app_admin | the department's own: Settings lists, run cards, units, dispatch wording and tones, places and addresses, hydrants, radio names / services / folders / views / Main, alarms, map and display, premise levels, transcript corrections, the vocabulary phrases, and users **below** platform (add / edit / deactivate dispatchers, viewers and app admins). Everything a dispatcher may. Never grants platform_admin, never touches a platform admin's row |
 | dispatcher | run calls: create / edit / accept / dismiss / close events, notes, recommend, preview, dispatch, upgrade, attach, return, put a transmission on an event, unit status on the board. **No** Settings of any kind (lists, run cards, units and their home station, dispatch wording / tones / channels / voice / arrival estimates, users, import, reset), the radio-ID registry, the talkgroup / mode switches or re-running speech-to-text |
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
@@ -1355,8 +1355,8 @@ an app admin and a platform admin the same content (premise and pre-plan levels 
 Existing `admin` users became `platform_admin` in the store (`operators.role`, on open: idempotent); an
 import of a file from before (role `admin`) maps to platform_admin, an export writes the new names. A few reads are
 limited (`READ_TIER`: the push topics, health, perf, stations, STT workers, the adapter password, metrics, reception
-and the activity of others are platform; the intel rules and export, the hydrant list, the search and pre-plan CSVs
-and the transcript corrections are app). The rest are not: everyone
+the activity of others and the intel rules page are platform; the intel export, the hydrant list, the search and
+pre-plan CSVs and the transcript corrections are app). The rest are not: everyone
 signed in sees the console, Settings (read-only), the records and the settings
 export (the same users and emails Settings already shows them).
 
@@ -4501,12 +4501,12 @@ person ([Listen](#listen-links-and-inference-intel) below).
 | Listen | `listen.py` | a link in the push to the audio around it ([below](#listen-links-and-inference-intel)) |
 | Inference | `infer.py` | an LLM behind the rules, off by default, capped ([below](#listen-links-and-inference-intel)) |
 | Store | `events.py` | `intel_events` (90 days), `intel_hits` (every hit, 30 days), `intel_feedback` (a year) in `cad.sqlite`: no transcript text, transmissions by id. `intel_infer` (90 days, made on first use by the leader) holds the model's calls |
-| Settings, API, card | `admin.py`, `static/intel.js` | Settings > System > Intel; the 60 Control column's card |
+| Settings, API, card | `admin.py`, `static/intel.js` | Settings > Platform > Alerts > Intel; the 60 Control column's card |
 
 **The log-only packs.** Four more packs read what the hub already transcribes (`neighbor_police` differs: its row). The pack, every category and every
 rule of each is written at `log`: an event in `intel_events`, its hits in `intel_hits` and a line in the log, and
 never the map's events, the console's card or a push. The engine takes the lowest of the three modes, so no single
-switch turns one on: an admin raises the pack, the category and the rule in Settings > System > Intel. Settings
+switch turns one on: a platform admin raises the pack, the category and the rule in Settings > Platform > Alerts > Intel. Settings
 saved before they existed name only `police` and its rules, and change nothing here. They never ask the model
 (`"infer": false`).
 
@@ -4553,7 +4553,7 @@ event gets back the mode its rules give.
 | `unplaced` | a category with `"place": true` (the `police` pack's `fire_call`: a burning smell or smoke complaint, the FD being notified): no place a crew can drive to yet (an address, intersection, block or landmark; a street or a town alone is not one). Only its own words place it, or a read-back of the held call within 5 minutes: no other job's cue (no other category's rule, no dispatch cue, no unit the call never named), said by the call's talker (the dispatcher repeating the address) or a unit it named, and the address alone (with "copy", "that's going to be", "correction"); never the talker's next job. Placed within 5 minutes of the call-out it gets back the mode its rules raised it at and pushes; later, `placed_late`: updated at log, never pushed. With no place it stays at log until it expires: the tick never lets it go. Placed outside the source's towns (`towns`, else the pack's `area`): `out_of_area`. One pre-alert per call: `fire_call` defers to `fire_report` (`"defer_to"`): not raised beside it at the same place (or where either has none), and taken over by it; an open `fire_report` with no place takes the `fire_call`'s address (its place-found push) |
 
 The area is set in the pack files and through the API (`POST /api/cad/settings/intel {action: "pack", pack, area:
-[...]}`); Settings > System > Intel does not show it yet. A town name in Settings that no longer compiles drops that
+[...]}`); Settings > Platform > Alerts > Intel does not show it yet. A town name in Settings that no longer compiles drops that
 one override (logged), never the others.
 
 **The address lookup's cost.** The gazetteer is asked only for a row whose hits could carry a category to the
@@ -4576,7 +4576,7 @@ raises never reaches the write; a catch-up's quiet re-text tells neither. A tran
 never shown or pushed), `log`, `map`, `push`. Every shipped category is at `push`; a rule an admin adds starts in
 `shadow`.
 
-**The policy's defaults** (Settings > System > Intel, section `intel`):
+**The policy's defaults** (Settings > Platform > Alerts > Intel, section `intel`):
 
 | Key | Default | |
 |---|---|---|
@@ -4609,11 +4609,11 @@ no one on a station page, an all-in-one or a hub without Access.
 
 | | |
 |---|---|
-| `GET /api/cad/intel` | Settings > System > Intel: packs, categories and rules with their modes, weights and 7-day hits, the policy |
+| `GET /api/cad/intel` | Settings > Platform > Alerts > Intel: packs, categories and rules with their modes, weights and 7-day hits, the policy; platform admins |
 | `GET /api/cad/intel/events?since=&bbox=&mode=&status=open\|all&limit=` | the events (for a map layer) |
 | `POST /api/cad/intel/<id>/dismiss` | a pre-alert that is nothing: dispatchers and admins |
 | `POST /api/cad/intel/<id>/feedback {verdict}` | useful, noise, wrong_place, wrong_type, late, missed: anyone signed in |
-| `POST /api/cad/settings/intel {action: set \| pack \| category \| rule \| local \| reset}` | admins, audited as System; every change is compiled first (a bad phrase: 400) |
+| `POST /api/cad/settings/intel {action: set \| pack \| category \| rule \| local \| reset}` | platform admins, audited as System; every change is compiled first (a bad phrase: 400) |
 
 The console's card (the 60 Control column): one row per open event at `map` or `push`: category and town, the place
 (a hollow "?" when unconfirmed), play its clips, Useful / Noise, Dismiss. Tests: `tests/test_intel.py`.
@@ -4634,9 +4634,9 @@ never included, nor a row whose audio is gone.
 | Cleanup | each file is deleted 2 min after the last link to it expired (a refreshed key is signed again: only its last expiry counts), on the `listen` thread, in DeleteObjects batches of up to 1000, only while this hub leads. A key that keeps failing goes to the back and is left to the lifecycle rule after 5 tries. Nothing is stored: after a restart or a takeover, once no link the last leader signed could still play (judged by the longest `listen_expiry_min` allows, 720 min, since it may have signed with a longer one than is set now), `listen/` is listed and what was written before is deleted. Until the grant is there, an AccessDenied logs `intel: listen cleanup not permitted, relying on the 1-day lifecycle` once, shows on the Health row and rests an hour. Never run an all-in-one with outbound on (`SIZEUP_ALLOW_OUTBOUND=1`) against the production audio bucket: it would lead its own engine and sweep production's `listen/` files |
 | Updates | while the after-window is open (and 3 min more, transcripts come late) the file is stitched again under the same key whenever the set of transmissions changes, so the link already on a phone plays the newest |
 | Failure | never delays the push (stitching and upload are on the `listen` thread). A 403 (the grant isn't there) shows "not configured" and is retried after an hour; anything else after a minute. No bucket: off |
-| Settings | System > Intel: Listen on / off, minutes, seconds before and after, kbps (`listen`, `listen_expiry_min`, `listen_before_s`, `listen_after_s`, `listen_kbps`) |
+| Settings | Platform > Alerts > Intel: Listen on / off, minutes, seconds before and after, kbps (`listen`, `listen_expiry_min`, `listen_before_s`, `listen_after_s`, `listen_kbps`) |
 
-**Inference** (`sizeup/intel/infer.py`; #504). Off by default (`infer`, Settings > System > Intel). The rules decide
+**Inference** (`sizeup/intel/infer.py`; #504). Off by default (`infer`, Settings > Platform > Alerts > Intel). The rules decide
 first; the model is asked only where they are unsure: a category scoring between `infer_low` (0.3) and its threshold, an
 event whose place is unheard or unconfirmed (at most once per 10 min per event), or a sample (`infer_sample_pct`,
 default 0: asked and recorded, never acted on). It runs on the `infer` thread with a 12 s timeout and no retries, so it

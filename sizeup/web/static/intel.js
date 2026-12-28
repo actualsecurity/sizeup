@@ -8,9 +8,9 @@
 //                                         in their hovers; More info (its page,
 //                                         /cad#prealert/intel/<id>: prealert-info.js). deps: {api, operator, time,
 //                                         readonly, more}
-//   IntelSettings.mount(card)             Settings > System > Intel: the kill switch, caps, each pack's mode and
+//   IntelSettings.mount(card)             Settings > Platform > Alerts > Intel: the kill switch, caps, each pack's mode and
 //                                         threshold, each category's mode, each rule's mode and weight with its
-//                                         7-day hits. Terse; the why is in the hovers. Admins edit (sPost, settings.js)
+//                                         7-day hits. Terse; the why is in the hovers. Platform admins only (sPost, settings.js)
 "use strict";
 
 window.IntelCard = (() => {
@@ -219,7 +219,7 @@ window.IntelSettings = (() => {
       return;
     }
     card.hidden = false;
-    const admin = typeof canDo !== "function" || canDo("app");
+    const admin = typeof canDo !== "function" || canDo("platform");
     const s = d.settings;
     const c24 = d.counts_24h || {};
     const set = (key) => (v) => post({ action: "set", key, value: v });

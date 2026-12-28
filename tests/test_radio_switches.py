@@ -411,7 +411,7 @@ def test_the_hovers_say_why(page):
     t = page["titles"]
     assert t["otherMain"] == "Our calls only: listening and views; no transcription or alert change"
     assert t["sealedMain"] == "Encrypted or Activity only: never Our calls"
-    assert t["countyAlerts"] == "County: pre-alerts by the intel packs (Settings > System > Intel)"
+    assert t["countyAlerts"] == "County: pre-alerts by the intel packs (Settings > Platform > Alerts > Intel)"
     assert t["sealed"] == "Encrypted: never decoded" and t["activity"].startswith("Logged")
     assert t["record"].endswith("Tier: Transcribe")
 

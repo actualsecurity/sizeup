@@ -13,7 +13,7 @@ It drives the intel core's own engine (sizeup/intel/engine.py), never a copy of 
     Decision.message (the composed push) is dropped on arrival: it may hold police text, and replay keeps aggregates only.
 
 Used by tools/intel_replay.py (a restored cad.sqlite, aggregates only), the private `mrrs-intel` replay tests
-(tests/test_intel_replay.py) and Settings > Intel's dry run on save (PR 6).
+(tests/test_intel_replay.py) and Settings > Platform > Alerts > Intel's dry run on save (PR 6).
 
 Metrics (metrics()):
     rules / categories   hits, events, would-push, labelled, what-right (tp + near + time_only), precision

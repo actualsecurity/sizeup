@@ -1,5 +1,5 @@
 """The intel engine's counters (sizeup/intel/counters.py): what it did with the transcripts it was handed, so "no rule
-matched" and "nothing was ever in a pack's scope" read apart, on Settings > System > Intel, on Settings > Station >
+matched" and "nothing was ever in a pack's scope" read apart, on Settings > Platform > Alerts > Intel, on Settings > Station >
 Health and in the log. And the `tier` column of the radio log: only another P25 system's rows carry one.
 
 Synthetic only (this repository is public): invented streets, made-up radio text, invented source keys."""

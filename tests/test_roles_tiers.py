@@ -472,7 +472,7 @@ def test_the_secret_gets_are_403_for_an_app_admin(api):
     c.station_logs = SimpleNamespace(status=lambda: {"configured": False})
     for path in ("/api/cad/stations", "/api/cad/stt-workers", "/api/cad/notify", "/api/cad/health", "/api/cad/perf",
                  "/api/cad/metrics", "/api/cad/logs", "/api/cad/logs/status", "/api/cad/adapter-password", "/api/reception",
-                 "/api/cad/export/activity.csv"):
+                 "/api/cad/export/activity.csv", "/api/cad/intel"):
         for email in (AMY, JORDAN, VAL):
             assert api.get(path, "", Identity(email=email))[0] == 403, (path, email)
     assert api.get("/api/cad/logs/status", "", Identity(email=CASEY))[0] == 200
@@ -482,7 +482,7 @@ def test_the_secret_gets_are_403_for_an_app_admin(api):
     assert json.loads(api.get("/api/cad/activity", "", Identity(email=AMY))[1])["all"] is False
     assert json.loads(api.get("/api/cad/activity", "", Identity(email=CASEY))[1])["all"] is True
     # the app tier's: an app admin reads, a dispatcher doesn't; the data sources: app admins and dispatchers, not a viewer
-    for path in ("/api/cad/search.csv", "/api/cad/hydrants", "/api/cad/stt/corrections", "/api/cad/intel"):
+    for path in ("/api/cad/search.csv", "/api/cad/hydrants", "/api/cad/stt/corrections", "/api/cad/intel/export.csv"):
         assert api.read_refused(path, Identity(email=AMY)) is None, path
         assert api.read_refused(path, Identity(email=JORDAN))[0] == 403, path
     assert [api.get("/api/cad/datasources", "", Identity(email=e))[0] for e in (CASEY, AMY, JORDAN, VAL)] == [200, 200, 200, 403]
@@ -521,27 +521,32 @@ def test_the_settings_page_carries_the_tiers_for_the_ui(api):
 
 # -- review fixes ------------------------------------------------------------------------------------------------
 
-def test_intel_inference_keys_are_platform_and_the_rules_stay_app(api):
-    from sizeup.intel import infer as infer_mod
-    from sizeup.intel import policy as policy_mod
-    for k in infer_mod.DEFAULTS:                       # a new infer_* key is platform with no edit here: the prefix rule
-        assert k.startswith(rbac.INFER_PREFIX), f"{k}: an inference key outside the infer prefix is unclassified"
-        for action in ("set", "reset"):
-            assert needs("/api/cad/settings/intel", {"action": action, "key": k}) == "platform", (action, k)
-    for k in ("infer_provider", "infer_model", "infer_region", "infer_daily_cap", "infer_budget_usd", "infer_usd_in",
-              "infer_usd_out", "infer_pd_bedrock", "infer_pd_bedrock_budget_usd"):
-        assert k in infer_mod.DEFAULTS
-    for k in policy_mod.DEFAULTS:
-        assert needs("/api/cad/settings/intel", {"action": "set", "key": k}) == "app", k
-    for body in ({"action": "pack", "pack": "x"}, {"action": "rule", "id": "r"}, {"action": "category"}, {"action": "local"}):
-        assert needs("/api/cad/settings/intel", body) == "app", body
+INTEL_WRITES = ([("intel", {"action": x, "key": k}) for x in ("set", "reset") for k in ("push", "per_hour", "infer", "infer_model")]
+                + [("intel", {"action": x}) for x in ("pack", "category", "rule", "local", "reset")]
+                + [("atc", {"action": x, "key": k}) for x in ("set", "reset") for k in ("identify", "map", "vocab")])
+
+
+@pytest.mark.parametrize("email", [AMY, JORDAN, VAL, DEE])
+def test_the_intel_and_atc_settings_are_a_platform_admins(api, email):
+    """Platform > Alerts: every write of both cards, and the read of the rules page."""
     before = api.cad.settings.overrides()
-    for k in infer_mod.DEFAULTS:                       # an app admin's attempts, every key, both actions
-        for body in ({"action": "set", "key": k, "value": 1}, {"action": "reset", "key": k}):
-            code, out = call(api, "/api/cad/settings/intel", body, AMY)
-            assert code == 403 and "Platform admins only" in out["error"], (k, body)
+    for sec, body in INTEL_WRITES:
+        assert needs(f"/api/cad/settings/{sec}", body) == "platform", (sec, body)
+        code, out = call(api, f"/api/cad/settings/{sec}", {**body, "value": False}, email)
+        assert code == 403, (sec, body, out)
+        if email != DEE:
+            assert out["error"].startswith("Platform admins only"), (sec, body, out)
     assert api.cad.settings.overrides() == before
-    assert call(api, "/api/cad/settings/intel", {"action": "set", "key": "infer_budget_usd", "value": 1}, CASEY)[0] != 403
+    code, raw, _ = api.get("/api/cad/intel", "", Identity(email=email))
+    assert code == 403 and "Platform > Alerts > Intel" in json.loads(raw)["error"]
+
+
+def test_a_platform_admin_writes_the_intel_and_atc_settings(api):
+    for sec, body in (("intel", {"action": "set", "key": "per_hour", "value": 7}),
+                      ("atc", {"action": "set", "key": "map", "value": False})):
+        code, out = call(api, f"/api/cad/settings/{sec}", body, CASEY)
+        assert code == 200, (sec, out)
+    assert api.read_refused("/api/cad/intel", Identity(email=CASEY)) is None
 
 
 def test_a_body_of_the_wrong_shape_is_the_higher_tier_not_a_500(api):

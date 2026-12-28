@@ -1,5 +1,5 @@
 """HPN ATC as intel (#1070): data/intel/airport.json, sizeup/intel/airport.py, the switch [atc] prealerts / Settings >
-System > Intel's airport_prealerts.
+Platform > Alerts > Intel's airport_prealerts.
 
 Admin: "Airport prealerts should come in as intel, just like PD and others do ... They should feel the same that those
 do in how we handle those prealerts today for PD/etc." What is held here:

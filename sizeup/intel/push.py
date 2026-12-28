@@ -33,7 +33,7 @@ scrub() checks the result anyway: any of the event's
 transmissions' talkers / radio IDs / units, a 6+ digit number (a radio ID), a plate-like letters-and-digits token, a
 date: the push is not sent and the event says suppressed "scrub" (logged without the text).
 
-push_pii (Settings > System > Intel, on by default; admin decision, 2026-11-17): intel output is not scrubbed, access
+push_pii (Settings > Platform > Alerts > Intel, on by default; admin decision, 2026-11-17): intel output is not scrubbed, access
 to it is limited instead, so with it on the engine skips scrub() and a name, a plate or another PII token in these
 fields passes through. Off: scrub() as above, unchanged. The fields are the same allow-list either way (no transcript
 words are added), and the locator's own checks stay (a place label shaped like a plate or an ID is no place:

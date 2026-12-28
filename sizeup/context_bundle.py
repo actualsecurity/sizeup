@@ -23,7 +23,8 @@ The bundle (SCHEMA_VERSION; every section says why it is empty in "empty", "" wh
     schema, generated_at, cursor   the cursor changes whenever anything shown changes (a poll compares it)
     summary       title, source, category, when, the scores
     why           the rules / categories that fired, their weights, the words matched. Rule phrases (an intel pack's
-                  patterns) only for an admin, as Settings > System > Intel (api.py ADMIN_READS); the words heard are
+                  patterns) only for an admin, app or platform (the rules page itself, Settings > Platform > Alerts > Intel, is a
+                  platform admin's: api.py ADMIN_READS); the words heard are
                   the transcript's own and shown to every reader
     radio         what raised it and the radio after it, both kinds (radio_after's docstring)
     trigger       the evidence transmissions: time, channel, talker / unit, the full transcript, has_audio (the clip's

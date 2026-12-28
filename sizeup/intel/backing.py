@@ -64,7 +64,7 @@ Threads: consider() is on the engine's thread under its lock and only gates, sna
 available() and classify() (which may wait on the hub), the site history and the messages, and every answer, are on
 the "intel-model" thread (ModelBacking's doc).
 
-Health (health_row) and Settings > System > Intel (status): the backend in use, available or not, and today's counts
+Health (health_row) and Settings > Platform > Alerts > Intel (status): the backend in use, available or not, and today's counts
 (asked, ok, no_worker, gaming, deadline, invalid, events, evidence, capped). Never a prompt or an answer in a log line.
 The table intel_model is made on first use (the leader), kept KEEP_S.
 """

@@ -2097,7 +2097,7 @@ window.RadioControls = (() => {
             show(mainB, !r.fm || (r.main !== undefined && !!st.mainApi));
             setSwitch(alrB, !!r.alerts, "Alerts");
             alrB.classList.toggle("na", !other);         // the county's: no Alerts of its own (no knob, the hover says why)
-            alrB.title = !other ? "County: pre-alerts by the intel packs (Settings > System > Intel)"
+            alrB.title = !other ? "County: pre-alerts by the intel packs (Settings > Platform > Alerts > Intel)"
               : sealed ? "Encrypted: never decoded" : r.alerts ? "May raise a pre-alert" : "No pre-alerts\nOn: Transcribe and Record too";
             show(alrB, !r.fm);
             setSwitch(actB, r.tier === "activity", "Activity only");

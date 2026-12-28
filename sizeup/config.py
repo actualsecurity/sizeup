@@ -322,7 +322,7 @@ class Config:
     atc_alert_level_incident: tuple = (2, 3)   # #369: 60 Control's "alert level N" at these levels also makes a queued incident
     atc_airport_names: tuple = ("westchester", "west chester", "hpn", "white plains")   # #369: our airport, as said
     atc_prealerts: str = "legacy"      # #1070: who pushes HPN ATC's pre-alerts: "legacy" (sizeup/atc.py, the alerts topic) |
-                                       # "intel" (data/intel/airport.json, the intel topic); Settings > System > Intel wins
+                                       # "intel" (data/intel/airport.json, the intel topic); Settings > Platform > Alerts > Intel wins
     # [roads] (sizeup/roads.py, #73, #86, #188): the highway layers on the CAD maps: the Thruway's public feeds
     # and the county's cameras (on by default), and 511NY's on CARS: its public signs (on by default), the API's
     # events and the CARS-Hub's CCTV feed with 511NY's username and password (env SIZEUP_511NY_USER / SIZEUP_511NY_PASS, the

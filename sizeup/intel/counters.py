@@ -226,7 +226,7 @@ def _when(at: float | None, now: float) -> str:
 
 
 def row(pack: dict, on: bool, started: float, now: float, label: str = "", name: str = "", here: bool = True) -> dict:
-    """One pack's terse line for Settings > System > Intel and Settings > Station > Health:
+    """One pack's terse line for Settings > Platform > Alerts > Intel and Settings > Station > Health:
     {pack, label, on, level (ok | warn | off), text, title, in_scope, considered, last_in_scope}.
     pack: its snapshot {h24, start, last_in_scope, on_since}. here: this engine is the one that counts (not a station
     forwarding to a hub, not a standby). warn: on, counted here, and watched NOTHING_S with nothing in scope."""

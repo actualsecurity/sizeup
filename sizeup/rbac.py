@@ -89,7 +89,7 @@ SECTION_TIER = {
     "radio_emergencies": "app", "radio_folders": "app", "radio_views": "app", "radio_services": "app",
     "radio_main": "app",               # (radio_shorts, the short labels, is edited through radio_folders: no section of its own)
     # system: how the page and the alerts behave
-    "alarms": "app", "intel": "app", "atc": "app", "aircraft_area": "app", "map_display": "app",
+    "alarms": "app", "aircraft_area": "app", "map_display": "app",
     "premise_visibility": "app", "camera_wall": "app", "hydrant_display": "app", "stt_corrections": "app",
     # people (below platform: see _users_op)
     "users": "app",
@@ -99,6 +99,8 @@ SECTION_TIER = {
     "notify": "platform",              # push topics: a topic's name is its secret
     "alert_mutes": "platform",         # which health alerts are silenced
     "hub_errors": "platform",          # the hub's error-spike alerts
+    "intel": "platform",               # Platform > Alerts > Intel: radio pre-alert rules, pushes, caps and the models' spend
+    "atc": "platform",                 # Platform > Alerts > Intel: ATC talkers
     "datasources": "platform",         # how often each outside pull runs (editing; reading stays for app admins)
     "audio_retention": "platform",     # how long clips are kept (storage, privacy)
     "transcript_retention": "platform",
@@ -113,8 +115,6 @@ SECTION_TIER = {
 READ_SECTION_ACTIONS = {("dispatch", "preview")}     # the wording on a sample event: changes nothing
 # stt: only the vocabulary phrases are the department's
 _STT_APP_ACTIONS = {("set", "vocabulary"), ("reset", "vocabulary")}
-# intel: the pre-alert rules and packs are the department's; every infer_* key (and the "infer" switch) is spend
-INFER_PREFIX = "infer"
 # POST /api/talkgroup, /api/talkgroup-group: Main is the department's view; record / tier / transcribe / alerts are
 # the receivers' (STT and disk)
 BODY_ROUTES = ("/api/talkgroup", "/api/talkgroup-group")
@@ -133,8 +133,6 @@ def section_need(section: str, body: dict | None = None) -> str:
         return "read"
     if section == "stt" and (action, key) in _STT_APP_ACTIONS:
         return "app"
-    if section == "intel" and action in ("set", "reset") and isinstance(key, str) and key.startswith(INFER_PREFIX):
-        return "platform"            # the inference stage: provider, model, region, caps, budgets, prices (AWS spend)
     return need
 
 
@@ -165,7 +163,7 @@ READ_TIER = {
     "/api/cad/stations": "platform",           # the station link's tokens
     "/api/cad/stt-workers": "platform",        # the GPU workers' tokens
     "/api/cad/metrics": "platform",            # the receivers' signal metrics
-    "/api/cad/intel": "app",                   # the pre-alert rules
+    "/api/cad/intel": "platform",              # the pre-alert rules (Platform > Alerts > Intel)
     "/api/cad/intel/export.csv": "app",
     "/api/cad/intel/export.jsonl": "app",
 }

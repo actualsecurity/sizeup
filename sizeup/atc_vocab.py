@@ -13,7 +13,7 @@ they are digits, which Transcribe already writes, and a list of them would crowd
                 PENDING, new HPN Tower streams open without one (on_pending), and take it again once READY (the app's
                 _atc_vocab_ready), so no stream asks for a vocabulary AWS is still building
     leader      only the CAD of record that holds the hub's lease (#254's fence: leader()); a standby or a station never
-    switch      Settings > System > ATC talkers > "Refresh the ATC vocabulary from the traffic" (on by default)
+    switch      Settings > Platform > Alerts > Intel > ATC talkers > "Refresh the ATC vocabulary from the traffic" (on by default)
 """
 
 from __future__ import annotations

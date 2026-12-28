@@ -74,11 +74,11 @@ def derived(record: bool, transcribe: bool, encrypted: bool) -> str:
 # Settings > Radios shows every talkgroup with the same switches (Record, Transcribe, Alerts, Main): another system's
 # tier is presented as them and a switch is written back as the tier (the stored model is unchanged). The chain:
 # Alerts needs Transcribe, Transcribe needs Record. The county's talkgroups keep their own Record / Main / Transcribe;
-# they have no Alerts switch: their pre-alerts are the intel packs' (scope by service and source, Settings > System >
-# Intel), never a per-talkgroup choice, so their `alerts` is None.
+# they have no Alerts switch: their pre-alerts are the intel packs' (scope by service and source, Settings > Platform >
+# Alerts > Intel), never a per-talkgroup choice, so their `alerts` is None.
 SWITCHES = ("record", "transcribe", "alerts")
 NEVER_MAIN = "another system: never Main"
-COUNTY_ALERTS = "county: pre-alerts by the intel packs (Settings > System > Intel)"
+COUNTY_ALERTS = "county: pre-alerts by the intel packs (Settings > Platform > Alerts > Intel)"
 ENCRYPTED = "encrypted: activity only"
 BOTH = "send tier or switches, not both"
 

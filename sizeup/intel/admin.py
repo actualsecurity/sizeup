@@ -1,5 +1,5 @@
-"""Intel in the CAD: Settings > System > Intel (admins change it, anyone signed in reads it), the events API (the map
-layer's, PR 5), the console card's state, Dismiss and feedback.
+"""Intel in the CAD: Settings > Platform > Alerts > Intel (platform admins read and change it), the events API (the map
+layer's, PR 5; anyone signed in), the console card's state, Dismiss and feedback.
 
 Settings sections (audited as "system", exported like any setting):
 
@@ -61,7 +61,7 @@ def _mode(v, what: str) -> str:
 
 
 def clean_value(key: str, v, section: dict):
-    """One key of the "intel" section as Settings > System > Intel takes it (a policy key, policy.py DEFAULTS, or the
+    """One key of the "intel" section as Settings > Platform > Alerts > Intel takes it (a policy key, policy.py DEFAULTS, or the
     model's, infer.py DEFAULTS): the value to store, or CadError "<key>: why". section: the rest of the section (the
     model's price is checked against its infer_usd_in / _out). The settings import checks a file's section with this
     too (sizeup/cad/settings.py _check_import): policy.settings() would otherwise read a bad value as the default
@@ -137,7 +137,7 @@ class IntelAdmin:
         return {k: s.section(k) for k in SECTIONS}
 
     def page(self, gate: bool = True) -> dict:
-        """GET /api/cad/intel: Settings > System > Intel (gate: the sign-in check; a settings write is an admin's)."""
+        """GET /api/cad/intel: Settings > Platform > Alerts > Intel (gate: the sign-in check; a settings write is a platform admin's)."""
         if gate and not sourcekeys.may_see_context(self.cad.comms.context_broadcast):
             raise CadError("intel needs a sign-in")
         ov = self._ov()
@@ -339,7 +339,7 @@ class IntelAdmin:
         except ValueError as e:
             raise CadError(str(e)) from None
 
-    # -- Settings > System > Intel ----------------------------------------------------------------------------------
+    # -- Settings > Platform > Alerts > Intel ----------------------------------------------------------------------------------
 
     def settings_op(self, action: str, body: dict, op: str) -> dict:
         from sizeup.cad.settings import REMOVE
