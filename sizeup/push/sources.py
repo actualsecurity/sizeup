@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
@@ -36,6 +37,7 @@ from sizeup.cad.store import TZ
 from sizeup.context_bundle import alert_aircraft, ended as ended_as
 from sizeup.incoming import words as page_words
 
+STREETS_WAIT_S = 0.2                    # a look that waited longer for the street lists says so in the log
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
 # kind -> seconds after which a new alert is stale: not sent, and APNs drops it
 TTL = {"dispatch": 600, "prealert": 300, "emergency": 900, "aircraft": 900, "radio": 600}
@@ -663,7 +665,10 @@ def current(cad, now: float, since: Callable[[str], float] | None = None) -> tup
     out: list[Alert] = []
     failed = []
     try:                                # an address reads differently without them: every restart would "change" a call
+        t0 = time.monotonic()
         cad.sources.load_streets()
+        if (waited := time.monotonic() - t0) > STREETS_WAIT_S:
+            cad.log(f"push look: waited {waited:.1f} s for the street lists")
     except Exception as e:  # noqa: BLE001 - the alerts go either way
         failed.append(f"streets: {type(e).__name__}")
     for read in READERS:

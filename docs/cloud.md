@@ -4814,6 +4814,10 @@ became a "voice" page: a Radio row, an AWS transcription.
 - **A line an hour** in the log (CloudWatch), and one 5 minutes after the start to compare with:
   `perf 1h: cpu=41.2% of 1 vCPU top[broadcast=12.3 http-stream=8.1 ...] gc=0.8% rss_mb=412 threads=53 fds=88 up_h=5.0`
   The top 8 thread groups, as shares of the task's CPU (ECS says how much that is; else of one core).
+- **A slow state build** (the hub), a line when one takes 0.5 s or more, at most one every 20 s (`more=`: those not
+  said): `slow build: cad up=8.5s wait=0.0 build=8.5 cpu=2.1 top[sources=5.9 footprints=1.2]`. `wait` is for the build
+  before it, `cpu` its own thread's; the parts are fixed names (`sizeup/timing.py` `lap`). And `push look: waited 1.2 s
+  for the street lists`, over 0.2 s.
 - **Audio lag** (#986), a line after it whenever a clip came in the hour:
   `lag 1h: county[n=120 dur=4.1/9.0 air_hub=8.2/13.6 end_hub=0.6/1.2 audio=8.2/13.6 play=13.3/30.6 played=40] paging[...] ...`
   Seconds, median/p90, by source kind (`county`, `mrrs`, `p25-other`, `paging`, `airband`, `fm`; never a channel,
