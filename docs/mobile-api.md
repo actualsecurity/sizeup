@@ -2483,6 +2483,13 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
 - **Hydrants with no known lay come after all that have one:** a short straight line may be a long way round.
 - **The tax record is the lot's the call's point is in**, when the building stands on it. One roof may cover a row of
   houses, and a neighbour's record is worse than none. The living area is the lot's, and null when the record is a unit's.
+- **The department's own building record** (the buildings editor, [docs/buildings-api.md](buildings-api.md)) is in
+  `building`: optional `name`, `floors` and `notes`, left out when empty, and its height in place of the county's when it
+  set one. One read for both size-ups and for any other screen (`OwnBuildings.facts`): the building that lists the
+  address, else the one the point is in, never the nearest. It is there though the county has no outline or is not loaded.
+  Anyone signed in reads it, as on the website. Older apps ignore the new fields.
+- **An edit shows on the next ask** (the `rev` moves). No change event covers a size-up, for these or for the county's
+  facts, so a phone is not told: it sees the edit when it asks again.
 - **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
   minutes before (the same call on two cards). The console's History here still lists them.
 - **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.
@@ -2524,6 +2531,9 @@ For a call that comes in by phone or radio before it is in the system, for a wro
 building and earlier calls, in the shapes of the incident's detail and size-up. A device, the `lookup` flag (off by
 default), the `read` role.
 
+- **`place_notices`** (`schemas/PlaceNotice.yaml`): the notices up at the place's building, by the rule and in the
+  shape an event there has them ([§10.1](#101-types-statuses-and-kinds-are-named-by-the-hub)); left out when there are
+  none. A hub that keeps no notices up sends none.
 - **`around` (#1262) and `documents` (#1256) too**, each behind its own flag and in the shapes of the incident's
   size-up: a call not yet in the system gets the weather, the roads in and the building's plans.
 - **The same sources as the console:** the place search behind `/api/cad/places` (the gazetteer in memory, the
