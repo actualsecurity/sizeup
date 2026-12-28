@@ -25,6 +25,7 @@ The bundle (SCHEMA_VERSION; every section says why it is empty in "empty", "" wh
     why           the rules / categories that fired, their weights, the words matched. Rule phrases (an intel pack's
                   patterns) only for an admin, as Settings > System > Intel (api.py ADMIN_READS); the words heard are
                   the transcript's own and shown to every reader
+    radio         what raised it and the radio after it, both kinds (radio_after's docstring)
     trigger       the evidence transmissions: time, channel, talker / unit, the full transcript, has_audio (the clip's
                   audio is played from /api/audio/<id>.wav while the hub keeps it), the words each matched
     before_after  the same and related channels (WINDOW_S each side, per source) around the trigger, oldest first: the
@@ -53,6 +54,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime
 
@@ -67,7 +69,14 @@ KINDS = ("airport", "intel")
 OPEN = ("queued", "pending", "active")
 # before / after the trigger, each side, per source (airport_alerts' source, or "intel"); a caller may pass its own
 WINDOW_S = {"atc": 300.0, "radio": 300.0, "adsb": 600.0, "intel": 600.0}
-CAP = {"trigger": 12, "before": 30, "after": 30, "site_calls": 10, "comments": 5, "site_prealerts": 10, "notes": 10,
+# the radio after an airport pre-alert (radio_after): the channel it was heard on until this long after it ended, never
+# past this long after it was raised; its event's radio while the event is open, never past RADIO_EVENT_MAX_S
+RADIO_TAIL_S = 300.0
+RADIO_HEAD = 20          # when more came after it than are kept: the first this many, and the newest
+RADIO_SCAN = 2000        # ... and this many read, oldest first, for the switch
+RADIO_MAX_S = 2 * 3600.0
+RADIO_EVENT_MAX_S = 6 * 3600.0
+CAP = {"radio": 60, "trigger": 12, "before": 30, "after": 30, "site_calls": 10, "comments": 5, "site_prealerts": 10, "notes": 10,
        "preplan": 12, "cameras": 3, "now_calls": 10, "feedback": 20, "related_channels": 6}
 SITE_YEARS = 5                  # site history goes back this far at most
 NOW_NEAR_M = 1500.0             # "now": open calls this close to the point
@@ -362,7 +371,277 @@ def _now(cad, lat, lon, airport: bool, now: float) -> dict:
     return {"as_of": now, "near_m": NOW_NEAR_M, "calls": _empty(near, why)}
 
 
+# -- the radio that belongs to a pre-alert (#1462) -------------------------------------------------------------------
+
+# how a pre-alert ended: a fixed code and fixed words (never the operator or a note's free text)
+ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
+         "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
+         "cleared": "Emergency cleared",
+         "called_off": "Called off", "lost": "Signal lost", "ended": "Ended"}
+
+
+def ended(a: dict) -> dict | None:
+    """{code (a key of ENDED), words, at}: how an airport_alerts row ended, from its status and the note end() / end_id()
+    keep, whose own words never get out; None: open. The one reading of it: the page's, the app's and the push's.
+    An intel event's row too (it has "pack"; {pack, category, status, note, updated_at}: the engine's own fixed notes,
+    never what a person typed)."""
+    st = a.get("status")
+    if st == "open":
+        return None
+    if a.get("pack"):
+        code = {"dismissed": "dismissed", "expired": "expired"}.get(st, "ended")
+        note = str(a.get("note") or "")
+        if code == "ended" and a.get("category") == "squawk":     # (intel/airport.py end_words: never "cleared" unsaid)
+            code = "lost" if "no longer reported" in note.lower() else \
+                "cleared" if note.lower().startswith(("squawk cleared", "emergency cleared")) else "ended"
+        elif code == "ended" and note in ("", "possibly cancelled"):   # ("disregard", "unfounded": intel/engine.py)
+            code = "called_off"
+        return {"code": code, "words": ENDED[code], "at": a.get("updated_at") or a.get("last_at")}
+    if st != "ended":                                  # (a dismissal's note is what a person typed)
+        code = {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}.get(st, "ended")
+    elif str(a.get("note") or "").startswith("60 Control:"):
+        code = "canceled"          # a cancel or a landing said: "canceled" (true of both; a landing heard isn't read yet)
+    else:
+        note = str(a.get("note") or "").lower()
+        code = next((code for start, code in (
+            ("re-heard", "misheard"), ("ads-b: landed", "landed"), ("ads-b: left the area", "left"),
+            ("ads-b: squawk ended", "cleared"), ("ads-b: emergency ended", "cleared"),
+            ("ads-b: no longer reported", "lost")) if note.startswith(start)), "ended")
+    return {"code": code, "words": ENDED[code], "at": a.get("outcome_at")}
+
+
+def _ends(xs: list) -> tuple[list, bool]:
+    """(xs, oldest first, as kept: all of them, or the first RADIO_HEAD and the newest, CAP["radio"] in all; was cut)."""
+    if len(xs) <= CAP["radio"]:
+        return xs, False
+    return xs[:RADIO_HEAD] + xs[-(CAP["radio"] - RADIO_HEAD):], True
+
+
+def _channel_of(cad, snips: list[dict], found: dict) -> dict | None:
+    """The channel a pre-alert was heard on: its first matched transmission's on a fire channel (60 Control's: what an
+    alert level adds to a tower pre-alert), else its first matched one. {source, label, name, talkgroup}."""
+    matched = [s for s in snips if not s.get("context")] or snips
+    watch = getattr(cad, "airport_watch", None)
+    fire = [s for s in matched if (r := found.get(s.get("id"))) is not None and watch is not None
+            and watch.handles_radio(str(r.get("channel") or ""), r.get("talkgroup"))]
+    for s in fire or matched:
+        r = found.get(s.get("id"))
+        if r is not None:
+            return {"source": r.get("source") or "", "label": r.get("channel") or "", "name": radionames.short(r),
+                    "talkgroup": r.get("talkgroup")}
+        if s.get("channel"):
+            return {"source": "", "label": s["channel"], "name": s["channel"], "talkgroup": None}
+    return None
+
+
+def _said_move(cad, rows: list[dict], ch: dict, evidence: set) -> dict | None:
+    """The first transmission (oldest first) that says to operate on another county talkgroup (opchannel.parse), one of
+    the pre-alert's own or one with the airport in it: the channel is countywide, and another call's switch is not
+    this one's."""
+    op = getattr(cad, "opchan", None)
+    names = op.names() if op is not None else {}
+    if not names:
+        return None
+    from sizeup import airport_watch
+    from sizeup.cad import airport, opchannel
+    for r in rows:
+        words = r.get("corr_text") or r.get("text") or ""
+        tgs = [t for t in opchannel.parse(words, names) if t != ch.get("talkgroup")]
+        if tgs and (r["id"] in evidence or airport_watch.has_context(airport._norm(words))):
+            return {"channel": op.name(tgs[0]), "source": sourcekeys.p25(sourcekeys.COUNTY, tgs[0]),
+                    "at": float(r["start"]), "how": "said", "talkgroup": tgs[0]}
+    return None
+
+
+def radio_after(cad, a: dict, now: float | None = None) -> dict:
+    """The radio that belongs to an airport pre-alert (an airport_alerts row as AirportAlerts.get gives it): what raised
+    it and what came after. Pure reading, bounded; the CAD's More info and the app's API both use this shape (the bundle's
+    "radio", for an intel pre-alert too: radio_intel).
+
+        items      oldest first (newest last): at most CAP["trigger"] evidence and CAP["radio"] after them.
+                   Each: id (the traffic id: its audio is /api/audio/<id>.wav), at (unix s), channel (the radio log's
+                   label), channel_name (as shown), words (the transcript as shown), evidence (True: one of the
+                   pre-alert's own; False: came after), has_audio, audio_gone (True: the audio is no longer kept),
+                   phase ("heard": on the channel it was heard on; "moved": on the channel the dispatcher said to
+                   switch to; "event": its event's radio), and a bundle transmission's other fields (radioRow's)
+        following  {channel (name as shown), source (its source key, "p25:<system>:<tg>"; "" unknown), since}: the
+                   channel followed now; None once nothing more can come
+        moved      {channel (name), source (as following's), at, how: "said" | "event"} | None: where it went from the channel it was heard on
+        ended      {code, words, at} | None while open. code -> words: ENDED (event, dismissed, expired, landed,
+                   canceled, misheard, left, cleared, called_off, lost, ended)
+        open       more may still come (read it again)
+        capped     some were left out: the ones after it kept are the first RADIO_HEAD and the newest
+        empty      why there are no items ("" when there are)
+
+    Which: the channel it was heard on (_channel_of), from when it was raised until RADIO_TAIL_S after it ended (at most
+    RADIO_MAX_S) or until it moved (a spoken switch: _said_move; its event's operating channel, or the event's first
+    radio on another channel). An event made from it: that event's radio too, as its radio card links it (radio_links:
+    unit, address and place mentions, the operating channel; not pages), while the event is open. Another system's rows
+    only for a reader who may see them (comms._fetch)."""
+    now = cad.clock() if now is None else float(now)
+    snips = ((a.get("data") or {}).get("snippets") or [])[-CAP["trigger"]:]
+    found = _by_ids(cad, [s["id"] for s in snips if s.get("id")])
+    return _follow(cad, float(a["at"]), snips, found, _channel_of(cad, snips, found), ended(a), a.get("incident_id"), now)
+
+
+def radio_intel(cad, e: dict, now: float | None = None) -> dict:
+    """radio_after's shape for an intel pre-alert (an intel_events row: police, EMS, tower ...): evidence = the event's
+    transmissions, followed on its source from its first until RADIO_TAIL_S after it was dismissed, expired or ended
+    (its time: the row's last change), and its event's radio when it has one (incident_id)."""
+    now = cad.clock() if now is None else float(now)
+    ids = list(dict.fromkeys(e.get("traffic_ids") or []))
+    found = _by_ids(cad, ids)
+    ids = sorted(ids, key=lambda t: (t in found, float(found[t]["start"]) if t in found else 0.0))[-CAP["trigger"]:]
+    snips = [{"id": t, "at": e["first_at"], "channel": "", "text": ""} for t in ids]
+    end = ended({**e, "pack": e.get("pack") or "intel"})
+    return _follow(cad, float(e["first_at"]), snips, found, _channel_of(cad, snips, found), end, e.get("incident_id"), now)
+
+
+def _follow(cad, at: float, snips: list[dict], found: dict, ch: dict | None, end: dict | None, iid,
+            now: float) -> dict:
+    """radio_after's reading, for either kind: the evidence, its channel, how it ended and its event."""
+    evidence = [s["id"] for s in snips if s.get("id")]
+    end_at = None if end is None else float(end["at"] or at)
+    inc = _incident(cad, iid)
+    until = min(now if end_at is None else end_at + RADIO_TAIL_S, at + RADIO_MAX_S)
+    capped = capped_heard = False
+    moves = []
+
+    def read(where: list, args: list) -> tuple[list[dict], bool]:
+        """(Oldest first: all of them, or the first RADIO_HEAD and the newest after them; was cut)."""
+        keep = CAP["radio"] + CAP["trigger"]                    # (the pre-alert's own are among them)
+        rows = _rows(cad, where, args, keep + 1)                # newest first
+        if len(rows) <= keep:
+            return list(reversed(rows)), False
+        first = _fetch_asc(cad, where, args, RADIO_HEAD + CAP["trigger"])
+        have = {r["id"] for r in first}
+        return first + [r for r in reversed(rows[:CAP["radio"] - RADIO_HEAD]) if r["id"] not in have], True
+
+    heard: list[dict] = []
+    if ch is not None:
+        col, val = ("t.source = ?", ch["source"]) if ch["source"] else ("t.channel = ?", ch["label"])
+        where, args = [col, "t.start >= ? AND t.start <= ?"], [val, at, until]
+        heard, capped_heard = read(where, args)
+        # the switch: oldest first over the whole window, not only what is kept
+        said = _said_move(cad, _fetch_asc(cad, where, args, RADIO_SCAN) if capped_heard else heard, ch, set(evidence))
+        if said:
+            moves.append(said)
+    event: list[dict] = []
+    if inc is not None:
+        stop = min(at + RADIO_EVENT_MAX_S, float(inc["closed_at"]) + RADIO_TAIL_S if inc.get("closed_at") else now)
+        linked = [r["id"] for r in cad.store.q(
+            "SELECT t.id FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id WHERE l.incident_id = ? AND "
+            "l.why != 'page' AND t.start >= ? AND t.start <= ? ORDER BY t.start LIMIT ?", (inc["id"], at, stop, RADIO_SCAN))]
+        event = sorted(_by_ids(cad, _ends(linked)[0]).values(), key=lambda r: r["start"])
+        capped = capped or _ends(linked)[1]
+        op = getattr(cad, "opchan", None)
+        for c in (op.of([inc["id"]])[inc["id"]] if op is not None else [])[:1]:
+            moves.append({"channel": c["name"], "source": sourcekeys.p25(sourcekeys.COUNTY, c["tg"]), "at": max(at, float(c["since"])), "how": "event", "talkgroup": c["tg"]})
+        if ch is not None:
+            paging = set(cad.s.paging)
+            other = next((r for r in event if r.get("source") != ch["source"] and r.get("channel") != ch["label"]
+                          and r.get("channel") not in paging), None)
+            if other is not None:
+                moves.append({"channel": radionames.short(other), "source": other.get("source") or "", "at": float(other["start"]), "how": "event",
+                              "talkgroup": other.get("talkgroup")})
+    moved = min(moves, key=lambda m: m["at"]) if moves else None
+    if moved is not None and capped_heard:                      # cut with what came after the move: only up to it
+        heard, capped_heard = read(where, [val, at, min(until, moved["at"])])
+    capped = capped or capped_heard
+    got: dict[str, tuple[dict, str]] = {}
+    for r in heard:
+        if moved is None or r["start"] <= moved["at"]:
+            got[r["id"]] = (r, "heard")
+    if moved is not None and moved["how"] == "said":
+        there, more = read(["t.talkgroup = ?", "t.system IN ('', ?)", "t.start > ? AND t.start <= ?"],
+                           [moved["talkgroup"], sourcekeys.COUNTY, moved["at"], until])
+        capped = capped or more
+        for r in there:
+            got.setdefault(r["id"], (r, "moved"))
+    for r in event:
+        got.setdefault(r["id"], (r, "event"))
+    later = sorted((v for k, v in got.items() if k not in evidence), key=lambda v: (v[0]["start"], v[0]["id"]))
+    later, cut = _ends(later)
+    capped = capped or cut
+
+    def item(t: dict, r: dict | None, when, phase: str, ev: bool) -> dict:
+        label = (r or t).get("channel") or ""
+        return {**t, "at": when, "channel": label, "channel_name": radionames.short(r) if r else label,
+                "words": t.get("shown") or t.get("text") or "", "evidence": ev, "phase": phase,
+                "has_audio": bool(t.get("has_audio")), "audio_gone": not t.get("has_audio")}
+
+    items = []
+    for s in snips:
+        tid = s.get("id")
+        r = found.get(tid)
+        t = _tx(cad, r) if r else {"id": tid, "start": s.get("at"), "channel": s.get("channel") or "",
+                                   "text": s.get("text") or "", "has_audio": bool(tid) and bool(cad.has_clip(tid))}
+        items.append(item(t, r, r["start"] if r else s.get("at"), (got.get(tid) or (None, "heard"))[1], True))
+    items += [item(_tx(cad, r), r, r["start"], phase, False) for r, phase in later]
+    items.sort(key=lambda t: (t["at"] or 0, t["id"] or ""))
+    channel_open = ch is not None and (end_at is None or now <= end_at + RADIO_TAIL_S) and now < at + RADIO_MAX_S
+    event_open = inc is not None and inc["status"] in OPEN and now < at + RADIO_EVENT_MAX_S
+    is_open = bool(channel_open or event_open)
+    following = None
+    if is_open and (moved or ch):
+        following = {"channel": moved["channel"], "source": moved["source"], "since": moved["at"]} if moved \
+            else {"channel": ch["name"], "source": ch["source"], "since": at}
+    return {"items": items, "following": following,
+            "moved": {k: moved[k] for k in ("channel", "source", "at", "how")} if moved else None, "ended": end,
+            "open": is_open, "capped": capped, "empty": "" if items else "no radio: from the aircraft's own data"}
+
+
+def _radio(cad, a: dict, now: float, read=None) -> dict:
+    """radio_after (read: radio_intel), never failing the bundle."""
+    try:
+        return (read or radio_after)(cad, a, now)
+    except Exception as e:  # noqa: BLE001 - the page without it
+        cad.log(f"CAD: pre-alert radio: {type(e).__name__}")
+        return {"items": [], "following": None, "moved": None, "ended": None, "open": False, "capped": False,
+                "empty": "not read"}
+
 # -- the two kinds ------------------------------------------------------------------------------------------------------
+
+def _airport_aircraft(a: dict) -> dict:
+    """A pre-alert's aircraft as an airport intel event's (_air): the same card, the same map mark."""
+    from sizeup.intel import airrows
+    from sizeup.intel.airport import line
+    ac = airrows.aircraft_of(a)
+    if not ac:
+        return {"on": False}
+    return {"on": True, "line": line(ac), "hex": ac.get("hex") or "", "fix": ac.get("fix"), "status": "", "why": "",
+            "unid": False, "candidates": [], "picked": None, "live": False, "squawk": a.get("kind") == "squawk"}
+
+
+def _pushed_at(a: dict) -> float | None:
+    """When an airport pre-alert was pushed (airrows.py's rule): the alert level's own time, else when it was raised."""
+    d = a.get("data") or {}
+    level = (d.get("alert_level") or {}).get("pushed_at")
+    if level:
+        return float(level)
+    if d.get("pushed") is not None or (a.get("source") == "adsb" and d.get("alarm_id") is not None):
+        return a["at"]
+    return None
+
+
+def _fallback_point(pts: list[dict]) -> dict:
+    """No place in the words: where an airport intel event would put it, the aircraft's position, else the airport."""
+    from sizeup.cad.airport import ADDRESS_LL
+    from sizeup.intel.airport import AIRCRAFT_RADIUS_M, AIRPORT_LABEL, AIRPORT_RADIUS_M
+    from sizeup.intel.model import AIR_AT_AIRCRAFT
+    (lat, lon), r, label = ((pts[0]["lat"], pts[0]["lon"]), AIRCRAFT_RADIUS_M, AIR_AT_AIRCRAFT) if pts \
+        else (ADDRESS_LL, AIRPORT_RADIUS_M, AIRPORT_LABEL)
+    return {"lat": lat, "lon": lon, "radius_m": r, "approx": True, "label": label}
+
+
+def _twin(cad, a: dict) -> int | None:
+    """The intel event of the same thing (intel/airrows.py twins): its votes and notes are the pre-alert's."""
+    try:
+        from sizeup.intel import airrows
+        return next((e for pid, e, own in airrows.twins(cad.store.q, a["at"] - 3600) if pid == a["id"] and own), None)
+    except Exception:  # noqa: BLE001 - the bundle never fails on it
+        return None
+
 
 def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> tuple[dict, list]:
     try:
@@ -396,6 +675,7 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
     if not placed and pts:                       # no point from the words: the named aircraft's fix, for "now" only
         site_lat, site_lon = pts[0]["lat"], pts[0]["lon"]
     matched = list(dict.fromkeys(h for s in snips for h in (s.get("hits") or [])))
+    point = {"lat": lat, "lon": lon, "radius_m": loc.get("radius_m"), "approx": True} if placed else _fallback_point(pts)
     out = {
         "summary": {"title": a["title"], "detail": a["detail"], "source": a["source"], "source_name": a["source_name"],
                     "category": a["kind"], "categories": d.get("kinds") or [a["kind"]], "channel": a["channel"],
@@ -408,8 +688,11 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
                 "empty": "" if matched or d.get("lines") else "no words matched (an aircraft's own data)"},
         "trigger": _empty(trigger, "no transmissions: from the aircraft's own data"),
         "before_after": _window(cad, list(found.values()), window_s, evidence),
-        "place": {"point": ({"lat": lat, "lon": lon, "radius_m": loc.get("radius_m"), "approx": True} if placed else None),
-                  "label": loc.get("basis") or "", "basis": loc.get("basis") or "", "phrases": d.get("phrases") or [],
+        "radio": _radio(cad, a, now),
+        "intel_id": _twin(cad, a),
+        "aircraft": _airport_aircraft(a),
+        "place": {"point": point,
+                  "label": loc.get("basis") or point["label"], "basis": loc.get("basis") or "", "phrases": d.get("phrases") or [],
                   "alts": [], "key": key, "nearby": {},
                   "nearby_empty": "an approximate point: nothing looked up near it",
                   "empty": "" if placed else ("not placed: " + (loc.get("basis") or "no location words"))},
@@ -430,7 +713,8 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
                                      "(pos_at); the traffic around it is not kept"}},
         "outcome": {"status": a["status"], "at": a["outcome_at"], "by": a["operator"], "note": a["note"],
                     "acknowledged": d.get("acknowledged"), "incident": _incident(cad, a["incident_id"]),
-                    "near_incident": None, "feedback": [], "pushed": d.get("pushed") is not None},
+                    "near_incident": None, "feedback": [], "pushed": _pushed_at(a) is not None,
+                    "pushed_at": _pushed_at(a)},
     }
     rev = [a["updated_at"], a["status"], a["outcome_at"], a["incident_id"]]
     return out, rev
@@ -550,6 +834,7 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
                 "model": _model(cad, e["id"])},
         "trigger": _empty(trigger, why),
         "before_after": _window(cad, list(found.values()), float(windows.get("intel", 600.0)), set(ids)),
+        "radio": _radio(cad, raw, now, radio_intel),
         # the other calls on its source in its window (eventlog.siblings, console_calls: More info's ±10 min)
         "siblings": _siblings(cad, raw),
         "place": {"point": ({"lat": lat, "lon": lon, "radius_m": e["radius_m"], "approx": not e["confirmed"],

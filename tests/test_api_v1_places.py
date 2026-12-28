@@ -191,7 +191,7 @@ def test_with_the_address_not_keyed_nothing_of_the_building_is_said_to_be_none(c
     monkeypatch.setattr(cad.addrs, "key_of", lambda *a, **k: 1 / 0)
     body = size_up(cad, place)
     assert (body["premise"], body["preplan"], body["history"]) == (None, None, None)
-    assert body["failed"] == ["premise", "preplan", "history"]
+    assert [x for x in body["failed"] if x != "notices"] == ["premise", "preplan", "history"]      # (notices: a hub that keeps them)
 
 
 def test_a_size_up_is_a_304_until_it_changes(cad):

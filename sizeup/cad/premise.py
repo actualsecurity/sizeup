@@ -11,6 +11,9 @@ at the top of the incident card as soon as its address is keyed (a new address, 
 everywhere (rank()): priority, then how much the category matters to this call type (RELEVANCE), then the newest.
 Every create, edit, expiry and restore is in the Settings audit log (section "premise"); the API adds the person's
 activity line.
+
+The iPhone app's site information adds and changes them too (sizeup/cad/siteinfo.py): `version` is up with every change,
+wherever it was made, and a change that names an older one is refused.
 """
 
 from __future__ import annotations
@@ -67,7 +70,10 @@ CREATE TABLE IF NOT EXISTS premise_notes (
   review_at REAL,                       -- review by: shown as due once passed
   expires_at REAL,                      -- not shown from then on
   active INTEGER NOT NULL DEFAULT 1,    -- 0: expired by a person
-  incident_id INTEGER                   -- saved from this incident
+  incident_id INTEGER,                  -- saved from this incident
+  version INTEGER NOT NULL DEFAULT 1,   -- up with every change, the website's and the app's
+  app_author TEXT,                      -- the sign-in email of who added it from the app; NULL: added on the website
+  client_key TEXT                       -- the app's key for that add: a repeat finds this row
 );
 CREATE INDEX IF NOT EXISTS premise_bldg ON premise_notes(bldg_key) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS premise_point ON premise_notes(lat, lon) WHERE active = 1 AND lat IS NOT NULL;
@@ -80,6 +86,10 @@ CREATE TABLE IF NOT EXISTS premise_acks (
 );
 CREATE INDEX IF NOT EXISTS premise_acks_incident ON premise_acks(incident_id);
 """
+# columns since the table was first made (ALTER TABLE ... ADD COLUMN, once: no row is rewritten), and the index on them
+ADDED_COLUMNS = (("version", "INTEGER NOT NULL DEFAULT 1"), ("app_author", "TEXT"), ("client_key", "TEXT"))
+KEY_INDEX = ("CREATE UNIQUE INDEX IF NOT EXISTS premise_key ON premise_notes(app_author, client_key) "
+             "WHERE client_key IS NOT NULL")
 
 
 def rank(notes: list[dict], call_type: str = "") -> list[dict]:
@@ -111,7 +121,10 @@ class Premise:
         self._lock = threading.Lock()
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
+                from sizeup.cad.preplan import add_columns      # (preplan imports this module)
                 self.store.db.executescript(SCHEMA)
+                add_columns(self.store.db, "premise_notes", ADDED_COLUMNS)
+                self.store.db.execute(KEY_INDEX)
 
     # -- reading ----------------------------------------------------------------------------------------------------
 
@@ -153,7 +166,7 @@ class Premise:
 
     def shown(self, n: dict, now: float) -> dict:
         out = {k: n[k] for k in ("id", "label", "category", "priority", "text", "author", "created_at", "updated_at",
-                                 "updated_by", "review_at", "expires_at", "incident_id")}
+                                 "updated_by", "review_at", "expires_at", "incident_id", "version")}
         out["active"] = bool(n["active"]) and not (n["expires_at"] is not None and n["expires_at"] <= now)
         out["review_due"] = n["review_at"] is not None and n["review_at"] <= now
         if n.get("at_address"):
@@ -307,8 +320,12 @@ class Premise:
         Editor._audit(db, self.cad.clock(), op, SECTION, f"{n['id']} {n['label']}"[:200], old, new)
 
     def _bump(self) -> None:
+        """After the write's commit: the gen moves, and the rev again, so a state built between the commit (its rev) and
+        here (the old gen) is built once more (as preplan's, #446)."""
         with self._lock:
             self.gen += 1
+        with self.store.lock:
+            self.store.rev += 1
 
     def create(self, body: dict) -> dict:
         """POST /api/cad/premise {incident_id | where, text, category?, priority?, review_at?, expires_at?, operator}:
@@ -316,7 +333,12 @@ class Premise:
         f = self._fields(body, partial=False)
         op = str(body.get("operator") or "")[:320]
         iid = body.get("incident_id")
-        if iid not in (None, ""):
+        # "_..." is the app's (siteinfo.py), never a page's body: the building it chose, who and under which key
+        ctx, author, key = body.get("_ctx"), body.get("_author") or None, body.get("_key") or None
+        if ctx is not None:
+            where = {"bldg_key": ctx["bldg_key"], "addr_key": ctx["addr_key"] or "", "lat": ctx["lat"], "lon": ctx["lon"],
+                     "label": (ctx["label"] or f"{ctx['lat']:.5f}, {ctx['lon']:.5f}")[:200], "incident_id": None}
+        elif iid not in (None, ""):
             try:
                 inc = self.store.incident(int(iid))
             except (TypeError, ValueError):
@@ -331,15 +353,33 @@ class Premise:
             where = self._where(body)
         now = self.cad.clock()
         with self.store.tx() as db:
+            if key and (had := db.execute("SELECT * FROM premise_notes WHERE app_author = ? AND client_key = ?",
+                                          (author, key)).fetchone()):
+                return {"ok": True, "note": self.shown(dict(had), now), "repeat": True}
+            if body.get("_limit") and self._held(db, where, now) >= body["_limit"]:
+                from sizeup.cad.preplan import Full
+                raise Full("This building has as many notes as it may")
             cur = db.execute("INSERT INTO premise_notes (bldg_key, addr_key, label, lat, lon, category, priority, text, author, "
-                             "created_at, updated_at, updated_by, review_at, expires_at, active, incident_id) "
-                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                             "created_at, updated_at, updated_by, review_at, expires_at, active, incident_id, app_author, "
+                             "client_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
                              (where["bldg_key"], where["addr_key"], where["label"], where["lat"], where["lon"], f["category"],
-                              f["priority"], f["text"], op, now, now, op, f["review_at"], f["expires_at"], where["incident_id"]))
+                              f["priority"], f["text"], op, now, now, op, f["review_at"], f["expires_at"], where["incident_id"],
+                              author, key))
             n = dict(db.execute("SELECT * FROM premise_notes WHERE id = ?", (cur.lastrowid,)).fetchone())
             self._audit(db, op, n, None, {k: n[k] for k in FIELDS})
         self._bump()
         return {"ok": True, "note": self.shown(n, now)}
+
+    @staticmethod
+    def _held(db, where: dict, now: float) -> int:
+        """The notes in force of this building; of a spot with no building, those within GROUP_M of it."""
+        sql = ("SELECT COUNT(*) FROM premise_notes WHERE active = 1 AND (expires_at IS NULL OR expires_at > ?) "
+               "AND bldg_key = ?")
+        args = [now, where["bldg_key"]]
+        if not where["bldg_key"]:
+            sql += " AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?"
+            args += addrkey.bbox(where["lat"], where["lon"])
+        return db.execute(sql, args).fetchone()[0]
 
     def _where(self, body: dict) -> dict:
         """A typed address (and, picked on a map, its lat / lon) for a new note: only a key the calls there will have.
@@ -373,7 +413,8 @@ class Premise:
                 "lon": point[1] if point else None, "label": (k.label or text)[:200], "incident_id": None}
 
     def edit(self, nid: int, body: dict) -> dict:
-        """POST /api/cad/premise/<id> {text?, category?, priority?, review_at?, expires_at?, action?: expire | restore}.
+        """POST /api/cad/premise/<id> {text?, category?, priority?, review_at?, expires_at?, action?: expire | restore,
+        version?: refused (preplan.Conflict) when the note is no longer that one}.
         A note of a category the person may not see is, for them, no note (body["_may"]: their standing, the API's)."""
         may = str(body.get("_may") or "admin")
         n = self.store.one("SELECT * FROM premise_notes WHERE id = ?", (nid,))
@@ -390,17 +431,22 @@ class Premise:
             raise CadError("action: expire or restore")
         changes = {k: v for k, v in f.items() if n[k] != v}
         now = self.cad.clock()
-        if not changes:
-            return {"ok": True, "note": self.shown(n, now)}
+        if not changes:                  # already so (a send repeated after a lost answer too): never a conflict
+            return {"ok": True, "note": self.shown(n, now), "changed": []}
+        from sizeup.cad.preplan import Conflict, version_of
+        seen = version_of(body)
         with self.store.tx() as db:
-            db.execute(f"UPDATE premise_notes SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ? "
-                       f"WHERE id = ?", (*changes.values(), now, op, nid))
+            cur = db.execute("SELECT version FROM premise_notes WHERE id = ?", (nid,)).fetchone()[0]
+            if cur != n["version"] or (seen is not None and seen != cur):      # (n was read before this transaction)
+                raise Conflict(cur)
+            db.execute(f"UPDATE premise_notes SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ?, "
+                       f"version = version + 1 WHERE id = ?", (*changes.values(), now, op, nid))
             self._audit(db, op, n, {k: n[k] for k in changes}, changes)
             n = dict(db.execute("SELECT * FROM premise_notes WHERE id = ?", (nid,)).fetchone())
         self._bump()
         if not self.can_see(n, may):                   # moved into a category they may not see: not its text back
-            return {"ok": True, "note": {"id": nid, "category": n["category"], "restricted": True}}
-        return {"ok": True, "note": self.shown(n, now)}
+            return {"ok": True, "note": {"id": nid, "category": n["category"], "restricted": True}, "changed": sorted(changes)}
+        return {"ok": True, "note": self.shown(n, now), "changed": sorted(changes)}
 
     def ack(self, nid: int, body: dict) -> dict:
         """POST /api/cad/premise/<id>/ack {incident_id, operator}: seen on this call (only a note the person may see)."""

@@ -25,6 +25,10 @@ Fitness", then "12 Example Ave"), alphabetical (``places_at``). Matched on the a
 and fraction, the street's words), any of a site's addresses, and only near the address's own point (the same number
 on that street in another town is not it).
 
+A house-number range typed ("14-16 example", "149-51 example ave": sizeup/geo/houserange.py) that finds no place as it
+is finds its building (``_ranged``): the named places and our own buildings there, then the range as an address (the
+point between its ends, gazetteer.locate_range), else its first number. Those hits say ``range``.
+
 ``PlaceIndex(gazetteer)`` builds everything in memory once (a fraction of a second); ``search`` is pure.
 """
 
@@ -36,7 +40,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
-from . import spelling
+from . import houserange, spelling
 from .localaddr import split_address
 from .normalize import DIRECTION_WORDS, STREET_TYPES
 
@@ -54,6 +58,16 @@ EXIT_WORDS = {"exit", "exits", "ex", "interchange", "int", "x"}
 FILLER = {"at", "near", "by", "on", "the", "of", "and", "approaching", "past", "before", "after", "bound"}
 STOP = {"the", "of", "a"}
 SEPARATORS = {"and", "at"}
+
+_TYPED_RANGE = re.compile(r"\s*(\d{1,5})\s*-\s*(\d{1,5})([a-z])?(?=,?\s+\S)", re.I)   # a street after it, begun
+
+
+def typed_range(text: str) -> tuple[houserange.HouseRange, str] | None:
+    """A typed address that starts with a building's range: (the range, what follows it); else None."""
+    m = _TYPED_RANGE.match(text or "")
+    rng = houserange.make(m.group(1), m.group(2), m.group(3) or "") if m else None
+    return (rng, text[m.end():]) if rng else None
+
 
 _TOKEN = re.compile(r"\d+\.\d+|\d+(?:st|nd|rd|th)\b|\d+[a-z](?![a-z])|\d+|[a-z]+")
 NUMBER = re.compile(r"\d+[a-z]?$")
@@ -476,6 +490,9 @@ class PlaceIndex:
     def readings(self, text: str, extra: list[dict] = ()) -> list[str]:
         """text with its misspelt words put right against every word a search can find (spelling.readings): for a
         search that found nothing. The console's search does not use it."""
+        typed = typed_range(text)
+        if typed:                                # the range stays as it is (its tokens are two numbers)
+            return [f"{typed[0].written} {r}" for r in self.readings(typed[1], extra)]
         vocab = getattr(self, "_vocab", None)
         if vocab is None:
             vocab = self._vocab = sorted({*self.street_ix.vocab, *self.place_ix.vocab, *self.named_ix.vocab})
@@ -486,13 +503,15 @@ class PlaceIndex:
 
     def search(self, text: str, near: tuple[float, float] | None = None, limit: int = 8,
                extra: list[dict] = (), priority: tuple[str, ...] | None = None, at_address: bool = False,
-               town_of=None) -> list[dict]:
+               town_of=None, buildings=None) -> list[dict]:
         """Ranked suggestions for typed text. extra: the department's own names
         [{name, aliases?, lat, lon, muni?, label?}] (Settings), matched like the places. priority: the
         towns in order (the CAD's geo_town_order), else gazetteer.TOWN_PRIORITY. Each hit: kind, label,
         sub (its town), lat, lon, source, quality (how well the text matched, 0..1), score (the rank). at_address: an
         address typed with the department's names at it gets them right before it (_with_places_at; town_of: the
-        gazetteer's town as the CAD names it, for their town); only the place search's own answer asks for them."""
+        gazetteer's town as the CAD names it, for their town); only the place search's own answer asks for them.
+        buildings(range, street, town): our own buildings at a typed range (_ranged)."""
+        typed = typed_range(text)
         near = _Ctx(near, tuple(priority) if priority else self.priority)
         frac = ""
         sp = split_address(text)
@@ -528,9 +547,17 @@ class PlaceIndex:
         ranked = _dedupe(sorted(out, key=lambda r: (-r["score"], KIND_ORDER.get(r["kind"], 9), r["label"])))
         for r in ranked:
             r["score"] = round(r["score"], 3)
+        found = []
+        if typed and all(r["kind"] == "street" for r in ranked):     # only then: what found something is as it was
+            found = self._ranged(*typed, near, buildings, town_of)
+            if not found:                                             # no point for it: its first number's results
+                return self.search(f"{typed[0].lo} {typed[1]}", near.near, limit, extra, near.priority, at_address,
+                                   town_of)
+            ranked = found + ranked
         if not at_address:
             return ranked[:limit]
-        return self._with_places_at(ranked, extra, near, limit, town_of)
+        listed = self._with_places_at(ranked, extra, near, limit, town_of)
+        return _dedupe(listed) if found else listed       # a range's: a landmark may be one of the department's names too
 
     @staticmethod
     def _item(kind: str, label: str, muni: str, lat: float, lon: float, source: str, quality: float,
@@ -625,6 +652,50 @@ class PlaceIndex:
                         out.append(self._item("address", f"{p.number.label} {st.name}", muni, p.lat, p.lon, "local",
                                               sq * 0.97, near, precision="exact"))
         return out
+
+    def _ranged(self, rng: houserange.HouseRange, rest: str, near, buildings=None, town_of=None) -> list[dict]:
+        """A building's range on the streets the words match, best first: each address (at locate_range's point; its
+        label the range as written), with the landmarks and our own named buildings at it right before it. A building
+        of ours with no address point of the range is found all the same."""
+        words = norm_tokens(rest)
+        while words and words[-1] in SEPARATORS:
+            words = words[:-1]
+        if not words:
+            return []
+        local = self.gaz.local_addresses()
+        groups = []
+        for k, sq in self.street_ix.match(words, limit=6):
+            sid = self.street_ids[k]
+            st = self.gaz.streets[sid]
+            for muni in self.gaz.address_towns(sid, local):
+                res = self.gaz.locate_range(sid, muni, rng, local)
+                ours = buildings(rng.text, st.name, muni) if buildings else []
+                if res is None and not ours:
+                    continue
+                lat, lon, precision, source = ((res[0], res[1], res[3], res[5]) if res is not None
+                                               else (ours[0]["lat"], ours[0]["lon"], "exact", "own"))
+                label = f"{rng.written} {st.name}"
+                at = self._item("address", label, muni, lat, lon, source,
+                                sq * {"exact": 1.0, "interpolated": 0.9}.get(precision, 0.82), near,
+                                precision=precision, house_number=rng.written, street=st.name, range=True)
+                named = [self._item("place", b["name"], muni, b["lat"], b["lon"], "own", sq, near, detail=label,
+                                    range=True) for b in ours if b["name"]]
+                named += [self._item("place", p["name"], p["muni"], p["lat"], p["lon"], p["source"], sq, near,
+                                     detail=p["address"], range=True)
+                          for p, _name in self._landmarks_at().at(label, lat, lon, muni, town_of)]
+                groups.append((named, at))
+        groups.sort(key=lambda g: (-g[1]["score"], g[1]["label"]))
+        out = _dedupe([h for named, at in groups for h in (*named, at)])
+        for h in out:
+            h["score"] = round(h["score"], 3)
+        return out
+
+    def _landmarks_at(self) -> AddressPlaces:
+        """The gazetteer's places by their addresses, built on first use."""
+        got = getattr(self, "_landmark_addresses", None)
+        if got is None:
+            got = self._landmark_addresses = AddressPlaces([p for p in self.places if p.get("address")])
+        return got
 
     def local_address(self, address: str, town: str = "", town_of=lambda m: m, near=None) -> dict | None:
         """An address that is one of the department's own points (sizeup/geo/localaddr.py): that number (its letter

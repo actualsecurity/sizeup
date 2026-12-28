@@ -374,6 +374,34 @@ def test_the_hubs_health_panel_lists_the_aircraft_sources(tmp_path):
     assert "f.title" in js and "td.title = c[2]" in js and '"resting" ? "hl-warn"' in js
 
 
+def test_an_untimed_row_has_an_empty_last_read_and_others_still_say_never(tmp_path):
+    """Health's Feeds table: the alert-time rows (#1431) have no read to date; a feed never read says so."""
+    from tests.test_signal_ui import run
+    row = {"state": "ok", "why": "", "at": None}
+    data = {"now": 1_800_000_000, "fetch": {
+        "/api/cad/metrics?view=spark": {"status": 200, "body": {"subjects": []}},
+        "/api/cad/health": {"status": 200, "body": {
+            "health": {"reported": True, "health_reported": True, "channels": [], "outbox": {"pending": 0}},
+            "feeds": [{**row, "label": "Alert time: dispatch", "untimed": True}, {**row, "label": "MTA"}],
+            "alerts": [], "notify": {}, "thresholds": {}, "history": []}},
+        "/api/cad/perf": {"status": 403, "body": {}}}}
+    out = run(tmp_path, r"""
+load("signal-chart.js");
+global.fmtDur = (s) => String(s); global.sHead = (t) => [el("h2", "", t)];
+global.Help = { info: () => el("span") };
+load("health.js");
+const box = new N("div");
+StationHealth.mount(box);
+for (let i = 0; i < 20; i++) await flush();
+const subs = cls(box, "hl-sub");
+const i = subs.findIndex((h) => h.textContent === "Feeds");
+const parent = all(box, (n) => n.children.includes(subs[i]))[0];
+const tbl = parent.children[parent.children.indexOf(subs[i]) + 1];
+console.log(JSON.stringify(all(tbl, (n) => n.tag === "tr").map((r) => r.children.map((c) => c.textContent))));
+""", data)
+    assert [(r[0], r[3]) for r in out] == [("Feed", "Last read"), ("Alert time: dispatch", ""), ("MTA", "never")]
+
+
 # ---- #542 review -----------------------------------------------------------------------------------------------------------
 
 def emergency_body() -> bytes:

@@ -1,6 +1,9 @@
 type: object
 description: >
-  The building at the map point (the call's, or the looked-up place's), null when the county has none there. County records: its height from aerial
+  The building at the map point (the call's, or the looked-up place's), null when nothing is known of one there. `name`,
+  `floors` and `notes` are what the department recorded on its own building; it is the one that lists the address, else
+  the one whose outline the point is in, never the nearest. With them the county's fields may all be blank (the county has
+  nothing there, or is not loaded, or what it has is another building). County records: its height from aerial
   photos, the rest from the tax roll, for the lot the point is in (blank when the building is not on that lot, or the
   roll's records there differ). Dated, and not survey-accurate: the app shows each `..._as_of` beside what it dates. The
   owner's name is never sent.
@@ -8,9 +11,11 @@ required: [at_point, height_ft, height_as_of, year_built, living_area_sqft, styl
 properties:
   at_point:
     type: boolean
-    description: True when that map point is inside this building; false when it is only the nearest one.
-  height_ft: {type: [number, "null"]}
-  height_as_of: {type: string, description: "When the height was measured, as the county words it; empty when not known."}
+    description: True when that map point is inside this building; false when it is not (the nearest one, or one the department knows by its address).
+  height_ft:
+    type: [number, "null"]
+    description: The department's own height when it has set one, else the county's.
+  height_as_of: {type: string, description: "When the height was measured, as the county words it, or the day the department set its own; empty when not known."}
   year_built: {type: [integer, "null"]}
   living_area_sqft:
     type: [integer, "null"]
@@ -20,3 +25,6 @@ properties:
   heat: {type: string}
   fuel: {type: string}
   record_as_of: {type: string, description: "The tax roll's date, as the county words it; empty with no record."}
+  name: {type: string, description: "The department's name for the building. Left out when it has none."}
+  floors: {type: integer, description: "As the department counted them. Left out when not recorded."}
+  notes: {type: string, description: "The department's notes on the building, free text with line breaks. Left out when there are none."}

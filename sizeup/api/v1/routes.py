@@ -140,6 +140,8 @@ ROUTES: list[Route] = [
     Route("DELETE", "/api/v1/me/push", push.delete_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push-choices", push.put_choices, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push-tests/{key}", push.put_test, "device", "push", "app"),
+    # how long alerts took to reach the token's own phone (#1431)
+    Route("PUT", "/api/v1/me/alert-times", push.put_alert_times, "device", "alert_times", "read"),
     # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
@@ -175,6 +177,9 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/site-points/{key}", site.put_point, "device", "site_info", "read"),
     Route("PUT", "/api/v1/me/site/points/{id}", site.put_point_change, "device", "site_info", "read"),
     Route("DELETE", "/api/v1/me/site/points/{id}", site.delete_point, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site-notes/{key}", site.put_note, "device", "site_info", "read"),
+    Route("PUT", "/api/v1/me/site/notes/{id}", site.put_note_change, "device", "site_info", "read"),
+    Route("DELETE", "/api/v1/me/site/notes/{id}", site.delete_note, "device", "site_info", "read"),
     Route("PUT", "/api/v1/me/site-documents/{key}", site.put_document, "device", "site_info", "read", "upload"),
     Route("PUT", "/api/v1/me/site/documents/{id}", site.put_document_change, "device", "site_info", "read"),
     Route("DELETE", "/api/v1/me/site/documents/{id}", site.delete_document, "device", "site_info", "read"),

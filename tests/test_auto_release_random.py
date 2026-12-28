@@ -525,3 +525,8 @@ def test_the_random_orders_reach_every_scenario_and_outcome(tmp_path):
         for k, n in run.seen.items():
             seen[k] = seen.get(k, 0) + n
     assert kinds == set(SCENARIOS) and all(seen[k] >= (3 if k in ("reopened", "gone_off") else 15) for k in seen), (kinds, seen)
+
+
+@pytest.mark.parametrize("seed", [77103, 77134])
+def test_orders_that_once_left_a_reopened_notice_open_for_good(tmp_path, seed):
+    county_run(tmp_path, seed)

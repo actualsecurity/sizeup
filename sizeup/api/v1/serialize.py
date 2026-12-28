@@ -170,12 +170,24 @@ def _assumed(row: dict) -> dict:
     return {"assumed": True} if row.get("assumed") else {}
 
 
+def _notices(i: dict) -> dict:
+    """notice_info (on a notice) and place_notices (at its building), as sizeup/cad/notices.py put them; else no key."""
+    out = {}
+    if i.get("notice") and (n := i.get("notice_info")):
+        out["notice_info"] = {k: n[k] for k in ("what", "title", "until_at", "open_ended")}
+    if i.get("place_notices"):
+        out["place_notices"] = [{**{k: n[k] for k in ("title", "until_at", "open_ended")},
+                                 "incident_id": sid(n["incident_id"])} for n in i["place_notices"]]
+    return out
+
+
 def incident_summary(i: dict, lists=None) -> dict:
     """What a list or the snapshot shows of an incident (no rev yet). notice (#1349): the store's, left out when false.
     lists: the CAD's, for the names beside the codes."""
     return {**_names(i, lists, *NAMED),
             **({"notice": True} if i.get("notice") else {}),
-            **({"acknowledged": i["acknowledged"]} if i.get("notice") and i.get("acknowledged") else {}), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
+            **({"acknowledged": i["acknowledged"]} if i.get("notice") and i.get("acknowledged") else {}),
+            **_notices(i), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
             "subtype": i.get("subtype") or "", "emergency": bool(i.get("emergency")),
             "received_via": i.get("received_via") or "", "priority": i.get("priority"),
             "address": scrub(i.get("address")), "unit": scrub(i.get("unit")), "cross_street": scrub(i.get("cross_street")),
@@ -342,12 +354,18 @@ def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
                if placed else {}), **_at_address(d)}
 
 
+def _own_building(building: dict) -> dict:
+    """The department's own name, floors and notes (sizeup/cad/ownbuildings.py facts()), each left out when empty."""
+    return {k: v if k == "floors" else scrub(v) for k in ("name", "floors", "notes")
+            if (v := building.get(k)) not in (None, "")}
+
+
 def _around(parts: dict, lists=None) -> dict:
     """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
     or could not be read (the caller's `failed`): never an empty one."""
     water, building, past = parts["hydrants"], parts["building"], parts["history"]
     return {"hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
-            "building": building and {k: building[k] for k in BUILDING},
+            "building": building and {**{k: building[k] for k in BUILDING}, **_own_building(building)},
             "history": past and {
                 "total": past["total"], "recent": [_past_call(r, lists) for r in past["recent"]],
                 "past_year": {"total": past["year"]["n"], "false_alarms": past["false_alarms"]["n"],

@@ -824,7 +824,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     for obj, schema in ((snap["incidents"][0], inc_schema), (snap["units"][0], unit_schema),
                         (snap["alarms"][0], alarm_schema)):
         names = {"type_name", "subtype_name", "disposition_name", "received_via_name"}     # (only for a code with a name)
-        optional = ({"state", "status_name", "status_role", "assumed"} if schema is unit_schema    # (not always sent: an older hub,
+        optional = ({"state", "status_name", "status_role", "assumed", "manning"} if schema is unit_schema    # (not always sent: an older hub,
                     else {"notice", "acknowledged", "notice_info", "place_notices", "route_notices"} | names if schema is inc_schema else set())  # or only when there is any)
         assert set(obj) - optional == set(schema["properties"]) - optional == set(schema["required"])
     props = {**det_schema["allOf"][0]["properties"], **det_schema["allOf"][1]["properties"]}
@@ -833,7 +833,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     for key, row in (("events", det["events"][0]), ("dispatches", det["dispatches"][0]), ("premise", det["premise"][0]),
                      ("preplan", det["preplan"][0]), ("radio", det["radio"][0])):
         item = props[key]["items"]
-        assert set(row) == set(item["properties"]) == set(item["required"]), key
+        assert set(row) == set(item["properties"]) - {"at_address"} == set(item["required"]), key      # (only another address's)
 
 
 def test_the_404_and_403_bodies_are_the_specs_error(cad):

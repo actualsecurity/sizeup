@@ -1,0 +1,23 @@
+type: object
+description: >
+  An address note (#403) of the building: what the website shows under Address notes, as this person may see it. A note
+  of a category they may not see is not sent.
+required: [id, category, category_label, text, priority, review_due, nearby, version, can_change, updated_at]
+properties:
+  id: {type: string}
+  category: {type: string, description: "One of `kinds.notes`; one the app does not know is shown as other."}
+  category_label: {type: string, description: "What the app shows."}
+  text: {type: string}
+  priority: {type: integer, description: "1 high, 2 normal, 3 low."}
+  review_due: {type: boolean, description: "Its review date has passed."}
+  expires_at: {type: number, description: "Unix seconds it stops being shown. Absent when it has no end."}
+  nearby: {type: boolean, description: "Matched by place, not by the building, so it may be a neighbour's."}
+  version: {type: integer, minimum: 1, description: "Goes up with every change, wherever it was made. Send it back with one."}
+  can_change: {type: boolean, description: "This person may change or remove it."}
+  updated_at: {type: number}
+  at_address:
+    type: string
+    description: >
+      Present only when this is in the building but filed under another of its addresses (or another shop under its roof):
+      that address, to show with it. `nearby` is then true. Its `priority` is as recorded, but it never counts as critical
+      for the place or call shown: an app leaves it out of the critical facts.

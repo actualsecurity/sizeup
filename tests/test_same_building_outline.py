@@ -17,7 +17,7 @@ from tests.test_api_v1_places import with_places
 from tests.test_api_v1_reads import LAT, LON, TICK, conforms, get, resolver, seed
 from tests.test_api_v1_site import add_doc, add_point, allow, get_site
 from tests.test_api_v1_size_up import put
-from tests.test_preplan_docs import pdf
+from tests.test_preplan_docs import pdf, png
 from tests.test_roles import CASEY, JORDAN
 
 SHOWN = ("100", "102", "104", "108", "102-104")
@@ -166,6 +166,7 @@ def test_every_address_in_the_outline_is_given_all_of_it_and_never_the_neighbour
             assert docs == {"Plan of 106": label(106)}, where
     assert {p["label"] for p in site["points"]} == {"fdc of 100"}
     assert {d["title"] for d in site["documents"]} == {"Plan of 106"}
+    assert {n["text"] for n in site["notes"]} == {"Hazard of 104"}
 
 
 def test_the_neighbouring_outline_has_only_its_own(filled):
@@ -179,6 +180,37 @@ def test_the_fdc_of_a_call(cad):
     iid = call(cad, "108")
     got = api(cad, f"/api/v1/incidents/{iid}", template="/api/v1/incidents/{id}")["preplan"]
     assert [(p["kind"], p["at_address"], p["nearby"]) for p in got] == [("fdc", "100 Example Ave", True)]
+
+
+def test_a_photo_under_one_address_shows_at_another(cad):
+    at = {"lat": lat_of(100), "lon": LON}
+    status, out = add_doc(cad.v1, who="casey", data=png(), kind="photo", title="Rear door", site=at, **at)
+    assert status == 200, out
+    file_under(cad, "preplan_docs", int(out["document"]["id"]), "100")
+    got, site = everywhere(cad, "108")
+    for where, (_points, _notes, docs) in got.items():
+        if docs is not None:
+            assert docs == {"Rear door": "100 Example Ave"}, where
+    assert [(d["kind"], d["at_address"], d["nearby"]) for d in site["documents"]] == [("photo", "100 Example Ave", True)]
+
+
+def test_the_apps_site_labels_the_other_address_too(cad):
+    note(cad, "100")
+    point(cad, "100")
+    body = get_site(cad.v1, "val", {"lat": lat_of(104), "lon": LON})[1]
+    assert [(x["at_address"], x["nearby"]) for x in body["notes"] + body["points"]] == [("100 Example Ave", True)] * 2
+
+
+def test_a_notice_under_one_address_shows_at_another_when_our_building_lists_both(cad):
+    """Notices are matched by address (notices.py), not by the county's outline."""
+    cad.own_buildings.act("edit", {"ref": "buildings/1", "addresses": [
+        "100 Example Ave, Port Chester", "108 Example Ave, Port Chester"]})
+    cad.create({"type": "NOTIF", "address": "100 Example Ave", "lat": lat_of(100), "lon": LON,
+                "remarks": "Fire alarm offline until further notice", "operator": "Casey"})
+    iid = call(cad, "108")
+    assert len(api(cad, f"/api/v1/incidents/{iid}", template="/api/v1/incidents/{id}")["place_notices"]) == 1
+    looked = api(cad, "/api/v1/places/size-up", urlencode({"id": place_id(cad, "108")}))
+    assert len(looked["place_notices"]) == 1
 
 
 def test_a_row_of_shops_reads_as_the_other_shops_and_this_one_comes_first(cad):

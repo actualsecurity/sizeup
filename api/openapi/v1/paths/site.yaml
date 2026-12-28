@@ -2,7 +2,7 @@ get:
   operationId: getSite
   summary: What is recorded at a building, with no call
   description: >
-    The pre-plan points, documents and photos of the building at a place, for every active member, and whether this
+    The pre-plan points, address notes, documents and photos of the building at a place, for every active member, and whether this
     person may add or change them. The building is chosen by a result of the place search (`place`, `/api/v1/places`,
     #1257) or by a point on the map (`lat` and `lon`): one of the two. What the person's role may not see is left out,
     and nothing says it was. Admin-only documents go to admins alone. Feature `site_info`.

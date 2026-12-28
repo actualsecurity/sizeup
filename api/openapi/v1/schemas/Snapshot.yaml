@@ -1,8 +1,8 @@
 type: object
 description: >
   The screens' first load: the open incidents (at most 200), the units, the alarms, the hub's clock and the change
-  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig` and
-  `dispatching` where there are any): if it is unchanged, so is everything here but `server_time`.
+  log's epoch (null until there is one). `rev` is a hash of the three lists' item revs (and of `my_rig`,
+  `dispatching` and the units' `manning` where there are any): if it is unchanged, so is everything here but `server_time`.
 required: [incidents, units, alarms, server_time, epoch, rev]
 properties:
   incidents:
