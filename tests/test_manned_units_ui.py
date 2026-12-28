@@ -133,8 +133,14 @@ def test_a_click_shows_who_and_leaves_the_row_shut(browser, site):  # noqa: F811
     pg = open_page(browser, site)
     answered(pg, lambda: manning(site.cad))
     pg.wait_for_selector("#units .u-man")
-    said = lambda code: (row(pg, site.cad, code).locator(".u-man").click(),  # noqa: E731
-                         [" ".join(t.split()) for t in pg.locator("#ui-menu .menu-info").all_inner_texts()])[1]
+
+    def said(code):
+        mark = row(pg, site.cad, code).locator(".u-man")
+        mark.scroll_into_view_if_needed()               # its scroll event first: an open menu closes on one
+        pg.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        mark.click()
+        return [" ".join(t.split()) for t in pg.locator("#ui-menu .menu-info").all_inner_texts()]
+
     got = said("E99")
     assert got[:2] == ["Manned", "Jordan E99 LT ECC Driver"]
     assert got[2:] == ["2 others on duty", "1 in the area"]
