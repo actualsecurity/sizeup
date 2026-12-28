@@ -886,10 +886,6 @@ class Alarms:
         from sizeup import sourcekeys
         if sourcekeys.is_context(t):                 # another P25 system's transmission raises none of our alarms
             return None
-        if t.get("rig"):            # 60 Control's words under its ID (#1484, the log's row): never the rig's alarm
-            row = self.store.one("SELECT talker FROM radio_traffic WHERE id = ? AND voice != ''", (tid,))
-            if row is not None:
-                t = dict(t, rig="", unit=row["talker"])
         fire = self.channel_key(t) in cfg["channels"]
         emergency = bool(t.get("emergency"))
         text = str(t.get("text") or "")

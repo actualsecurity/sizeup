@@ -11,7 +11,7 @@ import pytest
 from sizeup.cad.consolevoice import judge
 from sizeup.cad.statushints import Phrases
 from sizeup.tz import TZ
-from tests.test_radios import Clock, _event_with, cad, tx
+from tests.test_radios import Clock, _event_with, cad, tx, uid
 from tests.test_reminders_ui import browser  # noqa: F401  (the fixture)
 from tests.test_settings_no_redraw import Site
 
@@ -176,12 +176,64 @@ def test_the_console_row_logged_second_and_a_radio_named_later(tmp_path):
     assert shape(c, 1) == ("60 Ctrl OP 3", "", 1, "console", "E94", "7000001")
 
 
-def test_no_alarm_names_the_rig(tmp_path):
-    c, clock, _inc = setup(tmp_path)
+@pytest.mark.parametrize("named", [True, False], ids=["radio in the registry", "radio unknown"])
+@pytest.mark.parametrize("words,emergency", [("mayday mayday", False), ("", True), ("mayday", True)])
+def test_other_evidence_on_a_marked_clip_alarms_the_rig_as_ever(tmp_path, named, words, emergency):
+    def alarm(judged: bool):
+        d = tmp_path / str(judged)
+        d.mkdir()
+        c, clock, _inc = setup(d)
+        if not judged:
+            c.comms.voice_units = None                  # as before the rule
+        if named:
+            c.radios.save({"system": "p25", "radio_id": "7000001", "unit": "E91", "operator": "Lt. Ruiz"})
+        c.record_traffic(console(c, clock))
+        c.record_traffic(turn(c, clock, 1, ASK, rig="E91"))
+        assert row(c, 1)["voice"] == ("console" if judged else "")
+        a = c.alarms.on_traffic(turn(c, clock, 1, words, rig="E91", emergency=emergency))   # as the monitor holds it
+        got = c.alarms.push_decision(a)
+        return ({k: a[k] for k in ("rig", "unit", "level", "emergency", "keywords", "incident_id", "pushed")},
+                got.push, got.reason, got.incident_id)
+
+    marked, plain = alarm(True), alarm(False)
+    assert marked == plain and marked[0]["rig"] == "E91" and marked[1]
+
+
+def beside(c, clock, inc, k):
+    """Another unit's turn right after a marked row: taken for 60 Control's, it links that row to the unit's call."""
+    other = c.create({"type": "STRU", "address": "1 Main St", "operator": "Lt. Ruiz"})
+    c.dispatch(other["id"], {"unit_ids": [uid(c, "E92")], "operator": "Lt. Ruiz"})
+    clock.t += 1
+    c.record_traffic(turn(c, clock, k, "Engine 92 on location", rig="E92", radio_id="7000002"))
+    return other["id"]
+
+
+@pytest.mark.parametrize("how", ["retext", "sent again", "kept"])
+def test_given_back_to_its_rig_it_loses_the_links_only_the_mark_made(tmp_path, how):
+    c, clock, inc = setup(tmp_path)
     c.record_traffic(console(c, clock))
     c.record_traffic(turn(c, clock, 1, ASK, rig="E91"))
-    a = c.alarms.on_traffic(dict(turn(c, clock, 1, "mayday mayday", rig="E91")))      # as the monitor holds it
-    assert a is not None and a["rig"] == ""
+    other = beside(c, clock, inc, 2)
+    tid = "307-1-call_1-t1"
+    assert (other, "dispatcher", "E92") in links(c, 1)
+    if how == "kept":
+        c.radiolog.keep(tid, other, "Lt. Ruiz")
+    if how == "sent again":
+        c.record_traffic(turn(c, clock, 1, "Engine 91 on location", rig="E91"))
+    else:
+        c.comms.retext(tid, "Engine 91 on location", "done")
+    assert shape(c, 1) == RIGS_OWN
+    want = [(inc["id"], "unit", "E91")] + ([(other, "dispatcher", "E92")] if how == "kept" else [])
+    assert sorted(links(c, 1)) == sorted(want)
+
+
+def test_a_row_that_cannot_match_is_never_judged(tmp_path, monkeypatch):
+    c, clock, _inc = setup(tmp_path)
+    c.record_traffic(console(c, clock))
+    monkeypatch.setattr(c.comms, "_voice_apply", lambda *a: pytest.fail("read for a row that cannot match"))
+    c.record_traffic(turn(c, clock, 1, "Engine 91 on location", rig="E91"))
+    c.comms.retext("307-1-call_1-t1", "Responding.", "done")
+    c.record_traffic(turn(c, clock, 2, ASK, rig="E91", tg=309))
 
 
 def test_the_radio_page_shows_who_is_talking_and_the_id_on_hover(tmp_path, monkeypatch, browser):  # noqa: F811
