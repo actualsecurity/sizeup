@@ -2415,7 +2415,10 @@ made by hand. The county closes its event at once; the hub keeps the notice up.
 **A street notice** (#1437): a road closed, a water main, work in the road; its address is a street or a crossing.
 
 - **On the same street**: in `place_notices` of each open event on that street, with `why: street` (`building`, or left
-  out, for one at the same building). A crossing counts for both its streets.
+  out, for one at the same building). A crossing counts for both its streets. The same street means the same town too: an
+  address whose town is not known matches nothing. Which kinds are about a street is their "About" in Settings >
+  Lists (road closure, water main and gas or utility work to begin with). `title` ends with where on the street when the
+  notice gives it ("Road closure until 18:00, Example St at Sample Rd"), and `place` has it alone.
 - **On the way**: `route_notices` (`schemas/RouteNotice.yaml`) of an open event has each street notice on the likely
   route of a rig going to it, with `units`, those rigs. One already in `place_notices` is not repeated.
 - **Who sees which.** Everyone sees `place_notices`. One in `route_notices` is shown only when the rig the person picked,
