@@ -101,6 +101,7 @@ class Notices:
         self.cad, self.store = cad, cad.store
         self._lock = threading.Lock()
         self._said_up = None              # the notices up and their titles at the last look (_turn)
+        self._route_failed = False        # sweep(): the routes' look failed, and said so
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
                 self.store.db.executescript(SCHEMA)
@@ -522,8 +523,16 @@ class Notices:
             return
         now = self.cad.clock()
         self._turn(now)
-        if self.cad.route_notices.ways() or self.cad.route_notices.shown:
-            self.cad.look_routes()
+        try:                                               # (never in the way of the closing below)
+            if self.cad.route_notices.ways() or self.cad.route_notices.shown:
+                self.cad.look_routes()
+            self._route_failed = False
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if not self._route_failed:                     # once, until it works again
+                self.cad.log(f"CAD: route notices: {errkind(e)}")
+            self._route_failed = True
         for r in self.store.q("SELECT i.id, i.status, i.source, i.until_at, r.ended, r.closing, r.set_until, r.end_county, "
                               "r.what FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
                               "AND (r.incident_id IS NOT NULL OR i.until_at IS NOT NULL)"):

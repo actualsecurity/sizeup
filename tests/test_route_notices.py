@@ -7,7 +7,7 @@ import pytest
 from sizeup.cad import routenotices
 from sizeup.cad.routes import Routes
 from tests.test_dispatch_modes import AutoRig
-from tests.test_notice_until import answers, by_hand, inc, put, tick
+from tests.test_notice_until import answers, by_hand, county_close, inc, later, put, tick
 from tests.test_rig_routes import Ways, at
 
 pytestmark = pytest.mark.hand_dispatch_gate
@@ -219,3 +219,91 @@ def test_one_the_street_line_stands_for_is_not_said_again_on_the_way(rig):
     got = inc(rig, c)
     assert first not in [x["incident_id"] for x in got["place_notices"]]
     assert last in [x["incident_id"] for x in got["place_notices"]] and "route_notices" not in got
+
+
+BLOCK_ = "Sample Rd between Alpha Ave and Cedar Ave" + PC
+
+
+@pytest.mark.parametrize("start, turn", [(5, 3), (0, 1)])
+def test_a_route_that_turns_off_at_the_blocks_end_has_not_gone_along_it(rig, start, turn):
+    rig.closed(BLOCK_, 2)
+    rig.fix("E60", start)
+    assert rig.ahead(rig.call(turn, -1, "3 Elm Ct" + PC)) == []
+
+
+def short_block():
+    """Sample Rd with Fox Ave 21 m east of Alpha Ave: a short block between them."""
+    w = Ways()
+    w.add([at(i, 0) for i in (0, 1, 1.25, 2, 3, 4)], name="Sample Road")
+    for i, name in ((1, "Alpha Avenue"), (1.25, "Fox Avenue"), (3, "Cedar Avenue")):
+        w.add([at(i, -1), at(i, 0)], name=name)
+    return w.graph()
+
+
+@pytest.mark.parametrize("start, to, hit", [((0, 0), (3, -1), True), ((4, 0), (0, 0), True), ((0, 0), (1, -1), False),
+                                            ((4, 0), (1.25, -1), False)])
+def test_a_short_block_needs_both_its_ends(rig, start, to, hit):
+    g = short_block()
+    rig.cad.routes = Routes(lambda: g, lambda: rig.cad.eta, clock=rig.cad.clock, spawn=lambda fn: fn())
+    n = rig.closed("Sample Rd between Alpha Ave and Fox Ave" + PC, 1)
+    rig.fix("E60", *start)
+    assert rig.ahead(rig.call(*to, "3 Elm Ct" + PC)) == ([(n, ["E60"])] if hit else [])
+
+
+def test_the_ends_of_a_block_are_left_out_further_than_a_route_reaches():
+    assert routenotices.END_M > routenotices.ON_M
+
+
+def test_a_house_number_is_at_the_house_not_the_countys_corner(rig):
+    n = rig.closed("150 Sample Rd" + PC, 2)
+    rig.cad.update(n, {"cross_street": "Cedar Ave", "operator": "Lt. Test"})
+    rig.fix("E60", 5)
+    assert rig.ahead(rig.call(3, -1, "3 Elm Ct" + PC)) == []
+    rig.fix("E61", 0)
+    assert rig.ahead(rig.call(6, 1, "3 Delta Ave" + PC, eid="C2", units=("E61",))) == [(n, ["E61"])]
+
+
+def test_a_crossing_counts_only_for_a_route_on_one_of_its_streets():
+    g = grid()
+    lon, lat = at(2, 0)
+    row = {"address": "Sample Rd & Bravo Ave" + PC, "lat": lat, "lon": lon, "geo_label": "Sample Road, Port Chester"}
+    spot = routenotices.spot(g, routenotices.streets_of(g), row)
+    x, y = g.to_xy(lon, lat)
+    along = lambda dx, dy, off=0.0: [(x - dx, y - dy + off), (x, y + off), (x + dx, y + dy + off)]
+    assert routenotices.passes(g, along(60, 0), spot) == pytest.approx(60, abs=1)         # on Sample Rd
+    assert routenotices.passes(g, [(x, y - 60), (x, y)], spot) is not None                # up Bravo Ave to the corner
+    assert routenotices.passes(g, along(40, 40), spot) is None                            # over it, another way
+    assert routenotices.passes(g, along(60, 0, off=8), spot) is None                      # a road beside it
+
+
+@pytest.mark.parametrize("now, shown", [(4, False), (1, True)])
+def test_after_a_restart_a_rig_past_it_is_not_told_again(rig, now, shown):
+    n = rig.closed("Sample Rd & Bravo Ave" + PC, 2)
+    rig.fix("E60", 0)
+    c = rig.call(6, 1, "3 Delta Ave" + PC)
+    assert rig.ahead(c) == [(n, ["E60"])]
+    rig.fix("E60", now)
+    rig.look()
+    g = rig.g
+    rig.cad.routes = Routes(lambda: g, lambda: rig.cad.eta, clock=rig.cad.clock, spawn=lambda fn: fn())     # memory only
+    rig.cad.route_notices = routenotices.RouteNotices(rig.cad)
+    rig.fix("E60", now)
+    assert rig.ahead(c) == ([(n, ["E60"])] if shown else [])
+
+
+def test_the_route_notices_never_stop_the_sweep(rig, monkeypatch):
+    until, hhmm = later(rig, 3)
+    road = put(rig, "N1", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=(f"ROAD CLOSED UNTIL {hhmm}",))
+    county_close(rig, "N1")
+    put(rig, "N2", "SAMPLE RD PORT_CHESTER", typ="NOTIF/FIRE", comments=("ROAD REOPENED",))
+    said: list = []
+    monkeypatch.setattr(rig.cad, "log", said.append)
+
+    def broken():
+        raise RuntimeError("no")
+    monkeypatch.setattr(rig.cad.route_notices, "ways", broken)
+    tick(rig)
+    tick(rig)
+    assert rig.cad.store.incident(road)["status"] not in ("queued", "pending", "active")
+    got = [s for s in said if "route notices" in s]
+    assert len(got) == 1 and got[0].endswith("RuntimeError")

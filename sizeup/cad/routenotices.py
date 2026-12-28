@@ -25,9 +25,12 @@ NEAR_M = 800.0       # a crossing or a block is looked for this near the notice'
 NUMBER_M = 60.0      # a house number's map point this near its street
 ON_M = 12.0          # a route this near a spot goes by it
 PARALLEL_DEG = 35.0  # ... along the street, for a block or a house number (not across it)
-STEP_M = 15.0        # a block's samples, none this near its ends (a route crossing there has not gone along it)
-END_M = 10.0
+STEP_M = 15.0        # a block's samples, none this near its ends: a route that crosses or turns off there is ON_M from
+END_M = ON_M + 3.0   # ... them and has not gone along it. A block too short for that needs both its ends
+NODE_M = 4.0         # a route is at a junction, not beside it or over it
+PROBE_M = 10.0       # ... and on a street there: at this far along it too
 BLOCK_M = 1500.0     # a longer "block" is taken for a mistake
+CORNER_M = 30.0      # the corners of one crossing (a divided road has two)
 PASSED_M = 25.0      # this far beyond the spot: passed
 FIELDS = ("address", "address_raw", "place_address", "cross_street", "lat", "lon", "geo_label", "geo_alts")
 
@@ -46,11 +49,13 @@ def parts(row) -> tuple[str, str, list[str]] | None:
         return "crossing", pieces[0], pieces[1:2]
     cross = [p.strip() for p in src.INTERSECTION.split(src.street_part(row.get("cross_street") or "")) if p.strip()]
     street = re.sub(r"^\d+[a-z]?(-\d+[a-z]?)?\s+", "", part, flags=re.I)
+    if street != part:
+        return "number", street, []      # at the house, never the county's nearest corner
     if len(cross) > 1:
         return "block", street, cross[:2]
     if cross:
         return "crossing", street, cross
-    return ("number", street, []) if street != part else None
+    return None
 
 
 def streets_of(g) -> dict[str, list[int]]:
@@ -62,8 +67,10 @@ def streets_of(g) -> dict[str, list[int]]:
     return out
 
 
-def spot(g, streets: dict, row) -> list[tuple[float, float, float | None]] | None:
-    """[(x, y, bearing or None)] on the graph: where the notice is; None when that isn't sure."""
+def spot(g, streets: dict, row) -> list[tuple] | None:
+    """Where the notice is on the graph, as marks (x, y, bearing or None, within m, others): a route goes by one when it
+    passes that near the point, along the bearing, and, with others, is at one of those points too. None when that isn't
+    sure."""
     got = parts(row)
     if got is None or row.get("lat") is None or row.get("lon") is None or row.get("geo_alts") not in (None, "", "[]"):
         return None                      # no map point, or one the geocoder wasn't sure of
@@ -85,7 +92,7 @@ def spot(g, streets: dict, row) -> list[tuple[float, float, float | None]] | Non
         if d > NUMBER_M:
             return None
         (x1, y1), (x2, y2) = g.xy(e)[i], g.xy(e)[i + 1]
-        return [(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, _bearing(x1, y1, x2, y2))]
+        return [(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, _bearing(x1, y1, x2, y2), ON_M, ())]
     nodes = {n for e in mine for n in (g.ea[e], g.eb[e])}
 
     def corner(other: str) -> int | None:
@@ -99,13 +106,34 @@ def spot(g, streets: dict, row) -> list[tuple[float, float, float | None]] | Non
     if a is None:
         return None
     if how == "crossing":
+        theirs = streets.get(roadgraph.street_key(others[0])) or ()
         x, y = g.to_xy(g.lon[a], g.lat[a])
-        return [(x, y, None)]
+        both = nodes & {n for e in theirs for n in (g.ea[e], g.eb[e])}         # each carriageway's corner
+        marks = []
+        for n in both:
+            here = g.to_xy(g.lon[n], g.lat[n])
+            if math.dist(here, (x, y)) > CORNER_M:
+                continue
+            on = tuple(_probe(g, e, n) for e in (*mine, *theirs) if n in (g.ea[e], g.eb[e]))
+            marks.append((*here, None, NODE_M, on))
+        return marks
     b = corner(others[1])
     path = _path(g, mine, a, b) if b is not None and b != a else None
     if not path:
         return None
     return _samples(path)
+
+
+def _probe(g, e: int, node: int) -> tuple[float, float]:
+    """The point PROBE_M along edge e from its end at node (the far end of a shorter one)."""
+    pts = g.xy(e) if g.ea[e] == node else g.xy(e)[::-1]
+    left = PROBE_M
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        ln = math.dist((x1, y1), (x2, y2))
+        if ln >= left:
+            return x1 + (x2 - x1) * left / ln, y1 + (y2 - y1) * left / ln
+        left -= ln
+    return pts[-1]
 
 
 def _path(g, edges: list[int], a: int, b: int) -> list | None:
@@ -135,16 +163,15 @@ def _path(g, edges: list[int], a: int, b: int) -> list | None:
 def _samples(pts: list) -> list:
     runs = [(p, q, math.dist(p, q)) for p, q in zip(pts, pts[1:]) if p != q]
     total = sum(n for _, _, n in runs)
-    if total <= 2 * END_M:
-        marks = [total / 2]
-    else:
-        n = max(1, math.ceil((total - 2 * END_M) / STEP_M))
-        marks = [END_M + (total - 2 * END_M) * i / n for i in range(n + 1)]
+    if total <= 2 * END_M:                       # nothing in it is out of a passing route's reach: end to end
+        return [(*pts[0], None, NODE_M, (pts[-1],))]
+    n = max(1, math.ceil((total - 2 * END_M) / STEP_M))
+    marks = [END_M + (total - 2 * END_M) * i / n for i in range(n + 1)]
     out, done = [], 0.0
     for (x1, y1), (x2, y2), ln in runs:
         while marks and marks[0] <= done + ln:
             t = (marks.pop(0) - done) / ln
-            out.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, _bearing(x1, y1, x2, y2)))
+            out.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, _bearing(x1, y1, x2, y2), ON_M, ()))
         done += ln
     return out
 
@@ -156,12 +183,17 @@ def _bearing(x1, y1, x2, y2) -> float:
 def passes(g, line: list, spot_: list) -> float | None:
     """Metres along the route (line: its points as x, y) to the far end of the spot; None when it doesn't go by it."""
     far = None
-    for x, y, brg in spot_:
+    for x, y, brg, near, others in spot_:
         d, along, i, _ = g._onto(line, x, y)
-        if d > ON_M:
+        if d > near:
             continue
         if brg is not None and abs((_bearing(*line[i], *line[i + 1]) - brg + 90) % 180 - 90) > PARALLEL_DEG:
             continue
+        if others:
+            at = [a for d2, a, _, _ in (g._onto(line, *p) for p in others) if d2 <= NODE_M]
+            if not at:
+                continue
+            along = max(along, *at) if len(others) == 1 else along       # (a short block: its far end)
         far = along if far is None else max(far, along)
     return far
 
@@ -239,7 +271,7 @@ class RouteNotices:
             box = (min(xs) - ON_M, max(xs) + ON_M, min(ys) - ON_M, max(ys) + ON_M)
             got = {}
             for n, s in spots.items():
-                if not any(box[0] <= x <= box[1] and box[2] <= y <= box[3] for x, y, _ in s):
+                if not any(box[0] <= m[0] <= box[1] and box[2] <= m[1] <= box[3] for m in s):
                     continue
                 far = passes(g, line, s)
                 if far is not None:
