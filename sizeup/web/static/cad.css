@@ -1349,6 +1349,8 @@
   .pp-list { display: flex; flex-direction: column; gap: var(--s-0); margin: 0; padding: 0; list-style: none; }
   .pp-row { display: flex; align-items: center; gap: var(--s-2); min-inline-size: 0; }
   .pp-row.near .pp-go { color: var(--text-2); }
+  /* a calls search's notices are the Calls tab's alone (sizeup/cad/notices.py; search-view.js hides #sv-calls) */
+  #sv-notices:has(~ #sv-calls[hidden]) { display: none; }
   .pp-thumb { inline-size: calc(var(--s-4) * 3); block-size: calc(var(--s-4) * 3); object-fit: cover; flex: none; cursor: pointer; }
   .pp-go { display: inline-flex; align-items: center; gap: var(--s-2); flex: 1 1 auto; min-inline-size: 0; justify-content: flex-start;
            text-align: start; background: none; border-color: transparent; font-weight: 600; overflow-wrap: anywhere; }

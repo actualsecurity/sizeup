@@ -311,36 +311,62 @@ window.PreplanDocs = (() => {
     $("#sv-photo-rows").replaceChildren(...docs.filter(isPhoto).map((d) => docRow(d, ctx, readonly, host)));
     if (window.SiteInfo) SiteInfo.layout();
   }
-  // a list's pictures, a few at a time (the hub draws them one by one). "Busy" is asked again; a picture leaves its row
-  // only on a final answer
-  const PREVIEWS = 3, PREVIEW_TRIES = 30;
-  const waiting = [];
+  // a list's pictures: loaded once their row is in view, a few at a time (the hub draws them one by one), and kept, so a
+  // list drawn again asks nothing. "Busy" is asked again while its row is still looked at; a picture leaves its row only
+  // on a final answer
+  const PREVIEWS = 3, PREVIEW_TRIES = 30, PREVIEWS_KEPT = 400;
+  const drawn = new Map(), watched = new Set(), waiting = [];
   let loading = 0;
-  function preview(img, url, tries = 0) {
-    waiting.push({ img, url, tries });
-    queueMicrotask(pump);                       // (by then its row is in the list)
+  const inView = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      inView.unobserve(target);
+      watched.delete(target);
+      waiting.push(target);
+    }
+    pump();
+  }, { rootMargin: "100px" });
+  function preview(img, url) {
+    if (drawn.has(url)) { img.src = drawn.get(url); return; }
+    img.dataset.thumb = url;
+    for (const old of watched) if (!old.isConnected) { inView.unobserve(old); watched.delete(old); }
+    queueMicrotask(() => watch(img));           // (by then its row is in the list)
   }
-  async function pump() {
+  function watch(img) {
+    if (!img.isConnected) return;               // (the list was drawn again)
+    watched.add(img);
+    inView.observe(img);
+  }
+  function pump() {
     while (loading < PREVIEWS && waiting.length) {
-      const { img, url, tries } = waiting.shift();
-      if (!img.isConnected) continue;           // (the list was drawn again)
+      const img = waiting.shift(), url = img.dataset.thumb;
+      if (!img.isConnected) continue;
+      if (drawn.has(url)) { img.src = drawn.get(url); continue; }
+      if (!img.getClientRects().length) { watch(img); continue; }      // (left while it waited)
       loading++;
-      fetchPreview(img, url, tries).finally(() => { loading--; pump(); });
+      fetchPreview(img, url).finally(() => { loading--; pump(); });
     }
   }
-  async function fetchPreview(img, url, tries) {
+  async function fetchPreview(img, url) {
     let r = null;
     try {
       r = await fetch(url);
       if (r.ok) {
         const blob = URL.createObjectURL(await r.blob());
-        img.onload = img.onerror = () => URL.revokeObjectURL(blob);
+        drawn.set(url, blob);
+        if (drawn.size > PREVIEWS_KEPT) {
+          const [oldest, was] = drawn.entries().next().value;
+          drawn.delete(oldest);
+          URL.revokeObjectURL(was);
+        }
         img.src = blob;
         return;
       }
     } catch (_) { /* no answer: asked again */ }
-    if (r && (r.status === 404 || r.status === 415)) img.remove();
-    else if (tries < PREVIEW_TRIES) setTimeout(preview, Math.min(5000, 500 * (tries + 1)), img, url, tries + 1);
+    if (r && (r.status === 404 || r.status === 415)) { img.remove(); return; }
+    const tries = Number(img.dataset.tries || 0) + 1;
+    img.dataset.tries = tries;
+    if (tries <= PREVIEW_TRIES) setTimeout(watch, Math.min(5000, 500 * tries), img);
   }
 
   function docRow(d, ctx, readonly, host, open) {       // open: what a click does (Site information's list)
