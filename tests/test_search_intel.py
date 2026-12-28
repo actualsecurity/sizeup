@@ -333,7 +333,7 @@ def test_the_page_wires_it_once():
     js = (STATIC / "search-view.js").read_text()
     assert js.count('MePrefs.register("search"') == 1 and 'MePrefs.changed("search")' in js
     assert 'IntelMap.attach(st.map, "sv-intel"' in js and "/api/cad/intel/search?" in js
-    assert "requestAnimationFrame" not in js[js.index("// ---- Intel events (#937)"):js.index("// ---- address notes")]
+    assert "requestAnimationFrame" not in js[js.index("// ---- Intel events (#937)"):js.index("// ---- the map's height")]
     for m in re.finditer(r"localStorage\.\w+Item", js):
         before = js[:m.start()]
         assert before.rfind("try {") > before.rfind("} catch"), m.group(0)

@@ -413,9 +413,9 @@ class Body:
         """(relay.cond held) The streams' news for this listen, noted as air time it now has (#1394)."""
         events = relay.follow(channels, marks, told, self.listen.have)
         if self.listen.sent is not None:
-            for sid, st, *_ in events:
+            for sid, st, due, chunks, _ in events:
                 if st is not None:
-                    self.listen.sent.stream(sid, st.channel, st.start, st.until)
+                    self.listen.sent.follow(st, len(chunks), self.listen.have.get(sid, 0) if due else 0)
         return events
 
     def _lines(self, events: list, channels: dict) -> list:

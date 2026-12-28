@@ -143,7 +143,7 @@ def test_a_click_shows_who_and_leaves_the_row_shut(browser, site):  # noqa: F811
 
     got = said("E99")
     assert got[:2] == ["Manned", "Jordan E99 LT ECC Driver"]
-    assert got[2:] == ["2 others on duty", "1 in the area"]
+    assert got[2:] == ["2 others on duty", "1 driver in the area"]
     assert row(pg, site.cad, "E99").get_attribute("aria-expanded") == "false"
     title = row(pg, site.cad, "E99").locator(".u-man").get_attribute("title")
     assert "Jordan E99 LT ECC" in title and "2 others on duty" in title

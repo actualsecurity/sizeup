@@ -85,6 +85,7 @@ SCHEMA = (
 
 SECTION = "buildings"                     # the Settings audit log's section
 PREFIX = "own-"
+PLACES_MAX = 5                            # places a name answers with: a short list
 COVER = 0.5
 NAME_MAX, NOTES_MAX, ADDRESS_MAX = 80, 1000, 120
 ADDRESSES_MAX = 200                    # beyond it a change is refused: none is dropped
@@ -908,9 +909,11 @@ class OwnBuildings:
         return {"building": self.shown(r, s), "gen": self.gen}
 
     def at(self, q: dict) -> dict:
-        """?lat=&lon= | ?ref=: what a map click is: a building of ours, a county one, or neither."""
+        """?lat=&lon= | ?ref=: what a map click is: a building of ours, a county one, or neither. ?where=: find()."""
         def one(k: str) -> str:
             return ((q.get(k) or [""])[0] or "").strip()[:80]
+        if where := " ".join(((q.get("where") or [""])[0] or "").split())[:120]:
+            return self.find(where)
         s = self.snap()
         ref = one("ref")
         if not ref:
@@ -925,6 +928,95 @@ class OwnBuildings:
         f = self._county_by_ref(ref)
         return {"building": None, "gen": self.gen,
                 "county": {**_outline(_base_of(f)), "addresses": [a["label"] for a in self._derived(f["geometry"])]}}
+
+    def names_street(self, text: str) -> bool:
+        """The words are a street's name, with or without a town: they are about the street, never one place on it."""
+        ix = self.cad.place_index()
+        if ix is None:
+            return False
+        words = " ".join(re.findall(r"[a-z0-9/]+", (text or "").lower()))
+        towns = self.cad.lists.geo_town_aliases
+        return ix.names_street(words) or any(words.endswith(" " + t) and ix.names_street(words[:-len(t) - 1]) for t in towns)
+
+    def find(self, where: str, names: bool = True) -> dict:
+        """?where=<address>: the buildings a call there would light ({buildings: ours, county: [...], how, point:
+        [lon, lat], label}; label "" for an address the map doesn't know, and then places: what the words name, with street when
+        they are a street's name. names False: the address only (places() asks so: it never comes back here)."""
+        out: dict = {"buildings": [], "county": [], "how": "", "label": "", "point": None, "gen": self.gen}
+        try:
+            w = self.cad.premise._where({"where": where})
+        except CadError:
+            if names:
+                out |= {"places": self.places(where), "street": self.names_street(where)}
+            return out
+        out["label"], out["key"] = w["label"], w["bldg_key"]       # (key: two ways of writing one building)
+        out["point"] = None if w["lat"] is None else [w["lon"], w["lat"]]
+        self._standing({"address": where, "bldg_key": w["bldg_key"], "addr_key": w["addr_key"],
+                        "lat": w["lat"], "lon": w["lon"]}, out)
+        return out
+
+    def _standing(self, row: dict, out: dict) -> None:
+        """Into out: the buildings a call with this location would light."""
+        got = self.cad.footprints.for_incident(row)
+        s = self.snap()
+        for f in (got or {}).get("footprints") or []:
+            out["how"] = got["how"]
+            if (bid := own_id(f["ref"])) is not None:
+                if bid in s.records:
+                    out["buildings"].append(self.shown(s.records[bid], s))
+                continue
+            if not f["ref"].startswith("buildings/"):
+                continue                                       # (a named place's outline: no building)
+            try:
+                c = self._county_by_ref(f["ref"])
+            except CadError:
+                continue
+            out["county"].append({**_outline(_base_of(c)), "addresses": [a["label"] for a in self._derived(c["geometry"])]})
+
+    def places(self, text: str) -> list[dict]:
+        """The places the words name, by the phone app's search (sizeup/cad/lookup.py: every name the location box knows),
+        that have a building or an address: {label, town, address ("" without one the map knows), point, buildings,
+        county}. One place found twice is one."""
+        from sizeup.cad import lookup                 # (it reads the surroundings, which read the buildings)
+        try:
+            hits, _ = lookup.search(self.cad, text, limit=lookup.LIMIT)
+        except lookup.NoSearch:
+            return []
+        out, seen = [], set()
+        names = {(r.get("label") or r["name"], r.get("lat"), r.get("lon")): r["name"] for r in self.cad.local_places()}
+        for h in (h for h in hits if h["kind"] == "place"):
+            # (the department's own are labelled where they are: listed by name)
+            e = {"label": names.get((h["label"], h["lat"], h["lon"]), h["label"]), "town": h["town"], "address": "",
+                 "point": [h["lon"], h["lat"]], "buildings": [], "county": []}
+            if at := next((t for t in (h["detail"], h["label"]) if re.match(r"\d", t)), ""):
+                street = ", ".join(p for p in (at, h["town"]) if p)
+                found = self.find(street, names=False)     # (a street address: never a name again)
+                if found["label"]:
+                    e.update(address=street, buildings=found["buildings"], county=found["county"])
+            if not (e["buildings"] or e["county"]):
+                here = self.at({"lat": [str(h["lat"])], "lon": [str(h["lon"])]})
+                e.update(buildings=[here["building"]] if here["building"] else [],
+                         county=[here["county"]] if here["county"] else [])
+            # one of ours: by its own address (a range, or several), which a note at any of its numbers answers to
+            if len(e["buildings"]) == 1 and not e["county"] and e["buildings"][0]["addresses"]:
+                e["address"] = e["buildings"][0]["addresses"][0]
+            if not e["address"]:
+                for a in (a for b in e["buildings"] + e["county"] for a in b["addresses"]):
+                    if self.cad.premise._key_text(a).bldg_key:
+                        e["address"] = a
+                        break
+            same = tuple(b["ref"] for b in e["buildings"] + e["county"]) or (e["address"],)
+            if same != ("",) and same not in seen:
+                seen.add(same)
+                out.append(e)
+        return out[:PLACES_MAX]
+
+    def site_address(self, text: str) -> str:
+        """text, or for a place's name (one place only; never a street's name) its address: what a read by ?where= is about."""
+        if self.cad.premise._key_text(text).bldg_key or self.names_street(text):
+            return text
+        found = self.places(text)
+        return found[0]["address"] or text if len(found) == 1 else text
 
     def _merged_at(self, lat: float, lon: float) -> list[dict]:
         g = self._gis()

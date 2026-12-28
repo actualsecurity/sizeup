@@ -6,6 +6,7 @@ import base64
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -23,6 +24,8 @@ from sizeup.config import P25_JOB
 from sizeup.radio.am import AmReceiver, Extra
 from sizeup.radio.fm import Channel, NfmReceiver
 from tests import openapi_spec as oas
+from tests import test_live_audio as fm
+from tests import test_livep25 as p25
 from tests.test_api_v1 import serve
 from tests.test_api_v1_audio import COUNTY, ROWS, add, get, v1_for
 from tests.test_api_v1_listen import NoAlerts, lines
@@ -156,9 +159,18 @@ def nothing(sid):
     return False
 
 
+def had(sent, sid, start, *parts, channel="c", began=None):
+    """A stream that began at `began` (its first piece's time) went out in pieces of 250 ms, with these parts of air time
+    in it: what lies between two of them is lost, its seqs too."""
+    began = parts[0][0] if began is None and parts else start if began is None else began
+    pieces = [(round((at - began) / 0.25), at, min(at + 0.25, to))
+              for a, to in parts for at in (a + n * 0.25 for n in range(int((to - a) / 0.25 + 0.99)))]
+    sent.stream(sid, channel, start, pieces)
+
+
 def test_never_one_heard_live_and_a_partly_heard_one_from_where_live_stopped():
     sent = listenclips.Sent(0.0)
-    sent.stream("s", "c", 100.0, 104.0)
+    had(sent, "s", 100.0, (100.0, 104.0))
     assert sent.from_s(a_row(), "c", nothing) is None                        # whole
     assert sent.from_s(a_row("r2", 99.7, 5.0), "c", nothing) is None          # within a second
     assert sent.from_s(a_row("r3", 100.0, 9.0), "c", nothing) == 4.0          # lost part way
@@ -170,21 +182,130 @@ def test_never_one_heard_live_and_a_partly_heard_one_from_where_live_stopped():
 
 def test_a_row_waits_while_its_stream_is_still_sending():
     sent = listenclips.Sent(0.0)
-    sent.stream("s", "c", 100.0, 101.0)
+    had(sent, "s", 100.0, (100.0, 101.0))
     going = {"s"}
     assert sent.from_s(a_row(), "c", going.__contains__) is None and not sent.ids
-    sent.stream("s", "c", 100.0, 104.0)
+    had(sent, "s", 100.0, (101.0, 104.0), began=100.0)
     going.clear()
     assert sent.from_s(a_row(), "c", going.__contains__) is None and "r1" in sent.ids
-    sent.stream("t", "c", 200.0, 0.0)                                        # announced, no audio yet
+    had(sent, "t", 200.0)                                                    # announced, no audio yet
     assert sent.from_s(a_row("r2", 200.0), "c", {"t"}.__contains__) is None
     assert sent.from_s(a_row("r2", 200.0), "c", nothing) == 0.0               # and none came
+
+
+@pytest.mark.parametrize("parts,want", (
+    ([(105, 110)], 0.0),                                        # the radio session's case: live from 5 s in
+    ([(100.4, 110)], 0.0), ([(100.25, 110)], None),             # a word of its start, or a piece
+    ([(100, 103), (106, 110)], 3.0), ([(100, 103), (103.5, 110)], None),    # its middle
+    ([(100, 103), (106, 107), (108, 110)], 3.0),                # the first of two
+    ([(105, 107)], 0.0), ([(100, 104)], 4.0), ([(100, 109.25)], None),      # both ends, the end alone, its last second
+    ([(100, 110)], None)))
+def test_a_part_that_was_not_sent_names_it_from_where_the_first_one_begins(parts, want):
+    sent = listenclips.Sent(0.0)
+    had(sent, "s", 100.0, *parts, began=100.0)
+    assert sent.from_s(a_row(dur=10.0), "c", nothing) == want
+    assert sent.from_s(a_row(dur=10.0), "c", nothing) is None                 # once
+
+
+def test_a_start_that_was_only_silence_is_not_missed():
+    for silent, want in ((4.9, None), (2.0, 2.0)):
+        sent = listenclips.Sent(0.0)
+        sent.stream("s", "c", 100.0, [(0, 105.0, 110.0)], silent=silent)
+        assert sent.from_s(a_row(dur=10.0), "c", nothing) == want
+
+
+def test_the_silence_a_stream_says_it_left_out_is_not_missed():
+    chunks = [(n, b"", 0, 0.25, 103.0 + n * 0.25) for n in range(28)]        # 100 to 110, live from 3 s in
+    for quiet, want in (({"quiet_s": 3.0}, None), ({"quiet_s": 1.0}, 1.0), ({"quiet_s": 0.0}, 0.0), ({}, 0.0)):
+        st = SimpleNamespace(sid="s", channel="c", start=100.0, until=110.0, first_at=103.0, chunks=chunks, **quiet)
+        sent = listenclips.Sent(0.0)
+        sent.follow(st, len(chunks))
+        assert sent.from_s(a_row(dur=10.0), "c", nothing) == want, quiet
+
+
+def test_times_that_jump_with_no_piece_missing_are_a_pause_and_jitter_is_nothing():
+    sent = listenclips.Sent(0.0)
+    sent.stream("s", "c", 100.0, [(0, 99.8, 100.05), (1, 100.05, 100.3), (2, 103.0, 103.25), (3, 103.24, 103.5)])
+    assert sent.spans["s"].parts == [[99.8, 103.5]]                          # (FM, back within its window)
+    assert sent.from_s(a_row(dur=3.5), "c", nothing) is None
+    pieces = [(n, 200.0 + n * 0.1795 + (n % 3) * 0.004, 200.18 + n * 0.1795) for n in range(50) if n not in (7, 20, 33)]
+    sent.stream("p", "c", 200.0, pieces)                                     # (P25: a datagram lost here and there)
+    assert len(sent.spans["p"].parts) == 1 and sent.from_s(a_row("r2", 200.0, 9.0), "c", nothing) is None
+
+
+def test_a_cut_stream_offered_again_is_the_same_transmission_and_the_next_one_is_not():
+    sent = listenclips.Sent(0.0)
+    had(sent, "s", 100.0, (100.0, 102.0))
+    had(sent, "s.2", 100.0, (105.0, 110.0))
+    assert sent.from_s(a_row(dur=10.0), "c", nothing) == 2.0
+    had(sent, "a", 200.0, (200.0, 203.0))                                    # a whole call's clip: two transmissions,
+    had(sent, "b", 206.0, (206.0, 210.0))                                    # nobody talking between them
+    assert sent.from_s(a_row("r2", 200.0, 10.0), "c", nothing) is None
+    had(sent, "d", 306.0, (306.0, 310.0))                                    # the first of two never came live
+    assert sent.from_s(a_row("r3", 300.0, 10.0), "c", nothing) == 0.0
+    had(sent, "e", 400.0, (400.0, 403.0))
+    had(sent, "f", 404.0, (407.0, 410.0))                                    # the second came late
+    assert sent.from_s(a_row("r4", 400.0, 10.0), "c", nothing) == 4.0
+
+
+# (with the pieces the station's own code makes)
+
+def sent_of(start, docs):
+    sent = listenclips.Sent(0.0)
+    sent.stream("s", "c", start, [(d["seq"], d["t0"], d["t0"] + d["ms"] / 1000) for d in docs])
+    return sent
+
+
+def named(sent, start, stop):
+    return sent.from_s(a_row(start=start, dur=stop - start), "c", nothing)
+
+
+def test_fm_heard_whole_is_never_named_also_over_a_fade():
+    r = fm.Rig()
+    r.feed(fm.TX)
+    [seg], [meta], [got] = r.segs, r.sink.admits, r.sink.chunks.values()
+    docs = [d for _, d in got]
+    assert named(sent_of(meta["start"], docs), seg.start, seg.end) is None
+    assert named(sent_of(meta["start"], docs[8:]), seg.start, seg.end) == 0.0
+    r = fm.Rig("South 2", "paging", hang_s=1.5, continue_s=3.0)              # one page, its carrier gone for 2.2 s
+    page = fm.keyed(fm.np.concatenate([fm.tone(349.1, 1.0), fm.tone(311.1, 3.0), fm.voice(2.0)]))
+    r.feed(fm.np.concatenate([fm.hiss(3.0), page, fm.hiss(2.2), fm.keyed(fm.voice(2.0)), fm.hiss(2.0)]))
+    [meta], [got] = r.sink.admits, r.sink.chunks.values()
+    assert len(r.segs) == 2
+    assert named(sent_of(meta["start"], [d for _, d in got]), r.segs[0].start, r.segs[1].end) is None
+
+
+@pytest.mark.parametrize("lost,want", (((), None), ((9,), None), ((9, 10, 11, 12, 13), 1.62), ((0, 1, 2), 0.0)))
+def test_p25_datagrams_lost_on_the_way(lost, want):
+    chunks = []
+    sink = SimpleNamespace(admit=lambda meta: True, chunk=lambda sid, doc: chunks.append(doc) or True)
+    rx = p25.LiveP25("/nonexistent", p25.SYSTEMS, lambda s, tg: True, lambda s, tg: "", log=lambda m: None)
+    rx.sink, rx.want = sink, SimpleNamespace(wants=lambda key: True)
+    for n, dg in enumerate([None, *p25.blocks(p25.A_HI | 1, p25.voice(48000))]):
+        if n - 1 not in lost:
+            rx.feed(p25.d_start() if dg is None else dg)
+    start = p25.T0_MS / 1000
+    assert named(sent_of(start, chunks), start, start + 6.0) == want
+
+
+def test_only_the_recording_that_has_the_missing_part_is_named():
+    sent = listenclips.Sent(0.0)
+    had(sent, "s", 100.0, (105.0, 110.0))                                    # one stream, cut into two recordings
+    assert sent.from_s(a_row("r1", 100.0, 4.8), "c", nothing) == 0.0
+    assert sent.from_s(a_row("r2", 105.0, 5.0), "c", nothing) is None
+
+
+def test_the_parts_of_a_stream_are_bounded():
+    sent = listenclips.Sent(0.0)
+    had(sent, "s", 100.0, *((100.0 + n * 2, 101.0 + n * 2) for n in range(100)))
+    assert len(sent.spans["s"].parts) == listenclips.MAX_PARTS and sent.spans["s"].until == 299.0
+    assert sent.from_s(a_row(dur=199.0), "c", nothing) == 1.0
 
 
 def test_what_a_listen_remembers_is_bounded_and_forgetting_never_repeats():
     sent = listenclips.Sent(0.0)
     for n in range(listenclips.MAX_SPANS + 50):
-        sent.stream(f"s{n}", "c", 1000.0 + n * 10, 1004.0 + n * 10)
+        had(sent, f"s{n}", 1000.0 + n * 10, (1000.0 + n * 10, 1004.0 + n * 10))
     assert len(sent.spans) == listenclips.MAX_SPANS and sent.forgot == 1004.0 + 49 * 10
     assert sent.from_s(a_row("old", 1000.0), "c", nothing) is None
     sent.from_s(a_row("new", 9000.0), "c", nothing)
@@ -223,9 +344,10 @@ class Rig:
     def recordings(self, it) -> list:
         return [x for x in self.next(it) if x["type"] == "recording"]
 
-    def ingest(self, sid, label, start, secs, end=None, closed=False):
+    def ingest(self, sid, label, start, secs, end=None, closed=False, only=lambda q: True):
+        """only: the seqs that reach the hub."""
         chunks = [{"seq": q, "t0": start + q * 0.25, "ms": 250, "codec": "mulaw8k",
-                   "data": base64.b64encode(b"\xff" * 2000).decode()} for q in range(int(secs * 4))]
+                   "data": base64.b64encode(b"\xff" * 2000).decode()} for q in range(int(secs * 4)) if only(q)]
         d = {"sid": sid, "key": f"fm:{label}", "start": start, "kind": "fm", "chunks": chunks}
         if end:
             d["end"] = {"outcome": end, "clips": []}
@@ -302,6 +424,36 @@ def test_a_lost_stream_is_named_from_where_it_stopped(cad):
     said(cad, FM, "c1", start=start, end=start + 4.2)
     got = rig.recordings(it)
     assert [g["id"] for g in got] == ["c1"] and got[0]["from_s"] == pytest.approx(1.0, abs=0.01)
+
+
+@pytest.mark.parametrize("only,want", ((lambda q: q >= 16, 0.0), (lambda q: not 8 <= q < 20, 2.0), (lambda q: q != 8, None)))
+def test_a_stream_that_started_late_or_has_a_gap_is_named_over_the_listen(cad, only, want):
+    rig = Rig(cad)
+    it = rig.open()
+    start = cad.clock() - 10.0
+    rig.ingest("s1", "Example Fire", start, 10.0, only=only)
+    assert "audio" in [x["type"] for x in rig.next(it)]
+    said(cad, FM, "c1", start=start, end=start + 10.0)
+    assert rig.recordings(it) == []                                          # it may still go on
+    rig.ingest("s1", "Example Fire", start, 0, end="lost")
+    got = rig.recordings(it) + rig.recordings(it)
+    assert [g["from_s"] for g in got] == ([] if want is None else [pytest.approx(want, abs=0.01)])
+
+
+def test_a_phone_that_reopens_has_what_it_had_before(cad):
+    rig = Rig(cad)
+    it = rig.open()                                                          # (or the relay takes no stream of it)
+    start = cad.clock() - 10.0
+    rig.ingest("s1", "Example Fire", start, 6.0)
+    rig.next(it)
+    st = cad.live_relay.streams["s1"]
+    for trimmed, have, want in ((0, 0, []), (0, 20, []), (12, 20, []), (12, 0, [0.0]), (20, 8, [0.0])):
+        while st.first_seq < trimmed:                                        # (the ring keeps only the newest)
+            cad.live_relay._pop(st)
+        sent = listenclips.Sent(0.0)
+        sent.follow(st, sum(c[0] >= have for c in st.chunks), have)
+        got = sent.from_s(a_row(f"r{trimmed}", start, 6.0), st.channel, nothing)
+        assert ([] if got is None else [got]) == want, (trimmed, have)
 
 
 def test_nothing_old_nothing_from_before_and_since_on_reopen(cad):

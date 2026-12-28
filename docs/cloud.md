@@ -1628,8 +1628,8 @@ enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelo
 - Rate limits are in memory per device (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`), and per
   address for requests with no device token.
 - The console refuses a device bearer on `/api/cad/*`. The hub's own Access check is skipped on `/api/v1/*` (a device
-  token is the only identity there), but Cloudflare Access at the edge still applies to it: **no Access Bypass for
-  `/api/v1/` until #558 and #581 are merged and deployed, and the request-body fix deployed** ([mobile-api.md](mobile-api.md#sharing-the-production-hub)).
+  token is the only identity there), but Cloudflare Access at the edge still applies to it, and admits only the
+  app's service token: **no Access Bypass for the app's paths** ([mobile-api.md](mobile-api.md#33-auth-for-the-native-app)).
 - The app's device sign-in (`/auth/v1/*`, the token key `SIZEUP_MOBILE_TOKEN_KEYS`, Settings > Users devices, the manual steps): [mobile-api.md](mobile-api.md#device-sign-in-558-what-shipped).
 
 ### The app's change log, `/api/v1/changes` and `/api/v1/stream` (#561)
@@ -4624,6 +4624,21 @@ never holds the engine; a failure is logged by type and the rules carry on.
 | Cost | `infer_daily_cap` (200 calls a day) and `infer_budget_usd` ($5 a month), counted from the tokens each call reports at the model's price (known ids in `infer.PRICES`; for another id set `infer_usd_in` / `infer_usd_out` first, or Settings refuses the model). Roughly $0.0003 a call on Haiku, so a full day of calls is about $2 a month |
 | Status | the Settings row shows ready / held / off, calls today and spend this month |
 
+## Site information (#1448)
+
+**Search, Site information** (`/cad#search?tab=site`) is the one place for what is kept about a building: its record
+([the buildings' API](buildings-api.md)), site notes (premise notes, #403), pre-plan points and documents.
+
+- **A page per building**, on one map: an address searched, a row, or a building on the map. Sections *Building*,
+  *Notes*, *Pre-plan*, *Documents*, each with its own add button. App admins' *Edit* opens the buildings editor there
+  (`static/bldg-edit.js`); a new call, a page on an open one or an alarm puts it aside with a bar to Resume.
+- **With nothing picked, a list**: Notes (expired too), Pre-plan, Documents, Buildings; app admins also Not on map,
+  Retired, County changed and History. Every pre-plan point or document at once, and the points' CSV: app admins.
+- **Who reads and adds** each part is unchanged (below, and the API's table): a restricted kind or an Admin only
+  document isn't there for others; adding is for dispatchers and admins, the building record's for app admins.
+  *Add site information* is the app's permission and adds nothing on the web.
+- An old `tab=notes` or `tab=preplan` link opens that list.
+
 ## Pre-plan points and site documents (#456, #459)
 
 What a crew needs to know about a building, on the map of every call there. Both are in `cad.sqlite`; both link to a
@@ -4636,7 +4651,7 @@ the like, each exactly placed, with a kind, a label, a note, a level, a priority
 - **The building:** a point inside a county footprint takes its parcel's address key; outside every footprint, the
   nearest one within 30 m; else the call's building; else it is matched by where it is.
 - **Where it shows:** an open incident's points ride on the state push (only the kinds everyone may see); the
-  restricted kinds (the Knox box, gate access: Settings > System > Address notes) are read per person. The map's
+  restricted kinds (the Knox box, gate access: Settings > System > Site notes) are read per person. The map's
   *Pre-plan* layer reads a viewport (at most 0.05° a side).
 - `GET /api/cad/preplan?bbox= | incident= | where=` (every point, and `preplan.csv`: admins),
   `POST /api/cad/preplan`, `POST /api/cad/preplan/<id>` (edit, move, delete; restore: admins): dispatchers and admins. Every

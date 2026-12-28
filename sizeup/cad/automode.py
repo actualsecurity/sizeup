@@ -142,6 +142,7 @@ from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
 from sizeup.cad import worse as worse_mod
 
+WHY = {"rig": "App and radio"}    # a status line's "why", where it is not the county's
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
 SAID = {m: f"{who} is dispatching" for m, who in SHORT.items()}      # the app's words (#1398)
@@ -153,7 +154,7 @@ SECTION, KEY = "dispatch_mode", "mode"
 ASSIGN_WINDOW_S = 20 * 60.0
 OPEN_AGAIN_S = 1800.0             # open again within this of the close: its units come back
 JUST_S = 60.0                    # automation put it on this long ago: a person's "Add unit" raced it (add_heard)
-SOURCES = ("county", "radio")
+SOURCES = ("county", "radio", "rig")
 RANK = {"dispatched": 1, "enroute": 2, "onscene": 3}
 HINT_INTENTS = ("enroute", "onscene", "staging", "free", "quarters")
 FEED_STATUS = {"responding": "enroute", "on_location": "onscene", "in_service": "free"}
@@ -1212,6 +1213,8 @@ class AutoDispatch:
         """A unit's status from the feed's time: only a unit on this incident now, forward only against this
         assignment's own times and its status (H1: never (re)assigns; a late time never undoes a later step)."""
         L = self.store.lists
+        if intent == "enroute" and source == "county":
+            self._county_left(iid, u["id"], t)
 
         def person():                                    # a person's, but for its release after what they did
             return not self.rel.after_person(iid, u["name"], t) if intent == "free" else self._manual(iid, f"unit:{u['name']}")
@@ -1235,7 +1238,7 @@ class AutoDispatch:
         if person():
             return                                       # re-checked just before the write (L4)
         try:
-            self.store.set_unit_status(u["id"], code, op, why=f"County {_hm(t)}", by=source,
+            self.store.set_unit_status(u["id"], code, op, why=f"{WHY.get(source, 'County')} {_hm(t)}", by=source,
                                        cause=oos_cause(source, f"{op.removesuffix(' · auto')}: {L.status_phrase(code)} {_hm(t)}",
                                                        intent, incident_id=iid))
         except OosLocked:
@@ -1246,6 +1249,27 @@ class AutoDispatch:
                 self.store.dispatch_not_after_status(db, a["id"])
         return self._step(iid, "status", source, f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}", t, unit=u,
                           prev=u["status"], status=code, col=col if fresh else "", ref=ref, event_kind="status")
+
+    def _county_left(self, iid: int, uid: int, t: float) -> None:
+        """A unit already Responding with no en route time (set by hand, the app or the radio): the county's time is
+        kept, and nothing else: no step, no event, no status. Not an earlier trip's time, and never one a person took
+        back by undoing."""
+        u, a = self.store.unit(uid), self._on_here(iid, uid)
+        if a is None or u["incident_id"] != iid or u["status"] != self._code("enroute") or a["enroute_at"] is not None \
+                or a["onscene_at"] is not None:
+            return
+        since = a["dispatched_at"]
+        if since is None:                                # (put on with none: after its last trip, and the call)
+            last = self.store.one("SELECT MAX(cleared_at) AS at FROM assignments WHERE unit_id = ?", (uid,))["at"]
+            since = max(self.store.incident(iid)["created_at"], last or 0)
+        if t < since:
+            return
+        if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND col = 'enroute_at' "
+                          "AND undone_at IS NOT NULL AND made_at >= ?", (iid, uid, since)):
+            return
+        with self.store.tx() as db:
+            db.execute("UPDATE assignments SET enroute_at = ? WHERE id = ?", (t, a["id"]))
+            self.store.dispatch_not_after_status(db, a["id"])
 
     def _close(self, iid: int, t: float | None, op: str, label: str, listed, alone=()) -> None:
         """The county closed it (the head's "close"): closed, COMPLETE, everything on it released, one undo. The units
@@ -1623,7 +1647,50 @@ class AutoDispatch:
 
     # -- one click: undo -------------------------------------------------------------------------------------------
 
-    def undo(self, iid: int, sid: int, operator: str = "") -> dict:
+    def heard_responding(self, cards: set[int], name: str, uid: int) -> bool:
+        """Does the county's report have an en route time for this unit, or has the radio heard it say so?"""
+        for card in cards:
+            a = self._on_here(card, uid)
+            if a is not None and self.store.one(
+                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = 'enroute' AND who IN "
+                    "('talker', 'named') AND outcome != 'dismissed' AND heard_at >= ? AND "
+                    "(incident_id IS NULL OR incident_id = ?)", (uid, a["assigned_at"], card)):
+                return True
+            for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),
+                      *self.store.q("SELECT seen FROM auto_runs WHERE incident_id = ?", (card,))]:
+                seen = json.loads(r["seen"] or "{}")
+                units = [_key(n) for n in seen.get("units") or []]
+                times = {_key(n): v for n, v in (seen.get("unit_times") or {}).items()}
+                mine = times.get(_key(name)) or (seen.get("times") if units == [_key(name)] and not times else None)
+                if (mine or {}).get("responding") is not None:
+                    return True
+        return False
+
+    def rig_step(self, iid: int, uid: int, t: float, person: str) -> bool:
+        """A phone left with a rig as its radio keyed up (#1482): responding, as the radio's own word would make it, on
+        a tracked call. While PCFD dispatches nothing is automatic: said once to the dispatcher. person: whose phone, so
+        that only their "Not in the rig" takes it back. False: it failed, to be tried again."""
+        try:
+            with self._lock:
+                u = self.store.unit(uid)
+                a = self._on_here(iid, uid)
+                if a is None or u["response"] != "fire" or not self.tracked(iid) \
+                        or self.store.incident(iid)["status"] not in ("pending", "active"):
+                    return True
+                ref = f"{a['id']}:{person}"
+                if self.mode() == "60control":
+                    self._unit_step(iid, u, "enroute", t, "App and radio · auto", "rig", ref)
+                elif a["enroute_at"] is None and a["onscene_at"] is None and not self.store.one(
+                        "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'rig?' AND ref LIKE ?",
+                        (iid, f"{a['id']}:%")):
+                    self._step(iid, "rig?", "rig", f"{u['name']} looks to be responding (app and radio): set its status",
+                               t, ref=ref, own_event=True, operator="App and radio · auto")
+        except Exception as e:  # noqa: BLE001 - never costs the phone its answer
+            self.log(f"CAD: dispatch mode: {type(e).__name__}")
+            return False
+        return True
+
+    def undo(self, iid: int, sid: int, operator: str = "", mark: bool = True) -> dict:
         """POST /api/cad/incident/<id>/auto-undo {step}: an automatic step taken back; the unit (or the close) is then
         a person's."""
         with self._lock:
@@ -1634,7 +1701,7 @@ class AutoDispatch:
                 raise CadError("already undone")
             L = self.store.lists
             inc = self.store.incident(iid)
-            if s["kind"] in ("accept", "asked", "close?", "release?"):
+            if s["kind"] in ("accept", "asked", "close?", "release?", "rig?"):
                 raise CadError("an accepted event stays accepted: close it" if s["kind"] == "accept" else "nothing to undo")
             if s["unit"]:
                 at = self._marked_at(iid, f"unit:{s['unit']}")
@@ -1712,7 +1779,8 @@ class AutoDispatch:
                             db.execute(f"UPDATE assignments SET {s['col']} = NULL WHERE id = ?", (a["id"],))
                     if L.role(s["status"]) in ("enroute", "onscene"):     # its sign-on undone: a placeholder it freed
                         self.store.restore_placeholders(iid, u["id"], operator)
-                self.mark_units(iid, [u["name"]], operator)
+                if mark:
+                    self.mark_units(iid, [u["name"]], operator)
                 self.cad.radiolog.units_soon(iid)        # taken off: its unkept mentions there go too (#370)
             now = self.clock()
             with self.store.tx() as db:
@@ -1826,7 +1894,7 @@ class AutoDispatch:
                 steps.setdefault(s["incident_id"], []).append(
                     {"id": s["id"], "at": s["at"], "kind": s["kind"], "source": s["source"], "unit": s["unit"],
                      "status": s["status"], "text": s["text"], "event_id": s["event_id"], "undone": s["undone_at"] is not None,
-                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?") and s["undone_at"] is None,
+                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?", "rig?") and s["undone_at"] is None,
                      "ask_close": s["kind"] == "close?", "ask_release": s["kind"] == "release?"})
         for inc in incs:
             r = rows.get(inc["id"])

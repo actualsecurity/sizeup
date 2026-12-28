@@ -231,10 +231,10 @@ def test_the_search_and_preplan_maps_have_a_size_in_a_browser(site):
         assert res["top"] >= box["bottom"], (res, box)                                   # the results below it
         canvas = pg.evaluate(BOX, "#sv-map canvas.maplibregl-canvas")
         assert canvas["h"] >= m["h"] - 2 and canvas["w"] >= m["w"] - 2, (canvas, m)
-        pg.click('#sv-tabs button[data-tab="preplan"]')
-        pg.wait_for_function("() => { const e = document.querySelector('#sv-preplan'); return e && !e.hidden; }")
-        pp, ppm = pg.evaluate(BOX, "#sv-preplan"), pg.evaluate(BOX, "#sv-pp-map")
-        assert pp["display"] == "flex" and ppm["h"] >= 100, (pp, ppm)
+        pg.click('#sv-tabs button[data-tab="site"]')
+        pg.wait_for_function("() => { const e = document.querySelector('#sv-site'); return e && !e.hidden; }")
+        site_, its_map = pg.evaluate(BOX, "#sv-site"), pg.evaluate(BOX, "#be-root .be-mapbox")
+        assert site_["display"] == "flex" and its_map["h"] >= 100, (site_, its_map)
         assert errors == []
     finally:
         browser.close()

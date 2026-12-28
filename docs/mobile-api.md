@@ -1,6 +1,7 @@
 # Mobile app and `/api/v1`: design
 
-> **Status:** design, not built. Decisions open: D1-D11 ([§11](#11-decisions)), tracked in #556.
+> **Status:** design; parts are built, and sign-in and reads have been live since 2026-12-25. Decisions:
+> [§11](#11-decisions), tracked in #556.
 >
 > **For:** a developer building the native iOS and Android app, and the maintainers who will build the API it uses.
 > **Owners:** the hub, `/api/v1`, its OpenAPI specs, sign-in, pushes and the change log are **Platform** work, done by
@@ -268,7 +269,7 @@ The web console is not migrated to `/api/v1`. It may adopt v1 endpoints where us
 **Can people sign in through Cloudflare Access and come back into the app? Yes.** The app sends the person to
 Cloudflare Access in a system browser sheet, and they sign in exactly as on the web. The hub sees the Access JWT it
 already verifies and hands a one-time code back to the app. The app trades the code for **hub-issued per-device
-tokens**. This is option **B** below, recommended (D1).
+tokens**. This is option **B** below, decided and deployed (D1).
 
 **What Access is configured with today:** email one-time PIN, no identity provider ([architecture.md](architecture.md),
 [ROADMAP.md](ROADMAP.md), `sizeup/cloud/access.py`; [cloud.md](cloud.md) names an identity provider only as an
@@ -308,10 +309,10 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
   particular app, which is why both this rule and the confirm page apply. A custom scheme (`<bundle id>:/callback`) works
   only on the local `tools/mobile_hub.py`, which serves its own machine. `ASWebAuthenticationSession` with an https
   callback needs **iOS 17.4+**, so that is the oldest iOS that can sign in to a deployed hub.
-- **The link-association files must be reachable without Access.** Apple's CDN fetches
-  `/.well-known/apple-app-site-association` and Google fetches `/.well-known/assetlinks.json`, with no cookie, so they
-  need a **Bypass** on `/.well-known/`. The files are public by nature (team ID, bundle ID, certificate fingerprint).
-  Alternatively, host them on a separate small domain used only for the redirect.
+- **Apple's association file is the one thing public.** Apple's CDN fetches `/.well-known/apple-app-site-association`
+  with no credential, so that exact path has an Access application of its own that lets everyone read it (team ID and
+  bundle ID, public by nature). Nothing else under `/.well-known/` is open: `assetlinks.json` (Android) stays behind
+  Access, so Android's app links are not set up.
 - The code is bound to the PKCE challenge and is never reusable; the confirm page is bound to the Access session.
 - Access's own JWT is **never** given to the app. The hub reads it once at enrollment and discards it.
 
@@ -371,30 +372,30 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
   sooner or later in the middle of a call.
 - Revocation is per user, not per device, and the token opens the **whole hostname** (web UI, every `/api/cad` route).
 
-**(B) The app's API paths bypass Access at the edge; the hub enforces its own tokens. Recommended.**
-(Not yet: no Bypass until #558 and #581 are merged and deployed, and the request-body fix deployed: see "Sharing the
-production hub".)
+**(B) Access on the app's paths admits only the app; the hub enforces its own tokens. Decided and deployed.**
+**No Access Bypass policy on an app path, ever: only authenticated requests, nothing open to the internet.**
 
-- **Access configuration:**
-  - One more Access application on the same hostname with paths `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke` and
-    `/.well-known/`, with a **Bypass** policy. Path-scoped applications on a hostname are how `/api/station/` is already
-    done ([cloud.md](cloud.md)).
-  - **`/auth/v1/authorize` stays under the main application.** That is the one place a person meets Access.
-  - **Unverified:** that Access always gives the more specific path application precedence. Test on staging with
-    `curl`: no cookie on `/api/cad/state` must get Access's login; no cookie on `/api/v1/meta` must reach the hub's 401.
+- **Access configuration** (`36-cloudflare-app.py` in `sizeup-aws`):
+  - An Access application of their own for `/api/v1`, `/auth/v1/token` and `/auth/v1/revoke`, whose **only** policy is
+    **Service Auth** for the app's own service token. The app sends it on every request (`CF-Access-Client-Id` /
+    `CF-Access-Client-Secret`); without it Access refuses before the hub sees anything, the token paths included. It is
+    built into the app from private settings and says nothing about who is using it: the hub's per-device token does.
+  - **`/auth/v1/authorize` stays under the main application.** That is the one place a person meets Access, once per
+    sign-in.
+  - Apple's association file, above.
 - **Tunnel, web app, station:** unchanged.
-- **The risk: the hub is the only gate on `/api/v1/`.** Mitigations:
+- **The hub still trusts nothing from the edge on `/api/v1/`:**
   - **A strict verifier, before any body is read:** `Authorization: Bearer` only; a fixed format and alg;
     constant-time MAC compare; `exp` with at most 60 s leeway; known `kid`; device and user active. Anything else is
     `401` and the connection is closed (as `/api/station/` does).
   - **No fall-through:** on `/api/v1/` the resolver never consults `access is None` and never yields `who=None`, which
     closes the `CadApi.permit` trap ([§1.4](#14-identity-today)). Cookies are ignored on `/api/v1/` (so CSRF does not
     apply). Device tokens are refused on `/api/cad/*`, and Access cookies on `/api/v1/*`.
-  - **Rate limits:** a Cloudflare WAF rate-limiting rule on `/api/v1/` and `/auth/v1/token` (**unverified** on the
-    account's plan); in the hub, a token bucket per address for requests with no token the hub issued and per device for the rest (the
-    sign-in's numbers: [what shipped](#device-sign-in-558-what-shipped)); 429 with `Retry-After`.
-  - **Small surface:** only `/auth/v1/token`, `/auth/v1/revoke`, `/api/v1/meta` and `/.well-known/` answer without a
-    token, and `meta` reveals nothing beyond versions.
+  - **Rate limits** in the hub, a token bucket per address for requests with no token the hub issued and per device for
+    the rest (the sign-in's numbers: [what shipped](#device-sign-in-558-what-shipped)); 429 with `Retry-After`. A
+    Cloudflare rate-limiting rule is not part of the setup (#580).
+  - **Small surface:** without a device token only `/auth/v1/token`, `/auth/v1/revoke` and `/api/v1/meta` answer (to
+    the app), and `meta` reveals nothing beyond versions.
   - **Tests, required in the PR:** every `/api/v1` route returns 401 without a token, and with an expired, tampered,
     wrong-`kid`, `alg`-swapped, revoked-device or deactivated-user token, and with a station bearer, a feed bearer or an
     Access cookie; every `/api/cad` route refuses a device bearer; a code replay, a wrong verifier and a wrong
@@ -406,13 +407,14 @@ production hub".)
 **(C) Cloudflare Access for SaaS (OIDC). Second choice.** Access can act as a standard OIDC provider with optional
 PKCE, a configurable access-token lifetime and refresh tokens; a refresh re-checks the user against the policies with no
 browser. The app would run AppAuth against Cloudflare, and the hub would verify Cloudflare-issued tokens against that
-client's JWKS. `/api/v1/` would still need B's Bypass. Second choice because revocation is per user session, not per
+client's JWKS. `/api/v1/` would still need B's Access application. Second choice because revocation is per user session, not per
 device (the hub still needs its `devices` table and per-request check); there are two token issuers to reason about; and
 **unverified:** whether a public client without a secret is allowed, whether app-link redirect URIs are accepted, and
 whether the account's Zero Trust plan includes it. Pick C over B only to avoid running a token issuer in the hub; the
 hub-side work is almost the same.
 
-**Rejected outright:** Access service tokens for people (shared, extractable from the app), and WARP device enrollment
+**Rejected outright:** an Access service token as a person's sign-in (the app's one token is shared by every phone and
+identifies nobody), and WARP device enrollment
 on volunteers' own phones (too heavy; revisit for department-managed devices).
 
 **What the app developer gets from the platform side.**
@@ -953,15 +955,15 @@ and `items`, 1 to 20 of:
 | `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
 | `sent_at` | as the payload said, on the hub's clock |
 | `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
-| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped, phone's clock |
+| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped or a button on it was used, phone's clock |
 
 - **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
   and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
   not mean the alert did not arrive.
-- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped
-  leaves Notification Center, and the app takes iOS's date from the tap. There is none for an alert cleared, or replaced
-  (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left unread. Null does not mean the
-  alert did not arrive.
+- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped,
+  or has a button on it used, leaves Notification Center, and the app takes iOS's date from that. There is none for an
+  alert cleared, or replaced (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left
+  unread. Null does not mean the alert did not arrive.
 
 **Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
 an answer or duty. An item is for one send (`push_id`, `rev`, `sent_at`). The app reports what it has at once, and a
@@ -1072,7 +1074,17 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
 - **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
   closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
   top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
-  stands above the calls like any other.
+  stands above the calls like any other. For an airport one that is an active airport call that came in around it by any way,
+  made up to 20 minutes after its last word or 5 before it was raised (20 for a call that is an alert already), not one
+  placed off the airport or for another aircraft; left out when more than one fits. Only the answer says so: nothing is
+  linked by it.
+- **Nobody sent yet**: `dispatched` is `false` on an open airport one only when the hub knows it: a county feed acts and has
+  said "ok" since the hub started and in the last 3 minutes (`Sources.seen_until`), and no call at the airport can be the
+  one: none open, in whatever status, nor one made from 20 minutes before it on and closed. Its own call doesn't count
+  while it waits here, is in no feed and no page, and never had a unit. `true` once the call made from it is active. Left out otherwise, and a client
+  never reads a missing one as `false`. A call is known when the feed has been read, some seconds after 60 Control makes it.
+- **How sure**: the detail's `confidence` (`low`, `medium`, `high`) and, for an airport one, `confidence_percent`, as ntfy
+  says them. It is the alert's own, not the aircraft's match, which is in `aircraft_words`.
 - **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to
   the row by `alarm_id`; the detail answers that id too while the pre-alert is listed.
 - **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
@@ -1090,18 +1102,18 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
 - **One event kept as both** (the tower's own pre-alert and intel's airport event) is one row, by the console's rule
   (`sizeup/intel/airrows.py` `twins`): the pre-alert's, or intel's when only intel pushed it, and then a person who may
   not see intel has the pre-alert's. The other id opens the one shown, while it is listed: the answer's `id` is that one's.
-- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call or
-  ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not announced
-  and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
+- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call, has one
+  near it, is dispatched or ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not
+  announced and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
   `prealert` change. The change with the id `access` says that who may see radio intel changed (the setting, or
   somebody's role): the snapshot has the person's rows as they are now.
 - **Old apps** ignore the field, but not the kind: at a change of a kind they don't know they read the board and the
   followed calls again. That is why the changes above are few. **Later**: an `aircraft` object with a position and its time can be added
   to the detail; clients must ignore fields they don't know.
 - **No switch of its own**: on with `reads`.
-- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
-  queries without the JSON, one for the calls they are tied to, one for the rows that changed, and one for the twins when
-  an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
+- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: three indexed
+  queries without the JSON (one of them the last day's calls), one for the feeds' health while one is open, one for the calls they are tied to, one for the rows
+  that changed, and one for the twins when an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
   row is still the same. A detail is shared for up to 5 s. Measured
   with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
   time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
@@ -1263,11 +1275,20 @@ encode each clip for each listener, and hold live audio behind it.
   live, whatever the reason.
 - **Never one heard live, however late its clip.** A clip can come well after its stream: some county transmissions get
   theirs only with the whole call's file. So the match is by channel and air time, not by the `end`'s ids, which a
-  stream may never get. A listen remembers the span of air time it sent of each stream (a bounded number, at least the
-  last 60 s' worth; where one had to be forgotten early, nothing as old as it is sent). A row inside a span, within
-  1 s, gets no line. One partly sent gets `from_s`, where live stopped. While a stream still sending covers a row, the
-  row waits. One id is sent once. A gap at a stream's start or middle is not refilled (#1406): the line could only say from where to the end. The app holds the same rule over its reconnects, where a new listen remembers
-  nothing: it keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps it.
+  stream may never get. A listen remembers the parts of air time it was sent of each stream, from its pieces' own `t0` and
+  `ms` (a bounded number, at least the last 60 s' worth; where one had to be forgotten early, nothing as old as it is
+  sent). While a stream still sending covers a row, the row waits. One id is sent once.
+- **Partly sent is named too** (#1406). A row gets a line when a part of it was not sent: more than 0.3 s at the stream's
+  start, 0.75 s in its middle, or 1 s at the end; less is let go, and a clip may begin up to 1 s before its stream. In the
+  middle it counts only where a `seq` is missing too: an FM stream's times also jump over a pause inside a transmission,
+  with nothing lost. A pause between two transmissions in one recording is no gap. `from_s` is where the first missing
+  part begins: 0 for a missed start. What the station left out at a start with nothing said in it (the stream's
+  `quiet_s`) is not missed; without that field it counts as missed.
+- **What the app plays of it.** From version 41 on, only what it hasn't heard, by position: it knows its own gaps, and
+  `from_s` only when it knows nothing else of the transmission. An older one plays from `from_s` to the end, so after a
+  missed start or a gap it says again what came live after it.
+- **Over a reconnect** the app holds the same rule: a new listen remembers nothing but the pieces before the `have` it was
+  opened with. The app keeps what it played in the last 60 s, live or recorded, and skips or starts later what overlaps.
 - **A late clip not heard live** is sent only if its transmission ended at most 60 s ago (by the station's clock, set
   right by the skew the hub already keeps), and after the listen opened (or after `since`). Later than that it is not
   played by itself: it is in the channel's recordings (`/api/v1/channels/{key}/recordings`) and the call's radio. The
@@ -1936,6 +1957,84 @@ shares as before); one found apart from its rig stops feeding it and is asked, a
 
 ---
 
+#### Responding, worked out from the signs (#1482)
+
+Two questions, apart. **Behind `rig_signs`** (needs `rig_follow`), off by default.
+
+**Is the rig responding?** The app is never required: heard saying so, the county's time or a dispatcher, as today. None
+of those uses a phone's place without the person's part below.
+
+**Whose phone is the rig?** All three, for a unit already on the call (one only assumed doesn't count):
+
+1. the person's newest pick on the call (to the station with this rig), or their own tied rig and "to the station";
+2. their phone was at that firehouse, also if already there before the call, and then left it;
+3. the rig's radio: heard responding (today's `left_with_it` window stands), or **any transmission at about the moment
+   the phone left**, whatever was said.
+
+All three also make the rig responding, when nothing else has. A tap alone gives neither responding nor a place. A phone
+leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
+it replaces nothing: it only settles which phone gives the place and which stands by, as above.
+
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
+is the rig its place is used for this rule alone: not on any map, not as the rig's, and a tied person is never listed
+among people on the way. It is kept as every other place is (memory only, never written).
+
+**At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
+accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
+only, never served); or automatic duty already having them there (10.3, never anything typed).
+
+**About the moment.** The departure is the first fix away (more than 250 m, later than the wheels moving). A
+transmission counts when it starts from 90 s before the last fix near the firehouse (taken at most 2 minutes before the
+departure; else before the departure itself) to 30 s after the departure (first guesses). A departure counts at most 15
+minutes after the rig was put on the call, and not more than 3 minutes after its en route time. With no fix near the
+firehouse for 2 minutes before it, it counts only if the first fix away is within 1 km of the firehouse and the next is
+farther out: a phone found far off may be coming in. A transmission minutes later (on location) does not count.
+**Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
+transmission that would count, is not the rig by the radio. One there from its first fix is.
+
+**Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none; arriving is
+about the firehouse, so a rig picked afterwards that is kept there counts from the same arrival. "From away"
+is two fixes away in a row, or one over 500 m off.
+
+**A yes given before the rig is out** counts only if the rig goes out within 15 minutes of the phone leaving; later
+they are asked again.
+
+**Known limit:** with no en route time anywhere, a rig that keys up before a person reaches the firehouse and again from
+the road as they leave makes them look to be on it.
+
+**The transmission** is one logged to the unit (any radio the website gives it) on a county fire talkgroup or a
+fireground channel, not a dispatcher's and not a page, in a radio call **the rig opened** (`turn` 0, or none). The unit
+named only on a later part of another's call does not count: the log can put a rig's ID on another's voice.
+
+**The status** goes through automation: source `rig`, "App and radio HH:MM", forward only, never over a newer status a
+person set, out of service refused, only on a tracked call, one click to undo. The en route time, if the unit has none,
+is the departure. While **PCFD dispatching** it is a suggestion for the dispatcher. **Not in the rig** takes back the
+place and undoes that step.
+
+**"In <rig>?"** (`ask: true`, from 30 s after leaving, the time a transmission takes to reach the log), on the screen and as the app's own notification, when the pick (or own rig) stands, the
+rig isn't responding by any way, and either the phone left with no clean transmission, or it was never seen at the
+firehouse but is moving away from near it (first fix within 1 km, the next at least 100 m farther) after the rig keyed
+up. **A yes is kept and used only once the rig is responding**: it sets no status and gives no place before that. A phone
+coming from somewhere else is not asked and never becomes the rig. A phone away from the firehouse that isn't the rig is
+never told it will be shown once it leaves.
+
+**Apart from "Responding with the rig"** (#1401): that tap stays as it is, with its own rules above.
+
+**"Not in the rig"** takes back the responding their own phone gave (when the last rider says no, whoever's it was),
+not while another phone is in the rig, and not once the county's report has an en route time for the unit or the radio
+has heard it responding; it marks nothing a person's, so the county and the radio go on. A status that failed to write
+is tried again for 3 minutes, and not after their "no".
+
+**Records** which signs there were and the seconds between the departure and the transmission, never a place, so the
+limits can be set from real calls.
+
+**Cost.** One read of the radio log by time (16 minutes of rows) for a call, at most every 2 s, and only when a phone with
+a pick of a rig on it has left a firehouse or is moving near one. A phone at the firehouse, or nobody with a pick: none.
+
+**The app** (optional for older ones): sends its last known fix when sharing starts; says "Are you in <rig>?" where it
+now says "once you leave the firehouse"; raises the notification.
+
+
 ## 7. OpenAPI
 
 **Where the specs live (proposed).** Hand-written OpenAPI 3.1 YAML, one file per domain, at the repo root so the app
@@ -1981,7 +2080,7 @@ documents → cameras. Settings and admin are **never** in v1: admins use the we
 
 | Concern | Proposal |
 |---|---|
-| Rate limiting | Per principal (device, station, feed token), an in-memory token bucket: reads 10/s burst 30, writes 2/s burst 10, 2 concurrent streams per device. 429 + `Retry-After`. Plus the Cloudflare WAF rule on the bypassed paths. The existing `ResetLimit` is the per-action pattern |
+| Rate limiting | Per principal (device, station, feed token), an in-memory token bucket: reads 10/s burst 30, writes 2/s burst 10, 2 concurrent streams per device. 429 + `Retry-After`. No Cloudflare rate rule yet (#580). The existing `ResetLimit` is the per-action pattern |
 | CORS | None for v1 (native apps don't need it). A future third-party web consumer gets an explicit allow-list, never `*`. The console's same-origin model is unchanged (#447) |
 | Pagination | Cursor (`after`, `limit`, `next`) everywhere in v1. `/api/cad/search` keeps page numbers for the web |
 | Idempotency (DEFERRED: writes are out of scope, see Scope) | `Idempotency-Key` on every v1 POST; table `(principal, key) → (status, body, at)` kept 24 h. "I'm responding", status and ack retried on a flaky network never apply twice. The same key with a different body gets 422 |
@@ -2016,11 +2115,10 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 Rollback: an older release refuses a config file that has `[mobile]`, so a rollback reverts the code and the config together. Turn it off: `[mobile] enabled = false` and a restart (`meta.features` then reads all false: no app release). Undo: revert
 the pull request; a table a feature created lazily may stay, nothing reads it once the flag is off.
 
-**No Cloudflare Access Bypass for `/api/v1/` until #558 (app sign-in) and #581 (every route enforces its `need`) are
-both merged and deployed, and the request-body fix deployed.** Until then Access at the edge covers `/api/v1/*` too, so every request needs a signed-in
-person there, `meta` included, although the hub itself and the spec (`security: []`) ask nothing for it. After that a
-person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` still gets Access's login; none on
-`/api/v1/meta` reaches the hub).
+**No Cloudflare Access Bypass on the app's paths, ever.** At the edge `/api/v1`, `/auth/v1/token` and `/auth/v1/revoke`
+let only the app's service token through, and behind that the hub checks its own per-device token
+([§3.3](#33-auth-for-the-native-app)). `meta` too needs the service token there, although the hub itself and the spec
+(`security: []`) ask nothing for it.
 
 `tests/test_api_v1_safeguards.py` walks the route table: every route that isn't public is a 401 without a person and a
 403 for a deactivated one, and roles are refused as the CAD API refuses them, so a new route is covered as it lands.
@@ -2039,35 +2137,40 @@ In this order. `<hub host>` is the hub's hostname.
    makes the signing key and leaves the switch at `false`.
 2. **Merge** the pull request that reads these variables, then the one that names the parameters in
    `deploy/aws/taskdef.json`. Wait for the deploy.
-3. **Cloudflare.** First the rate rule on `/api/v1/` and `/auth/v1/token` (#580). Then one more Access application on `<hub host>`, policy **Bypass**, Everyone, with these paths:
-   `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke`, `/.well-known/`. Not `/auth/v1/authorize`.
-4. **Check, still off** (no cookie: plain `curl -si`):
+3. **Cloudflare.** `python3 -I 36-cloudflare-app.py locked` (the app's service token, and the application that lets only
+   it through on `/api/v1`, `/auth/v1/token` and `/auth/v1/revoke`), then `... apple` (Apple's association file alone).
+   It puts the token in 1Password and in the app's private settings. Never add a Bypass policy for an app path.
+4. **Check, still off.** "With the token" adds `-H "CF-Access-Client-Id: ..." -H "CF-Access-Client-Secret: ..."` to a
+   plain `curl -si`; no cookie either way.
 
    | `https://<hub host>` + | must answer |
    |---|---|
-   | `/api/cad/state` | 302 to Cloudflare Access's login |
-   | `/auth/v1/authorize` | 302 to Cloudflare Access's login |
-   | `/api/v1/meta` | 200, every feature `false` |
-   | `/api/v1/snapshot` | 404 `not_found` |
-   | `/.well-known/apple-app-site-association` | 401 (the hub's "Sign in through Cloudflare Access") |
+   | `/api/cad/state`, `/auth/v1/authorize` | 302 to Cloudflare Access's login |
+   | `/api/v1/meta`, `/api/v1/me`, `/auth/v1/token` (POST), without the token | Access's refusal, not the hub's answer |
+   | `/api/v1/meta`, with the token | 200, every feature `false` |
+   | `/api/v1/snapshot`, with the token | 404 `not_found` |
+   | `/.well-known/apple-app-site-association`, without | 401 (the hub's "Sign in through Cloudflare Access") |
 
-   If either of the first two is not Access's login, delete the Bypass application and stop.
+   If anything without the token is answered by the hub, other than the association file, switch nothing on.
 5. **Switch on.** `bash 35-mobile.sh on`. The log must say `mobile sign-in: on`.
 6. **Check, on:**
 
    | `https://<hub host>` + | must answer |
    |---|---|
    | `/api/cad/state`, `/auth/v1/authorize` | 302 to Cloudflare Access's login, as before |
-   | `/api/v1/meta` | 200, `auth` and `reads` `true`, the rest `false` |
-   | `/api/v1/me`, `/api/v1/snapshot` | 401 `unauthorized` |
-   | `/.well-known/apple-app-site-association` | 200, JSON naming `<team id>.<bundle id>` |
-   | `curl -si -d grant_type=refresh_token -d refresh_token=x https://<hub host>/auth/v1/token` | 400 `invalid_grant` |
+   | `/api/v1/meta`, `/api/v1/me`, `/auth/v1/token`, `/auth/v1/revoke`, without the token | Access's refusal, as before |
+   | `/api/v1/meta`, with the token | 200, `auth` and `reads` `true`, the rest `false` |
+   | `/api/v1/me`, `/api/v1/snapshot`, with the token | 401 `unauthorized` |
+   | `/.well-known/apple-app-site-association`, without | 200, JSON naming `<team id>.<bundle id>` |
+   | `/auth/v1/token`, with the token, `-d grant_type=refresh_token -d refresh_token=x` | 400 `invalid_grant` |
 
 7. **The phone.** Install from TestFlight now, not earlier (iOS reads the association file when an app is installed),
    and sign in. The person must be on Settings > Users.
 
-**To close it fast:** delete the Bypass application first, then `bash 35-mobile.sh off` (the parameter and a new hub
-task; no build). Off, every `/api/v1` path but `meta` is a 404.
+**To close it fast:** `bash 35-mobile.sh off` (the parameter and a new hub task; no build). Off, every `/api/v1` path but
+`meta` is a 404. To shut the app out at the edge too, delete the Access application for its paths: they then fall under
+the main application, which wants a person's sign-in; `36-cloudflare-app.py locked` puts it back. Keep the service
+token: a new one needs a new app build.
 
 **`off` is a pause, not a sign-out.** Switching on again revives every session. To end a phone for good, revoke it
 (Settings > Users > the person > Phones) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
@@ -2075,8 +2178,8 @@ Settings > Users: removing them from Cloudflare Access alone doesn't end their p
 
 With `reads` alone and no device push, a phone not opened for 30 days signs in again.
 
-**A long stream behind Access.** Where Access lets only the app's service token through on `/api/v1/`, every request
-carries it, and the hub gets an Access JWT of that other application with it, which `/api/v1` ignores: the device token
+**A long stream behind Access.** Every request on `/api/v1/` carries the app's service token, and the hub
+gets an Access JWT of that other application with it, which `/api/v1` ignores: the device token
 is the only identity. Access checks the service token when the stream **opens**, so changing or revoking it does not by
 itself end an open stream. The next opening needs a good one, at most 30 minutes later (`max_age`). What ends one
 person's stream is the hub's own checks (revoke, sign-out, deactivation, demotion), within about 5 s.
@@ -2087,6 +2190,8 @@ Built, inert until switched on (`[mobile] enabled`, `features = ["auth"]`, and t
 `tokens.py` (HMAC tokens, opaque codes and refresh tokens), `devices.py` (the `hub.sqlite` tables), `auth.py` (the
 endpoints and the resolver), `people.py` (who a person is now), `devadmin.py` (Settings), `wire.py` (builds it from the
 hub's config); spec in `api/openapi/v1/auth.openapi.yaml` (the `/auth/v1` and `/.well-known/` paths) and `paths/me.yaml`.
+
+The door is the hub's own; at the edge, see (B) above.
 
 | Endpoint | Door | Notes |
 |---|---|---|
@@ -2180,17 +2285,13 @@ code and the config together): `features = ["auth"]` (`"stream"` may join it, ne
 2. **Turn it on:** `[mobile] enabled = true`, `features = ["auth"]` and `clients` in the hub's config, and a restart. The
    sign-in is only built on the hub role with a hub database, with Cloudflare Access configured (`[cloud] access_team`
    and `access_aud`: authorize needs a verified person) and a usable key; otherwise it logs one line and stays off.
-3. **Cloudflare Bypass (only after #558 and #581 are merged and deployed, and the request-body fix deployed; a person makes it in the dashboard):** one more
-   Access application on the hub's hostname with a Bypass policy for the paths `/auth/v1/token`, `/auth/v1/revoke`,
-   `/api/v1/` and `/.well-known/`. `/auth/v1/authorize` stays under the main application (the one place a person meets
-   Access). Then verify with `curl`: no cookie on `/api/cad/state` still gets Access's login; no cookie on `/api/v1/meta`
-   reaches the hub's 200; no cookie on `/api/v1/me` is the hub's `401 unauthorized`; no cookie on `/auth/v1/authorize` still
-   gets Access's login. Add a WAF rate-limit rule on `/auth/v1/token` if the plan has one (unverified).
+3. **Cloudflare** (a person): as in [Switching on](#switching-on-sign-in-and-reads), step 3. Never a Bypass policy on
+   an app path.
 4. **Link association** (needed before anyone can sign in). The redirect is exactly `https://<hub host>/app/signed-in`,
    listed like that in the iOS client's `redirect_uris`. From the app developer: the Apple Team ID and bundle id(s), the
    Android package and the signing certificate's SHA-256, into `apple_team_id`, `apple_bundle_ids`, `android_package`,
-   `android_sha256`. The hub then serves `https://<hub host>/.well-known/apple-app-site-association` (no Access, no
-   token: the `/.well-known/` Bypass):
+   `android_sha256`. The hub then serves `https://<hub host>/.well-known/apple-app-site-association` (the one public
+   path):
 
    ```json
    {"applinks": {"details": [{"appIDs": ["<TEAM ID>.<bundle id>"], "components": [{"/": "/app/signed-in"}]}]},
@@ -2273,7 +2374,7 @@ native client (private repo). **Both** = needs work or inputs from each side.
 | # | PR | Owner | Unblocks | Issue |
 |---|---|---|---|---|
 | 1 | `sizeup/api/v1` skeleton: route table, error envelope, `GET /api/v1/meta`, OpenAPI root + contract-test harness + spec/route parity test + synthetic-example check | Platform | spec-first work in the app | #557 |
-| 2 | Principal resolver in `_admit`; `devices` table; `/auth/v1/authorize` (behind Access) + `/auth/v1/{token,revoke}`; `/.well-known/` association files; Access path application with Bypass (staging first); HMAC tokens (key in SSM); Settings > Users devices and Revoke; fail-closed tests ([§3.3](#33-auth-for-the-native-app)) | Platform (App supplies bundle/team IDs, tests on a device) | sign-in on a real device | #558 |
+| 2 | Principal resolver in `_admit`; `devices` table; `/auth/v1/authorize` (behind Access) + `/auth/v1/{token,revoke}`; `/.well-known/` association files; the app's own Access application (service token only); HMAC tokens (key in SSM); Settings > Users devices and Revoke; fail-closed tests ([§3.3](#33-auth-for-the-native-app)) | Platform (App supplies bundle/team IDs, tests on a device) | sign-in on a real device | #558 |
 | 3 | Staging hub: task, hostname, Access app, synthetic seed, review account | Platform | TestFlight / Play internal | #559 |
 | 4 | Read resources: `/api/v1/snapshot`, `/incidents` (active + recent, cursor), `/incidents/{id}`, `/units`, `/alarms`, `/me`; per-object `rev` + ETag; role and sourcekeys filtering | Platform | the main screens | #560 |
 | 5 | Change log (shared with the machine feed) + `/api/v1/changes` + `/api/v1/stream` (SSE, `Last-Event-ID`) | Platform | a live app, resume after background | #561 |
@@ -3213,9 +3314,10 @@ With `manning` off no unit has the field and no `manning` event is sent.
 
 Tracked as a checklist in #556.
 
-- **D1** Auth model: (B) Access sign-in hands off to hub-issued per-device tokens, with an Access Bypass on `/api/v1/`,
-  `/auth/v1/token|revoke` and `/.well-known/` (recommended); or (C) Access for SaaS OIDC tokens verified by the hub. (A)
-  is rejected. Also: add an identity provider to Access, or stay on email PIN?
+- **D1** Auth model: **decided, live since 2026-12-25.** (B): a person signs in through Access once, and the hub issues
+  per-device tokens. The app's paths have their own Access application whose only policy is the app's service token
+  (Service Auth); no Bypass, so only authenticated requests arrive ([§3.3](#33-auth-for-the-native-app)). (A) and (C) are
+  not used. Still open: an identity provider in Access instead of email PIN.
 - **D2** Push provider: SNS (recommended, no new hub dependencies) or direct APNs/FCM (new dependencies
   `h2`/`cryptography`).
 - **D3** Does sizeup push **dispatches** to members' phones (a new responsibility next to the department's official
@@ -3242,7 +3344,7 @@ Tracked as a checklist in #556.
 | Risk | Mitigation |
 |---|---|
 | A new auth path reaches `CadApi` without a person and is treated as unrestricted (`cad/api.py:697`) | The principal resolver; v1 handlers build a person `Identity` or answer 401; tests for every negative case |
-| The Bypass on `/api/v1/` exposes the origin path to the internet | A fail-closed bearer check before any body is read, the WAF rate limit, short tokens, reuse detection, no unauthenticated endpoints beyond `/auth/v1/token`, `/auth/v1/revoke`, `/api/v1/meta` and `/.well-known/` |
+| An app path opened to the internet | Never a Bypass: Access admits only the app's service token, and the hub still refuses any request without a device token, before any body is read; short tokens, reuse detection |
 | A lost or stolen phone with a cached session | Revoke in Settings, role re-read per request, Keychain / Keystore, the app's cache wiped on `device_revoked`, no offline documents by default |
 | Push content leaks through Apple / Google | References plus a scrubbed title and body only; the no-names rule enforced in the one compose path |
 | Critical Alerts entitlement refused | Time-sensitive notifications and guidance to members. Don't promise "breaks through silent mode" until approved |
@@ -3263,8 +3365,7 @@ Tracked as a checklist in #556.
   a wrong key means Android silently receives nothing): all unproven until tried on a real sandbox iOS build and an
   Android device (#563).
 - OpenFreeMap's terms for native and offline use; the camera sources' redistribution terms.
-- Cloudflare plan features (WAF rate limiting, Access for SaaS); Access path precedence with a Bypass application beside
-  the main one (test on staging); whether Access for SaaS OIDC allows public clients and app-link redirect URIs.
+- Cloudflare plan features (WAF rate limiting, Access for SaaS); whether Access for SaaS OIDC allows public clients and app-link redirect URIs.
 - Whether the department will add an identity provider to Access (today: email PIN).
 - Which hub tables already have monotonic change sequences for the shared change log.
 - Whether the department can get an Apple organisation account (D-U-N-S) and the Critical Alerts entitlement.

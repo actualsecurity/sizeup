@@ -355,7 +355,7 @@ def line(ac: dict | None) -> str:
     out = aircraft_line(ac)
     if ac.get("picked"):
         out += " · picked"
-    elif ac.get("status") == "probable":
+    elif ac.get("status") == "probable" and not ac.get("found"):     # (a found one's line says it, #1463)
         out += " · probable: no callsign"
     return out
 

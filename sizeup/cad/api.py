@@ -110,11 +110,12 @@ GET  /api/cad/streetview                  {provider: "google", key} with a key s
 POST /api/cad/streetview/open             the page asks before it makes a panorama: {ok, used, limit, why?}. Counts one
                                           (anyone signed in); {ok: false, why: "limit" | "unavailable" | "off"} makes
                                           none. Fails closed
-GET  /api/cad/preplan/docs?incident=<id> | where=<address>
+GET  /api/cad/preplan/docs?incident=<id> | where=<address> | all=1 (admins)
                                           a building's site documents (#459, sizeup/cad/preplan_docs.py): {docs, gen,
                                           configured}; anyone signed in and active; admin-only ones: admins only
 GET  /api/cad/preplan/docs/<id>           {doc, footprint}: one, and its building's county footprint (the align tool)
 GET  /api/cad/preplan/docs/<id>/file | /plan (?dl=1)
+GET  /api/cad/preplan/docs/<id>/thumb     a picture, small (a JPEG), for the lists; who may see the document
                                           the file, or a floor plan's picture, streamed by the hub from the store (no
                                           links to it): nosniff, Content-Disposition, no-store, a CSP; 503 when busy;
                                           in the person's activity ("Opened site doc 12")
@@ -297,6 +298,9 @@ GET  /api/cad/export/prealerts.csv        every ring kept (90 days) with its out
 POST /api/cad/airport-alert/<id>/accept   {operator?}  an airport pre-alert (HPN ATC, #233; the state's airport_alerts;
                                           sizeup/cad/airport_alerts.py) made into a PENDING event: never a dispatch
 POST /api/cad/airport-alert/<id>/dismiss  {operator?, reason?}  ... that is nothing; dispatchers and admins
+POST /api/cad/airport-alert/<id>/aircraft {hex, reject?, operator?}  which aircraft a 60 Control alert is about (#1463,
+                                          sizeup/alert_aircraft.py): one of its candidates or one on ADS-B now;
+                                          reject: not this one, never taken again
 GET  /api/cad/export/airport-alerts.csv   every airport pre-alert kept (90 days), ATC and ADS-B, with its outcome
 POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status suggested from the radio (#37, the state's
                                           status_hints; sizeup/cad/statushints.py): set, with "Status from radio
@@ -558,6 +562,7 @@ BUILDINGS = re.compile(r"/api/cad/buildings/(add|edit|retire|restore|merge|split
 BUILDING = re.compile(r"/api/cad/buildings(?:/(\d{1,9}|at|history))?")
 DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                       # site documents (#459)
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
+DOC_THUMB = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/thumb")
 NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
 STILL_OFF = re.compile(r"/api/cad/incident/(\d{1,9})/still-offline")            # a notice with no end (notices.py)
 NOTIF_HYD = re.compile(r"/api/cad/incident/(\d{1,9})/hydrants")               # ... its hydrants out of service
@@ -570,6 +575,7 @@ PREVIEW_WAV = re.compile(r"/api/cad/audio/([0-9a-f]{20})\.wav")
 SETTINGS = re.compile(r"/api/cad/settings/([a-z_]{1,30})")
 PREALERT = re.compile(r"/api/cad/prealert/(\d{1,9})/dismiss")
 AIRPORT_ALERT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/(accept|dismiss)")
+AIRPORT_AIRCRAFT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/aircraft")          # which aircraft it is (#1463)
 HINT = re.compile(r"/api/cad/hint/(\d{1,9})/(accept|dismiss)")
 OOS_NOTICE = re.compile(r"/api/cad/oos-notice/(\d{1,9})/(service|dismiss)")      # automation refused (sizeup/cad/oos.py)
 INTEL_EVENT = re.compile(r"/api/cad/intel/(\d{1,9})/(dismiss|feedback)")        # radio pre-alerts (sizeup/intel)
@@ -634,6 +640,7 @@ WRITES = (
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
     (PREALERT, "dispatch"),                                                 # a phone pre-alert that is nothing
+    (AIRPORT_AIRCRAFT, "dispatch"),
     (AIRPORT_ALERT, "dispatch"),                                            # an airport pre-alert: an event, or nothing
     (HINT, "dispatch"),                                                     # a status suggested from the radio (#37)
     (OOS_NOTICE, "dispatch"),                                               # an out-of-service unit back in service
@@ -974,6 +981,9 @@ DOES = (
     (DISPATCH_MODE, lambda m, b, o, c: (f"Dispatch mode: {o.get('label') or _clip(b.get('mode'), 20)}", "")),
     (PREALERT, lambda m, b, o, c: (f"Dismissed the phone pre-alert of {_prealert_at(o)}"
                                    + (f": {_clip(b.get('reason'))}" if b.get("reason") else ""), "")),
+    (AIRPORT_AIRCRAFT, lambda m, b, o, c: (
+        f"{'Ruled out an aircraft for' if b.get('reject') else 'Picked the aircraft of'} the airport pre-alert: "
+        f"{_clip(o.get('title'), 80)}", "")),
     (AIRPORT_ALERT, lambda m, b, o, c: (
         f"{'Accepted' if m.group(2) == 'accept' else 'Dismissed'} the airport pre-alert: {_clip(o.get('title'), 80)}"
         + (f" (event {(o.get('incident') or {}).get('number')})" if m.group(2) == "accept" and o.get("incident") else "")
@@ -1339,9 +1349,16 @@ class CadApi:
         docs, q = self.cad.preplan_docs, parse_qs(query)
         try:
             if path == "/api/cad/preplan/docs":
-                return 200, json.dumps(docs.get(q, may), separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
+                try:
+                    out = docs.get(q, may, every=self._may(who) == "admin")
+                except PermissionError as e:
+                    return _json(403, {"error": f"Admins only: {e}"})
+                return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
             if m := DOCS.fullmatch(path):
                 return _json(200, docs.one(int(m.group(1)), may))
+            if m := DOC_THUMB.fullmatch(path):
+                return 200, docs.thumb(int(m.group(1)), may), "image/jpeg", {
+                    "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
             if m := DOC_FILE.fullmatch(path):
                 f = docs.file(int(m.group(1)), m.group(2), may, who.email if who is not None else "",
                               dl=(q.get("dl") or [""])[0] == "1")
@@ -2061,6 +2078,8 @@ class CadApi:
             return c.streetview_open(body)
         if m := PREALERT.fullmatch(path):
             return c.prealert_dismiss(int(m.group(1)), body)
+        if m := AIRPORT_AIRCRAFT.fullmatch(path):
+            return c.alert_aircraft.pick(int(m.group(1)), body)
         if m := AIRPORT_ALERT.fullmatch(path):
             return c.airport_alert(int(m.group(1)), m.group(2), body)
         if m := HINT.fullmatch(path):

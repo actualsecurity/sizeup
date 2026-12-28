@@ -48,7 +48,7 @@ ID = re.compile(rf"({AIRPORT}|{INTEL}):([0-9]{{1,12}})")
 SQUAWK_ID = re.compile(rf"{AIRPORT}:squawk-([0-9]{{1,12}})")       # an ADS-B emergency's push: its alarm's id
 LIVE_EVENT = ("queued", "pending", "active")
 # the facts of an airport pre-alert the app shows, by the console's own label (sizeup/airport_watch.py,
-# sizeup/cad/airport_alerts.py). A label not listed is not sent (Operator, Source, Event ...)
+# sizeup/cad/airport_alerts.py). A label not listed is not sent (Operator, Source ...; Event: the row's `dispatched`)
 FACTS = ("Alert", "Status", "Emergency", "Heard", "ADS-B", "Track", "Where", "Altitude", "Position", "Phase")
 
 
@@ -99,8 +99,19 @@ def _near(iid, status: str, calls: dict) -> int | None:
     return now if status != "open" or was in LIVE_EVENT else None
 
 
-def airport_row(r: dict, d: dict, status: str, ended_at, call) -> dict:
-    """r: AirportAlerts.recent's; d: its data; call: _call's."""
+def _named(d: dict) -> list[list[str]]:
+    """What an airport pre-alert's aircraft are called, each by its callsign and type; the declared type when none is. Not
+    one that is only probable and that nobody picked: a guess rules no call out."""
+    planes = [[str(x[k]) for k in ("callsign", "spoken", "type", "model") if x.get(k)]
+              for x in d.get("aircraft") or [] if isinstance(x, dict)
+              and (x.get("status") != "probable" or x.get("picked") or x.get("found") == "pick")]
+    said = (d.get("alert_level") or {}).get("type")
+    return [p for p in planes if p] or ([[str(said)]] if said else [])
+
+
+def airport_row(r: dict, d: dict, status: str, ended_at, call, near=None, sent: bool | None = None) -> dict:
+    """r: AirportAlerts.recent's; d: its data; call: _call's; near: AirportAlerts.near_call's; sent: is anybody (None: not
+    known, or it is over)."""
     from sizeup.airport_watch import level_title
     level = d.get("alert_level") or {}
     title, planes = r["title"], [x for x in d.get("aircraft") or [] if isinstance(x, dict)]
@@ -111,7 +122,8 @@ def airport_row(r: dict, d: dict, status: str, ended_at, call) -> dict:
     else:
         about = _join(*(p for p in (*(_plane(x) for x in planes[:1]), where) if p and p not in title))
     more = {**({"drill": True} if d.get("drill") else {}),
-            **({"alarm_id": sid(d["alarm_id"])} if d.get("alarm_id") is not None else {})}
+            **({"alarm_id": sid(d["alarm_id"])} if d.get("alarm_id") is not None else {}),
+            **({"near_incident_id": sid(near)} if near else {}), **({"dispatched": sent} if sent is not None else {})}
     return _row(f"{AIRPORT}:{r['id']}", "airport", r["kind"], r["source_name"], title, about, {**r, "data": d}, r["at"],
                 status, ended_at, call, more)
 
@@ -147,7 +159,7 @@ def _aircraft(ac: dict) -> dict:
         out["distance"] = f"{dist} NM from HPN"
     if alt == "ground" or isinstance(alt, (int, float)):
         out["altitude"] = "On the ground" if alt == "ground" else f"{int(alt):,} ft"
-    if ac.get("picked"):
+    if ac.get("picked") or ac.get("found") == "pick":          # an intel one; an airport one (alert_aircraft.py)
         out["match"] = "Picked by a person"
     elif ac.get("status") == "probable":
         out["match"] = "Probable: no callsign heard"
@@ -228,7 +240,11 @@ def detail(row: dict, b: dict, planes: list[dict], heard, where: str = "", coars
              if k in FACTS]
     if b["outcome"].get("fd"):
         facts.append({"label": "Fire department", "text": scrub(b["outcome"]["fd"])})
-    return {**{k: v for k, v in row.items() if k != "rev"}, "facts": facts, "place": _place(b, where, coarse),
+    # how sure the alert itself is, as ntfy says it: airport_alerts.conf_text's level and percent, intel's level alone
+    sure, level = b["summary"].get("confidence"), b["summary"].get("level")
+    more = {**({"confidence": str(level)} if level else {}),
+            **({"confidence_percent": round(float(sure) * 100)} if level and sure is not None else {})}
+    return {**{k: v for k, v in row.items() if k != "rev"}, **more, "facts": facts, "place": _place(b, where, coarse),
             "aircraft_words": [w for w in (_aircraft(x) for x in planes) if w["callsign"] or w["type"]],
             "transmissions": said, **_followed(b, row, said, heard)}
 
@@ -301,6 +317,12 @@ class Prealerts:
         key = lambda r: f"{AIRPORT}:{r['id']}"  # noqa: E731
         data = alerts.details([r["id"] for r in rows if (hit := made.get(key(r))) is None or hit[0][0] != r])
         calls = self._calls(rows, "incident_id")
+        try:
+            there = alerts.airport_calls(now) if rows else []
+            sure = self._cad.sources.seen_until(now) if any(r["status"] == "open" for r in rows) else None
+        except Exception as e:  # noqa: BLE001 - not known: nothing is said of it
+            there, sure = [], None
+            self.log(f"api v1: pre-alerts: airport calls not read: {type(e).__name__}")
 
         def make(r: dict) -> tuple[dict, float | None]:
             hit, status, ended_at = made.get(key(r)), r["status"], r["outcome_at"]
@@ -311,11 +333,21 @@ class Prealerts:
                 status, ended_at = "expired", quiet
             elif status == "expired" and not held:
                 ended_at = min(quiet, ended_at or quiet)    # (the same before and after a tick writes it down)
-            made_of = (r, status, call := _call(r["incident_id"], status, calls))
+            planes = _named(data[r["id"]]) if r["id"] in data else hit[3] if hit else []
+            call, near, sent = _call(r["incident_id"], status, calls), None, None
+            if there and call is None:
+                near = alerts.near_call(r["at"], r["updated_at"], planes, there)
+            if status == "open":           # (false is only said when it is known: else a phone says nothing of it)
+                if call and calls[r["incident_id"]][1] == "active":
+                    sent = True
+                elif sure is not None and alerts.nobody_sent(r["at"], call, there):
+                    sent = False
+            made_of = (r, status, call, near, sent)
             if hit is None or hit[0] != made_of:
                 d = data[r["id"]] if r["id"] in data else alerts.details([r["id"]]).get(r["id"], {})
-                hit = made[key(r)] = (made_of, airport_row(r, d, status, ended_at, call), level)
-            return hit[1], quiet if status == "open" and not held else None
+                hit = made[key(r)] = (made_of, airport_row(r, d, status, ended_at, call, near, sent), level, planes)
+            ends = [t for t in (quiet if status == "open" and not held else None, sure if sent is False else None) if t]
+            return hit[1], min(ends, default=None)
         return self._each(AIRPORT, rows, make)
 
     def _intel(self, rows: list[dict], now: float) -> list[tuple[dict, float | None]]:

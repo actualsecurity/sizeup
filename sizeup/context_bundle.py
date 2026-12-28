@@ -402,7 +402,9 @@ def _said_landed(a: dict, said: str) -> bool:
         data = json.loads(data) if isinstance(data, str) else data
         level = data.get("alert_level") or {}
         full = [t for x in data.get("snippets") or [] if said and (t := " ".join(str(x.get("text") or "").split())).startswith(said)]
-        ours = [str(v) for x in (level, *alert_aircraft({"title": a.get("title") or "", "data": data}, level))
+        mine = [x for x in alert_aircraft({"title": a.get("title") or "", "data": data}, level)
+                if x.get("found") in (None, "pick")]                                  # (never a guess's, #1463)
+        ours = [str(v) for x in (level, *mine)
                 for v in dict.fromkeys(x.get(k) for k in ("type", "callsign", "spoken")) if str(v or "").strip()]
     except (AttributeError, TypeError, ValueError):       # (a row that can't be read: by the note alone)
         full, ours = [], []
@@ -701,7 +703,7 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
     # the airport's own events; no address key, notes or pre-plan points from the guess (intel's exact-place gate)
     key: dict = {}
     site_lat, site_lon = lat, lon
-    pts = [x for x in d.get("aircraft") or [] if x.get("lat") is not None]
+    pts = [x for x in d.get("aircraft") or [] if x.get("lat") is not None and not x.get("found")]   # (#1463: no guess)
     if not placed and pts:                       # no point from the words: the named aircraft's fix, for "now" only
         site_lat, site_lon = pts[0]["lat"], pts[0]["lon"]
     matched = list(dict.fromkeys(h for s in snips for h in (s.get("hits") or [])))
