@@ -136,7 +136,7 @@
       "why": "this station's whisper isn't in the pool"
     },
     "stt_alert_rev": 0,
-    "caps": ["stt_withdraw", "stt_held", "live_audio"],
+    "caps": ["stt_held", "live_audio"],
     "live_audio": {
       "sent": 0,
       "late": 0,

@@ -4,7 +4,7 @@
   "title": "Station state post",
   "description": "The body of POST /api/station/state, as the station sends it today (StationLink._state, sizeup/cloud/station.py). The latest post wins and nothing is queued: it is the station's heartbeat, who is talking now, the page going out now and, about every 5 s, its whole status. Plain JSON, never gzipped, with a Content-Length; the hub takes at most 4 MiB. Times are Unix seconds (a fraction allowed), never milliseconds. Two variants: without `status` (sent at once when the talkers change, and every 2 s while someone talks) and with `status`.",
   "x-status": "as-built",
-  "x-version": 3,
+  "x-version": 4,
   "x-complete": true,
   "type": "object",
   "required": ["at", "talking", "paging"],
@@ -857,10 +857,10 @@
         },
         "caps": {
           "type": "array",
-          "description": "Capability strings: what this station takes from the hub (StationLink.status, STATION_CAPS in sizeup/cloud/station.py). The hub reads them only while the station is connected, and asks nothing of a station without the string. Today: `stt_withdraw` (the `stt_withdraw` call: the hub's pool takes clips back from this station's whisper, #927), `stt_held` (the `stt_held` call: which waiting clips a new process still has, #927), `live_audio` (#986: the station streams the channels named in the hub's `live_want` to POST /api/station/live, sizeup/cloud/livelane.py), `live_phone` (#1291: it ranks the keys in `live_want.phone` under Normal at its stream cap, so the hub asks it for every channel the app's listens want).",
+          "description": "Capability strings: what this station takes from the hub (StationLink.status, STATION_CAPS in sizeup/cloud/station.py). The hub reads them only while the station is connected, and asks nothing of a station without the string. Today: `stt_held` (the `stt_held` call: which waiting clips a new process still has, #927), `live_audio` (#986: the station streams the channels named in the hub's `live_want` to POST /api/station/live, sizeup/cloud/livelane.py), `live_phone` (#1291: it ranks the keys in `live_want.phone` under Normal at its stream cap, so the hub asks it for every channel the app's listens want).",
           "items": {"type": "string", "description": "One capability name, lower case with underscores."},
           "uniqueItems": true,
-          "x-known": ["stt_withdraw", "stt_held", "live_audio", "live_phone"]
+          "x-known": ["stt_held", "live_audio", "live_phone"]
         },
         "live_audio": {
           "title": "Live audio lane",

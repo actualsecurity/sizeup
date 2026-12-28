@@ -4,7 +4,7 @@
   "title": "Station events post",
   "description": "The body of POST /api/station/events, as the station sends it today (StationLink._forward, sizeup/cloud/station.py): the oldest rows of its outbox, in order. Everything the station hears that must not be lost goes this way: pages, transmissions with their clips, new words, radio ids, the incident sources' events. Plain JSON, never gzipped, with a Content-Length; the hub takes at most 32 MiB. A batch is the oldest rows up to 200 events and 4 MiB of data and clips before base64, and always at least one (so one event over 4 MiB goes alone). The hub answers `station-events-answer` with its cursor, and the station then deletes every row up to it; on any other answer it sends the same batch again. Delivery is at least once and in order: the cursor rules are in contracts/README.md and contracts/events/cursor.json. Times are Unix seconds, never milliseconds.",
   "x-status": "as-built",
-  "x-version": 3,
+  "x-version": 4,
   "x-complete": true,
   "type": "object",
   "required": ["epoch", "station", "events"],
@@ -242,8 +242,7 @@
         "stt_class": {"type": "string", "description": "With `fill`: the class of the whisper queue it ran in, or (with `transcript_pending` `pool`) the class the pool is to take it in.", "x-known": ["urgent", "high", "live", "rerun", "context-fallback", "context", "low", "catchup"]},
         "stt_wait_s": {"type": ["number", "null"], "minimum": 0, "description": "With `fill`: how long it waited in the station's whisper queue, seconds, two decimals; null when it never queued. Present once whisper ran."},
         "stt_run_s": {"type": "number", "minimum": 0, "description": "With `fill`: how long whisper ran on it, seconds, two decimals. Present once whisper ran."},
-        "stt": {"const": "both", "description": "With `fill`: present (`both`) only on a channel set to both engines: the hub adds Amazon Transcribe's text, the station's kept as the alternative."},
-        "authoritative": {"const": false, "description": "With `fill`: present (false) only when the hub had withdrawn the clip from the station's whisper (`stt_withdraw`) after whisper began it: the hub keeps the words as a run (stt_runs), never as the row's text by themselves; its own rule decides."}
+        "stt": {"const": "both", "description": "With `fill`: present (`both`) only on a channel set to both engines: the hub adds Amazon Transcribe's text, the station's kept as the alternative."}
       }
     },
     "rerun": {

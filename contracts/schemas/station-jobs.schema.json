@@ -4,7 +4,7 @@
   "title": "Station jobs (the long poll's answer)",
   "description": "The hub's 200 answer to GET /api/station/jobs?wait=<seconds> (Hub._jobs, Jobs.take, sizeup/cloud/hub.py): the work the hub has for the station, read by StationLink._jobs (sizeup/cloud/station.py). The request has no body. `wait` is how long the hub holds the request while it has nothing: a decimal number of seconds, cut to 0..30; missing or not a number is 0. The station always asks wait=25 with a 40 s timeout and asks again as soon as it has an answer. Every open job is in one answer, oldest first, and is handed out once only (J1); `jobs` is empty when the wait ran out or the hub is deploying. The station runs each job on a thread of its own and posts the outcome to POST /api/station/jobs/<id> (station-job-result). It reads `jobs`, and of a job `id`, `type` and `args`.",
   "x-status": "as-built",
-  "x-version": 1,
+  "x-version": 2,
   "x-complete": true,
   "type": "object",
   "required": [
@@ -265,7 +265,6 @@
             "set_stt_alert_keys",
             "set_stt_terms",
             "quarantine_dismiss",
-            "stt_withdraw",
             "stt_held"
           ]
         },
@@ -611,26 +610,6 @@
             "properties": {
               "args": {
                 "$ref": "#/$defs/call.quarantine_dismiss"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "fn": {
-                "const": "stt_withdraw",
-                "description": "The job calls stt_withdraw."
-              }
-            },
-            "required": [
-              "fn"
-            ]
-          },
-          "then": {
-            "properties": {
-              "args": {
-                "$ref": "#/$defs/call.stt_withdraw"
               }
             }
           }
@@ -1403,27 +1382,6 @@
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,39}$",
           "description": "kind: an event `type` (station-events), as the quarantine's status lists it under `kinds`. The hub sends only a word of this pattern (else 400 before any job); the station takes any string and matches it exactly."
-        }
-      ]
-    },
-    "call.stt_withdraw": {
-      "description": "App.stt_withdraw(ids): the hub's pool took these clips (#927, HubApp.stt_withdraw_station): the station's whisper skips them. Sent only to a connected station whose status `caps` has `stt_withdraw`. Only a transmission the station sent at its close (`transcript_pending` `station`) is taken: one still waiting leaves whisper's queue and nothing goes up for it (no `skipped` over the pool's text); one whisper has begun runs on and its text goes up as a fill with `authoritative: false`. Result: {withdrawn, running, sent, unknown}.",
-      "x-names": [
-        "ids"
-      ],
-      "x-forms": [
-        1
-      ],
-      "minItems": 1,
-      "maxItems": 1,
-      "prefixItems": [
-        {
-          "type": "array",
-          "maxItems": 500,
-          "items": {
-            "$ref": "station-events.schema.json#/$defs/clip_id"
-          },
-          "description": "ids: the clip ids (at most 500; the hub sends only ids of the clip id pattern). More than 500, or no list of strings, is refused (ValueError); an id of another shape is answered `unknown`."
         }
       ]
     },

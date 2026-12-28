@@ -111,9 +111,9 @@ def _pool_fill(tid, seq):
 
 
 def _late_fill(tid, seq):
-    """The station's whisper finishing a clip the hub had withdrawn from it (authoritative: false)."""
+    """The station's whisper finishing a clip that is the pool's by now."""
     return {"seq": seq, "at": time.time(), "type": "retext",
-            "data": {"id": tid, "fill": True, "authoritative": False, "text": SAID, "status": "done",
+            "data": {"id": tid, "fill": True, "text": SAID, "status": "done",
                      "model": "m.bin", "engine": STATION_WHISPER}}
 
 
@@ -235,7 +235,7 @@ def test_a_pool_fill_of_a_row_shown_at_its_close_is_one_row_and_the_pools_text_f
     assert not hub.app.mdb.is_waiting(tid)               # (the pool's: the sweep and the AWS resend leave it be)
     assert hub.app._flag_waiting(time.time() + 7 * 86400) == 0 and hub.app._aws_resend() == 0
     assert _row(hub, tid)["status"] == "pending"
-    # the station's whisper finishing it anyway after the withdraw: a run, never the text
+    # the station's whisper finishing it anyway: a run, never the text
     send(hub, _late_fill(tid, 4))
     assert _row(hub, tid)["status"] == "pending" and not _row(hub, tid)["text"]
     assert [r["role"] for r in hub.app.stt_runs.of(tid)] == ["late"]
@@ -246,7 +246,7 @@ def test_a_pool_fill_of_a_row_shown_at_its_close_is_one_row_and_the_pools_text_f
     assert len(_held(hub.app, tid)) == (1 if case == "memory" else 0)
     got = hooks.of(tid)
     assert (got.get("traffic"), got.get("to_cad"), got.get("alarm"), got.get("atc")) == (1, 1, 1, 1), got
-    # the pool's words reach the alarms and ATC once (in memory or by its id), and the withdrawn whisper's words reach the
+    # the pool's words reach the alarms and ATC once (in memory or by its id), and the station whisper's words reach the
     # alarms too, by design (a mayday it heard; they dedupe by id)
     assert (got.get("alarm:text"), got.get("atc:text")) == (2, 1), got
 

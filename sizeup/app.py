@@ -548,9 +548,8 @@ class App:
         self._catchup_ids: set[str] = set()       # the re-runs in _rerun_ids that are the catch-up's (no person's)
         self._rerun_note: dict[str, str] = {}     # id -> why a re-run didn't go the channel's way ("AWS unavailable ...")
         # (station) the transmissions landed "Transcribing" at their close (_land_pending): their text goes up as a fill,
-        # once; and the ones the hub withdrew from this whisper (stt_withdraw) that whisper had begun: nothing goes up
+        # once
         self._landed: OrderedDict[str, None] = OrderedDict()
-        self._withdrawn: OrderedDict[str, None] = OrderedDict()
         self._sent: OrderedDict[str, None] = OrderedDict()     # (station) landed ones whose fill went up
         self._landed_lock = threading.Lock()
         self.clips: OrderedDict[str, tuple[np.ndarray, float]] = OrderedDict()   # id -> (pcm, saved at)
@@ -2621,14 +2620,11 @@ class App:
         """(station) The text of a transmission landed at its close: the same row filled in place, here (the store, the
         radio log) and on the hub (a "retext" with fill: never a second "traffic", which the hub drops). Whatever
         whisper made of it: words, no speech, an error, shed ("skipped"), or handed to the hub's pool. Once: a second
-        answer for it (a stop handing on a clip whisper finished meanwhile) is dropped, as the hub keeps the first. One
-        the hub withdrew (stt_withdraw) while whisper had it: its fill says `authoritative: false` (the hub keeps it as
-        a run, its own rule decides; a pool that fails then needn't transcribe it again)."""
+        answer for it (a stop handing on a clip whisper finished meanwhile) is dropped, as the hub keeps the first."""
         with self._landed_lock:
             if self._landed.pop(item.id, 0) is not None:
                 return                                    # (its text went up already)
-            withdrawn = self._withdrawn.pop(item.id, 0) is None
-            self._sent[item.id] = None                    # (any later answer for it: dropped, stt_withdraw says "sent")
+            self._sent[item.id] = None                    # (any later answer for it: dropped, stt_held says "sent")
             while len(self._sent) > LANDED_MAX:
                 self._sent.popitem(last=False)
         item.text = getattr(item, "raw", "") or ""
@@ -2646,11 +2642,7 @@ class App:
         item.__dict__.pop("transcript_pending", None)
         self.store.retext(item.id, item.text, item.status, getattr(item, "confidence", None), item.model)
         self._to_cad(item)
-        doc = self._fill_doc(item, pool)
-        if withdrawn:
-            doc["authoritative"] = False
-            log(f"speech-to-text: {item.id}: withdrawn by the hub while whisper had it: its text sent as a run only")
-        self._emit("retext", doc)
+        self._emit("retext", self._fill_doc(item, pool))
         if item.status != "no_speech":         # (its words never in a log: CloudWatch, #419)
             log(f"{item.source}: transmission {item.id} ({item.status}, {logscrub.said(item.text)})"
                 + (f" · unit {item.unit}" if item.unit and not getattr(item, "system", "") else ""))
@@ -2680,56 +2672,13 @@ class App:
             d["late"] = True
         return d
 
-    def stt_withdraw(self, ids) -> dict:
-        """(station; the hub's call, #927) These clips are the hub's to transcribe now (its pool took them): this
-        station's whisper skips them. Only a transmission landed "Transcribing" at its close (the hub has its row): one
-        still waiting is taken out of whisper's queue with nothing sent (no "skipped" that could cover the pool's text);
-        one whisper has begun runs on, and its text goes up as a fill with `authoritative: false` (a run for the hub's
-        rule, never its text by itself). -> {withdrawn, running, sent: its text went up already or is about to (the
-        hub decides), unknown: this station doesn't know it (never sent at its close, or from before a restart)}."""
-        if not isinstance(ids, list) or len(ids) > WITHDRAW_MAX or not all(isinstance(x, str) for x in ids):
-            raise ValueError(f"ids: a list of clip ids (at most {WITHDRAW_MAX})")
-        want = list(dict.fromkeys(ids))
-        with self._landed_lock:
-            mine = {x for x in want if CLIP_ID.fullmatch(x) and x in self._landed}
-        got = self.stt.withdraw(ids=mine) if mine and hasattr(self.stt, "withdraw") else []
-        out: dict[str, list[str]] = {"withdrawn": [], "running": [], "sent": [], "unknown": []}
-        for _prio, item, _audio, _ch, _queued in got:
-            with self._landed_lock:
-                self._landed.pop(item.id, None)
-            item.raw, item.confidence, item.status, item.model = "", None, "remote", "pool"
-            item.text = ""
-            self.store.retext(item.id, "", "remote", None, "pool")
-            self._to_cad(item)                         # (its row here: on the hub's pool; nothing goes up)
-            out["withdrawn"].append(item.id)
-        cur = self.stt.current() if hasattr(self.stt, "current") else None
-        run = getattr(cur[1], "id", None) if cur else None
-        for cid in want:
-            if cid in out["withdrawn"]:
-                continue
-            if cid == run and cid in mine:
-                with self._landed_lock:
-                    if cid in self._landed:
-                        self._withdrawn[cid] = None
-                        while len(self._withdrawn) > WITHDRAW_MAX:
-                            self._withdrawn.popitem(last=False)
-                        out["running"].append(cid)
-                        continue
-            with self._landed_lock:
-                known = cid in self._sent or cid in self._landed      # (landed, neither waiting nor on whisper: its
-            out["sent" if known else "unknown"].append(cid)           # answer is on its way up now)
-        if out["withdrawn"] or out["running"]:
-            log(f"speech-to-text: the hub's pool took {len(out['withdrawn'])} waiting clip(s)"
-                + (f", {len(out['running'])} already on whisper (its text a run only)" if out["running"] else ""))
-        return out
-
     def stt_held(self, ids) -> dict:
         """(station; the hub's call, #927, read only) After this process started again: which of these clips, sent at
         their close, it still has for whisper (saved at the stop and queued again, or new): held; whose text went up
         (or is about to): sent; and the ones it doesn't know (lost with a crash): unknown, the hub marks them shed at
         once. Nothing is withdrawn. -> {held, sent, unknown}."""
-        if not isinstance(ids, list) or len(ids) > WITHDRAW_MAX or not all(isinstance(x, str) for x in ids):
-            raise ValueError(f"ids: a list of clip ids (at most {WITHDRAW_MAX})")
+        if not isinstance(ids, list) or len(ids) > HELD_MAX or not all(isinstance(x, str) for x in ids):
+            raise ValueError(f"ids: a list of clip ids (at most {HELD_MAX})")
         out: dict[str, list[str]] = {"held": [], "sent": [], "unknown": []}
         with self._landed_lock:
             for cid in dict.fromkeys(ids):
@@ -7394,7 +7343,7 @@ STATION_WHISPER = "station-whisper"     # a station retext's engine: its whisper
 STATION_AWS = "station-aws"             # ... or Amazon Transcribe run where the station is the CAD of record
 STORE_SAVE_S = 1.5      # (#927) a station's incidents.json written at most this often (IncidentStore.save_delay)
 LANDED_MAX = 20000      # landed transmissions remembered for their fill (whisper's queue holds at most 2000)
-WITHDRAW_MAX = 500      # clip ids in one stt_withdraw
+HELD_MAX = 500          # clip ids in one stt_held
 
 
 def channels_model() -> str:

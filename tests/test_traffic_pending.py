@@ -3,8 +3,8 @@ the station (whisper)", status pending, with its clip, talker, radio IDs, emerge
 text fills the same row later as a "retext" with fill: never a second "traffic" (the hub drops a resent id), never
 re-ordered. What the text sets off (the text hooks: intel, status hints, possible incoming, the airport; the alarms'
 words; ATC; the station's run) happens once, on the fill; the emergency button alarms at the close. Only to a hub that
-says it takes it (caps "traffic_pending"); an older hub gets one event after the text, as before. The hub's pool can take
-a clip back from the station's whisper (stt_withdraw). Every id, name, unit and word here is made up."""
+says it takes it (caps "traffic_pending"); an older hub gets one event after the text, as before. Every id, name, unit
+and word here is made up."""
 from __future__ import annotations
 
 import base64
@@ -514,7 +514,7 @@ def test_a_restarted_station_that_couldnt_be_asked_is_asked_on_its_next_post(hub
     monkeypatch.setattr(hub.app.hub, "remote", remote)
     monkeypatch.setattr(hub_mod, "RESTART_RECHECK_S", 3600.0)
     post = lambda proc: hub.app.hub._state(json.dumps(           # noqa: E731
-        {"at": time.time(), "proc": proc, "status": {"id": "t", "caps": ["stt_withdraw", "stt_held"]}}).encode())
+        {"at": time.time(), "proc": proc, "status": {"id": "t", "caps": ["stt_held"]}}).encode())
     post("proc-a")
     post("proc-b")                                                  # (a new process: asked, and it doesn't answer)
     assert wait(lambda: len(tries) == 1 and not hub.app._held_busy, 10)
@@ -583,7 +583,7 @@ def restarted_once(hub: HubRun, monkeypatch, held, *procs: str) -> list:
     monkeypatch.setattr(hub_mod, "RESTART_RECHECK_S", 3600.0)
     for proc in procs:
         hub.app.hub._state(json.dumps({"at": time.time(), "proc": proc,
-                                       "status": {"id": "t", "caps": ["stt_withdraw", "stt_held"]}}).encode())
+                                       "status": {"id": "t", "caps": ["stt_held"]}}).encode())
     return asked
 
 
@@ -824,71 +824,11 @@ def test_the_landed_memory_is_bounded():
     assert LANDED_MAX >= 10 * 2000                                  # (whisper's queue holds QUEUE_MAX at most)
 
 
-# -- the hub's pool takes clips back from the station's whisper (stt_withdraw) --------------------------------------------
-
-def test_a_clip_withdrawn_while_it_waits_is_taken_out_and_nothing_goes_up_for_it(made):
-    st = made({3: SAID, 4: "Ladder 2 on location"})
-    t0 = time.time() - 60
-    a = fm(st, t0, 3.0)                                             # on whisper now (held)
-    assert wait(lambda: st.whisper.asked == [3], 10)
-    b = fm(st, t0 + 10, 4.0)                                        # waiting behind it
-    got = st.app.stt_withdraw([b, "FG1-1"])
-    assert got == {"withdrawn": [b], "running": [], "sent": [], "unknown": ["FG1-1"]}
-    st.whisper.go.set()
-    assert wait(lambda: st.kinds(a) == ["traffic", "retext"], 15)
-    time.sleep(0.3)
-    assert st.kinds(b) == ["traffic"] and st.whisper.asked == [3]    # never transcribed, no "skipped" over the pool's text
-    r = st.app.cad.store.one("SELECT status, model FROM radio_traffic WHERE id = ?", (b,))
-    assert (r["status"], r["model"]) == ("remote", "pool")
-
-
-def test_a_clip_withdrawn_once_whisper_began_sends_its_text_as_a_run_only(hub, made):
-    st = made({3: SAID})
-    tid = fm(st, time.time() - 30)
-    st.flush(hub)
-    assert wait(lambda: st.whisper.asked == [3], 10)
-    assert st.app.stt_withdraw([tid]) == {"withdrawn": [], "running": [tid], "sent": [], "unknown": []}
-    st.whisper.go.set()
-    assert wait(lambda: st.kinds(tid) == ["traffic", "retext"], 15)
-    fill = st.of("retext", tid)[0]
-    assert fill["fill"] is True and fill["authoritative"] is False and fill["text"] == SAID
-    st.flush(hub)
-    assert row(hub, tid)["status"] == "pending"                    # (the pool's to say: never this text by itself)
-    assert [(r["engine"], r["role"]) for r in hub.app.stt_runs.of(tid)] == [(STATION_WHISPER, "late")]
-
-
-def test_a_withdraw_after_the_text_went_up_says_sent_and_one_never_landed_unknown(made):
-    st = made({3: SAID}, held=False)
-    tid = fm(st, time.time() - 30)
-    assert wait(lambda: st.kinds(tid) == ["traffic", "retext"], 15)
-    assert st.app.stt_withdraw([tid, "FG1-1", "../x"]) == {"withdrawn": [], "running": [], "sent": [tid],
-                                                            "unknown": ["FG1-1", "../x"]}
-    assert st.kinds(tid) == ["traffic", "retext"]
-
-
-def test_a_withdraw_is_refused_for_what_is_not_a_list_of_ids(made):
+def test_the_held_question_is_refused_for_what_is_not_a_list_of_ids(made):
     st = made({3: SAID})
     for bad in ("FG1-1", [1], ["x"] * 501):
         with pytest.raises(ValueError):
-            st.app.stt_withdraw(bad)
-
-
-def test_the_hub_asks_only_a_connected_station_that_says_it_takes_a_withdraw(hub, made, monkeypatch):
-    st = made({3: SAID})
-    tid = fm(st, time.time() - 30)
-    st.flush(hub)
-    asked = []
-    monkeypatch.setattr(hub.app.hub, "remote", lambda fn, *a, **k: asked.append((fn, a)) or
-                        {"withdrawn": list(a[0]), "running": [], "sent": [], "unknown": []})
-    assert hub.app.stt_withdraw_station([tid]) is None and asked == []      # no station connected
-    monkeypatch.setattr(hub.app.hub, "connected", lambda: True)
-    hub.app.hub.status = {"caps": []}
-    assert hub.app.stt_withdraw_station([tid]) is None and asked == []      # an older station: transcribes as ever
-    hub.app.hub.status = {"caps": ["stt_withdraw"]}
-    assert hub.app.mdb.is_waiting(tid)
-    assert hub.app.stt_withdraw_station([tid, "../x"]) == {"withdrawn": [tid], "running": [], "sent": [], "unknown": []}
-    assert asked == [("stt_withdraw", ([tid],))]
-    assert not hub.app.mdb.is_waiting(tid)                          # (the pool's now: no sweep, no AWS resend for it)
+            st.app.stt_held(bad)
 
 
 def test_every_retext_of_a_station_says_its_engine(made):
