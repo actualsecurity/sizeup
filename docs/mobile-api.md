@@ -1844,6 +1844,60 @@ shares as before); one found apart from its rig stops feeding it and is asked, a
 
 ---
 
+#### Responding, worked out from the signs (#1482)
+
+Two questions, apart. **Behind `rig_signs`** (needs `rig_follow`), off by default.
+
+**Is the rig responding?** The app is never required: heard saying so, the county's time or a dispatcher, as today. None
+of those uses a phone's place without the person's part below.
+
+**Whose phone is the rig?** All three, for a unit already on the call (one only assumed doesn't count):
+
+1. the person's newest pick on the call (to the station with this rig), or their own tied rig and "to the station";
+2. their phone was at that firehouse, also if already there before the call, and then left it;
+3. the rig's radio: heard responding (today's `left_with_it` window stands), or **any transmission at about the moment
+   the phone left**, whatever was said.
+
+All three also make the rig responding, when nothing else has. A tap alone gives neither responding nor a place. A phone
+leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
+it replaces nothing: it only settles which phone gives the place and which stands by, as above.
+
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`.
+
+**At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
+accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
+only, never served); or automatic duty already having them there (10.3, never anything typed).
+
+**About the moment.** The phone is known to have left between its last fix near the firehouse and its first fix away
+(more than 250 m, later than the wheels moving). A transmission counts when it starts in that stretch, widened by 30 s on
+both sides (`RIG_KEY_MARGIN_S`, a first guess). With no fix near the firehouse, or none for 2 minutes, the stretch is the
+minute before the first fix away, widened the same. A transmission minutes later (on location) does not count.
+
+**The transmission** is one logged to the unit (any radio the website gives it) on a county fire talkgroup or a
+fireground channel, not a dispatcher's and not a page, in a radio call **the rig opened** (`turn` 0, or none). The unit
+named only on a later part of another's call does not count: the log can put a rig's ID on another's voice.
+
+**The status** goes through automation: source `rig`, "App and radio HH:MM", forward only, never over a newer status a
+person set, out of service refused, only on a tracked call, one click to undo. The en route time, if the unit has none,
+is the departure. While **PCFD dispatching** it is a suggestion for the dispatcher. **Not in the rig** takes back the
+place and undoes that step.
+
+**"In <rig>?"** (`ask: true`), on the screen and as the app's own notification, when the pick (or own rig) stands, the
+rig isn't responding by any way, and either the phone left with no clean transmission, or it was never seen at the
+firehouse but is moving away from near it (first fix within 1 km, the next at least 100 m farther) after the rig keyed
+up. **A yes is kept and used only once the rig is responding**: it sets no status and gives no place before that. A phone
+coming from somewhere else is not asked and never becomes the rig. A phone away from the firehouse that isn't the rig is
+never told it will be shown once it leaves.
+
+**Records** which signs there were and the seconds between the departure and the transmission, never a place, so the
+limits can be set from real calls.
+
+**Cost.** One indexed read of the radio log for each open call that has a phone at a firehouse, at most every 2 s.
+
+**The app** (optional for older ones): sends its last known fix when sharing starts; says "Are you in <rig>?" where it
+now says "once you leave the firehouse"; raises the notification.
+
+
 ## 7. OpenAPI
 
 **Where the specs live (proposed).** Hand-written OpenAPI 3.1 YAML, one file per domain, at the repo root so the app
