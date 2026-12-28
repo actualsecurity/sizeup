@@ -25,6 +25,7 @@ from sizeup.radio.tones import base_name
 from tests.test_app import FakeWhisper, cfg, tone, voice, wait
 from tests.test_fg2 import installed
 from tests.test_tone_settings import page_row
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "sizeup" / "web" / "static"
@@ -129,7 +130,7 @@ def station_ours(c) -> tonelist.Book:
 
 
 def test_an_installed_station_gets_the_heard_tones_once(tmp_path, monkeypatch):
-    template = (ROOT / "deploy" / "station" / "config.station.toml").read_text()
+    template = first_station()
     conf = installed(tmp_path, monkeypatch, old_station(template))
     marks = tmp_path / "etc" / "config-updates"
     before = load(conf)
@@ -168,7 +169,7 @@ def test_an_installed_station_gets_the_heard_tones_once(tmp_path, monkeypatch):
 
 
 def test_tones_set_by_hand_are_left_alone():
-    new = (ROOT / "deploy" / "station" / "config.station.toml").read_text()            # a new install: already right
+    new = first_station()                                                              # already right
     assert configupdate.fix_tones(new) == (new, "tones-47: no [[tones]] entry on the unverified 349.1/311.1: nothing changed")
     other = '[[tones]]\nname = "Port Chester FD"\na_hz = 349.2\nb_hz = 311.1\nours = true\n'   # not exactly the old pair
     assert configupdate.fix_tones(other)[0] == other

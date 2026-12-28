@@ -550,6 +550,12 @@ def _keychain(cl: dict) -> dict:
     return out
 
 
+# [station] id = "" (a new station's template): the id in its own token, sz1.<id>.<secret> (stations.py TOKEN); without
+# one, a name the hub knows no station by
+STATION_TOKEN_ID = re.compile(r"sz1\.([a-z0-9][a-z0-9_-]{0,39})\.([A-Za-z0-9_-]{43})")
+NEW_STATION_ID = "new-station"
+
+
 def _cloud(data: dict) -> dict:
     """[cloud] -> Config fields. No section = all-in-one (role ""). A section without a role is
     all-in-one too, with its hub_url / Keychain names ready for Settings > Station > Hub link."""
@@ -1930,9 +1936,13 @@ def load(path: str | Path) -> Config:
     d_region = str(dsp.get("polly_region", "")).strip()
     if d_region and not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", d_region):
         raise ConfigError('dispatch.polly_region: an AWS region ("us-east-1"), or "" for AWS_REGION')
+    station_id = st.get("id", "pcfd")
+    if station_id == "":               # a new station's template: the id its own token names (sizeup/cloud/stations.py)
+        own = STATION_TOKEN_ID.fullmatch(cloud.get("cloud_token", ""))
+        station_id = own[1] if own else NEW_STATION_ID
     return Config(
         adapter_env=adapter_env,
-        station_id=st.get("id", "pcfd"), station_name=st.get("name", "Port Chester FD"),
+        station_id=station_id, station_name=st.get("name", "Port Chester FD") or station_id,
         station_auto_update=st.get("auto_update", True), station_ll=station_ll,
         host=web.get("host", "127.0.0.1"), port=int(web.get("port", 8090)),
         rtl_fm=radio.get("rtl_fm", "rtl_fm"), airband_multichannel=bool(radio.get("airband_multichannel", False)),

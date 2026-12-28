@@ -953,7 +953,8 @@ nothing about the token. The token is shown **once**, when it is issued, and can
 Rotate.
 
 **The shared token is one station.** `[cloud] legacy_station_id` in `deploy/hub/config.hub.toml` names it: the
-`[station] id` that `deploy/station/config.station.toml` gives the station (a test keeps the two equal). The shared
+first station's `[station] id`. (`deploy/station/config.station.toml` gives a new station none of its own: its id is
+its token's.) The shared
 token is refused for any other id, so a new station can't use it. An admin can override the id without a deploy
 (Settings > Station > Stations, the shared row's **Set id**, or the CLI's `reset-shared-id --id <id>`; kept in
 `hub.sqlite` meta `station_legacy_id`, which outranks the config). With no config value at all, the hub learns it from

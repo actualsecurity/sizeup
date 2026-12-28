@@ -1,0 +1,3 @@
+# trunk-recorder's patch: byte for byte (its hash names the build). No line-ending conversion; its context lines end
+# in spaces.
+deploy/station/trunk-recorder.patch -text -whitespace

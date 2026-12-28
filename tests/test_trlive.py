@@ -1,5 +1,5 @@
 """The trunk-recorder live tap's datagrams (#1036): sizeup/radio/trlive.py, the reference decoder, against the format
-deploy/trunk-recorder/README.md ("Live tap") gives and the patch (install-linux.sh tr_patch) writes. The patch itself is
+deploy/trunk-recorder/README.md ("Live tap") gives and the patch (deploy/station/trunk-recorder.patch) writes. The patch itself is
 tested on the real sink in CI (.github/scripts/tr_split_test.cc), whose datagrams the decoder then checks
 (tr-split-test.sh). Invented talkgroups and stems."""
 

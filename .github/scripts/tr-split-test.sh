@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CI (.github/scripts/station-update.sh, in the station-install job), after install-linux.sh built trunk-recorder: the
-# station's patch (#638, #986, #1036; install-linux.sh tr_patch) tested on the real transmission_sink. tr_split_test.cc is built
+# station's patch (#638, #986, #1036; deploy/station/trunk-recorder.patch) tested on the real transmission_sink. tr_split_test.cc is built
 # against the patched source tree and the libtrunk-recorder.a built from it, and run.
 #   tr-split-test.sh [SOURCE_DIR [BUILD_DIR]]   (default /opt/sizeup/src/trunk-recorder and its build/)
 set -euo pipefail

@@ -611,10 +611,8 @@ def test_legacy_station_id_config(tmp_path, monkeypatch):
     p.write_text('[cloud]\nrole = "hub"\nlegacy_station_id = "' + "x" * 65 + '"\n')
     with pytest.raises(ConfigError, match="legacy_station_id"):
         load(p)
-    # the hub's shared token is the station deploy/station/config.station.toml installs: no learning in production
-    import tomllib
-    station_id = tomllib.loads((ROOT / "deploy/station/config.station.toml").read_text())["station"]["id"]
-    assert load(ROOT / "deploy/hub/config.hub.toml").cloud_legacy_station_id == station_id
+    # the hub's shared token is the first station's: no learning in production
+    assert load(ROOT / "deploy/hub/config.hub.toml").cloud_legacy_station_id == "pcfd-hq"
 
 
 # -- the station's side --------------------------------------------------------------------------------------------

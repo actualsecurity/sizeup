@@ -43,9 +43,9 @@ Three ways to run it:
 |---|---|---|
 | 1. Copy this `deploy/station` folder to the machine | e.g. `C:\sizeup-station` | anywhere |
 | 2. Install | elevated PowerShell: `powershell -ExecutionPolicy Bypass -File .\install-windows.ps1` | `sudo ./install-linux.sh` |
-| 3. Add the deploy key it prints | GitHub > the repo > Settings > Deploy keys, write access off | same |
+| 3. Nothing to add on GitHub: a new station reads the code over HTTPS | no key | no key |
 | 4. Enter the secrets when asked (hidden) | station token, Access Client ID and Secret | same |
-| 5. Plug in the dongles | attached to WSL within ~10 s; each gets a job by itself | each gets a job by itself |
+| 5. Plug in the dongles | attached to WSL within ~10 s; each starts Off: pick its job (Radios) | each starts Off: pick its job (Radios) |
 | 6. Check (with no dongle plugged in, `doctor` says FAIL "no RTL-SDR on USB") | `wsl -d Ubuntu-24.04 -u root sizeup-station doctor` | `sudo sizeup-station doctor` |
 | 7. Look | http://localhost:8091 | http://localhost:8091 |
 
@@ -61,6 +61,11 @@ sizeup-station logs -f      # the journal
 Something wrong: [Troubleshooting](#troubleshooting).
 
 ## Where the station is
+
+`config.station.toml` is what every station shares (channels, tones, dongle job order) and starts a new one with
+nothing of another's: `id = ""` (the id in its token, `sz1.<id>.<secret>`; `new-station` until it has one), `name = ""`,
+no `lat` / `lon`, and `auto_assign = false`. An installed station's `config.toml` is never overwritten. What follows is
+the first station's.
 
 The station PC is at the **South End firehouse** (51-53 Grace Church St), not Headquarters (#271). `[station]` in
 `/etc/sizeup/config.toml`:
@@ -99,15 +104,13 @@ signed in with the administrator account that will own the station:
    by itself in a PowerShell window.
 4. When asked, type that Windows account's password (Task Scheduler keeps it so the station starts
    even when nobody is signed in; Cancel = only while signed in).
-5. It builds everything inside WSL (20-40 minutes the first time on the i5-6400T). Then it shows a
-   **deploy key**: on GitHub open actualsecurity/sizeup > Settings > Deploy keys > Add deploy key,
-   paste it, title "sizeup station", leave "Allow write access" **off**, Add. Back in the window,
-   press Enter.
+5. It builds everything inside WSL (20-40 minutes the first time on the i5-6400T). A new station reads the code
+   over HTTPS (the repo is public): no key to add. One installed before keeps its SSH URL and deploy key.
 6. Enter the **station token** (the hub's `SIZEUP_STATION_TOKEN`), then the Cloudflare Access service
    token's Client ID and Client Secret. Typing is hidden; nothing is shown or logged.
 7. It finishes with `sizeup-station doctor`. Plug in the dongles (any time): they are attached to WSL
-   within about 10 s, and each one gets a job by itself (see "Dongles get a job by themselves"
-   below). Open http://localhost:8091 (the station page, Radios) to see or change them, or do it
+   within about 10 s, and on a new station each starts Off until you pick its job (see "Dongles get a job
+   by themselves" below). Open http://localhost:8091 (the station page, Radios) to see or change them, or do it
    from the hub's monitor.
 
 Then once, by hand: in the BIOS/UEFI set **Restore on AC power loss** (or "After power failure") to
@@ -166,7 +169,7 @@ Raspberry Pi OS (64-bit, Bookworm), Debian 12 or Ubuntu 24.04, with systemd. Cop
 then:
 
 ```sh
-sudo ./install-linux.sh             # deploy key + clone, builds, asks for the secrets
+sudo ./install-linux.sh             # clone over HTTPS, builds, asks for the secrets
 sudo sizeup-station doctor
 ```
 
@@ -175,7 +178,7 @@ transcription for the rest. Building trunk-recorder takes a while there; the ins
 parallel jobs to the memory it has.
 
 `install-linux.sh` options: `--ref REF`, `--repo URL`, `--from-dir DIR` (a copy of the repo instead
-of the deploy key and a clone), `--model NAME`, `--update`, `--secrets`, `--rebuild`, `--ci` (CI:
+of a clone), `--model NAME`, `--update`, `--secrets`, `--rebuild`, `--ci` (CI:
 nothing enabled or started, no prompts); `--stage SHA` and `--activate NAME` are the auto-updater's
 ([Updating](#updating)). Running it again at any time is the repair. Log: `/var/log/sizeup-install.log`.
 
@@ -185,7 +188,7 @@ What `install-linux.sh` installs (Linux, and WSL on the Windows PC):
 
 | What | Where |
 |---|---|
-| the repo, a bare clone (root's), fetched with the station's read-only deploy key (`/etc/sizeup/deploy_key`, root only) | `/opt/sizeup/repo.git` |
+| the repo, a bare clone (root's): over HTTPS, or (a station installed before) over SSH with its read-only deploy key (`/etc/sizeup/deploy_key`, root only) | `/opt/sizeup/repo.git` |
 | one release per commit: the code (`git archive`, root-owned: the service user only reads it), its own venv, `BUILD` (the sha), `BUILDS` (the builds it runs with) | `/opt/sizeup/releases/<sha>` |
 | the release that runs (a link, swapped by rename) | `/opt/sizeup/current` |
 | rtl-sdr-blog v1.3.6 (RTL-SDR Blog V4 support): rtl_fm, rtl_test, rtl_eeprom, librtlsdr | `/opt/sizeup/rtl-sdr` -> `builds/rtl-sdr-blog-<tag>-<commit>` |
@@ -636,11 +639,13 @@ Only one station should forward at a time (two would send everything twice).
    job as it arrives (FG1, then Fire/EMS 15, then South 2, then FG2). Check or change them at
    http://localhost:8091, Radios (or from the hub's monitor). The hub's Station row says "connected".
 
-Both use station id `pcfd-hq`: to the hub it is the same station, moved. Going back is the reverse.
+Both use station id `pcfd-hq`: to the hub it is the same station, moved. Going back is the reverse. A new install
+starts empty-handed, so to move the first station onto one, set `id`, `name`, `lat` / `lon` and `auto_assign = true`
+in its `/etc/sizeup/config.toml` (or copy the old one's) and restart it.
 
 ## Dongles get a job by themselves
 
-`[radio] auto_assign = true` (the default): when a dongle shows up, at startup or plugged in while
+`[radio] auto_assign = true` (the code's default and the first station's; a new station's config says false): when a dongle shows up, at startup or plugged in while
 running, and no person has picked a job for it, it gets the first job in `auto_assign_order` that no
 **plugged-in** dongle has:
 
@@ -679,7 +684,7 @@ and the station page and the hub's monitor show the row as "· FG1 · auto".
 * `sdr_modes.json` (next to `captures/clips`) records who set each job: `{serial: mode, ...,
   "_set_by": {serial: "person" | "auto"}}`. Entries saved before this (no `"_set_by"`) count as not
   set by a person, so an Off left over from the old "new dongles start Off" is filled.
-* `auto_assign = false`: new dongles start Off until someone picks a job (the old behaviour).
+* `auto_assign = false` (a new station): dongles start Off until someone picks a job.
 
 ## Antenna groups
 
@@ -1164,9 +1169,8 @@ story: [docs/cloud.md "How station authentication works"](../../docs/cloud.md#ho
 
 Until an admin retires it the shared token keeps working (the default), so no step here can lock a station out.
 
-**A new station:** install it as above ([Quick start](#quick-start)) with its own `[station] id` in
-`/etc/sizeup/config.toml`, Add that id on the hub first, and enter that token when the installer asks for the station
-token. Until multi-station lands the hub takes one station: a second one shows on Settings > Station > Stations
+**A new station:** Add its id on the hub first, install it as above ([Quick start](#quick-start)) and enter that token
+when the installer asks for the station token: its config takes the id from the token. Until multi-station lands the hub takes one station: a second one shows on Settings > Station > Stations
 (`refused`, with its build and health) but its events are refused.
 
 **Refused?** A station whose token the hub refuses gets a red line under its row: `Refused: id mismatch (station says

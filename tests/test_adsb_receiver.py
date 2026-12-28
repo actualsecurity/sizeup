@@ -30,6 +30,7 @@ from sizeup.cloud.client import HubClient, HubError
 from sizeup.config import STATION_LL, ConfigError, load
 from sizeup.radio import adsbd
 from tests.test_aircraft import FI3, FI_URL, LOL3, LOL_URL, T3, Clock, Feeds
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 STATION = ROOT / "deploy" / "station"
@@ -239,7 +240,7 @@ def test_the_installer_builds_a_pinned_readsb_and_runs_it_as_its_own_service():
 
 
 def test_an_installed_station_gets_the_receiver_section_once(tmp_path):
-    text = TEMPLATE.read_text()
+    text = first_station()
     old = text[:text.index("\n# Our own ADS-B receiver")] + text[text.index("\n[cloud]"):]
     conf, marks = tmp_path / "config.toml", tmp_path / "config-updates"
     conf.write_text(old.replace("/var/lib/sizeup/trunk-recorder/talkgroups.csv", f"{ROOT}/deploy/trunk-recorder/talkgroups.csv"))

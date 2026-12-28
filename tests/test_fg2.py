@@ -39,6 +39,7 @@ from sizeup.radio.mdc1200 import encode as mdc_encode
 from tests.test_app import FakeWhisper, cfg, voice, wait
 from tests.test_cloud import CHANNELS, HubRun, all_traffic, call, hub_cfg, station, station_cfg
 from tests.test_sdr_auto_assign import DONGLES, P25, jobs, rig  # noqa: F401 (rig: the fixture)
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 STATION = ROOT / "deploy" / "station"
@@ -320,7 +321,7 @@ def before_260(t: str) -> str:
 
 def old_template() -> str:
     """The station template as it was before FG2 (what /etc/sizeup/config.toml was made from)."""
-    t = before_260((STATION / "config.station.toml").read_text())
+    t = before_260(first_station())
     t = re.sub(r"\n\[\[radio\.channels\]\]\nlabel = \"FG2\".*?\n\n", "\n\n", t, flags=re.S)
     t = re.sub(r"\n\[\[radio\.channels\]\]\nlabel = \"HPN Tower\".*?\n\n", "\n\n", t, flags=re.S)   # (#233, later still)
     t = t.replace('auto_assign_order = ["fg1", "p25", "south2", "fg2", "hpn tower"]', 'auto_assign_order = ["fg1", "p25", "south2"]')
@@ -375,7 +376,7 @@ def test_an_installed_station_config_gains_fg2_once_and_keeps_everything_else(tm
 
 def test_the_template_and_odd_configs_are_left_alone(tmp_path, monkeypatch):
     marks = tmp_path / "marks"
-    conf = installed(tmp_path, monkeypatch, (STATION / "config.station.toml").read_text())   # a new install: has it
+    conf = installed(tmp_path, monkeypatch, first_station())   # already up to date: has it
     same = conf.read_text()
     assert configupdate.run(conf, marks) == ["fg2: already has 'FG2' on 458.0375 MHz: nothing added", "tones-47: no [[tones]] entry on the unverified 349.1/311.1: nothing changed",
                                              "hpn-atc: already has 'HPN Tower' on 118.575 MHz: nothing added",
