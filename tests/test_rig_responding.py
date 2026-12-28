@@ -6,6 +6,11 @@ import threading
 
 import pytest
 
+from sizeup.api.v1.handler import V1
+from sizeup.api.v1.limits import Limits
+from sizeup.api.v1.principal import Principal
+from sizeup.api.v1.switches import Switches
+from sizeup.cad import rigs as rig
 from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import a_call
 from tests.test_rig_follow import FAR_AWAY, PD, DEE, All, empty, place, tied
@@ -878,3 +883,103 @@ def test_missed_one_rig_and_went_with_the_next(tmp_path):
     on_to(hub, inc, "E59")
     drive_off(hub, "E59")
     assert responding(hub, "E59") and "E59" in hub.cad.positions()
+
+
+# -- what the app is told of a tied phone (#1482) --------------------------------------------------------------------
+
+
+def told(hub):
+    return hub.f.tied_state("E60", DEE, PD)
+
+
+def test_a_tied_phone_is_told_its_phase_as_a_picked_one(hub):
+    answered(hub)
+    assert told(hub) == {"phase": "on_way"}
+    home(hub)
+    assert told(hub) == {"phase": "at_firehouse"}
+    leave(hub)
+    assert told(hub) == {"phase": "left"}
+    home(hub)
+    assert told(hub) == {"phase": "at_firehouse"}                          # back: it has not left
+    leave(hub)
+    key_up(hub, after=1)
+    at(hub, 900)
+    assert responding(hub) and told(hub) == {"phase": "in_rig"}
+    fits("MyRig", hub.f.my_tied_rig(hub.dee, PD))
+
+
+def test_home_before_the_rig_is_on_the_call_is_at_the_firehouse(hub):
+    inc = empty(hub)
+    pick(hub, inc, "E60", hub.dee, PD)
+    home(hub)
+    assert told(hub) == {"phase": "at_firehouse"}
+
+
+def test_a_yes_before_the_rig_responds_is_said_to_stand_and_only_so_long(hub):
+    answered(hub)
+    home(hub)
+    leave(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)
+    assert told(hub) == {"phase": "left", "yes_kept": True}
+    fits("MyRig", hub.f.my_tied_rig(hub.dee, PD))
+    hub.clock.t += rig.FOLLOW_ASK_S + 1
+    assert "yes_kept" not in told(hub)
+
+
+def test_a_yes_that_has_been_used_is_not_said_to_stand(hub):
+    answered(hub)
+    home(hub)
+    leave(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for north in (900, 1200):
+        at(hub, north)
+    assert told(hub) == {"phase": "in_rig"}
+
+
+def test_a_picked_rigs_yes_is_said_to_stand_until_the_rig_responds(tmp_path):
+    hub = signs(All(tmp_path))
+    hub.yes(hub.cy, "phone-cy")
+    inc = a_call(hub)
+    county(hub, inc, "E60")
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    for north in (20, 20, 400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    assert "yes_kept" not in hub.f.my_rig(hub.cy, "phone-cy")
+    hub.f.say(hub.cy, "phone-cy", True)
+    mine = hub.f.my_rig(hub.cy, "phone-cy")
+    assert mine["yes_kept"] is True
+    fits("MyRig", mine)
+    assert hub.near_call(hub.cy, "phone-cy", 900).get("yes_kept") is True
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    assert "yes_kept" not in hub.f.my_rig(hub.cy, "phone-cy")
+
+
+def test_without_the_flag_a_tied_phone_is_told_nothing_new(tmp_path):
+    hub = tied(tmp_path)
+    answered(hub)
+    home(hub)
+    leave(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)
+    assert told(hub) == {}
+    assert not any("gone" in m for m in hub.cad.rigs._marks().values())
+
+
+def test_the_position_answer_and_my_rig_carry_the_phase(hub):
+    answered(hub)
+    home(hub)
+    v1 = V1(switches=Switches(lambda: True, lambda: {"rigs": True, "reads": True, "responders": True,
+                                                     "rig_choice": True, "response_location": True}),
+            cad=hub.cad, resolver=lambda h: Principal(PD, DEE), limits=Limits(clock=lambda: 1.0), log=hub.log.append)
+
+    def put(path, body):
+        status, out, _, _ = v1.respond("PUT", path, "", {}, read=lambda n: json.dumps(body).encode())
+        assert status == 200, out
+        return json.loads(out)
+
+    hub.clock.t += 10
+    lat, lon = hub.home
+    got = put("/api/v1/me/rig/position", {"fixes": [{"lat": lat + 20 / 111_000, "lon": lon, "age_s": 0}]})
+    assert got["phase"] == "at_firehouse"
+    fits("RigFixResult", got)
+    assert put("/api/v1/me/rig/phone", {"in_rig": True})["my_rig"]["phase"] == "at_firehouse"

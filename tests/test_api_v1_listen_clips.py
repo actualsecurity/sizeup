@@ -599,3 +599,23 @@ def test_one_keyed_a_moment_ago_waits_for_its_stream_to_have_had_time(cad):
     assert rig.recordings(it) == []
     cad.clock.t += 1.5
     assert [g["id"] for g in rig.recordings(it)] == ["brief"]
+
+
+def test_a_recording_names_who_talked_when_its_row_does(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    said(cad, FM, "named", ago=4.2)
+    assert [g["unit"] for g in rig.recordings(it)] == ["E99"]
+    said(cad, FM, "nobody", ago=2.0, unit="")
+    got = rig.recordings(it)
+    assert [g["id"] for g in got] == ["nobody"] and "unit" not in got[0]
+
+
+def test_a_row_handed_in_says_who_talked_too(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    rig.recordings(it)
+    rig.listens.fresh.mono = lambda: rig.t
+    rig.listens.fresh._at = rig.t + 1e6                        # no read
+    said(cad, FM, "handed", ago=4.2)
+    assert [(g["id"], g["unit"]) for g in rig.recordings(it)] == [("handed", "E99")]

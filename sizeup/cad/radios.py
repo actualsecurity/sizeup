@@ -52,6 +52,7 @@ from pathlib import Path
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
+from sizeup.sourcekeys import FS_ID, fm_system
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SEED = ROOT / "data" / "radio_ids.json"
@@ -62,7 +63,6 @@ PCFD_KINDS = ("chief", "engine", "ladder", "tower", "rescue", "utility", "marine
 DISPATCHER = re.compile(r"\bCtrl\b|\bControl\b|\bDispatch", re.I)
 MDC_ID = re.compile(r"[0-9A-F]{4}")
 P25_ID = re.compile(r"\d{1,9}")
-FS_ID = re.compile(r"\d{3}-\d{4}")
 ID_OF = {"mdc": MDC_ID, "p25": P25_ID, "fleetsync": FS_ID, **{k: P25_ID for k in OTHER_P25}}
 RANGE_SPAN_MAX = 10_000_000  # a range wider than this is a typo, not an agency's block
 HINT_DAYS = 14               # the "likely agency" hint: the radio log's rows of this many days
@@ -80,9 +80,6 @@ RANGES_SCHEMA = """CREATE TABLE IF NOT EXISTS radio_ranges (
 )"""
 
 
-def fm_system(radio_id: str) -> str:
-    """The registry system of an ID decoded on an analog channel: FleetSync "167-1002", else MDC "0611"."""
-    return "fleetsync" if FS_ID.fullmatch(str(radio_id or "").strip()) else "mdc"
 HEARD_WRITE_S = 60.0        # last-heard times are written at most this often per radio
 SHOWN_CACHE_MAX = 4096      # shown_talker's cache: cleared past this many rows' ID lists (and on every rev)
 

@@ -277,7 +277,7 @@ class Comms:
         # (#1484, consolevoice.py)
         self.voice_units = None
         self.on_text = None     # traffic id -> None: a transcript arrived or changed (status suggestions, #37)
-        # {id, source, system, talkgroup, channel, start, end, emergency} -> None: a row was just written, so the app's
+        # {id, source, system, talkgroup, channel, start, end, emergency, talker, radio_id, rig} -> None: a row was just written, so the app's
         # listens can name its recording at once (api/v1/listen.py). Runs on the writer's thread: it only hands on.
         self.on_row = None
         # {talkgroup, channel, system} -> whether the console's state shows such a row whatever its links (the 60 Control
@@ -489,7 +489,8 @@ class Comms:
             try:
                 self.on_row({"id": tid, "source": skey, "system": system, "talkgroup": t.get("talkgroup"),
                              "channel": t.get("source") or "", "start": start, "end": float(t.get("end") or start),
-                             "emergency": bool(t.get("emergency"))})
+                             "emergency": bool(t.get("emergency")), "talker": talker,
+                             "radio_id": t.get("radio_id") or "", "rig": ", ".join(rigs)})
             except Exception as e:  # noqa: BLE001 - the radio log never stops the write
                 self.log(f"CAD: row told: {errkind(e)}")
         late = bool(t.get("late"))
@@ -1485,8 +1486,8 @@ class Comms:
     def newest(self, since: float, limit: int) -> list[dict]:
         """The rows keyed after `since`, newest first: what a phone's listen may name as recordings (#1394). On
         radio_traffic_start."""
-        return self.store.q("SELECT t.id, t.source, t.system, t.talkgroup, t.channel, t.start, t.end, t.emergency "
-                            "FROM radio_traffic t WHERE t.start > ? ORDER BY t.start DESC LIMIT ?", (since, limit))
+        return self.store.q("SELECT t.id, t.source, t.system, t.talkgroup, t.channel, t.start, t.end, t.emergency, "
+                            "t.talker, t.radio_id, t.rig FROM radio_traffic t WHERE t.start > ? ORDER BY t.start DESC LIMIT ?", (since, limit))
 
     def events_of(self, tids: list[str]) -> dict[str, list[dict]]:
         return events_of(self.store, tids)

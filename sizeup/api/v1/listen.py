@@ -21,7 +21,7 @@ import time
 from sizeup import sourcekeys
 from sizeup.cloud import liveaudio
 
-from . import audio, listenclips, paging
+from . import audio, listenclips, paging, talkers
 from .errors import error
 from .paging import BadRequest
 
@@ -75,6 +75,8 @@ class Listen:
         self.why = ""                          # the close line's reason, once someone else decided it
         self.clips = False                     # the listen_clips feature, as it opened
         self.sent: listenclips.Sent | None = None   # ... and, asked for recordings, what it has had
+        self.named: dict[str, tuple] = {}      # sid -> (the talker's time, the unit) last said of it
+        self.weighed: dict[str, tuple] = {}    # sid -> what its talker was last picked from: not again until it changes
 
 
 class Listens:
@@ -399,8 +401,9 @@ class Body:
                         if rows:
                             events = self._follow(relay, channels, marks, told)
                     recorded = self._recordings(relay, rows) if rows else []
+                    on_air = [(s.sid, s.channel, s.start, s.until) for s in relay.streams.values()] if events else []
                 opening = False
-                out += self._lines(events, channels) + recorded
+                out += self._lines(events, channels, on_air) + recorded
             if out:
                 wrote = mono()
                 if (yield from self._send(out, began)):
@@ -418,14 +421,46 @@ class Body:
                     self.listen.sent.follow(st, len(chunks), self.listen.have.get(sid, 0) if due else 0)
         return events
 
-    def _lines(self, events: list, channels: dict) -> list:
+    def _talker(self, sid: str, st, ended: bool, heard: tuple, on_air: list) -> bytes | None:
+        """The `talker` line due for a stream: who is on it, once known, and again when that changes. heard: its
+        channel's (RemoteLive.heard)."""
+        if not st.start:
+            return None
+        entries, times = heard
+        others = [(start, until) for other, channel, start, until in on_air if other != sid and channel == st.channel]
+        now = (ended, talkers.mark(times, st.channel, st.until),
+               tuple((start, talkers.mark(times, st.channel, until)) for start, until in others))
+        had = self.listen.weighed.get(sid)
+        if had and had[0] is entries and had[1] == now:
+            return None
+        self.listen.weighed[sid] = (entries, now)
+        e = talkers.pick(entries, st.channel, st.start, st.until, ended, others)
+        had = self.listen.named.get(sid)
+        if e is None or not e.get("radio_id") or (had and e["talk_since"] <= had[0]):
+            return None
+        unit = talkers.of_talker(getattr(self.cad, "radios", None), st.channel, e)
+        if not unit or (had and unit == had[1]):
+            return None
+        self.listen.named[sid] = (e["talk_since"], unit)
+        return _line({"type": "talker", "sid": sid, "unit": unit, "at": round(float(e["talk_since"]), 3)})
+
+    def _lines(self, events: list, channels: dict, on_air: list) -> list:
         out = []
+        history = getattr(self.cad, "live_talkers", None)          # (in memory: the station's posts, kept a while)
+        if events:
+            sids = {a[0] for a in on_air}
+            for kept in (self.listen.named, self.listen.weighed):
+                for sid in [s for s in kept if s not in sids]:
+                    del kept[sid]
         for sid, st, due, chunks, end in events:
             channel = None if st is None else st.channel          # None: a stream that is gone (its closing line only)
             if due:
                 out.append((channel, _line({"type": "stream", "sid": sid, "channel": channels[st.channel]["key"],
                                             "name": channels[st.channel]["name"], "at": round(st.start, 3),
                                             "emergency": st.emergency, "provisional": st.provisional})))
+            heard = history(st.channel) if st is not None and history is not None else None
+            if heard and (line := self._talker(sid, st, end is not None, heard, on_air)):
+                out.append((channel, line))
             head = b'{"type":"audio","sid":' + json.dumps(sid).encode() + b","
             for ln in chunks:                 # the ring's own line, named: nothing is decoded or copied twice
                 if self.listen.codec == "mulaw8k":
@@ -453,7 +488,10 @@ class Body:
             channel, name = channels[row["source"]]
             start = sent.from_s(row, channel, sending)
             if start is not None:
-                out.append((channel, _line({
+                radios = getattr(cad, "radios", None)
+                unit = "" if radios is None else talkers.words(radios, radios.row_system(row), row.get("radio_id") or "",
+                                                               row.get("talker") or "", row.get("rig") or "")
+                out.append((channel, _line({**({"unit": unit} if unit else {}),
                     "type": "recording", "channel": row["source"], "name": name, "id": row["id"],
                     "at": round(row["start"], 3), "dur_s": round(row["stop"] - row["start"], 2), "from_s": start,
                     "emergency": row["emergency"]})))

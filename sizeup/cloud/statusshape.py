@@ -94,6 +94,16 @@ OINT = (_opt(_int), "an integer or null")
 # the consoles compute with (the rest is shown as text)
 TALKER = {"system": OSTR, "channel": OSTR, "tg": OINT, "radio_id": OSTR, "since": ONUM, "talk_since": ONUM,
           "ended": OBOOL, "until": ONUM}
+
+
+def talker_channel(e: dict) -> str:
+    """The station's channel key of a talker: p25:<system>:<tg> (its own key names the system) | fm:<label>; "" unknown."""
+    if e.get("system") == "fm":
+        return f"fm:{e.get('channel') or ''}"
+    parts, tg = str(e.get("key") or "").split(":"), e.get("tg")
+    return f"p25:{parts[1]}:{tg}" if len(parts) > 2 and parts[0] == "p25" and isinstance(tg, int) else ""
+
+
 PAGE = {"channel": OSTR, "started": ONUM, "ended": OBOOL, "until": ONUM}
 PAIR = {"a": ONUM, "b": ONUM, "names": OLIST}
 

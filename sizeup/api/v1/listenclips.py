@@ -104,7 +104,8 @@ class Fresh:
         if now - (stop + skew) > FRESH_S:
             return None
         return {"id": row["id"], "source": audio.source_of(row), "start": start, "stop": max(start, stop),
-                "ended": stop + skew, "emergency": bool(row["emergency"])}
+                "ended": stop + skew, "emergency": bool(row["emergency"]),
+                **{k: row.get(k) or "" for k in ("system", "talkgroup", "talker", "radio_id", "rig")}}
 
     def _read(self, cad) -> list[dict]:
         skew, now = self._skew(cad), self.clock()

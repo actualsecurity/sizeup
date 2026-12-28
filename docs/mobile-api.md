@@ -1233,6 +1233,23 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
   gap, or `lost`, play the clip from where live stopped.
 - **Station away.** `live_available` is false and nothing streams. Recordings still work.
 
+#### Who is talking
+
+A `talker` line `{type, sid, unit, at}` names who is on a `stream`: sent once known, and again when another is. `unit`
+is the words the radio rows use (the rig, else the name known for that radio; never a bare radio ID), `at` when they
+began, on the stream's clock: the app shows the name when what it plays reaches `at`. No line: not known. A finished
+transmission's `recording` line may carry `unit` too, from its row: the final word.
+
+The station says who is talking at the grant, a second or more before the sound arrives (about 1.2 s on the county
+system, up to 4 to 6 s on MRRS), so the line comes with the transmission's first sound. An analog radio's ID is decoded
+0.3 to 0.8 s into its key-up, and some send none (or only as the key is let go). Airband has no IDs.
+
+A talker is matched by channel (a talkgroup with its P25 system) and time, not as "the newest on the channel", which can
+be the next transmission. P25: the one who began nearest the stream's `at` (1.5 s before to 0.5 s after it); a later
+one only once the stream has sent 2 s of sound past them. Analog: the newest to begin inside the stream. A name the
+matching can't give stays as the last one said, also when a second radio nothing names speaks in the same stream. The
+hub keeps who has talked for 2 minutes, in memory, from what the station already posts.
+
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
 Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
@@ -1991,6 +2008,13 @@ firehouse for 2 minutes before it, it counts only if the first fix away is withi
 farther out: a phone found far off may be coming in. A transmission minutes later (on location) does not count.
 **Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
 transmission that would count, is not the rig by the radio. One there from its first fix is.
+
+**What the app is told.** A tied person's chosen phone gets `phase` as for a picked rig, in `my_rig` and in the answer
+to each place: `on_way` with "to the station" standing and not yet seen there, `at_firehouse`, `left` (also one asked
+"Still in <rig>?"), `in_rig`. It is read from the marks above, with no place; left out when the hub can't tell (no
+standing answer and nothing seen, a chief's car). `yes_kept: true`, for a tied or a picked rig, says their yes is kept
+while the rig isn't responding (up to the 15 minutes), so an app that restarts neither asks nor announces again. A picked
+rig's `phase` is `in_rig` from that yes already.
 
 **Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none; arriving is
 about the firehouse, so a rig picked afterwards that is kept there counts from the same arrival. "From away"
@@ -2755,7 +2779,7 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 
 **Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
 says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
-permission role: any rank is an officer, a driving qualification (ECC, LCC or RCC; one the admins add does not count) a
+permission role: any rank is an officer, any qualification ticked as driving (one the admins add too) makes a
 driver, and someone can be both. For everyone else "to the station" stays one tap.
 
 - `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
@@ -2763,6 +2787,8 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
 - **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
   call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
   another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.
+  Those dispatched to the call come first and spares last. With `driver_lists`, a person with a list is offered only it
+  and the unit they are tied to, their company's rigs first ([10.5](#105-profiles-and-titles-1273)).
 - The answer's `PUT` takes optional `place` and `rig` with responding to the station. The app sends "to the station" at
   the first tap and again, with a new `seq`, as each is picked: a choice not finished never costs the answer.
 - **Two people on one rig** are both kept: a driver and an officer ride together. The app shows who already has a rig.
@@ -3144,7 +3170,7 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
 
 - **What it does:** after "to the station" that person is offered only the units on their list that can be taken then
   (`rig_choice.rigs`, `from_list`). Having a list is enough to be asked, without a rank or a driving qualification.
-- **No list** (the start, for everyone): asked and offered exactly as today.
+- **No list** (the start, for everyone): see the table below.
 - **It puts nobody in a rig.** Which one they are in still comes from their pick and the firehouse rule.
 - **Beside the tie (6.1).** The tie stays what it is, "this person's phone is that rig's", one person a unit; a list is
   who may be offered what, and many people can have the same rig. No tie is turned into a list. A tied person with a
@@ -3158,6 +3184,36 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
   is seen there. A deactivated person's list is kept with their profile.
 - An answer naming a rig not on the list is taken and the rig left out, as for an unknown id; one picked before the list
   changed stands.
+
+**The list decides (#1475).** With `driver_lists`, the rigs a person can be in are the same everywhere one is offered or
+accepted: the rig choice, "to the station", "Responding with the rig" (#1401) and "In E99?". Several people can be on
+one rig's list. A pick made before a list or a qualification changed stands.
+
+| The person | Offered | Counts as driving |
+|---|---|---|
+| has a list | the list and the unit they are tied to | those |
+| no list, a rank or a driving qualification | every unit, as today | the kinds their driving qualifications stand for |
+| no list, neither | not asked (as today) | none |
+
+Only a list narrows the choice. Without one, a rank or a title changes nothing in what is offered; a pick outside a
+person's kinds is kept and shown, and alone never makes a rig manned.
+
+- **Kinds.** Each qualification says which unit kinds it stands for, a setting the admins keep beside it (`kinds` in
+  `POST /api/cad/settings/profiles`, list `quals`), never in code. **None is set to start, and none means every kind**,
+  so nothing changes until an admin sets them. With kinds set, a kind no driving qualification names (utility, marine,
+  say) still counts for anyone who holds a driving qualification and has no list.
+- **A pick sent again** (a new ETA) keeps the rig of the standing answer on that call, whatever the list says by then.
+  A rig no longer on the list is kept only while the standing answer still has it: "To station" said again without a rig
+  drops it, and it can't then be picked again.
+- **Order.** Dispatched to the call first, spares last, and between them a listed person's company rigs first.
+- **A pick by someone who does not drive the rig** never says it is manned ([10.6](#106-which-rigs-are-manned-1441)):
+  they are counted as crew.
+- **A chief's own car** is as before: one set for them or tied, never on a list.
+- **The unit shown with their name is not narrowed.** It says where a person belongs: a chief's own car first, else
+  their company's rig (the backup while it is out of service), as above, whatever their list says. Nothing takes it
+  for them when it is not on their list: after "to the station" or "with the rig" they are offered their list, their
+  company's rigs in it first, in the company's order (after those dispatched to the call; spares last).
+- **The tie** (6.1) stays. It counts as one more rig on the list.
 
 The web console's On duty and Responding lists show the same (`GET /api/cad/responders`, #1342): the short forms after
 the name, rank first, the full names and the company on hover. The wall board has neither list.
@@ -3192,17 +3248,31 @@ backup included: a chief officer's own car; else the first rig of their company 
 members' unit. The function here takes its answer and works nothing out itself. With profiles off only the tie counts.
 
 **Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
-a driving qualification counts for the unit they count for and for no other. A person with neither counts for nothing.
+a driving qualification counts for the unit they count for and for no other, and with `driver_lists` only when that
+unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-titles-1273)). A person with neither counts for nothing.
 **One person mans one rig.**
 
 | The person | The rig they count for | Other rigs they drive |
 |---|---|---|
-| on duty at the rig's own firehouse, or at their company's home firehouse | `manned`, if they drive it | `could_be` |
-| on duty elsewhere, or at no firehouse | `could_be` | `could_be` |
+| on duty at a firehouse, any of ours | `manned`, if they drive it | `could_be` |
+| on duty at no firehouse, in the area (10.4) | `manned`, if they drive it | `could_be` |
+| on duty at no firehouse, not known to be in the area | `could_be` | `could_be` |
 | in the area, not on duty | `could_be` | `could_be` |
 | a chief on duty (their car), wherever or nowhere | `manned` | `could_be` |
-| a chief only in the area | `could_be` | `could_be` |
+| a chief only in the area (their own car) | `manned`, with no `by` and no `area` | `could_be` |
 | on a call, or their rig has left | nothing | nothing |
+
+**On duty and near** (decided 2026-12-27): the driver of a primary unit mans it from any of our firehouses, not only the
+rig's own, and from no firehouse ("Not at a firehouse") while the area (10.4) has them in. Only their phone says that:
+with sharing off or paused, gone quiet, or the `area` flag off, such a duty is `could_be`. An automatic duty is always at
+a firehouse, and stands there for its 30 minutes after leaving, so it mans the rig that long.
+
+**A chief's own car is `manned` whenever its chief is in the area** (10.4), on duty or not, and also while they are on
+their way to the station for it (decided 2026-12-27). It then has no `area`, and no `by` unless somebody mans it in
+another way too: the area gives no names. What takes them off the car stays as below: "Not in the rig", an answer to
+the scene, being in a rig, a pick of another rig, the rig their phone is tied to having left, and the car itself being
+on a call, returning or out of service. It is only their own car (the unit they count for): a car they merely drive,
+and every rig, goes by the table.
 
 **An answer to an open call counts too,** as the call's list shows it (the latest one, where there are several; "not
 coming" never takes the place of an answer to another call):
@@ -3232,8 +3302,8 @@ coming" never takes the place of an answer to another call):
   meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
   state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
   (as above) they leave that number, and are in none unless on duty, when `crew` counts them as anyone; a rig with
-  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig they
-  are offered.
+  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig of
+  the kinds it stands for (#1475; none set: any).
 - **A rig they count for and do not drive** (the company's rig is out of service and its backup is not on their list):
   they man none, and the rigs they do drive are `could_be`.
 - **No unit to count for:** on duty at a firehouse where exactly one rig on their list is kept (not counting one out
@@ -3248,8 +3318,9 @@ coming" never takes the place of an answer to another call):
   car, their picked rig, or with no pick the unit they count for, has left (above). Also when the rig their phone is
   tied to has left. With no unit to count for, when the only rig on their list at the firehouse they are on duty at
   has left, they count for none elsewhere. None of these is anybody's `crew`. A rig only dispatched has not left.
-- **`crew`:** others on duty at the firehouses where those in `by` are (with nobody in `by`, at the rig's own);
-  somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
+- **`crew`:** of a `manned` rig, others on duty at its own firehouse, wherever its driver is. Else others on duty at
+  the firehouses where those in `by` are (with nobody in `by`, at the rig's own), and so for a manned rig with no
+  firehouse on record. Somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
   those who drive it, in the area (10.4) and not on duty. Somebody shown as coming is in neither `area` nor
   `could_be`, and nor is somebody an answer has put at a firehouse in `area`.
 
@@ -3294,7 +3365,9 @@ shows who.
 **The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
 area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
 there; what can be read from the two together is that they drive the rig, and on the website, which shows nothing of the
-area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows.
+area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows. A chief's car is
+one person's: `manned` with no `by` says, on the website too, that its chief is near or there. Accepted (2026-12-27). The same goes for a rig
+`manned` by somebody on duty at no firehouse: with their name in `by`, it says they are in the area.
 
 **Flags.** `manning` needs `responders` (duty): the hub refuses to start without it. It reads, when they are on:
 
