@@ -119,3 +119,56 @@ def test_a_hub_with_no_station_starts_and_says_so(tmp_path):
         assert hub.app.hub.health()["detail"].startswith("every station token is revoked")
     finally:
         hub.close()
+
+
+FIRST, SECOND = token_for("st-first"), token_for("st-second")
+
+
+def two_stations_and_no_record(state: Path) -> None:
+    """As the hub before left it when the shared token was retired with the hub's station never recorded: it was [cloud]
+    legacy_station_id that said which of the two added stations the hub took."""
+    state.mkdir(parents=True)
+    mdb = MonitorDb(state / "hub.sqlite")
+    mdb.db.execute(st_mod.SCHEMA)
+    for tok, created in ((FIRST, 1_700_000_000.0), (SECOND, 1_700_000_600.0)):
+        sid = tok.split(".")[1]
+        mdb.db.execute("INSERT INTO stations (id, name, hash, status_hash, created, last_used) VALUES (?, ?, ?, ?, ?, ?)",
+                       (sid, sid, st_mod.digest(tok), st_mod.digest(status_token(tok)), created, created + 900))
+    mdb.put("station_shared_retired", "1800000000")
+
+
+def post_state(url: str, token: str) -> int:
+    return call(url + "/api/station/state", "POST", {"at": time.time(), "status": {}}, token=token)[0]
+
+
+def test_with_two_stations_and_no_record_the_first_added_stays_the_hubs(tmp_path):
+    two_stations_and_no_record(tmp_path / "hub")
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
+    try:
+        assert hub.app.mdb.get("station_legacy_id", "") == "st-first"      # written at the start, before any post
+        assert post_state(hub.url, SECOND) == 409 and post_state(hub.url, FIRST) == 200
+        assert post_state(hub.url, SECOND) == 409
+        hints = [h["text"] for h in hub.app.health.model()["hints"] if h["channel"] == "Stations"]
+        assert "the hub takes st-first only: multi-station isn't on yet" in hints
+    finally:
+        hub.close()
+    # a rollback reads that record (before [cloud] legacy_station_id), and this build again after it
+    assert MonitorDb(tmp_path / "hub" / "hub.sqlite").get("station_legacy_id", "") == "st-first"
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
+    try:
+        assert post_state(hub.url, SECOND) == 409 and post_state(hub.url, FIRST) == 200
+        hub.app.hub.stations.revoke("st-first")                          # recorded: today's rules
+        assert post_state(hub.url, FIRST) == 401 and post_state(hub.url, SECOND) == 409
+    finally:
+        hub.close()
+
+
+def test_with_the_first_one_revoked_before_any_record_the_second_is_the_hubs(tmp_path):
+    two_stations_and_no_record(tmp_path / "hub")
+    StationRegistry(MonitorDb(tmp_path / "hub" / "hub.sqlite"), log=lambda m: None).revoke("st-first")
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
+    try:
+        assert hub.app.mdb.get("station_legacy_id", "") == "st-second"
+        assert post_state(hub.url, SECOND) == 200 and post_state(hub.url, FIRST) == 401
+    finally:
+        hub.close()

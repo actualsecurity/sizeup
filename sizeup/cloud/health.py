@@ -1215,6 +1215,10 @@ class StationHealth:
         if others:
             out["hints"].append({"channel": "Stations", "level": "warn",
                                  "text": f"{', '.join(sorted(others))} refused: multi-station isn't on yet"})
+        live = reg.live_ids() if reg is not None and hasattr(reg, "live_ids") else []
+        if len(live) > 1:
+            out["hints"].append({"channel": "Stations",
+                                 "text": f"the hub takes {reg.primary_id()} only: multi-station isn't on yet"})
         try:                                        # the station metrics' copies (#605): a warning, never an alert
             mb = self.metrics(now) if self.metrics is not None else None
         except Exception:  # noqa: BLE001 - never in the way of the rest

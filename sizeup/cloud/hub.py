@@ -795,7 +795,7 @@ class Hub:
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
             fence_mod.refuse(f"{method} {path}")
-        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.primary(p):
+        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
             # one station until multi-station (per-station state, cursors, jobs: design A2-A4): a second one would
             # reset the outbox cursor, overwrite the status and take the first one's jobs. Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
@@ -4985,6 +4985,7 @@ class HubApp(SecondReading, App):
 
     def start(self) -> HubApp:
         self.migrate_engines()                    # (#896: the engine selector's one-time migration, audited)
+        self.hub.stations.record_primary()        # (the leader only; else at its first station request)
         threading.Thread(target=self._hub_janitor, name="hub-janitor", daemon=True).start()
         threading.Thread(target=self._audio_uploader, name="audio-uploader", daemon=True).start()
         threading.Thread(target=self._metrics_backup, name="metrics-backup", daemon=True).start()

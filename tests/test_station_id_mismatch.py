@@ -46,7 +46,7 @@ def test_no_other_token_and_no_other_id_gets_the_alias(tmp_path):
     # the former id with a token of its own (an admin enrolled the config's id too): that's another station's id now,
     # never taken from the slot's token; revoked, the alias is the slot's again
     former = reg.resolve(reg.add("station-a"))
-    assert reg.primary(former) == "station-b" != former.id          # (the hub refuses it: multi_station_off)
+    assert reg.record_primary() == "station-b" != former.id          # (the hub refuses it: multi_station_off)
     assert refused(reg.claim, slot, "station-a") == "id_mismatch"
     reg.revoke("station-a")
     assert reg.claim(slot, "station-a") == "station-b"

@@ -366,6 +366,8 @@ const StationsCard = (() => {
     const wrap = el("div", "tscroll");          // (13 columns: scrolls sideways on a narrow screen, never cut off)
     wrap.append(t);
     const kids = [head, wrap];
+    if (d.primary && (d.stations || []).filter((s) => !s.revoked).length > 1)
+      kids.push(el("p", "dim small", `The hub takes ${d.primary} only: multi-station isn't on yet`));
     if (said) kids.push(el("p", "dim small", said));
     kids.push(el("p", "dim small", `hub.sqlite · ${when(d.at)}`));
     status.replaceChildren(...kids);

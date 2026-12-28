@@ -288,7 +288,7 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
         assert reg.row("st-wrong")["revoked"] is not None
         assert reg.primary_id() == "st-slot" and reg.aliases() == ["st-hq"] and set(reg.moves()) == {"st-hq"}
         slot = reg.resolve(reg.rotate("st-slot"))
-        assert reg.claim(slot, "st-hq") == "st-slot" and reg.primary(slot) == "st-slot"
+        assert reg.claim(slot, "st-hq") == "st-slot" and reg.record_primary() == "st-slot"
         assert pg.errors == []
     finally:
         browser.close()

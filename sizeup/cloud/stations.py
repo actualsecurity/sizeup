@@ -63,8 +63,8 @@ Until multi-station (per-station state, outbox cursors, jobs: design A2-A4) the 
 (primary_id): another station's events, state, jobs, aircraft and vessels are refused (409, reason
 "multi_station_off") and shown on Health. Its hello, status and logs (its own stream) still go through. The record is
 hub.sqlite meta "station_legacy_id" (the key's name is from the shared token this hub once had, and an older build
-reads it after a rollback); it is written when the primary first posts. With none, the only station with a token that
-isn't revoked is the primary; with several, the first to post. Deleting the
+reads it after a rollback). With none, the primary is the station added first among those whose token isn't revoked,
+whichever posts first; the leader writes it down as soon as it is known (record_primary). Deleting the
 primary's entry clears the record, so another station can take over. Adoption: the hub answers each state post with the
 id it took it as ("station"); the station sends that id from then on (sizeup/cloud/station.py StationLink.adopt).
 
@@ -215,7 +215,6 @@ class StationRegistry:
         station's status token."""
         self.mdb, self.clock, self.log = mdb, clock, log
         self.configured_status = configured_status or ""
-        self._pinned: str | None = None           # the primary, should hub.sqlite refuse its write
         self._used: dict[str, float] = {}         # id -> last used (memory)
         self._written: dict[str, float] = {}      # id -> last used as written to hub.sqlite
         self._others: dict[str, float] = {}       # other stations refused (multi-station off): id -> when
@@ -255,30 +254,29 @@ class StationRegistry:
 
     # -- the primary: the one station this hub takes until multi-station ------------------------------------------
 
-    def primary_id(self) -> str:
-        """The one station this hub takes: the recorded one (hub.sqlite meta); with no record, the only station whose
-        token isn't revoked; "" until one posts. Read from hub.sqlite each time, so a change from the CLI counts at
-        once."""
-        rec = self.mdb.get(META_LEGACY, "")
-        if rec:
-            return rec
-        live = self._q("SELECT id FROM stations WHERE revoked IS NULL LIMIT 2")
-        return live[0][0] if len(live) == 1 else self._pinned or ""
+    def live_ids(self) -> list[str]:
+        """The stations whose token isn't revoked, the one added first first."""
+        return [r[0] for r in self._q("SELECT id FROM stations WHERE revoked IS NULL ORDER BY created, id")]
 
-    def primary(self, p: Principal) -> str:
-        """primary_id(), for a post of p's: recorded when p is the primary (or there is none yet), so it stays the one
-        when more stations are added, and a build from before this finds it after a rollback."""
+    def primary_id(self) -> str:
+        """The one station this hub takes: the recorded one (hub.sqlite meta); with no record, the live station added
+        first (never whichever posts first); "" with none. Read from hub.sqlite each time, so a change from the CLI
+        counts at once."""
+        return self.mdb.get(META_LEGACY, "") or next(iter(self.live_ids()), "")
+
+    def record_primary(self) -> str:
+        """primary_id(), written down the first time it is known, by a task that may write (the leader; never a standby
+        or a fenced one): it then stays through a revoke, and a build from before this finds it after a rollback."""
         with self._lock:
-            cur = self.primary_id()
-            if p.via != "own" or not p.id or (cur and p.id != cur) or self.mdb.get(META_LEGACY, "") == p.id:
-                return cur
-            self._pinned = p.id
-            try:
-                self.mdb.put(META_LEGACY, p.id)
-                self.log(f"stations: {p.id} is the hub's station")
-            except Exception as e:  # noqa: BLE001 - kept in memory; the next post records it
-                self.log(f"stations: the hub's station not saved: {type(e).__name__}")
-            return p.id
+            rec = self.mdb.get(META_LEGACY, "")
+            cur = rec or next(iter(self.live_ids()), "")
+            if cur and not rec and self.mdb.may_write():
+                try:
+                    self.mdb.put(META_LEGACY, cur)
+                    self.log(f"stations: {cur} is the hub's station")
+                except Exception as e:  # noqa: BLE001 - the same answer without it; the next post records it
+                    self.log(f"stations: the hub's station not saved: {type(e).__name__}")
+            return cur
 
     def aliases(self) -> list[str]:
         """The primary's former ids, still taken from it as the current one (oldest first)."""
@@ -597,7 +595,6 @@ class StationRegistry:
                                                        "pending": True}})
         if sid == self.mdb.get(META_LEGACY, ""):
             with self._lock:
-                self._pinned = None
                 self._forget_meta(META_LEGACY, META_ALIASES)
         self._used.pop(sid, None)
         self._written.pop(sid, None)
@@ -791,7 +788,7 @@ def main(argv: list[str] | None = None) -> int:
             for s in pan["stations"]:
                 state = f"revoked {_when(s['revoked'])}" if s["revoked"] else "active"
                 print(f"{s['id']:<20} {s['name'] or '-':<24} {state:<28} last used {_when(s['last_used'])}")
-            print(f"the hub's station: {pan['primary'] or '(the first to post)'}"
+            print(f"the hub's station: {pan['primary'] or '(none added)'}"
                   f"{' (also takes ' + ', '.join(pan['aliases']) + ')' if pan['aliases'] else ''}")
             return 0
         out = reg.act({"action": a.cmd, "id": getattr(a, "id", None), "name": getattr(a, "name", None)}, a.by, note)

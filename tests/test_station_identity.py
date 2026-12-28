@@ -169,42 +169,61 @@ def test_revoke_is_immediate_for_the_token_its_previous_one_and_its_status_token
 
 # -- the hub's station: the one it takes until multi-station -----------------------------------------------------------
 
-def test_the_only_station_is_the_hubs_and_its_first_post_records_it(tmp_path):
+def test_the_only_station_is_the_hubs_and_the_leader_records_it(tmp_path):
     reg, _, logs = registry(tmp_path)
-    assert reg.primary_id() == ""
-    p = reg.resolve(reg.add("st-hq"))
-    assert reg.primary_id() == "st-hq" and reg.mdb.get(st_mod.META_LEGACY, "") == ""    # nothing written yet
-    assert reg.primary(p) == "st-hq" and reg.mdb.get(st_mod.META_LEGACY, "") == "st-hq"
-    assert any("st-hq is the hub's station" in m for m in logs)
-    other = reg.resolve(reg.add("st-b"))
-    assert reg.primary(other) == "st-hq" == reg.primary_id()          # a second one changes nothing
+    assert reg.primary_id() == "" == reg.record_primary()
+    reg.add("st-hq")
+    assert reg.primary_id() == "st-hq" and reg.mdb.get(st_mod.META_LEGACY, "") == ""    # asking writes nothing
+    reg.mdb.may_write = lambda: False                                 # a standby, or a fenced task: the same answer ...
+    assert reg.record_primary() == "st-hq" and reg.mdb.get(st_mod.META_LEGACY, "") == ""     # ... never written
+    reg.mdb.may_write = lambda: True
+    assert reg.record_primary() == "st-hq" == reg.mdb.get(st_mod.META_LEGACY, "")
+    assert reg.record_primary() == "st-hq"
+    assert [m for m in logs if "is the hub's station" in m] == ["stations: st-hq is the hub's station"]     # once
+    reg.add("st-b")
+    assert reg.record_primary() == "st-hq" == reg.primary_id()        # a second one changes nothing
     assert StationRegistry(reg.mdb).primary_id() == "st-hq"           # a restart
 
 
-def test_with_several_stations_and_no_record_the_first_to_post_is_the_hubs(tmp_path):
-    reg, _, _ = registry(tmp_path)
-    a, b = reg.resolve(reg.add("st-a")), reg.resolve(reg.add("st-b"))
-    assert reg.primary_id() == ""
-    assert reg.primary(b) == "st-b" == reg.primary(a) == reg.primary_id()
+def test_with_several_stations_and_no_record_the_one_added_first_is_the_hubs(tmp_path):
+    reg, clock, _ = registry(tmp_path)
+    reg.add("st-z")                                                   # added first, whatever its id sorts as
+    clock.t += 60
+    reg.add("st-a")
+    assert reg.primary_id() == "st-z" == reg.record_primary()
+    reg.revoke("st-z")
+    assert reg.record_primary() == "st-z"                             # recorded: it stays
+
+
+def test_with_no_record_and_the_first_one_revoked_the_next_added_is_the_hubs(tmp_path):
+    reg, clock, _ = registry(tmp_path)
+    reg.add("st-z")
+    clock.t += 60
+    reg.add("st-a")
+    reg.revoke("st-z")
+    assert reg.primary_id() == "st-a" == reg.record_primary() == reg.mdb.get(st_mod.META_LEGACY, "")
 
 
 def test_the_record_stands_while_its_station_exists_and_goes_when_that_is_deleted(tmp_path):
-    reg, _, _ = registry(tmp_path)
-    reg.primary(reg.resolve(reg.add("st-old")))
-    new = reg.resolve(reg.add("st-new"))
+    reg, clock, _ = registry(tmp_path)
+    reg.add("st-old")
+    assert reg.record_primary() == "st-old"
+    clock.t += 60
+    reg.add("st-new")
     reg.revoke("st-old")
-    assert reg.primary(new) == "st-old"                               # revoked is not gone: a New token brings it back
+    assert reg.record_primary() == "st-old"                           # revoked is not gone: a New token brings it back
     reg.delete("st-old")
     assert reg.mdb.get(st_mod.META_LEGACY, "") == "" and reg.primary_id() == "st-new"
-    assert reg.primary(new) == "st-new" and reg.mdb.get(st_mod.META_LEGACY, "") == "st-new"
+    assert reg.record_primary() == "st-new" == reg.mdb.get(st_mod.META_LEGACY, "")
 
 
 def test_a_record_stands_even_before_its_station_has_a_token(tmp_path):
     reg, _, _ = registry(tmp_path)
     reg.mdb.put(st_mod.META_LEGACY, "st-hq")                          # e.g. the station of the old shared token
-    other = reg.resolve(reg.add("st-b"))
-    assert reg.primary(other) == "st-hq" == reg.primary_id()
-    assert reg.primary(reg.resolve(reg.add("st-hq"))) == "st-hq"
+    reg.add("st-b")
+    assert reg.record_primary() == "st-hq" == reg.primary_id()
+    reg.add("st-hq")
+    assert reg.record_primary() == "st-hq"
 
 
 def test_a_token_never_claims_another_id(tmp_path):

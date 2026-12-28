@@ -950,8 +950,10 @@ with `409` reason `multi_station_off`, logged once an hour, and shown on Setting
 card. Its hello, status and logs (its own stream) still go through.
 
 Which one is the primary is kept in `hub.sqlite` meta `station_legacy_id` (the key is named for the shared token the
-hub once had, and an older build reads it after a rollback); it is written when that station posts. With no record, the
-only station with a token that isn't revoked is the primary; with several, the first to post. A record naming a station
+hub once had, and an older build reads it after a rollback). With no record, the primary is the station added first
+among those whose token isn't revoked, whichever posts first; it is written down by the leader as soon as it is known
+(at its start, else at the first station request), and then stays through a revoke. With more than one live station,
+Health and the Stations card say which one the hub takes. A record naming a station
 that has no token yet still stands: Add that id (the card's Add form starts with it). To move the hub to another station: Revoke the old one, then Delete it (which clears the record).
 
 ### What happens on each request
