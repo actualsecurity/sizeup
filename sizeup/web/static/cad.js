@@ -4293,7 +4293,7 @@ function renderUnits() {
     syncList(g.querySelector("ol"), rows, {
       key: (u) => String(u.id),
       sig: (u) => JSON.stringify([u.status, u.assumed, u.status_at, u.incident_number, u.out_of_service, u.spare, cad.openUnit === u.id,
-        talkSig(u.name),
+        talkSig(u.name), window.Responding ? Responding.manSig(u.id) : "",
         cad.ask && cad.ask.uid === u.id && cad.ask.where === "board" ? cad.ask.status : null, cad.listSig.length,
         cad.pick && cad.pick.uid === u.id ? cad.pick.status : null, !BOARD && onMap(u.name),
         cad.openUnit === u.id ? [cad.sel, (u.incident_ids || []).join(), u.incident_id] : null]),
@@ -4351,6 +4351,8 @@ function renderUnits() {
         const ust = el("span", "ust");                                        // the status and its time: one piece (#205)
         ust.append(lighter(statusChip(u.status, agencySet(u) ? statusLabel(u, u.status) : undefined), u), since(el("span", "ut"), u.status_at, true));   // compact, exact on hover (#209)
         head.append(el("span", "spacer"), ust);
+        const man = window.Responding && Responding.mark(u);              // manned (#1441): beside the status
+        if (man) ust.before(man);
         li.replaceChildren(head);
         const sub = [];
         if (u.incident_number) {
