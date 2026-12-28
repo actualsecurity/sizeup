@@ -931,14 +931,15 @@ and `items`, 1 to 20 of:
 | `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
 | `sent_at` | as the payload said, on the hub's clock |
 | `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
-| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, phone's clock |
+| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped, phone's clock |
 
 - **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
   and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
   not mean the alert did not arrive.
-- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. There is none for an alert
-  cleared or replaced (a later `rev`) before the app ran, so what is reported leans to alerts left unread. Null does not
-  mean the alert did not arrive.
+- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped
+  leaves Notification Center, and the app takes iOS's date from the tap. There is none for an alert cleared, or replaced
+  (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left unread. Null does not mean the
+  alert did not arrive.
 
 **Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
 an answer or duty. An item is for one send (`push_id`, `rev`, `sent_at`). The app reports what it has at once, and a
