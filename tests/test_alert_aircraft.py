@@ -79,13 +79,13 @@ def test_two_of_the_type_are_candidates_never_a_guess(world):
 
 def test_a_number_heard_for_an_sr22(world):
     world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N456CD", "C68A")]
-    say(world, 0, AT + "a 22 with a rough running engine")
+    say(world, 0, AT + "a single-engine 22 with a rough running engine")
     assert found(world) == ("a00001", "type", "probable")
 
 
-def test_a_number_two_endings_fit_is_not_taken(world):
-    world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N456CD", "C172")]
-    say(world, 0, AT + "a 2 with a rough running engine")
+def test_a_number_two_planes_end_in_is_not_taken(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N456CD", "SR22")]
+    say(world, 0, AT + "a single-engine 22 with a rough running engine")
     assert found(world) is None and not cands(world)
 
 
@@ -692,3 +692,108 @@ window.AirportAlerts.event(box, { open: IN.items }, { id: 41 }, deps);
 out.text = box.textContent;
 """, {"items": [alert()]})
     assert got["timers"] == 1 and "Not this one" in got["text"]
+
+
+# ---- #1477, what was left --------------------------------------------------------------------------------------------
+
+
+def test_a_type_guess_goes_when_a_second_comes_to_fit(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    assert found(world) == ("a00001", "type", "probable")
+    world.planes.append(plane("a00002", "N202BB", "SR22", dist=7.0))
+    tick(world, 30)
+    assert found(world) is None and cands(world) == ["a00001", "a00002"]
+
+
+def test_after_the_search_window_a_second_changes_nothing(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    world.planes.append(plane("a00002", "N202BB", "SR22", dist=7.0))
+    tick(world, 700)
+    assert found(world) == ("a00001", "type", "probable")
+
+
+def test_a_runway_and_distance_guess_goes_when_a_second_fits(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22", dist=5.0)]
+    say(world, 0, AT + "five mile final runway three four")
+    assert found(world) == ("a00001", "fits", "probable")
+    world.planes.append(plane("a00002", "N202BB", "C68A", dist=5.2))
+    tick(world, 30)
+    assert found(world) is None and cands(world) == ["a00001", "a00002"]
+
+
+def test_one_ruled_out_by_the_distance_said_stays_ruled_out(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22", dist=5.0), plane("a00002", "N202BB", "SR22", dist=11.0)]
+    say(world, 0, AT + "a Cirrus on a five mile final")
+    assert found(world) == ("a00001", "type", "probable")
+    tick(world, 30)
+    tick(world, 200)                                     # the distance is stale by now
+    assert found(world) == ("a00001", "type", "probable")
+
+
+@pytest.mark.parametrize("how", ["exact", "pick"])
+def test_an_exact_tail_and_a_pick_hold_when_a_second_fits(world, how):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + ("November one two three sierra alpha, a Cirrus" if how == "exact" else "a Cirrus"))
+    if how == "pick":
+        world.cad.airport_alert(world.open()[0]["id"], "aircraft", {"hex": "a00001"})
+    world.planes.append(plane("a00002", "N202BB", "SR22", dist=7.0))
+    tick(world, 30)
+    assert found(world)[0] == "a00001"
+
+
+def test_a_near_tail_guess_goes_when_a_second_is_as_near(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "November one two three sierra bravo")
+    assert found(world) == ("a00001", "tail", "probable")
+    world.planes.append(plane("a00002", "N123SC", "C68A", dist=7.0))
+    tick(world, 30)
+    assert found(world) is None and cands(world) == ["a00001", "a00002"]
+
+
+@pytest.mark.parametrize("words", [
+    "a 2", "a 22", "a two", "a twenty two", "alert level two", "souls on board a 2", "runway two two",
+    "a 22 mile final", "with a 22 year old pilot", "Engine 22 responding", "respond to a 22 Sample Road",
+    "single engine, 22 year old pilot", "single engine 2", "a Cessna, 2 souls"])
+def test_a_bare_number_names_no_type(world, words):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + words)
+    assert found(world) is None
+
+
+@pytest.mark.parametrize("words", ["a single-engine 22", "an SR22", "an SR 22", "a Cirrus 22"])
+def test_22_next_to_an_aircraft_word_is_the_type(world, words):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + words)
+    assert found(world) == ("a00001", "type", "probable")
+
+
+def two_alerts(world):
+    """One accepted and still a call, and a second declared after it."""
+    say(world, 0, "Alert level two at Westchester County Airport, November one two three sierra alpha, a Cirrus")
+    one = world.open()[0]["id"]
+    world.cad.airport_alert(one, "accept", {"operator": "Sam"})
+    say(world, 20, AT + "November four five six charlie delta, a Citation")
+    two = world.open()[0]["id"]
+    assert one != two
+    return one, two
+
+
+def datas(world, ids):
+    return [world.cad.airport_alerts.get(i)["data"] for i in ids]
+
+
+def test_a_tail_on_neither_of_two_alerts_goes_to_neither(world):
+    ids = two_alerts(world)
+    before = datas(world, ids)
+    world.planes[:] = [plane("a00003", "N202BB", "C208")]
+    say(world, 40, "November two zero two bravo bravo holding short")
+    assert datas(world, ids) == before
+
+
+def test_a_tail_on_one_of_two_alerts_goes_to_that_one(world):
+    ids = two_alerts(world)
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 40, "November one two three sierra alpha holding short")
+    assert [[x["hex"] for x in d.get("aircraft") or []] for d in datas(world, ids)] == [["a00001"], []]
