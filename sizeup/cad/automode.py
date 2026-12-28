@@ -1624,27 +1624,31 @@ class AutoDispatch:
 
     # -- one click: undo -------------------------------------------------------------------------------------------
 
-    def rig_step(self, iid: int, uid: int, t: float) -> None:
+    def rig_step(self, iid: int, uid: int, t: float, person: str) -> bool:
         """A phone left with a rig as its radio keyed up (#1482): responding, as the radio's own word would make it, on
-        a tracked call. While PCFD dispatches nothing is automatic: said once to the dispatcher."""
+        a tracked call. While PCFD dispatches nothing is automatic: said once to the dispatcher. person: whose phone, so
+        that only their "Not in the rig" takes it back. False: it failed, to be tried again."""
         try:
             with self._lock:
                 u = self.store.unit(uid)
                 a = self._on_here(iid, uid)
                 if a is None or u["response"] != "fire" or not self.tracked(iid) \
                         or self.store.incident(iid)["status"] not in ("pending", "active"):
-                    return
+                    return True
+                ref = f"{a['id']}:{person}"
                 if self.mode() == "60control":
-                    self._unit_step(iid, u, "enroute", t, "App and radio · auto", "rig", str(a["id"]))
+                    self._unit_step(iid, u, "enroute", t, "App and radio · auto", "rig", ref)
                 elif a["enroute_at"] is None and a["onscene_at"] is None and not self.store.one(
-                        "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'rig?' AND ref = ?",
-                        (iid, str(a["id"]))):
+                        "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'rig?' AND ref LIKE ?",
+                        (iid, f"{a['id']}:%")):
                     self._step(iid, "rig?", "rig", f"{u['name']} looks to be responding (app and radio): set its status",
-                               t, ref=str(a["id"]), own_event=True, operator="App and radio · auto")
+                               t, ref=ref, own_event=True, operator="App and radio · auto")
         except Exception as e:  # noqa: BLE001 - never costs the phone its answer
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+            return False
+        return True
 
-    def undo(self, iid: int, sid: int, operator: str = "") -> dict:
+    def undo(self, iid: int, sid: int, operator: str = "", mark: bool = True) -> dict:
         """POST /api/cad/incident/<id>/auto-undo {step}: an automatic step taken back; the unit (or the close) is then
         a person's."""
         with self._lock:
@@ -1733,7 +1737,8 @@ class AutoDispatch:
                             db.execute(f"UPDATE assignments SET {s['col']} = NULL WHERE id = ?", (a["id"],))
                     if L.role(s["status"]) in ("enroute", "onscene"):     # its sign-on undone: a placeholder it freed
                         self.store.restore_placeholders(iid, u["id"], operator)
-                self.mark_units(iid, [u["name"]], operator)
+                if mark:
+                    self.mark_units(iid, [u["name"]], operator)
                 self.cad.radiolog.units_soon(iid)        # taken off: its unkept mentions there go too (#370)
             now = self.clock()
             with self.store.tx() as db:
@@ -1847,7 +1852,7 @@ class AutoDispatch:
                 steps.setdefault(s["incident_id"], []).append(
                     {"id": s["id"], "at": s["at"], "kind": s["kind"], "source": s["source"], "unit": s["unit"],
                      "status": s["status"], "text": s["text"], "event_id": s["event_id"], "undone": s["undone_at"] is not None,
-                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?") and s["undone_at"] is None,
+                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?", "rig?") and s["undone_at"] is None,
                      "ask_close": s["kind"] == "close?", "ask_release": s["kind"] == "release?"})
         for inc in incs:
             r = rows.get(inc["id"])

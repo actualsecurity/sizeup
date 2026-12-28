@@ -101,6 +101,9 @@ class Follow:
         self.signs = False                             # `rig_signs` (#1482)
         self.radio = rigradio.KeyUps(cad)
         self._moving: dict = {}                        # key -> the first fix near a firehouse it never stood at
+        self._logged: set = set()                      # (key, departure) already said in the log
+        self._retry: set = set()                       # status steps that failed: tried again at the next turn
+        self._warned = False
         self.district = lambda: []                     # the district's boundaries
         # (person, unit id, call) -> why not: the app puts the rig on the call
         self.put_on = None
@@ -503,26 +506,74 @@ class Follow:
         ll = next((f["ll"] for f in self.cad.firehouses if (f.get("id") or f["name"]) == house), None)
         return ll is not None and ll in houses and rig._metres(pos, houses) <= rig.FOLLOW_YES_M
 
-    def departed(self, key, mark: dict, who: tuple, runs) -> dict:
-        """A departure the runs can't time (nothing near for a while): the first fix away, for the radio alone."""
+    def departed(self, key, mark: dict, who: tuple, runs, pos: dict, houses: list) -> dict:
+        """A departure the runs can't time (nothing near for a while): the first fix away, for the radio alone. Only
+        one that began near the firehouse and goes on outward: a phone found far off may be coming in."""
         away = runs.away.get(key)
         if "left" in mark or "away_at" in mark or away is None or away[:2] != who:
             return mark
+        metres = rig._metres(pos, houses)
+        first = runs.first_metres.get(key)
+        if first is None or first[0] != away[2]:
+            return mark
+        if first[1] > rig.FOLLOW_YES_M or metres <= first[1]:
+            return mark
         return {**mark, "away_at": away[2]}
 
-    def by_radio(self, unit: str, incident: int, mark: dict) -> float | None:
-        """Seconds between the departure and the rig's transmission at about that moment; None: there is none, or the
-        departure is not one of this call's."""
+    def by_radio(self, unit: str, mark: dict, a: dict) -> tuple[float | None, str]:
+        """(seconds between the departure and the rig's transmission at about that moment, None: it doesn't count;
+        which sign is missing)."""
         left = mark.get("left", mark.get("away_at"))
         if left is None or "seen" not in mark:
-            return None
-        on = self.cad.store.one("SELECT MAX(a.onscene_at) AS at FROM assignments a JOIN units u ON u.id = a.unit_id "
-                                "WHERE u.name = ? AND a.incident_id = ?", (unit, incident))
-        if on and on["at"] is not None and left >= on["at"]:
-            return None
-        return self.radio.at_departure(incident, unit, mark.get("near"), left)
+            return None, "no timed departure from the firehouse"
+        if a["onscene_at"] is not None and left >= a["onscene_at"]:
+            return None, "left after the rig was on scene"
+        if a["enroute_at"] is not None and left - a["enroute_at"] > rig.FOLLOW_WENT_OUT_S:
+            return None, "left long after the rig"
+        got, near = self.radio.at_departure(a["incident_id"], a["assigned_at"], unit, left)
+        return got, "no transmission at that moment" + ("" if near is None else f" (nearest {near:+.0f} s)")
 
-    def unseen(self, unit: str, incident: int, who: tuple, pos: dict, houses: list) -> bool:
+    def signs_of(self, key, mark: dict, who: tuple, runs, pos: dict, houses: list, unit: str, a: dict) -> tuple:
+        """(the mark, the radio's seconds) of a phone that is away. A radio log that can't be read costs this sign
+        alone, never the county's rule beside it. One line in the log for a departure, hit or miss: no person, no
+        place."""
+        try:
+            mark = self.departed(key, mark, who, runs, pos, houses)
+            radio, missing = self.by_radio(unit, mark, a)
+        except Exception as e:  # noqa: BLE001
+            self._warn(e)
+            return mark, None
+        left = mark.get("left", mark.get("away_at"))
+        if left is not None and "seen" in mark and (key, left) not in self._logged:
+            if radio is not None:
+                self._logged.add((key, left))
+                self.cad.log(f"rig signs: departure with a transmission {radio:+.0f} s")
+            elif self.cad.clock() - left >= ASK_WAIT_S:
+                self._logged.add((key, left))
+                self.cad.log(f"rig signs: departure without the rig: {missing}")
+        return mark, radio
+
+    def _warn(self, e: Exception) -> None:
+        if not self._warned:
+            self._warned = True
+            self.cad.log(f"rig signs: the radio log can't be read ({type(e).__name__})")
+
+    def step_status(self, iid: int, uid: int, t: float, person: str) -> None:
+        if not self.cad.auto.rig_step(iid, uid, t, person):
+            self._retry.add((iid, uid, t, person))
+        else:
+            self._retry.discard((iid, uid, t, person))
+
+    def done_with(self, unit: str, incident: int) -> bool:
+        """The rig has been on this call and is off it."""
+        cards = self._family(incident)
+        r = self.cad.store.one(
+            "SELECT COUNT(*) AS n, SUM(a.cleared_at IS NULL) AS open FROM assignments a JOIN units u ON u.id = "
+            f"a.unit_id WHERE u.name = ? AND a.incident_id IN ({','.join('?' * len(cards))}) AND NOT {assumed('a')}",
+            (unit, *cards))
+        return bool(r["n"]) and not r["open"]
+
+    def unseen(self, unit: str, a: dict, who: tuple, pos: dict, houses: list) -> bool:
         """Never seen at the firehouse, but moving away from near it after the rig keyed up: to be asked."""
         metres = rig._metres(pos, houses)
         first = self._moving.get(who)
@@ -535,8 +586,13 @@ class Follow:
         if metres < first[2]:                                   # coming this way
             self._moving.pop(who, None)
             return False
-        return (metres - first[2] >= rig.FOLLOW_MOVED_M and pos["at"] - first[1] >= rig.FOLLOW_BETWEEN_S
-                and self.radio.any(incident, unit))
+        if metres - first[2] < rig.FOLLOW_MOVED_M or pos["at"] - first[1] < rig.FOLLOW_BETWEEN_S:
+            return False
+        try:
+            return self.radio.any(a["incident_id"], a["assigned_at"], unit)
+        except Exception as e:  # noqa: BLE001
+            self._warn(e)
+            return False
 
     def asking(self, mark: dict) -> bool:
         """"In <rig>?" (`rig_signs`): away, not the rig, and the radio has had its time to show."""
@@ -562,15 +618,27 @@ class Follow:
         return mark
 
     def not_in_step(self, person: str, unit: int, incident: int) -> None:
-        """"Not in the rig" takes back the responding the signs gave, unless a person has set a status since."""
+        """"Not in the rig" takes back the responding this person's phone gave, unless another phone is in the rig or a
+        person has set a status since. Nothing is marked a person's: the county and the radio go on as before."""
+        if self._another_in(person, unit):
+            return
         cards = self._family(incident)
         marks = ",".join("?" * len(cards))
         for s in self.cad.store.q(f"SELECT id, incident_id FROM auto_steps WHERE source = 'rig' AND kind = 'status' "
-                                  f"AND unit_id = ? AND undone_at IS NULL AND incident_id IN ({marks})", (unit, *cards)):
+                                  f"AND unit_id = ? AND ref LIKE ? AND undone_at IS NULL AND incident_id IN ({marks})",
+                                  (unit, f"%:{person}", *cards)):
             try:
-                self.cad.auto.undo(s["incident_id"], s["id"], f"{self.cars_name(person)} · app")
+                self.cad.auto.undo(s["incident_id"], s["id"], f"{self.cars_name(person)} · app", mark=False)
             except CadError:
                 pass                                            # changed by hand, or moved on
+
+    def _another_in(self, person: str, unit: int) -> bool:
+        for who, doc in self.responders._rows("SELECT person, doc FROM responder_follow WHERE person != ?", (person,)):
+            m = _doc(doc)
+            if m and m.get("unit") == unit and m.get("in_rig") and "ended" not in m:
+                return True
+        m = self.rigs._marks().get(str(unit)) or {}
+        return m.get("counts") is True and str(m.get("who")) != person
 
     def cars_name(self, person: str) -> str:
         r = self.cad.store.one("SELECT name FROM operators WHERE id = ?", (person,))
@@ -591,6 +659,9 @@ class Follow:
         if st.direct:
             self._get_in(key, st, pos, now)
             return
+        if (self.signs and mark and mark.get("unseen") and not mark.get("tap") and st.house is not None
+                and rig._metres(pos, [st.house]) <= rig.FOLLOW_AT_M and pos.get("accuracy", 0.0) <= rig.GOOD_M):
+            mark = st.mark = None                        # seen there after all
         if mark is None and self.signs and st.house is not None:
             if rig._metres(pos, [st.house]) <= rig.FOLLOW_AT_M and pos.get("accuracy", 0.0) <= rig.GOOD_M:
                 self._seen(key, st, pos["at"])
@@ -598,7 +669,7 @@ class Follow:
             if self.duty_at(key[0], [st.house], pos):
                 mark = st.mark = self._seen(key, st, pos["at"], near=False)
             elif self._unit_share(unit).on and (a := self._assignment(unit["id"])) is not None \
-                    and self.unseen(unit["name"], a["incident_id"], key, pos, [st.house]):
+                    and self.unseen(unit["name"], a, key, pos, [st.house]):
                 self._save(key, {"pick": st.incident, "call": st.incident, "unit": unit["id"], "picked": st.since_pick,
                                  "at": now, "gone": True, "unseen": True})
                 return
@@ -650,19 +721,15 @@ class Follow:
                 on_it = a is not None and a["incident_id"] in self._family(st.incident)
                 radio = None
                 if self.signs and on_it:
-                    new = self.departed(key, new, key, self._runs)
-                    radio = self.by_radio(unit["name"], a["incident_id"], new)
+                    new, radio = self.signs_of(key, new, key, self._runs, pos, [st.house], unit["name"], a)
                 if why := self._runs.counts(new, a["enroute_at"] if on_it else None, radio):
                     _into_rig(new, why, now)
-                    if why == "rig_radio":
-                        new["radio_s"] = round(radio, 1)
                     if share.on:
                         new["fed"] = True
-                    if new != mark:
-                        self._save(key, new)
                     if why == "rig_radio":
-                        self.cad.auto.rig_step(a["incident_id"], unit["id"], new.get("left", new.get("away_at")))
-                    return
+                        self._save(key, new)
+                        self.step_status(a["incident_id"], unit["id"], new.get("left", new.get("away_at")), key[0])
+                        return
         if new != mark:
             self._save(key, new)
 
@@ -793,7 +860,8 @@ class Follow:
             return False
         mark = self.rigs._mark(unit, row["id"], tie[1])
         if mark and self.tied_station(unit) and not mark.get("counts") and self.asking(mark):
-            return True
+            since = mark.get("left", mark.get("away_at", mark["at"]))
+            return self.cad.clock() - since <= ASK_WAIT_S + rig.FOLLOW_ASK_S
         return bool(mark and mark.get("disputed") and self.cad.clock() - mark["asked"] <= rig.FOLLOW_ASK_S)
 
     def tied_out(self, email: str, unit: str) -> None:
@@ -1114,6 +1182,9 @@ class Follow:
 
     def turn(self) -> None:
         """Now and then: places and marks whose share has ended go, whether or not anyone looks."""
+        if self._retry and self.cad.may_write():
+            for found in list(self._retry):
+                self.step_status(*found)
         self.follow_rigs()
         self._current()
         with self._lock:                               # no coordinates are kept past the share they came from

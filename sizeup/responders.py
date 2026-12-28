@@ -1214,10 +1214,12 @@ class Responders:
         return {"id": stored["id"], "name": now or stored["name"]}
 
     def house_of(self, person: str) -> str | None:
-        """The firehouse their phone's own report has them at now (never anything typed); None: not said."""
-        if self.blob is None:
+        """The firehouse their phone's own report has them at now (never anything typed); None: not said. From the copy
+        in memory alone: this is asked under locks the CAD takes, so never a read of the store."""
+        kept = self._cache
+        if self.blob is None or kept is None:
             return None
-        value = self._value(self._sharing(person), self._state()["people"].get(person))
+        value = self._value(self._sharing(person), kept[0]["people"].get(person))
         return value.get("house") if value else None
 
     def _auto_of(self, person: str) -> dict | None:

@@ -5,7 +5,7 @@ import pytest
 from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import a_call
 from tests.test_rig_follow import FAR_AWAY, PD, DEE, All, empty, place, tied
-from tests.test_rig_location import status_of, uid
+from tests.test_rig_location import person, status_of, uid
 
 
 def signs(hub):
@@ -341,3 +341,200 @@ def test_nobody_with_a_pick_reads_no_radio(hub, monkeypatch):
     for north in (20, 400, 700):
         at(hub, north)
     assert read == []
+
+
+# -- the second look ---------------------------------------------------------------------------------------------
+
+
+def last_known(hub, at_time):
+    lat, lon = hub.home
+    with pytest.raises(hub.cad.rigs.Refused):
+        hub.cad.rigs.take({"lat": lat, "lon": lon, "at": at_time}, DEE, PD)
+
+
+@pytest.mark.parametrize("path", [(3000, 2500), (900, 500)])
+def test_a_last_known_place_then_a_phone_coming_in_is_no_departure(hub, path):
+    before = hub.clock.t
+    answered(hub)
+    last_known(hub, before)
+    hub.clock.t += 240
+    key_up(hub)
+    for north in path:
+        at(hub, north)
+    assert not responding(hub) and "E60" not in hub.cad.positions()
+
+
+def test_a_long_silence_then_a_fix_far_off_is_no_departure(hub):
+    answered(hub)
+    home(hub)
+    hub.clock.t += 600
+    key_up(hub)
+    at(hub, 6000)
+    at(hub, 6500)
+    assert not responding(hub) and "E60" not in hub.cad.positions()
+
+
+def test_seen_at_home_before_the_call_is_cancelled_by_a_fix_away_and_is_the_picks(hub):
+    inc = empty(hub)
+    pick(hub, inc, "E60", hub.dee, PD)
+    at(hub, 20)
+    assert hub.cad.rigs._early
+    at(hub, 400)
+    assert not hub.cad.rigs._early
+    at(hub, 20)
+    hub.clock.t += 5
+    pick(hub, inc, "E60", hub.dee, PD)       # answered again: what was seen was the other answer's
+    county(hub, inc, "E60")
+    key_up(hub)
+    leave(hub)
+    assert not responding(hub)
+
+
+def test_the_rig_left_long_before_the_phone_did(hub):
+    answered(hub)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.clock.t += 240
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    assert "E60" not in hub.cad.positions() and not steps(hub)
+
+
+def test_only_their_own_no_takes_it_back_and_it_marks_nothing_a_persons(hub, monkeypatch):
+    inc = answered(hub)
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    e60 = uid(hub.cad, "E60")
+    hub.f.not_in_step("another", e60, inc["id"])
+    assert responding(hub)
+    with monkeypatch.context() as m:
+        m.setattr(hub.f, "_another_in", lambda who, unit: True)
+        hub.f.not_in_step(str(person(hub.cad, DEE)), e60, inc["id"])
+    assert responding(hub)
+    hub.f.not_in_step(str(person(hub.cad, DEE)), e60, inc["id"])
+    assert not responding(hub) and not hub.cad.store.q("SELECT * FROM manual_edits WHERE field = 'unit:E60'")
+
+
+def test_another_phone_in_the_rig_is_seen(hub):
+    e60 = uid(hub.cad, "E60")
+    assert not hub.f._another_in("me", e60)
+    hub.cad.rigs._mark_put(str(e60), {"who": "other", "unit": "E60", "counts": True})
+    assert hub.f._another_in("me", e60) and not hub.f._another_in("other", e60)
+
+
+def test_a_yes_alone_shows_no_place_with_the_flag_off_either(tmp_path):
+    hub = tied(tmp_path)
+    inc = empty(hub)
+    county(hub, inc, "E60")
+    home(hub)
+    leave(hub)
+    hub.cad.rigs.choose_phone(DEE, PD)
+    at(hub, 900)
+    at(hub, 1200)
+    assert "E60" not in hub.cad.positions()
+
+
+def test_the_firehouse_report_is_never_a_read_of_the_store(hub, monkeypatch):
+    read = []
+    monkeypatch.setattr(hub.r, "blob", object())
+    monkeypatch.setattr(hub.r, "_cache", None)
+    monkeypatch.setattr(hub.r, "_state", lambda: read.append(1) or {"people": {}})
+    assert hub.r.house_of(person(hub.cad, DEE)) is None and not read
+
+
+def test_a_fix_at_home_replaces_never_seen(hub):
+    answered(hub)
+    key_up(hub)
+    at(hub, 400)
+    at(hub, 700)
+    assert asked(hub)
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    assert responding(hub)
+
+
+def test_a_radio_log_that_cant_be_read_leaves_the_countys_rule(hub, monkeypatch):
+    said = []
+    monkeypatch.setattr(hub.cad, "log", said.append)
+    monkeypatch.setattr(hub.f.radio, "call", lambda *a: 1 / 0)
+    answered(hub)
+    home(hub)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    leave(hub)
+    assert "E60" in hub.cad.positions() and len([x for x in said if "can't be read" in x]) == 1
+
+
+@pytest.mark.parametrize("heard", [True, False])
+def test_one_line_in_the_log_for_a_departure(hub, monkeypatch, heard):
+    said = []
+    monkeypatch.setattr(hub.cad, "log", said.append)
+    answered(hub)
+    home(hub)
+    if heard:
+        key_up(hub)
+    leave(hub)
+    for north in (900, 1100, 1300, 1500, 1700):
+        at(hub, north)
+    got = [x for x in said if x.startswith("rig signs:")]
+    assert len(got) == 1 and ("departure with a" if heard else "without the rig: no transmission") in got[0]
+    assert not any(w in got[0] for w in ("E60", DEE, "Dee"))
+
+
+def test_the_key_up_a_minute_and_more_before_rolling_counts(hub):
+    answered(hub)
+    home(hub)
+    key_up(hub)
+    home(hub, 6)
+    leave(hub)
+    assert responding(hub)
+
+
+def test_the_fifteen_minutes_run_from_when_the_rig_was_put_on(hub):
+    inc = empty(hub)
+    hub.clock.t += 1200
+    pick(hub, inc, "E60", hub.dee, PD)
+    county(hub, inc, "E60")
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    assert responding(hub)
+
+
+def test_the_suggestion_offers_no_undo(hub, monkeypatch):
+    inc = answered(hub)
+    monkeypatch.setattr(hub.cad.auto, "mode", lambda: "pcfd")
+    home(hub)
+    key_up(hub)
+    leave(hub)
+    got = hub.cad.auto.decorate([{"id": inc["id"], "status": "active"}])[0]["auto"]["steps"]
+    assert [s["undo"] for s in got if s["kind"] == "rig?"] == [False]
+
+
+def test_a_tied_phone_stops_sharing_once_its_rig_is_back(hub):
+    answered(hub)
+    assert hub.cad.rigs.sharing("E60").on
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "AQ"})
+    assert not hub.cad.rigs.sharing("E60").on
+
+
+def test_in_the_rig_stops_being_asked(hub):
+    answered(hub)
+    home(hub)
+    leave(hub)
+    assert asked(hub)
+    hub.clock.t += 1000
+    assert not hub.cad.rigs.choice.tied_asks("E60")
+
+
+def test_a_status_that_failed_is_tried_again(hub, monkeypatch):
+    answered(hub)
+    home(hub)
+    key_up(hub)
+    with monkeypatch.context() as m:
+        m.setattr(hub.cad.auto, "_unit_step", lambda *a: 1 / 0)
+        leave(hub)
+    assert not responding(hub)
+    hub.f.turn()
+    assert responding(hub)
