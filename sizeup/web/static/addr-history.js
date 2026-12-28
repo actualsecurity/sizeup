@@ -87,7 +87,14 @@ window.AddrHistory = (() => {
     } catch (e) {
       if (seq !== st.seq) return;
       st.here = { error: e.message };
-      if (tries < RETRIES) st.hereRetry = setTimeout(() => { if (seq === st.seq && st.iid === iid) load(iid, tries + 1); }, 2000 * 2 ** tries);
+      // again, ever further apart, then every 64 s while the call is on screen and the page visible
+      const again = () => {
+        st.hereRetry = setTimeout(() => {
+          if (seq !== st.seq || st.iid !== iid) return;
+          if (document.hidden || !onScreen($("#d-body"))) again(); else load(iid, tries + 1);
+        }, Math.min(64000, 2000 * 2 ** tries));
+      };
+      again();
     }
     if (st.inc && st.inc.id === iid) { renderNotes(st.inc); renderHere(st.inc); }
   }

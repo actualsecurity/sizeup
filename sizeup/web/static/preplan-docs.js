@@ -188,7 +188,7 @@ window.PreplanDocs = (() => {
 
   // the call's: read again per place, write generation and role; kept while read or not answered (forget drops it)
   let reads = 0, forced = 0;
-  const callRead = listReader((w) => api("GET", `/api/cad/preplan/docs?incident=${encodeURIComponent(w.id)}`), (d, w, err) => {
+  const callRead = listReader((w, signal) => api("GET", `/api/cad/preplan/docs?incident=${encodeURIComponent(w.id)}`, undefined, signal), (d, w, err) => {
     if (!st.inc || st.inc.id !== w.id) return;
     if (err) {
       if (!st.docs) { st.docs = []; redraw(); }
@@ -198,7 +198,7 @@ window.PreplanDocs = (() => {
     st.docs = d.docs || [];
     st.configured = d.configured;
     redraw();
-  });
+  }, () => onScreen($("#d-body")));
   // a document that left a list, open in the viewer, is closed with it
   function took(was, now) {
     const kept = new Set(now.map((d) => d.id));
@@ -209,7 +209,7 @@ window.PreplanDocs = (() => {
     if (!inc) return;
     if (force) forced++;
     const place = JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon]);
-    callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, gen(), role(), forced]) });
+    callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, gen(), role(), forced]) }, st.docs !== null);
   }
   function redraw() {
     if (st.inc) renderBox($("#d-docs"), { inc: st.inc }, st.docs || [], st.readonly, $("#d-docs-form"));
@@ -240,7 +240,7 @@ window.PreplanDocs = (() => {
 
   // ---- the call's box: "Documents (3)", the plan's floors and opacity, a row per document --------------------------------
   function card(inc, opts = {}) {
-    if (!st.inc || st.inc.id !== inc.id) { if (st.align && st.align.ctx.inc) cancelAlign(); st.docs = null; }
+    if (!st.inc || st.inc.id !== inc.id) { if (st.align && st.align.ctx.inc) cancelAlign(); callRead.forget(); st.docs = null; }
     st.inc = inc;
     st.readonly = !!opts.readonly;
     load(false);
@@ -917,7 +917,7 @@ window.PreplanDocs = (() => {
   }
 
   // ---- the Search page's Pre-plan tab: the building's documents (preplan.js search() calls this) -------------------------
-  const lookRead = listReader((w) => api("GET", `/api/cad/preplan/docs?where=${encodeURIComponent(w.subject)}`), (d, w, err) => {
+  const lookRead = listReader((w, signal) => api("GET", `/api/cad/preplan/docs?where=${encodeURIComponent(w.subject)}`, undefined, signal), (d, w, err) => {
     const s = st.search;
     if (!s || s.where !== w.subject) return;
     if (err) { if (!s.docs) s.err = err.message; }       // (what was there stays, if anything was)
@@ -925,7 +925,7 @@ window.PreplanDocs = (() => {
     redraw();
     const pm = searchPlanMap();
     if (pm) pm.sync();
-  });
+  }, () => onScreen($("#sv-site")));
   function loadSearch() {
     const s = st.search;
     if (s && s.where) lookRead.ask({ subject: s.where, key: `${s.where} ${++reads}` });

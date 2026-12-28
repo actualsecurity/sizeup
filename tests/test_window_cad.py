@@ -128,6 +128,9 @@ def test_the_call_lists_what_the_hub_would_send_this_person(browser, hub, email)
     pg = signed(browser, hub, email)
     open_call(pg, hub)
     pg.wait_for_selector("#d-preplan >> text=Front inlet")
+    for kind, label in (("knox_box", "Key box one"), ("gate_access", "Gate code one")):
+        if may_see(kind, may, hub.cad.preplan.visible()):
+            pg.wait_for_selector(f"#d-preplan >> text={label}")
     pg.wait_for_timeout(1500)
     shown = words(pg, "#d-preplan")
     for kind, label in (("knox_box", "Key box one"), ("gate_access", "Gate code one")):
@@ -171,7 +174,7 @@ def test_a_role_or_a_restriction_changed_takes_away_at_once_what_is_no_longer_th
     pg.wait_for_selector("#d-docs >> text=Admins plan")
     post(hub.cad, "users", action="edit", id=hub.ids["Amy"], role="dispatcher")
     pg.wait_for_selector("#d-docs >> text=Admins plan", state="detached")
-    assert "Key box one" in words(pg, "#d-preplan")
+    pg.wait_for_selector("#d-preplan >> text=Key box one")
     hub.keep("knox_box", "admin")
     pg.wait_for_selector("#d-preplan >> text=Key box one", state="detached")
     assert pg.errors == []
@@ -346,6 +349,14 @@ class Broken:
         self.pg.unroute(self.match)
 
 
+def until(pg, met, seconds=15):
+    for _ in range(seconds * 10):
+        if met():
+            return
+        pg.wait_for_timeout(100)
+    assert met()
+
+
 def everywhere(pg):
     """Every word the page holds in its document and its storage."""
     return pg.evaluate("document.documentElement.textContent + JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
@@ -370,7 +381,7 @@ def test_on_a_call_what_is_taken_away_goes_although_the_read_after_it_fails(brow
     pg.wait_for_selector("#d-preplan >> text=Key box one", state="detached", timeout=4000)
     pg.wait_for_selector("#d-docs >> text=Admins plan", state="detached", timeout=4000)
     assert "Key box one" not in everywhere(pg) and "Admins plan" not in everywhere(pg)
-    assert broken.n >= 1
+    until(pg, lambda: broken.n >= 1)
     broken.mend()
     pg.wait_for_selector("#d-docs >> text=Open plan", timeout=12000)     # read again by itself
     pg.wait_for_selector("#d-preplan >> text=Front inlet")
@@ -390,8 +401,8 @@ def test_a_read_that_failed_is_asked_again_and_the_old_answer_stays(browser, hub
     broken = Broken(pg, path)
     hub.doc("Newer plan") if add == "doc" else hub.point("knox_box", "Key box two")
     pg.wait_for_timeout(3500)
-    assert old in words(pg, box) and broken.n >= 2                       # again, and ever further apart
-    assert broken.n <= 3
+    until(pg, lambda: broken.n >= 2)                                     # again, and ever further apart
+    assert old in words(pg, box) and broken.n <= 3
     broken.mend()
     pg.wait_for_selector(f"{box} >> text={'Newer plan' if add == 'doc' else 'Key box two'}", timeout=12000)
     assert pg.errors == []
@@ -533,3 +544,127 @@ def test_a_note_category_kept_from_them_leaves_an_open_look_up(browser, hub):
     post(hub.cad, "premise_visibility", action="set", key="medical", value="admin")
     pg.wait_for_selector("#si-note-rows >> text=Oxygen upstairs", state="detached", timeout=5000)
     assert "Oxygen upstairs" not in everywhere(pg) and pg.errors == []
+
+
+# ---- the reader: closed and open calls, a read that hangs, a hub that stays broken -----------------------------------
+
+def two_calls(hub):
+    """A closed call at 104 (its points are not in the push: read) and an open one at 100 (in the push: not read)."""
+    closed = hub.cad.create({"type": "STRU", "address": ADDRESS, "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    other = hub.cad.create({"type": "STRU", "address": "100 Example Ave", "lat": lat_of(100), "lon": LON, "operator": "JD"})
+    hub.cad.addrs.catch_up()
+    cid, oid = ((x.get("incident") or x)["id"] for x in (closed, other))
+    hub.cad.close(cid, {"disposition": "COMPLETE", "operator": "JD"})
+    return cid, oid
+
+
+@pytest.mark.parametrize("email", [JORDAN, VAL])
+@pytest.mark.parametrize("kind", ["point", "document"])
+def test_a_closed_call_opened_again_and_again_keeps_what_it_has(browser, hub, kind, email):
+    closed, other = two_calls(hub)
+    box, title = ("#d-preplan", "Front inlet") if kind == "point" else ("#d-docs", "Open plan")
+    hub.point("fdc", title) if kind == "point" else hub.doc(title)
+    pg = signed(browser, hub, email)
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    for n in range(5):
+        pg.evaluate(f"selectIncident({closed})")
+        pg.wait_for_selector(f"{box} >> text={title}", timeout=4000)
+        pg.evaluate(f"selectIncident({other})")
+        pg.wait_for_selector(f"{box} >> text={title}", state="detached", timeout=4000)
+    assert pg.errors == []
+
+
+@pytest.mark.parametrize("kind", ["point", "document"])
+def test_a_read_that_hangs_holds_up_no_other_call(browser, hub, kind):
+    closed, other = two_calls(hub)
+    cad = hub.cad
+    cad.preplan.create({"where": "100 Example Ave", "kind": "fdc", "label": "Other inlet", "lat": lat_of(100), "lon": LON,
+                        "operator": "JD"})
+    cad.preplan_docs.upload({"kind": "preplan", "title": "Other plan", "where": "100 Example Ave", "operator": "JD"}, png())
+    # both closed, so that the points of each are read
+    cad.close(other, {"disposition": "COMPLETE", "operator": "JD"})
+    hub.point("fdc", "Front inlet")
+    hub.doc("Open plan")
+    pg = signed(browser, hub, JORDAN)
+    path = "preplan?incident=" if kind == "point" else "preplan/docs?incident="
+    held = []
+    pg.route(lambda url: url.endswith(f"{path}{closed}"), lambda route: held.append(route))     # no answer, ever
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.evaluate(f"selectIncident({closed})")
+    until(pg, lambda: held)
+    pg.evaluate(f"selectIncident({other})")
+    box, title = ("#d-preplan", "Other inlet") if kind == "point" else ("#d-docs", "Other plan")
+    pg.wait_for_selector(f"{box} >> text={title}", timeout=4000)
+    assert pg.errors == []
+
+
+def test_a_read_with_no_answer_is_given_up_and_asked_again(browser, hub):
+    hub.doc("Open plan")
+    pg = signed(browser, hub, JORDAN)
+    held = []
+    match = lambda url: "preplan/docs?incident=" in url
+    pg.route(match, lambda route: held.append(route))
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.evaluate("listReader.limitMs = 1500")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").first.click()
+    until(pg, lambda: len(held) >= 2)
+    pg.unroute(match)
+    pg.wait_for_selector("#d-docs >> text=Open plan", timeout=20000)
+    assert pg.errors == []
+
+
+READER = r"""
+const vm = require("vm"), fs = require("fs");
+let now = 0, timers = [];
+const ctx = { AbortController, Promise, console, document: { hidden: false },
+  setTimeout: (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
+  clearTimeout: (t) => { timers = timers.filter((x) => x !== t); } };
+const src = fs.readFileSync(process.argv[2], "utf8");
+vm.runInNewContext(src.slice(src.indexOf("function listReader"), src.indexOf("// drawn now (not in a view")), ctx);
+const tick = () => new Promise((ok) => setImmediate(ok));
+async function run(ms) {                                  // the clock forward, timers in order
+  const end = now + ms;
+  for (;;) {
+    await tick();
+    const t = timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0];
+    if (!t) break;
+    timers = timers.filter((x) => x !== t);
+    now = t.at;
+    t.fn();
+  }
+  now = end;
+}
+(async () => {
+  let shown = true;
+  const at = [], out = {};
+  const reader = vm.runInNewContext("listReader", ctx)(() => { at.push(now / 1000); return Promise.reject(new Error("no")); },
+                                                       () => {}, () => shown);
+  reader.ask({ key: "a", subject: "a" }, false);
+  await run(400000);
+  out.shown = at.slice();
+  shown = false;
+  await run(300000);
+  out.away = at.length - out.shown.length;
+  shown = true;
+  reader.ask({ key: "a", subject: "a" }, true);            // drawn again: read at once
+  await run(0);
+  out.back = at.length - out.shown.length;
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@needs_node
+def test_a_hub_that_stays_broken_is_asked_every_64_s_while_the_list_is_on_screen(tmp_path):
+    import json
+    import subprocess
+    from tests.test_preplan import NODE
+    h = tmp_path / "h.js"
+    h.write_text(READER)
+    out = json.loads(subprocess.run([NODE, str(h), str(STATIC / "ui.js")], capture_output=True, text=True, check=True,
+                                    timeout=30).stdout)
+    assert out["shown"] == [0, 2, 6, 14, 30, 62, 126, 190, 254, 318, 382]
+    assert out["away"] == 0 and out["back"] == 1

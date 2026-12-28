@@ -213,19 +213,20 @@ window.Preplan = (() => {
   // the push's copy, or this person's own (a restricted kind, a closed call): asked once per call, place, role and
   // write generation. While it is asked again, or not answered, the last answer for the same place stays (a changed
   // role or restriction drops it first: forget)
-  const callRead = listReader((w) => api("GET", `/api/cad/preplan?incident=${encodeURIComponent(w.id)}`), (d, w, err) => {
+  const callRead = listReader((w, signal) => api("GET", `/api/cad/preplan?incident=${encodeURIComponent(w.id)}`, undefined, signal), (d, w, err) => {
     if (err) return;
     st.fetched = { place: w.subject, points: d.points || [] };
     redrawCall();
-  });
+  }, () => onScreen($("#d-body")));
   function pointsOf(inc) {
     if (!inc) return [];
     const restricted = pstate().restricted || [];
     const need = !Array.isArray(inc.preplan) || (restricted.length && mayMore());
     if (!need) return inc.preplan;
     const place = JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon]);
-    callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, pstate().gen, inc.status, pstate().levels || {}, standing()]) });
-    return st.fetched && st.fetched.place === place ? st.fetched.points : (Array.isArray(inc.preplan) ? inc.preplan : []);
+    const have = !!st.fetched && st.fetched.place === place;
+    callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, pstate().gen, inc.status, pstate().levels || {}, standing()]) }, have);
+    return have ? st.fetched.points : (Array.isArray(inc.preplan) ? inc.preplan : []);
   }
 
   // ---- one map's points: the call's and the layer's -------------------------------------------------------------------
@@ -238,13 +239,13 @@ window.Preplan = (() => {
       this.box = null;
       this.boxPts = [];
       this.fixed = null;                                 // the Search page's building: its points
-      this.layer = listReader((w) => fetch(`/api/cad/preplan?bbox=${w.box.join(",")}`, { credentials: "same-origin" })
+      this.layer = listReader((w, signal) => fetch(`/api/cad/preplan?bbox=${w.box.join(",")}`, { credentials: "same-origin", signal })
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`)))), (d, w, err) => {
         if (err) { console.error("pre-plan layer", err.message); return; }
-        this.box = { b: w.box, gen: w.gen };
+        this.box = { b: w.box, gen: w.gen, key: w.key };
         this.boxPts = d.points || [];
         this.sync();
-      });
+      }, () => onScreen(this.map.getContainer()));
       this.sig = "";
       this.timer = null;
       this.map.on("moveend", () => { clearTimeout(this.timer); this.timer = setTimeout(() => this.viewport(), MOVE_MS); });
@@ -316,7 +317,8 @@ window.Preplan = (() => {
       const gen = pstate().gen;
       if (this.box && this.box.gen === gen && inside(view, this.box.b)) return;
       const box = padBox(view);
-      this.layer.ask({ box, gen, subject: "layer", key: JSON.stringify([box, gen, standing()]) });
+      const key = JSON.stringify([box, gen, standing()]);
+      this.layer.ask({ box, gen, subject: "layer", key }, !!this.box && this.box.key === key);
     }
     refresh() { this.sync(); this.viewport(); }
     keys() { return []; }                              // per viewer, never the event's set
@@ -372,7 +374,7 @@ window.Preplan = (() => {
 
   // ---- the list beside the call's map ------------------------------------------------------------------------------------
   function card(inc, opts = {}) {
-    if (!st.inc || st.inc.id !== inc.id) { if (st.edit && !st.edit.site) cancelEdit(); st.fetched = null; }
+    if (!st.inc || st.inc.id !== inc.id) { if (st.edit && !st.edit.site) cancelEdit(); callRead.forget(); st.fetched = null; }
     st.inc = inc;
     st.readonly = !!opts.readonly;
     renderList(inc);
@@ -638,7 +640,7 @@ window.Preplan = (() => {
   }
 
   // ---- Site information's Pre-plan section: one building's points (#1448; the list: site-info.js) -----------------------
-  const lookRead = listReader((w) => api("GET", `/api/cad/preplan?${w.query}`), (d, w, err) => {
+  const lookRead = listReader((w, signal) => api("GET", `/api/cad/preplan?${w.query}`, undefined, signal), (d, w, err) => {
     const s = st.search;
     if (!s) return;
     const had = s.data;
@@ -656,7 +658,7 @@ window.Preplan = (() => {
       s.due = true;
       drawDue((had.points || []).some((p) => !kept.has(p.id)));    // (something taken away is never held back)
     }
-  });
+  }, () => onScreen($("#sv-site")));
   let reads = 0;
   function loadSearch() {
     const s = st.search;

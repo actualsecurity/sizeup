@@ -120,7 +120,13 @@ window.SiteInfo = (() => {
     } catch (e) {
       if (seq === S.seq) {
         $("#si-note-rows").replaceChildren(none(`Not loaded: ${e.message}`));
-        if (tries < 6) S.retry = setTimeout(() => { if (seq === S.seq) loadNotes(tries + 1); }, 2000 * 2 ** tries);
+        const again = () => {
+          S.retry = setTimeout(() => {
+            if (seq !== S.seq) return;
+            if (document.hidden || !onScreen($("#si-more"))) again(); else loadNotes(tries + 1);
+          }, Math.min(64000, 2000 * 2 ** tries));
+        };
+        again();
       }
     }
     layout();

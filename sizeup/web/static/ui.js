@@ -32,39 +32,66 @@ function heldOpen(...boxes) {
   const typing = !!on && (on.matches(TYPED_IN) || (on.tagName === "SELECT" && !!window.CSS && CSS.supports("selector(:open)") && on.matches(":open")));
   return boxes.some((b) => !!b && (!!b.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || (typing && b.contains(on))));
 }
-// One list read again as it changes. ask({key, subject, ...}): one read at a time; asked for another while one is out,
-// the finished one is taken (if of the same subject) and the newest read after it, so the list keeps moving under
-// frequent changes. A read that fails is never done: read again after 2, 4 ... 64 s, then when something changes.
-// forget(): what is out is not taken (access changed, the list closed).
-function listReader(read, take) {
-  let want = null, out = false, tries = 0, timer = 0, epoch = 0;
+// One list read again as it changes. ask({key, subject, ...}, have): `have` is whether the page still holds this list's
+// answer, so what was asked for and what is on screen are compared here alone, and a copy dropped by anyone is read
+// again. One read at a time; asked for another of the same subject while one is out, the finished one is taken and the
+// newest read after it, so the list keeps moving under frequent changes. Another subject, or forget() (access changed,
+// the list closed), lets go of the one out at once: it is aborted and its answer not taken. A read with no answer in
+// limitMs has failed. A failed one is never done: again after 2, 4 ... 64 s, then every 64 s while shown() and the
+// page is visible (else when next asked for on screen). read(w, signal); take(data, w, err).
+function listReader(read, take, shown) {
+  let want = null, flight = null, timer = 0, tries = 0, idle = false;
   function go() {
-    const w = want, mine = epoch;
-    if (out || !w) return;
-    out = true;
     clearTimeout(timer);
-    read(w).then((d) => {
-      out = false;
-      tries = 0;
-      if (mine === epoch && want && want.subject === w.subject) take(d, w, null);
-      if (want !== w) go();
-    }, (e) => {
-      out = false;
-      if (want !== w) { go(); return; }
-      take(null, w, e);
-      if (tries < 6) timer = setTimeout(go, 2000 * 2 ** tries++);
-    });
+    timer = 0;
+    idle = false;
+    if (flight || !want) return;
+    const ctl = new AbortController(), mine = flight = { w: want, ctl };
+    const limit = setTimeout(() => ctl.abort(), listReader.limitMs);
+    const late = new Promise((_, no) => ctl.signal.addEventListener("abort", () => no(new Error("No answer"))));
+    Promise.race([read(mine.w, ctl.signal), late]).then((d) => done(mine, limit, d, null), (e) => done(mine, limit, null, e));
+  }
+  function done(mine, limit, d, err) {
+    clearTimeout(limit);
+    if (flight !== mine) return;                       // let go of
+    flight = null;
+    if (want !== mine.w) {                             // asked for a newer one meanwhile: taken if answered, then that
+      if (!err) { tries = 0; take(d, mine.w, null); }
+      go();
+      return;
+    }
+    if (err) again(); else tries = 0;                  // (set before take: what it draws may ask again)
+    take(d, mine.w, err);
+  }
+  function again() {
+    timer = setTimeout(() => {
+      timer = 0;
+      if (!document.hidden && (!shown || shown())) go();
+      else { idle = true; again(); }                   // (not on screen: read when asked for again, or later)
+    }, Math.min(64000, 2000 * 2 ** tries));
+    tries = Math.min(tries + 1, 5);
+  }
+  function drop() {
+    const was = flight;
+    flight = null;
+    if (was) was.ctl.abort();
+    clearTimeout(timer);
+    timer = 0;
+    idle = false;
   }
   return {
-    ask(w) {
-      if (want && want.key === w.key) return;
-      if (!want || want.subject !== w.subject) tries = 0;
+    ask(w, have) {
+      if (want && want.key === w.key && (flight || (timer ? !idle : have))) return;
+      if (!want || want.subject !== w.subject) { drop(); tries = 0; }
       want = w;
       go();
     },
-    forget() { clearTimeout(timer); want = null; tries = 0; epoch++; },
+    forget() { drop(); want = null; tries = 0; },
   };
 }
+listReader.limitMs = 15000;
+// drawn now (not in a view that is put away)
+const onScreen = (node) => !!node && node.getClientRects().length > 0;
 
 window.UI = (() => {
   const TOAST_MS = 3500;
