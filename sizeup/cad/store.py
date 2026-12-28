@@ -321,6 +321,9 @@ CREATE TABLE IF NOT EXISTS radio_traffic (
   dispatcher INTEGER NOT NULL DEFAULT 0,
   text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
   id_note TEXT NOT NULL DEFAULT '',     -- an analog key-up with no radio ID: none | undecoded | weak (#163)
+  id_says TEXT NOT NULL DEFAULT '',     -- 60 Control's words under a rig's ID (#1484): the rig the ID says
+  voice TEXT NOT NULL DEFAULT '',       -- console or unsure (consolevoice.py), '' the radio's own
+  id_talker TEXT NOT NULL DEFAULT '',   -- such a row's talker as sent
   emergency INTEGER NOT NULL DEFAULT 0, -- the radio's emergency button (P25 call JSON, MDC-1200, FleetSync: #128)
   evidence TEXT NOT NULL DEFAULT '',    -- an emergency's raw P25 call record (trunk-recorder's JSON, JSON), for audit
   kept TEXT NOT NULL DEFAULT '',        -- why it was kept on a talkgroup switched off: emergency (the window, #128)
@@ -731,6 +734,9 @@ class Store:
             self.db.execute("CREATE INDEX IF NOT EXISTS radio_traffic_channel_tg_start ON radio_traffic(channel, talkgroup, start)")
         if tcols and "id_note" not in tcols:              # why an FG1 key-up has no radio ID (#163), 2026-10-14
             self.db.execute("ALTER TABLE radio_traffic ADD COLUMN id_note TEXT NOT NULL DEFAULT ''")
+        for col in ("id_says", "voice", "id_talker"):     # 60 Control's words under a rig's ID (#1484), 2026-12-27
+            if tcols and col not in tcols:
+                self.db.execute(f"ALTER TABLE radio_traffic ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if tcols and "emergency" not in tcols:            # the emergency button on the row itself, 2026-10-14
             self.db.execute("ALTER TABLE radio_traffic ADD COLUMN emergency INTEGER NOT NULL DEFAULT 0")
             # rows logged before it was kept: from their alarms (not in self.migrated: that refills run cards)

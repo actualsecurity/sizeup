@@ -521,7 +521,8 @@ class Registry:
         changes). Rows of the radio log ({system, talkgroup, radio_id, rig, talker}); any other row as it is."""
         for r in rows or ():
             try:
-                if isinstance(r, dict) and r.get("radio_id"):
+                # (not a row judged 60 Control's, #1484: its radio ID is the rig's, its talker is not)
+                if isinstance(r, dict) and r.get("radio_id") and not r.get("voice"):
                     system = self.row_system(r)
                     if system:
                         r["talker"] = self.shown_talker(system, r["radio_id"], r.get("talker") or "", r.get("rig") or "")

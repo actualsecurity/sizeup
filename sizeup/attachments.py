@@ -603,7 +603,7 @@ class Attachments:
         try:
             meta = {k: t.get(k) for k in ("id", "call_id", "turn", "start", "end", "channel", "talkgroup", "talker",
                                            "radio_id", "rig", "dispatcher", "text", "status", "model", "alt_text",
-                                           "alt_model", "emergency", "id_note", "mhz", "tones")}
+                                           "alt_model", "emergency", "id_note", "mhz", "tones", "voice", "id_says")}
             meta["start_iso"], meta["end_iso"] = iso(t["start"]), iso(t["end"])
             objects = []
             wav = self.audio(tid)

@@ -1438,6 +1438,13 @@ function noIdChip(t) {
   c.title = why;
   return c;
 }
+// 60 Control's words under a rig's radio ID (comms.py voice, #1484): who is talking, the ID's rig on hover.
+function voiceTag(t) {
+  const c = el("span", "rigtag");
+  c.append(el("b", "unit", t.voice === "console" ? "60 Control" : "talker unsure"));
+  c.title = `ID says ${t.id_says}`;
+  return c;
+}
 // ---- who is talking on HPN Tower (#252, sizeup/atc_talkers.py) ----------------------------------------------------
 // An airband row's "atc": the callsign heard (speech-derived, never a radio ID), matched to ADS-B, and who said it, as a
 // chip like a unit's: "TWR → JBU1234 · A320 ✓" (the tower to it), "JBU1234 · A320 ✓" (it speaking), "probable: ..." (one
@@ -1644,7 +1651,7 @@ function radioRow(t, ctx = {}) {
   b.disabled = t.has_audio === false;
   playBtn(b, clipUrl(t, false));
   meta.append(b, el("span", "t", fmtTime(t.start, true)));
-  const tag = Radio.rigTag({ rig: t.rig, radio_id: t.radio_id, unit: t.talker });
+  const tag = t.voice ? voiceTag(t) : Radio.rigTag({ rig: t.rig, radio_id: t.radio_id, unit: t.talker });
   if (tag) meta.append(tag);
   const src = el("span", "chip src", chName(t));          // the channel once; never in the talker's place
   src.title = chTitle(t);                                 // which system and talkgroup: never ambiguous
@@ -2229,7 +2236,7 @@ function renderRadio(inc) {
   const one = {
     key: (x) => x.key,
     sig: (x) => x.kind === "radio" ? JSON.stringify([x.t.text, x.t.fixed_text, x.t.atc_text, x.t.atc_weak, x.t.atc_snaps, x.t.status, x.t.rig, x.t.why, x.t.link_kept, x.t.has_audio, talkSig(x.t.rig),
-                                                     x.t.talker, x.t.radio_id,      // a Radio IDs label, as named now
+                                                     x.t.talker, x.t.radio_id, x.t.voice, x.t.id_says,   // a Radio IDs label, as named now
                                                      x.t.alt_text, x.t.rerun_at, (x.t.events || []).map((e) => [e.id, e.why]), cad.txRev,
                                                      emSig(x.t), atcSig(x.t)])
       : JSON.stringify([x.e.text, x.e.units]),
