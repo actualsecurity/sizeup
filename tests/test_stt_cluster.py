@@ -127,7 +127,7 @@ def ctx_tier(app):
 def test_three_stations_of_different_load_lose_nothing_while_any_whisper_is_idle(tmp_path):
     hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     reg = hub.app.hub.stations
-    tokens = {s: reg.add(s) for s in ("st-a", "st-b", "st-c")}
+    tokens = {"st-a": token_for("st-a"), **{s: reg.add(s) for s in ("st-b", "st-c")}}     # (HubRun added st-a)
     hub.app.hub.workers.act({"action": "pool", "stations": {"st-a": True, "st-b": True, "st-c": True}})   # (an admin's)
     busy = FakeStation(hub.url, tokens["st-a"], busy=True).start()          # its own capture load: never claims
     quick = FakeStation(hub.url, tokens["st-b"], text="Engine 99 back in quarters").start()
