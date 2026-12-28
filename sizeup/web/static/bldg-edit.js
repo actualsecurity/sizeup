@@ -33,7 +33,7 @@ window.BldgEdit = (() => {
   // the list's filter (the first four everyone's; the rest admins')
   const FILTERS = [["notes", "Notes"], ["preplan", "Pre-plan"], ["docs", "Documents"], ["ours", "Buildings"], ["provisional", "Not on map"], ["retired", "Retired"], ["decision", "County changed"], ["history", "History"]];
   const SHARED = ["notes", "preplan", "docs", "ours"];
-  const FORMS = ["#sv-pp-form", "#sv-pp-docs-form", "#si-note-form"];
+  const FORMS = ["#sv-pp-form", "#sv-pp-docs-form", "#si-note-form", "#sv-pp-list-form", "#sv-docs-list-form"];
   // active: opened or restored; paused: not on the screen. panel: "b" a building's page (place, work) or its editor,
   // "list" the list (work kept).
   const S = { active: false, paused: true, news: false, panel: "list", filter: "notes", place: "", editing: false, opened: "", asked: false, q: "", qseq: 0, found: null, flown: "",
@@ -48,7 +48,7 @@ window.BldgEdit = (() => {
   const editing = () => { const w = cur(); return !!w && w.type !== "empty" && (S.editing || w.type === "add") && admin(); };
   const placeOf = (w) => (w && w.info && (w.info.addresses || [])[0]) || "";
   // a form of the page's (a point, a document, a note): the map's clicks and Escape are its own
-  const formOpen = () => FORMS.some((f) => { const n = $(f); return !!n && !n.hidden; });
+  const formOpen = () => FORMS.some((f) => { const n = $(f); return !!n && !n.hidden && n.getClientRects().length > 0; });
   const $ = (sel) => document.querySelector(sel);
 
   function h(tag, cls, text) {
@@ -379,6 +379,7 @@ window.BldgEdit = (() => {
   }
   async function choose(w, mine = ++S.picking, edit = editing()) {
     if (S.busy || !(await letGo()) || S.busy || mine !== S.picking) return false;
+    if (!(await SiteInfo.leave(placeOf(w))) || S.busy || mine !== S.picking) return false;
     S.work = w;
     S.preview = S.conflict = S.done = null;
     S.err = "";
@@ -409,7 +410,25 @@ window.BldgEdit = (() => {
     }
     const got = fromAnswer(r.data, ll);
     if (got.type === "empty" && !admin()) return choose(null, mine);
-    await choose(got, mine);
+    await choose(got, mine, false);                    // the page; editing is asked for
+  }
+  // the editor, left for the building's page
+  async function done() {
+    if (S.busy || !(await letGo())) return;
+    const w = cur();
+    if (!w) return;
+    if (w.type === "add") { S.work = null; back(); return; }
+    const at = w.at;
+    S.work = w.type === "county" ? ofCounty(w.info) : w.type === "building" ? ofBuilding(w.info) : w;
+    S.work.at = at;
+    S.preview = S.conflict = null;
+    S.corner = null;
+    S.err = "";
+    S.editing = false;
+    render();
+  }
+  async function toList() {
+    if (await SiteInfo.leave(null)) back();
   }
   // back to the list: what is unsaved stays, and is the list's first row
   function back() {
@@ -765,7 +784,7 @@ window.BldgEdit = (() => {
   // the tab is on the screen (search-view.js)
   function show(filter) {
     if (!S.active || S.paused) S.picking++;
-    if (FILTERS.some((f) => f[0] === filter)) {                  // an old tab's link: its list
+    if (FILTERS.some((f) => f[0] === filter) && !SiteInfo.typed()) {        // an old tab's link: its list
       if (!unsaved()) S.work = null;
       S.filter = filter;
       S.panel = "list";
@@ -789,6 +808,7 @@ window.BldgEdit = (() => {
     S.picking++;
     S.paused = true;
     SiteInfo.page(null);
+    SiteInfo.sync(false);
     SiteInfo.stale();
     render();
   }
@@ -865,7 +885,7 @@ window.BldgEdit = (() => {
   function renderHead() {
     const sel = $("#be-filter"), adm = admin();
     for (const o of [...sel.options]) o.hidden = o.disabled = !adm && !SHARED.includes(o.value);
-    $("#be-add").hidden = !adm || onPage() || SiteInfo.KINDS.includes(S.filter);
+    $("#be-add").hidden = !adm || onPage();
     $("#be-add").disabled = S.busy;
     renderCounts();
     sel.value = S.filter;
@@ -880,7 +900,10 @@ window.BldgEdit = (() => {
     if (!admin() && !SHARED.includes(S.filter)) S.filter = "ours";
     renderHead();
     const root = $("#be-root"), side = $("#be-side"), tools = $("#be-tools"), col = side.parentNode;
-    if (editing()) S.place = placeOf(cur()) || S.place;        // (its address may have been saved anew)
+    if (editing() && placeOf(cur()) && placeOf(cur()) !== S.place) {        // (its address may have been saved anew)
+      SiteInfo.moved(S.place, placeOf(cur()));
+      S.place = placeOf(cur());
+    }
     const page = onPage(), edits = editing();
     root.classList.toggle("be-editing", edits);
     const a = document.activeElement;
@@ -889,7 +912,15 @@ window.BldgEdit = (() => {
     const caret = key && typeof a.selectionStart === "number" ? [a.selectionStart, a.selectionEnd] : null;
     const scroll = col.scrollTop;
     const kids = [];
-    if (page) kids.push(button("‹ List", "sm quiet be-back", back, { key: "back" }));
+    if (page) {
+      const top = h("div", "be-actions");
+      top.append(button("‹ List", "sm quiet be-back", toList, { key: "back" }));
+      // (a tool's own Done is on the map)
+      if (edits && !cur().tool && !S.preview) {
+        top.append(h("span", "spacer"), button("Done", "sm", done, { key: "done", title: "Back to the building's page" }));
+      }
+      kids.push(top);
+    }
     if (S.err) { const e = h("div", "error", S.err); e.setAttribute("role", "alert"); kids.push(e); }
     if (S.conflict) kids.push(conflictBox());
     if (S.done) kids.push(doneBox());
@@ -897,6 +928,7 @@ window.BldgEdit = (() => {
     if (page) setText($("#sv-count"), "");
     side.replaceChildren(...kids);
     SiteInfo.page(page && !edits ? S.place : null);
+    SiteInfo.sync(true);
     tools.replaceChildren(...toolbar());
     if (S.busy) for (const n of [...side.querySelectorAll("button, input, select, textarea"), ...tools.querySelectorAll("button")]) n.disabled = true;
     col.scrollTop = scroll;
@@ -1234,6 +1266,7 @@ window.BldgEdit = (() => {
   }
   function addHere() {
     if (S.busy) return;
+    if (SiteInfo.typed()) { SiteInfo.leave("").then((yes) => { if (yes) addHere(); }); return; }
     S.picking++;
     const ll = S.work.at;
     S.work = work("add", {}, { at: ll, key: newKey(), tool: "draw" });
@@ -1283,21 +1316,27 @@ window.BldgEdit = (() => {
   async function search(q, open = false) {
     q = (q || "").trim();
     const address = /^\d+\S*\s+\S{2}/.test(q);
-    const wants = open && address && q !== S.opened;
+    const wants = open && address && (q !== S.q || q !== S.opened);      // (a link to it after ‹ List too)
     if (q === S.q && !wants) return;
     const changed = q !== S.q;
     S.q = q;
     S.flown = "";
     if (wants) S.opened = q;
     const mine = ++S.qseq;
-    if (changed && !S.busy) back();                // what was asked for is the list's
     const asked = S.asked;
     S.asked = false;
+    // something typed on a building's page: typing in the box, and coming back to the tab, leave it there
+    if (SiteInfo.typed() && !asked && (!open || !q)) { if (address) S.opened = q; return; }
+    if (changed && !S.busy) {                      // what was asked for is the list's
+      if (!(await SiteInfo.leave(wants ? q : null)) || mine !== S.qseq) return;
+      back();
+    }
     if (wants && (asked || !unsaved())) await openPlace(q);
     else if (address && changed) {                 // (the buildings there, for the list)
       const r = await call(`/at?where=${encodeURIComponent(q)}`);
       if (mine !== S.qseq) return;
       S.found = r.ok ? r.data : null;
+      S.err = r.ok ? "" : `Not looked up: ${r.error}`;
       if (!onPage()) render();
     }
   }
@@ -1306,16 +1345,19 @@ window.BldgEdit = (() => {
   async function openPlace(address, ll = null) {
     const mine = ++S.picking;
     const r = address ? await call(`/at?where=${encodeURIComponent(address)}`) : ll ? await at(ll) : null;
-    if (!r || !r.ok || mine !== S.picking || S.busy) return;
+    if (!r || mine !== S.picking || S.busy) return false;
+    if (!r.ok) { S.err = `Not looked up: ${r.error}`; render(); return false; }
     if (!address) {
-      if (await choose(fromAnswer(r.data, ll), mine, false)) fly(ll);
-      return;
+      const chosen = await choose(fromAnswer(r.data, ll), mine, false);
+      if (chosen) fly(ll);
+      return chosen;
     }
-    if (!r.data.label) return;                     // not an address the map knows: the list has it
+    if (!r.data.label) return false;               // not an address the map knows: the list has it
     const ours = r.data.buildings.filter((b) => b.state === "live" || b.state === "provisional");
     const one = ours.length + r.data.county.length === 1;
     const w = !one ? null : ours.length ? ofBuilding(ours[0]) : ofCounty(r.data.county[0]);
-    if (!(await letGo()) || mine !== S.picking) return;
+    if (!(await letGo()) || mine !== S.picking) return false;
+    if (!(await SiteInfo.leave(address)) || mine !== S.picking) return false;
     const to = w && w.info.geometry ? G.within(w.info.geometry) : r.data.point || ll;
     if (w) w.at = to;
     S.work = w;
@@ -1328,6 +1370,7 @@ window.BldgEdit = (() => {
     S.flown = S.q;
     render();
     if (to) fly(to);
+    return true;
   }
   // once for each search, the map goes to the first it found
   function flyFound(ours) {
@@ -1473,7 +1516,7 @@ window.BldgEdit = (() => {
       if (typing || formOpen()) return;
       if (S.preview) { S.preview = null; render(); } else if (w && w.tool === "outline") { w.tool = ""; S.corner = null; render(); }
       else if (w && w.tool) endTool();
-      else if (onPage()) back();
+      else if (onPage()) toList();
       else return;
       e.preventDefault();
     } else if (!typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
@@ -1492,8 +1535,8 @@ window.BldgEdit = (() => {
     cad.hooks.push(watch);
     document.addEventListener("keydown", keys);
     window.addEventListener("beforeunload", (e) => { if (S.active && unsaved()) { e.preventDefault(); e.returnValue = ""; } });
-    if (window.StaleTab) StaleTab.editing("buildings", () => S.active && unsaved());
+    if (window.StaleTab) StaleTab.editing("buildings", () => S.active && (unsaved() || !!SiteInfo.typed()));
   }
 
-  return { show, hide, search, forget, exit, redraw: render, state: S };
+  return { show, hide, search, forget, exit, redraw: render, ask, state: S };
 })();

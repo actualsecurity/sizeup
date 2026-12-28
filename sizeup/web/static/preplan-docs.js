@@ -158,7 +158,8 @@ window.PreplanDocs = (() => {
 
   // ---- the state ----------------------------------------------------------------------------------------------------
   const st = { inc: null, readonly: true, docs: null, key: "", fetching: "", pick: {}, opacity: prefOpacity(), align: null,
-               search: null };
+               search: null,
+               spots: {} };                                       // the open document forms' marks on the map, by host
   function prefOpacity() {
     try { const v = Number(localStorage.getItem(OPACITY_KEY)); return v >= 0.1 && v <= 1 ? v : 0.75; } catch (_) { return 0.75; }
   }
@@ -295,12 +296,12 @@ window.PreplanDocs = (() => {
     if (docs.length) box.replaceChildren(...parts(ctx, docs, readonly, $("#sv-pp-docs-form"), pick));
     else box.replaceChildren(el("div", "empty", s.err ? `Not loaded: ${s.err}` : s.docs ? "None" : "Loading"));
   }
-  function docRow(d, ctx, readonly, host) {
+  function docRow(d, ctx, readonly, host, open) {       // open: what a click does (Site information's list)
     const li = el("li", "pp-row" + (d.nearby ? " near" : ""));
     const go = el("button", "pp-go", d.title);
     go.type = "button";
     go.title = [KINDS[d.kind], levelOf(d.floor), d.addr_label].filter(Boolean).join(" · ");
-    go.addEventListener("click", () => view(d));
+    go.addEventListener("click", () => (open ? open() : view(d)));
     li.append(go);
     if (d.floor) li.append(el("span", "dim small", levelOf(d.floor)));
     if (d.heading != null) li.append(el("span", "dim small", facing(d.heading)));
@@ -308,7 +309,7 @@ window.PreplanDocs = (() => {
     if (d.admin_only) li.append(el("span", "chip", "Admin"));
     if (!readonly && window.UI && UI.menu) li.append(UI.menu.button(`Document: ${d.title}`, () => [
       { label: "Open", run: () => view(d) },
-      ...(OVERLAY.includes(d.kind) ? [{ label: "Align", hint: "on the map", run: () => align(d, ctx, host) }] : []),
+      ...(open ? [] : OVERLAY.includes(d.kind) ? [{ label: "Align", hint: "on the map", run: () => align(d, ctx, host) }] : []),
       { label: "Edit", run: () => form({ ctx, host, doc: d }) },
       { label: "Delete", danger: true, run: () => remove(d) },
     ], { key: `ppd:${d.id}` }));
@@ -326,6 +327,7 @@ window.PreplanDocs = (() => {
     if (st.align) cancelAlign();
     load(true);
     if (st.search) loadSearch();
+    if (window.SiteInfo) SiteInfo.refresh();
   }
 
   // ---- the viewer: the document itself, in the app ----------------------------------------------------------------------
@@ -396,9 +398,9 @@ window.PreplanDocs = (() => {
   // opts: {ctx: {inc} | {where}, host, doc?: edit it}
   function form(opts) {
     cancelAlign();
-    cancelSpot();
     const d = opts.doc || null, host = opts.host;
     if (!host) return;
+    cancelSpot(host);
     const f = el("form", "pp-form card");
     f.autocomplete = "off";
     const head = el("div", "pp-form-head");
@@ -444,7 +446,7 @@ window.PreplanDocs = (() => {
     save.type = "submit";
     const cancel = el("button", "", "Cancel");
     cancel.type = "button";
-    cancel.addEventListener("click", () => { cancelSpot(); host.replaceChildren(); show(host, false); });
+    cancel.addEventListener("click", () => { cancelSpot(host); host.replaceChildren(); show(host, false); });
     const foot = el("div", "row");
     foot.append(err, el("span", "spacer"), cancel, save);
     f.append(head, ...(d ? [] : [file]), title, note, fields, ...(spot ? [spot.row] : []), foot);
@@ -471,7 +473,7 @@ window.PreplanDocs = (() => {
           await UI.busy(upload(fl, meta), save);
           UI.toast("Uploaded");
         }
-        cancelSpot();
+        cancelSpot(host);
         host.replaceChildren();
         show(host, false);
         refetch();
@@ -532,16 +534,25 @@ window.PreplanDocs = (() => {
       s.dir.setLngLat(fromM(s.at, [12 * Math.sin(h), 12 * Math.cos(h)]));
     };
     const stop = () => { if (s.onClick) { map.off("click", s.onClick); s.onClick = null; map.getCanvas().style.cursor = ""; } };
+    const unmark = () => { for (const k of ["mk", "dir"]) if (s[k]) { s[k].remove(); s[k] = null; } };
     set.addEventListener("click", () => {
       stop();
-      s.onClick = (ev) => { s.at = [ev.lngLat.lng, ev.lngLat.lat]; s.touched = true; stop(); draw(); };
+      s.onClick = (ev) => {
+        s.at = [ev.lngLat.lng, ev.lngLat.lat];
+        s.touched = true;
+        const f = row.closest("form");
+        if (f) f.dataset.typed = "1";
+        stop();
+        draw();
+      };
       map.on("click", s.onClick);
       map.getCanvas().style.cursor = "crosshair";
       setText(said, "Tap the map");
     });
     off.addEventListener("click", () => { stop(); s.at = null; s.touched = true; head.value = ""; draw(); });
     head.addEventListener("input", () => { s.touched = true; if (s.at) { setText(said, head.value === "" ? "" : facing(Number(head.value))); tip(); } });
-    st.spot = () => { stop(); s.at = null; draw(); };
+    // gone: with the form; off / on: the form is not on screen, then is again
+    st.spots[opts.host.id] = { gone: () => { stop(); s.at = null; draw(); }, off: () => { stop(); unmark(); }, on: () => draw() };
     draw();
     const value = () => {
       if (!s.touched || (!d && !s.at)) return {};
@@ -550,10 +561,26 @@ window.PreplanDocs = (() => {
     };
     return { row, value };
   }
-  function cancelSpot() {
-    if (st.spot) st.spot();
-    st.spot = null;
+  function cancelSpot(host) {
+    const sp = host && st.spots[host.id];
+    if (!sp) return;
+    sp.gone();
+    delete st.spots[host.id];
   }
+  // Site information's document forms: their marks off the map while not on screen
+  function syncSite(on = true) {
+    for (const id of ["sv-pp-docs-form", "sv-docs-list-form"]) {
+      const sp = st.spots[id], host = $(`#${id}`);
+      if (sp) sp[on && host.getClientRects().length ? "on" : "off"]();
+    }
+  }
+  function cancelSite() {                              // the building page's form (the list's own stays)
+    const host = $("#sv-pp-docs-form");
+    cancelSpot(host);
+    host.replaceChildren();
+    show(host, false);
+  }
+  const listRow = (d, host, readonly, open) => docRow(d, { where: d.addr_label }, readonly, host, open);
   async function upload(fl, meta) {
     const r = await fetch("/api/cad/preplan/docs", {
       method: "POST", credentials: "same-origin", body: fl,
@@ -661,8 +688,8 @@ window.PreplanDocs = (() => {
   }
   const callMap = () => [...maps].find((m) => m.control.profile === "incident" && m.map.getContainer().closest("#d-map")) || null;
   function searchPlanMap() {
-    const s = st.search;
-    const pm = s && s.pmOf && s.pmOf();
+    const s = st.search = st.search || { seq: 0, docs: [], plan: null, where: "" };
+    const pm = (s.pmOf || (window.Preplan && Preplan.searchMap) || (() => null))();
     if (!pm) return null;
     if (!s.plan || s.plan.map !== pm.map) s.plan = new PlanMap({ map: pm.map, profile: "search" });
     return s.plan;
@@ -805,10 +832,8 @@ window.PreplanDocs = (() => {
     if (st.align && st.align.ctx.where !== undefined) cancelAlign();
     st.search.docs = [];
     st.search.where = "";
-    cancelSpot();
-    const form = $("#sv-pp-docs-form"), box = $("#sv-pp-docs");
+    const box = $("#sv-pp-docs");
     if (box) {
-      form.replaceChildren(); form.dataset.sig = ""; show(form, false);
       box.replaceChildren(); box.dataset.sig = "";
       $("#si-doc-n").textContent = "";
       show($("#sv-doc-add"), false);
@@ -823,5 +848,5 @@ window.PreplanDocs = (() => {
   }
   if (window.cad && cad.hooks) cad.hooks.push(() => { if (st.inc) load(false); });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.align && !ev.defaultPrevented) { ev.preventDefault(); cancelAlign(); } });
-  return { ...api_, card, search, closeSearch, view };
+  return { ...api_, card, search, closeSearch, view, syncSite, cancelSite, listRow };
 })();

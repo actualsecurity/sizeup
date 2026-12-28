@@ -365,7 +365,7 @@ window.Preplan = (() => {
 
   // ---- the list beside the call's map ------------------------------------------------------------------------------------
   function card(inc, opts = {}) {
-    if (!st.inc || st.inc.id !== inc.id) { cancelEdit(); st.fetched = null; }
+    if (!st.inc || st.inc.id !== inc.id) { if (st.edit && !st.edit.site) cancelEdit(); st.fetched = null; }
     st.inc = inc;
     st.readonly = !!opts.readonly;
     renderList(inc);
@@ -396,7 +396,7 @@ window.Preplan = (() => {
     for (const p of pts) list.append(row(p, () => callMap(), $("#d-preplan-form"), st.readonly));
     box.replaceChildren(head, list);
   }
-  function row(p, mapOf, host, readonly) {
+  function row(p, mapOf, host, readonly, open) {       // open: a click does this too (Site information's list)
     const li = el("li", "pp-row" + (p.nearby ? " near" : ""));
     const go = el("button", "pp-go", line(p));
     go.type = "button";
@@ -405,6 +405,7 @@ window.Preplan = (() => {
     go.addEventListener("click", () => {
       const m = mapOf();
       if (m) m.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(m.map.getZoom(), 18), duration: 400 });
+      if (open) open();
     });
     li.append(go);
     if (p.nearby) {
@@ -432,28 +433,52 @@ window.Preplan = (() => {
     st.fetched = null;
     for (const m of maps) m.box = null;
     if (st.search) loadSearch();
+    if (window.SiteInfo) SiteInfo.refresh();
     redraw();
     for (const m of maps) m.viewport();
   }
 
   // ---- the editor: a kind, a place, a label ----------------------------------------------------------------------------
   // opts: {map: PPMap, host, point?: edit it, ctx?: {incident_id} | {where} for a new one, center?, move?, done}
-  function cancelEdit() {
-    const e = st.edit;
-    if (!e) return;
-    st.edit = null;
+  // off the map (its mark, its tap), the form and what is typed in it left as they are
+  function detach(e) {
     if (e.marker) e.marker.remove();
     if (e.onClick) e.map.map.off("click", e.onClick);
     e.map.map.getCanvas().style.cursor = "";
     try { const s = e.map.map.getSource(EDIT_SRC); if (s) s.setData(features([], [])); } catch (_) { /* gone */ }
-    if (e.host) { e.host.replaceChildren(); show(e.host, false); }
+  }
+  function attach(e) {
+    if (e.marker) e.marker.addTo(e.map.map);
+    if (e.onClick) { e.map.map.on("click", e.onClick); e.map.map.getCanvas().style.cursor = "crosshair"; }
+    if (e.where) e.where();
+  }
+  function drop(e) {
+    if (!e) return;
+    if (st.edit === e) st.edit = null;
+    if (st.held === e) st.held = null;
+    detach(e);
+    if (e.host && e.host.firstChild === e.form) { e.host.replaceChildren(); show(e.host, false); }
+  }
+  function cancelEdit() { drop(st.edit); }
+  // Site information's point form is put aside while it is not on screen (another tab, view, building or list)
+  function syncSite(on = true) {
+    const e = st.edit && st.edit.site ? st.edit : null;
+    if (e && !(on && e.host.getClientRects().length)) { detach(e); st.held = e; st.edit = null; }
+    else if (on && st.held && !st.edit && st.held.host.getClientRects().length) { st.edit = st.held; st.held = null; attach(st.edit); }
+  }
+  function cancelSite() {                              // the building page's point form (the list's own stays)
+    for (const e of [st.held, st.edit]) if (e && e.host.id === "sv-pp-form") drop(e);
   }
   function edit(opts) {
     cancelEdit();
+    const site = !!(st.search && opts.map === st.search.pm);
+    if (site) drop(st.held);
     const p = opts.point || null, pm = opts.map, map = pm.map, host = opts.host;
     const e = { map: pm, host, kind: p ? p.kind : (Object.keys(KINDS).find(mayKind) || "other"), at: p ? [p.lon, p.lat] : null, link: "auto", marker: null, seq: 0 };
     st.edit = e;
+    e.site = site;
     const f = el("form", "pp-form card");
+    e.form = f;
     f.autocomplete = "off";
     const head = el("div", "pp-form-head");
     head.append(el("b", "", p ? `Edit ${KINDS[p.kind] || "point"}` : "Point"));
@@ -501,7 +526,7 @@ window.Preplan = (() => {
     save.type = "submit";
     const cancel = el("button", "", "Cancel");
     cancel.type = "button";
-    cancel.addEventListener("click", cancelEdit);
+    cancel.addEventListener("click", () => drop(e));
     const foot = el("div", "row");
     foot.append(err, el("span", "spacer"));
     if (p) {
@@ -515,7 +540,7 @@ window.Preplan = (() => {
     pick(e.kind);
 
     // where: a draggable mark; the building it belongs to, from the hub
-    const where = async () => {
+    const where = e.where = async () => {
       if (!e.at) { bldg.replaceChildren(); return; }
       const seq = ++e.seq;
       const q = new URLSearchParams({ lat: e.at[1].toFixed(7), lon: e.at[0].toFixed(7), link: e.link });
@@ -524,7 +549,7 @@ window.Preplan = (() => {
       else if (opts.ctx && opts.ctx.where) q.set("where", opts.ctx.where);
       try {
         const a = await api("GET", "/api/cad/preplan/where?" + q);
-        if (seq !== e.seq || st.edit !== e) return;
+        if (seq !== e.seq || (st.edit !== e && st.held !== e)) return;
         const src = map.getSource(EDIT_SRC);
         if (src) src.setData(a.geometry ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: a.geometry }] } : features([], []));
         const txt = el("span", "", a.addr_label || "No building");
@@ -550,14 +575,14 @@ window.Preplan = (() => {
         const mk = el("div", "pp-mark");
         mk.append(iconImg(e.kind, "pp-mark-i"));
         e.marker = new maplibregl.Marker({ element: mk, draggable: true, anchor: "center" }).setLngLat(e.at).addTo(map);
-        e.marker.on("dragend", () => { const ll = e.marker.getLngLat(); e.at = [ll.lng, ll.lat]; where(); });
+        e.marker.on("dragend", () => { const ll = e.marker.getLngLat(); e.at = [ll.lng, ll.lat]; f.dataset.typed = "1"; where(); });
       } else e.marker.setLngLat(e.at);
       setText(hint, "Drag to adjust");
       where();
     };
     if (p) place({ lng: p.lon, lat: p.lat });
     if (!p || opts.move) {
-      e.onClick = (ev) => place(ev.lngLat);             // a tap places it (again); a drag adjusts
+      e.onClick = (ev) => { f.dataset.typed = "1"; place(ev.lngLat); };      // a tap places it (again); a drag adjusts
       map.on("click", e.onClick);
       map.getCanvas().style.cursor = "crosshair";
     }
@@ -576,7 +601,7 @@ window.Preplan = (() => {
         if (p) await api("POST", `/api/cad/preplan/${p.id}`, body);
         else await api("POST", "/api/cad/preplan", { ...body, ...(opts.ctx || {}) });
         UI.toast(p ? `${KINDS[e.kind]} saved` : `${KINDS[e.kind]} added`);
-        cancelEdit();
+        drop(e);
         refetch();
         if (opts.done) opts.done();
       } catch (ex) { setText(err, ex.message); }
@@ -605,11 +630,15 @@ window.Preplan = (() => {
     }
     renderSearch(true);
   }
+  const state = () => (st.search = st.search || { seq: 0, map: null, pm: null, where: "", data: null });
   function search(where) {
-    st.search = st.search || { seq: 0, map: null, pm: null };
+    state();
+    st.search.seq++;                                    // (an answer for the last building is not this one's)
     st.search.data = null;
+    st.search.err = "";
     st.search.where = (where || "").trim();
     show($("#sv-pp-add"), !!st.search.where && canDo("dispatch"));
+    renderSearch();                                     // its points and marks go at once
     if (!st.search.where && !canDo("app")) {
       st.search.data = null;
       st.search.err = "Type an address";
@@ -621,7 +650,7 @@ window.Preplan = (() => {
   }
   // Site information's one map (bldg-edit.js)
   function searchMap() {
-    const s = st.search, map = window.BldgEdit && BldgEdit.state.map;
+    const s = state(), map = window.BldgEdit && BldgEdit.state.map;
     if (!map) return null;
     if (s.pm && s.map === map) return s.pm;
     s.map = map;
@@ -643,7 +672,8 @@ window.Preplan = (() => {
       return r;
     }));
     const pm = searchMap();
-    if (!pm) return;
+    if (!pm || (pm.listed && !s.where)) return;          // (the list's points are on the map)
+    pm.listed = false;
     pm.fixed = pts;
     pm.sync();
     // (bldg-edit.js frames the map on the building; an address with none: the hub's point for it)
@@ -651,6 +681,23 @@ window.Preplan = (() => {
       s.map.jumpTo({ center: [d.point[1], d.point[0]], zoom: 18 });
     }
   }
+  // the Pre-plan list's points on the tab's map (the admins': every one), framed once for each list
+  function listPoints(pts, key) {
+    const pm = searchMap();
+    if (!pm || (!pts && !pm.listed)) return;
+    pm.listed = !!pts;
+    pm.fixed = pts || [];
+    pm.sync();
+    if (!pts) { pm.framed = null; return; }
+    const map = pm.map;
+    if (!map.loaded()) map.once("idle", () => { if (pm.listed) pm.sync(); });
+    if (pm.framed === key || !pts.length) return;
+    pm.framed = key;
+    const b = new maplibregl.LngLatBounds();
+    for (const p of pts) b.extend([p.lon, p.lat]);
+    map.fitBounds(b, { padding: 60, maxZoom: 18.5, duration: 0 });
+  }
+  const listRow = (p, host, readonly, open) => row(p, searchMap, host, readonly, open);
   function searchAdd() {
     const s = st.search;
     if (!s || !s.where || !s.pm) return;
@@ -660,8 +707,11 @@ window.Preplan = (() => {
   function closeSearch() {
     if (st.search) {
       st.search.seq++;
-      if (st.edit && st.edit.map === st.search.pm) cancelEdit();
-      if (st.search.pm) { st.search.pm.fixed = []; st.search.pm.sync(); }
+      st.search.data = null;
+      $("#sv-pp-rows").replaceChildren();
+      setText($("#si-pp-n"), "");
+      st.search.where = "";
+      if (st.search.pm && !st.search.pm.listed) { st.search.pm.fixed = []; st.search.pm.sync(); }
     }
     if (window.PreplanDocs) PreplanDocs.closeSearch();
   }
@@ -674,5 +724,5 @@ window.Preplan = (() => {
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) { ev.preventDefault(); cancelEdit(); } });
   if ($("#sv-pp-add")) $("#sv-pp-add").addEventListener("click", searchAdd);
   const editing = () => !!st.edit;                      // placing or moving a point: the map is the editor's
-  return { ...api_, card, search, closeSearch, edit, cancelEdit, editing };
+  return { ...api_, card, search, closeSearch, edit, cancelEdit, editing, syncSite, cancelSite, listPoints, listRow, searchMap };
 })();

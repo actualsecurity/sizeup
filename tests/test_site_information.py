@@ -9,7 +9,8 @@ import pytest
 from sizeup import docstore
 from sizeup.cad.api import CadApi
 
-from tests.test_buildings_editor import VIEWER, Site, browser, mid, open_page, shot  # noqa: F401
+from tests.test_buildings_editor import (ASKED, VIEWER, Site, browser, call_comes_in, mid, open_editor, open_page,  # noqa: F401
+                                         shot, tap)
 from tests.test_preplan_docs import get, png, who
 from tests.test_roles import AMY, CASEY, JORDAN, VAL, call, people
 from tests.test_preplan import LON, lat_of
@@ -99,10 +100,11 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
     for value, admins_only in (("notes", False), ("preplan", True), ("docs", True)):
         pg.select_option("#be-filter", value)
         pg.fill("#sv-where", "")
+        pg.wait_for_function("BldgEdit.state.q === ''")                  # (searched a moment after typing)
         if admins_only and role != "admin":
             pg.wait_for_function("document.querySelector('#be-side').innerText.includes('Type an address')")
         else:
-            pg.wait_for_selector("#be-side .si-row")
+            pg.wait_for_selector("#be-side .si-row, #be-side .pp-row")
         assert pg.is_visible("#sv-pp-csv") is (role == "admin" and value == "preplan")          # the pre-plan export
         if role == "admin":
             shot(pg, f"41-list-{value}")
@@ -118,8 +120,14 @@ def test_the_page_offers_only_what_the_person_may_add(browser, parts, role):
 def test_an_address_with_none_still_has_its_sections(browser, parts, role):
     as_who = None if role == "admin" else VIEWER | {"role": role, "may": role}
     pg = open_page(browser, parts, who=as_who)
-    held = []
-    pg.route("**/api/cad/preplan/docs?where=*", lambda r: held.append(r))
+    held, down = [], []
+
+    def late(r):                                                        # held, then failed (as is any asked later)
+        if down:
+            r.fulfill(status=500, json={"error": "no store"})
+        else:
+            held.append(r)
+    pg.route("**/api/cad/preplan/docs?where=*", late)
     pg.goto(parts.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
     docs = pg.locator("#si-more section[aria-label='Documents']")
     docs.wait_for()
@@ -129,6 +137,7 @@ def test_an_address_with_none_still_has_its_sections(browser, parts, role):
         if held:
             break
         pg.wait_for_timeout(50)
+    down.append(1)
     for r in held:
         r.fulfill(status=500, json={"error": "no store"})                                          # a failed one
     pg.wait_for_function("document.querySelector('#sv-pp-docs').innerText.startsWith('Not loaded')")
@@ -150,10 +159,216 @@ def test_an_old_tabs_link_opens_its_list(browser, parts):
     for old, value in (("notes", "notes"), ("preplan", "preplan")):
         pg.goto(parts.url + "/cad")
         pg.goto(parts.url + f"/cad#search?tab={old}")
-        pg.wait_for_selector("#be-side .si-row")
+        pg.wait_for_selector("#be-side .si-row, #be-side .pp-row")
         assert pg.input_value("#be-filter") == value and pg.evaluate("location.hash") == "#search?tab=site"
     pg.goto(parts.url + "/cad")
     pg.goto(parts.url + f"/cad#search?tab=notes&where={ADDRESS.replace(' ', '+')}")
     pg.wait_for_selector("#si-note-rows .si-row")
     assert pg.errors == [] and mid(100)
+    pg.context.close()
+
+
+# -- the review's six (#1460) -----------------------------------------------------------------------------------------
+
+LINK = f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site"
+TYPED = {"note": ("#si-note-add", "#si-note-form textarea"),
+         "point": ("#sv-pp-add", "#sv-pp-form input[aria-label='Label']"),
+         "document": ("#sv-doc-add", "#sv-pp-docs-form input[aria-label='Title']")}
+
+
+def on_page(pg, url, link=LINK):
+    pg.goto(url + link)
+    pg.wait_for_selector("#si-note-rows .si-row")
+    pg.wait_for_selector("#sv-pp-rows .pp-row")
+    pg.wait_for_selector("#sv-pp-docs .pp-row")
+
+
+def go(pg, hash_):
+    pg.evaluate("(h) => { location.hash = h; }", hash_)
+
+
+@pytest.mark.parametrize("kind", list(TYPED))
+def test_typed_work_survives_every_switch(browser, parts, kind):
+    seed(parts.cad)
+    pg = open_page(browser, parts)
+    on_page(pg, parts.url)
+    add, box = TYPED[kind]
+    pg.click(add)
+    pg.fill(box, "Gas meter")
+
+    def kept(after):
+        pg.wait_for_selector(box, state="visible", timeout=4000)
+        assert pg.input_value(box) == "Gas meter", after
+
+    pg.click("#sv-tabs [data-tab='calls']")
+    pg.click("#sv-tabs [data-tab='site']")
+    kept("the Calls tab")
+    go(pg, "")
+    pg.wait_for_selector("#sv-site", state="hidden")
+    go(pg, "#search")
+    kept("Overview and back")
+    pg.click("#be-side [data-key='edit']")
+    pg.wait_for_selector("#be-side [data-key='f-name']")
+    pg.click("#be-side [data-key='done']")
+    kept("Edit and Done")
+    pg.press("#sv-where", "End")
+    pg.type("#sv-where", " x")
+    pg.wait_for_timeout(600)
+    kept("a character in the search box")
+    call_comes_in(parts)
+    pg.click("#q-pending li >> text=106 Example Ave")
+    pg.wait_for_selector("#sv-site", state="hidden")
+    go(pg, "#search?tab=site")
+    kept("a call clicked in the queue")
+    pg.click("#be-side >> text=‹ List")
+    pg.wait_for_selector(ASKED)
+    assert f"Discard {kind}?" in pg.inner_text(ASKED)
+    if kind == "note":
+        shot(pg, "7-discard")
+    pg.click(f"{ASKED} >> text=Keep editing")
+    kept("Keep editing")
+    pg.click("#be-side >> text=‹ List")
+    pg.click(f"{ASKED} button:text-is('Discard')")
+    pg.wait_for_selector("#be-filter", state="visible")
+    on_page(pg, parts.url)
+    assert not pg.is_visible(box) and pg.errors == []
+    pg.context.close()
+
+
+def test_the_last_buildings_points_never_show_under_the_next(browser, parts):
+    seed(parts.cad)
+    pg = open_page(browser, parts)
+    on_page(pg, parts.url)
+    held = []
+    pg.route("**/api/cad/preplan?where=104*", lambda r: held.append(r))
+    go(pg, "#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_function("document.querySelector('#be-side').innerText.includes('104 Example Ave')")
+    pg.wait_for_function("document.querySelector('#sv-pp-rows').innerText === 'Loading'", timeout=4000)
+    assert pg.locator("#sv-pp-rows .pp-row").count() == 0 and pg.inner_text("#si-pp-n") == ""
+    assert pg.evaluate("BldgEdit.state.map.getSource('pp-points')?.serialize().data.features.length || 0") == 0
+    for r in held:
+        r.continue_()
+    pg.wait_for_function("document.querySelector('#sv-pp-rows').innerText === 'None'")
+    pg.context.close()
+
+
+def loose(cad):
+    """Two points with no page: one with no address, one with an address the map doesn't know."""
+    ids = []
+    for label, n in (("Yard valve", 130), ("Shed panel", 140)):
+        got = cad.preplan.create({"kind": "fdc", "label": label, "lat": lat_of(n), "lon": LON, "operator": "JD"})
+        ids.append(got["point"]["id"])
+    with cad.store.tx() as db:
+        db.execute("UPDATE preplan_points SET addr_label = '', bldg_key = '' WHERE id = ?", (ids[0],))
+        db.execute("UPDATE preplan_points SET addr_label = '9 Nowhere Rd', bldg_key = '9|nowhere rd|' WHERE id = ?", (ids[1],))
+    return ids
+
+
+def test_points_without_a_page_keep_their_menu_and_their_place_on_the_map(browser, parts):
+    seed(parts.cad)
+    ids = loose(parts.cad)
+    pg = open_page(browser, parts)
+    pg.goto(parts.url + "/cad#search?tab=site")
+    pg.select_option("#be-filter", "preplan")
+    for i, n in zip(ids, (130, 140)):
+        row = pg.locator(f"#be-side .pp-row:has([data-key='preplan-{i}'])")
+        row.wait_for(timeout=4000)
+        assert row.locator(".menu-btn, [aria-haspopup]").count() == 1
+        pg.locator(f"#be-side [data-key='preplan-{i}']").click()
+        pg.wait_for_function("(y) => Math.abs(BldgEdit.state.map.getCenter().lat - y) < 1e-5", arg=lat_of(n), timeout=4000)
+        assert pg.input_value("#be-filter") == "preplan"                 # still the list
+    pg.wait_for_function("BldgEdit.state.map.getSource('pp-points')?.serialize().data.features.length === 4", timeout=4000)    # all of them
+    pg.locator(f"#be-side .pp-row:has([data-key='preplan-{ids[0]}']) [aria-haspopup]").click()
+    shot(pg, "5-list-row-menu")
+    pg.click("[role=menu] >> text=Edit")
+    pg.fill("#sv-pp-list-form input[aria-label='Label']", "Yard valve, left")
+    pg.click("#sv-pp-list-form button[type=submit]")
+    pg.wait_for_function("document.querySelector('#be-side').innerText.includes('Yard valve, left')")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_editor_has_a_way_back_to_the_page(browser, parts):
+    seed(parts.cad)
+    pg = open_page(browser, parts)
+    on_page(pg, parts.url)
+    open_editor(pg)
+    shot(pg, "6-done-button")
+    pg.click("#be-side [data-key='done']", timeout=4000)
+    pg.wait_for_selector("#be-side [data-key='edit']")
+    open_editor(pg)
+    pg.fill("[data-key='f-name']", "Sample Annex")
+    pg.click("#be-side [data-key='done']")
+    pg.click(f"{ASKED} >> text=Keep editing")
+    assert pg.input_value("[data-key='f-name']") == "Sample Annex"
+    tap(pg, mid(102))
+    pg.click(f"{ASKED} button:text-is('Discard')")
+    pg.wait_for_function("document.querySelector('#be-side').innerText.includes('102 Example Ave')")
+    pg.wait_for_selector("#be-side [data-key='edit']", timeout=4000)
+    assert pg.locator("#be-side input").count() == 0
+    open_editor(pg)
+    tap(pg, mid(104))                                                    # nothing unsaved: no question
+    pg.wait_for_selector("#be-side [data-key='edit']", timeout=4000)
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_every_list_finds_by_address_name_and_words(browser, parts):
+    seed(parts.cad)
+    parts.act("edit", ref="buildings/7100", name="Sample Hall")
+    pg = open_page(browser, parts)
+    pg.goto(parts.url + "/cad#search?tab=site")
+    for value, own in (("notes", "rear floor"), ("preplan", "side door"), ("docs", "floor one")):
+        pg.select_option("#be-filter", value)
+        for q in ("sample hall", own, ADDRESS, "zzz nothing"):
+            pg.fill("#sv-where", q)
+            pg.wait_for_function("(q) => BldgEdit.state.q === q", arg=q)
+            want = "document.querySelector('#be-side .si-list, #be-side .pp-list')"
+            pg.wait_for_function(f"!{want}" if q == "zzz nothing" else f"!!{want}", timeout=4000)
+            pg.wait_for_function("!document.querySelector('#be-side .loading')")
+            assert "Not an address" not in pg.inner_text("#be-side"), (value, q)
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_add_building_on_every_list_a_failed_lookup_says_so_and_focus_stays(browser, parts):
+    seed(parts.cad)
+    pg = open_page(browser, parts)
+    pg.goto(parts.url + "/cad#search?tab=site")
+    for value in ("notes", "preplan", "docs", "ours"):
+        pg.select_option("#be-filter", value)
+        assert pg.is_visible("#be-add"), value
+    for value in ("preplan", "docs"):
+        pg.select_option("#be-filter", value)
+        button = pg.locator(f"#be-side [data-key^='{value}-']").first
+        button.wait_for(timeout=4000)
+        key = button.get_attribute("data-key")
+        button.focus()
+        pg.evaluate("BldgEdit.redraw()")
+        assert pg.evaluate("document.activeElement.dataset.key") == key
+    pg.route("**/api/cad/buildings/at?*", lambda r: r.abort())
+    pg.fill("#sv-where", "104 Example Ave")
+    pg.press("#sv-where", "Enter")
+    pg.wait_for_selector("#be-side [role=alert]", timeout=4000)
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_lists_own_note_form_is_kept_too(browser, parts):
+    seed(parts.cad)
+    pg = open_page(browser, parts)
+    pg.goto(parts.url + "/cad#search?tab=site")
+    pg.click("#sv-note-add")
+    pg.fill("#sv-note-form textarea", "Gas meter")
+    pg.click("#sv-tabs [data-tab='calls']")
+    pg.click("#sv-tabs [data-tab='site']")
+    pg.select_option("#be-filter", "ours")
+    assert not pg.is_visible("#sv-note-form")                            # the notes list's own
+    pg.select_option("#be-filter", "notes")
+    pg.click("#be-side .si-open >> nth=0")                               # a building's page, and back
+    pg.wait_for_selector("#si-more", state="visible")
+    assert not pg.is_visible("#sv-note-form")
+    pg.click("#be-side >> text=‹ List")
+    pg.wait_for_selector("#sv-note-form textarea", state="visible", timeout=4000)
+    assert pg.input_value("#sv-note-form textarea") == "Gas meter" and pg.errors == []
     pg.context.close()
