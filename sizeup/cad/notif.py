@@ -33,7 +33,8 @@ number shown, the county's number or the asset id, leading zeros aside):
 
 Apply (admins, as every hydrant edit): the hydrant marked out of service with "Notification <number>" as the reason,
 audited in the Settings audit log (section "hydrants", its history) and on the notification's timeline, and linked.
-A linked hydrant keeps its notification open: the county's in service (sizeup/cad/automode.py), an Until
+A linked hydrant keeps its notification open (one the county closed while its Until is ahead stays up until then,
+whatever its hydrants): the county's in service (sizeup/cad/automode.py), an Until
 (Store.expire_until) never close it, a person's Close asks first. Back in service (the event's action, the hydrant's own
 card, or a later "in" notification applied) releases the link; the last one released asks Close, or closes it (auto
 close). Every hydrant card says which notification holds it.
@@ -714,6 +715,8 @@ class Notif:
             inc = self.store.incident(iid)
             if inc["status"] not in ("pending", "active") or self.held(iid):
                 continue
+            if (inc["until_at"] or 0) > self.cad.clock() and self.store.county_held and self.store.county_held(iid):
+                continue                                     # the county's close left it up until its time
             auto = getattr(self.cad, "auto", None)
             if (auto is not None and auto._manual(iid, "close")) or self.store.one(
                     "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND cleared_at IS NULL LIMIT 1", (iid,)):

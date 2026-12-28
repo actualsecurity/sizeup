@@ -2813,9 +2813,9 @@ function sPersonPage(panel, o) {
     access.append(label);
   }
   if (S.data.site_info) {
-    // "Add site information" (sizeup/api/v1/site.py): from the app, for someone who is not a dispatcher or admin
+    // "Add site information" (sizeup/api/v1/site.py): from the app, whatever the person's role
     const [label, box] = sCheck("Add site information", !!o.can_site,
-      "Add points, photos and documents to buildings from the app. Dispatchers and admins already can.");
+      "Add points, photos and documents to buildings from the app");
     box.disabled = !o.can_site && !(o.active && o.email);
     keyed(box, "can-site");
     box.addEventListener("change", () => edit({ can_site: box.checked }, `${who}: ${box.checked ? "can" : "cannot"} add site information`,

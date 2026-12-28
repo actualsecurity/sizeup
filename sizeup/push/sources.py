@@ -175,6 +175,7 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
     rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
     calls_from = float(cad.store.meta_get("quiet_calls_from") or 0)
+    county_closed = cad.sources.county_closed()      # a card kept for a person: nothing new is said of it
     pages = cad.store.page_emergencies([r["id"] for r in rows if not r["emergency"]])   # (the rule notices go by too)
     got_worse = worse.told(cad.store, [r["id"] for r in rows], phone=True)
     for r in rows:
@@ -192,6 +193,10 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         told_only = not (r["source"] in CALL_SOURCES or emergency
                          or (r["created_at"] >= calls_from and not cad.store.notice(r["id"])))
         aid, born = f"dispatch:{r['id']}", float(r["created_at"])
+        kept = r["id"] in county_closed
+        if kept and r["status"] == "queued":
+            continue                                             # left on the queue: its alert stays as it is
+        told_only = told_only or kept
         survivor = _survivor(cad, r["id"]) or _nested_in(cad, r, now)
         if survivor:
             out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}",
@@ -201,6 +206,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         upgraded = float((r["paged"] if paged else r["upgraded"]) or 0) if emergency else 0.0
         if now_is:                                               # (a page heard after it is no second sound)
             upgraded = max(float(r["upgraded"] or 0), now_is["at"])
+        if kept and upgraded <= float(cad.store.incident(r["id"])["accepted_at"] or 0):
+            upgraded, now_is = 0.0, None                         # the accept itself sounds nothing
         late = False if upgraded else _first_seen_late(cad, r, now)
         if late is None:
             continue
@@ -409,6 +416,10 @@ def current(cad, now: float, since: Callable[[str], float] | None = None) -> tup
     error class"): one never stops another."""
     out: list[Alert] = []
     failed = []
+    try:                                # an address reads differently without them: every restart would "change" a call
+        cad.sources.load_streets()
+    except Exception as e:  # noqa: BLE001 - the alerts go either way
+        failed.append(f"streets: {type(e).__name__}")
     for read in READERS:
         try:
             out += read(cad, now, since(read.__name__) if since else now - LOOK_S)

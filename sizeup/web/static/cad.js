@@ -761,6 +761,7 @@ function fillQueueItem(li, inc) {
   if (rel) li.append(rel);
   for (const p of nestedPages(inc.id)) li.append(nestedRow(p));   // a page that may be this call's second copy: "Same call?"
   if (inc.status === "queued") {
+    if (inc.county_closed) li.append(el("div", "qs warn", `County closed ${fmtTime(inc.county_closed)}`));
     if (inc.type_note) li.append(el("div", "qs warn", inc.type_note));
     if (unconfirmed(inc)) li.append(el("div", "qs warn", "Location unconfirmed: pick it on the event"));   // (#176; #278: an instruction, on screen)
     if (otherHeard(inc).length) li.append(el("div", "qs warn", `Also heard: ${otherHeard(inc).map((a) => a.label).join(" · ")}`));
@@ -938,7 +939,7 @@ function renderQueue() {
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
   const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency, i.notice,
-    i.until_at, untilInfo(i)?.text, i.notice_info && i.notice_info.title, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
+    i.until_at, i.county_closed, untilInfo(i)?.text, i.notice_info && i.notice_info.title, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],

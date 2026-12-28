@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS notice_reads (
   kept_at REAL,                           -- when "Keep" was last answered
   closing INTEGER NOT NULL DEFAULT 0,     -- ended while up: sweep() closes it
   told REAL,                              -- another notice said it was over: when (its own comments don't undo it)
-  reopened REAL                           -- a person reopened it: nothing said before then ends it
+  reopened REAL,                          -- a person reopened it: nothing said before then ends it
+  by_county INTEGER NOT NULL DEFAULT 0    -- set_until, or the end, is from the feed's comments (not a person's words)
 );
 """
 
@@ -98,6 +99,7 @@ class Notices:
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
                 self.store.db.executescript(SCHEMA)
+        self.store.clock_keeps = self.county_time          # (Store.expire_until)
 
     # -- reading -----------------------------------------------------------------------------------------------------
 
@@ -167,9 +169,10 @@ class Notices:
                 set_until = row["set_until"] if row else None
                 ours = cur == set_until                    # else a person's Until, or one a person took off
                 closing = row["closing"] if row else 0
+                by_county = row["by_county"] if row else 0
                 if r.ended:
                     if up is not None and ours and not (row and row["ended"]):
-                        closing = 1
+                        closing, by_county = 1, int(fed)
                         self.store._event(db, iid, "system", f"Ended: from {src}", AUTO, at=now)
                 else:
                     closing = 0
@@ -180,13 +183,13 @@ class Notices:
                     if (ours or longer) and (r.until, r.open_ended) != was and (r.until is not None or r.open_ended):
                         if cur != r.until:
                             db.execute("UPDATE incidents SET until_at = ? WHERE id = ?", (r.until, iid))
-                        set_until = r.until
+                        set_until, by_county = r.until, int(fed)
                         said = f"Until {day_time(r.until, now)}" if r.until is not None else "No end time given"
                         self.store._event(db, iid, "system", f"{said}: from {src}", AUTO, at=now)
                 db.execute("INSERT OR REPLACE INTO notice_reads (incident_id, what, tied, until, open_ended, ended, since, "
-                           "said, set_until, kept_by, kept_at, closing, reopened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           "said, set_until, kept_by, kept_at, closing, reopened, by_county) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (iid, *new, set_until, row["kept_by"] if row else "", row["kept_at"] if row else None, closing,
-                            row["reopened"] if row else None))
+                            row["reopened"] if row else None, by_county))
                 db.execute("UPDATE notice_reads SET code = ? WHERE incident_id = ?", (code, iid))
                 if r.ended and (row is None or not row["ended"] or row["said"] != r.said):       # a new end
                     own = up if up is not None and _offline(up) else {"code": code, "what": what}
@@ -210,7 +213,8 @@ class Notices:
                     or not self.cad.own_buildings.same(here, n["bldg_key"]):
                 continue
             db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
-            db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ? WHERE incident_id = ?", (said, iid))
+            db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ?, by_county = ? WHERE incident_id = ?",
+                       (said, int(src.endswith(" comment")), iid))
             self.store._event(db, iid, "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}", AUTO, at=now)
 
     # -- what is up ----------------------------------------------------------------------------------------------------
@@ -271,7 +275,8 @@ class Notices:
         return "", "Notice" if t in BARE and t not in L.notice_choices else L.name("event_types", t)
 
     def why_held(self, iid: int, at: float | None = None) -> str:
-        """Why the county's close leaves it open ("until 18:00", "(no end time given)"), '' when nothing does."""
+        """Why the county's close leaves it open ("until 18:00", "(no end time given)"), '' when nothing does. The one
+        rule for it (automode._hold_reason, Sources._feed_closed)."""
         r = self.up(iid).get(iid)
         if r is None:
             return ""
@@ -341,17 +346,28 @@ class Notices:
 
     def hold(self, iid: int) -> None:
         """Remembered: the feed closed it and it stayed up (sweep lets it go once nothing keeps it)."""
-        if self.store.one("SELECT 1 AS x FROM notice_held WHERE incident_id = ?", (iid,)):
+        if self.held(iid):
             return
         with self.store.tx() as db:
             db.execute("INSERT OR IGNORE INTO notice_held (incident_id, after_event) SELECT ?, COALESCE(MAX(id), 0) "
                        "FROM events", (iid,))
 
+    def held(self, iid: int) -> bool:
+        """The county closed it, or said it would, and it stayed up (hold)."""
+        return self.store.one("SELECT 1 AS x FROM notice_held WHERE incident_id = ?", (iid,)) is not None
+
+    def county_time(self, iid: int) -> bool:
+        """A call begun under PCFD dispatching whose Until is the county's words: no clock closes it (a person does)."""
+        r = self.store.one("SELECT 1 AS x FROM notice_reads r JOIN incidents i ON i.id = r.incident_id WHERE "
+                           "r.incident_id = ? AND r.by_county AND r.set_until IS NOT NULL AND i.until_at = r.set_until", (iid,))
+        return r is not None and self.cad.auto.county_never(iid)
+
     def waits(self, iid: int) -> bool:
-        """This queued one was here while PCFD dispatched (noted now if it does): no time, feed or sweep dismisses it."""
+        """This queued one was here while PCFD dispatched, or began under it (noted now): no time, feed or sweep
+        dismisses it."""
         if self.store.one("SELECT 1 AS x FROM notice_waits WHERE incident_id = ?", (iid,)):
             return True
-        if self.cad.auto.mode() == "60control" or not self.store.notice(iid):
+        if not self.store.notice(iid) or self.cad.auto.mode() == "60control" and not self.cad.auto.county_never(iid):
             return False
         with self.store.tx() as db:
             db.execute("INSERT OR IGNORE INTO notice_waits (incident_id) VALUES (?)", (iid,))
@@ -399,13 +415,21 @@ class Notices:
             "SELECT data FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,))]
         return bool(got) and all(d.get("closed") or (d.get("times") or {}).get("in_service") is not None for d in got)
 
+    def _only_dropped(self, iid: int) -> bool:
+        """The county only stopped listing it (never a close: no hold): no clock closes a call once worked on that."""
+        if self.held(iid) or not self.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'source_reports'"):
+            return False
+        return any(r["gone_at"] is not None or (json.loads(r["data"] or "{}").get("extra") or {}).get("gone")
+                   for r in self.store.q(
+                       "SELECT data, gone_at FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,)))
+
     def sweep(self) -> None:
         """The leader only; reads decide, so a quiet look writes nothing."""
         if not self.store.may_write():
             return
         now = self.cad.clock()
         self._turn(now)
-        for r in self.store.q("SELECT i.id, i.status, i.until_at, r.ended, r.closing, r.set_until, r.what FROM incidents i "
+        for r in self.store.q("SELECT i.id, i.status, i.source, i.until_at, r.ended, r.closing, r.set_until, r.by_county, r.what FROM incidents i "
                               "LEFT JOIN notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
                               "AND (r.incident_id IS NOT NULL OR i.until_at IS NOT NULL)"):
             iid = r["id"]
@@ -420,8 +444,12 @@ class Notices:
                 with self.store.tx() as db:
                     db.execute("UPDATE notice_reads SET closing = 0, ended = 0, told = NULL, reopened = ? "
                                "WHERE incident_id = ?", (now, iid))
+            # the county's words close no call begun under PCFD dispatching (automode.county_never): a person does
+            if (closing and r["by_county"] and r["source"] != "manual" and self.cad.auto.county_never(iid)
+                    or passed and self.county_time(iid)):
+                continue
             # (a call once worked is not closed by its time, Store.expire_until: a notice now, it is, here)
-            if closing or (passed and self.store.was_worked(iid)) or (r["until_at"] is None and self._let_go(iid)):
+            if closing or (passed and self.store.was_worked(iid) and not self._only_dropped(iid)) or (r["until_at"] is None and self._let_go(iid)):
                 self._close(iid)
 
     def _turn(self, now: float) -> None:
@@ -440,6 +468,7 @@ class Notices:
         the feed may never report it again. Not one a person reopened since."""
         held = self.store.one("SELECT after_event AS x FROM notice_held WHERE incident_id = ?", (iid,))
         return (held is not None and self.cad.auto.mode() == "60control" and not self.why_held(iid)
+                and not self.cad.auto.county_never(iid)
                 and self._closed_in_feed(iid)
                 and not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'reopened' AND id > ?",
                                        (iid, held["x"])))

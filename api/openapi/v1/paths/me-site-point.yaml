@@ -2,8 +2,8 @@ put:
   operationId: putMySitePoint
   summary: Add a point
   description: >
-    A Knox box, a stairway, a shutoff and so on, where it is. For dispatchers, admins and a person with the permission
-    "Add site information". The same key always gets the point it made, as it now is, and never makes a second one,
+    A Knox box, a stairway, a shutoff and so on, where it is. Needs the permission "Add site information", whatever the
+    person's role. The same key always gets the point it made, as it now is, and never makes a second one,
     however late the retry. Feature `site_info`.
   parameters:
     - name: key

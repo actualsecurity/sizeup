@@ -309,7 +309,12 @@ def test_a_close_waiting_for_a_unit_still_goes_ahead_when_the_feed_stops_listing
     rig.at(310)
     rig.cad.unit_status(rig.uid("L31"), {"status": "OL", "operator": "Lt. Test"})     # ... kept on by a person since (#1385)
     rig.at(900)
-    rig.change(times={"in_service": T0 + 890})                  # in service, not closed: "close? (still on it: L31)"
+    rig.cad.unit_status(rig.uid("E60"), {"status": "AV", "operator": "Lt. Test"})
+    # The county's in service closes the call now, whoever is on it: a close still waiting for a unit is only one the hub
+    # asked about before that rule
+    rig.cad.auto._step(rig.iid(), "close?", "county", f"{LABEL} in service: close? (still on it: L31)", T0 + 890,
+                       ref=str(T0 + 890), own_event=True)
+    rig.cad.auto.sweep()
     assert rig.inc()["status"] == "active" and rig.here("L31")
     del rig.feed.events["A1"]                                   # then off the county's list
     rig.at(900 + SEEN_EVERY_S + 60)

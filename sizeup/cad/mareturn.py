@@ -177,7 +177,8 @@ class MaReturn:
     def _heard(self, iid: int, source: str, who: str, said: str, at: float, ref: str, sure: bool) -> None:
         """All mutual aid sent back: each time it is said, once. sure: it is this call's; else a person is asked."""
         rel, inc = self.auto.rel, self.store.incident(iid)
-        if inc["status"] not in ("pending", "active") or rel.said_before(iid, ref) or not self.for_us(inc):
+        if inc["status"] not in ("pending", "active") or rel.said_before(iid, ref) or not self.for_us(inc) \
+                or (source == "county" and self.auto.county_never(iid)):
             return
         if sure and self.auto.tracked(iid) and self.surely(inc):
             rel.returned(iid, self.units(iid, at), source, who, said, at, whole=self.whole(inc))

@@ -25,7 +25,8 @@ RELEASE. Each one a step of its own on the timeline, with its source and its und
 CLOSE, COMPLETE, with one undo (_do_close), from stored times on the sources' ticker. Only when every rig that was on the
 call is accounted for and nothing contradicts it; else asked, or nothing:
     mutual aid the last of our units off (by the above or by hand) and none on, assumed ones too, for MA_CLOSE_S
-    our own    at the county's in service (automode._close). When the county never says it: OWN_CLOSE_S after the last
+    our own    at the county's in service (automode._close: at once, everything on it released, whatever else this head
+               says; a mutual aid call too). When the county never says it: OWN_CLOSE_S after the last
                unit was freed by the radio or the feed and after the last transmission on the call, no outside unit on it
     asked      "close?", one click, after the same quiet time, when not sure: an open county report still lists a unit of
                ours with no in-service time; only assumed rigs or a placeholder are left; a person took the last unit off
@@ -283,7 +284,7 @@ class AutoRelease:
     def _unlisted(self, iid: int, r: dict, uid: int, gone: float) -> None:
         """The county took the unit off the list, and it is still off: decided now, once."""
         label = r["label"] or "County feed"
-        if self.auto.tracked(iid) and self.store.incident(iid)["status"] in ("pending", "active") \
+        if self.auto.tracked(iid) and not self.auto.county_never(iid) and self.store.incident(iid)["status"] in ("pending", "active") \
                 and self.auto._best(iid)[2] == r["source"] and self._seen_open(iid):
             here = self._here(iid, uid)
             if here is not None and self.newer(iid, *here, gone) and not self._listed(iid, uid) and not self.store.one(
@@ -521,6 +522,8 @@ class AutoRelease:
     def judge(self, inc: dict, board: tuple | None = None) -> dict | None:
         """What the timer has to do with an open tracked call: {due, off, ma, ask, left}, None: nothing (see the head).
         left: rigs only assumed, or a placeholder, still on it. board: _board() when it was read already."""
+        if self.auto.county_never(inc["id"]):
+            return None
         iid = inc["id"]
         L = self.store.lists
         rows = self.store.q(f"SELECT a.*, {assumed('a')} AS maybe FROM assignments a WHERE a.incident_id = ? ORDER BY a.id", (iid,))
@@ -634,6 +637,10 @@ class AutoRelease:
         except Exception as e:  # noqa: BLE001 - the console is shown whatever this does
             self.auto.log(f"CAD: automatic close: {type(e).__name__}")
             return False
+
+    def settled(self) -> bool:
+        """SETTLE_S of sweeping since a start, a takeover or a stall."""
+        return self._swept is not None and self._swept - self._since >= SETTLE_S
 
     def sweep(self) -> None:
         """Under AutoDispatch's lock, on the sources' ticker and after anything that may change a call."""
