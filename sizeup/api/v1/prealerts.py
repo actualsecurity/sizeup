@@ -147,7 +147,7 @@ def _aircraft(ac: dict) -> dict:
         out["distance"] = f"{dist} NM from HPN"
     if alt == "ground" or isinstance(alt, (int, float)):
         out["altitude"] = "On the ground" if alt == "ground" else f"{int(alt):,} ft"
-    if ac.get("picked"):
+    if ac.get("picked") or ac.get("found") == "pick":          # an intel one; an airport one (alert_aircraft.py)
         out["match"] = "Picked by a person"
     elif ac.get("status") == "probable":
         out["match"] = "Probable: no callsign heard"

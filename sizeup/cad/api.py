@@ -297,6 +297,9 @@ GET  /api/cad/export/prealerts.csv        every ring kept (90 days) with its out
 POST /api/cad/airport-alert/<id>/accept   {operator?}  an airport pre-alert (HPN ATC, #233; the state's airport_alerts;
                                           sizeup/cad/airport_alerts.py) made into a PENDING event: never a dispatch
 POST /api/cad/airport-alert/<id>/dismiss  {operator?, reason?}  ... that is nothing; dispatchers and admins
+POST /api/cad/airport-alert/<id>/aircraft {hex, reject?, operator?}  which aircraft a 60 Control alert is about (#1463,
+                                          sizeup/alert_aircraft.py): one of its candidates or one on ADS-B now;
+                                          reject: not this one, never taken again
 GET  /api/cad/export/airport-alerts.csv   every airport pre-alert kept (90 days), ATC and ADS-B, with its outcome
 POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status suggested from the radio (#37, the state's
                                           status_hints; sizeup/cad/statushints.py): set, with "Status from radio
@@ -570,6 +573,7 @@ PREVIEW_WAV = re.compile(r"/api/cad/audio/([0-9a-f]{20})\.wav")
 SETTINGS = re.compile(r"/api/cad/settings/([a-z_]{1,30})")
 PREALERT = re.compile(r"/api/cad/prealert/(\d{1,9})/dismiss")
 AIRPORT_ALERT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/(accept|dismiss)")
+AIRPORT_AIRCRAFT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/aircraft")          # which aircraft it is (#1463)
 HINT = re.compile(r"/api/cad/hint/(\d{1,9})/(accept|dismiss)")
 OOS_NOTICE = re.compile(r"/api/cad/oos-notice/(\d{1,9})/(service|dismiss)")      # automation refused (sizeup/cad/oos.py)
 INTEL_EVENT = re.compile(r"/api/cad/intel/(\d{1,9})/(dismiss|feedback)")        # radio pre-alerts (sizeup/intel)
@@ -634,6 +638,7 @@ WRITES = (
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
     (PREALERT, "dispatch"),                                                 # a phone pre-alert that is nothing
+    (AIRPORT_AIRCRAFT, "dispatch"),
     (AIRPORT_ALERT, "dispatch"),                                            # an airport pre-alert: an event, or nothing
     (HINT, "dispatch"),                                                     # a status suggested from the radio (#37)
     (OOS_NOTICE, "dispatch"),                                               # an out-of-service unit back in service
@@ -974,6 +979,9 @@ DOES = (
     (DISPATCH_MODE, lambda m, b, o, c: (f"Dispatch mode: {o.get('label') or _clip(b.get('mode'), 20)}", "")),
     (PREALERT, lambda m, b, o, c: (f"Dismissed the phone pre-alert of {_prealert_at(o)}"
                                    + (f": {_clip(b.get('reason'))}" if b.get("reason") else ""), "")),
+    (AIRPORT_AIRCRAFT, lambda m, b, o, c: (
+        f"{'Ruled out an aircraft for' if b.get('reject') else 'Picked the aircraft of'} the airport pre-alert: "
+        f"{_clip(o.get('title'), 80)}", "")),
     (AIRPORT_ALERT, lambda m, b, o, c: (
         f"{'Accepted' if m.group(2) == 'accept' else 'Dismissed'} the airport pre-alert: {_clip(o.get('title'), 80)}"
         + (f" (event {(o.get('incident') or {}).get('number')})" if m.group(2) == "accept" and o.get("incident") else "")
@@ -2061,6 +2069,8 @@ class CadApi:
             return c.streetview_open(body)
         if m := PREALERT.fullmatch(path):
             return c.prealert_dismiss(int(m.group(1)), body)
+        if m := AIRPORT_AIRCRAFT.fullmatch(path):
+            return c.alert_aircraft.pick(int(m.group(1)), body)
         if m := AIRPORT_ALERT.fullmatch(path):
             return c.airport_alert(int(m.group(1)), m.group(2), body)
         if m := HINT.fullmatch(path):

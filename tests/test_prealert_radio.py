@@ -132,6 +132,9 @@ LONG = "alert level one is canceled, alert level one is canceled, " * 2
     ({"alert_level": {"type": "Citation"}}, "the King Air landed without incident", "canceled"),
     ({"aircraft": [{"callsign": "N123SA"}]}, "alert canceled, N123SA has landed", "landed"),
     ({"aircraft": [{"callsign": "N123SA"}]}, "alert canceled, N456CD has landed", "canceled"),
+    # (one only guessed on ADS-B is not the alert's own; one a person picked is, #1463)
+    ({"aircraft": [{"callsign": "N123SA", "found": "fits"}]}, "alert canceled, N123SA has landed", "canceled"),
+    ({"aircraft": [{"callsign": "N123SA", "found": "pick"}]}, "alert canceled, N123SA has landed", "landed"),
     # a row that can't be read whole: by the note
     ({"aircraft": [None], "snippets": None}, "alert canceled, the aircraft landed", "landed"),
     ({"snippets": [None]}, "alert canceled", "canceled"), (None, "alert canceled, the aircraft landed", "landed")])
