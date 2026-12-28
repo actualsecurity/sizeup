@@ -255,6 +255,12 @@ def test_after_many_failures_half_made_programs_and_releases_go_too(tmp_path):
     assert not (tmp_path / "opt" / "builds").exists() and not (tmp_path / "opt" / "releases").exists()
 
 
+def test_a_download_a_network_blocks_for_good_does_not_compile_everything_again_and_again(tmp_path):
+    r, _ = first_start(tmp_path, install_fails=13)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("removing the half-made programs and releases") == 1
+
+
 def test_a_few_failures_keep_the_compiled_programs(tmp_path):
     r, _ = first_start(tmp_path, install_fails=4)
     assert r.returncode == 0 and (tmp_path / "opt" / "builds" / "half").is_dir()
@@ -640,7 +646,9 @@ def test_the_vm_test_checks_the_security_updates():
             return '"false"' if "Automatic-Reboot" in command else '"1"'
 
     vm.assert_system(M())
-    assert "systemctl is-enabled unattended-upgrades.service apt-daily-upgrade.timer" in asked
+    # (asked one at a time: is-enabled with two units is content with either)
+    assert "systemctl is-enabled unattended-upgrades.service" in asked
+    assert "systemctl is-enabled apt-daily-upgrade.timer" in asked
 
 
 def test_every_question_shows_on_the_screen_not_in_the_journal():

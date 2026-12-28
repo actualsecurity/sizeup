@@ -105,11 +105,14 @@ while :; do
   if [ "$failures" -ge 3 ] && [ $((failures % 3)) -eq 0 ] && online && reachable; then
     say "fetching and compiling from scratch"
     rm -rf "$OPT/src" "$OPT/repo.git"
-    # still failing: half-made programs and releases too, but only on a PC where no station has ever run
-    if [ $((failures % 6)) -eq 0 ] && [ ! -e "$STATE_DIR/answered" ] && [ ! -e "$STATE_DIR/done" ]; then
+    # still failing: half-made programs and releases too, but only on a PC where no station has ever run, and once
+    # (a network that blocks one download fails every time: the good programs aren't compiled again and again)
+    if [ "$failures" -ge 6 ] && [ ! -e "$STATE_DIR/cleaned" ] && [ ! -e "$STATE_DIR/answered" ] \
+       && [ ! -e "$STATE_DIR/done" ]; then
       say "removing the half-made programs and releases"
       rm -rf "$OPT/builds" "$OPT/releases"
       rm -f "$OPT/current"
+      : > "$STATE_DIR/cleaned"
     fi
   fi
   delay=$((failures * ${SIZEUP_USB_BACKOFF:-60}))

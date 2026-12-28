@@ -360,7 +360,8 @@ def assert_system(m: Machine) -> None:
     assert '"false"' in m.run("apt-config dump Unattended-Upgrade::Automatic-Reboot")
     m.run("! systemctl is-enabled ssh.service && ! test -x /usr/sbin/sshd")
     # security updates stay on
-    m.run("systemctl is-enabled unattended-upgrades.service apt-daily-upgrade.timer")
+    for unit in ("unattended-upgrades.service", "apt-daily-upgrade.timer"):   # (one at a time: together, either is enough)
+        m.run(f"systemctl is-enabled {unit}")
     assert '"1"' in m.run("apt-config dump APT::Periodic::Unattended-Upgrade")
 
 
