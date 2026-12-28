@@ -550,7 +550,7 @@ def test_the_pre_plan_editor_is_still_seen_by_its_form():
     edit() (gone on cancelEdit) and #464's documents (preplan-docs.js: its upload form and the floor plan's alignment)."""
     pp = (STATIC / "preplan.js").read_text()
     assert 'const f = el("form", "pp-form card");' in pp
-    assert "if (e.host) { e.host.replaceChildren(); show(e.host, false); }" in pp
+    assert "if (e.host && e.host.firstChild === e.form) { e.host.replaceChildren(); show(e.host, false); }" in pp
     docs = STATIC / "preplan-docs.js"
     if docs.exists():                                                       # #464, once merged
         assert docs.read_text().count('el("form", "pp-form card")') >= 1
