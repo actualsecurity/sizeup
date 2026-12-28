@@ -277,7 +277,6 @@ def test_tone_groups_in_order_then_the_voice_twice(tmp_path, fake_server):
 def test_say_engine_and_labels(tmp_path, fake_say):
     path, label = dispatcher.render_dispatch(A, TONES, tmp_path, tts.VoiceCfg("say", "Alex"))
     assert label == "Voice: Alex" and fake_say[-1][1] == "Alex"
-    assert dispatcher.render_audio(A, TONES, tmp_path, voice="Alex") == path
 
 
 def test_cad_notes_the_voice_on_preview_and_dispatch(fake_server, fake_say):

@@ -2761,7 +2761,7 @@ Thumbnails (the Cameras panel, the board) stay snapshots.
 Interchange 9*): measured at the origin, that camera (TA_012) encodes at **1 fps** (4 frames per 4 s
 segment, ~3 KB/s) while a smooth one (TA_006) is 15 fps: the source itself is low-rate (a night /
 low-light setting). The hub now measures each open stream's frame rate from the segments it relays
-(`ts_frames`: PES starts on the video PID; `GET .../stream/status` → `{open, fps, ahead, target_s,
+(`sizeup/hlsseg.py`: the video PES packets; `GET .../stream/status` → `{open, fps, ahead, target_s,
 source_down}`), and the viewer says *Live · low frame rate from the source (~1 fps)* rather than
 pretending. Failed playlists before a success were **origin outages on particular cameras**: idle
 Thruway streams answered their first playlist with the origin's own 504 after 30 s or hung (TA_005,
