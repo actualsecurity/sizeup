@@ -131,9 +131,11 @@ def test_an_alert_level_is_listed_with_what_it_is_about_and_how_it_ended(level):
     w = level
     a = w.radio(20, DECLARE)
     [row] = listed(w.cad)
+    assert row["rev"] == rev_of({k: v for k, v in row.items() if k != "rev"}) and row.pop("dispatched") is False
+    row["rev"] = rev_of({k: v for k, v in row.items() if k != "rev"})          # (the rest of it, below)
     assert row == {"id": f"aircraft:{a['id']}", "source": "airport", "kind": "alert_level", "source_name": "60 Control",
                    "title": "HPN Alert 1 · standby", "about": "Citation · flaps · 5 mi final RWY 16", "at": a["at"],
-                   "status": "open", "incident_id": None, "dispatched": False, "rev": row["rev"]}
+                   "status": "open", "incident_id": None, "rev": row["rev"]}
     assert row["rev"] == rev_of({k: v for k, v in row.items() if k != "rev"})
     w.radio(300, "Engine 99 to 60 Control, we are staged at the gate")
     d = one(w.cad, row["id"])
@@ -235,6 +237,16 @@ def test_a_call_that_is_not_its_own_is_not_named(tower, after, kw):
     cad.airport_alerts.update_id(a["id"], data={"aircraft": [{"callsign": "JBU1234", "type": "A320"}]})
     airport_call(cad, a["at"] + after, **kw)
     assert "near_incident_id" not in listed(cad)[0]
+
+
+def test_an_aircraft_that_is_only_a_guess_rules_no_call_out(tower):
+    cad, say, clock, _kept = tower
+    a = say(1, SMOKE, 0)
+    iid = airport_call(cad, a["at"] + 60, acft_type="Cessna")
+    guess = {"callsign": "JBU1234", "type": "A320", "status": "probable"}
+    for plane, near in ((guess, str(iid)), ({**guess, "picked": True}, None), ({**guess, "status": "identified"}, None)):
+        cad.airport_alerts.update_id(a["id"], data={"aircraft": [plane]})
+        assert listed(cad)[0].get("near_incident_id") == near, plane
 
 
 def test_an_alert_already_called_in_is_named_and_two_that_fit_are_not(tower):

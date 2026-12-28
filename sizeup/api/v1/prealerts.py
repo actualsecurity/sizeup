@@ -100,9 +100,11 @@ def _near(iid, status: str, calls: dict) -> int | None:
 
 
 def _named(d: dict) -> list[list[str]]:
-    """What an airport pre-alert's aircraft are called, each by its callsign and type; the declared type when none is."""
+    """What an airport pre-alert's aircraft are called, each by its callsign and type; the declared type when none is. Not
+    one that is only probable and that nobody picked: a guess rules no call out."""
     planes = [[str(x[k]) for k in ("callsign", "spoken", "type", "model") if x.get(k)]
-              for x in d.get("aircraft") or [] if isinstance(x, dict)]
+              for x in d.get("aircraft") or [] if isinstance(x, dict)
+              and (x.get("status") != "probable" or x.get("picked") or x.get("found") == "pick")]
     said = (d.get("alert_level") or {}).get("type")
     return [p for p in planes if p] or ([[str(said)]] if said else [])
 
