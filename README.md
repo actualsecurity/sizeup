@@ -82,6 +82,12 @@ Litestream, node), known flakes and the PR checklist.
 | [`CLAUDE.md`](CLAUDE.md) | Rules for agents and contributors: tests, definition of done, public-repo rules, git |
 | [`config.example.toml`](config.example.toml) | Every config option, commented |
 
+## License
+
+Not open source: copyright Corey Sabia and contributors, all rights reserved ([LICENSE](LICENSE)). You can read the code
+here; running, copying or changing it needs written permission. Data and libraries from others keep their own terms
+(below).
+
 ## Data sources and licences
 
 Each layer's terms are also in `docs/cloud.md` under its heading and in its provider's module docstring.
