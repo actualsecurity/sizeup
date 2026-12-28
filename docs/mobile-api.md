@@ -2875,6 +2875,27 @@ title, and only the admin changes the role.
 `GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
 treats an id it does not know as a role with no powers beyond a member's, and shows the name.
 
+**Primary unit (#1438).** The unit shown with a person's name. An admin gives each company its rigs in order in
+Settings > Users: the first, then the one used while the first is out of service, and so on (our own units on the boards,
+not chiefs' cars or placeholders; empty until filled in; two companies may share one). A person's unit is the first of
+these that gives one:
+
+1. a chief officer's car: one set for them, else the car their phone is tied to (6.1);
+2. their company's rig: the first on its list that is not out of service (an unmanned one is not: its members are the
+   ones who would man it), the first on the list if all are;
+3. one set for them (any of our units);
+4. any other unit their phone is tied to.
+
+It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
+The app's cached `/api/v1/area` list and `/me/profile` keep the old unit after a rig changes status until the next change.
+One chief's car is set for one active person: setting it for a second is refused with the first one's name; a tie to it
+doesn't block.
+`Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
+write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
+officer's unit as name and number only. #1441 (which rigs are manned) will use it. It gives no permission, location,
+recommendation or status. A unit retired or off the boards is passed over, and is
+used again if restored; a deleted one is taken off every company and everyone.
+
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are

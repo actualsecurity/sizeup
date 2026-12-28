@@ -27,6 +27,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
+from sizeup.cad import profiles as member_profiles
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
 from sizeup.cad.alarms import Alarms
@@ -904,7 +905,11 @@ class Cad:
 
     def _users_rev(self) -> str:
         """Settings > Users as a short hash: the page asks whoami again only when it moves (a role changed, #137)."""
-        rows = self.store.q("SELECT id, name, role, active, email, callsign FROM operators ORDER BY id")
+        rows = self.store.q("SELECT id, name, role, active, email, callsign, company, rank, quals, primary_unit, rig_unit "
+                            "FROM operators ORDER BY id")
+        if self.profiles:          # (their company's rig moves with its status, #1438: the profile menu's line)
+            units = member_profiles.primary_units(self.store, self.settings.profile_lists()["companies"])
+            rows = [*rows, sorted(units.items())]
         return hashlib.sha1(json.dumps(rows, separators=(",", ":"), default=str).encode()).hexdigest()[:12]
 
     def prealert_state(self, now: float | None = None) -> dict | None:
