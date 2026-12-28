@@ -329,7 +329,7 @@ class Voice:
         nb = len(buf) // BLOCK
         if nb:
             blocks = buf[:nb * BLOCK].reshape(nb, BLOCK)
-            e, tonal, self._prev = block_levels(blocks, self._prev)
+            e, tonal, self._prev = self._levels(blocks)
             peak = np.abs(blocks)
         ramp = np.arange(1, BLOCK + 1) / BLOCK
         out = np.empty((nb + 1) * BLOCK)
@@ -349,6 +349,9 @@ class Voice:
             if k > 0:
                 g[m:m + k] = np.minimum(g[m:m + k], cap + (g[m:m + k] - cap) * np.arange(1, k + 1) / k)
         return g
+
+    def _levels(self, blocks: np.ndarray) -> tuple:
+        return block_levels(blocks, self._prev)
 
     def _step(self, e: float, tonal: bool, over: int = 0, peak: float = 0.0) -> None:
         """One 20 ms block heard (over: its samples over ESCAPE_LEVEL; peak: its largest, before the gain): counted,
@@ -551,8 +554,10 @@ class GainBook:
             try:
                 with open(path) as f:
                     got = json.load(f)
-                self._h = {str(k): {str(c): [float(e[0]), float(e[1]), float(e[2])] for c, e in v.items()}
-                           for k, v in got.items() if isinstance(v, dict)}
+                h = {str(k): {str(c): [float(e[0]), float(e[1]), float(e[2])] for c, e in v.items()}
+                     for k, v in got.items() if isinstance(v, dict)}
+                # (a clip whose numbers are none would leave its channel without live audio until it is forgotten)
+                self._h = {k: {c: e for c, e in v.items() if np.isfinite(e).all()} for k, v in h.items()}
             except Exception:  # noqa: BLE001 - none yet or unreadable: the defaults
                 self._h = {}
 

@@ -1259,6 +1259,7 @@ class StationLink:
             except HubError as e:
                 self._fail(e)
                 self._stop.wait(backoff.fail(e))
+            self.live_lane.flush_log()          # (the live lane's own lines, off its thread)
             wait = LIVE_REFRESH_S if talking or paging else STATUS_S
             if livelane.CAP in self.hub_caps:
                 wait = min(wait, livelane.POLL_S)       # (#986) the first listener's live_want within one post

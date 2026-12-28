@@ -288,7 +288,7 @@ class LiveLane:
         self._spell: dict | None = None           # the slow spell now: {at, posts, longest, refused, cut}
         self._tally: dict = {"refused": {}, "slow": 0, "longest": 0.0, "never": 0}      # since hour() was last asked
         self._late_said = 0
-        self._notes: list[tuple[str, str]] = []   # lines made under the lock, said outside it (_flush)
+        self._notes: deque = deque(maxlen=64)   # lines made under the lock, written by flush_log()
         self._said: dict[str, list] = {}          # kind -> [window start, lines, not said]
         self.last_refusal = ""          # why admit() last said no (the capture's "live wanted, no stream" line)
 
@@ -348,8 +348,6 @@ class LiveLane:
         self._drop(s, "cut", len(s.q))
         s.q.clear()
         self.counts["cut"] += 1
-        if self._spell is not None:
-            self._spell["cut"] += 1
 
     def _easing(self) -> bool:
         """After one slow POST: no new phones' stream. It runs out SLOW_AGAIN_S after the last slow POST (a link whose
@@ -652,6 +650,7 @@ class LiveLane:
         if body is None:
             return False
         n = sum(len(s["chunks"]) for s in body["streams"])
+        cut0 = self.counts["cut"]
         self._inflight = began = self.clock()
         self._idle.clear()
         try:
@@ -661,10 +660,10 @@ class LiveLane:
             self._inflight = None
             self._idle.set()
             self._slow = took > SLOW_POST_S
-            self._after_post(body, began, False)
             if getattr(e, "status", None) != 404:
                 with self._lock:
                     self._posted(took, True)
+            self._after_post(body, began, took, False, cut0)
             self.counts["failed"] += n
             self.counts["post_errors"] += 1
             if getattr(e, "status", None) == 404:
@@ -675,9 +674,9 @@ class LiveLane:
         self._inflight = None
         self._idle.set()
         self._slow = took > SLOW_POST_S
-        self._after_post(body, began, True)
         with self._lock:
             self._posted(took, False)
+        self._after_post(body, began, took, True, cut0)
         self.last_post_s = took
         self.counts["posts"] += 1
         self.counts["sent"] += n
@@ -698,11 +697,11 @@ class LiveLane:
             self.on_answer(r)
         return True
 
-    def _after_post(self, body: dict, began: float, answered: bool) -> None:
-        """A POST is over: what it says of the uplink (a slow spell), what each stream had of it, and on_first_post for each
+    def _after_post(self, body: dict, began: float, took: float, answered: bool, cut0: int) -> None:
+        """A POST is over, and the lane has judged it (_posted): what it says of the uplink (a slow spell), what each stream had of it, and on_first_post for each
         stream whose first chunks it carried (outside the lock)."""
         now, before, first = self.clock(), self._post_end, []
-        self._post_end, took = now, now - began
+        self._post_end = began + took
         with self._lock:
             self._tally["longest"] = max(self._tally["longest"], took)
             if not answered or took > SLOW_POST_S:
@@ -710,9 +709,9 @@ class LiveLane:
                 sp = self._spell
                 if sp is None:
                     kb = sum(len(c["data"]) for s in body["streams"] for c in s["chunks"]) / 1024
-                    self._spell = sp = {"at": began, "posts": 0, "longest": 0.0, "refused": 0, "cut": 0, "say":
-                                        f"a POST {'took' if answered else 'failed after'} {took:.1f} s ({kb:.0f} KB of audio), "
-                                        f"{self._up()} up"}
+                    self._spell = sp = {"at": began, "posts": 0, "longest": 0.0, "refused": 0, "cut0": cut0, "say":
+                                        f"a POST {'took' if answered else 'failed after'} {took:.1f} s ({kb:.0f} KB of audio, "
+                                        f"{len(body['streams'])} streams)"}
                 sp["posts"] += 1
                 sp["longest"] = max(sp["longest"], took)
             for doc in body["streams"]:
@@ -728,7 +727,7 @@ class LiveLane:
         hook = self.on_first_post
         for sid, waited in first if hook is not None else ():
             try:
-                hook(sid, waited, now - began, None if before is None else began - before, answered)
+                hook(sid, waited, took, None if before is None else began - before, answered)
             except Exception:  # noqa: BLE001 - a log line is never in the way
                 pass
 
@@ -787,8 +786,8 @@ class LiveLane:
                 elif not self._shut[False][0] and not (phones and self._shut[True][0]):
                     self._spell = None
                     self._notes.append(("over", f"slow uplink over after {now - sp['at']:.1f} s: {sp['posts']} slow or failed "
-                                        f"POSTs, the longest {sp['longest']:.1f} s; {sp['refused']} refused, {sp['cut']} cut"))
-        self._flush()
+                                        f"POSTs, the longest {sp['longest']:.1f} s; {sp['refused']} refused, "
+                                        f"{self.counts['cut'] - sp['cut0']} cut"))
 
     def _never_took(self, s: _S) -> None:
         """(lock held) A stream is let go: said if it had audio and no POST ever took any."""
@@ -800,10 +799,10 @@ class LiveLane:
         self._notes.append(("never", f"a stream let in never went live: its chunks were all dropped ({gone}); {phones}; "
                                      f"{self._up()} up"))
 
-    def _flush(self) -> None:
-        """The lines made under the lock."""
+    def flush_log(self) -> None:
+        """The lines made meanwhile, written (the station's state thread: a log that stalls never holds up a POST)."""
         with self._lock:
-            notes, self._notes = self._notes, []
+            notes, self._notes = self._notes, deque(maxlen=64)
         t = self.clock()
         for kind, text in notes:
             w = self._said.get(kind)

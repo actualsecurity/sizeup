@@ -178,11 +178,18 @@ EXPECT_DB = 10.0                # a block this far under what the seed expects d
 UNSURE_N = 75                   # ... until there are this many (1.5 s): a quiet talker after all
 UNDER_DB = 0.7                  # aimed this far under the clip: a gain not sure yet clips on the loud side only
 EARLY_S, EARLY_DB_S, DOWN_DB_S = 1.0, 12.0, 30.0
-AIM_BLOCKS = 5                  # the mix is made again every 0.1 s
+# a talker louder than the seed expects, for sure (nothing before the speech is that loud): LOUD_N blocks at least LOUD_OVER
+# dB and the talkgroup's spread over the level expected. Their own level, less LOUD_LESS (they are the loudest of the
+# speech), is then the least the measure says, the seed is worth no more than the difference, and the gain comes down at
+# LOUD_DB_S while over LOUD_DB off
+LOUD_OVER, LOUD_N, LOUD_LESS, LOUD_DB, LOUD_DB_S = 8.0, 4, 3.0, 2.0, 200.0
+AIM_BLOCKS = 2                  # the mix is made again every 40 ms
 LEARN_S = 0.5                   # a clip with less speech than this teaches nothing
-# what of a start left out counts as nothing said (quiet_s, #1494): under ANNOUNCE_S of it over VOICE_DBFS, and over this
-# far under the speech that followed (the clip has one gain: a talker too faint for VOICE_DBFS is speech in it)
-QUIET_UNDER_DB = 20.0
+# (quiet_s, #1494) a start left out is quiet only when it is near digital silence: at most QUIET_MAX_S of it over QUIET_DBFS
+# (a push-to-talk click). An absolute level, 30 dB under the faintest block that counts as voice, so it needs no guess at
+# the speech: whatever gain the clip gets (+22 dB is usual, +37 the most seen) nothing under it is heard. In doubt (an open
+# microphone's noise) nothing is said and the clip plays
+QUIET_DBFS, QUIET_MAX_S = -75.0, 0.04
 LATE_S = 1.5                    # a stream whose first audio goes this late is said, with why (LATE_WHY)
 DELAYS_MAX = 2000               # the hourly line's live delay: at most this many streams of the hour (the newest)
 LATE_LOG_S = 60.0               # ... at most a line this often per reason, the rest counted into the next
@@ -270,17 +277,23 @@ class P25Voice(Voice):
                       offset_db), worth more with every block of it: off by about sqrt(LEVEL_VAR / n) dB after n
 
     prime() measures the audio held anyway until the stream was announced (nothing waits for it), so its first sample
-    has a measured gain. From there the gain follows the mix: for the first EARLY_S of speech up at EARLY_DB_S and down at DOWN_DB_S at most (too loud
-    is what clips), then DRIFT_DB_S (1 dB/s)."""
+    has a measured gain. From there the gain follows the mix: for the first EARLY_S of speech up at EARLY_DB_S and down at DOWN_DB_S at most, then
+    DRIFT_DB_S (1 dB/s). A talker much louder than the seed expects comes down at once, whenever that shows (LOUD_*:
+    80 ms of speech); up is always slow."""
 
     def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
         super().__init__(False, gain, offset_db)
-        self.k = LEVEL_VAR / max(float(spread_db), 1.0) ** 2     # the speech blocks at which the two weigh the same
+        self.spread_db = max(float(spread_db), 1.0)
+        self.k = LEVEL_VAR / self.spread_db ** 2     # the speech blocks at which the two weigh the same
         self._aim = self.seed_db
+        self._loud = False                      # louder than the seed expects, for sure
         self._ahead = 0                         # blocks prime() counted, still to be played
 
     def band(self, x: np.ndarray) -> np.ndarray:
         return x
+
+    def _levels(self, blocks: np.ndarray) -> tuple:
+        return np.sqrt((blocks ** 2).mean(axis=1)), np.zeros(len(blocks), bool), None     # (no tone is told apart here)
 
     def prime(self, x: np.ndarray) -> None:
         """The stream's first samples (float), measured before any of them is played."""
@@ -317,19 +330,29 @@ class P25Voice(Voice):
         low = TARGET_DB + self.offset_db - self.seed_db - EXPECT_DB
         self._speech_n = n = max(int(self._n[max(a, int((low - LEVEL_LO) * 2)):].sum()), n - UNSURE_N)
         d = TARGET_DB - level + self.offset_db - self.seed_db
-        g = self.seed_db + (n / (n + self.k) * d if n else 0.0) - UNDER_DB
+        k = self.k
+        b = int((low + EXPECT_DB + LOUD_OVER + self.spread_db - LEVEL_LO) * 2)
+        m = int(self._n[b:].sum())
+        if m >= LOUD_N:
+            d = min(d, TARGET_DB + self.offset_db - self.seed_db - 10 * math.log10(self._e2[b:].sum() / m) + LOUD_LESS)
+        self._loud = m >= LOUD_N and d < -LOUD_OVER / 2
+        if self._loud:
+            n, k = max(n, m), min(k, LEVEL_VAR / d ** 2)
+        g = self.seed_db + (n / (n + k) * d if n else 0.0) - UNDER_DB
         return float(min(max(g, GAIN_DB[0]), GAIN_DB[1]))
 
     def _step(self, e: float, tonal: bool, over: int = 0, peak: float = 0.0) -> None:
         self._g0 = self._g1
         self._blocks_in += 1
-        if self._ahead:
+        if self._ahead:                         # (prime() counted it: nothing new to measure)
             self._ahead -= 1
         else:
             self._count(e)
-        if self._blocks_in % AIM_BLOCKS == 0:
-            self._aim = self._mix()
+            if self._blocks_in % AIM_BLOCKS == 0:
+                self._aim = self._mix()
         up, down = (EARLY_DB_S, DOWN_DB_S) if self._speech_n < EARLY_S * 50 else (DRIFT_DB_S, DRIFT_DB_S)
+        if self._loud and self.gain_db > self._aim + LOUD_DB:
+            down = LOUD_DB_S
         self.gain_db += min(max(self._aim - self.gain_db, -down * BLOCK_S), up * BLOCK_S)
         self._g1 = 10 ** (self.gain_db / 20)
 
@@ -420,6 +443,7 @@ class LiveP25:
         self._written: tuple[dict, float] | None = None
         self._since: dict[tuple[str, int], float] = {}     # (monotonic) since when the wanted file lists a talkgroup
         self._posting: dict[str, tuple] = {}    # sid -> (s late, its parts, wanted s): its first POST still to come
+        self._notes: list[str] = []             # lines made under the lock, written by the want thread (_flush_notes)
         self._late_log: dict[str, list] = {}    # LATE_WHY key -> [(monotonic) last line, not said since]
         self._report_at = 0.0
         self._reported: dict = {}
@@ -545,6 +569,7 @@ class LiveP25:
             for sid in self._closed:
                 self._sink_end(sid, {"outcome": "lost", "clips": []})
             self._closed.clear()
+        self._flush_notes()
         self._written = None
         try:
             write_want(self.dir, {}, self.clock())
@@ -604,6 +629,7 @@ class LiveP25:
         """The want thread's turn: the wanted file, the streams gone quiet, the closed ones held too long, the hour."""
         self.write_wanted()
         self.sweep()
+        self._flush_notes()
         if self.mono() >= self._report_at:
             self._report_at = self.mono() + REPORT_S
             self.report()
@@ -737,15 +763,10 @@ class LiveP25:
         np.add.at(st.dropped, *_level_bins(x))
 
     @staticmethod
-    def _was_quiet(st: _St, held: list) -> bool:
-        """Nothing was said in what was left out of the start (QUIET_UNDER_DB), judged by the speech now held."""
-        if st.dropped is None:
-            return True                              # (nothing left out)
-        k, n = _level_bins(np.concatenate([x for _o, x in held]))
-        voice = int((VOICE_DBFS - LEVEL_LO) * 2)
-        loud = 10 ** ((k[k >= voice] / 2 + LEVEL_LO) / 10)
-        limit = voice if not len(loud) else min(voice, int((10 * np.log10(loud.mean()) - QUIET_UNDER_DB - LEVEL_LO) * 2))
-        return float(st.dropped[max(0, limit):].sum()) < ANNOUNCE_S * st.start.rate
+    def _was_quiet(st: _St) -> bool:
+        """What was left out of the start (or nothing was) is near digital silence, but for a click."""
+        over = 0.0 if st.dropped is None else float(st.dropped[int((QUIET_DBFS - LEVEL_LO) * 2):].sum())
+        return over <= QUIET_MAX_S * st.start.rate
 
     def _announce(self, st: _St) -> None:
         held, st.held = st.held, []
@@ -757,7 +778,7 @@ class LiveP25:
         meta = {"sid": st.sid, "kind": "p25", "key": st.key, "source": st.key, "system": st.system,
                 "channel": str(self.label(st.system, d.tg) or f"TG {d.tg}")[:60], "talkgroup": d.tg,
                 "start": round(st.t_start, 3), "provisional": False, "emergency": bool(d.emergency)}
-        quiet = self._was_quiet(st, held)
+        quiet = self._was_quiet(st)
         skip = held[0][0]                            # (every sample before it looked at, or it says nothing)
         if skip > 0 and quiet and st.whole and st.sid == d.sid and st.dropped is not None and st.dropped.sum() == skip:
             meta["quiet_s"] = round(skip / d.rate, 3)
@@ -851,7 +872,14 @@ class LiveP25:
             m[1] += 1
             return
         more, self._late_log[key] = m[1] if m is not None else 0, [now, 0]
-        self.log(f"p25 live: {text}" + (f" (+{more} more since the last line)" if more else ""))
+        self._notes.append(f"p25 live: {text}" + (f" (+{more} more since the last line)" if more else ""))
+
+    def _flush_notes(self) -> None:
+        """The want thread's: a log that stalls holds up neither the reader nor the lane."""
+        with self._lock:
+            notes, self._notes = self._notes, []
+        for x in notes:
+            self.log(x)
 
     def _send(self, st: _St, offset: int, pcm: np.ndarray) -> None:
         rate = st.start.rate
