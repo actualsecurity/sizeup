@@ -63,7 +63,7 @@ properties:
     required: [add, change_any, admin_only]
     properties:
       add: {type: boolean, description: "Show the add buttons."}
-      change_any: {type: boolean, description: "A dispatcher or admin: what others added too."}
+      change_any: {type: boolean, description: "A dispatcher or admin who may add: what others added too."}
       admin_only: {type: boolean, description: "An admin: may mark a document admin-only."}
   failed:
     type: array

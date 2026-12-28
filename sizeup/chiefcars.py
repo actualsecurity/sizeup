@@ -10,8 +10,8 @@ has said yes to sharing their location on the phone that answered:
 The answer is saved and answered first (sizeup/responders.py). The writes happen here, afterwards, on the responders'
 thread of the leader (turn()), with the CAD's own writes (Store.assign, Store.set_unit_status) as by=APP. hub.sqlite
 keeps what became of each answer (responder_units), so that a retry, a handover or a second look writes nothing again;
-cad.sqlite keeps the mark of what only the app put on (app_units). The hub's database is never read or written while the
-CAD's lock is held.
+cad.sqlite keeps the mark of what only the app put on (app_units). No transaction of the hub's database
+begins under the CAD's lock, and the CAD's lock is never taken inside one.
 
     turn()                       one look: take off, then put on
     my_unit(person, incident)    ResponseList / ResponseResult `my_unit`, or None
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 
 from sizeup import responders as R
 from sizeup.cad import rigs as rig
@@ -204,30 +205,47 @@ class ChiefCars:
             name = self._name(r["person"])
             operator, why = f"{name} · app answer", f"App answer changed, {name}"
             code = CANCELLED if CANCELLED in self.store.lists.status_ids else self.store.lists.status_for("free")
+            # kept first: stopped between the two databases, a take-off of ours is not read as a person's. Never under
+            # the store's lock: whoever holds the hub's database may be waiting for that one
+            undo = self._took(r)
+            done = False
             with self.store.lock:                          # (nothing confirms it between the look and the write)
-                if not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND a.cleared_at IS NULL AND "
-                                      f"{app_only('a')}", (r["aid"],)):
-                    continue
-                # kept first: stopped between the two databases, a take-off of ours is not read as a person's
-                self._took(r)
-                if not self.store.app_undo(r["aid"], operator, why):
-                    try:
-                        self.store.set_unit_status(r["uid"], code, operator, why=why, by=APP,
-                                                   cause=oos_cause(APP, f"app answer from {name}", "free",
-                                                                   incident_id=r["iid"]))
-                    except OosLocked:
-                        continue
-                self._give_back(r["iid"], r["uid"], operator)
+                if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND a.cleared_at IS NULL AND "
+                                  f"{app_only('a')}", (r["aid"],)):
+                    done = self.store.app_undo(r["aid"], operator, why)
+                    if not done:
+                        try:
+                            self.store.set_unit_status(r["uid"], code, operator, why=why, by=APP,
+                                                       cause=oos_cause(APP, f"app answer from {name}", "free",
+                                                                       incident_id=r["iid"]))
+                            done = True
+                        except OosLocked:
+                            pass
+                    if done:
+                        self._give_back(r["iid"], r["uid"], operator)
+            if not done:
+                undo()
+                continue
             self.cad.auto.recheck_close([r["iid"]])        # as the board's own take-off
             self.cad.radiolog.units_soon(r["iid"])
 
-    def _took(self, r: dict) -> None:
+    def _took(self, r: dict) -> Callable[[], None]:
+        """Written down as the app's own take-off; the returned call takes that back, for one that didn't happen."""
         with self.responders._tx() as db:
             db.execute(TABLE)
+            fresh = [x[0] for x in db.execute("SELECT rowid FROM responder_units WHERE aid = ? AND took = 0", (r["aid"],))]
+            added = None
             if not db.execute("UPDATE responder_units SET took = 1 WHERE aid = ?", (r["aid"],)).rowcount:
-                db.execute("INSERT OR REPLACE INTO responder_units (change, person, received, card, unit, state, why, "
-                           "aid, rs, took, at) VALUES (0, ?, ?, ?, ?, 'off', '', ?, 0, 1, ?)",
-                           (r["person"], r["added_at"], r["iid"], r["uid"], r["aid"], self.cad.clock()))
+                added = db.execute("INSERT OR REPLACE INTO responder_units (change, person, received, card, unit, state, "
+                                   "why, aid, rs, took, at) VALUES (0, ?, ?, ?, ?, 'off', '', ?, 0, 1, ?)",
+                                   (r["person"], r["added_at"], r["iid"], r["uid"], r["aid"], self.cad.clock())).lastrowid
+
+        def undo():
+            with self.responders._tx() as db:
+                db.executemany("UPDATE responder_units SET took = 0 WHERE rowid = ?", [(x,) for x in fresh])
+                if added is not None:
+                    db.execute("DELETE FROM responder_units WHERE rowid = ?", (added,))
+        return undo
 
     def _held(self, iid: int, person: str, uid: int, ties: dict) -> bool:
         """Somebody else's standing answer asks for this unit too."""

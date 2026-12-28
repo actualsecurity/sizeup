@@ -146,7 +146,9 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
     closed     the feed closed an event (its in-service or cleared time): a queued incident only that event made, and
                nobody touched, is dismissed; any other gets the timeline line. A page's own card still queued for that
                call moves onto it and is dismissed (#365, _sweepable): untouched, no "possibly the same" note on
-               another open incident, and its page matched again now takes this incident, for the same call
+               another open incident, and its page matched again now takes this incident, for the same call. In 60 Control
+               mode it also closes a tracked call and releases everything on it (sizeup/cad/automode.py "close"); a report
+               closed only because it dropped off the list (extra "gone") is not the county's close
     stale      the station sends the ids still in each feed's snapshot ("source_seen"): an open report the feed no
                longer lists is noted once on its incident and flagged in Settings > Station > Health; a 60 Control call
                with no live run still listed asks "close?" (automode.on_gone)
@@ -211,11 +213,11 @@ from typing import Callable
 
 from sizeup.logerr import kind as errkind
 from sizeup.cad import worse as worse_mod
-from sizeup.cad import feedtypes, pagematch, pagenest, runcards
+from sizeup.cad import feedtypes, pagematch, pagenest, pagerequests, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError, assumed
-from sizeup.dispatch import SUFFIX, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import SUFFIX, _after_opening, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup.incidents import SPLIT_PAGE_S
 from sizeup import addrunit
@@ -301,10 +303,15 @@ CREATE TABLE IF NOT EXISTS source_reports (
   merged_into TEXT NOT NULL DEFAULT '', -- the feed merged this event into that one (its aliases): retired, ignored after
   gone_at REAL,                         -- the feed's snapshot stopped listing it while it was open here (source_seen)
   seen_at REAL,                         -- the station's seen_at of the snapshot applied last: an older one is ignored
+  over_at REAL,                         -- the newest seen_at of a snapshot applied that had the event over (closed)
   PRIMARY KEY (source, ref)
 );
 CREATE INDEX IF NOT EXISTS source_reports_incident ON source_reports(incident_id);
 CREATE INDEX IF NOT EXISTS source_reports_paged ON source_reports(first_seen) WHERE source = 'paging';  -- (call_pages)
+CREATE TABLE IF NOT EXISTS kept_cards (       -- queued cards the county's close never takes off (_keep_card)
+  incident_id INTEGER PRIMARY KEY,
+  county_closed REAL                    -- when the county closed it (NULL: not closed: live, or only off its list)
+);
 CREATE TABLE IF NOT EXISTS manual_edits (     -- a person set this field: a feed only notes its own (#297)
   incident_id INTEGER NOT NULL,
   field TEXT NOT NULL,                  -- type | location | pin
@@ -357,7 +364,8 @@ TIME_WORDS = {"dispatched": "dispatched", "responding": "responding", "on_locati
 ABBR = {"street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr", "lane": "ln", "place": "pl",
         "court": "ct", "boulevard": "blvd", "terrace": "ter", "parkway": "pkwy", "highway": "hwy", "route": "rt",
         "north": "n", "south": "s", "east": "e", "west": "w", "saint": "st", "mount": "mt", "circle": "cir"}
-SUFFIXES = {"st", "ave", "rd", "dr", "ln", "pl", "ct", "blvd", "ter", "pkwy", "hwy", "cir", "way", "sq", "plz"}
+SUFFIXES = {"st", "ave", "rd", "dr", "ln", "pl", "ct", "blvd", "ter", "pkwy", "hwy", "cir", "way", "sq", "plz", "lndg"}
+LANDING = ("landing", "ldg")        # "lndg", a street's suffix only as its last word ("Sample Landing Rd" is a Road)
 DIRECTIONS = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
 NOISE = {"the", "of"}
 INTERSECTION = re.compile(r"\s(?:&|and|/|at)\s|&|/", re.I)
@@ -536,6 +544,8 @@ def _street(s: str) -> tuple[str, frozenset, str, frozenset, frozenset]:
         num = raw.pop(0) if raw and re.fullmatch(r"\d+[a-z]?", raw[0]) else ""
     raw = _strip_town(raw)[0]
     words = [ABBR.get(w, w) for w in raw]
+    if len(words) >= 2 and words[-1] in LANDING:
+        words[-1] = "lndg"
     if len(raw) >= 2 and raw[0] in ("st", "saint") and words[1] not in SUFFIXES:
         words[0] = "saint"                                 # "St Marys Pl": Saint, part of the name
     cut = next((i for i, w in enumerate(words) if w in SUFFIXES
@@ -1795,6 +1805,17 @@ def cross_town_place(a: str, b: str, town_a: str = "", town_b: str = "") -> str:
     return "same" if town_a and town_b and len(one) == 1 else "near"
 
 
+def county_ended(data: dict) -> bool:
+    """The county closed it: over, and not merely dropped off the list (extra "gone", no in-service time)."""
+    return _is_over(data) and ((data.get("times") or {}).get("in_service") is not None
+                               or not (data.get("extra") or {}).get("gone"))
+
+
+def _is_over(data: dict) -> bool:
+    """A report of an event not live in its feed any more: closed, or with an in-service time."""
+    return bool(data.get("closed")) or (data.get("times") or {}).get("in_service") is not None
+
+
 def _runs(extra: dict) -> list[str]:
     """'GROUP run' for each run number a report's extra names."""
     r = extra.get("run_numbers") if isinstance(extra, dict) else None
@@ -1826,6 +1847,8 @@ class Sources:
         # those three strings (the type's and subtype's names), by design: the ntfy pre-alert (sizeup/cad/feedping.py)
         # carries type and address only
         self.on_new_feed: Callable[[str, str, str], None] | None = None
+        # keeps_card(iid, data): is a queued card whose county event is over kept for a person (AutoDispatch.keep_card)
+        self.keeps_card: Callable[[int, dict], bool] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._backfill_thread: threading.Thread | None = None
@@ -1834,6 +1857,7 @@ class Sources:
             self.store.db.executescript(feedtypes.SCHEMA)
             for table, col in (("source_health", "received REAL"), ("source_reports", "gone_at REAL"),
                                ("source_reports", "seen_at REAL"),
+                               ("source_reports", "over_at REAL"),
                                ("source_health", "bad_since REAL"), ("source_health", "ok_since REAL"),
                                ("source_health", "held_state TEXT"), ("source_health", "held_reason TEXT"),
                                ("source_health", "ok_at REAL"), ("source_health", "stopped INTEGER"),
@@ -1853,7 +1877,7 @@ class Sources:
             self._note_acting()
         except Exception:  # noqa: BLE001 - only the log's starting point
             pass
-        self._streets_loaded = False
+        self._streets_loaded, self._streets_lock = False, threading.Lock()
         self._common: tuple[tuple | None, object] = (None, None)
         self._towns()
 
@@ -1924,6 +1948,21 @@ class Sources:
             f.update(lat=g["lat"], lon=g["lon"], geo_label=g["geo_label"])
         return f
 
+    def load_streets(self) -> None:
+        """The gazetteer's streets, once. What an alert may say of an address (alert_location) differs with and without
+        them, so the push looks only after this (sizeup/push/sources.py current)."""
+        src = getattr(self.cad, "street_source", None)
+        if src is None or self._streets_loaded:
+            return
+        with self._streets_lock:         # (its own: whoever asks may hold the store's)
+            if self._streets_loaded:
+                return
+            try:
+                set_streets(src(), getattr(self.cad, "ground_source", None))
+            except Exception as e:  # noqa: BLE001 - no street list: no snapping, matching goes on
+                self.log(f"incident sources: street list: {type(e).__name__}")
+            self._streets_loaded = True
+
     def _towns(self) -> None:
         """The known towns from the lists, again whenever Settings > Lists replaced them."""
         L = self.cad.lists
@@ -1934,13 +1973,7 @@ class Sources:
             except (AttributeError, TypeError):
                 set_apparatus(())
             self._towns_for = L
-        src = getattr(self.cad, "street_source", None)
-        if src is not None and not self._streets_loaded:     # the gazetteer's streets, once (snap_street)
-            self._streets_loaded = True
-            try:
-                set_streets(src(), getattr(self.cad, "ground_source", None))
-            except Exception as e:  # noqa: BLE001 - no street list: no snapping, matching goes on
-                self.log(f"incident sources: street list: {type(e).__name__}")
+        self.load_streets()
         set_unit_aliases(self.feed_unit_aliases())
         set_department_codes(self.department_units())
         set_known_towns(getattr(L, "joint_response", None) or ())
@@ -2139,14 +2172,19 @@ class Sources:
                 self._put(source, ref, rank, label, first_seen, data, incident_id, seen_at, db)
             return
         now = self.clock()
+        if seen_at is not None and _is_over(data):
+            over_at = seen_at
+        else:
+            over_at = None
         db.execute("INSERT INTO source_reports (source, ref, rank, label, incident_id, first_seen, updated_at, data, "
-                   "seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
+                   "seen_at, over_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
                    "rank = excluded.rank, label = excluded.label, "
                    "incident_id = COALESCE(source_reports.incident_id, excluded.incident_id), "
                    "first_seen = MIN(source_reports.first_seen, excluded.first_seen), updated_at = excluded.updated_at, "
-                   "data = excluded.data, seen_at = COALESCE(excluded.seen_at, source_reports.seen_at)",
+                   "data = excluded.data, seen_at = COALESCE(excluded.seen_at, source_reports.seen_at), "
+                   "over_at = COALESCE(MAX(excluded.over_at, source_reports.over_at), excluded.over_at, source_reports.over_at)",
                    (source, ref, rank, label, incident_id, first_seen, now,
-                    json.dumps(data, separators=(",", ":"), default=str), seen_at))
+                    json.dumps(data, separators=(",", ":"), default=str), seen_at, over_at))
 
     def _units_of(self, iid: int) -> list[str]:
         """The units on an incident now: assignments not cleared, and the units its reports name."""
@@ -2215,8 +2253,15 @@ class Sources:
             "SELECT incident_id FROM source_reports WHERE source = ? AND incident_id IS NOT NULL", (source,))}
         here = place_key(location) is not None
         hw = highway(location)                               # a highway's mile marker: the marker decides
+        done = self._done_cards()                            # (queued, but finished: kept cards the county closed)
+        looked = (*OPEN, *FINISHED) if finished else states
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
-                            f"({','.join('?' * len(states))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *states))
+                            f"({','.join('?' * len(looked))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *looked))
+        if finished:
+            rows = [dict(r, closed_at=done[r["id"]]) if r["id"] in done else r for r in rows
+                    if r["status"] in FINISHED or r["id"] in done]
+        else:
+            rows = [r for r in rows if r["id"] not in done]
         rows = [r for r in rows if r["id"] != exclude]       # the report's own incident (rematch_page)
         street = self._on_street(location, at, rows)
         marks = {r["id"]: [h for h in map(highway, [*(x for x in (match_address(r), r["place_address"], r["geo_label"])
@@ -2687,6 +2732,11 @@ class Sources:
                 self.log(f"incident sources: {label}: an older report of an event ignored (a newer one is applied)")
                 return rep["incident_id"]
             prev = json.loads(rep["data"]) if rep else None
+            if rep and snap is not None and _is_over(data) and not _is_over(prev) and rep.get("over_at") is not None \
+                    and snap <= rep["over_at"] and snap < rep["seen_at"]:
+                # a close already had, sent again after the event was shown open: the newest report decides
+                self.log(f"incident sources: {label}: an older close of an event ignored (it has been open since)")
+                return rep["incident_id"]
             if rep and rep["incident_id"]:
                 closing = data["closed"] and not (prev or {}).get("closed")
                 cards = self._sweepable(rep["incident_id"]) if closing else []   # while the call is still open here
@@ -2697,6 +2747,7 @@ class Sources:
                                    (ev.source, ev.event_id))
                 self._apply(rep["incident_id"], prev, data, label, rank, report=(ev.source, ev.event_id))
                 self._merge(ev.source, ev.event_id, rep["incident_id"], data, label)
+                self._keep_card(rep["incident_id"], data, label)
                 if data["closed"] and not (prev or {}).get("closed"):
                     self._feed_closed(rep["incident_id"], ev.source, ev.event_id, label)
                     self._sweep_pages(rep["incident_id"], cards)
@@ -2754,6 +2805,7 @@ class Sources:
                                                         incident_id=inc["id"], seen_at=snap, db=db))
                 self._apply(inc["id"], was, data, label, rank)
                 self._merge(ev.source, ev.event_id, inc["id"], data, label)
+                self._keep_card(inc["id"], data, label)
                 self._sweep_pages(inc["id"], self._sweepable(inc["id"]), closed=False)
                 return inc["id"]
             if inc is not None:
@@ -2763,6 +2815,7 @@ class Sources:
                 self._attached(inc, ev.source, label, rank, seen)
                 self._apply(inc["id"], None, data, label, rank, attach=True)
                 self._merge(ev.source, ev.event_id, inc["id"], data, label)
+                self._keep_card(inc["id"], data, label)
                 return inc["id"]
             self._put(ev.source, ev.event_id, rank, label, seen, data, seen_at=snap)
             disp = data["times"].get("dispatched") or (min(data["times"].values()) if data["times"] else None)
@@ -3078,6 +3131,12 @@ class Sources:
                 fold = (not dismiss and mine and o["status"] in ("pending", "active")
                         and self.store.incident(iid)["status"] in ("pending", "active")
                         and DUPLICATE in self.store.lists.disposition_codes and not self._worked(old))
+            if dismiss and self._must_stay(old, data):   # never gone with nothing left of it
+                if self.store.incident(iid)["status"] not in OPEN:
+                    dismiss = False
+                    self._keep_row(old)
+                elif self.store.incident(iid)["status"] == "queued":
+                    self._keep_row(iid)                  # the card it goes into is kept in its place
             pages: list = []
             rank = self._report(source, ref)["rank"]
             with self.store.tx() as db:
@@ -3344,9 +3403,12 @@ class Sources:
         return "", "", ""
 
     def _feed_closed(self, iid: int, source: str, ref: str, label: str) -> bool:
-        """The feed closed its event: the queued incident only it made, untouched by anyone, is dismissed. True if so."""
+        """The feed closed its event: the queued incident only it made, untouched by anyone, is dismissed. True if so.
+        Never one kept for a person (_keep_card)."""
         inc = self.store.incident(iid)
         if not (inc["status"] == "queued" and inc["source"] == FEED_SOURCE and inc["source_ref"] == f"feed:{source}:{ref}"):
+            return False
+        if self.store.one("SELECT 1 AS x FROM kept_cards WHERE incident_id = ?", (iid,)):
             return False
         touched = (self.manual(iid)
                    or self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND merged_into = '' "
@@ -3361,6 +3423,56 @@ class Sources:
         self.store.dismiss(iid, operator=label, reason=f"closed in {label}")
         self.log(f"incident sources: {label}: event {iid} dismissed (closed in the feed)")
         return True
+
+    def _kept(self, iid: int) -> bool:
+        return self.store.one("SELECT 1 AS x FROM kept_cards WHERE incident_id = ?", (iid,)) is not None
+
+    def _keep_row(self, iid: int) -> None:
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO kept_cards (incident_id) VALUES (?)", (iid,))
+
+    def _must_stay(self, iid: int, data: dict) -> bool:
+        """Kept already, or one the county's word would keep (PCFD dispatching now, or it began under it)."""
+        return self._kept(iid) or (self.keeps_card is not None and self.keeps_card(iid, data))
+
+    def _keep_card(self, iid: int, data: dict, label: str) -> None:
+        """A queued card the county's close and a drop-off never take off the queue (the admin, 2026-12-27): one that
+        came in under PCFD dispatching, or whose county event is over while PCFD dispatches (keeps_card). Only a person
+        accepts or dismisses it, from then on in either mode. While the county has it closed, the card says so: no
+        "not accepted" reminder, and a later event or page is not matched to it (_done_cards)."""
+        inc = self.store.incident(iid)
+        if inc["status"] != "queued":
+            return
+        row = self.store.one("SELECT county_closed FROM kept_cards WHERE incident_id = ?", (iid,))
+        if row is None and not (_is_over(data) and self.keeps_card is not None and self.keeps_card(iid, data)):
+            return
+        runs = [json.loads(r["data"] or "{}") for r in self.store.q(
+            "SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''", (iid, PAGING))]
+        had = row["county_closed"] if row else None
+        closed = had
+        if runs and all(county_ended(d) for d in runs):      # (two towns: every run)
+            times = [t for d in runs if (t := (d.get("times") or {}).get("in_service")) is not None]
+            closed = had if had is not None else max(times, default=self.clock())
+        elif not all(_is_over(d) for d in runs):             # the county shows it open again
+            closed = None
+        with self.store.tx() as db:
+            db.execute("INSERT INTO kept_cards (incident_id, county_closed) VALUES (?, ?) ON CONFLICT(incident_id) DO "
+                       "UPDATE SET county_closed = excluded.county_closed", (iid, closed))
+            if closed is not None and had is None:
+                self.store._event(db, iid, "feed", f"County closed {datetime.fromtimestamp(closed, TZ):%H:%M} ({label})",
+                                  at=self.clock())
+
+    def county_closed(self) -> dict[int, float]:
+        """{event id: when} for the kept cards the county has closed, accepted or dismissed since or not."""
+        return {r["incident_id"]: r["county_closed"] for r in self.store.q(
+            "SELECT incident_id, county_closed FROM kept_cards WHERE county_closed IS NOT NULL")}
+
+    def _done_cards(self) -> dict[int, float]:
+        """Those still queued. To a new report they are finished calls, not open ones: another event or page at the
+        address is its own; only one heard late for that same run still joins (page_finished)."""
+        return {r["incident_id"]: r["county_closed"] for r in self.store.q(
+            "SELECT k.incident_id, k.county_closed FROM kept_cards k JOIN incidents i ON i.id = k.incident_id "
+            "WHERE k.county_closed IS NOT NULL AND i.status = 'queued'")}
 
     def on_seen(self, d: dict) -> int:
         """A "source_seen" from the station: the ids in the feed's last snapshot. An open report on an open incident
@@ -3437,8 +3549,9 @@ class Sources:
             return location
         for inc in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                                 "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S)):
-            if inc["id"] != exclude and any(place_key(x) is not None and same_place(location, x) for x in
-                                            (match_address(inc), inc["place_address"], inc["geo_label"])):
+            if inc["id"] != exclude and inc["id"] not in self._done_cards() and any(
+                    place_key(x) is not None and same_place(location, x)
+                    for x in (match_address(inc), inc["place_address"], inc["geo_label"])):
                 return location                              # an open incident at the address as read
         found = {}
         for x in others:
@@ -3601,7 +3714,8 @@ class Sources:
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(OPEN))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN))
         if any(place_key(x) is not None and (same_place(location, x) or same_place_halved(location, x, True, False))
-               for r in rows if r["id"] != exclude for x in (match_address(r), r["place_address"], r["geo_label"])):
+               for r in rows if r["id"] != exclude and r["id"] not in self._done_cards()
+               for x in (match_address(r), r["place_address"], r["geo_label"])):
             return None                                      # another call at this place, still open: the card
         inc, _ = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), finished=True, data=data)
         if inc is None or inc.get("_misheard") or not self._has_feed(inc["id"]):
@@ -3648,9 +3762,12 @@ class Sources:
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(OPEN + FINISHED))})",
                             (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN, *FINISHED))
+        done = self._done_cards()
         for inc in rows:
             if not self._has_feed(inc["id"]):
                 continue
+            if inc["id"] in done:
+                inc = dict(inc, status="closed", closed_at=done[inc["id"]])
             places = [match_address(inc), inc["place_address"], inc["geo_label"], *self._feed_locations(inc["id"])]
             if not any(place_key(x) is not None and same_place(location, x) for x in places):
                 continue
@@ -3876,10 +3993,13 @@ class Sources:
 
     def page_feed(self, at: float, location: str, data: dict, exclude: int | None = None) -> pagematch.Evidence | None:
         """The feed's incident a page is, scored (pagematch: "strong" joins, "weak" offers a merge), after the strict
-        rules found none. None: no open feed incident in the window, or none on the page's street."""
+        rules found none: on the place, else on what the page asks departments for. None: no open feed incident in the
+        window, or nothing ties the page to one."""
         self._towns()
         rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                             "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
+        done = self._done_cards()
+        rows = [r for r in rows if r["id"] not in done]
         cands = []
         for inc in rows:
             if inc["id"] == exclude:
@@ -3892,16 +4012,168 @@ class Sources:
             if d.get("closed") or (ended is not None and ended < at):
                 continue                                     # over: another call
             disp = self._disp(d) or r["first_seen"]
-            if -pagematch.AFTER_S <= at - disp <= pagematch.WINDOW_S:
+            if -pagematch.STRONG_S <= at - disp <= pagematch.WINDOW_S:
                 cands.append((inc, r, d, at - disp))
-        if not cands:
-            return None
         evs = []
-        for inc, r, d, lag in cands:
+        for inc, r, d, lag in [c for c in cands if c[3] >= -pagematch.AFTER_S]:
             e = self._evidence(inc, d, location, data)
             e.lag_s, e.fresh = lag, self._feed_fresh(r["source"])
             evs.append(e)
-        return pagematch.decide(evs)
+        ev = pagematch.decide(evs) if evs else None
+        if ev is None or ev.decision != "strong":
+            asked = self._by_requests(at, location, data, [c for c in cands if c[3] <= pagematch.STRONG_S], exclude)
+            if asked is not None and (ev is None or asked.decision == "strong"):
+                return asked
+        return ev
+
+    def _by_requests(self, at: float, location: str, data: dict, near: list,
+                     exclude: int | None = None) -> pagematch.Evidence | None:
+        """The page's requests against the one open county call dispatched about when it was heard (pagematch
+        "asked"; two such calls: a person picks)."""
+        if len(near) != 1:
+            return None
+        inc, r, d, lag = near[0]
+        e = self._asked(inc, d, location, data, lag=lag, exclude=exclude)
+        if e is None:
+            return None
+        e.lag_s, e.fresh = lag, self._feed_fresh(r["source"])
+        return pagematch.by_requests(e)
+
+    def _asked(self, inc: dict, d: dict, location: str, data: dict, placed: bool = True, lag: float | None = None,
+               exclude: int | None = None) -> pagematch.Evidence | None:
+        """What the page asks departments for that this county call lists (and what it doesn't). None: nothing asked
+        is listed, or something says another call; placed: or the page states another place (lag, the page's time
+        after the dispatch, given: unless only the street's name was misheard)."""
+        lines = pagenest.transcript(data.get("lines"))
+        if not lines:
+            return None
+        units, numbers = self.cad.outside.county()
+        if not numbers:
+            return None
+        departments = pagerequests.Departments(numbers.values())
+        asked, rest = pagerequests.read(" . ".join(lines), departments)
+        if not asked:
+            return None
+        aliases, L = self.feed_unit_aliases(), self.cad.lists
+        codes = [aliases.get(u, u) for u in self._units_of(inc["id"])]
+        pairs, depts = pagerequests.listed(codes, numbers,
+                                           lambda c: units.get(c) or (L.department_of(c) if c in L.units else ""))
+        got, unlisted = pagerequests.compare(asked, pairs, depts)
+        if not got:
+            return None
+        typ, sub, text = inc["type"], inc["subtype"], " . ".join(lines)
+        e = self._evidence(inc, d, location, data, cross=False)
+        kinds, theirs = pagematch.families(*page_kind(data)), pagematch.families(typ, sub)
+        f = data.get("f") or {}
+        far = None not in (f.get("lat"), f.get("lon"), inc["lat"], inc["lon"]) and \
+            pagenest.metres((f["lat"], f["lon"]), (inc["lat"], inc["lon"])) > pagenest.FAR_M
+        if (e.town == "differ" or e.other_place or e.elsewhere_near or far or (kinds and theirs and not kinds & theirs)
+                or self._another_address(inc, d, location, lines) or pagenest.second_alarm(text)
+                or pagenest.another_call(data.get("lines"), typ, sub)
+                or pagenest.emergency(rest, typ, sub, self._is_unit, near_misses=False)):
+            return None
+        window = 0.0
+        if placed and not self._same_place(inc, d, location, lines, departments):
+            rigs = [x for x in got if not x.endswith("full response")]
+            if lag is None or unlisted or len(rigs) < pagematch.REQUESTS_MIN or abs(lag) > pagematch.MISHEARD_S \
+                    or not self._misheard_street(inc, d, location, asked, numbers, units, lag, exclude):
+                return None
+            window = pagematch.MISHEARD_S
+        return pagematch.Evidence(inc=inc, taken=e.taken, asked=got, unlisted=unlisted, window=window)
+
+    def _misheard_street(self, inc: dict, d: dict, location: str, asked, numbers: dict, units: dict,
+                         lag: float, exclude: int | None) -> bool:
+        """The page's address is the county call's in all but the street's name, and that name is no street: the same
+        house number and suffix, the call's town with a street list (so that is known), no listed street of any town
+        like it under that suffix, and no other open incident with that number and suffix or with all the units asked
+        for. A name like a listed street's under another suffix may be that street: only with three departments' rigs
+        (pagematch LIKE_*), heard right at the dispatch."""
+        kp = place_key(location)
+        if kp is None or kp[0] != "addr" or not kp[1] or not kp[3]:
+            return False
+
+        def fits(x: str) -> bool:
+            k = place_key(x)
+            return k is not None and k[0] == "addr" and k[1] == kp[1] and k[3] == kp[3]
+
+        theirs = [k for k in map(place_key, self._call_addresses(inc, d)) if k is not None and k[0] == "addr"]
+        town = _report_town(d).lower()
+        town = TOWN_OF.get(tuple(re.findall(r"[a-z0-9]+", town)), town)
+        if not theirs or any((k[1], k[3]) != (kp[1], kp[3]) for k in theirs) or not STREETS.get(town):
+            return False
+        calls = {n for k in theirs for n in pagematch.spellings(k[4])}
+        like = {st[1] for rows in STREETS.values() for _, st, _ in rows
+                if st[2] not in calls and self._like_street(kp[4], st[2])}
+        if kp[3] in like:
+            return False
+        if like:
+            rigs = [names for names, kind in asked if kind != pagerequests.FULL]
+            if len(rigs) < pagematch.LIKE_REQUESTS_MIN or len(set(rigs)) < pagematch.LIKE_DEPARTMENTS_MIN \
+                    or abs(lag) > pagematch.LIKE_S:
+                return False
+        aliases, L = self.feed_unit_aliases(), self.cad.lists
+        for other in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))})", OPEN):
+            if other["id"] in (inc["id"], exclude):
+                continue
+            if any(fits(x) for x in (match_address(other), other["geo_label"] or "") if x):
+                return False
+            listed = pagerequests.listed([aliases.get(u, u) for u in self._units_of(other["id"])], numbers,
+                                         lambda c: units.get(c) or (L.department_of(c) if c in L.units else ""))
+            if not pagerequests.compare(asked, *listed)[1]:
+                return False
+        return True
+
+    def _same_place(self, inc: dict, d: dict, location: str, lines: list[str], departments) -> bool:
+        """The page states no place, or one that agrees in part with this county call's: a street like it, neither its
+        house number nor its suffix another (a house number alone is no agreement). Requests alone never outvote a place the page states, and a place may be any words (a business, a
+        name): with no address read, every word must be a request's, a town's or the call's own kind's."""
+        streets = self._call_streets(inc, d)
+        kp = place_key(location)
+        if kp is not None and kp[0] in ("addr", "x"):
+            said = [kp[4]] if kp[0] == "addr" else [x[2] for x in kp[1]]
+            suffixes = {kp[3]} if kp[0] == "addr" else {x[1] for x in kp[1]}
+            keys = [k for k in map(place_key, self._call_addresses(inc, d)) if k is not None and k[0] == "addr"]
+            theirs = [k[3] for k in keys]
+            if self._number_fit_of(inc, d, location) == "other" or \
+                    (any(suffixes) and theirs and all(theirs) and not suffixes & set(theirs)):
+                return False
+            return any(self._like_street(a, b) for a in said for b in streets)
+        known = {w for st in streets for w in st}
+        for line in lines:
+            if re.search(r"\bat\b", _norm(line)):              # "at ..." no address was read from: a place all the same
+                return False
+            rest = pagerequests.read(line, departments)[1]
+            left = pagenest.explained(_after_opening(rest), inc["type"], inc["subtype"], self._is_unit,
+                                      set(streets), [inc["place"] or ""])[1]
+            if any(w not in known and w not in SUFFIXES and w not in LANDING for w in left):
+                return False
+        return True
+
+    def _another_address(self, inc: dict, d: dict, location: str, lines: list[str]) -> bool:
+        """The page says an address on the map (a street of the lists, by its name and suffix) that isn't the county
+        call's: another street, or that street with another number. No street list: any street counts."""
+        mine = [k for k in map(place_key, self._call_addresses(inc, d)) if k is not None and k[0] == "addr"]
+        if self.__dict__.get("_named_for") is not STREETS:   # every street of the lists, once per list
+            self._named_for = STREETS
+            self._named = {(st[1], name) for streets in STREETS.values() for _, st, _ in streets
+                           for name in pagematch.spellings(st[2])}
+        known = self._named
+        road = highway(location)                             # a mile marker or exit: the call's, or another place
+        if road is not None and not any((x := highway(a)) is not None and same_marker(road, x)
+                                        for a in self._call_addresses(inc, d)):
+            return True
+        for said in [location, *(x for line in lines for x in addresses(line))]:
+            k = place_key(said)
+            if k is None or k[0] not in ("addr", "x"):
+                continue
+            number = k[1] if k[0] == "addr" else ""
+            for suffix, name in ([(k[3], k[4])] if k[0] == "addr" else [(x[1], x[2]) for x in k[1]]):
+                if known and not any((suffix, n) in known for n in pagematch.spellings(name)):
+                    continue                                 # no such street: speech-to-text's
+                same = [m for m in mine if self._like_street(name, m[4])]
+                if not same or all(pagematch.number_fit(number, m[1]) in ("other", "near") for m in same):
+                    return True
+        return False
 
     def _feed_fresh(self, source: str) -> bool:
         """The feed's last report says "ok" and came within REPORT_STALE_S (the hub's clock): not backing off, failing
@@ -4333,7 +4605,7 @@ class Sources:
                 t = self.store.incident(r["into_id"])
                 best = self._best_feed(t["id"])
                 d = json.loads(best["data"] or "{}") if best else {}
-                if self._nest_tie(t, d, where, rec) or pagenest.emergency(
+                if self._nest_tie(t, d, where, rec) or self._asked_tie(t, d, where, rec, placed=False) or pagenest.emergency(
                         " . ".join(pagenest.transcript(rec.get("lines"))), t["type"], t["subtype"], self._is_unit):
                     self._pop(r["card_id"], pagenest.MAYBE_OTHER)
             except Exception as e:  # noqa: BLE001 - unsure: a full card
@@ -4425,6 +4697,8 @@ class Sources:
         self._towns()
         rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
                             "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
+        done = self._done_cards()
+        rows = [r for r in rows if r["id"] not in done]
         could = []
         for inc in rows:
             if inc["id"] == exclude:
@@ -4440,6 +4714,10 @@ class Sources:
             if not -pagematch.STRONG_S <= at - disp <= pagematch.STRONG_S:
                 continue
             tie = self._nest_tie(inc, d, location, rec)
+            if tie == "the street" and self._other_suffix(inc, d, location):
+                tie = ""                                     # "... Avenue" is not "... Landing"
+            if not tie and abs(at - disp) <= pagematch.REQUESTS_S:
+                tie = self._asked_tie(inc, d, location, rec)
             if tie and not self._nest_different(inc, d, location, rec) and \
                     not self._words_against(inc, d, location, rec):
                 could.append((inc, at - disp, tie))
@@ -4456,6 +4734,14 @@ class Sources:
                           "c.id != ? LIMIT 1", (inc["id"], exclude or 0)) is not None:
             return None, 1                                   # another page is nested there: two pages, a person looks
         return (inc, [tie, f"{round(abs(lag) / 60)} min from its dispatch"]), 1
+
+    def _asked_tie(self, inc: dict, d: dict, location: str, rec: dict, placed: bool = True) -> str:
+        """The tie a page's requests are (pagematch "asked"): one of a rig's kind at least ("full response" alone is
+        on every page of its town), no more unlisted than listed. '' none."""
+        e = self._asked(inc, d, location, rec, placed)
+        if e is None or len(e.unlisted) > len(e.asked) or all(x.endswith("full response") for x in e.asked):
+            return ""
+        return f"asked for {', '.join(e.asked)}"
 
     def _call_addresses(self, inc: dict, d: dict) -> list[str]:
         raw = str(d.get("location") or "")
@@ -4595,6 +4881,19 @@ class Sources:
                     return " ".join(words[:i]) + " ,"
             return m.group(0)
         return re.sub(r"\b((?:[a-z]+ )?[a-z]+) (?:fire|ems)(?=\s*(?:[,.;:]|$))", drop, _norm(text))
+
+    def _other_suffix(self, inc: dict, d: dict, location: str) -> bool:
+        """The page's street is like the county call's only under another suffix, both stated."""
+        kp = place_key(location)
+        if kp is None or kp[0] != "addr" or not kp[3]:
+            return False
+        theirs = set()
+        for k in map(place_key, self._call_addresses(inc, d)):
+            if k is not None and k[0] == "addr" and self._like_street(kp[4], k[4]):
+                theirs.add(k[3])
+            elif k is not None and k[0] == "x":
+                theirs |= {st[1] for st in k[1] if self._like_street(kp[4], st[2])}
+        return bool(theirs) and all(theirs) and kp[3] not in theirs
 
     def _nest_tie(self, inc: dict, d: dict, location: str, rec: dict) -> str:
         """What ties the page to THIS county call ('' nothing: never nested, whatever else is open)."""
@@ -5496,7 +5795,10 @@ class Sources:
                     best.setdefault(r["incident_id"], r)
             for r in self.store.q(f"SELECT incident_id, field FROM manual_edits WHERE incident_id IN ({marks})", part):
                 hand.setdefault(r["incident_id"], set()).add(r["field"])
+        done = self._done_cards()
         for inc in incs:
+            if inc["id"] in done:                            # "County closed 14:32" on its card
+                inc["county_closed"] = done[inc["id"]]
             r = best.get(inc["id"])
             if r is None:
                 inc["feed"] = None

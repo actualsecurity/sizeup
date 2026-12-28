@@ -155,7 +155,7 @@ class ResponderService:
 def _name(person: dict) -> dict:
     """Who, for the console: the titles as CadPeople put them on /api/v1's Person (only with profiles on)."""
     return {"name": person["name"], "callsign": person["callsign"] or "",
-            **{k: person[k] for k in ("company", "rank", "quals") if k in person}}
+            **{k: person[k] for k in ("company", "rank", "quals", "primary_unit") if k in person}}
 
 
 def _shown(calls: dict) -> dict:

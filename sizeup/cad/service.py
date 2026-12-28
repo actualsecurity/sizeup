@@ -27,6 +27,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
+from sizeup.cad import profiles as member_profiles
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
 from sizeup.cad.alarms import Alarms
@@ -41,7 +42,7 @@ from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
 from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
-from sizeup.cad.lookup import Lookup
+from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.ownbuildings import OwnBuildings
@@ -72,6 +73,7 @@ from sizeup.cad.transmit import Transmitter, TxResult, make_transmitter
 from sizeup.cad.voicequeue import VoiceQueue
 from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
+from sizeup.geo.places import typed_range
 from sizeup.radio.tones import base_name
 from sizeup.tts import VoiceCfg
 from sizeup.tts import voices as tts_voices
@@ -904,7 +906,11 @@ class Cad:
 
     def _users_rev(self) -> str:
         """Settings > Users as a short hash: the page asks whoami again only when it moves (a role changed, #137)."""
-        rows = self.store.q("SELECT id, name, role, active, email, callsign FROM operators ORDER BY id")
+        rows = self.store.q("SELECT id, name, role, active, email, callsign, company, rank, quals, primary_unit, rig_unit "
+                            "FROM operators ORDER BY id")
+        if self.profiles:          # (their company's rig moves with its status, #1438: the profile menu's line)
+            units = member_profiles.primary_units(self.store, self.settings.profile_lists()["companies"])
+            rows = [*rows, sorted(units.items())]
         return hashlib.sha1(json.dumps(rows, separators=(",", ":"), default=str).encode()).hexdigest()[:12]
 
     def prealert_state(self, now: float | None = None) -> dict | None:
@@ -2894,6 +2900,12 @@ class Cad:
             return cross
         ms = [m for m in self._ranked(q) if m["confidence"] >= 0.2]
         hits = self._place_hits(q, limit=8) if len(q) <= 120 else []
+        if any(m.get("kind") == "address" for m in ms):    # a range the gazetteer placed: the box's answer as it was
+            hits = [h for h in hits if not h.get("range")]
+        else:                                             # ... one it did not (the street still being typed)
+            ms = [dict(self._as_match(h), label=f"{h['label']}, {h['sub']}" if h["sub"] else h["label"],
+                       precision=h["precision"], house_number=h["house_number"], street=h["street"])
+                  for h in hits if h.get("range") and h["kind"] == "address"] + ms
         highway = [self._as_match(h) for h in hits if h["kind"] in ("milemarker", "exit")]
         known = {(m["label"].split(",")[0].strip().lower()) for m in ms}
         named = [self._as_match(h) for h in hits if h["kind"] == "place" and not h.get("at")
@@ -3067,7 +3079,8 @@ class Cad:
             return []
         L = self.lists
         hits = ix.search(q, near=near, limit=limit, extra=self.local_places(), priority=tuple(L.geo_town_order),
-                         **({"at_address": True, "town_of": L.town_of} if at_address else {}))
+                         **({"at_address": True, "town_of": L.town_of} if at_address else {}),
+                         **({"buildings": our_buildings(self)} if typed_range(q) else {}))
         for h in hits:
             h["sub"] = L.town_of(h["sub"])
         return hits

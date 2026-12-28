@@ -335,12 +335,18 @@ def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
                if placed else {})}
 
 
+def _own_building(building: dict) -> dict:
+    """The department's own name, floors and notes (sizeup/cad/ownbuildings.py facts()), each left out when empty."""
+    return {k: v if k == "floors" else scrub(v) for k in ("name", "floors", "notes")
+            if (v := building.get(k)) not in (None, "")}
+
+
 def _around(parts: dict, lists=None) -> dict:
     """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
     or could not be read (the caller's `failed`): never an empty one."""
     water, building, past = parts["hydrants"], parts["building"], parts["history"]
     return {"hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
-            "building": building and {k: building[k] for k in BUILDING},
+            "building": building and {**{k: building[k] for k in BUILDING}, **_own_building(building)},
             "history": past and {
                 "total": past["total"], "recent": [_past_call(r, lists) for r in past["recent"]],
                 "past_year": {"total": past["year"]["n"], "false_alarms": past["false_alarms"]["n"],

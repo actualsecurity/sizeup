@@ -999,3 +999,83 @@ def test_the_feature_needs_response_location(tmp_path):
     path.write_text(base % '"auth", "responders", "rigs", "rig_choice", "chief_cars"')
     with pytest.raises(ConfigError, match="response_location"):
         load(path)
+
+
+# -- the two databases' locks --------------------------------------------------------------------------------------
+
+
+class Watched:
+    """A lock that knows whether this thread holds it."""
+
+    def __init__(self, lock, before=None):
+        self.lock, self.before, self.mine = lock, before, threading.local()
+
+    def held(self) -> bool:
+        return getattr(self.mine, "n", 0) > 0
+
+    def acquire(self, *args, **kw):
+        if self.before and not self.held():
+            self.before()
+        got = self.lock.acquire(*args, **kw)
+        if got:
+            self.mine.n = getattr(self.mine, "n", 0) + 1
+        return got
+
+    def release(self):
+        self.mine.n -= 1
+        self.lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def test_the_two_locks_are_never_taken_both_ways_round(hub, monkeypatch):
+    """A transaction of the hub's database is never begun under the CAD's lock, and the CAD's lock is never asked for
+    inside one: two threads doing one each stop dispatch for good."""
+    bad = []
+    mdb = Watched(hub.mdb._lock)
+    cad = Watched(hub.cad.store.lock, before=lambda: mdb.held() and bad.append("the CAD's lock inside the database's"))
+    monkeypatch.setattr(hub.mdb, "_lock", mdb)
+    monkeypatch.setattr(hub.cad.store, "lock", cad)
+    tx = hub.r._tx
+
+    def watched():
+        if cad.held():
+            bad.append("a transaction under the CAD's lock")
+        return tx()
+
+    monkeypatch.setattr(hub.r, "_tx", watched)
+    inc = going(hub)                                            # put on
+    hub.answer(inc, status="not_coming")                        # taken off
+    hub.answer(inc)
+    hub.answer(inc, status="arrived")
+    hub.answer(inc, to="station", unit=RIG)                     # a pick: waits, the firehouse, on, out
+    hub.house()
+    hub.answer(inc, status="arrived")
+    hub.leave()
+    hub.answer(inc, status="not_coming")
+    later = a_call(hub)
+    for status in ("responding", "arrived"):
+        hub.answer(later, who=hub.ben, phone=PB, status=status, auto=True)
+    hub.answer(later, who=hub.ben, phone=PB, status="withdrawn")
+    hub.r.set_duty(hub.ava, P1, {"on": True, "seq": 900, "age_s": 0})
+    assert not bad, sorted(set(bad))
+
+
+def test_a_take_off_that_a_confirmation_overtakes_is_not_counted_as_the_apps(hub, monkeypatch):
+    inc = going(hub)
+    aid = hub.on(inc)["id"]
+    took = hub.cars._took
+
+    def and_confirmed(r):
+        undo = took(r)
+        hub.cad.unit_status(uid(hub.cad, CAR), {"status": "RS", "operator": "x"})
+        return undo
+
+    monkeypatch.setattr(hub.cars, "_took", and_confirmed)
+    hub.answer(inc, status="not_coming")
+    assert hub.on(inc) and aid not in hub.cars._ours()

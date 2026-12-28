@@ -5,8 +5,8 @@ put:
     The body is the file itself: a JPEG, PNG or PDF of at most 25 MB, judged by its content, never its name (a phone's
     HEIC is refused: the app sends a JPEG). Its details are in the header `X-Sizeup-Doc`. The hub stores a picture
     without its metadata (where and on what it was taken; only its right way up is kept), and a PDF saved again with
-    only its pages: a picture inside a PDF keeps its own metadata. The only place kept is `lat` and `lon` as sent. For
-    dispatchers, admins and a person with "Add site information". The same key always gets the document it made and
+    only its pages: a picture inside a PDF keeps its own metadata. The only place kept is `lat` and `lon` as sent. Needs
+    the permission "Add site information", whatever the person's role. The same key always gets the document it made and
     never stores a second one. One upload at a time from a person, and the hub takes one at a time: the app sends them
     one after another, with a long timeout, and retries with the same key.
   parameters:

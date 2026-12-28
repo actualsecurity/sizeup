@@ -34,5 +34,5 @@ properties:
         delivered_at:
           type: [number, "null"]
           description: >
-            Phone's clock. iOS's own date on the alert, still in Notification Center when the app next ran. None for one
-            cleared or replaced. Not when anyone saw or heard it.
+            Phone's clock. iOS's own date on the alert, still in Notification Center when the app next ran, or as it was
+            tapped. None for one cleared or replaced before the app ran. Not when anyone saw or heard it.

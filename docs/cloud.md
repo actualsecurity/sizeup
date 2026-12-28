@@ -2461,7 +2461,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
 - **60 Control dispatching:** a feed incident first reported while queued in this mode is tracked. One already accepted
   at the feed's first report stays manual (that report is only its baseline), except a 60 Control page a person accepted
   in this mode before that report: tracked like any other (#1385). When another feed's report starts to rule an incident, its times
-  and statuses are the new baseline; its listed units are still dispatched and its in service still closes the call.
+  and statuses are the new baseline; its listed units are still dispatched and its close still closes the call.
   - It is accepted only when the feed lists one of our units (exact board codes, spoken names or the data file's
     `feed_unit_aliases`) or a page attached, and never while it is "possibly the same as" an open accepted incident.
     When a person accepts one that waited, the units the feed lists then are dispatched (no times replayed).
@@ -2470,14 +2470,53 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     back a unit that was on the call and cleared. The radio places a unit on no call only by a "responding" said on
     its own identified rig (never 60 Control or another rig), when exactly one incident is open from the last 20
     minutes and it is tracked.
-  - The feed's in service releases the units it lists, also one a person marked when the news is newer than what the
-    person did, then closes the call when none is left; otherwise "County in service: close?" with one click.
+  - **The county's close is the last word, in 60 Control mode only.** When the report shows the call over (its
+    in-service time, or `closed`, both from the county's own in-service field), the call closes at once, Complete, and
+    every unit on it is released, whoever put it there (county, radio, a person, the app, full department, assumed,
+    placeholder), with no question. Each released unit's time on the call ends at the county's in-service time; no on
+    scene or return time is made up. A unit also on another call keeps that one. The timeline says "Closed: <feed> in
+    service 14:32:10; cleared E60, R40", and one undo puts all of it back.
+    - Never: a call that only dropped off the feed's list (the adapter sends it `closed` with `extra.gone`; asked
+      "<feed> no longer lists it: close?"), a failed or empty read, or a report never seen open here (asked, below). A
+      report that was attached while open and whose end arrives late, after an outage, closes.
+    - **PCFD dispatching: the county's close never closes, releases or asks.** The dispatcher does it. The mode is the
+      one when the close is applied: a close applied in PCFD mode (or while the mode can't be read) never closes the
+      call later, only a newer one does.
+    - **A call that began under PCFD dispatching is never closed or released by the county or a timer, and never asked
+      about, in either mode, also once 60 Control takes over.** It began under PCFD when the event here or the county's
+      dispatched time falls under it (by the dispatch mode's audit record; before any record, unknown counts as PCFD),
+      or while a card which did is merged into it (unmerged, the county may close it again, and a close that came meanwhile applies). Units the county adds,
+      their other statuses and everything else go on as for any call; only closing, releasing and asking are left out.
+    - Held open, with one line "<feed> in service 14:32:10: kept open until 18:00" and no "close?": a notification
+      holding hydrants out of service (the units listed are released), and a notice whose Until is still ahead (every
+      unit comes off; the Until closes it). An Until past or none, or a regular call's: it closes. The reasons are in
+      `AutoDispatch._hold_reason`.
+    - One call run in two of our towns closes only when every run is over; a run that ends alone releases what it alone
+      lists. A run that dropped off the list releases nothing, and the call is asked about.
+    - Reopened by a person: only a close with a later in-service time closes it again. If the county shows the event
+      open again after its close, the call reopens once with everything the close released back on it, as its undo
+      would, and a unit of ours it newly lists is dispatched. A unit that did anything else since the close stays where
+      it is, and more than 30 minutes after the close the call reopens without its units. An older close sent again
+      after that is ignored.
+    - **A queued county card from PCFD dispatching stays until a person takes it.** One that came in under PCFD, or
+      whose county event is closed or drops off the list while PCFD dispatches, is never dismissed by the county or a
+      timer, in either mode from then on. While the county has it closed, the card says "County closed 14:32": no
+      "not accepted" reminder, nothing more is pushed about it, and a later event or page at the address is its own
+      (the same event shown again, or its page heard late, still joins the card). When the county folds its event into
+      another, the card goes only into one that is open (which is then kept in its place); else it stays. Accepted later it is a person's call:
+      no rigs, no timers, no new alert. A card that came in under 60 Control and closes under it is dismissed as before.
+    - A close the hub stored and died before applying is applied once after the restart, under the same rules; not
+      after a spell of PCFD dispatching since.
+    - An emergency button within 10 minutes of the county's close, from a unit that was on the call until within 10
+      minutes of that close (not one only assumed there), is shown on that call; the alarm itself is handled as before.
+    - An emergency button or mayday on the call is not touched: its banner stays until a person acknowledges it (a
+      heard mayday until All clear), and the app keeps listing one with no All clear on a call the county closed.
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
     it is returning, in service or available, one 60 Control clears by name, one the feed gives an in-service time or
     has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
     all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
     returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.
-  - Closed by themselves, Complete, with one undo, only when every rig that was on the call is accounted for: a mutual aid
+  - Closed by themselves without the county's close, Complete, with one undo, only when every rig that was on the call is accounted for: a mutual aid
     call 2 minutes after our last unit came off; our own call the county never put in service, 10 minutes after the radio
     or the feed freed the last unit and the last thing said about it. Asked instead ("All units back · close?") after the
     same time: an open county report still lists one of our units with no in-service time, only assumed rigs or a
@@ -2493,7 +2532,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     touched after its release, stays off: a newer dispatch time is then its own line, "County dispatched R40 again
     14:12:05: left off", as on a call that may not reopen. One the county merely goes on listing 2 minutes after the radio
     freed it is one line too: "County still lists R40".
-  - Only a feed whose report was seen open here at least once releases units or closes a call. A report first seen
+  - Only a report seen open here at least once releases units or closes a call. A report first seen
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
     (`POST /api/cad/incident/<id>/auto-undo`); undoing a close puts back the units it released.

@@ -57,6 +57,18 @@ anything weaker is only a button for a person.
                 number. Two such on one street at once: the one whose number fits, if only one does; else a person
                 picks (weak). A page's type is a guess (a unit's name, a cross street, a garbled word): never against
                 a join (the feed's type stands after it), only for one when the families agree
+    asked       strong too, without any street, when the page's requests are the county's (#1444, sizeup/cad/
+                pagerequests.py: "<town>, one engine", "<town>, your tower ladder", "<town> full response" against the
+                event's requirement codes and units): REQUESTS_MIN at least of a rig's kind ("full response" is on
+                nearly every page of our own, and never counts), every request listed, no place stated or one that agrees in part with the
+                call's (a street like it, with no other house number or suffix: Sources._same_place; or a street's
+                name misheard as none: Sources._misheard_street, then within MISHEARD_S, and by LIKE_* when the name
+                is like a street of another suffix), the only open
+                county call dispatched within STRONG_S of the page, itself within REQUESTS_S (heard about as the county
+                dispatches; a later page may be the next call, whose event is not listed yet), no page on it, the feed
+                fresh, and nothing that says another call (Sources._asked: another address on the map, another town or
+                place, another kind of call, a second alarm, a far map point, an emergency word its type does not
+                cover). Fewer, or one not listed: weak (and nested, "Same call?", within REQUESTS_S)
     weak        the street the same (or snapped), not strong, at most one thing against it and never another house
                 number, another town or mutual aid: the page makes its own card exactly as before (its notes, the
                 dispatch mode's handling unchanged), and the card shows "Merge into #N" (a person decides,
@@ -79,6 +91,12 @@ AFTER_S = 60.0                # ... or this long after it (the feed's event firs
 STRONG_S = 5 * 60.0           # joined only this close (sources.SAME_CALL_S: "the 5-min rule alone decides")
 UNITS_MIN = 2                 # apparatus a page and the feed's incident share for a join on the units (corroborated)
 UNITS_OTHER = 3               # ... with another house number (or none): and every one the page names
+REQUESTS_S = 90.0             # "asked": the page heard at most this long before or after the feed's dispatch
+MISHEARD_S = 120.0            # ... or this long, where the address agrees in all but a street's name on no list
+# ... and where that name is like a street listed under another suffix, only with all of this: requests of a rig's kind,
+# the departments they are of, and this long about the dispatch
+LIKE_REQUESTS_MIN, LIKE_DEPARTMENTS_MIN, LIKE_S = 3, 3, 30.0
+REQUESTS_MIN = 2              # ... and this many requests of a rig's kind on the event at least ("full response" never)
 FITS = ("exact", "doubled", "range", "misread", "near")   # a house number close enough beside the units (a digit
                                                          # garbled)
 PLACE_NUMBER = ("exact", "doubled", "range")             # ... the place's own number (the place itself)
@@ -233,6 +251,9 @@ class Evidence:
     fresh: bool = False                               # the feed's last report ok and recent
     taken: bool = False                               # a page is on it already
     lag_s: float = 0.0                                # the page's time - the feed's dispatch
+    asked: list = field(default_factory=list)         # the page's requests the event lists ("asked")
+    window: float = 0.0                               # ... heard this long about its dispatch (0: REQUESTS_S)
+    unlisted: list = field(default_factory=list)      # ... and those it doesn't
     decision: str = "none"
     why: list[str] = field(default_factory=list)      # "matched by" / "not joined: ..." as the timeline says it
 
@@ -274,6 +295,8 @@ class Evidence:
 
     def kinds(self) -> list[str]:
         """The evidence's kinds, for the log (never a location or a name)."""
+        if self.asked:
+            return [f"requests {len(self.asked)}"]
         street = "street one letter" if self.street == "snapped" and self.one_letter else "street"
         return [street, *(k for k, on in (("place", self.place), ("number", self._number_for()),
                                              ("units", self.shared >= UNITS_MIN), ("cross", self.cross == "match"),
@@ -399,6 +422,20 @@ def _by_units(evs: list[Evidence]) -> Evidence | None:
     e.why = [street, f"{e.shared} units dispatched", *e.pros(),
              *(["town on the border"] if e.town == "differ" else []),
              *(["house number not the county's"] if not e._own_number() and e.number else [])]
+    return e
+
+
+def by_requests(e: Evidence) -> Evidence | None:
+    """The verdict on the one open county call a page's requests are compared with (module doc "asked")."""
+    if e.taken or not e.asked or len(e.unlisted) > len(e.asked):
+        return None
+    timely = abs(e.lag_s) <= (e.window or REQUESTS_S)
+    rigs = [x for x in e.asked if not x.endswith("full response")]
+    short = ([] if len(rigs) >= REQUESTS_MIN else ["fewer than two rigs asked"]) + \
+        [f"{x} not listed" for x in e.unlisted] + ([] if timely else ["not at the county's dispatch"]) + \
+        ([] if e.fresh else ["the county feed not fresh"])
+    e.decision = "weak" if short else "strong"
+    e.why = [f"asked for {', '.join(e.asked)}", *([f"not joined: {x}" for x in short] or ["the only open county call"])]
     return e
 
 
