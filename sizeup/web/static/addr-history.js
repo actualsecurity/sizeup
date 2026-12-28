@@ -148,7 +148,7 @@ window.AddrHistory = (() => {
     const box = $("#d-premise");
     const notes = notesOf(inc);
     // the building's High and hazard points, listed among the notes (preplan.js hands their rows over)
-    const pts = st.points && st.points.iid === inc.id && st.points.rows.length ? st.points : null;
+    const pts = st.points && st.points.iid === inc.id && st.points.rows.length + st.points.after.length ? st.points : null;
     const sig = JSON.stringify([inc.id, notes, st.readonly, st.allNotes, pts && pts.sig]);
     show(box, notes.length > 0 || !!pts);
     if (sig === st.notesSig) return;
@@ -170,7 +170,7 @@ window.AddrHistory = (() => {
       if (pts.after.length) {                    // another address's hazards: after the address's own, and its notes
         const after = el("ol", "pp-list");
         after.append(...pts.after);
-        rows.splice(shown.length + 1, 0, after);
+        rows.splice(shown.length + 1, 0, after);             // (+1: the list above, empty when there are only these)
       }
     }
     box.replaceChildren(...rows);

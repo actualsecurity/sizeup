@@ -317,3 +317,105 @@ def test_a_prealert_names_and_ranks_them_as_a_call_does(browser, next_door, tmp_
     assert "Rear key box" not in place and "knox_box" not in texts(pg, "#prealert-view") and pg.errors == []
     pg.locator("#pi-site").scroll_into_view_if_needed()
     shot(pg, f"81-prealert-{width}")
+
+
+# only another address's, and everything exactly once ------------------------------------------------------------------
+
+def open_call(pg, site, address):
+    pg.goto(site.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={address}")
+    pg.locator(f"#q-pending li >> text={address}").last.click()
+
+
+def on_page(pg, site, address):
+    pg.goto(site.url + f"/cad#search?where={address.replace(' ', '+')}&tab=site")
+
+
+def settled(pg):
+    """The building's page has stopped loading (it may draw itself again as the look-up names the building)."""
+    pg.wait_for_timeout(1000)
+    pg.wait_for_function("() => !document.querySelector('#si-more').innerText.includes('Loading')")
+
+
+@pytest.fixture
+def quiet(tmp_path, monkeypatch):
+    """A building with nothing on it yet, and a call there."""
+    s = Named(tmp_path)
+    s.call = s.cad.create({"type": "STRU", "address": ADDRESS, "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    for part in (s.cad.premise, s.cad.preplan):
+        def shown(*args, _was=part.shown):
+            out = _was(*args)
+            if "next door" in (out.get("label") or "") + (out.get("text") or ""):
+                out["at_address"] = "106 Example Ave"
+            return out
+        monkeypatch.setattr(part, "shown", shown)
+    yield s
+    s.ws.shutdown()
+
+
+@pytest.mark.parametrize("what", ["hazard point", "note", "point"])
+def test_only_another_addresss_item_is_still_drawn(browser, quiet, what):
+    cad, text = quiet.cad, "Tank next door"
+    if what == "note":
+        cad.premise.create({"where": ADDRESS, "category": "hazard", "text": text, "priority": 1, "operator": "JD"})
+    else:
+        cad.preplan.create({"where": ADDRESS, "kind": "hazard" if what == "hazard point" else "knox_box", "label": text,
+                            "priority": 1, "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    pg = open_page(browser, quiet, height=1500)
+    open_call(pg, quiet, ADDRESS)
+    pg.wait_for_selector(f"#d-card >> text={text}")
+    pg.wait_for_timeout(500)
+    assert texts(pg, "#d-card").count(text) == 1
+    on_page(pg, quiet, ADDRESS)
+    pg.wait_for_selector(f"#si-more >> text={text}")
+    settled(pg)
+    assert texts(pg, "#si-more").count(text) == 1 and pg.errors == []
+
+
+def test_every_item_the_hub_sends_is_drawn_exactly_once(browser, next_door):
+    """Notes and points of every kind and priority, the address's own and another's, documents, a photo, a notice."""
+    cad = next_door.cad
+    for text, category, priority in (("Dog in the yard", "animals", 3), ("Oxygen upstairs", "medical", 2)):
+        cad.premise.create({"where": ADDRESS, "category": category, "text": text, "priority": priority, "operator": "JD"})
+    cad.preplan.create({"where": ADDRESS, "kind": "gas_shutoff", "label": "Meter by the door", "priority": 3,
+                        "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    pg = open_page(browser, next_door, height=3000)
+    on_page(pg, next_door, ADDRESS)
+    where = ADDRESS.replace(" ", "+")
+    sent = pg.evaluate("""async (w) => {
+        const read = async (u) => (await (await fetch(u)).json());
+        const n = await read(`/api/cad/premise?where=${w}`), p = await read(`/api/cad/preplan?where=${w}`);
+        const d = await read(`/api/cad/preplan/docs?where=${w}`), s = await read(`/api/cad/site?where=${w}`);
+        return [...n.notes.map((x) => x.text), ...p.points.map((x) => x.label), ...d.docs.map((x) => x.title),
+                ...s.notices.map((x) => x.title)];
+    }""", where)
+    assert len(sent) == 14 and set(THEIRS) <= set(sent), sent
+    for root in ("#si-more", "#d-card"):
+        if root == "#d-card":
+            open_call(pg, next_door, ADDRESS)
+        for text in sent:
+            if pg.locator(f"{root} >> text={text}").count() == 0:
+                pg.wait_for_timeout(1500)
+            more = pg.locator("#d-premise button >> text=/more note/")
+            if root == "#d-card" and more.count() and more.is_visible():
+                more.click()
+        pg.wait_for_timeout(800)
+        drawn = texts(pg, root)
+        assert {t: drawn.count(t) for t in sent} == {t: 1 for t in sent}, root
+    assert pg.errors == []
+
+
+def test_every_item_is_drawn_once_when_all_are_another_addresss(browser, quiet):
+    cad, sent = quiet.cad, ["Gate code next door", "Tank next door", "Key box next door", "Panel next door"]
+    cad.premise.create({"where": ADDRESS, "category": "access", "text": sent[0], "priority": 2, "operator": "JD"})
+    for kind, label, priority in (("hazard", sent[1], 1), ("knox_box", sent[2], 1), ("alarm_panel", sent[3], 3)):
+        cad.preplan.create({"where": ADDRESS, "kind": kind, "label": label, "priority": priority, "lat": lat_of(104), "lon": LON,
+                            "operator": "JD"})
+    pg = open_page(browser, quiet, height=2500)
+    for root, go in (("#d-card", open_call), ("#si-more", on_page)):
+        go(pg, quiet, ADDRESS)
+        pg.wait_for_selector(f"{root} >> text={sent[2]}")
+        pg.wait_for_timeout(1500)
+        drawn = texts(pg, root)
+        assert {t: drawn.count(t) for t in sent} == {t: 1 for t in sent}, root
+    assert pg.errors == []
