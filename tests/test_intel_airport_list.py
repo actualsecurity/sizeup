@@ -4,10 +4,14 @@ words, numbers and places only."""
 
 from __future__ import annotations
 
+import json
+import random
+
 import pytest
 
 from sizeup import context_bundle
 from sizeup.cad.airport_alerts import AirportAlert
+from sizeup.intel import airrows
 from tests.test_cad import make_cad
 from tests.test_intel import Clock
 from tests.test_intel_page import VAL, CadApi, get, save
@@ -251,3 +255,55 @@ def test_more_info_says_when_and_whether_it_was_pushed_and_why_it_has_no_place(s
     out = context_bundle.build(cad, "airport", b["id"])
     assert out["outcome"]["pushed"] and out["outcome"]["pushed_at"] == b["at"]
     assert out["place"]["point"] and out["place"]["empty"] == "not placed: no location words"
+
+
+def random_twins(db, seed: int) -> None:
+    """Events and pre-alerts close enough together to pair often, with what may be missing left missing."""
+    r = random.Random(seed)
+    maybe = lambda v: r.choice([v, v, v, None])
+    db.execute("DELETE FROM intel_events")
+    db.execute("DELETE FROM airport_alerts")
+    for i in range(1, 301):
+        t = T0 + r.randrange(0, 40_000)
+        aircraft = r.choice([json.dumps({"hex": maybe(f"h{r.randrange(4)}")}), "{}", "", "not json"])
+        db.execute("INSERT INTO intel_events (id, domain, pack, category, subject, first_at, last_at, until, status, "
+                   "traffic_ids, pushed_at, aircraft, updated_at) VALUES (?, 'd', ?, ?, 's', ?, ?, ?, 'ended', ?, ?, ?, ?)",
+                   (i, r.choice(["airport", "airport", "police"]), r.choice(["squawk", "emergency"]), t, t, t,
+                    json.dumps([maybe(f"t{r.randrange(60)}") for _ in range(r.randrange(3))]), maybe(t), aircraft, t))
+    for i in range(1, 61):
+        t = T0 + r.randrange(0, 40_000)
+        data = {"snippets": [{"id": maybe(f"t{r.randrange(60)}"), "context": r.choice([True, False, None])}
+                             for _ in range(r.randrange(3))],
+                "aircraft": r.choice([[], [None], [{"hex": maybe(f"h{r.randrange(4)}")}]]),
+                "pushed": maybe(True), "alarm_id": maybe(7), "alert_level": r.choice([None, None, {"pushed_at": maybe(t)}])}
+        db.execute("INSERT INTO airport_alerts (id, source, kind, subject, at, updated_at, title, data, status) "
+                   "VALUES (?, ?, 'squawk', 's', ?, ?, 'x', ?, 'expired')",
+                   (i, r.choice(["atc", "adsb"]), t, t + r.randrange(0, 600),
+                    r.choice([json.dumps(data)] * 9 + ["not json"])))
+
+
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_twins_reads_the_events_by_time_and_finds_what_it_found_without_the_index_named(site, analyzed):
+    cad, _ = site
+    q, plans, found = cad.store.q, [], 0
+
+    def planned(sql, args):
+        plans.append(" | ".join(x["detail"] for x in q("EXPLAIN QUERY PLAN " + sql, args)))
+        return q(sql, args)
+
+    def unnamed(sql, args):                    # the query as it was
+        assert "INDEXED BY intel_events_first " in sql
+        return q(sql.replace("INDEXED BY intel_events_first ", ""), args)
+
+    for seed in range(16):
+        random_twins(cad.store.db, seed)
+        if analyzed:
+            cad.store.db.execute("ANALYZE")
+        for floor in (0, T0 + 20_000):
+            got = airrows.twins(planned, floor)
+            assert got == airrows.twins(unnamed, floor)
+            found += len(got)
+    assert found > 100
+    for plan in plans:
+        assert plan.count("SEARCH e USING INDEX intel_events_first (first_at>? AND first_at<?)") == 2, plan
+        assert "AUTOMATIC" not in plan and "SCAN e " not in plan + " ", plan

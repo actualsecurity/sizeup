@@ -96,9 +96,11 @@ def aircraft_of(a: dict) -> dict:
 def twins(q, floor: float) -> list[tuple[int, int, bool]]:
     """[(pre-alert id, intel event id, the pre-alert's row is the one shown)] for pre-alerts raised since floor, one to
     one: each pre-alert's twin is a pushed event before an unpushed one, then the nearest in time. q: the store's read.
-    CROSS JOIN: the pre-alerts first (a few), each one's events by intel_events_first."""
-    join = (f"FROM airport_alerts a CROSS JOIN intel_events e ON e.first_at BETWEEN a.at - {TWIN_S!r} AND "
-            f"a.updated_at + {TWIN_S!r} AND e.pack = 'airport' WHERE a.at >= :floor AND json_valid(a.data) AND ")
+    CROSS JOIN: the pre-alerts first (a few), each one's events by intel_events_first. INDEXED BY: left to choose,
+    SQLite indexes the events by pack afresh at every read (#1517), holding the store's lock."""
+    join = (f"FROM airport_alerts a CROSS JOIN intel_events e INDEXED BY intel_events_first ON e.first_at BETWEEN "
+            f"a.at - {TWIN_S!r} AND a.updated_at + {TWIN_S!r} AND e.pack = 'airport' "
+            "WHERE a.at >= :floor AND json_valid(a.data) AND ")
     cols = (f"SELECT a.id AS a, e.id AS e, ({_PUSHED} OR {_J('alert_level')} IS NOT NULL OR e.pushed_at IS NULL) AS own, "
             "e.pushed_at IS NULL AS quiet, ABS(e.first_at - a.at) AS gap ")
     rows = q(cols + join + "EXISTS (SELECT 1 FROM json_each(a.data, '$.snippets') s, json_each(e.traffic_ids) t WHERE "
