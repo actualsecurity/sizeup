@@ -18,8 +18,8 @@ date with the call. Incidents come from ranked sources: external CAD feeds first
   the old task drains and releases it. There is never more than one writer: a task that lost the lock refuses every
   write (`sizeup/fence.py`). Litestream confirms each promoted file before the app migrates it. The replicas are
   checked all the time (`sizeup/replicawatch.py`). A merge to main runs tests, then deploys
-  (`.github/workflows/deploy.yml`: the SSM parameter check, the image, the ECS roll, the replica check, the station
-  check).
+  (`.github/workflows/deploy.yml`: the SSM parameter check, the image, the ECS roll); the replica check and the station
+  check follow outside the deploy queue (`deploy-checks.yml`).
 - **Station** (`role = "station"`): the PC with the RTL-SDR dongles at a firehouse, on Windows with WSL2 + Ubuntu
   24.04 (`deploy/station/install-windows.ps1` -> `install-linux.sh`, run by systemd). It runs rtl_fm, trunk-recorder,
   MDC-1200 / FleetSync decoding, whisper.cpp, readsb (ADS-B), optionally AIS-catcher, and the private incident-source

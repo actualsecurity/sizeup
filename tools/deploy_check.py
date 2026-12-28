@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A deploy that checks itself (GitHub #79): after the hub is deployed, wait for the station to run the new
-build, and fail the workflow when it doesn't (.github/workflows/deploy.yml, docs/cloud.md "Station health and
+build, and fail the workflow when it doesn't (.github/workflows/deploy-checks.yml, docs/cloud.md "Station health and
 alerts"). Stdlib only: CI runs it with the runner's python3, no install.
 
     python3 tools/deploy_check.py --url https://sizeup.example.org --build <sha> [--timeout 900] [--every 15]
@@ -18,6 +18,10 @@ own "behind" alert covers a switch that then doesn't come. Failure (exit 1): the
 station's update failed or was rolled back, auto-update is paused there, the token is refused, or the time ran
 out. Exit 2: bad arguments or no token (the workflow skips the step with a warning before that).
 
+Both checks run outside the deploy queue (#1515), so the next deploy may roll while they wait. With --repo (and
+GITHUB_TOKEN) a check that sees a NEWER build serving (a descendant of --build, by GitHub's compare) says so and ends
+well: that build's own checks follow. Not for an older build (a rollback): waited past, then failed, as ever.
+
     python3 tools/deploy_check.py replicas --build <sha> [--timeout 600] [--every 20] [--taskdef deploy/aws/taskdef.json]
 
 After the deploy serves (2026-11-13: a corrupt cad.sqlite replica sat unnoticed until the next takeover failed): the hub
@@ -27,9 +31,16 @@ the results in ONE object, s3://<LITESTREAM_BUCKET>/<LITESTREAM_PATH>/replica-wa
 ever leaves AWS) until the leader of this build has said it serves and every file has a check after that. Exit 1 when a
 file's check since then is failing (corrupt, a failed restore, or not verifiable), or a file has no check at all in
 time; an older leader's results in the record are waited past, never judged. A file only "skipped" (too slow on a busy
-new task: no verdict, no fault) is waited past for the whole window, then passes with a warning (::warning and the job
-summary; 2026-12-02: audio skipped at 90 s on a saturated task marked a good deploy failed). It prints SQLite's check lines and the
-times, never anything of the files' contents.
+new task: no verdict, no fault) passes with a warning (::warning and the job summary; 2026-12-02: audio skipped at 90 s
+on a saturated task marked a good deploy failed): at once when the hub's next round (SIZEUP_REPLICA_LEADER_CHECK_MIN
+after this one) is past the window, else (a file "deferred", which the hub looks at again in minutes) at its end. When a
+newer build took over first, a file the record holds as failing (corrupt, a failed restore) still fails, whichever
+build found it. It prints SQLite's check lines and the times, never anything of the files' contents.
+
+    python3 tools/deploy_check.py rolled --repo <owner/name> --run-id <a deploy run>
+
+Which commit that deploy run rolled out (its "deploy <sha>" job got past "Roll the ECS service"), or nothing: what
+deploy-checks.yml checks. Writes `sha=<sha or empty>` to $GITHUB_OUTPUT. Exit 1 when GitHub can't be asked.
 
     python3 tools/deploy_check.py pick --repo <owner/name> --sha <the tested commit> [--run-id <this run>]
     python3 tools/deploy_check.py pick --guard --repo <owner/name> --sha <the commit about to be deployed>
@@ -123,13 +134,26 @@ def fetch(url: str, token: str, access_id: str = "", access_secret: str = "",
     return (d, "", 200) if isinstance(d, dict) else (None, "not a JSON object", 0)
 
 
+def never_newer(_other: str) -> bool:
+    return False
+
+
 def wait_for(get: Callable[[], tuple[dict | None, str, int]], build: str, timeout: float = 900.0, every: float = 15.0,
              clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-             out: Callable[[str], None] = print) -> tuple[bool, str]:
-    """Poll until OK (True), FAIL or timeout (False): (ok, the last thing said). Says each change once."""
+             out: Callable[[str], None] = print, newer: Callable[[str], bool] = never_newer,
+             over: list | None = None) -> tuple[bool, str]:
+    """Poll until OK (True), FAIL or timeout (False): (ok, the last thing said). Says each change once. The hub on a
+    newer build (newer()): True, and over (a list) gets what to say."""
     t0, said, msg = clock(), "", ""
     while True:
         status, err, code = get()
+        hub = str((status or {}).get("hub_build") or "")
+        if newer(hub):
+            msg = (f"the hub now runs the newer {hub[:7]}: it took over before the station was seen on {build[:7]}; "
+                   f"the checks of {hub[:7]} cover the station")
+            if over is not None:
+                over.append(msg)
+            return True, msg
         v, msg = verdict(status, build, err, code)
         if msg != said:
             out(f"[{int(clock() - t0):4d} s] {msg}")
@@ -149,13 +173,28 @@ DBS = ("cad", "hub", "audio")
 KEY = "replica-watch.json"
 
 
-def taskdef_backup(path: str) -> tuple[str, str]:
-    """(bucket, prefix) from the task definition's hub container (LITESTREAM_BUCKET / LITESTREAM_PATH)."""
+LEADER_CHECK_MIN = 360.0        # the hub's default (sizeup/replicawatch.py LEADER_INTERVAL_S)
+
+
+def _hub_env(path: str) -> dict:
     d = json.loads(Path(path).read_text())
-    env = {}
     for c in d.get("containerDefinitions") or []:
         if c.get("name") == "hub":
-            env = {e.get("name"): e.get("value") for e in c.get("environment") or []}
+            return {e.get("name"): e.get("value") for e in c.get("environment") or []}
+    return {}
+
+
+def taskdef_interval(path: str) -> float:
+    """Seconds between the leader's rounds, as the hub reads it (SIZEUP_REPLICA_LEADER_CHECK_MIN); 0: no rounds."""
+    try:
+        return max(0.0, float(_hub_env(path).get("SIZEUP_REPLICA_LEADER_CHECK_MIN") or LEADER_CHECK_MIN)) * 60.0
+    except ValueError:
+        return LEADER_CHECK_MIN * 60.0
+
+
+def taskdef_backup(path: str) -> tuple[str, str]:
+    """(bucket, prefix) from the task definition's hub container (LITESTREAM_BUCKET / LITESTREAM_PATH)."""
+    env = _hub_env(path)
     bucket = str(env.get("LITESTREAM_BUCKET") or "").strip()
     if not bucket:
         raise ValueError(f"{path}: no LITESTREAM_BUCKET in the hub container")
@@ -232,18 +271,59 @@ def replica_verdict(doc: dict | None, build: str) -> tuple[str, str]:
     return OK, "; ".join(good)
 
 
+def taken_over(doc: dict | None, build: str, newer: Callable[[str], bool]) -> tuple[str, str] | None:
+    """None unless a newer build leads. Then this build's checks are over: (FAIL, ...) when the record holds a file as
+    failing, whichever build found it and whenever (corrupt, a failed restore, a follower that can't apply: nothing has
+    cleared it since), else (OK, ...). A file failing only for want of a verdict (skipped or deferred for 24 h) isn't
+    one: the hub pushed that, and the newer build's own check judges it."""
+    lead = (doc or {}).get("leader")
+    now = str(lead.get("build") or "") if isinstance(lead, dict) else ""
+    if not newer(now):
+        return None
+    checks = doc.get("checks") if isinstance(doc.get("checks"), dict) else {}
+    failing = doc.get("failing") if isinstance(doc.get("failing"), dict) else {}
+    bad = []
+    for db in DBS:
+        c = checks.get(db) if isinstance(checks.get(db), dict) else {}
+        if c.get("ok") is False or (db in failing and not c.get("skipped")):
+            bad.append(_what(db, c))
+    if bad:
+        return FAIL, "; ".join(bad) + f" (the newer {now[:7]} leads now)"
+    return OK, (f"the newer {now[:7]} took over (serving since {_hm(lead.get('serving_at'))}) before every replica was "
+                f"verified under {build[:7]}; no file is failing, and the checks of {now[:7]} cover the replicas")
+
+
+def next_round(doc: dict | None, interval: float) -> float | None:
+    """The earliest (wall clock) the leader checks again after a round that gave every file a result: its interval
+    after the round's last one. None: it may be soon (a file "deferred": the hub busy, looked at again in ~5 min)."""
+    checks = [c for db in DBS if isinstance(c := ((doc or {}).get("checks") or {}).get(db), dict)]
+    if len(checks) < len(DBS) or any(c.get("deferred") for c in checks):
+        return None
+    return max(float(c.get("at") or 0) for c in checks) + interval if interval > 0 else float("inf")
+
+
 def wait_replicas(get: Callable[[], dict | None], build: str, timeout: float = 600.0, every: float = 20.0,
                   clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-                  out: Callable[[str], None] = print, warn: list | None = None) -> tuple[bool, str]:
-    """(passed, what to say). A file whose new-leader check was only "skipped" (too slow on a busy new task; no
-    verdict, no fault) is waited past for the whole window; if that is still all at its end, the deploy passes and
-    warn (a list) gets what to say. Corrupt, a failed restore, not verifiable (failing), or no check at all fail."""
+                  out: Callable[[str], None] = print, warn: list | None = None,
+                  newer: Callable[[str], bool] = never_newer, over: list | None = None,
+                  interval: float = LEADER_CHECK_MIN * 60.0, wall: Callable[[], float] = time.time) -> tuple[bool, str]:
+    """(passed, what to say). A file whose new-leader check was only "skipped" (too slow on a busy new task) has no
+    verdict and no fault: the deploy passes and warn (a list) gets what to say, at once when the hub's next round
+    (next_round()) is past the window, else at its end. Corrupt, a failed restore, not verifiable (failing), or no
+    check at all fail. A newer build leading (newer()) ends it: taken_over(); over (a list) gets what to say."""
     t0, said, msg, last, last_msg = clock(), "", "", WAIT, ""
     while True:
+        doc = None
         try:
-            v, msg = replica_verdict(get(), build)
+            doc = get()
+            v, msg = replica_verdict(doc, build)
         except RuntimeError as e:
             v, msg = WAIT, f"can't read {KEY}: {e}"
+        gone = taken_over(doc, build, newer)
+        if gone:
+            if gone[0] == OK and over is not None:
+                over.append(gone[1])
+            return gone[0] == OK, gone[1]
         if msg != said:
             out(f"[{int(clock() - t0):4d} s] {msg}")
             said = msg
@@ -251,6 +331,12 @@ def wait_replicas(get: Callable[[], dict | None], build: str, timeout: float = 6
             return v == OK, msg
         if not (last == SKIP and v == WAIT and msg.startswith("can't read")):    # (S3 unreadable: keep what was)
             last, last_msg = v, msg
+        again = next_round(doc, interval) if v == SKIP else None
+        if again is not None and wall() + timeout - (clock() - t0) < again:
+            if warn is not None:
+                warn.append(f"no verdict for every file, and the hub won't check again inside this window, so not "
+                            f"waited for; nothing failed: {msg}")
+            return True, msg
         if clock() - t0 >= timeout:
             if last == SKIP:
                 if warn is not None:
@@ -266,9 +352,11 @@ def replicas_main(argv: list[str]) -> int:
     ap.add_argument("--taskdef", default="deploy/aws/taskdef.json")
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--every", type=float, default=20.0)
+    ap.add_argument("--repo", default="", help="owner/name: end well when a newer build has taken over (GITHUB_TOKEN)")
     a = ap.parse_args(argv)
     try:
         bucket, prefix = taskdef_backup(a.taskdef)
+        interval = taskdef_interval(a.taskdef)
     except (OSError, ValueError) as e:
         print(f"replica check: {e}", file=sys.stderr)
         return 2
@@ -276,7 +364,12 @@ def replicas_main(argv: list[str]) -> int:
     print(f"replica check: waiting up to {a.timeout / 60:g} min for the leader of {a.build[:7]} to verify the replicas "
           f"({prefix}/{KEY}; the first check is 3 min after it serves)")
     warn: list[str] = []
-    ok, msg = wait_replicas(lambda: fetch_watch(bucket, f"{prefix}/{KEY}"), a.build, a.timeout, a.every, warn=warn)
+    over: list[str] = []
+    ok, msg = wait_replicas(lambda: fetch_watch(bucket, f"{prefix}/{KEY}"), a.build, a.timeout, a.every, warn=warn,
+                            newer=newer_than(a.repo, a.build), over=over, interval=interval)
+    if ok and over:
+        print(f"::notice title=A newer build took over::{msg}" if gh else f"replicas: {msg}")
+        return 0
     if ok and warn:
         print(f"::warning title=Replicas not all verified::{warn[0]}" if gh else f"replicas: WARNING: {warn[0]}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -300,12 +393,16 @@ def replicas_main(argv: list[str]) -> int:
 # -- which commit to deploy: the newest tested one on main --------------------------------------------------------------
 
 SHA40 = re.compile(r"[0-9a-f]{40}")
-DEPLOY_JOB = re.compile(r"deploy ([0-9a-f]{40})")    # deploy.yml's deploy job: name: deploy ${{ needs.pick.outputs.sha }}
+DEPLOY_JOB = re.compile(r"deploy ([0-9a-f]{40})")    # (pick and rolled read both names) deploy.yml's deploy job: name: deploy ${{ needs.pick.outputs.sha }}
 ROLL_STEP = "Roll the ECS service"                   # its step that updates the ECS service
 
 
 class GitHubError(Exception):
     pass
+
+
+def _gh_token() -> str:
+    return (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
 
 
 def github_get(token: str, timeout: float = 20.0, tries: int = 5,
@@ -362,6 +459,27 @@ def compare(get: Callable[[str], dict], repo: str, base: str, head: str) -> str:
     return status
 
 
+def newer_than(repo: str, build: str, get: Callable[[str], dict] | None = None) -> Callable[[str], bool]:
+    """newer(other): is `other` a descendant of `build`, by ancestry (compare())? Each answer is asked for once; GitHub
+    not answering is "no" for now (asked again at the next poll: the check goes on waiting). No repo: never."""
+    if not repo:
+        return never_newer
+    get = get or github_get(_gh_token(), tries=2)
+    known: dict[str, bool] = {}
+
+    def newer(other: str) -> bool:
+        if not other or same_build(other, build):
+            return False
+        if other not in known:
+            try:
+                known[other] = compare(get, repo, build, other) == "ahead"
+            except GitHubError as e:
+                print(f"can't ask GitHub whether {other[:7]} is newer than {build[:7]}: {e}")
+                return False
+        return known[other]
+    return newer
+
+
 def newer_on(get: Callable[[str], dict], repo: str, sha: str, tip: str) -> list[str] | None:
     """The commits after `sha` up to `tip` (compare's order: commit date, oldest first; each one a descendant of `sha`
     and an ancestor of `tip`), or None when `sha` isn't `tip` or an ancestor of it. No status: GitHubError."""
@@ -380,20 +498,29 @@ def newer_on(get: Callable[[str], dict], repo: str, sha: str, tip: str) -> list[
     return out
 
 
+def rolled_by(get: Callable[[str], dict], repo: str, run_id: str) -> str:
+    """The commit a deploy run rolled out: its "deploy <sha>" job got past ROLL_STEP. "" when it rolled nothing."""
+    for job in get(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100").get("jobs") or []:
+        m = DEPLOY_JOB.fullmatch(job.get("name") or "")
+        if m and any(s.get("name") == ROLL_STEP and s.get("conclusion") == "success" for s in job.get("steps") or []):
+            return m.group(1)
+    return ""
+
+
 def last_deployed(get: Callable[[str], dict], repo: str, workflow: str = "deploy.yml", skip_run: str = "",
                   runs: int = 30) -> tuple[str, str]:
     """(sha, run id) of the newest deploy run whose "deploy <sha>" job rolled the ECS service (whatever its later checks
-    said), or ("", ""). Only pick's "already deployed" shortcut uses it, and it assumes runs execute in the order they
-    were created (one concurrency group), which a re-run of an old run or attempt breaks. So the deploy job's guard
+    said: before #1515 they were steps of that job), or ("", ""). Completed runs only: a run ends with its roll, and
+    only then does the next one's pick start. Only pick's "already deployed" shortcut uses it, and it assumes runs
+    execute in the order they were created (one concurrency group), which a re-run of an old run or attempt breaks. So the deploy job's guard
     never trusts it: it reads what ECS runs (ecs_running) and checks ancestry."""
     listing = get(f"repos/{repo}/actions/workflows/{workflow}/runs?status=completed&per_page={runs}")
     for run in listing.get("workflow_runs") or []:
         if str(run.get("id")) == str(skip_run) or run.get("conclusion") == "skipped":   # (skipped: no job ran)
             continue
-        for job in get(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs") or []:
-            m = DEPLOY_JOB.fullmatch(job.get("name") or "")
-            if m and any(s.get("name") == ROLL_STEP and s.get("conclusion") == "success" for s in job.get("steps") or []):
-                return m.group(1), str(run["id"])
+        sha = rolled_by(get, repo, run["id"])
+        if sha:
+            return sha, str(run["id"])
     return "", ""
 
 
@@ -502,7 +629,7 @@ def pick_main(argv: list[str]) -> int:
         print("pick: --sha must be a full 40-digit commit", file=sys.stderr)
         return 2
     gh = os.environ.get("GITHUB_ACTIONS") == "true"
-    get = github_get((os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip())
+    get = github_get(_gh_token())
     if a.guard:
         try:
             ok, why = guard(get, a.repo, a.sha, ecs_running(a.cluster, a.service))
@@ -523,17 +650,40 @@ def pick_main(argv: list[str]) -> int:
     return 0
 
 
+def rolled_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="deploy_check.py rolled", description="the commit a deploy run rolled out")
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--run-id", required=True)
+    a = ap.parse_args(argv)
+    gh = os.environ.get("GITHUB_ACTIONS") == "true"
+    try:
+        sha = rolled_by(github_get(_gh_token()), a.repo, a.run_id)
+    except (GitHubError, KeyError, TypeError) as e:
+        print(f"::error title=Deploy not checked::could not ask GitHub what deploy run {a.run_id} rolled out: {e}; re-run "
+              "this job" if gh else f"rolled: could not ask GitHub: {e}")
+        return 1
+    why = f"deploy run {a.run_id} rolled out {sha[:7]}" if sha else f"deploy run {a.run_id} rolled out nothing: nothing to check"
+    print(f"::notice title={'Checking' if sha else 'Nothing to check'}::{why}" if gh else why)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"sha={sha}\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["replicas"]:
         return replicas_main(argv[1:])
     if argv[:1] == ["pick"]:
         return pick_main(argv[1:])
+    if argv[:1] == ["rolled"]:
+        return rolled_main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--url", default=os.environ.get("SIZEUP_HUB_URL", ""))
     ap.add_argument("--build", required=True, help="the git sha just deployed")
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds (default 900: 15 min)")
     ap.add_argument("--every", type=float, default=15.0, help="seconds between polls")
+    ap.add_argument("--repo", default="", help="owner/name: end well when a newer build has taken over (GITHUB_TOKEN)")
     a = ap.parse_args(argv)
     token = os.environ.get("SIZEUP_STATUS_TOKEN", "").strip()
     if not a.url or not token or not same_build(a.build, a.build):
@@ -541,8 +691,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     aid, asec = os.environ.get("SIZEUP_ACCESS_CLIENT_ID", "").strip(), os.environ.get("SIZEUP_ACCESS_CLIENT_SECRET", "").strip()
     print(f"deploy check: waiting up to {a.timeout / 60:g} min for the station to run {a.build[:7]} ({a.url})")
-    ok, msg = wait_for(lambda: fetch(a.url, token, aid, asec), a.build, a.timeout, a.every)
+    over: list[str] = []
+    ok, msg = wait_for(lambda: fetch(a.url, token, aid, asec), a.build, a.timeout, a.every,
+                       newer=newer_than(a.repo, a.build), over=over)
     gh = os.environ.get("GITHUB_ACTIONS") == "true"
+    if ok and over:
+        print(f"::notice title=A newer build took over::{msg}" if gh else msg)
+        return 0
     if ok:
         print(f"::notice title=Station updated::{msg}" if gh else f"station updated: {msg}")
         return 0
