@@ -23,12 +23,14 @@ Every entry point swallows its own errors."""
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 
 from sizeup import airport_watch as W
 from sizeup import atc
 from sizeup.cad import airport
+from sizeup.cad.airport_alerts import FOLLOW_KEEP_S
 from sizeup.cad.store import CadError
 from sizeup.logerr import kind as errkind
 
@@ -126,7 +128,7 @@ def guess(x: dict) -> bool:
 
 def coming_in(p: dict) -> bool:
     """One a near or partial tail may be: arriving, or near and low (never an overflight, never on the ground)."""
-    if p.get("phase") in ("ground", "departing") or p.get("alt") == "ground":
+    if p.get("phase") in ("ground", "other_ground", "departing", "overflight") or p.get("alt") == "ground":
         return False
     d, alt = p.get("dist"), p.get("alt")
     return p.get("phase") == "arriving" or (isinstance(d, (int, float)) and d <= NEAR_NM
@@ -170,7 +172,11 @@ class AlertAircraft:
         try:
             with self._lock:
                 self._first = now if self._first is None else self._first
-                for row in self._rows():
+                rows = self._rows()
+                if not rows:
+                    return
+                planes = planes() if callable(planes) else planes        # (the App's: read only when needed)
+                for row in rows:
                     self._follow(row, [p for p in planes or [] if isinstance(p, dict)], now)
         except Exception as e:  # noqa: BLE001
             self.cad.log(f"CAD: alert aircraft: {errkind(e)}")
@@ -200,8 +206,10 @@ class AlertAircraft:
         norm = airport._norm(text)
         if W.other_airport(norm, watch.airport_names):
             return
+        every = self._rows()
+        if not every:                                         # nothing declared: no aircraft read, nothing matched
+            return
         if row is None or row.get("status") == "ended":      # not a declaration: it may say it is over or down
-            every = self._rows()
             if self._over(text, [r for r in every if row is None or r["id"] == row["id"]]):
                 return
         planes = self._planes()
@@ -218,7 +226,7 @@ class AlertAircraft:
         at = float(t.get("start") or self.cad.clock())
         exact = bool(att and att.hex and att.confidence >= TAIL_SURE)
         tail = att.spoken if att and att.hex is None and re.fullmatch(r"N\d[0-9A-Z]{1,4}", att.spoken or "") else ""
-        cur = said_it or self._whose(rows, self._rows(), att, tail, at)
+        cur = said_it or self._whose(rows, self._recent(), att, tail, at)
         if cur is None or at < float(cur["at"]) - 5:
             return
         said = dict(cur["data"].get("said") or {})
@@ -276,6 +284,17 @@ class AlertAircraft:
                 self.cad.airport_alerts.set_data(r["id"], {"aircraft": [a, *data["aircraft"][1:]]})
         return over
 
+    def _recent(self) -> list[dict]:
+        """The alert levels of the last few hours, followed or not (canceled, expired, dismissed): whose tail is whose."""
+        out = []
+        for r in self.cad.store.q("SELECT id, data FROM airport_alerts WHERE at >= ? AND data LIKE '%\"alert_level\"%' "
+                                  "ORDER BY id DESC LIMIT 50", (self.cad.clock() - FOLLOW_KEEP_S,)):
+            try:
+                out.append({"id": r["id"], "data": json.loads(r["data"] or "{}")})
+            except ValueError:
+                continue
+        return out
+
     @staticmethod
     def _whose(rows: list[dict], every: list[dict], att, tail: str, at: float) -> dict | None:
         """The alert a transmission heard_radio tied to none is for. A tail or aircraft another followed alert holds or
@@ -290,7 +309,8 @@ class AlertAircraft:
             d = r["data"]
             planes = [*(d.get("aircraft") or []), *(d.get("candidates") or [])]
             heard = [(d.get("said") or {}).get("callsign"), *(x.get("callsign") for x in planes)]
-            return bool(hx and any(x.get("hex") == hx for x in planes)) or bool(said_tail and said_tail in heard)
+            return bool(hx and (any(x.get("hex") == hx for x in planes) or att.callsign in heard)) \
+                or bool(said_tail and said_tail in heard)
 
         mine = [r for r in every if names(r)]
         if mine:
@@ -432,14 +452,24 @@ class AlertAircraft:
             self._set(row, said, False if was else None, None)
 
     def _set(self, row: dict, said: dict, aircraft, candidates) -> None:
-        """aircraft: the entry; False: none after all; None: as it is. candidates: None: as they are."""
-        patch: dict = {"said": said}
+        """aircraft: the entry; False: none after all; None: as it is. candidates: None: as they are. said: the row's
+        said as the caller now has it: only what it changed from row's is merged into what is stored, so an earlier write
+        is never undone. The one place "said" is written."""
+        base = row["data"].get("said") or {}
+        stored = dict(self.cad.airport_alerts.get(row["id"])["data"].get("said") or {})
+        for k in {*base, *said}:
+            if k not in said:
+                stored.pop(k, None)
+            elif said[k] != base.get(k):
+                stored[k] = said[k]
+        patch: dict = {"said": stored}
         if aircraft is not None:
             patch["aircraft"] = [aircraft] if aircraft else []
             self._live.pop(row["id"], None)
         if candidates is not None:
             patch["candidates"] = candidates
         self.cad.airport_alerts.set_data(row["id"], patch)
+        row["data"].update(patch)
 
     def _follow(self, row: dict, planes: list[dict], now: float) -> None:
         self._drop_gone(row, planes, now)
@@ -546,7 +576,6 @@ class AlertAircraft:
                 keep.append(c)
         if len(keep) < len(cands):
             said = dict(row["data"].get("said") or {}, left=True)
-            row["data"].update(candidates=keep, said=said)
             self._set(row, said, None, keep)
 
     def pick(self, pid: int, body: dict) -> dict:

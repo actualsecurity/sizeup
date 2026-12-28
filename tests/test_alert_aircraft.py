@@ -1034,3 +1034,43 @@ out.text = picks.map((b) => b.textContent);
     one, two, three = got["text"]
     assert "1.2 NM" in one and "700 ft" in one and "4 NM" not in one
     assert "gone" in two and "7 NM" not in two and "landed" in three
+
+
+# ---- the third look ------------------------------------------------------------------------------------------------
+
+
+def test_over_is_kept_when_the_same_words_ground_a_probable_one(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    pid = accepted_cirrus(world)
+    say(world, 30, "The Cirrus landed without incident")
+    assert world.cad.airport_alerts.get(pid)["data"]["said"]["over"] is True
+    world.planes.append(plane("a00002", "N456CD", "C68A"))
+    say(world, 90, "A Citation is inbound to the airport")
+    tick(world, 100)
+    d = world.cad.airport_alerts.get(pid)["data"]
+    assert not d["aircraft"] and [c["hex"] for c in d["candidates"]] == ["a00001"]
+
+
+def test_a_canceled_alerts_tail_never_goes_to_the_next_one(world):
+    say(world, 0, AT + "November one two three sierra alpha, a Cirrus")
+    say(world, 60, "Cancel the alert at the airport")
+    assert not world.open()
+    say(world, 200, AT + "a Citation")
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 260, "November one two three sierra alpha is at the ramp")
+    assert len(world.open()) == 1 and found(world) is None
+
+
+@pytest.mark.parametrize("words", ["November one two three sierra bravo", "three sierra alpha"])
+def test_a_near_tail_never_rings_one_overflying_low(world, words):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22", phase="overflight", alt=1500, dist=3.0)]
+    say(world, 0, AT + words)
+    assert found(world) is None
+
+
+def test_with_no_alert_followed_no_aircraft_is_read(world):
+    read = []
+    world.cad.alert_aircraft._planes = lambda: read.append(1) or []
+    say(world, 0, "November one two three sierra alpha is at the ramp")
+    world.cad.alert_aircraft.tick(lambda: read.append(2) or [], world.at(10))
+    assert read == []
