@@ -4,8 +4,11 @@ stands. Nothing about the pre-alert's raising, pushing or ending changes. Invent
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from sizeup.cad.api import DOES, CadApi
 from sizeup.cad.store import CadError
 from tests.test_aircraft_follow import LOADED, MAP, STATIC, hub_answer, map_input, needs_node, run_node
 from tests.test_airport_watch import World
@@ -136,8 +139,8 @@ def test_a_pick_stands_until_a_person_changes_it(world):
     say(world, 0, AT + "a Cirrus")
     pid = world.open()[0]["id"]
     with pytest.raises(CadError):
-        world.cad.airport_alert(pid, "aircraft", {"hex": "ffffff"})
-    world.cad.airport_alert(pid, "aircraft", {"hex": "a00002", "operator": "Sam"})
+        world.cad.alert_aircraft.pick(pid, {"hex": "ffffff"})
+    world.cad.alert_aircraft.pick(pid, {"hex": "a00002", "operator": "Sam"})
     assert found(world) == ("a00002", "pick", "identified")
     say(world, 20, "Aircraft is a Citation on final at the airport")
     tick(world, 30)
@@ -325,7 +328,7 @@ def test_a_pick_stands_and_can_be_made_once_it_is_a_call(world):
     say(world, 0, "Alert level two at Westchester County Airport, a Cirrus with a gear problem")
     pid = world.open()[0]["id"]
     world.cad.airport_alert(pid, "accept", {"operator": "Sam"})
-    world.cad.airport_alert(pid, "aircraft", {"hex": "a00002", "operator": "Sam"})
+    world.cad.alert_aircraft.pick(pid, {"hex": "a00002", "operator": "Sam"})
     say(world, 60, "Alert level two, the Cirrus is on a five mile final")
     world.planes[1].update(dist=3.0)
     tick(world, 90)
@@ -460,7 +463,7 @@ def test_a_pick_is_kept_when_the_tower_joins(world):
     world.planes[:] = [world.plane, plane("a00002", "N456CD", "C68A")]
     say(world, 0, AT + "a Citation")
     pid = world.open()[0]["id"]
-    world.cad.airport_alert(pid, "aircraft", {"hex": "a00002"})
+    world.cad.alert_aircraft.pick(pid, {"hex": "a00002"})
     world.atc(20, "November one two three alpha bravo going around, we have smoke in the cockpit")
     world.w.tick(world.planes, world.at(30))
     assert data(world)["aircraft"][0]["hex"] == "a00002" and len(world.open()) == 1
@@ -538,7 +541,7 @@ def test_one_character_off_is_probable_at_most_and_replaces_nothing(world):
 def test_a_pick_that_drops_off_adsb_stays(world):
     world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N456CD", "C68A")]
     say(world, 0, AT + "a Cirrus")
-    world.cad.airport_alert(world.open()[0]["id"], "aircraft", {"hex": "a00002"})
+    world.cad.alert_aircraft.pick(world.open()[0]["id"], {"hex": "a00002"})
     world.planes.pop()
     tick(world, 100)
     say(world, 120, "Alert level one, the Cirrus at the airport")
@@ -581,14 +584,14 @@ def test_not_this_one_takes_it_off_and_it_is_not_taken_again(world):
     world.planes[:] = [plane("a00001", "N123SA", "SR22")]
     say(world, 0, AT + "a Cirrus")
     pid = world.open()[0]["id"]
-    world.cad.airport_alert(pid, "aircraft", {"hex": "a00001", "reject": True, "operator": "Sam"})
+    world.cad.alert_aircraft.pick(pid, {"hex": "a00001", "reject": True, "operator": "Sam"})
     tick(world, 30)
     say(world, 40, "Alert level one, the Cirrus, November one two three sierra alpha")
     assert found(world) is None
-    world.cad.airport_alert(pid, "aircraft", {"hex": "a00001", "operator": "Sam"})     # ... unless a person says so
+    world.cad.alert_aircraft.pick(pid, {"hex": "a00001", "operator": "Sam"})     # ... unless a person says so
     assert found(world) == ("a00001", "pick", "identified")
     with pytest.raises(CadError):
-        world.cad.airport_alert(pid, "aircraft", {"hex": "a0ffff", "reject": True})
+        world.cad.alert_aircraft.pick(pid, {"hex": "a0ffff", "reject": True})
 
 
 def test_a_candidate_gone_from_adsb_is_dropped_and_the_other_not_taken(world):
@@ -738,7 +741,7 @@ def test_an_exact_tail_and_a_pick_hold_when_a_second_fits(world, how):
     world.planes[:] = [plane("a00001", "N123SA", "SR22")]
     say(world, 0, AT + ("November one two three sierra alpha, a Cirrus" if how == "exact" else "a Cirrus"))
     if how == "pick":
-        world.cad.airport_alert(world.open()[0]["id"], "aircraft", {"hex": "a00001"})
+        world.cad.alert_aircraft.pick(world.open()[0]["id"], {"hex": "a00001"})
     world.planes.append(plane("a00002", "N202BB", "SR22", dist=7.0))
     tick(world, 30)
     assert found(world)[0] == "a00001"
@@ -1074,3 +1077,21 @@ def test_with_no_alert_followed_no_aircraft_is_read(world):
     say(world, 0, "November one two three sierra alpha is at the ramp")
     world.cad.alert_aircraft.tick(lambda: read.append(2) or [], world.at(10))
     assert read == []
+
+
+def test_the_route_picks_and_rules_out_and_never_ends_the_alert(world):
+    """Its own route beside accept / dismiss: a pick must never be read as either."""
+    world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N202BB", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    pid = world.open()[0]["id"]
+    path = f"/api/cad/airport-alert/{pid}/aircraft"
+    does = next(f for rx, f in DOES if rx.fullmatch(path))
+    for body, words in (({"hex": "a00002"}, "Picked the aircraft of"), ({"hex": "a00002", "reject": True}, "Ruled out an aircraft for")):
+        code, raw, _ = CadApi(world.cad).post(path, json.dumps(body).encode())
+        out = json.loads(raw)
+        assert code == 200 and out["status"] == "open", out
+        assert does(None, body, out, None)[0].startswith(words)
+        assert (found(world) == ("a00002", "pick", "identified")) is not body.get("reject", False)
+    assert (found(world) or ("",))[0] != "a00002" and len(world.open()) == 1
+    code, raw, _ = CadApi(world.cad).post(path, b"{}")
+    assert code == 400 and len(world.open()) == 1

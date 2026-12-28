@@ -1016,9 +1016,7 @@ class Cad:
 
     def airport_alert(self, pid: int, action: str, body: dict) -> dict:
         """POST /api/cad/airport-alert/<id>/accept | dismiss {operator, reason?}: accept makes a PENDING event (never
-        a dispatch); dismiss says it is nothing. .../aircraft {hex}: a person says which aircraft it is (#1463)."""
-        if action == "aircraft":
-            return self.alert_aircraft.pick(pid, body)
+        a dispatch); dismiss says it is nothing."""
         return self.airport_alerts.accept(pid, body) if action == "accept" else self.airport_alerts.dismiss(pid, body)
 
     def prealert_dismiss(self, pid: int, body: dict) -> dict:
