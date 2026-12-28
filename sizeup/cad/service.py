@@ -579,8 +579,8 @@ class Cad:
         # state_rev, not rev: a transmission on no incident and not in the feed moves rev (comms_rev) and rebuilds
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
-        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.radios.labels_rev,
-               self.own_buildings.gen, self.premise.gen)
+        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.own_buildings.gen, self.premise.gen,
+               self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             self.addrs.key_open()                         # a new or moved address keyed first: its notes show (#403)
