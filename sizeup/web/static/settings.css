@@ -52,6 +52,11 @@
     padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
   }
   .s-row:last-child { border-block-end: 0; }
+  /* a company's rigs in order (#1438): under its line, a row each */
+  .s-co-rigs { flex: 1 1 100%; display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); padding-inline-start: var(--s-3); }
+  .s-co-rigs ol { list-style: none; margin: 0; padding: 0; }
+  .s-co-rigs li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding-block: var(--s-0); }
+  .s-co-rig { min-inline-size: 7rem; }
   /* a place's alias (Common places' Aliases): its "−" inside the chip */
   .s-alias { display: inline-flex; align-items: center; gap: var(--s-1); }
   .s-alias > button { min-block-size: auto; padding-block: 0; padding-inline: var(--s-1); }
@@ -535,6 +540,7 @@
   @container (width < 40rem) {
     .s-code { min-inline-size: 0; }
     .s-row select { max-inline-size: 100%; flex: 1 1 10rem; }
+    .s-row .s-co-rigs select { flex: none; }
     .s-said, .s-title, .s-dept, .s-name, .s-email { flex: 1 1 100%; }
     .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "who who who" "sum sum sum"; }
     .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }

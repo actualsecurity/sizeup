@@ -44,9 +44,10 @@ window.Profile = (() => {
   function items() {
     const w = who(), s = SessionWatch.state(), out = [];
     const op = document.getElementById("operator");
-    out.push({ info: true, label: w ? (w.callsign ? `${w.name} ${w.callsign}` : w.name) : (op && op.value) || "Not signed in",
+    const me = w ? { ...w.titles, name: w.name, callsign: w.callsign } : null;     // (titles: unit, rank, quals, #1438)
+    out.push({ info: true, label: me ? Who.text(me) : (op && op.value) || "Not signed in",
                hint: w ? w.role || "" : "",
-               title: w ? (w.name === w.email ? `${w.email} (no name yet: Settings, Users)` : w.email) : "" });
+               title: w ? [w.name === w.email ? `${w.email} (no name yet: Settings, Users)` : w.email, ...Who.hover(me)].join("\n") : "" });
     if (s.level === "out") out.push({ info: true, label: "Signed out", title: SessionWatch.tip() });
     else if (s.until) out.push({ info: true, label: `Sign-in until ${SessionWatch.when(s.until)}`, title: SessionWatch.tip() });
     if (s.access) out.push({ label: "Re-sign in", href: SessionWatch.href(), run: (e) => SessionWatch.reauth(e) });
@@ -100,9 +101,16 @@ window.Profile = (() => {
       } catch (e) { said.textContent = e.message; }
       pick.value = p.company;
       showHome();
+      showTitles();
     });
-    const titles = [p.rank && p.rank.name, ...p.quals.map((q) => q.name)].filter(Boolean);
-    body.append(label, house, ...(titles.length ? [node("p", "", titles.join(" · "))] : []),
+    const titles = node("p");       // (the unit moves with their company, #1438)
+    const showTitles = () => {
+      titles.textContent = [p.primary_unit && `Unit ${p.primary_unit}`, p.rank && p.rank.name, ...p.quals.map((q) => q.name)]
+        .filter(Boolean).join(" · ");
+      titles.hidden = !titles.textContent;
+    };
+    showTitles();
+    body.append(label, house, titles,
       node("p", "dim", `App role: ${p.app_role_name}`), said);
     const done = node("button", "primary", "Done");
     done.type = "button";

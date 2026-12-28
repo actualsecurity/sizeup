@@ -339,16 +339,9 @@ class AirportAlerts:
         n = self.notifier
         if n is None or not getattr(n, "enabled", False):
             return False
-        d = r["data"]
-        body = []
-        for s in (d.get("snippets") or [])[-2:]:
-            body.append(f"“{s.get('text', '')[:160]}”")
-        for x in (d.get("aircraft") or [])[:1]:
-            body.append(aircraft_line(x))
-        loc = d.get("location") or {}
-        if loc.get("basis"):
-            body.append(("approx. location: " if loc.get("lat") is not None else "location: ") + loc["basis"])
-        body.append(f"alert {conf_text(r['confidence'])} · not dispatched · accept or dismiss in the CAD")
+        d, say = r["data"], told(r)
+        body = [f"“{t[:160]}”" for t in say["heard"]] + [say["aircraft"], say["location"]]
+        body.append(f"{say['confidence']} · not dispatched · accept or dismiss in the CAD")
         prio = 5 if d.get("alert_level") else 4          # an alert level declared (#369): the top priority
         try:
             return bool(n.send(r["title"], " · ".join(b for b in body if b), prio, ("airplane", "warning"),
@@ -665,6 +658,18 @@ def _reason(body: dict) -> str:
     if not isinstance(r, str):
         raise CadError("reason: text")
     return r.strip()[:200]
+
+
+def told(r: dict) -> dict:
+    """What a push says of a pre-alert, for ntfy (_push) and the app (sizeup/push/sources.py airport), each in its own
+    order and length: {heard: the last two transmissions' words, oldest first; aircraft; location; confidence}."""
+    d = r["data"]
+    loc = d.get("location") or {}
+    return {"heard": [str(s.get("text") or "") for s in (d.get("snippets") or [])[-2:]],
+            "aircraft": next((aircraft_line(x) for x in (d.get("aircraft") or [])[:1]), ""),
+            "location": ("approx. location: " if loc.get("lat") is not None else "location: ") + loc["basis"]
+            if loc.get("basis") else "",
+            "confidence": f"alert {conf_text(r['confidence'])}"}
 
 
 def aircraft_line(x: dict) -> str:

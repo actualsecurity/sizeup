@@ -1037,7 +1037,11 @@ class Editor:
                 o["can_site"] = o["id"] in held
         if self.cad.profiles:            # each person's company, titles and app role, with the lists they are from
             have = self.profile_lists()
-            mine = {r["id"]: profiles.stored(r, have) for r in self._profile_rows()}
+            rows = self._profile_rows()
+            shown = profiles.primary_units(self.store, have["companies"], rows)
+            theirs = profiles.company_rigs(self.store, have["companies"])
+            mine = {r["id"]: {**profiles.stored(r, have), "shown_unit": shown.get(r["id"], ""),
+                              "company_unit": theirs.get(r["company"], "")} for r in rows}
             for o in out["operators"]:
                 o.update(mine[o["id"]])
         if self.cad.driver_lists:          # (admins only: CadApi takes it off for anyone else)
@@ -1767,6 +1771,7 @@ class Editor:
             db.execute("UPDATE operators SET rig_unit = ?, rig_phone = '', rig_out = '', updated_at = ? WHERE id = ?",
                        (unit, now, oid))
             self._audit(db, now, op, "users", f"{who['name']} (rig location)", cur or None, unit or None)
+            self.store.rev += 1                        # (the unit shown with their name may be this one, #1438)
         return done({"ok": True})
 
     def _rem_op(self, action: str, body: dict, op: str) -> dict:
@@ -2839,8 +2844,11 @@ class Editor:
         if action == "reset_section":
             added = {c for c in o if not c.startswith("_") and c not in self.base.units
                      and not any(c in b["units"] for b in self.base.unit_boards)}      # these cease to be
-            return self._commit([("units", k, REMOVE) for k in o], op, [("units", "units", f"{len(o)} edits", "reset to the defaults")],
-                                extra_sql=lambda db: self._unlist(db, added, op))
+            with self._profiles_lock:
+                changes, audits = self._uncompany(added)
+                return self._commit([("units", k, REMOVE) for k in o] + changes, op,
+                                    [("units", "units", f"{len(o)} edits", "reset to the defaults"), *audits],
+                                    extra_sql=lambda db: self._unlist(db, added, op))
         known = {c for b in layout for c in b["units"] if c} | set(L.units) | {k for k in o if not k.startswith("_")} | set(live)
         code = self._unit_code(_text(body.get("code"), "code", 24), known)
         on_board = self._board_of(layout, code)
@@ -2953,9 +2961,11 @@ class Editor:
                 if lv:
                     db.execute("DELETE FROM units WHERE id = ?", (lv["id"],))
                 self._unlist(db, {code}, op)
-            return self._commit([("units", code, {"deleted": True} if base_known else REMOVE),
-                                 ("units", "_boards", self._layout_change(layout))], op,
-                                [("units", code, _norm(cur), "deleted")], extra_sql=drop_row)
+            with self._profiles_lock:
+                changes, audits = self._uncompany({code})
+                return self._commit([("units", code, {"deleted": True} if base_known else REMOVE),
+                                     ("units", "_boards", self._layout_change(layout)), *changes], op,
+                                    [("units", code, _norm(cur), "deleted"), *audits], extra_sql=drop_row)
         if action == "reset":
             if code not in o:
                 raise CadError(f"{code} is already the default")
@@ -4676,7 +4686,8 @@ class Editor:
         return profiles.lists(self.section(profiles.SECTION))
 
     def _profile_rows(self, where: str = "", args: tuple = ()) -> list[dict]:
-        return self.store.q(f"SELECT id, name, email, role, active, company, rank, quals, app_role FROM operators{where} "
+        return self.store.q(f"SELECT id, name, email, role, active, company, rank, quals, app_role, primary_unit, rig_unit "
+                            f"FROM operators{where} "
                             "ORDER BY name COLLATE NOCASE", args)
 
     # -- the app's (/api/v1, sizeup/api/v1/profiles.py): the person is the signed-in device's, on the list and active
@@ -4689,7 +4700,8 @@ class Editor:
             return None
         have, homes = self.profile_lists(), {s["id"]: s for s in profiles.sites()}
         return {"person": {"id": str(row["id"]), "name": "" if "@" in row["name"] else row["name"],
-                           "callsign": row["callsign"] or "", **profiles.person_fields(row, have)},
+                           "callsign": row["callsign"] or "",
+                           **profiles.person_fields(row, have, self._unit_of(row, have))},
                 "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"))}
                               for c in have["companies"]]}
 
@@ -4732,12 +4744,29 @@ class Editor:
 
     def _app_row(self, email: str) -> dict | None:
         who = self.known_person(email)                               # (never adds anyone: not person())
-        return who and self.store.one("SELECT id, name, callsign, company, rank, quals, app_role FROM operators "
-                                      "WHERE id = ? AND active = 1", (who["id"],))
+        return who and self.store.one("SELECT id, name, callsign, company, rank, quals, app_role, primary_unit, rig_unit "
+                                      "FROM operators WHERE id = ? AND active = 1", (who["id"],))
+
+    def my_titles(self, email: str) -> dict:
+        """whoami's: the signed-in person's own titles and unit, as others see them (the profile menu's line)."""
+        row, have = self._app_row(email) or {}, self.profile_lists()
+        return profiles.person_fields(row, have, self._unit_of(row, have))
+
+    def _unit_of(self, row: dict, have: dict) -> str:
+        """One person's primary unit (profiles.primary_units); '' for none, or nobody."""
+        got = profiles.primary_units(self.store, have["companies"], [row] if row else [])
+        return got.get(row.get("id"), "")
 
     def profiles_page(self) -> dict:
         have = self.profile_lists()
-        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()]}
+        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()],
+                "units": self._primary_units(),
+                "chiefs": [u["name"] for u in self.store.units() if u["kind"] == "chief"],
+                "rigs": self.drivers_page()["units"]}                 # (what a company's list is picked from)
+
+    def _primary_units(self) -> list[str]:
+        """The units a person can be given as their primary one."""
+        return [u["name"] for u in profiles.our_units(self.store.units(), self.cad.lists.unit_kinds)]
 
     def my_profile(self, email: str) -> dict:
         """GET /api/cad/profile: the signed-in person's own, and the companies (home: the firehouse's name, or '')."""
@@ -4746,8 +4775,9 @@ class Editor:
         rows = self._profile_rows(" WHERE email = ?", (email,))
         row = rows[0] if rows else {}                                  # (a fenced task, an email not added yet)
         homes = {s["id"]: s["name"] for s in profiles.sites()}
-        got = profiles.person_fields(row, have)
-        return {"company": got.get("company", {}).get("id", ""), "rank": got.get("rank"), "quals": got.get("quals", []),
+        got = profiles.person_fields(row, have, self._unit_of(row, have))
+        return {"primary_unit": got.get("primary_unit", ""),
+                "company": got.get("company", {}).get("id", ""), "rank": got.get("rank"), "quals": got.get("quals", []),
                 "app_role": profiles.stored(row, have)["app_role"],
                 "app_role_name": profiles.role_name(profiles.stored(row, have)["app_role"], have),
                 "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"), "")}
@@ -4770,7 +4800,8 @@ class Editor:
         return self.my_profile(email)
 
     def _assign(self, person_id: int, want: dict, op: str) -> None:
-        """One person's company / rank / quals / app_role, those want names, checked; audited as Users."""
+        """One person's company / rank / quals / app_role / primary_unit, those want names, checked; audited as
+        Users."""
         with self._profiles_lock:
             self._assign_locked(person_id, want, op)
 
@@ -4801,13 +4832,26 @@ class Editor:
             if want["app_role"] not in [r["id"] for r in have["app_roles"]]:
                 raise CadError("app_role: not on the list")
             new["app_role"] = want["app_role"]
+        if "primary_unit" in want:
+            v = want["primary_unit"] or ""
+            if not isinstance(v, str) or v and v != cur["primary_unit"] and v not in self._primary_units():
+                raise CadError("primary_unit: not one of our units")
+            if v and v != cur["primary_unit"]:
+                # one chief's car, one person (a tie to it is no claim)
+                held = self.store.one("SELECT o.name FROM operators o JOIN units u ON u.name = o.primary_unit "
+                                      "WHERE o.primary_unit = ? AND u.kind = 'chief' AND o.active = 1 AND o.id != ?",
+                                      (v, row["id"]))
+                if held:
+                    raise CadError(f"{v} is {held['name']}'s")
+            new["primary_unit"] = v
         diff = [k for k in new if new[k] != cur[k]]
         if not diff:
             return
         now = self.store.clock()
         with self.store.tx() as db:
-            db.execute("UPDATE operators SET company = ?, rank = ?, quals = ?, app_role = ?, updated_at = ? WHERE id = ?",
-                       (new["company"], new["rank"], ",".join(new["quals"]), new["app_role"], now, row["id"]))
+            db.execute("UPDATE operators SET company = ?, rank = ?, quals = ?, app_role = ?, primary_unit = ?, "
+                       "updated_at = ? WHERE id = ?", (new["company"], new["rank"], ",".join(new["quals"]),
+                                                       new["app_role"], new["primary_unit"], now, row["id"]))
             self._audit(db, now, op, "users", row["name"], {k: cur[k] for k in diff}, {k: new[k] for k in diff})
             self.store.rev += 1
 
@@ -4816,9 +4860,11 @@ class Editor:
             return self._profiles_locked(action, body, op, actor)
 
     def _profiles_locked(self, action: str, body: dict, op: str, actor: str | None) -> dict:
-        """assign {id, company?, rank?, quals?, add_qual?, remove_qual?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
+        """assign {id, company?, rank?, quals?, add_qual?, remove_qual?, app_role?, primary_unit?} (a person) | add {list, name, short? | firehouse?}
+        | edit {list, id, ...}
         | remove {list, id} (off everyone who had it; an app role's people get the default, which stays) | move
-        {list, id, up}. A rank or qualification also takes suggest (an app role's id or ""), a qualification driver
+        {list, id, up} | add_rig {list: companies, id, rig} | remove_rig {...} | move_rig {..., up} (a company's rigs, in
+        order, #1438). A rank or qualification also takes suggest (an app role's id or ""), a qualification driver
         (bool). Admins (app and platform). An app admin
         assigns nothing to a platform admin, as with the rest of their row, and removes nothing a platform admin has."""
         by_app = actor is not None and rbac.role_of(actor) != "platform_admin"
@@ -4829,8 +4875,8 @@ class Editor:
                 raise CadError("id: a person")
             if by_app and rbac.role_of(rows[0]["role"]) == "platform_admin":
                 raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
-            self._assign(oid, {k: body[k] for k in ("company", "rank", "quals", "add_qual", "remove_qual", "app_role")
-                              if k in body}, op)
+            self._assign(oid, {k: body[k] for k in ("company", "rank", "quals", "add_qual", "remove_qual", "app_role",
+                                                 "primary_unit") if k in body}, op)
             return {"ok": True}
         name = body.get("list")
         if name not in profiles.LISTS:
@@ -4890,8 +4936,27 @@ class Editor:
                 return {"ok": True}
             items[i], items[j] = items[j], items[i]
             item = old
+        elif name == "companies" and action in ("add_rig", "remove_rig", "move_rig"):
+            # its rigs in order (#1438), one change applied to what is stored, so two admins don't undo each other
+            rig, have_rigs = _text(body.get("rig"), "rig", 24), old.get("rigs") or []
+            rigs = list(have_rigs)
+            if action == "add_rig" and rig not in rigs:
+                if rig not in self.drivers_page()["units"]:
+                    raise CadError(f"{rig}: not one of our rigs")
+                rigs.append(rig)
+            elif action == "remove_rig" and rig in rigs:
+                rigs.remove(rig)
+            elif action == "move_rig" and rig in rigs:
+                n = rigs.index(rig)
+                m = n - 1 if body.get("up") is True else n + 1
+                if 0 <= m < len(rigs):
+                    rigs[n], rigs[m] = rigs[m], rigs[n]
+            if rigs == have_rigs:
+                return {"ok": True}
+            item = {**old, "rigs": rigs}
+            items[i] = item
         else:
-            raise CadError("action: assign, add, edit, remove or move")
+            raise CadError("action: assign, add, edit, remove, move, add_rig, remove_rig or move_rig")
 
         def clear(db):                   # a removed item: off everyone who had it, so its id can be used again
             if action != "remove":
@@ -4961,8 +5026,22 @@ class Editor:
         db.execute("UPDATE operators SET rigs = ?, updated_at = ? WHERE id = ?", (",".join(new), now, oid))
         self._audit(db, now, op, "users", name, {"rigs": old}, {"rigs": new})
 
+    def _uncompany(self, gone: set[str]) -> tuple[list, list]:
+        """Deleted units off every company's rigs (#1438): the change and its audit lines, for the units' own write."""
+        stored = self.section(profiles.SECTION).get("companies") or []
+        out = [{**c, "rigs": [r for r in c["rigs"] if r not in gone]} if gone & set(c.get("rigs") or []) else c
+               for c in stored]
+        audits = [("users", f"companies/{a['id']}", a, b) for a, b in zip(stored, out) if a != b]
+        return ([(profiles.SECTION, "companies", out)] if audits else []), audits
+
     def _unlist(self, db, gone: set[str], op: str) -> None:
-        """Deleted units off every driver list (whatever the flag says: a new unit of that code is nobody's)."""
+        """Deleted units off every driver list and primary unit (whatever the flag says: a new unit of that code is
+        nobody's)."""
+        for r in db.execute("SELECT id, name, primary_unit FROM operators WHERE primary_unit != ''").fetchall():
+            if r["primary_unit"] in gone:
+                now = self.store.clock()
+                db.execute("UPDATE operators SET primary_unit = '', updated_at = ? WHERE id = ?", (now, r["id"]))
+                self._audit(db, now, op, "users", r["name"], {"primary_unit": r["primary_unit"]}, {"primary_unit": ""})
         for r in db.execute("SELECT id, name, rigs FROM operators WHERE rigs != ''").fetchall():
             have = driverlists.codes(r["rigs"])
             if gone & set(have):

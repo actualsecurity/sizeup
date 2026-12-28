@@ -68,7 +68,7 @@ def test_an_admin_adds_a_company_and_gives_titles_on_the_persons_page(on, browse
     pg.evaluate("location.hash = '#settings/app/users/people'")
     pg.wait_for_selector("#settings ol.users .s-p-title")
     line = pg.locator("#settings ol.users > li", has_text="Jordan Sample")
-    assert line.locator(".s-p-title").inner_text() == "LT · Example Engine Co."
+    assert line.locator(".s-p-title").inner_text() == "LT ECC LCC · Example Engine Co."
     assert line.locator("input, select").count() == 0 and line.bounding_box()["height"] < 60
     assert pg.errors == []
     pg.context.close()

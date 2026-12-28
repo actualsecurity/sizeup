@@ -10,8 +10,9 @@ import pytest
 from sizeup import rbac
 from sizeup.cad import mapview, profiles
 from sizeup.cad.api import CadApi
-from sizeup.cad.store import CadError, Store
+from sizeup.cad.store import PERSON, CadError, Store
 from sizeup.cloud.access import Identity
+from sizeup.responders import CadPeople, CadRigs
 from tests.test_cad import make_cad
 from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL, call, people
 
@@ -121,8 +122,8 @@ def test_the_lists_are_checked(api):
 
 def test_what_others_see_is_left_out_when_there_is_nothing(api):
     have = api.cad.settings.profile_lists()
-    assert profiles.person_fields({}, have) == {}
-    assert profiles.person_fields({"rank": "gone", "quals": "lcc", "app_role": "officer"}, have) == {
+    assert profiles.person_fields({}, have, set()) == {}
+    assert profiles.person_fields({"rank": "gone", "quals": "lcc", "app_role": "officer"}, have, set()) == {
         "quals": [{"id": "lcc", "short": "LCC", "name": "Ladder Company Chauffeur"}]}
 
 
@@ -296,7 +297,7 @@ def test_drivers_and_suggestions_start_as_before_and_are_the_admins(api):
 
 def test_what_others_see_of_a_title_is_its_names_only(api):
     have = api.cad.settings.profile_lists()
-    got = profiles.person_fields({"rank": "captain", "quals": "ecc"}, have)
+    got = profiles.person_fields({"rank": "captain", "quals": "ecc"}, have, set())
     assert set(got["rank"]) == set(got["quals"][0]) == {"id", "short", "name"}
 
 
@@ -370,3 +371,235 @@ def test_one_qualification_at_a_time_is_applied_to_what_is_stored(api):
     assert admin(api, action="assign", id=jordan, add_qual="nobody")[0] == 400
     assert admin(api, VAL, action="assign", id=jordan, add_qual="rcc")[0] == 403
     assert quals() == ["ecc"]
+
+
+# -- primary unit (#1438): the unit shown with a person's name -------------------------------------------------
+
+def units_of(api, *codes):
+    for code, kind in (("E99", "engine"), ("L99", "ladder"), ("9001", "chief"), ("DPT999", "other"), ("EXAMPLE-G", "agency")):
+        if not codes or code in codes:
+            api.cad.settings.post("units", {"action": "add", "code": code, "unit": {"kind": kind}, "operator": "Casey"})
+
+
+def shown(api, name):
+    return CadPeople(api.cad.store, api.cad).active()[str(api.ids[name])].get("primary_unit")
+
+
+def tie(api, name, unit):
+    api.cad.settings.post("rig_location", {"action": "tie", "id": api.ids[name], "unit": unit, "operator": "Casey"})
+
+
+def test_an_admin_sets_a_primary_unit_which_many_may_share(api):
+    units_of(api)
+    for who in ("Jordan", "Val"):
+        assert admin(api, AMY, action="assign", id=api.ids[who], primary_unit="E99")[0] == 200
+    assert (shown(api, "Jordan"), shown(api, "Val"), shown(api, "Amy")) == ("E99", "E99", None)
+    assert admin(api, action="assign", id=api.ids["Jordan"], primary_unit="9001")[0] == 200
+    assert person(api, "Jordan")["primary_unit"] == "9001"
+    row = next(r for r in api.cad.settings.audit_log("users") if "9001" in r["new"])
+    assert (row["key"], json.loads(row["old"]), json.loads(row["new"])) == (
+        "Jordan", {"primary_unit": "E99"}, {"primary_unit": "9001"})
+    assert admin(api, action="assign", id=api.ids["Jordan"], primary_unit="")[0] == 200
+    assert shown(api, "Jordan") is None
+    for no in ("NOPE", "DPT999", "EXAMPLE-G", 9):
+        assert admin(api, action="assign", id=api.ids["Jordan"], primary_unit=no)[0] == 400, no
+    assert get(api, "/api/cad/settings", CASEY)[1]["profiles"]["units"].count("9001") == 1
+
+
+def test_only_admins_set_a_primary_unit_never_the_person(api):
+    units_of(api)
+    assert admin(api, JORDAN, action="assign", id=api.ids["Jordan"], primary_unit="E99")[0] == 403
+    assert admin(api, AMY, action="assign", id=api.ids["Casey"], primary_unit="E99")[0] == 403
+    assert call(api, "/api/cad/profile", {"company": "", "primary_unit": "E99"}, VAL)[0] == 400
+
+
+def test_the_tied_unit_shows_until_one_is_set_by_hand(api):
+    units_of(api)
+    tie(api, "Jordan", "L99")
+    assert shown(api, "Jordan") == "L99" and person(api, "Jordan")["shown_unit"] == "L99"
+    assert person(api, "Jordan")["primary_unit"] == ""             # not set twice, and nothing stored
+    admin(api, action="assign", id=api.ids["Jordan"], primary_unit="E99")
+    assert shown(api, "Jordan") == "E99" and person(api, "Jordan")["shown_unit"] == "E99"
+    assert api.cad.rigs.unit_of(JORDAN) == "L99"                   # the tie is not touched
+
+
+def test_setting_one_ties_nothing(api):
+    units_of(api)
+    admin(api, action="assign", id=api.ids["Jordan"], primary_unit="E99")
+    assert api.cad.rigs.unit_of(JORDAN) is None
+    assert CadRigs(api.cad).asked(str(api.ids["Jordan"])) == (False, None)
+
+
+def test_a_retired_unit_is_kept_and_not_shown_a_deleted_one_comes_off(api):
+    units_of(api)
+    admin(api, action="assign", id=api.ids["Jordan"], primary_unit="E99")
+    admin(api, action="assign", id=api.ids["Val"], primary_unit="L99")
+    op = {"operator": "Casey"}
+    api.cad.settings.post("units", {"action": "retire", "code": "E99", **op})
+    assert shown(api, "Jordan") is None and person(api, "Jordan")["primary_unit"] == "E99"
+    assert admin(api, action="assign", id=api.ids["Jordan"], rank="captain")[0] == 200      # kept through another save
+    api.cad.settings.post("units", {"action": "restore", "code": "E99", **op})
+    assert shown(api, "Jordan") == "E99"
+    api.cad.settings.post("units", {"action": "delete", "code": "L99", **op})
+    assert person(api, "Val")["primary_unit"] == ""
+    assert any(r["key"] == "Val" and "L99" in r["old"] for r in api.cad.settings.audit_log("users"))
+
+
+def test_the_unit_follows_the_titles_gate(api):
+    units_of(api)
+    tie(api, "Jordan", "L99")
+    admin(api, action="assign", id=api.ids["Val"], primary_unit="E99")
+    api.cad.profiles = False
+    assert shown(api, "Jordan") is None and shown(api, "Val") is None
+
+
+def test_it_is_on_ones_own_profile_and_who_the_page_is(api):
+    units_of(api)
+    admin(api, action="assign", id=api.ids["Val"], primary_unit="E99", rank="lieutenant", quals=["ecc"])
+    assert api.cad.settings.app_profile(VAL)["person"]["primary_unit"] == "E99"
+    assert get(api, "/api/cad/profile", VAL)[1]["primary_unit"] == "E99"
+    before = api.cad._users_rev()
+    got = get(api, "/api/cad/whoami", VAL)[1]["titles"]
+    assert got["primary_unit"] == "E99" and got["rank"]["short"] == "LT" and [q["short"] for q in got["quals"]] == ["ECC"]
+    admin(api, action="assign", id=api.ids["Val"], primary_unit="L99")
+    assert api.cad._users_rev() != before                           # the page asks again who it is
+
+
+# -- the company's rigs (#1438): what a member's unit is --------------------------------------------------------
+
+def rigs_of(api, cid):
+    return next(c for c in api.cad.settings.profile_lists()["companies"] if c["id"] == cid)["rigs"]
+
+
+def rig(api, cid, action, code, email=CASEY, **kw):
+    return admin(api, email, action=action, list="companies", id=cid, rig=code, **kw)
+
+
+def engine_co(api, *codes, name="Example Engine Co."):
+    units_of(api)
+    if "E98" in codes:
+        api.cad.settings.post("units", {"action": "add", "code": "E98", "unit": {"kind": "engine"}, "operator": "Casey"})
+    cid = company(api, name)
+    for code in codes:
+        assert rig(api, cid, "add_rig", code)[0] == 200
+    return cid
+
+
+def status(api, code, st):
+    uid = next(u["id"] for u in api.cad.store.units() if u["name"] == code)
+    api.cad.store.set_unit_status(uid, st, "Casey", by=PERSON)
+
+
+def test_an_admin_orders_a_companys_rigs_audited_old_and_new(api):
+    cid = engine_co(api)
+    assert rigs_of(api, cid) == []                                            # empty until filled in
+    for code in ("E99", "L99", "E99"):
+        assert rig(api, cid, "add_rig", code, AMY)[0] == 200
+    assert rigs_of(api, cid) == ["E99", "L99"]
+    assert rig(api, cid, "move_rig", "L99", up=True)[0] == 200 and rigs_of(api, cid) == ["L99", "E99"]
+    last = api.cad.settings.audit_log("users")[0]
+    assert (json.loads(last["old"])["rigs"], json.loads(last["new"])["rigs"]) == (["E99", "L99"], ["L99", "E99"])
+    n = len(api.cad.settings.audit_log("users"))
+    assert rig(api, cid, "move_rig", "L99", up=True)[0] == 200 and len(api.cad.settings.audit_log("users")) == n
+    assert rig(api, cid, "remove_rig", "L99")[0] == 200 and rigs_of(api, cid) == ["E99"]
+    for no in ("9001", "DPT999", "EXAMPLE-G", "NOPE"):
+        assert rig(api, cid, "add_rig", no)[0] == 400, no
+    for email in (JORDAN, VAL):
+        assert rig(api, cid, "add_rig", "L99", email)[0] == 403
+    assert admin(api, action="edit", list="companies", id=cid, name="Example Hose Co.")[0] == 200
+    assert rigs_of(api, cid) == ["E99"]
+
+
+def test_one_admins_change_leaves_anothers_to_another_company(api):
+    a, b = engine_co(api), company(api, "Example Ladder Co.")
+    rig(api, a, "add_rig", "E99", CASEY)
+    rig(api, b, "add_rig", "L99", AMY)
+    rig(api, b, "add_rig", "E99", AMY)                                        # two companies may share one
+    assert (rigs_of(api, a), rigs_of(api, b)) == (["E99"], ["L99", "E99"])
+
+
+def test_the_company_gives_the_first_rig_not_out_of_service(api):
+    cid = engine_co(api, "E99", "E98")
+    admin(api, action="assign", id=api.ids["Jordan"], company=cid, primary_unit="L99")
+    assert shown(api, "Jordan") == "E99"
+    assert person(api, "Jordan")["primary_unit"] == "L99"                     # kept, not used
+    assert (person(api, "Jordan")["shown_unit"], person(api, "Jordan")["company_unit"]) == ("E99", "E99")
+    before, n = api.cad._users_rev(), len(api.cad.settings.audit_log("users"))
+    status(api, "E99", "UNMANNED")
+    assert shown(api, "Jordan") == "E99"                                      # unmanned: its members would man it
+    status(api, "E99", "OS")
+    assert shown(api, "Jordan") == "E98" and api.cad._users_rev() != before
+    assert get(api, "/api/cad/profile", JORDAN)[1]["primary_unit"] == "E98"
+    status(api, "E98", "UNMANNED")
+    assert shown(api, "Jordan") == "E98"
+    status(api, "E98", "OS")
+    assert shown(api, "Jordan") == "E99"                                      # all out: the first
+    status(api, "E99", "AV")
+    status(api, "E98", "AV")
+    assert shown(api, "Jordan") == "E99"
+    assert len(api.cad.settings.audit_log("users")) == n                      # no write or line for the person
+
+
+def test_without_a_company_rig_the_set_unit_then_the_tie(api):
+    cid = company(api)                                                        # a company with no rigs
+    units_of(api)
+    jordan = api.ids["Jordan"]
+    admin(api, action="assign", id=jordan, company=cid)
+    tie(api, "Jordan", "L99")
+    assert shown(api, "Jordan") == "L99"                                      # d: any other tie
+    admin(api, action="assign", id=jordan, primary_unit="E99")
+    assert shown(api, "Jordan") == "E99"                                      # c: set for them
+    rig(api, cid, "add_rig", "L99")
+    assert shown(api, "Jordan") == "L99"                                      # b before c
+
+
+def test_a_chiefs_car_goes_before_the_company(api):
+    cid = engine_co(api, "E99")
+    jordan = api.ids["Jordan"]
+    admin(api, action="assign", id=jordan, company=cid)
+    tie(api, "Jordan", "9001")
+    assert shown(api, "Jordan") == "9001"
+    tie(api, "Jordan", "L99")
+    assert shown(api, "Jordan") == "E99"                                      # an ordinary tie is last
+    admin(api, action="assign", id=jordan, primary_unit="9001")
+    assert shown(api, "Jordan") == "9001"
+
+
+def test_one_chiefs_car_is_set_for_one_person(api):
+    units_of(api)
+    casey, jordan = api.ids["Casey"], api.ids["Jordan"]
+    tie(api, "Jordan", "9001")                                                # a tie doesn't block
+    assert admin(api, action="assign", id=casey, primary_unit="9001")[0] == 200
+    code, out = admin(api, action="assign", id=jordan, primary_unit="9001")
+    assert code == 400 and out["error"] == "9001 is Casey's"
+    assert admin(api, action="assign", id=casey, primary_unit="9001")[0] == 200   # their own, again
+    for who in (casey, jordan):                                               # any other unit is shared
+        assert admin(api, action="assign", id=api.ids["Val"], primary_unit="E99")[0] == 200
+        assert admin(api, action="assign", id=who, primary_unit="")[0] == 200
+    assert admin(api, action="assign", id=casey, primary_unit="9001")[0] == 200
+    api.cad.settings.post("users", {"action": "deactivate", "id": casey, "operator": "Amy"})
+    assert admin(api, action="assign", id=jordan, primary_unit="9001")[0] == 200  # nobody active has it
+
+
+def test_a_retired_rig_stays_on_the_list_a_deleted_one_comes_off(api):
+    cid = engine_co(api, "E99", "E98")
+    admin(api, action="assign", id=api.ids["Jordan"], company=cid)
+    op = {"operator": "Casey"}
+    api.cad.settings.post("units", {"action": "retire", "code": "E99", **op})
+    assert rigs_of(api, cid) == ["E99", "E98"] and shown(api, "Jordan") == "E98"
+    api.cad.settings.post("units", {"action": "restore", "code": "E99", **op})
+    assert shown(api, "Jordan") == "E99"
+    api.cad.settings.post("units", {"action": "delete", "code": "E99", **op})
+    assert rigs_of(api, cid) == ["E98"] and shown(api, "Jordan") == "E98"
+    last = [r for r in api.cad.settings.audit_log("users") if r["key"] == f"companies/{cid}"][0]
+    assert json.loads(last["old"])["rigs"] == ["E99", "E98"] and json.loads(last["new"])["rigs"] == ["E98"]
+
+
+def test_many_people_are_two_reads(api, monkeypatch):
+    cid = engine_co(api, "E99")
+    for who in ("Jordan", "Val"):
+        admin(api, action="assign", id=api.ids[who], company=cid)
+    have, reads, q = api.cad.settings.profile_lists(), [], api.cad.store.q
+    monkeypatch.setattr(api.cad.store, "q", lambda *a: reads.append(a) or q(*a))
+    got = profiles.primary_units(api.cad.store, have["companies"])
+    assert got == {api.ids["Jordan"]: "E99", api.ids["Val"]: "E99"} and len(reads) == 2
