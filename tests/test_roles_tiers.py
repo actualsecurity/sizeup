@@ -86,6 +86,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/incident/7/dispatch", {"unit_ids": []}, "dispatch"),
     ("/api/cad/incident/7/channel", {}, "dispatch"),
     ("/api/cad/incident/7/notif", {}, "dispatch"),
+    ("/api/cad/incident/7/still-offline", {}, "dispatch"),
     ("/api/cad/incident/7/hydrants", {}, "app"),
     ("/api/cad/dispatch-mode", {}, "dispatch"),
     ("/api/cad/unit/3/status", {}, "dispatch"),

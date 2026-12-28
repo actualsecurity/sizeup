@@ -42,7 +42,12 @@ properties:
       is refused (403) whatever the app has kept.
     required: [add, point_kinds, document_kinds]
     properties:
-      add: {type: boolean, description: "May add points, photos and documents."}
+      add: {type: boolean, description: "May add points, address notes, photos and documents."}
+      note_kinds:
+        type: array
+        description: "Address note categories they may use; empty when `add` is false. Optional: an older hub does not send it."
+        items:
+          $ref: ./SiteKind.yaml
       point_kinds:
         type: array
         items:

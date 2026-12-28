@@ -106,6 +106,10 @@ paths:
     $ref: ./paths/me-site-point.yaml
   /api/v1/me/site/points/{id}:
     $ref: ./paths/me-site-point-item.yaml
+  /api/v1/me/site-notes/{key}:
+    $ref: ./paths/me-site-note.yaml
+  /api/v1/me/site/notes/{id}:
+    $ref: ./paths/me-site-note-item.yaml
   /api/v1/me/site-documents/{key}:
     $ref: ./paths/me-site-document.yaml
   /api/v1/me/site/documents/{id}:

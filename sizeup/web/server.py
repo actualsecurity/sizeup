@@ -760,6 +760,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
             who.responders.on_change = v1.changes.poke
             who.responders.on_area = v1.changes.area_changed
+            if who.manning is not None:
+                who.manning.on_change = v1.changes.manning_changed
         if (events := getattr(getattr(cad.cad, "intel", None), "events", None)) is not None:
             events.on_listed = v1.changes.crew_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503

@@ -126,6 +126,7 @@ class Change(NamedTuple):
 
 
 AREA_PING = "area"          # told to open streams only: "refetch GET /area". Never in the log, no id, no data
+MANNING_PING = "manning"    # likewise: "refetch GET /units" (#1441). A log of it would say when people came and went
 
 
 def public(c: Change, epoch: str) -> dict:
@@ -769,7 +770,9 @@ def reads_visible(reads) -> Callable[[object, Change], bool]:
     never told."""
     def visible(principal, change: Change) -> bool:
         st = reads.standing(principal)
-        if change.kind not in (*MOBILE_KINDS, AREA_PING) or st is None or not (st["active"] and rbac.allows(st, "read")):
+        if change.kind not in (*MOBILE_KINDS, AREA_PING, MANNING_PING) or st is None:
+            return False
+        if not (st["active"] and rbac.allows(st, "read")):
             return False
         return (change.kind != "prealert" or change.id == ACCESS or change.id.startswith(f"{AIRPORT}:")
                 or reads.prealerts.allowed(st))
@@ -853,6 +856,10 @@ class Feed:
     def area_changed(self) -> None:
         """Who is in the area changed (not a CAD commit, and not logged)."""
         self._notify([Change(0, AREA_PING, "", "", 0.0)])
+
+    def manning_changed(self) -> None:
+        """Some unit's manning changed (likewise not logged)."""
+        self._notify([Change(0, MANNING_PING, "", "", 0.0)])
 
     def serving(self) -> bool:
         """Both a visibility predicate and a device check are supplied: else the feed is not served (fail closed)."""

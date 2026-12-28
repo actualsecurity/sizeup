@@ -144,6 +144,7 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
+        self._cad.notices.decorate(rows)
         self._acknowledged(rows)
         pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
         lists = self._cad.store.lists
@@ -284,6 +285,11 @@ class Reads:
     def units_all(self):
         return self._units.get(self._cad.store.rev)
 
+    def manning(self) -> dict:
+        """unit id -> who there is for it (#1441), from memory; {} where it isn't built."""
+        kept = getattr(self._cad, "manning", None)
+        return {} if kept is None else kept.current()
+
     def alarms_all(self) -> list[dict]:
         return self._alarms.get(self._cad.store.rev)
 
@@ -325,14 +331,15 @@ class Reads:
 
     # -- the reads ------------------------------------------------------------------------------------------------
 
-    def snapshot(self, headers, mine=None) -> tuple:
+    def snapshot(self, headers, mine=None, manning=None) -> tuple:
         """mine: the optional parts (`my_rig` and `prealerts`, the person's own; `dispatching`), added to the body and to
         its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
+        units, manned = _with_manning(units, manning)
         alarms = self.alarms_all()
         rev = rev_of({"incidents": [i["rev"] for i in incs], "units": [u["rev"] for u in units],
-                      "alarms": [a["rev"] for a in alarms], **(mine or {})})
+                      "alarms": [a["rev"] for a in alarms], **(mine or {}), **({"manning": manned} if manned else {})})
         # epoch: the change log's (#561, PR 5): null until there is one
         body = {"incidents": incs, "units": units, "alarms": alarms, "server_time": self.clock(), "epoch": None,
                 "rev": rev, **(mine or {})}
@@ -369,6 +376,7 @@ class Reads:
             full = self._cad.store.full(iid)
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
+        self._cad.notices.decorate([full])
         self._acknowledged([full])
         may = self.may(principal)
         _, radio = self._radio_of(iid, principal)
@@ -522,7 +530,7 @@ class Reads:
         except Exception as e:  # noqa: BLE001
             self.log(f"api v1: look-up not recorded ({type(e).__name__})")
 
-    def units(self, query: dict, headers) -> tuple:
+    def units(self, query: dict, headers, manning=None) -> tuple:
         limit = paging.limit_of(query, UNITS_DEFAULT, UNITS_MAX)
         after = paging.one(query, "after")
         key = paging.decode(after, "units", (int, int)) if after else None
@@ -530,7 +538,8 @@ class Reads:
         page, more = rows[:limit], len(rows) > limit
         nxt = paging.encode("units", list(page[-1][0])) if more else None
         items = [u for _, u in page]
-        rev = paging.list_rev([u["rev"] for u in items], nxt)
+        items, manned = _with_manning(items, manning)        # (not part of a unit's own rev: the log's stay as they are)
+        rev = paging.list_rev([u["rev"] for u in items] + ([rev_of(manned)] if manned else []), nxt)
         return paging.answer(headers, {"items": items, "next": nxt, "server_time": self.clock(), "rev": rev}, rev)
 
     def alarms(self, headers) -> tuple:
@@ -567,6 +576,22 @@ class Reads:
         except Exception as e:  # noqa: BLE001
             self.log(f"api v1: part of a call: {type(e).__name__}")
             return []
+
+
+def _with_manning(units: list[dict], manning: dict | None) -> tuple[list[dict], dict]:
+    """(the units with their `manning`, what was added by unit id)."""
+    added = {u["id"]: manning[u["id"]] for u in units if u["id"] in manning} if manning else {}
+    return ([{**u, "manning": added[u["id"]]} if u["id"] in added else u for u in units] if added else units), added
+
+
+def _manning(ctx, r) -> dict | None:
+    if not (ctx.features or {}).get("manning"):
+        return None
+    try:
+        return r.manning()
+    except Exception as e:  # noqa: BLE001 - it never costs the units
+        r.log(f"api v1: manning: {type(e).__name__}")
+        return None
 
 
 def _near(text: str, in_area):
@@ -618,7 +643,7 @@ def snapshot(ctx):
             mine["prealerts"] = r.prealert_rows(ctx.principal)
         except Exception as e:  # noqa: BLE001 - left out, never an empty list the app would trust
             r.log(f"api v1: pre-alerts: {type(e).__name__}")
-        return r.snapshot(ctx.headers, mine)
+        return r.snapshot(ctx.headers, mine, _manning(ctx, r))
     return _serve(ctx, read)
 
 
@@ -651,7 +676,7 @@ def place_size_up_of(ctx):
 
 
 def units(ctx):
-    return _serve(ctx, lambda r: r.units(ctx.query, ctx.headers))
+    return _serve(ctx, lambda r: r.units(ctx.query, ctx.headers, _manning(ctx, r)))
 
 
 def alarms(ctx):
