@@ -95,7 +95,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
             continue
 
         tie = by_name.get(p.get("tie"))
-        if any(u is not None and u["left"] and u["name"] not in no for u in (counts, tie)):   # their rig has left: taken to be with it
+        if any(u is not None and u["left"] for u in (counts, tie)):   # their rig has left: taken to be with it
             gone.add(pid)
             continue
         drives = set(p["drives"]) | ({p["counts"]} if p["qualified"] and p["counts"] else set())
@@ -120,10 +120,11 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
         only = None
         if counts is None and on and duty[pid] is not None:      # no unit to count for: the only rig listed there
             here = [c for c in listed if c in by_name and by_name[c]["house"] == duty[pid] and not by_name[c]["oos"]]
-            if here and all(by_name[c]["left"] and c not in no for c in here):   # it has left: they are not one for elsewhere, nor crew
+            if here and all(by_name[c]["left"] for c in here):   # it has left: they are not one for elsewhere, nor crew
                 gone.add(pid)
                 continue
             only = here[0] if len(here) == 1 else None
+        here = at.get(pid, duty.get(pid))                 # where an answer put them, before where they are on duty
         for code in drives:
             u = by_name.get(code)
             if u is None:
@@ -131,7 +132,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
             if in_area:
                 near.setdefault(code, set()).add(pid)
             elif code == only or (counts is not None and code == counts["name"] and
-                                  (counts["car"] or (duty[pid] is not None and duty[pid] in (u["house"], p["home"])))):
+                                  (counts["car"] or (here is not None and here in (u["house"], p["home"])))):
                 manned.setdefault(code, set()).add(pid)
                 at.setdefault(pid, duty[pid])
             else:
@@ -199,7 +200,7 @@ class Manning:
 
     def not_in(self, person, unit: str) -> None:
         """Said by Follow.say(False) and Rigs.not_in_rig: they don't count for this unit until their next answer or duty
-        change. Never fails what they were doing."""
+        change. Never fails what they were doing, a standby's fence included."""
         r = self.responders
         try:
             now = r.clock()
@@ -208,10 +209,18 @@ class Manning:
                 db.execute("DELETE FROM responder_not_in WHERE at < ?", (now - R.KEEP_S,))
                 db.execute("INSERT OR REPLACE INTO responder_not_in (person, unit, at) VALUES (?, ?, ?)",
                            (str(person), unit, now))
-        except FencedWrite:
-            raise
         except Exception as e:  # noqa: BLE001
             self.log(f"manning: not in the rig: {type(e).__name__}")
+
+    def in_rig(self, person, unit: str) -> None:
+        """"I'm in the rig" (Follow.say(True), Rigs.choose_phone) takes back "Not in the rig". Never fails the tap."""
+        r = self.responders
+        try:
+            if r._rows("SELECT 1 FROM responder_not_in WHERE person = ? AND unit = ?", (str(person), unit)):
+                with r._tx() as db:
+                    db.execute("DELETE FROM responder_not_in WHERE person = ? AND unit = ?", (str(person), unit))
+        except Exception as e:  # noqa: BLE001
+            self.log(f"manning: in the rig: {type(e).__name__}")
 
     def _not_in(self) -> dict[str, set]:
         """person -> units. One lifted by a later answer or duty change is taken out for good."""
@@ -222,7 +231,7 @@ class Manning:
         who = sorted({p for p, _u, _at in rows})
         last = dict(r._rows(f"SELECT person, MAX(acted_at) FROM responder_changes WHERE applied = 1 AND person IN "
                             f"({','.join('?' * len(who))}) AND (thing = 'duty' OR (thing >= 'call:' AND "
-                            f"thing < 'call;')) GROUP BY person", who))
+                            f"thing < 'call;')) AND json_extract(body, '$.auto') IS NULL GROUP BY person", who))   # (by hand)
         auto = r._cache[0]["auto"] if r._cache else {}
         out: dict = {}
         lifted = []
@@ -353,36 +362,18 @@ class Manning:
                         "house": house_of.get(u["station"]), "left": left, "oos": oos})
         return out
 
-    def _answered(self) -> list[int]:
-        """The open calls somebody has answered, by a card of theirs: an answer given on a card since merged into one is
-        that call's. One query of each database however many calls are open."""
-        r = self.responders
-        cards = [int(t[5:]) for (t,) in r._rows("SELECT DISTINCT thing FROM responder_changes WHERE applied = 1 AND "
-                                                "thing >= 'call:' AND thing < 'call;'")]
-        if not cards:
-            return []
-        open_ = "status NOT IN ('closed', 'dismissed')"
-        # (a card shut before the oldest open call was made can't be part of one)
-        rows = self.store.q(f"SELECT id, {open_} AS open FROM incidents WHERE id IN ({','.join('?' * len(cards))}) AND "
-                            f"({open_} OR closed_at >= (SELECT MIN(created_at) FROM incidents WHERE {open_}))", cards)
-        out = [x["id"] for x in rows if x["open"]]
-        for x in rows:
-            if not x["open"]:
-                root = r.calls.family(x["id"])[0]
-                state = r.calls.state(root)
-                if root != x["id"] and state is not None and state.open:
-                    out.append(root)
-        return out
-
     def _answers(self, codes: dict[str, str], now: float, ends: list) -> dict:
         r = self.responders
         out: dict = {}
         with r.calls.once():
-            seen: set = set()
-            for card in self._answered():
-                if card in seen:                         # a card of a call already read
-                    continue
-                seen.update((card, *r.calls.family(card)[1]))
+            # (every open call, read as its list shows it: that takes in an answer given on a card since merged into it,
+            # or dismissed. The cost grows with the open calls, not with the closed ones.)
+            answered = r._rows("SELECT 1 FROM responder_changes WHERE applied = 1 AND thing >= 'call:' AND "
+                               "thing < 'call;' LIMIT 1")
+            open_ = self.store.q("SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed') ORDER BY id") \
+                if answered else []
+            for call in open_:
+                card = call["id"]
                 for person, row in r.standing(card).items():
                     b = row["body"]
                     if b["status"] == "not_coming":      # it never takes the place of an answer to another call

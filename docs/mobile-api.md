@@ -2984,9 +2984,10 @@ coming" never takes the place of an answer to another call):
 - **`coming` ends with nobody there** when they cancel ("not coming", withdrawn) or change to "to the scene", when the
   call closes, or when the answer itself runs out, as answers do (2 h after the later of the tap and the ETA). Then
   the rig is back to what duty says. "Not in the rig" (6.1 or 6.2) cancels the pick, and whoever said it does not
-  count for that unit in any way until their next answer or change of duty (an automatic one's too). A station answer
-  is left out a day after the tap; "to the scene" stands as long as the call is open. Location that stops arriving
-  ends nothing by itself: that person is then like one who never shared it.
+  count for that unit in any way until their next answer or change of duty (an automatic one's too; an answer an
+  automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
+  they said. A station answer is left out a day after the tap; "to the scene" stands as long as the call is open.
+  Location that stops arriving ends nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or
   by duty at that firehouse. **Never by time:** an ETA passing changes nothing. "Arrived" that follows neither "to the
   station" nor a firehouse counts for nothing until they say more: they may be at the scene.

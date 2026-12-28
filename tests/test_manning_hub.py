@@ -20,7 +20,7 @@ from sizeup.manning import FAIL_S, Manning
 from tests.test_api_v1_rigs import fits
 from tests.test_follow import AVA, P1
 from tests.test_follow import Hub as FollowHub
-from tests.test_responders import Blob, _two_cards
+from tests.test_responders import Blob, _nested, _two_cards
 from tests.test_rig_location import CALL, RIG, TAB, add, call, make, person, uid
 
 HQ = "PCFD Headquarters"
@@ -446,10 +446,16 @@ def test_a_station_answer_lasts_a_day_and_to_the_scene_as_long_as_the_call(hub):
     assert states(hub) == {}                                     # hers is over; he is still at the scene
 
 
-def test_a_hundred_open_calls_cost_no_reads_of_their_own(hub):
+def test_closed_calls_add_nothing_to_a_looks_reads(hub):
     ava = hub.member("Ava Sample", "E60")
-    calls = [hub.call() for _ in range(100)]
+    old = hub.call()                                                  # open the whole time
     hub.duty(ava)
+
+    def closed(n):
+        for _ in range(n):
+            inc = hub.call()
+            hub.answer(ava, inc, to="scene")
+            hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
 
     def reads():
         seen = []
@@ -462,10 +468,26 @@ def test_a_hundred_open_calls_cost_no_reads_of_their_own(hub):
             hub.mdb.db.set_trace_callback(None)
         return len(seen)
 
-    quiet = reads()
-    hub.answer(ava, calls[50], to="scene")
-    assert reads() < quiet + 40 and quiet < 100
+    closed(2)
+    hub.turn()
+    few = reads()
+    closed(30)
+    hub.turn()
+    assert old and reads() == few
 
+
+def test_an_answer_on_a_nested_card_that_is_then_dismissed_is_still_the_calls(tmp_path):
+    rig, hub, page, county = _nested(tmp_path)
+    val = int(hub.id["val"])
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'E61' WHERE id = ?", (val,))
+    kept = Manning(hub.r, hub.cad, counted=lambda store, companies, rows=None: {val: "E61"})
+    hub.duty(who="val")
+    hub.answer(page, "val", to="scene")
+    assert hub.listed(county) == [("Val", "responding")]           # (which links the two)
+    rig.cad.dismiss(page, {"operator": "Lt. Test"})
+    assert hub.listed(county) == [("Val", "responding")]
+    assert states(hub, kept) == {}
 
 def test_a_store_that_hangs_holds_up_no_look_and_a_failed_one_waits(hub):
     ava = hub.member("Ava Sample", "E60")
@@ -492,3 +514,56 @@ def test_a_store_that_hangs_holds_up_no_look_and_a_failed_one_waits(hub):
     hub.kept.turn()
     hub.kept._reader.join(5)
     assert len(asked) == 2
+
+
+def tied(hub):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'E61' WHERE id = ?", (int(hub.ava),))
+    hub.kept.counted = lambda store, companies, rows=None: {int(hub.ava): "E61"}
+    hub.cad.manning = hub.kept
+    hub.r.set_duty(hub.ava, P1, {"on": True, "seq": 900, "age_s": 0})
+
+
+def test_in_the_rig_takes_back_not_in_the_rig_from_either_tap(rode, tmp_path):
+    rode.cad.manning = rode.kept
+    picked(rode)
+    rode.house()
+    rode.f.say(rode.ava, P1, False)
+    assert rode.r._rows("SELECT unit FROM responder_not_in") == [("E61",)]
+    rode.f.say(rode.ava, P1, True)
+    assert rode.r._rows("SELECT unit FROM responder_not_in") == []
+
+    cad, _ = make(tmp_path / "tied")
+    got = []
+    cad.manning = SimpleNamespace(not_in=lambda p, u: got.append(("no", u)), in_rig=lambda p, u: got.append(("yes", u)))
+    cad.rigs.not_in_rig(RIG, TAB)
+    cad.rigs.choose_phone(RIG, TAB)
+    assert got == [("no", "E60"), ("yes", "E60")]
+
+
+def test_a_rig_that_has_left_takes_its_people_whatever_they_said(rode):
+    tied(rode)
+    rode.kept.counted = lambda store, companies, rows=None: {int(rode.ava): "E60"}
+    rode.cad.settings.post("driver_lists", {"action": "add", "id": int(rode.ava), "unit": "L31", "operator": "x"})
+    rode.kept.not_in(rode.ava, "E61")
+    rode.cad.unit_status(uid(rode.cad, "E61"), {"status": "RS"})
+    assert states(rode) == {}
+
+
+def test_an_automations_arrived_does_not_lift_not_in_the_rig(rode):
+    tied(rode)
+    rode.kept.not_in(rode.ava, "E61")
+    rode.clock.t += 60
+    inc = call(rode.cad, "L31")
+    said = {"status": "responding", "to": "scene", "seq": 901, "age_s": 0, "auto": True}
+    with rode.r._tx() as db:                                        # (as an automation's row is stored)
+        db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
+                   "body) VALUES (?, ?, ?, 901, 'x', ?, ?, 1, ?)",
+                   (rode.ava, P1, f"call:{inc['id']}", rode.clock.t, rode.clock.t, json.dumps(said)))
+    assert rode.kept._not_in() == {rode.ava: {"E61"}}
+
+
+def test_a_fence_never_fails_the_tap(rode):
+    rode.mdb.may_write = lambda: False
+    rode.kept.not_in(rode.ava, "E61")
+    rode.kept.in_rig(rode.ava, "E61")

@@ -303,6 +303,7 @@ class Rigs:
         if row["rig_out"]:
             self._write(row, "rig_out", "", "rig sharing", "not in the rig", "on")
         self._said({**row, "rig_phone": device})
+        if kept := getattr(self.cad, "manning", None): kept.in_rig(row["id"], row["rig_unit"])  # noqa: E701
 
     @_alone
     def free_phone(self, email: str, device: str) -> None:

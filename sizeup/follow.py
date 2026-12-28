@@ -514,6 +514,7 @@ class Follow:
                 return
             self._write(*(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",
                            (*said[:2], card)) for card in self._family(st.incident)))
+            if kept := getattr(self.cad, "manning", None): kept.in_rig(person, st.unit["name"])  # noqa: E701
             if mark is None:                               # never seen at the firehouse: it says nothing (a second way
                                                            # in, for a crew already out, would start a mark here)
                 return

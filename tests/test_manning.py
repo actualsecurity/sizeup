@@ -254,7 +254,13 @@ def test_not_in_a_unit_takes_them_off_it_and_gives_them_no_other():
     assert run({"a": {**who(None, ["E99", "E98"]), "not_in": {"E99"}}}, units=units,
                duty={"a": H1})["E98"]["state"] == "could_be"                   # not "the only rig listed there"
     left = [unit("E99", left=True), unit("E98")]
-    assert run({"a": said}, units=left, duty={"a": H1})["E98"]["state"] == "could_be"
+    assert run({"a": said}, units=left, duty={"a": H1}) == {}               # a rig that left still takes its people
+
+
+def test_arrived_at_another_house_than_the_one_on_duty_at_is_not_manning_from_there():
+    got = run({"a": who("E99", ["E99"], home=H2)}, units=[unit("E99", H3)], duty={"a": H2},
+              answers={"a": answer(place=H1, status="arrived")})
+    assert got["E99"]["state"] == "could_be"
 
 
 # -- what the hub does with it -----------------------------------------------------------------------------------------
