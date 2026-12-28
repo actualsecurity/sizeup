@@ -1,0 +1,327 @@
+"""What a page reads from cad.js once it reads it at all (#1538): its `const cad` is no property of window, so every
+`window.cad && ...` was false and the pre-plan's and the documents' generations, the kinds kept to some roles, the
+viewer's standing and the console's time zone were never read. Invented names."""
+
+import re
+import time
+
+import pytest
+
+from sizeup import docstore
+from sizeup.cad.api import CadApi
+from sizeup.cad.premise import may_see
+from sizeup.rbac import content_may
+from sizeup.web.server import WebServer
+from tests.test_adapter_password import Access
+from tests.test_aircraft_follow import needs_node, run_node
+from tests.test_buildings_editor import Site, browser, open_page  # noqa: F401
+from tests.test_preplan import LON, lat_of
+from tests.test_preplan_docs import png
+from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL, people, post
+
+STATIC = __import__("pathlib").Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
+ADDRESS = "104 Example Ave"
+EVERYONE = (VAL, DEE, JORDAN, AMY, CASEY)
+
+
+class Hub(Site):
+    """The buildings editor's hub with people signed in (X-Test-User), a call, and writes from "another console"."""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.ws.shutdown()
+        cad = self.cad
+        self.ids = people(cad)
+        cad.preplan_docs.store = docstore.FsDocStore(tmp_path / "docs")
+        scene = {"timezone": "America/New_York", "home": {"center": [LON, lat_of(104)], "zoom": 18.6},
+                 "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"}
+        self.ws = WebServer("127.0.0.1", 0, scene, self.state, lambda cid: None, cad=CadApi(cad), gis=cad.gis,
+                            access=Access())
+        import threading
+        threading.Thread(target=self.ws.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.ws.httpd.server_address[1]}"
+        cad.create({"type": "STRU", "address": ADDRESS, "lat": lat_of(104), "lon": LON, "operator": "JD"})
+        cad.addrs.catch_up()
+
+    def point(self, kind, label):
+        return self.cad.preplan.create({"where": ADDRESS, "kind": kind, "label": label, "lat": lat_of(104), "lon": LON,
+                                        "operator": "JD"})
+
+    def doc(self, title, kind="preplan", **more):
+        return self.cad.preplan_docs.upload({"kind": kind, "title": title, "where": ADDRESS, "operator": "JD", **more}, png())
+
+    def keep(self, kind, who):
+        post(self.cad, "premise_visibility", action="set", key=kind, value=who)
+
+    def may(self, email):
+        return content_may(self.cad.settings.standing(email)["may"])
+
+
+@pytest.fixture
+def hub(tmp_path):
+    h = Hub(tmp_path)
+    yield h
+    h.ws.shutdown()
+
+
+def signed(browser, hub, email, **kw):
+    pg = open_page(browser, hub, who=None, extra_http_headers={"X-Test-User": email}, **kw)
+    pg.wait_for_function("cad.who && cad.who.enforced")
+    pg.reads = []
+    pg.on("request", lambda r: pg.reads.append(r.url.split("/api/cad/")[1]) if "/api/cad/preplan" in r.url and r.method == "GET"
+          else None)
+    return pg
+
+
+def asked(pg, start):
+    """The reads of one kind since the last clear (not a picture's own)."""
+    return [u for u in pg.reads if u.startswith(start) and "/thumb" not in u]
+
+
+def open_call(pg, hub):
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").first.click()
+    pg.wait_for_selector("#d-body")
+
+
+def on_page(pg, hub):
+    pg.goto(hub.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+    pg.wait_for_selector("#si-more")
+
+
+def quiet(pg, hub, pushes=3):
+    """A few pushes with something else changing in each: nothing of the pre-plan's."""
+    for i in range(pushes):
+        hub.cad.premise.create({"where": "102 Example Ave", "category": "other", "text": f"Elsewhere {i}", "priority": 3,
+                                "operator": "JD"})
+        pg.wait_for_timeout(1300)
+
+
+def words(pg, sel):
+    return " ".join(pg.inner_text(sel).split()) if pg.is_visible(sel) else ""
+
+
+def test_a_point_and_a_document_added_elsewhere_show_on_the_open_call(browser, hub):
+    pg = signed(browser, hub, JORDAN)
+    open_call(pg, hub)
+    pg.wait_for_timeout(2500)
+    pg.reads.clear()
+    hub.point("fdc", "Added elsewhere")
+    pg.wait_for_selector("#d-preplan >> text=Added elsewhere", timeout=3000)
+    hub.doc("Sent from elsewhere")
+    pg.wait_for_selector("#d-docs >> text=Sent from elsewhere", timeout=3000)
+    quiet(pg, hub)
+    assert asked(pg, "preplan?") == []                        # the push carries the points
+    assert len(asked(pg, "preplan/docs?")) == 1, pg.reads     # a point's change is the points' alone
+    assert pg.errors == []
+
+
+@pytest.mark.parametrize("email", EVERYONE)
+def test_the_call_lists_what_the_hub_would_send_this_person(browser, hub, email):
+    hub.keep("knox_box", "dispatcher")
+    hub.keep("gate_access", "admin")
+    hub.point("knox_box", "Key box one")
+    hub.point("gate_access", "Gate code one")
+    hub.point("fdc", "Front inlet")
+    may = hub.may(email)
+    pg = signed(browser, hub, email)
+    open_call(pg, hub)
+    pg.wait_for_selector("#d-preplan >> text=Front inlet")
+    pg.wait_for_timeout(1500)
+    shown = words(pg, "#d-preplan")
+    for kind, label in (("knox_box", "Key box one"), ("gate_access", "Gate code one")):
+        assert (label in shown) == may_see(kind, may, hub.cad.preplan.visible()), (label, may, shown)
+    pg.reads.clear()
+    hub.point("knox_box", "Key box two")
+    if may == "viewer":
+        quiet(pg, hub, 2)
+        assert "Key box two" not in words(pg, "#d-preplan") and asked(pg, "preplan?") == []
+    else:
+        pg.wait_for_selector("#d-preplan >> text=Key box two", timeout=3000)
+        quiet(pg, hub)
+        assert len(asked(pg, "preplan?incident=")) == 1, pg.reads
+    assert pg.errors == []
+
+
+@pytest.mark.parametrize("email", EVERYONE)
+def test_the_point_form_offers_the_kinds_the_hub_will_take(browser, hub, email):
+    hub.keep("knox_box", "dispatcher")
+    hub.keep("gate_access", "admin")
+    pg = signed(browser, hub, email)
+    open_call(pg, hub)
+    pg.wait_for_timeout(800)
+    add = pg.locator("#d-preplan button >> text=+ Point")
+    if hub.may(email) == "viewer":
+        assert add.count() == 0
+        return
+    add.click()
+    offered = set(pg.eval_on_selector_all("#d-preplan-form .pp-kind", "(els) => els.map((e) => e.dataset.kind)"))
+    taken = {k for k in pg.evaluate("Object.keys(Preplan.KINDS)") if may_see(k, hub.may(email), hub.cad.preplan.visible())}
+    assert offered == taken and pg.errors == []
+
+
+def test_a_role_or_a_restriction_changed_takes_away_at_once_what_is_no_longer_theirs(browser, hub):
+    hub.keep("knox_box", "dispatcher")
+    hub.point("knox_box", "Key box one")
+    hub.doc("Admins plan", admin_only=True, _may="admin")
+    pg = signed(browser, hub, AMY)
+    open_call(pg, hub)
+    pg.wait_for_selector("#d-preplan >> text=Key box one")
+    pg.wait_for_selector("#d-docs >> text=Admins plan")
+    post(hub.cad, "users", action="edit", id=hub.ids["Amy"], role="dispatcher")
+    pg.wait_for_selector("#d-docs >> text=Admins plan", state="detached")
+    assert "Key box one" in words(pg, "#d-preplan")
+    hub.keep("knox_box", "admin")
+    pg.wait_for_selector("#d-preplan >> text=Key box one", state="detached")
+    assert pg.errors == []
+
+
+def test_an_open_look_up_reads_what_was_added_elsewhere(browser, hub):
+    pg = signed(browser, hub, JORDAN, height=1500)
+    on_page(pg, hub)
+    pg.wait_for_timeout(3000)
+    pg.reads.clear()
+    hub.point("fdc", "Added elsewhere")
+    pg.wait_for_selector("#sv-pp-rows >> text=Added elsewhere", timeout=3000)
+    quiet(pg, hub)
+    assert len(asked(pg, "preplan?where=")) == 1 and asked(pg, "preplan/docs?") == [], pg.reads
+    pg.reads.clear()
+    hub.doc("Sent from elsewhere")
+    hub.doc("Front of the house", kind="photo")
+    pg.wait_for_selector("#sv-pp-docs >> text=Sent from elsewhere", timeout=3000)
+    pg.wait_for_selector("#sv-photo-rows >> text=Front of the house", timeout=3000)
+    quiet(pg, hub)
+    assert 1 <= len(asked(pg, "preplan/docs?where=")) <= 2 and asked(pg, "preplan?") == [], pg.reads     # two writes
+    assert pg.errors == []
+
+
+def test_the_map_layer_is_read_again_once_for_a_change(browser, hub):
+    pg = signed(browser, hub, JORDAN)
+    pg.evaluate("localStorage.setItem('sizeup.preplanLayer', '1')")
+    open_call(pg, hub)                                     # its map is close enough in for the layer
+    pg.wait_for_timeout(5000)
+    assert asked(pg, "preplan?bbox="), "the layer is on"
+    pg.reads.clear()
+    quiet(pg, hub)
+    assert asked(pg, "preplan?bbox=") == []
+    hub.point("fdc", "Added elsewhere")
+    pg.wait_for_timeout(2500)
+    assert len(asked(pg, "preplan?bbox=")) == 1, pg.reads          # one for the one map up
+    quiet(pg, hub)
+    assert len(asked(pg, "preplan?bbox=")) == 1, pg.reads
+    assert pg.errors == []
+
+
+# a menu that is open, a form being typed in, where the page is scrolled: left alone -----------------------------------
+
+def open_menu(pg, sel):
+    """The row's menu, with the page already scrolled to it (a scroll after it opens closes it: ui.js)."""
+    button = pg.locator(sel).first
+    button.scroll_into_view_if_needed()
+    pg.wait_for_timeout(500)
+    button.click()
+    pg.wait_for_selector("#ui-menu")
+    pg.wait_for_timeout(500)
+    assert pg.is_visible("#ui-menu")
+
+
+def scrolled(pg):
+    return pg.evaluate("[...document.querySelectorAll('*')].filter((e) => e.scrollTop > 0).map((e) => [e.id, e.scrollTop])")
+
+
+def test_on_the_call_an_open_menu_and_a_form_being_typed_in_are_left_alone(browser, hub):
+    hub.keep("knox_box", "dispatcher")
+    hub.point("knox_box", "Key box one")
+    hub.doc("Floor one")
+    pg = signed(browser, hub, JORDAN, height=500)
+    open_call(pg, hub)
+    for box, row, add in (("#d-preplan", "Key box one", lambda: hub.point("knox_box", "Key box two")),
+                          ("#d-docs", "Floor one", lambda: hub.doc("Floor two"))):
+        new = "Key box two" if box == "#d-preplan" else "Floor two"
+        pg.wait_for_selector(f"{box} >> text={row}")
+        pg.wait_for_timeout(1500)
+        open_menu(pg, f"{box} [aria-haspopup=menu]")
+        add()
+        quiet(pg, hub, 2)
+        assert pg.is_visible("#ui-menu"), box
+        assert pg.locator(f"{box} [aria-haspopup=menu][aria-expanded=true]").count() == 1, box     # its row is still there
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(f"{box} >> text={new}", timeout=4000)
+    pg.locator("#d-preplan button >> text=+ Point").click()
+    label = pg.locator("#d-preplan-form input").first
+    label.fill("Half typ")
+    before = scrolled(pg)
+    hub.point("fdc", "While typing")
+    hub.doc("While typing too")
+    pg.wait_for_selector("#d-preplan >> text=While typing", timeout=4000)
+    quiet(pg, hub, 2)
+    assert label.input_value() == "Half typ" and label.evaluate("(e) => e === document.activeElement")
+    assert scrolled(pg) == before and pg.errors == []
+
+
+def test_on_a_look_up_an_open_menu_a_form_the_map_and_the_scroll_are_left_alone(browser, hub):
+    hub.point("fdc", "Front inlet")
+    pg = signed(browser, hub, JORDAN, height=500)
+    on_page(pg, hub)
+    pg.wait_for_selector("#sv-pp-rows >> text=Front inlet")
+    pg.wait_for_timeout(3000)
+    open_menu(pg, "#sv-pp-rows [aria-haspopup=menu]")
+    hub.point("fdc", "Rear inlet")
+    quiet(pg, hub, 2)
+    assert pg.is_visible("#ui-menu") and pg.locator("#sv-pp-rows [aria-expanded=true]").count() == 1
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("#sv-pp-rows >> text=Rear inlet", timeout=4000)
+    pg.click("#sv-pp-add")
+    label = pg.locator("#sv-pp-form input").first
+    label.fill("Half typ")
+    pg.evaluate("BldgEdit.state.map.jumpTo({ center: [-73.6605, 41.0096], zoom: 17 })")
+    pg.wait_for_timeout(500)
+    at = lambda: pg.evaluate("[...BldgEdit.state.map.getCenter().toArray(), BldgEdit.state.map.getZoom()]")
+    before = (at(), scrolled(pg))
+    hub.point("fdc", "Side inlet")
+    hub.doc("While typing")
+    pg.wait_for_selector("#sv-pp-rows >> text=Side inlet", timeout=4000)
+    quiet(pg, hub, 2)
+    assert label.input_value() == "Half typ" and (at(), scrolled(pg)) == before and pg.errors == []
+
+
+# the hub: a generation alone moves the state ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("part", ["preplan", "preplan_docs"])
+def test_a_write_generation_is_never_left_out_of_a_push(hub, part):
+    """A state built between a write's commit and its gen moving must be built again (a page reads once for the gen)."""
+    was = hub.cad.state()[part]["gen"]
+    getattr(hub.cad, part).gen += 1
+    assert hub.cad.state()[part]["gen"] == was + 1
+
+
+# no more window.cad ------------------------------------------------------------------------------------------------------
+
+def test_no_script_asks_window_for_a_global_that_is_not_on_it():
+    """A top-level const, let or class is a global binding, not a property of window: `window.X` of one is undefined
+    unless the script also says `window.X = X`. cad.js's `cad` is the one that bit (#1538): ask cadNow() (ui.js)."""
+    sources = {p.name: p.read_text() for p in [*STATIC.glob("*.js"), *STATIC.glob("*.html")]}
+    declared = {m for text in sources.values() for m in re.findall(r"^(?:const|let|class) ([A-Za-z_]\w*)", text, re.M)}
+    assigned = {m for text in sources.values() for m in re.findall(r"window\.([A-Za-z_]\w*)\s*=[^=]", text)}
+    assert "cad" in declared and "cad" not in assigned
+    bad = []
+    for name, text in sources.items():
+        for i, line in enumerate(text.splitlines(), 1):
+            code = re.sub(r"(^|\s)//.*$", "", line)
+            for m in re.finditer(r"""window(?:\??\.|\??\.?\[["'])([A-Za-z_]\w*)""", code):
+                if m.group(1) in declared - assigned:
+                    bad.append(f"{name}:{i}: window.{m.group(1)}")
+    assert bad == []
+
+
+# the console's time zone --------------------------------------------------------------------------------------------------
+
+@needs_node
+@pytest.mark.parametrize("name,fn", [("intel-page.js", "tz"), ("prealert-info.js", "tz"), ("signal-chart.js", "TZ")])
+def test_times_are_in_the_consoles_time_zone(tmp_path, name, fn):
+    helper = next(x for x in (STATIC / "ui.js").read_text().splitlines() if x.startswith("function cadNow("))
+    line = next(x.strip() for x in (STATIC / name).read_text().splitlines() if re.match(rf"\s*const {fn} = ", x))
+    for before, want in (("const cad = { scene: { timezone: 'Asia/Tokyo' } };", "Asia/Tokyo"), ("", "America/New_York")):
+        out = run_node(tmp_path, [], f"{before}\n{helper}\n{line}\nout.tz = {fn}();\n")
+        assert out["tz"] == want, name

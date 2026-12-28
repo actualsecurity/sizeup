@@ -205,26 +205,35 @@ window.Preplan = (() => {
     try { had = localStorage.getItem(PREF_KEY) !== null; } catch (_) { /* none */ }
     MePrefs.register("preplan", { get: () => ({ layer: st.layerOn }), apply: (v) => keepPref(!!(v && v.layer)), hadLocal: had });
   }
-  const pstate = () => (window.cad && cad.state && cad.state.preplan) || { gen: 0, restricted: [] };
-  const mayMore = () => { const w = window.cad && cad.who; return !w || !w.enforced || w.may !== "viewer"; };
+  const pstate = () => (cadNow().state && cadNow().state.preplan) || { gen: 0, restricted: [] };
+  const mayMore = () => { const w = cadNow().who; return !w || !w.enforced || w.may !== "viewer"; };
   const STANDING = { viewer: 0, dispatcher: 1, app_admin: 2, platform_admin: 2, admin: 2 };   // both admin roles read as "admin"
-  const standing = () => { const w = window.cad && cad.who; return !w || !w.enforced ? 2 : STANDING[w.may] || 0; };
+  const standing = () => { const w = cadNow().who; return !w || !w.enforced ? 2 : STANDING[w.may] || 0; };
   const mayKind = (k) => { const need = (pstate().levels || {})[k]; return !need || standing() >= (STANDING[need] || 0); };
-  // the push's copy, or this person's own (a restricted kind, a closed call): asked once per call, place and generation
+  // the push's copy, or this person's own (a restricted kind, a closed call): asked once per call, place, role and
+  // write generation. While it is asked again the last answer for the same place stays
   function pointsOf(inc) {
     if (!inc) return [];
     const restricted = pstate().restricted || [];
     const need = !Array.isArray(inc.preplan) || (restricted.length && mayMore());
     if (!need) return inc.preplan;
-    const key = JSON.stringify([inc.id, pstate().gen, inc.bldg_key || "", inc.lat, inc.lon, inc.status, pstate().levels || {}]);
+    const place = JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon, standing()]);
+    const key = JSON.stringify([place, pstate().gen, inc.status, pstate().levels || {}]);
     if (st.fetched && st.fetched.key === key) return st.fetched.points;
+    const last = st.fetched && st.fetched.place === place ? st.fetched.points : null;
     if (st.fetching !== key) {
       st.fetching = key;
+      const took = (points) => {
+        if (st.fetching !== key) return;          // (asked again since: that answer is the one)
+        st.fetching = "";
+        st.fetched = { key, place, points };
+        redrawCall();
+      };
       api("GET", `/api/cad/preplan?incident=${encodeURIComponent(inc.id)}`)
-        .then((d) => { st.fetched = { key, points: d.points || [] }; redraw(); })
-        .catch(() => { st.fetched = { key, points: Array.isArray(inc.preplan) ? inc.preplan : [] }; redraw(); });
+        .then((d) => took(d.points || []))
+        .catch(() => took(last || (Array.isArray(inc.preplan) ? inc.preplan : [])));
     }
-    return Array.isArray(inc.preplan) ? inc.preplan : (st.fetched && st.fetched.key.startsWith(`[${inc.id},`) ? st.fetched.points : []);
+    return last || (Array.isArray(inc.preplan) ? inc.preplan : []);
   }
 
   // ---- one map's points: the call's and the layer's -------------------------------------------------------------------
@@ -360,6 +369,10 @@ window.Preplan = (() => {
     if (st.inc) renderList(st.inc);
     if (st.search) renderSearch();
   }
+  function redrawCall() {                           // the call's own: a look-up beside it is left as it is
+    for (const m of maps) if (m.isCall()) m.sync();
+    if (st.inc) renderList(st.inc);
+  }
   // the working call's map (cadmap.js views.detail, through maplayers.js's box on it)
   const callMap = () => [...maps].find((m) => m.control.profile === "incident" && m.map.getContainer().closest("#d-map")) || null;
 
@@ -380,6 +393,8 @@ window.Preplan = (() => {
     const box = $("#d-preplan");
     if (!box) return;
     const pts = pointsOf(inc);
+    if (box.dataset.iid === String(inc.id) && heldOpen(box, $("#d-premise"))) return;     // (drawn with a later push)
+    box.dataset.iid = String(inc.id);
     const located = !!(inc.bldg_key || inc.lat != null);
     const sig = JSON.stringify([inc.id, pts, st.readonly, located]);
     const high = pts.filter(critical), hazards = pts.filter((p) => !critical(p) && p.kind === "hazard");
@@ -630,7 +645,7 @@ window.Preplan = (() => {
   async function loadSearch() {
     const s = st.search;
     if (!s) return;
-    const seq = ++s.seq;
+    const seq = ++s.seq, had = s.data;
     const q = new URLSearchParams();
     if (s.where) q.set("where", s.where);
     try {
@@ -639,11 +654,18 @@ window.Preplan = (() => {
       s.data = d;
       s.err = "";
     } catch (e) {
-      if (seq !== s.seq) return;
+      if (seq !== s.seq || had) return;               // (read again and not answered: what was there stays)
       s.data = null;
       s.err = e.message;
     }
-    renderSearch(true);
+    if (!had) renderSearch(true);                     // (the map is framed once: never moved by a later read)
+    else if (JSON.stringify(had.points) !== JSON.stringify(s.data.points)) { s.due = true; drawDue(); }
+  }
+  function drawDue() {
+    const s = st.search;
+    if (!s || !s.due || heldOpen(...["#si-crit-points", "#si-haz-rows", "#si-haz-after", "#sv-pp-rows"].map((id) => $(id)))) return;
+    s.due = false;
+    renderSearch();
   }
   const state = () => (st.search = st.search || { seq: 0, map: null, pm: null, where: "", data: null });
   function search(where) {
@@ -746,7 +768,19 @@ window.Preplan = (() => {
   if (typeof document === "undefined") return api_;
 
   if (window.MapLayers && MapLayers.addGroup) MapLayers.addGroup({ attach: (control) => new PPMap(control) });
-  if (window.cad && cad.hooks) cad.hooks.push(() => { for (const m of maps) if (m.box && m.box.gen !== pstate().gen) m.viewport(); });
+  // a write anywhere (another console, the app), a kind kept or let go, or this person's role: what is on screen and not
+  // drawn by the call's own render (the call reads by these too, pointsOf) is read once again: the layer and a look-up
+  let seen = null;
+  if (cadNow().hooks) cadNow().hooks.push(() => {
+    if (!cadNow().state || !cadNow().state.preplan) return;
+    const now = JSON.stringify([pstate().gen, pstate().levels || {}, standing()]);
+    if (seen !== null && now !== seen) {
+      for (const m of maps) { m.box = null; m.viewport(); }
+      if (st.search && st.search.where) loadSearch();
+    }
+    seen = now;
+    drawDue();
+  });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) { ev.preventDefault(); cancelEdit(); } });
   if ($("#sv-pp-add")) $("#sv-pp-add").addEventListener("click", searchAdd);
   const editing = () => !!st.edit;                      // placing or moving a point: the map is the editor's

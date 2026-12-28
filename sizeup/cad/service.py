@@ -587,7 +587,7 @@ class Cad:
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
         key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.own_buildings.gen, self.premise.gen,
-               self.radios.labels_rev)
+               self.preplan.gen, self.preplan_docs.gen, self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             lap("run_cards")

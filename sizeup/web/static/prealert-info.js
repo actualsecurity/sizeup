@@ -24,7 +24,7 @@ window.PrealertInfo = (() => {
     const m = /^(airport|intel)\/(\d{1,9})$/.exec(String(rest || "").replace(/[?#].*$/, ""));
     return m ? { kind: m[1], id: Number(m[2]) } : null;
   }
-  const tz = () => (window.cad && cad.scene && cad.scene.timezone) || "America/New_York";
+  const tz = () => (cadNow().scene && cadNow().scene.timezone) || "America/New_York";
   const day = (unix) => (unix ? new Intl.DateTimeFormat("en-US", { timeZone: tz(), year: "2-digit", month: "2-digit",
     day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(unix * 1000)).replace(",", "") : "");
   const tm = (unix) => (typeof fmtTime === "function" ? fmtTime(unix, true) : day(unix));

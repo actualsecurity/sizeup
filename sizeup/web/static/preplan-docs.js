@@ -168,7 +168,8 @@ window.PreplanDocs = (() => {
     try { localStorage.setItem(OPACITY_KEY, String(v)); } catch (_) { /* this page view only */ }
     for (const m of maps) m.sync();
   }
-  const gen = () => ((window.cad && cad.state && cad.state.preplan_docs) || { gen: 0 }).gen;
+  const gen = () => ((cadNow().state && cadNow().state.preplan_docs) || { gen: 0 }).gen;
+  const role = () => { const w = cadNow().who; return w && w.enforced ? w.may : ""; };    // (admin-only documents)
   const editor = () => !!(window.canDo && canDo("dispatch"));
   const ADD_TITLE = `Upload a floor plan or document (PDF, PNG, JPEG, at most ${MAX_MB} MB)`;
   const day = (t) => (window.AddrHistory ? AddrHistory.day(t) : "");
@@ -188,12 +189,12 @@ window.PreplanDocs = (() => {
   function load(force) {
     const inc = st.inc;
     if (!inc) return;
-    const key = JSON.stringify([inc.id, gen(), inc.bldg_key || "", inc.lat, inc.lon]);
+    const key = JSON.stringify([inc.id, gen(), inc.bldg_key || "", inc.lat, inc.lon, role()]);
     if (!force && (st.key === key || st.fetching === key)) return;
     st.fetching = key;
     api("GET", `/api/cad/preplan/docs?incident=${encodeURIComponent(inc.id)}`)
       .then((d) => { if (st.fetching !== key) return; st.key = key; st.fetching = ""; st.docs = d.docs || []; st.configured = d.configured; redraw(); })
-      .catch(() => { if (st.fetching === key) { st.fetching = ""; st.key = key; st.docs = []; redraw(); } });
+      .catch(() => { if (st.fetching === key) { st.fetching = ""; st.key = key; st.docs = st.docs || []; redraw(); } });
   }
   function redraw() {
     if (st.inc) renderBox($("#d-docs"), { inc: st.inc }, st.docs || [], st.readonly, $("#d-docs-form"));
@@ -236,6 +237,8 @@ window.PreplanDocs = (() => {
     const located = !!(ctx.where || (ctx.inc && (ctx.inc.bldg_key || ctx.inc.lat != null)));      // (show() takes a boolean)
     const pick = chosen(ctx, docs);
     const sig = JSON.stringify([ctxKey(ctx), docs, readonly, located, pick]);      // (not the opacity: its slider is in it)
+    if (box.dataset.sig && box.dataset.ctx === ctxKey(ctx) && heldOpen(box)) return;     // (drawn with a later push)
+    box.dataset.ctx = ctxKey(ctx);
     show(box, docs.length > 0 || (!readonly && located));
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
@@ -303,7 +306,7 @@ window.PreplanDocs = (() => {
     show($("#sv-doc-add"), !readonly);
     show($("#sv-photo-add"), !readonly);
     const sig = JSON.stringify([ctxKey(ctx), s.docs, s.err, readonly, pick]);
-    if (box.dataset.sig === sig) return;
+    if (box.dataset.sig === sig || (s.docs && box.dataset.sig && heldOpen(box, $("#sv-photo-rows")))) return;
     box.dataset.sig = sig;
     const host = $("#sv-pp-docs-form"), others = docs.filter((d) => !isPhoto(d));
     if (s.err || !s.docs) box.replaceChildren(el("div", "empty", s.err ? `Not loaded: ${s.err}` : "Loading"));
@@ -892,7 +895,7 @@ window.PreplanDocs = (() => {
       s.err = "";
     } catch (e) {
       if (seq !== s.seq) return;
-      s.err = e.message;                        // (what was there stays, if anything was)
+      if (!s.docs) s.err = e.message;           // (what was there stays, if anything was)
     }
     redraw();
     const pm = searchPlanMap();
@@ -931,7 +934,16 @@ window.PreplanDocs = (() => {
     $("#sv-doc-add").addEventListener("click", () => form({ ctx: { where: st.search.where }, host: $("#sv-pp-docs-form") }));
     $("#sv-photo-add").addEventListener("click", () => form({ ctx: { where: st.search.where }, host: $("#sv-pp-docs-form"), kind: "photo" }));
   }
-  if (window.cad && cad.hooks) cad.hooks.push(() => { if (st.inc) load(false); });
+  // the call's documents are read by these in its own render (load); a look-up's are read again here, once per change
+  let seen = null;
+  if (cadNow().hooks) cadNow().hooks.push(() => {
+    if (!cadNow().state || !cadNow().state.preplan_docs) return;
+    const now = JSON.stringify([gen(), role()]);
+    const open = st.search && st.search.where;
+    if (seen !== null && now !== seen && open) loadSearch();
+    else if (open && st.search.docs) renderSearch();      // (one held back while a menu was open)
+    seen = now;
+  });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.align && !ev.defaultPrevented) { ev.preventDefault(); cancelAlign(); } });
   return { ...api_, card, search, closeSearch, view, syncSite, cancelSite, listRow };
 })();

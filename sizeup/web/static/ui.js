@@ -19,6 +19,17 @@
 // or behind an open dialog.
 "use strict";
 
+// cad.js's state for the scripts that may run without it. Its `const cad` is a global binding, no property of window:
+// `window.cad` is never there, so every script asks here.
+function cadNow() { return typeof cad !== "undefined" && cad ? cad : {}; }
+// Whether a list must not be drawn again just now: a row's menu is open in one of these boxes, or a field in one of them
+// has the focus. What draws them in the background asks, and draws with a later push.
+function heldOpen(...boxes) {
+  const on = document.activeElement;
+  return boxes.some((b) => !!b && (!!b.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')
+    || (!!on && b.contains(on) && on.matches("input, select, textarea"))));
+}
+
 window.UI = (() => {
   const TOAST_MS = 3500;
 
