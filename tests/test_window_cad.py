@@ -524,11 +524,12 @@ def test_a_points_map_popup_open_during_a_demotion_is_closed_and_emptied(browser
     assert "Key box one" not in everywhere(pg) and pg.errors == []
 
 
-def test_a_note_category_kept_from_them_leaves_the_call(browser, hub):
+def test_a_note_category_kept_from_them_leaves_an_open_look_up(browser, hub):
     hub.cad.premise.create({"where": ADDRESS, "category": "medical", "text": "Oxygen upstairs", "priority": 2, "operator": "JD"})
-    pg = signed(browser, hub, VAL if may_see("medical", "viewer", hub.cad.premise.visible()) else JORDAN)
-    open_call(pg, hub)
-    pg.wait_for_selector("#d-premise >> text=Oxygen upstairs")
+    pg = signed(browser, hub, JORDAN, height=1500)
+    on_page(pg, hub)
+    pg.wait_for_selector("#si-note-rows >> text=Oxygen upstairs")
+    pg.wait_for_timeout(1500)
     post(hub.cad, "premise_visibility", action="set", key="medical", value="admin")
-    pg.wait_for_selector("#d-premise >> text=Oxygen upstairs", state="detached", timeout=5000)
+    pg.wait_for_selector("#si-note-rows >> text=Oxygen upstairs", state="detached", timeout=5000)
     assert "Oxygen upstairs" not in everywhere(pg) and pg.errors == []
