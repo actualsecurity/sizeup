@@ -8,15 +8,15 @@ from __future__ import annotations
 
 import json
 
+from sizeup.cad import profiles
+
 SECTION = "driver_lists"
 
 
 def ours(units: list[dict], unit_kinds) -> list[dict]:
     """The department's own apparatus of these units, in their order: no chief's car, placeholder or other agency's
     unit, none that is off the boards."""
-    no = {k["id"] for k in unit_kinds if k.get("by_name") or k.get("attach_only")} | {"chief"}
-    return [u for u in units if u["board"] == "main" and u["response"] == "fire" and u["kind"] not in no
-            and not u["placeholder"]]
+    return [u for u in profiles.our_units(units, unit_kinds) if u["kind"] != "chief"]
 
 
 def codes(stored: str | None) -> list[str]:

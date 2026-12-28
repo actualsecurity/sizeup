@@ -281,7 +281,7 @@ def test_titles_after_the_name_which_stays_whole(browser, site, width):
     pg.wait_for_selector("#duty-list .who-titles")
     full = "Lieutenant · Engine Company Chauffeur · Rescue Company Chauffeur\nExample Engine Co."
     for where in (box, "#duty-list"):
-        assert pg.inner_text(f"{where} .who-titles") == "LT · ECC · RCC"       # Jordan has none
+        assert pg.inner_text(f"{where} .who-titles") == "LT ECC RCC"       # Jordan has none
         assert pg.get_attribute(f"{where} .who-titles", "title") == full
     who = pg.locator("#duty-list .titled .duty-who")
     assert who.inner_text() == LONG and full in who.get_attribute("title")

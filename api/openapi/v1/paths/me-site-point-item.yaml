@@ -2,8 +2,8 @@ put:
   operationId: putMySitePointChange
   summary: Change a point
   description: >
-    Only the fields sent are changed. A dispatcher or admin may change any point they see; a person who only has "Add
-    site information", the ones they added. When the point already is as asked, the answer is 200 whatever `version`
+    Only the fields sent are changed. Needs the permission "Add site information": with it a dispatcher or admin may
+    change any point they see, anyone else the ones they added. When the point already is as asked, the answer is 200 whatever `version`
     says, so a send repeated after a lost connection is not a conflict.
   parameters:
     - name: id

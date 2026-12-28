@@ -105,7 +105,9 @@ A FeedEvent's fields, as the feed says them (never parsed here beyond the checks
                  source's own event number when event_id is not it (two ids, one event: another run of it, a
                  re-dispatch); the hub keeps one incident per event number (sizeup/cad/sources.py "same event").
                  "town" (str): the town the event is in, as people write it ("Sample Village"; "Village of" is
-                 dropped): two of the department's own towns' runs of one call, each its own event, are one incident
+                 dropped): two of the department's own towns' runs of one call, each its own event, are one incident.
+                 "gone" (true): closed only because it dropped off the list while open, not the source's own close:
+                 never closes a call or releases a unit (sizeup/cad/automode.py)
                  (sizeup/cad/sources.py "cross town"); without it, the town the location names.
                  Without event_number, an event_id of one letter and 5 digits or more with "-2", "-3" ... is read as
                  another run of the id without it (an adapter whose own ids look like that and are not runs gives

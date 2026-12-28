@@ -548,7 +548,7 @@ window.CadMap = (() => {
   const SAME_PX = 10;                  // figures this close on screen: one label and one box for them all
   const PERSON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.2" r="3.2"/>'
     + '<path d="M2.2 15c0-4.2 2.4-6.6 5.8-6.6s5.8 2.4 5.8 6.6z"/></svg>';
-  const personName = (p) => p.person.name || p.person.callsign || "Unnamed";
+  const personName = (p) => Who.text(p.person, { callsign: false });
   const rigsOf = (ps) => [...new Set(ps.map((p) => p.rig.name))]
     .map((r) => { const n = ps.filter((p) => p.rig.name === r).length; return n > 1 ? `${r} ×${n}` : r; }).join(" ");
 
@@ -753,7 +753,8 @@ window.CadMap = (() => {
       const told = new Set();
       for (const rec of this.people.values()) {
         const near = this.together(rec);
-        rec.el.title = near.map((r) => this.personLines(r.p).join(", ")).join("\n");
+        rec.el.title = near.map((r) => [...this.personLines(r.p),             // (a chief's rank and quals: on hover)
+          ...(Who.parts(r.p.person).chief ? Who.hover(r.p.person) : [])].join(", ")).join("\n");
         rec.el.setAttribute("aria-label", rec.el.title);
         rec.text = told.has(rec) ? "" : rigsOf(near.map((r) => r.p));
         rec.lbl.textContent = rec.text;
@@ -783,6 +784,7 @@ window.CadMap = (() => {
         const [name, rig, to, age] = this.personLines(r.p), b = h("div");
         const head = h("div", "cm-pop-head");
         head.append(h("b", "", name));
+        head.title = Who.hover(r.p.person).join("\n");
         b.append(head, h("div", "small", `${rig} · ${to}`), h("div", "dim small", age || ""));
         return b;
       });

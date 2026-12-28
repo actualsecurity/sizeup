@@ -41,7 +41,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
-  - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
+  - for a person an admin has given **Add site information** (a permission of the person, whatever their role),
     a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
     2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
 
@@ -1406,10 +1406,11 @@ other value is 404, and the app can use `lat` and `lon`.
   merge into another or an undo. One whose building was split or retired, or that the hub cannot tie to one building, is
   409 `building_changed`. The
   outlines are read in one place (`sizeup/cad/buildings.py`), where our own buildings (#1181) go.
-- **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
-  lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
-  changes and removes only what they added. The permission gives nothing on the website. A kind or document a person may
-  not see is for them not there at all.
+- **Who may read:** every active member, as on the console. **Who may write from the app:** only a person given **Add
+  site information** (Settings > Users, the person's page, off by default), whatever their role. With it a dispatcher or
+  admin changes and removes anyone's items, anyone else only what they added; without it nobody adds, changes or removes.
+  The permission neither gives nor takes anything on the website, whose editing is by role. A kind or document a person
+  may not see is for them not there at all.
 - **A retry never adds twice:** a new item is a `PUT` under a UUID the app makes, per person.
 - **Nobody overwrites anybody:** every item has a `version`, raised by every change, the website's too. A change or
   removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
@@ -2873,6 +2874,27 @@ title, and only the admin changes the role.
 
 `GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
 treats an id it does not know as a role with no powers beyond a member's, and shows the name.
+
+**Primary unit (#1438).** The unit shown with a person's name. An admin gives each company its rigs in order in
+Settings > Users: the first, then the one used while the first is out of service, and so on (our own units on the boards,
+not chiefs' cars or placeholders; empty until filled in; two companies may share one). A person's unit is the first of
+these that gives one:
+
+1. a chief officer's car: one set for them, else the car their phone is tied to (6.1);
+2. their company's rig: the first on its list that is not out of service (an unmanned one is not: its members are the
+   ones who would man it), the first on the list if all are;
+3. one set for them (any of our units);
+4. any other unit their phone is tied to.
+
+It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
+The app's cached `/api/v1/area` list and `/me/profile` keep the old unit after a rig changes status until the next change.
+One chief's car is set for one active person: setting it for a second is refused with the first one's name; a tie to it
+doesn't block.
+`Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
+write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
+officer's unit as name and number only. #1441 (which rigs are manned) will use it. It gives no permission, location,
+recommendation or status. A unit retired or off the boards is passed over, and is
+used again if restored; a deleted one is taken off every company and everyone.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
