@@ -474,7 +474,7 @@ def test_the_search_ends_ten_minutes_after_the_alerts_last_word(world):
     assert found(world) is None
 
 
-@pytest.mark.parametrize("words", ["Alert canceled, landed without incident", "The aircraft has landed at the airport",
+@pytest.mark.parametrize("words", ["Alert canceled, landed without incident", "The aircraft landed safely at the airport",
                                    "Cancel the alert, he is on the ground safely"])
 def test_a_cancel_or_a_landing_stops_the_search_also_once_it_is_a_call(world, words):
     say(world, 0, "Alert level two at Westchester County Airport, a Cirrus with a gear problem")
@@ -797,3 +797,43 @@ def test_a_tail_on_one_of_two_alerts_goes_to_that_one(world):
     world.planes[:] = [plane("a00001", "N123SA", "SR22")]
     say(world, 40, "November one two three sierra alpha holding short")
     assert [[x["hex"] for x in d.get("aircraft") or []] for d in datas(world, ids)] == [["a00001"], []]
+
+
+# -- "over" and "down" are airport_watch's (#1471): canceled() and landed()
+
+
+def accepted_cirrus(world):
+    say(world, 0, "Alert level two at Westchester County Airport, a Cirrus with a gear problem")
+    pid = world.open()[0]["id"]
+    world.cad.airport_alert(pid, "accept", {"operator": "Sam"})
+    return pid
+
+
+@pytest.mark.parametrize("words", ["Has the Cirrus at the airport landed safely?", "The Cirrus at the airport has not landed",
+                                   "Another aircraft landed at the airport", "Is the alert canceled?"])
+def test_talk_of_a_landing_or_a_cancel_stops_nothing(world, words):
+    accepted_cirrus(world)
+    say(world, 30, words)
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    tick(world, 60)
+    assert stored(world, 1)["hex"] == "a00001" and "down_at" not in stored(world, 1)
+
+
+@pytest.mark.parametrize("words", ["The Cirrus landed safely", "November one two three sierra alpha is down safe",
+                                   "Alert canceled, landed without incident"])
+def test_the_radio_saying_it_landed_takes_it_down(world, words):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    pid = accepted_cirrus(world)
+    tick(world, 10)
+    assert stored(world, pid)["hex"] == "a00001"
+    say(world, 60, words)
+    assert stored(world, pid)["down_at"]
+    tick(world, 70)
+    assert stored(world, pid)["down_at"]
+
+
+def test_a_cancel_alone_stops_the_search_and_downs_nothing(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    pid = accepted_cirrus(world)
+    say(world, 60, "Cancel the alert")
+    assert stored(world, pid)["hex"] == "a00001" and "down_at" not in stored(world, pid)

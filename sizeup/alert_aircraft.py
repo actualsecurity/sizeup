@@ -46,8 +46,6 @@ GONE_S = 600.0             # not heard this long: no longer followed
 # a level, runway, distance, age, unit or address) never names a type
 NUMBER_TYPE = re.compile(r"\b(?:cirrus|sr|s r|single engine(?: aircraft| airplane| plane)?) (?:22|twenty two|two two)\b"
                          r"(?! (?:mile|miles|soul|souls|minute|minutes|people|year|years|yr|knots|feet)\b)")
-# over: nothing more is looked for (canceled, landed)
-OVER = re.compile(r"\b(?:has|have|is|now) (?:landed|on the ground)\b|\blanded\b")
 # a vehicle's make is no aircraft type ("Dodge Caravan fire at the airport")
 VEHICLE = re.compile(r"\b(?:dodge|ford|chevy|chevrolet|honda|toyota|jeep|nissan|vehicle|car fire|pickup|minivan|sedan|suv)\b")
 KEYS = ("type", "model", "reg", "lat", "lon", "alt", "gs", "trk", "phase", "rwy", "dist", "pos_at")
@@ -176,18 +174,18 @@ class AlertAircraft:
         text = str(t.get("text") or "")
         if not text or not watch.handles_radio(str(t.get("channel") or ""), t.get("talkgroup")):
             return
+        norm = airport._norm(text)
+        if W.other_airport(norm, watch.airport_names):
+            return
+        if row is None or row.get("status") == "ended":      # not a declaration: it may say it is over or down
+            every = self._rows()
+            if self._over(text, [r for r in every if row is None or r["id"] == row["id"]]):
+                return
         rows = [r for r in self._rows() if not self._closed(r)]
         if not rows:
             return
         said_it = next((r for r in rows if row and r["id"] == row["id"]), None)
-        norm = airport._norm(text)
         at = float(t.get("start") or self.cad.clock())
-        if W.other_airport(norm, watch.airport_names):
-            return
-        if said_it is None and (W.CANCEL.search(norm) or OVER.search(norm)):
-            for r in rows:
-                self._set(r, dict(r["data"].get("said") or {}, over=True), None, None)
-            return
         planes = self._planes()
         att = atc.attribute(text, watch.index, planes)
         if att is not None and att.after_number:
@@ -228,6 +226,28 @@ class AlertAircraft:
             return
         self._apply(cur, said, planes, self.cad.clock(), new)
 
+    def _over(self, text: str, rows: list[dict]) -> bool:
+        """60 Control says it is over (no more looking) or the aircraft is safely down (no more ring): airport_watch's
+        own canceled() and landed() (#1471), so a question, a hope or another aircraft stops nothing."""
+        over = False
+        for r in rows:
+            data = r["data"]
+            planes = [*(data.get("aircraft") or []), *(data.get("candidates") or [])]
+            ours = [(data.get("alert_level") or {}).get("type") or "", (data.get("said") or {}).get("type") or "",
+                    *(x.get(k) or "" for x in planes for k in ("callsign", "type"))]
+            down = W.landed(text, ours)
+            if not (down or W.canceled(text, ours)):
+                continue
+            over = True
+            self._set(r, dict(data.get("said") or {}, over=True), None, None)
+            a = self._current(r)
+            if down and a and a.get("found") and not a.get("down_at"):
+                now = self.cad.clock()
+                a = dict(a, down_at=now, landed_at=a.get("landed_at") or now)
+                self._live[r["id"]] = a
+                self.cad.airport_alerts.set_data(r["id"], {"aircraft": [a, *data["aircraft"][1:]]})
+        return over
+
     @staticmethod
     def _whose(rows: list[dict], att, tail: str, at: float) -> dict | None:
         """The alert a transmission heard_radio tied to none is for: the only one still searched for; with two or more,
@@ -237,12 +257,13 @@ class AlertAircraft:
         if len(live) < 2:
             return live[0] if live else None
         hx = att.hex if att else None
+        said_tail = tail or (att.callsign if att and att.confidence >= TAIL_SURE else "")
 
         def names(r):
             d = r["data"]
             planes = [*(d.get("aircraft") or []), *(d.get("candidates") or [])]
             heard = (d.get("said") or {}).get("callsign")
-            return bool(hx and any(x.get("hex") == hx for x in planes)) or bool(tail and heard == tail)
+            return bool(hx and any(x.get("hex") == hx for x in planes)) or bool(said_tail and heard == said_tail)
 
         mine = [r for r in live if names(r)]
         return mine[0] if len(mine) == 1 else None
