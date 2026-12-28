@@ -431,7 +431,8 @@ def test_end_to_end_in_the_app_the_clip_it_stores_is_what_is_compared(tmp_path, 
         if s is not None:
             segs.append(s)
     app._segment_live(Channel(453.0375, "FG1"), segs[0])
-    assert wait(lambda: app.live_audio.ab.stats()["compared"] == 1)
+    assert wait(lambda: any(ln.startswith("live A/B ") for ln in list(lines)))      # (counted just before it is written)
+    assert app.live_audio.ab.stats()["compared"] == 1
     [line] = [ln for ln in lines if ln.startswith("live A/B ")]
     assert line.startswith(f"live A/B FG1 {sink.admits[0]['sid']} fm ") and numbers(line)["r"] > 0.8
     assert app.live_audio.ab.held() == (0, 0)
