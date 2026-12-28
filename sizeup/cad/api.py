@@ -100,6 +100,8 @@ POST /api/cad/hydrants/import             {action: preview | apply, csv}: by key
                                           All three: admins (WRITES), in the Settings audit log (section "hydrants")
 POST /api/cad/incident/<id>/notif         {kind}: a Notification's sub-type by hand ("" : the rules' again; sizeup/cad/
                                           notif.py): dispatchers and admins
+POST /api/cad/incident/<id>/still-offline {action: keep | close}: a notice with no end time, answered
+                                          (sizeup/cad/notices.py): dispatchers and admins
 POST /api/cad/incident/<id>/hydrants      {action: apply {items?: [{id, key?}]} | back {ids?} | link {key} | dismiss {id}}:
                                           the hydrants a notification names, marked out of service / linked / back in
                                           service (audited as hydrant edits): admins, as every hydrant edit
@@ -559,6 +561,7 @@ DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                      
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
 DOC_THUMB = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/thumb")
 NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
+STILL_OFF = re.compile(r"/api/cad/incident/(\d{1,9})/still-offline")            # a notice with no end (notices.py)
 NOTIF_HYD = re.compile(r"/api/cad/incident/(\d{1,9})/hydrants")               # ... its hydrants out of service
 HYDRANT = re.compile(r"/api/cad/hydrants(?:/([ch][1-9]\d{0,9}(?:-[1-9]\d{0,3})?|import|search))?")   # hydrants (#799, #840)
 EXPORT = re.compile(r"/api/cad/export/([a-z-]{1,20}\.csv)")
@@ -628,6 +631,7 @@ WRITES = (
                 r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
+    (STILL_OFF, "dispatch"),                                                # "Still offline?" (notices.py)
     (NOTIF_HYD, "app"),                                                     # ... its hydrants: hydrant edits are the app admins'
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
@@ -1001,6 +1005,8 @@ DOES = (
     (HYDRANT, _hydrant),
     (NOTIF_KIND, lambda m, b, o, c: (f"Notification sub-type: {_clip(b.get('kind'), 24) or 'from the rules'}",
                                      _number(c, m.group(1)))),
+    (STILL_OFF, lambda m, b, o, c: (f"Still offline? {'Kept' if b.get('action') == 'keep' else 'Closed'}",
+                                    _number(c, m.group(1)))),
     (NOTIF_HYD, lambda m, b, o, c: (f"Notification hydrants: {_clip(b.get('action'), 12)}"
                                     + (f" ({len(o.get('done') or [])})" if b.get("action") == "apply" else ""),
                                     _number(c, m.group(1)))),
@@ -1222,6 +1228,8 @@ class CadApi:
         h = self.cad.addrs
         f = h.parse_query(q)
         out = h.search(f, csv=csv)
+        if not csv and (where := ((q.get("where") or [""])[0] or "").strip()[:120]):
+            out["notices"] = self.cad.notices.at_address(where)    # what is out at that building (notices.py)
         if who is not None and who.email and (csv or (f["page"] == 0 and h.filtered(f))):
             n = out["total"]
             self.cad.activity.record(who.email, "search", f"GET /api/cad/search{'.csv' if csv else ''}",
@@ -2041,6 +2049,8 @@ class CadApi:
             return c.incident_channel(int(m.group(1)), body)
         if m := NOTIF_KIND.fullmatch(path):
             return c.notif.set_kind(int(m.group(1)), body)
+        if m := STILL_OFF.fullmatch(path):
+            return c.notices.answer(int(m.group(1)), body)
         if m := NOTIF_HYD.fullmatch(path):
             return c.notif.hydrants_op(int(m.group(1)), body)
         if m := INCIDENT.fullmatch(path):

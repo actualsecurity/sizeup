@@ -1,0 +1,9 @@
+type: object
+required: [result, server_time]
+properties:
+  result:
+    type: string
+    description: "saved or removed. removed: it is gone, or no longer the person's to see; there is no `note`."
+  note:
+    $ref: ./SiteNote.yaml
+  server_time: {type: number}

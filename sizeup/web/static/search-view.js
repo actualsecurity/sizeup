@@ -176,6 +176,14 @@ window.SearchView = (() => {
       + (d.pending && d.pending.keys + d.pending.transcripts > 0 ? " · indexing" : "") : "None");
     $("#sv-count").title = d.pending && d.pending.keys + d.pending.transcripts > 0
       ? `Still indexing older records: ${d.pending.keys} addresses, ${d.pending.transcripts} transcripts` : "";
+    const notices = $("#sv-notices");              // what is out at the address searched (sizeup/cad/notices.py)
+    show(notices, (d.notices || []).length > 0);
+    notices.replaceChildren(...(d.notices || []).map((n) => {
+      const b = el("button", "nf-place", `${n.title} ›`);
+      b.type = "button";
+      b.addEventListener("click", () => openFromRecords(n.incident_id));
+      return b;
+    }));
     const body = $("#sv-rows");
     if (!d.rows.length) body.replaceChildren(row0("No calls", 6));
     else body.replaceChildren(...d.rows.map((r) => {
