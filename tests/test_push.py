@@ -918,7 +918,8 @@ def test_an_airport_alert_ended_during_the_restart_is_told_once(hub):
     ("accepted", "", "", "Now a call")])
 def test_how_an_airport_alert_ended_in_fixed_words(status, note, heard, says):
     at = datetime(2026, 1, 2, 17, 22, tzinfo=TZ).timestamp()
-    assert sources.how_ended(status, note, at, heard) == f"{says} 17:22"
+    r = {"status": status, "note": note, "outcome_at": at, "title": "", "data": {"snippets": [{"text": heard}] if heard else []}}
+    assert sources.how_ended(r) == f"{says} 17:22"
 
 
 OURS = ["Citation", "C68A", "N1EX"]

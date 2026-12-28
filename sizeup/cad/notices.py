@@ -20,7 +20,7 @@ import threading
 from dataclasses import replace
 from datetime import datetime
 
-from sizeup.cad import noticeread
+from sizeup.cad import noticeread, streetnotices
 from sizeup.cad.lists import DEFAULT_NOTIF_KINDS
 from sizeup.cad.store import OPEN, TZ, CadError
 from sizeup.fence import FencedWrite
@@ -86,6 +86,10 @@ def _sprinkler(r: dict) -> bool:
     return r["code"] == "SPRINKLER" or r["what"].startswith("Sprinkler")
 
 
+def _end(x: dict) -> float:
+    return 0.0 if x["until_at"] is None else x["until_at"]     # of two that say the same: a given time over none
+
+
 def _still(r: dict) -> str:
     return "Still offline" if _offline(r) else "Still on"
 
@@ -148,7 +152,10 @@ class Notices:
         now = self.cad.clock()
         others = self.up() if r.ended else {}
         up = self.up(iid).get(iid)                         # up now, by anything: a later "back online" closes it
-        if r.alarm and up is not None and up["what"] not in ("Notice", "Coverage") and not _offline(up):
+        if r.alarm == "Road":
+            if up is not None and up["code"] not in ("", "ROAD"):
+                return                                     # "road open" ends a road closure alone
+        elif r.alarm and up is not None and up["what"] not in ("Notice", "Coverage") and not _offline(up):
             return                                         # "alarm back online" ends no road closure or the like
         with self._lock:
             with self.store.tx() as db:
@@ -200,9 +207,12 @@ class Notices:
     def _end_others(self, db, inc: dict, r, own: dict | None, src: str, now: float, up: dict) -> None:
         """"Back online" in another notice for the same place ends what is offline or on test there, only when the words
         name the alarm, system or sprinkler, or that notice is itself an offline one of the kind (own)."""
+        said = r.said
+        if r.alarm == "Road":
+            self._open_road(db, inc, said, src, now, up)
+            return
         if not r.alarm and own is None:
             return
-        said = r.said
         # the sprinkler's words end no alarm notice, nor the alarm's a sprinkler one ("system": either)
         sprinkler = {"Sprinkler": True, "Alarm": False}.get(r.alarm) if r.alarm else _sprinkler(own)
         here = db.execute("SELECT bldg_key FROM incidents WHERE id = ?", (inc["id"],)).fetchone()[0]
@@ -214,10 +224,23 @@ class Notices:
                     or sprinkler not in (None, _sprinkler(n)) or max(n["kept_at"] or 0, n["reopened"] or 0) >= said \
                     or not self.cad.own_buildings.same(here, n["bldg_key"]):
                 continue
-            db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
-            db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ?, end_county = ? WHERE incident_id = ?",
-                       (said, int(src.endswith(" comment")), iid))
-            self.store._event(db, iid, "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}", AUTO, at=now)
+            self._ended_by(db, iid, inc, said, src, now)
+
+    def _open_road(self, db, inc: dict, said: float, src: str, now: float, up: dict) -> None:
+        """"Road reopened" in another notice for the street ends the road closures there (streetnotices.opens), by
+        _end_others' rules: never one said or kept since, nor over a person's Until."""
+        for iid, n in up.items():
+            if iid == inc["id"] or n["code"] != "ROAD" or n["until_at"] not in (None, n["set_until"]) \
+                    or (n["since"] or 0) > said or max(n["kept_at"] or 0, n["reopened"] or 0) >= said \
+                    or not streetnotices.opens(inc, n):
+                continue
+            self._ended_by(db, iid, inc, said, src, now)
+
+    def _ended_by(self, db, iid: int, inc: dict, said: float, src: str, now: float) -> None:
+        db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
+        db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ?, end_county = ? WHERE incident_id = ?",
+                   (said, int(src.endswith(" comment")), iid))
+        self.store._event(db, iid, "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}", AUTO, at=now)
 
     # -- what is up ----------------------------------------------------------------------------------------------------
 
@@ -229,7 +252,8 @@ class Notices:
         rows = self.store.q(
             "SELECT i.id AS incident_id, i.type, i.subtype, i.emergency, i.until_at, i.bldg_key, i.source, i.created_at, "
             "r.what AS said_what, r.code, r.tied, r.until AS said_until, r.open_ended, r.ended, r.since, r.set_until, "
-            "r.kept_at, r.reopened, k.kind, k.kind_by FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
+            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street, i.geo_alts "
+            "FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
             "notif_incidents k ON k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND "
             "(i.until_at IS NULL OR i.until_at > ?)" + (" AND i.id = ?" if iid is not None else ""),
             (now, *(() if iid is None else (iid,))))
@@ -257,7 +281,8 @@ class Notices:
                 if not (keep or shown):
                     continue
             tied = choice["about"] == "building" and (bool(code) or r["tied"] != 0)
-            out[r["incident_id"]] = dict(r, code=code, what=what, since=r["since"] or r["created_at"], tied=tied, shown_only=shown)
+            out[r["incident_id"]] = dict(r, code=code, what=what, since=r["since"] or r["created_at"], tied=tied,
+                                         street=choice["about"] == "street", shown_only=shown)
         return out
 
     def _named(self, r: dict) -> tuple[str, str]:
@@ -296,7 +321,7 @@ class Notices:
 
     def decorate(self, incs: list[dict]) -> None:
         """notice_info on each notice that is up (ask: "Still offline?" is due), place_notices on each other open event
-        at its building. Never raises (the state push, the app's lists)."""
+        at its building or, for one about a street, on its street. Never raises (the state push, the app's lists)."""
         try:
             self._decorate(incs)
         except Exception as e:  # noqa: BLE001 - never the push
@@ -312,9 +337,10 @@ class Notices:
         self.cad.addrs.key_open()                          # a call just made: its building now
         up = self.up()
         opened = [i for i in incs if i.get("status") in OPEN]
-        keys = {r["id"]: r["bldg_key"] for r in self.store.q(
-            "SELECT id, bldg_key FROM incidents WHERE id IN (SELECT value FROM json_each(?))",
-            (json.dumps([i["id"] for i in opened]),))}
+        rows = {r["id"]: r for r in self.store.q(
+            f"SELECT id, bldg_key, {', '.join(streetnotices.FIELDS)} FROM incidents WHERE id IN (SELECT value FROM "
+            "json_each(?))", (json.dumps([i["id"] for i in opened]),))}
+        ways = self._streets(up)
         for inc in opened:
             mine = up.get(inc["id"])
             if mine is not None:
@@ -322,35 +348,61 @@ class Notices:
                 asked, wait = (mine["kept_at"], ASK_AGAIN_S) if mine["kept_at"] else (mine["since"], ASK_AFTER_S)
                 if mine["until_at"] is None and now - asked >= wait:
                     inc["notice_info"]["ask"] = _still(mine) + "?"
-            here = keys.get(inc["id"])
-            if not here:
+            row = rows.get(inc["id"])
+            if row is None:
                 continue
-            others = self._there({n: r for n, r in up.items() if n != inc["id"]}, here, now)
+            others = self._there({n: r for n, r in up.items() if n != inc["id"]}, row, now, ways)
             if others:
                 inc["place_notices"] = others
 
-    def _there(self, up: dict[int, dict], here, now: float) -> list[dict]:
-        """The notices of `up` at the building `here`, as a call there is told of them (place_notices)."""
-        return [{"incident_id": n, **{k: v for k, v in self._info(r, now).items() if k != "what"}}
-                for n, r in self._lines(up, here)]
+    def _streets(self, up: dict[int, dict]) -> dict[int, tuple]:
+        """{id: (town, streets)} of the notices up that are about a street."""
+        return {n: streetnotices.of(r) for n, r in up.items() if r["street"]}
+
+    def _there(self, up: dict[int, dict], row, now: float, ways: dict[int, tuple] | None = None) -> list[dict]:
+        """The notices of `up` a call at `row` is told of (place_notices): at its building, and on its street those
+        about a street (why "street", with where on it)."""
+        here = row.get("bldg_key")
+        out = [{"incident_id": n, **{k: v for k, v in self._info(r, now).items() if k != "what"}}
+               for n, r in self._lines(up, here)]
+        ways = self._streets(up) if ways is None else ways
+        if not ways:
+            return out
+        mine = streetnotices.of(row)
+        said: dict = {}                                    # one line for two that say the same of the same spot
+        for n, theirs in sorted(ways.items()):
+            r = up.get(n)
+            if r is None:
+                continue
+            same = bool(here and r["bldg_key"] and self.cad.own_buildings.same(here, r["bldg_key"]))
+            if not (same or streetnotices.on(mine, theirs)):
+                continue
+            info = {k: v for k, v in self._info(r, now).items() if k != "what"}
+            place = "" if same else streetnotices.where(r)
+            if place:
+                info = dict(info, title=f"{info['title']}, {place}", place=place)
+            what = r["code"] or r["what"]
+            key = (n if what == "Notice" else what, place)
+            line = {"incident_id": n, **info, "why": "building" if same else "street"}
+            if key not in said or _end(line) > _end(said[key]):
+                said[key] = line
+        return sorted(out + list(said.values()), key=lambda x: x["incident_id"])
 
     def at_place(self, row) -> list[dict]:
-        """The notices up at row["bldg_key"] (an address looked up: the app's API), in the shape of a call's
-        place_notices; [] without a key. Never raises."""
+        """The notices up at row["bldg_key"] (an address looked up: the app's API), and on its street those about one,
+        in the shape of a call's place_notices. A street needs no building key. Never raises."""
         try:
-            here = row.get("bldg_key")
-            if not here:
-                return []
             self.cad.addrs.key_open()                      # as decorate: one just made has its building now
-            return self._there(self.up(), here, self.cad.clock())
+            return self._there(self.up(), row, self.cad.clock())
         except Exception as e:  # noqa: BLE001 - never the caller's answer
             self.cad.log(f"CAD: notices: {errkind(e)}")
             return []
 
     def at_address(self, where: str) -> list[dict]:
-        """The notices up at an address typed in Search (its building's)."""
+        """The notices up at an address typed in Search (its building's, and its street's)."""
         key = self.cad.premise._key_text(where).bldg_key
-        return [{"incident_id": x["incident_id"], "title": x["title"]} for x in self.at_place({"bldg_key": key})]
+        return [{"incident_id": x["incident_id"], "title": x["title"]}
+                for x in self.at_place({"bldg_key": key, "address": where})]
 
     def _lines(self, up: dict[int, dict], here) -> list[tuple[int, dict]]:
         """The notices up at the building `here`, one line for two that say the same thing: the later end given."""
@@ -361,8 +413,7 @@ class Notices:
             what = r["what"]
             same = (n if what == "Notice" else "sprinkler" if r["code"] == "SPRINKLER" or what.startswith("Sprinkler")
                     else "alarm" if _offline(r) else r["code"] or what)
-            end = lambda x: 0.0 if x["until_at"] is None else x["until_at"]     # a given time over none
-            if same not in best or end(r) > end(best[same][1]):
+            if same not in best or _end(r) > _end(best[same][1]):
                 best[same] = (n, r)
         return sorted(best.values())
 
