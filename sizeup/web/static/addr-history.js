@@ -142,11 +142,14 @@ window.AddrHistory = (() => {
   function renderNotes(inc) {
     const box = $("#d-premise");
     const notes = notesOf(inc);
-    const sig = JSON.stringify([inc.id, notes, st.readonly, st.allNotes]);
-    show(box, notes.length > 0);
+    // the building's High and hazard points, listed among the notes (preplan.js hands their rows over)
+    const pts = st.points && st.points.iid === inc.id && st.points.rows.length ? st.points : null;
+    const sig = JSON.stringify([inc.id, notes, st.readonly, st.allNotes, pts && pts.sig]);
+    show(box, notes.length > 0 || !!pts);
     if (sig === st.notesSig) return;
     st.notesSig = sig;
-    const shown = st.allNotes || notes.length <= FOLD_AT + 1 ? notes : notes.slice(0, FOLD_AT);
+    const ranked = [...notes.filter((n) => n.priority === 1), ...notes.filter((n) => n.priority !== 1)];
+    const shown = st.allNotes || notes.length <= FOLD_AT + 1 ? ranked : ranked.slice(0, FOLD_AT);
     const rows = shown.map((n) => noteRow(n, inc));
     if (notes.length > shown.length || (st.allNotes && notes.length > FOLD_AT + 1)) {
       const b = el("button", "sm quiet", st.allNotes ? "Fewer" : `${notes.length - shown.length} more note${notes.length - shown.length > 1 ? "s" : ""}`);
@@ -154,7 +157,16 @@ window.AddrHistory = (() => {
       b.addEventListener("click", () => { st.allNotes = !st.allNotes; renderNotes(inc); });
       rows.push(b);
     }
+    if (pts) {                                   // High notes, then High points and hazards, then the other notes
+      const list = el("ol", "pp-list");
+      list.append(...pts.rows);
+      rows.splice(shown.filter((n) => n.priority === 1).length, 0, list);
+    }
     box.replaceChildren(...rows);
+  }
+  function points(iid, rows, sig) {
+    st.points = { iid, rows, sig };
+    if (st.inc && st.inc.id === iid) renderNotes(st.inc);
   }
   // inc: the call it is shown on; page: Site information's building page instead ({host: its form's, done})
   function noteRow(n, inc, page) {
@@ -480,5 +492,5 @@ window.AddrHistory = (() => {
   $("#d-here-note").addEventListener("click", () => forIncident(""));
   $("#note-premise").addEventListener("click", () => forIncident($("#note-text").value.trim()));
 
-  return { card, noteForm, noteRow, expire, restore, atAddress, hereNodes, ownRows, county, facts, CATS, PRIO, title, day, isoDay, peek, peekClose, peekHref };
+  return { card, points, noteForm, noteRow, expire, restore, atAddress, hereNodes, ownRows, county, facts, CATS, PRIO, title, day, isoDay, peek, peekClose, peekHref };
 })();

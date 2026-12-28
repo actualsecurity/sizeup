@@ -382,7 +382,8 @@ window.Preplan = (() => {
     const pts = pointsOf(inc);
     const located = !!(inc.bldg_key || inc.lat != null);
     const sig = JSON.stringify([inc.id, pts, st.readonly, located]);
-    const rest = pts.filter((p) => p.kind !== "hazard");
+    const high = pts.filter((p) => p.priority === 1), hazards = pts.filter((p) => p.priority !== 1 && p.kind === "hazard");
+    const rest = pts.filter((p) => !high.includes(p) && !hazards.includes(p));
     show(box, rest.length > 0 || (!st.readonly && located));
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
@@ -401,10 +402,9 @@ window.Preplan = (() => {
     const list = el("ol", "pp-list");
     for (const p of rest) list.append(row(p, () => callMap(), $("#d-preplan-form"), st.readonly));
     box.replaceChildren(head, list);
-    const haz = $("#d-haz");
-    if (haz) {
-      haz.replaceChildren(...pts.filter((p) => p.kind === "hazard").map((p) => hazardRow(row(p, () => callMap(), $("#d-preplan-form"), st.readonly))));
-      show(haz, haz.childElementCount > 0);
+    if (window.AddrHistory) {
+      const one = (p) => row(p, () => callMap(), $("#d-preplan-form"), st.readonly);
+      AddrHistory.points(inc.id, [...high.map(one), ...hazards.map((p) => hazardRow(one(p)))], sig);
     }
   }
   function row(p, mapOf, host, readonly, open) {       // open: a click does this too (Site information's list)

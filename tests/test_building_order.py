@@ -24,8 +24,9 @@ def full(tmp_path, monkeypatch):
     s.act("edit", id=ours["id"], version=ours["version"], name=OWN["name"], floors=2, height_ft=44, notes=OWN["notes"])
     for text, category, priority in (("Hole in the rear floor", "hazard", 1), ("Ring the side bell", "other", 2)):
         cad.premise.create({"where": ADDRESS, "category": category, "text": text, "priority": priority, "operator": "JD"})
-    for kind, label in (("hazard", "Roof tank"), ("fdc", "Front left")):
-        cad.preplan.create({"where": ADDRESS, "kind": kind, "label": label, "lat": lat_of(104), "lon": LON, "operator": "JD"})
+    for kind, label, priority in (("hazard", "Roof tank", 2), ("fdc", "Front left", 2), ("knox_box", "Rear key box", 1)):
+        cad.preplan.create({"where": ADDRESS, "kind": kind, "label": label, "priority": priority, "lat": lat_of(104), "lon": LON,
+                            "operator": "JD"})
     for kind, title in (("preplan", "Floor one"), ("photo", "Front of the house")):
         cad.preplan_docs.upload({"kind": kind, "title": title, "where": ADDRESS, "operator": "JD"}, png())
     cad.create({"type": "STRU", "address": ADDRESS, "lat": lat_of(104), "lon": LON, "operator": "JD"})
@@ -76,9 +77,9 @@ def test_a_call_shows_the_same(browser, full):
     pg.goto(full.url + "/cad")
     pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
     pg.locator(f"#q-pending li >> text={ADDRESS}").last.click()
-    for sel in ("#d-haz .pp-row", "#d-premise .pn", "#d-preplan .pp-row", "#d-docs .pp-row img", "#d-building .be-facts"):
+    for sel in ("#d-premise .pp-row", "#d-premise .pn", "#d-preplan .pp-row", "#d-docs .pp-row img", "#d-building .be-facts"):
         pg.wait_for_selector(sel)
-    assert "Roof tank" in texts(pg, "#d-haz") and "on the map" in texts(pg, "#d-haz") and "Roof tank" not in texts(pg, "#d-preplan")
+    assert "Roof tank" in texts(pg, "#d-premise") and "on the map" in texts(pg, "#d-premise") and "Roof tank" not in texts(pg, "#d-preplan")
     assert "Pre-plan 1" in texts(pg, "#d-preplan")
     docs = texts(pg, "#d-docs")
     assert docs.index("Floor one") < docs.index("Photos (1)") < docs.index("Front of the house")
@@ -99,3 +100,26 @@ def test_without_those_parts_the_page_still_answers(browser, full, monkeypatch):
     pg.wait_for_timeout(800)
     assert pg.eval_on_selector_all("#si-more > section:not([hidden])", "(els) => els.map((e) => e.id)") == ["si-building-sec"]
     assert pg.errors == []
+
+
+# High notes and High points, then hazard points, then the other notes
+TOP = ["Hole in the rear floor", "Rear key box", "Roof tank", "Ring the side bell"]
+
+
+@pytest.mark.parametrize("width", [1400, 390])
+def test_the_call_lists_high_first_then_hazards_then_notes(browser, full, width):
+    pg = open_page(browser, full, width=width, height=1500 if width > 600 else 780)
+    pg.goto(full.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").last.click()
+    for text in TOP:
+        pg.wait_for_selector(f"#d-card :is(.pn, .pp-row) >> text={text}")
+    pg.wait_for_timeout(500)
+    rows = pg.eval_on_selector_all("#d-card .pn, #d-card .pp-row",
+                                   "(els) => els.map((e) => [e.innerText, e.getBoundingClientRect().top])")
+    in_page = [t for text, _ in rows for t in TOP if t in text]                                 # (what a reader hears)
+    on_screen = [t for text, _ in sorted(rows, key=lambda r: r[1]) for t in TOP if t in text]
+    assert in_page == TOP and on_screen == TOP
+    assert "Rear key box" not in texts(pg, "#d-preplan") and "Pre-plan 1" in texts(pg, "#d-preplan")
+    assert pg.errors == []
+    shot(pg, f"72-call-order-{width}")
