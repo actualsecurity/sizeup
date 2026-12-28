@@ -178,11 +178,19 @@ EXPECT_DB = 10.0                # a block this far under what the seed expects d
 UNSURE_N = 75                   # ... until there are this many (1.5 s): a quiet talker after all
 UNDER_DB = 0.7                  # aimed this far under the clip: a gain not sure yet clips on the loud side only
 EARLY_S, EARLY_DB_S, DOWN_DB_S = 1.0, 12.0, 30.0
-# a talker louder than the seed expects, for sure (nothing before the speech is that loud): LOUD_N blocks at least LOUD_OVER
-# dB and the talkgroup's spread over the level expected. Their own level, less LOUD_LESS (they are the loudest of the
-# speech), is then the least the measure says, the seed is worth no more than the difference, and the gain comes down at
-# LOUD_DB_S while over LOUD_DB off
-LOUD_OVER, LOUD_N, LOUD_LESS, LOUD_DB, LOUD_DB_S = 8.0, 4, 3.0, 2.0, 200.0
+# A talker louder than the seed expects: LOUD_N of the last LOUD_WINDOW blocks of speech at least LOUD_OVER dB and the
+# talkgroup's spread over the level expected, LOUD_ON of those near the loudest (LOUD_RANGE_DB), LOUD_MEAN over on average. Once
+# SURE_N blocks were a usual talker's, a sound is likelier than another talker: LOUD_N_SURE (0.32 s) are needed. The gain comes
+# down to it at LOUD_DB_S: to the level of its loud blocks less LOUD_LESS while they are ODD_N at most, then to the measure.
+# Over once LOUD_KEEP x as much speech as was loud (LOUD_REST blocks at least; more each time) had none of it, and the gain
+# is back up at RISE_DB_S: a tone or a shout costs a moment, and a loud talker's softer words don't let go
+LOUD_OVER, LOUD_N, LOUD_WINDOW, LOUD_RANGE_DB, LOUD_ON, LOUD_MEAN = 4.0, 4, 12, 15.0, 0.4, 7.0
+SURE_N, LOUD_N_SURE = 25, 16
+LOUD_LESS, LOUD_DB, LOUD_DB_S, LOUD_REST, LOUD_KEEP, RISE_DB_S = 2.0, 2.0, 200.0, 12, 0.8, 200.0
+# A sound that was not the talker (blocks ODD_OVER dB and the spread over the level expected, ODD_N of them at most or
+# ODD_SHARE of the speech) is measured apart: in the clip its energy is spread over the whole transmission, taken as
+# ODD_SPREAD blocks of speech (8 s) at least
+ODD_OVER, ODD_N, ODD_SHARE, ODD_SPREAD = 8.0, 16, 0.15, 400
 AIM_BLOCKS = 2                  # the mix is made again every 40 ms
 LEARN_S = 0.5                   # a clip with less speech than this teaches nothing
 # (quiet_s, #1494) a start left out is quiet only when it is near digital silence: at most QUIET_MAX_S of it over QUIET_DBFS
@@ -279,14 +287,22 @@ class P25Voice(Voice):
     prime() measures the audio held anyway until the stream was announced (nothing waits for it), so its first sample
     has a measured gain. From there the gain follows the mix: for the first EARLY_S of speech up at EARLY_DB_S and down at DOWN_DB_S at most, then
     DRIFT_DB_S (1 dB/s). A talker much louder than the seed expects comes down at once, whenever that shows (LOUD_*:
-    80 ms of speech); up is always slow."""
+    80 ms of speech), and up again as fast once it was only a sound (an alert tone, a shout); otherwise up is slow."""
 
     def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
         super().__init__(False, gain, offset_db)
         self.spread_db = max(float(spread_db), 1.0)
         self.k = LEVEL_VAR / self.spread_db ** 2     # the speech blocks at which the two weigh the same
         self._aim = self.seed_db
-        self._loud = False                      # louder than the seed expects, for sure
+        self._loud = False                      # the talker is louder than the seed expects, for sure
+        self._loud_db = 0.0                     # ... its level by its loud blocks
+        self._rise = False                      # ... was taken for that: back up at RISE_DB_S
+        exp = TARGET_DB + self.offset_db - self.seed_db             # the speech level the seed expects, dBFS
+        self._low, self._mid, self._odd = (max(0, int((exp + x - LEVEL_LO) * 2)) for x in (
+            -EXPECT_DB, LOUD_OVER + self.spread_db, ODD_OVER + self.spread_db))      # (level bins)
+        self._recent: deque = deque(maxlen=2 * LOUD_WINDOW)     # the last blocks at _low or over: (bin, energy)
+        self._times = 0                         # ... taken for that so often
+        self._n_loud, self._rest = 0, 0.0       # blocks at _mid or over so far; speech since the last of them (blocks)
         self._ahead = 0                         # blocks prime() counted, still to be played
 
     def band(self, x: np.ndarray) -> np.ndarray:
@@ -304,6 +320,8 @@ class P25Voice(Voice):
             self._n += np.bincount(i, minlength=LEVEL_BINS)
             self._e2 += np.bincount(i, e2, LEVEL_BINS)
             self._blocks += n
+            for b, e in zip(i.tolist(), e2.tolist()):
+                self._heard(b, e)
         self._aim = self.gain_db = self._mix()
         self._g0 = self._g1 = 10 ** (self.gain_db / 20)
 
@@ -312,32 +330,62 @@ class P25Voice(Voice):
         self._n[i] += 1
         self._e2[i] += e * e
         self._blocks += 1
+        self._heard(i, e * e)
 
-    def speech(self) -> tuple[int, float, int]:
+    def _heard(self, i: int, e2: float) -> None:
+        if i >= self._mid:
+            self._n_loud, self._rest = self._n_loud + 1, 0.0
+        else:                                   # (well under what the seed expects: a pause, or a quiet talker)
+            self._rest += 1.0 if i >= self._low else 0.2 if i >= int((QUIET_DBFS - LEVEL_LO) * 2) else 0.0
+        if i >= self._low:
+            self._recent.append((i, e2))
+
+    def speech(self, under: int = LEVEL_BINS) -> tuple[int, float, int]:
         """(speech blocks so far, their level in dBFS, the lowest level bin among them): the clip's measure, the RMS of the
         blocks SPEECH_OVER_DB over the 5th percentile, less those SPEECH_RANGE_DB under the loudest (over digital silence the
         noise of an open microphone passes the first test, and would count as quiet speech)."""
-        c = np.cumsum(self._n)
+        c = np.cumsum(self._n[:under])
         a = int(np.searchsorted(c, 0.05 * self._blocks)) + int(SPEECH_OVER_DB * 2) + 1
         top = int(np.searchsorted(c, c[-1] - 2.5))                                       # (the third loudest: no click)
         a = max(a if a <= top else 0, top - int(SPEECH_RANGE_DB * 2))      # (nothing over the floor: all of it, as the clip)
-        n = int(self._n[a:].sum())
-        return n, float(10 * np.log10(self._e2[a:].sum() / n + 1e-24)) if n else LEVEL_LO, a
+        n = int(self._n[a:under].sum())
+        return n, float(10 * np.log10(self._e2[a:under].sum() / n + 1e-24)) if n else LEVEL_LO, a
 
     def _mix(self) -> float:
         n, level, a = self.speech()
+        exp = TARGET_DB + self.offset_db - self.seed_db             # (what the seed expects)
+        was, last = self._loud, list(self._recent)[-LOUD_WINDOW:]
+        loud = [e for i, e in last if i >= self._mid]
+        if was:                                 # (the longer it has been loud, the longer it takes to believe it is over)
+            self._loud = self._rest < min(max(LOUD_REST, self._n_loud * LOUD_KEEP * self._times), UNSURE_N)
+        else:
+            if not self._times and n >= SURE_N and self._n_loud <= ODD_SHARE * n + LOUD_N_SURE:     # a usual talker so far: a sound, more likely
+                sure = sum(i >= self._mid for i, _e in self._recent) >= LOUD_N_SURE
+            else:
+                near = max((i for i, _e in last), default=0) - int(LOUD_RANGE_DB * 2)
+                sure = len(loud) >= max(LOUD_N, LOUD_ON * sum(i >= near for i, _e in last))
+            self._loud = (sure and bool(loud)
+                          and 10 * math.log10(sum(loud) / len(loud)) >= exp + LOUD_MEAN + self.spread_db)
+            self._times += self._loud
+        o = self._odd
+        m, k = int(self._n[o:].sum()), self.k
+        if not self._loud and 0 < m <= max(ODD_N, ODD_SHARE * n) and self._n[:o].sum() > 2:
+            # a sound that is not the talker (an alert tone, a shout): in the clip its energy is spread over the whole
+            # transmission, taken as ODD_SPREAD blocks of speech at least; the rest is measured without it
+            n, level, a = self.speech(o)
+            es = 10 ** (level / 10) if n else 0.0
+            level, n = 10 * math.log10(es + self._e2[o:].sum() / max(n + m, ODD_SPREAD)), n + m
         # blocks well under what the seed expects may be the talker not speaking yet: no evidence until there are many
-        low = TARGET_DB + self.offset_db - self.seed_db - EXPECT_DB
-        self._speech_n = n = max(int(self._n[max(a, int((low - LEVEL_LO) * 2)):].sum()), n - UNSURE_N)
-        d = TARGET_DB - level + self.offset_db - self.seed_db
-        k = self.k
-        b = int((low + EXPECT_DB + LOUD_OVER + self.spread_db - LEVEL_LO) * 2)
-        m = int(self._n[b:].sum())
-        if m >= LOUD_N:
-            d = min(d, TARGET_DB + self.offset_db - self.seed_db - 10 * math.log10(self._e2[b:].sum() / m) + LOUD_LESS)
-        self._loud = m >= LOUD_N and d < -LOUD_OVER / 2
+        self._speech_n = n = max(int(self._n[max(a, self._low):].sum()), n - UNSURE_N)
+        d = exp - level
         if self._loud:
-            n, k = max(n, m), min(k, LEVEL_VAR / d ** 2)
+            if self._n_loud <= ODD_N:           # (then the measure itself knows better)
+                if loud:
+                    self._loud_db = 10 * math.log10(sum(loud) / len(loud)) - LOUD_LESS
+                d = min(d, exp - self._loud_db)
+            n, k = max(n, LOUD_N), min(k, LEVEL_VAR / max(d ** 2, 1.0))
+        elif was:
+            self._rise = True
         g = self.seed_db + (n / (n + k) * d if n else 0.0) - UNDER_DB
         return float(min(max(g, GAIN_DB[0]), GAIN_DB[1]))
 
@@ -353,6 +401,8 @@ class P25Voice(Voice):
         up, down = (EARLY_DB_S, DOWN_DB_S) if self._speech_n < EARLY_S * 50 else (DRIFT_DB_S, DRIFT_DB_S)
         if self._loud and self.gain_db > self._aim + LOUD_DB:
             down = LOUD_DB_S
+        elif self._rise:
+            up, self._rise = RISE_DB_S, self.gain_db < self._aim - 0.5
         self.gain_db += min(max(self._aim - self.gain_db, -down * BLOCK_S), up * BLOCK_S)
         self._g1 = 10 ** (self.gain_db / 20)
 

@@ -593,6 +593,78 @@ def test_a_much_louder_talker_after_agreeing_clips_comes_down_at_once(run_dir, o
     assert abs(speech_dbfs(y[8000:]) - speech_dbfs(clip[8000:])) < 2.0
 
 
+def a_sound(kind: str, ms: int, dbfs: float) -> np.ndarray:
+    n = ms * 8
+    t = np.arange(n) / 8000
+    x = {"tone": lambda: np.sin(2 * np.pi * 1000 * t),
+         "dtmf": lambda: np.sin(2 * np.pi * 770 * t) + np.sin(2 * np.pi * 1336 * t),
+         "noise": lambda: np.random.default_rng(7).standard_normal(n),
+         "shout": lambda: sum(np.sin(2 * np.pi * 300 * k * t) / k for k in range(1, 9)),
+         "siren": lambda: np.sin(2 * np.pi * np.cumsum(900 + 500 * np.sin(np.pi * t)) / 8000)}[kind]()
+    return x * 10 ** (dbfs / 20) / np.sqrt(np.mean(x ** 2))
+
+
+def played(rx, x: np.ndarray, held: int = 1600) -> tuple[np.ndarray, np.ndarray, list]:
+    """(live, the clip, the gain per 20 ms) of one stream after 16 clips that agree at -38 dBFS."""
+    for n in range(16):
+        rx.learn(COUNTY, 101, f"c{n}", np.repeat(talk(3.0, -38, seed=n) / 32768.0, 2), 10 ** (22 / 20))
+    v = P25Voice(*rx.gains.mean(KEY, "p25", livep25.SPREAD_DB))
+    v.prime(x[:held])
+    y, g = [], []
+    for i in range(0, len(x), 160):
+        y.append(v(x[i:i + 160]))
+        g.append(v.gain_db)
+    return np.concatenate(y), radio_voice_gain(np.repeat(x, 2), deemph=False)[0][::2], g
+
+
+def off(y: np.ndarray, z: np.ndarray, a: float, b: float) -> float:
+    a, b = int(a * 8000), int(b * 8000)
+    return speech_dbfs(y[a:b]) - speech_dbfs(z[a:b])
+
+
+@pytest.mark.parametrize("at", [0.0, 1.5])
+@pytest.mark.parametrize("kind,ms,dbfs", [("tone", 80, -20), ("noise", 100, -20), ("tone", 300, -20), ("dtmf", 300, -20),
+                                          ("shout", 300, -20), ("dtmf", 600, -20), ("siren", 2000, -22)])
+def test_a_loud_sound_never_holds_the_speech_after_it_down(run_dir, kind, ms, dbfs, at):  # noqa: F811
+    """The review's: an 80 ms tone left the rest of the transmission 12 dB under its clip."""
+    rx, *_ = rig(run_dir, want=[KEY])
+    s = talk(12.0, -38, seed=70) / 32768.0
+    i = int(at * 8000)
+    y, z, _ = played(rx, np.concatenate([s[:i], a_sound(kind, ms, dbfs), s[i:]]))
+    e = at + ms / 1000
+    if ms <= 300:
+        # (a little over is right: the clip spreads the sound over a length not known yet)
+        assert -3.0 < off(y, z, e, e + 1.5) < 4.5 and -3.0 < off(y, z, e + 1, e + 3) < 4.0
+    assert abs(off(y, z, e + 5, e + 10)) < 2.5
+
+
+def test_a_louder_talker_then_the_usual_one_comes_back_up(run_dir):  # noqa: F811
+    rx, *_ = rig(run_dir, want=[KEY])
+    y, z, _ = played(rx, np.concatenate([talk(2.0, -23, seed=71), talk(9.0, -38, seed=72)]) / 32768.0)
+    assert -20.0 < speech_dbfs(y[8000:16000]) < -13.0                   # the loud one: at the usual loudness by itself
+    assert off(y, z, 7.0, 11.0) > -4.0                                  # the usual one: as in the clip of the two, nearly
+
+
+@pytest.mark.parametrize("over", [0, 4, 10, 15])
+def test_the_gain_does_not_pump_on_speech(run_dir, over):  # noqa: F811
+    """Syllables with stressed words 5 dB up, and a siren far behind them: after 1.5 s the gain keeps within 3 dB."""
+    rx, *_ = rig(run_dir, want=[KEY])
+    x = talk(8.0, -38 + over, seed=73) / 32768.0
+    for i in range(8000, len(x), 16000):
+        x[i:i + 2400] *= 10 ** (5 / 20)
+    x += a_sound("siren", 8000, -58 + over)
+    _y, _z, g = played(rx, np.clip(x, -1, 1))
+    assert max(g[75:]) - min(g[75:]) < 3.0
+
+
+def test_silence_noise_and_steady_levels_never_break_the_measure():
+    """Every block level from none to full scale, in both states: a number each time (never a division by nothing)."""
+    v = P25Voice(10.0, 0.0, 2.0)
+    for db in [*range(-130, 1, 3), *range(0, -131, -3)]:
+        y = v(np.full(480, 10 ** (db / 20)))
+        assert np.isfinite(y).all() and np.isfinite(v.gain_db)
+
+
 def test_a_log_that_stalls_holds_up_neither_the_reader_nor_a_post(run_dir):  # noqa: F811
     rx, ln, w, mono, _ = rig(run_dir, want=[KEY])
 
