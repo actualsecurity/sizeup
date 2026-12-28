@@ -340,11 +340,13 @@ window.AircraftLayer = (() => {
     return al;
   }
   const ago = MapFollow.ago;
+  // "Probable " before the name of one found for an alert and not sure (#1463)
+  function probably(hex) { const al = alerted.by.get(hex); return al && al.probable ? "Probable " : ""; }
   // the terse facts (a mark's hover, the follow chip's): tail · type · altitude · speed · phase
   function brief(a) {
     const ph = a.phase === "arriving" ? `arriving${a.rwy ? ` ${a.rwy}` : ""}` : a.phase === "departing" ? "departing"
       : a.phase === "ground" ? "on ground" : a.phase === "near" ? "near HPN" : a.phase === "low" ? "low nearby" : "";
-    return [callsign(a), a.type, a.alt !== undefined && a.alt !== null ? fmtAlt(a.alt) : "",
+    return [probably(a.hex) + callsign(a), a.type, a.alt !== undefined && a.alt !== null ? fmtAlt(a.alt) : "",
             a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "", ph].filter(Boolean).join(" · ");
   }
 
@@ -648,7 +650,7 @@ window.AircraftLayer = (() => {
         map.on("mousemove", id, (e) => {
           const hex = e.features && e.features[0] && e.features[0].properties.hex;
           const a = hex && store.data && (store.data.aircraft || []).find((x) => x.hex === hex);
-          const t = a ? brief(a) : hex && lastFix(hex) ? `${brief(lastFix(hex))} · last fix ${ago(Date.now() - lastFix(hex).at)}` : "";
+          const t = a ? brief(a) : hex && lastFix(hex) ? `${brief({ ...lastFix(hex), hex })} · last fix ${ago(Date.now() - lastFix(hex).at)}` : "";
           if (canvas.title !== t) canvas.title = t;
         });
         map.on("mouseleave", id, () => { canvas.style.cursor = ""; canvas.title = ""; });
@@ -791,8 +793,8 @@ window.AircraftLayer = (() => {
       if (!a && !alerted.by.has(hex) && (!lf || Date.now() - lf.at > LOST_MS)) { this.unfollow(); return; }   // gone for good
       if (!force && this.fol.chipShown()) return;                            // the chip's words change with an answer, not a frame
       const name = a ? callsign(a) : (lf && lf.cs) || callsign({ hex });
-      const text = `Following ${name}` + (a ? "" : lf ? ` · last fix ${ago(Date.now() - lf.at)}` : " · lost");
-      this.fol.chip(text, a ? brief(a) : lf ? brief(lf) : "", { alerted: alerted.by.has(hex) });
+      const text = `Following ${probably(hex)}${name}` + (a ? "" : lf ? ` · last fix ${ago(Date.now() - lf.at)}` : " · lost");
+      this.fol.chip(text, a ? brief(a) : lf ? brief({ ...lf, hex }) : "", { alerted: alerted.by.has(hex) });
     }
     // how often to redraw this map: each time the fastest mark has moved STEP_PX on it, at its zoom
     frameMs() {

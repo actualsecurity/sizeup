@@ -504,7 +504,8 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
     what = _TITLE_HEAD.sub("", _line(r["title"], 200))
     for who in (acft[:1] + acft[0].split(" (")[:1]) if acft else ():       # (named once)
         what = what.removesuffix(f" · {who}").removesuffix(f": {who}")
-    what, acft[:1] = _cut(what, 70), [_cut(x, 25) for x in acft[:1]]
+    # ("Probable aircraft " is over and above the name's room: the callsign is kept)
+    what, acft[:1] = _cut(what, 70), [_cut(x, 43 if x.startswith("Probable aircraft ") else 25) for x in acft[:1]]
     if over:
         how = how_ended(r)
         # (how a cancel on the radio was said, as ntfy's words were: the first look at whether it was read right)

@@ -46,6 +46,9 @@ GONE_S = 600.0             # not heard this long: no longer followed
 # a level, runway, distance, age, unit or address) never names a type
 NUMBER_TYPE = re.compile(r"\b(?:cirrus|sr|s r|single engine(?: aircraft| airplane| plane)?) (?:22|twenty two|two two)\b"
                          r"(?! (?:mile|miles|soul|souls|minute|minutes|people|year|years|yr|knots|feet)\b)")
+NEAR_NM, NEAR_FT = 5.0, 3000      # a one-off or partial tail: an aircraft arriving, or this near and this low
+# the guesses: taken off when they land, when a second fits, or when the radio takes back what they rest on
+GUESSES = ("type", "fits", "tail")
 # a vehicle's make is no aircraft type ("Dodge Caravan fire at the airport")
 VEHICLE = re.compile(r"\b(?:dodge|ford|chevy|chevrolet|honda|toyota|jeep|nissan|vehicle|car fire|pickup|minivan|sedan|suv)\b")
 KEYS = ("type", "model", "reg", "lat", "lon", "alt", "gs", "trk", "phase", "rwy", "dist", "pos_at")
@@ -117,6 +120,24 @@ def find(said: dict, planes: list[dict], now: float) -> tuple[dict | None, str, 
     return None, "", near[:CANDIDATES]
 
 
+def guess(x: dict) -> bool:
+    return x.get("found") in GUESSES and x.get("status") == "probable"
+
+
+def coming_in(p: dict) -> bool:
+    """One a near or partial tail may be: arriving, or near and low (never an overflight, never on the ground)."""
+    if p.get("phase") in ("ground", "departing") or p.get("alt") == "ground":
+        return False
+    d, alt = p.get("dist"), p.get("alt")
+    return p.get("phase") == "arriving" or (isinstance(d, (int, float)) and d <= NEAR_NM
+                                            and isinstance(alt, (int, float)) and alt <= NEAR_FT)
+
+
+def on_ground(p: dict) -> bool:
+    d = p.get("dist")
+    return (p.get("phase") == "ground" or p.get("alt") == "ground") and (not isinstance(d, (int, float)) or d <= W.LANDED_NM)
+
+
 def entry(p: dict, found: str, status: str, now: float) -> dict:
     """An aircraft of the pre-alert's data, the tower's shape (AirportWatch._acft) and how it was found."""
     cs = str(p.get("flight") or p.get("reg") or p.get("hex") or "").strip().upper()
@@ -135,6 +156,7 @@ class AlertAircraft:
         self._lock = threading.RLock()
         self._live: dict[int, dict] = {}              # pre-alert id -> its aircraft as last seen (not written each time)
         self._unseen: dict[tuple, float] = {}         # (pre-alert id, candidate hex) -> first missing from the picture
+        self._first: float | None = None              # this process's first picture (after a restart: time to be heard)
         cad.airport_alerts.overlay = self.overlay
 
     def heard(self, t: dict, row: dict | None = None) -> None:
@@ -147,6 +169,7 @@ class AlertAircraft:
     def tick(self, planes, now: float) -> None:
         try:
             with self._lock:
+                self._first = now if self._first is None else self._first
                 for row in self._rows():
                     self._follow(row, [p for p in planes or [] if isinstance(p, dict)], now)
         except Exception as e:  # noqa: BLE001
@@ -181,18 +204,21 @@ class AlertAircraft:
             every = self._rows()
             if self._over(text, [r for r in every if row is None or r["id"] == row["id"]]):
                 return
+        planes = self._planes()
+        att = atc.attribute(text, watch.index, planes)
+        if att is not None and att.after_number:
+            att = None
+        norm, denied = self._takes_back(t, norm, att, row)
+        if denied:
+            att = None                                # "not November ...": that tail is not taken from these words
         rows = [r for r in self._rows() if not self._closed(r)]
         if not rows:
             return
         said_it = next((r for r in rows if row and r["id"] == row["id"]), None)
         at = float(t.get("start") or self.cad.clock())
-        planes = self._planes()
-        att = atc.attribute(text, watch.index, planes)
-        if att is not None and att.after_number:
-            att = None
         exact = bool(att and att.hex and att.confidence >= TAIL_SURE)
         tail = att.spoken if att and att.hex is None and re.fullmatch(r"N\d[0-9A-Z]{1,4}", att.spoken or "") else ""
-        cur = said_it or self._whose(rows, att, tail, at)
+        cur = said_it or self._whose(rows, self._rows(), att, tail, at)
         if cur is None or at < float(cur["at"]) - 5:
             return
         said = dict(cur["data"].get("said") or {})
@@ -241,7 +267,9 @@ class AlertAircraft:
             over = True
             self._set(r, dict(data.get("said") or {}, over=True), None, None)
             a = self._current(r)
-            if down and a and a.get("found") and not a.get("down_at"):
+            if down and a and guess(a):
+                self._grounded(r, a, self.cad.clock())
+            elif down and a and a.get("found") and not a.get("down_at"):
                 now = self.cad.clock()
                 a = dict(a, down_at=now, landed_at=a.get("landed_at") or now)
                 self._live[r["id"]] = a
@@ -249,24 +277,60 @@ class AlertAircraft:
         return over
 
     @staticmethod
-    def _whose(rows: list[dict], att, tail: str, at: float) -> dict | None:
-        """The alert a transmission heard_radio tied to none is for: the only one still searched for; with two or more,
-        the only one whose aircraft, candidates or tail said it names; never just the first."""
+    def _whose(rows: list[dict], every: list[dict], att, tail: str, at: float) -> dict | None:
+        """The alert a transmission heard_radio tied to none is for. A tail or aircraft another followed alert holds or
+        has said is that one's (and none's when it is no longer looked for). Else the only one still searched for; with
+        two or more, never just the first."""
         live = [r for r in rows if not (r["data"].get("said") or {}).get("over")
                 and at - float((r["data"].get("said") or {}).get("heard_at") or r["at"]) <= SEARCH_S]
-        if len(live) < 2:
-            return live[0] if live else None
         hx = att.hex if att else None
         said_tail = tail or (att.callsign if att and att.confidence >= TAIL_SURE else "")
 
         def names(r):
             d = r["data"]
             planes = [*(d.get("aircraft") or []), *(d.get("candidates") or [])]
-            heard = (d.get("said") or {}).get("callsign")
-            return bool(hx and any(x.get("hex") == hx for x in planes)) or bool(said_tail and heard == said_tail)
+            heard = [(d.get("said") or {}).get("callsign"), *(x.get("callsign") for x in planes)]
+            return bool(hx and any(x.get("hex") == hx for x in planes)) or bool(said_tail and said_tail in heard)
 
-        mine = [r for r in live if names(r)]
-        return mine[0] if len(mine) == 1 else None
+        mine = [r for r in every if names(r)]
+        if mine:
+            held = [r for r in live if any(r["id"] == m["id"] for m in mine)]
+            return held[0] if len(held) == 1 else None
+        return live[0] if len(live) == 1 else None
+
+    def _takes_back(self, t: dict, norm: str, att, row: dict | None) -> tuple[str, bool]:
+        """"A Citation, not a Cirrus", "correction": what a probable ring rests on taken back on its alert's channel, in
+        its time: the ring goes, also with nothing new in it. Returns (the words without the types denied, a tail
+        was denied)."""
+        denied, keep = [], norm
+        for m in airport._TYPES.finditer(norm):
+            if re.search(r"\b(?:not|disregard)(?: (?:a|an|the))?$", norm[:m.start()].strip()):
+                denied.append(m.group(0))
+                keep = keep.replace(m.group(0), " ")
+        not_tail = bool(att and att.hex and re.search(r"\bnot (?:a |an |the )?(?:november|n\d)", norm))
+        correction = bool(re.search(r"\bcorrection\b", norm))
+        if not (denied or not_tail or correction):
+            return keep, False
+        said_types = [m.group(0) for m in airport._TYPES.finditer(keep)]
+        at = float(t.get("start") or self.cad.clock())
+        for r in self._rows():
+            said = dict(r["data"].get("said") or {})
+            was = self._current(r)
+            if (row is None or row["id"] != r["id"]) and (str(r.get("channel") or "") not in ("", str(t.get("channel") or ""))):
+                continue
+            if not was or not guess(was) or self._closed(r) or said.get("over") \
+                    or at - float(said.get("heard_at") or r["at"]) > SEARCH_S:
+                continue
+            tail = was.get("reg") or was.get("callsign") or ""
+            back = any(of_type(x, [was]) for x in denied) or (not_tail and att.hex == was["hex"]) or (correction and (
+                any(of_type(x, [was]) == [] for x in said_types)
+                or bool(att and att.confidence >= TAIL_SURE and W.other_aircraft(att.callsign, tail))))
+            if back:
+                for k in ("type", "number", "callsign", "near", "ruled"):
+                    said.pop(k, None)
+                said["left"] = True                   # (never the same one again from what is left of it)
+                self._set(r, said, False, [])
+        return keep, not_tail
 
     def _by_tail(self, row: dict, said: dict, att, exact: bool, planes: list[dict], text: str) -> bool:
         """The aircraft the callsign heard is, when it may be taken."""
@@ -282,8 +346,7 @@ class AlertAircraft:
         if exact:                                     # never over a person's pick or the tower's own
             if was is not None and was.get("found") in (None, "pick", "tower"):
                 return False
-        elif was is not None or row["data"].get("candidates") or plane.get("phase") in ("ground", "departing") \
-                or plane.get("alt") == "ground":
+        elif was is not None or row["data"].get("candidates") or not coming_in(plane):
             return False                              # near only: never in place of anything
         if not exact:
             said["near"] = {"text": text, "conf": att.confidence}
@@ -300,8 +363,7 @@ class AlertAircraft:
         if not near:
             return None
         skip = {hx, *(row["data"].get("rejected") or [])}
-        rest = [p for p in planes if p.get("hex") not in skip and p.get("phase") not in ("ground", "departing")
-                and p.get("alt") != "ground"]
+        rest = [p for p in planes if p.get("hex") not in skip and coming_in(p)]
         att = atc.attribute(str(near.get("text") or ""), self.cad.airport_watch.index, rest)
         if att is None or not att.hex or att.confidence < float(near.get("conf") or 0):
             return None
@@ -382,10 +444,12 @@ class AlertAircraft:
     def _follow(self, row: dict, planes: list[dict], now: float) -> None:
         self._drop_gone(row, planes, now)
         was = self._current(row)
+        if was is None and row["data"].get("candidates"):
+            self._watch_candidates(row, planes, now)
+            return
         if was is None:
             said = row["data"].get("said") or {}
-            if said and not self._closed(row) and not said.get("over") and not row["data"].get("candidates") \
-                    and now - float(said.get("heard_at") or row["at"]) <= SEARCH_S:
+            if said and self._in_time(row, said, now):
                 self._apply(row, dict(said), planes, now, {})
             return
         stored = row["data"]["aircraft"][0]
@@ -404,8 +468,10 @@ class AlertAircraft:
         if p is not None:
             a.update({k: p[k] for k in KEYS if p.get(k) is not None})
             a["pos_at"] = p.get("pos_at") or now
-            d = p.get("dist")
-            if (p.get("phase") == "ground" or p.get("alt") == "ground") and (not isinstance(d, (int, float)) or d <= W.LANDED_NM):
+            if on_ground(p):
+                if guess(a):                          # a guess that lands is never "the aircraft landed"
+                    self._grounded(row, a, now)
+                    return
                 a.setdefault("landed_at", now)
                 gs = p.get("gs")
                 if (isinstance(gs, (int, float)) and gs <= SLOW_KT) or now - a["landed_at"] >= DOWN_S:
@@ -413,13 +479,38 @@ class AlertAircraft:
             else:
                 a.pop("landed_at", None)              # (a touch and go)
         elif a.get("pos_at"):
-            if now - float(a["pos_at"]) > GONE_S:
+            if now - max(float(a["pos_at"]), self._first or now) > GONE_S:
                 a["gone_at"] = now
             lost = now - float(a["pos_at"]) > LOST_S and float(stored.get("pos_at") or 0) < float(a["pos_at"])
         self._live[row["id"]] = a
         changed = any(a.get(k) != stored.get(k) for k in ("hex", "found", "status", "landed_at", "down_at", "gone_at"))
         if changed or lost:
             self.cad.airport_alerts.set_data(row["id"], {"aircraft": [a, *row["data"]["aircraft"][1:]]})
+
+    def _in_time(self, row: dict, said: dict, now: float) -> bool:
+        return not self._closed(row) and not said.get("over") and now - float(said.get("heard_at") or row["at"]) <= SEARCH_S
+
+    def _grounded(self, row: dict, was: dict, now: float) -> None:
+        """A probable one that lands: its ring goes, it is a candidate (landed), and the search goes on in its time."""
+        c = dict(was, found="", status="", landed_at=was.get("landed_at") or now)
+        others = [x for x in row["data"].get("candidates") or [] if x.get("hex") != c["hex"]]
+        self._set(row, dict(row["data"].get("said") or {}, left=True), False, [c, *others][:CANDIDATES])
+
+    def _watch_candidates(self, row: dict, planes: list[dict], now: float) -> None:
+        """Candidates that land are marked; after one has, others that come to fit join them (never taken by itself)."""
+        cands = [dict(c) for c in row["data"].get("candidates") or []]
+        by = {p.get("hex"): p for p in planes}
+        for c in cands:
+            p = by.get(c.get("hex"))
+            if p is not None and on_ground(p) and not c.get("landed_at"):
+                c.update({k: p[k] for k in KEYS if p.get(k) is not None}, landed_at=now)
+        said = dict(row["data"].get("said") or {})
+        if any(c.get("landed_at") for c in cands) and self._in_time(row, said, now):
+            skip = {*(c.get("hex") for c in cands), *(row["data"].get("rejected") or [])}
+            plane, _how, near = find(said, [p for p in planes if p.get("hex") not in skip], now)
+            cands += [entry(p, "", "", now) for p in ([plane] if plane else near)]
+        if cands[:CANDIDATES] != row["data"].get("candidates"):
+            self._set(row, said, None, cands[:CANDIDATES])
 
     def _reconsider(self, row: dict, was: dict, planes: list[dict], now: float) -> bool:
         """While the alert is still searched for, a guess a second aircraft fits as well: the ring goes, both become
@@ -448,7 +539,7 @@ class AlertAircraft:
         keep = []
         for c in cands:
             k = (row["id"], c.get("hex"))
-            if c.get("hex") in here:
+            if c.get("hex") in here or c.get("landed_at"):     # (a landed one stays offered)
                 self._unseen.pop(k, None)
                 keep.append(c)
             elif now - self._unseen.setdefault(k, now) < LOST_S:

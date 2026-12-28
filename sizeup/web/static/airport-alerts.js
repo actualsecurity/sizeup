@@ -85,10 +85,28 @@ window.AirportAlerts = (() => {
   let ticking = 0;
   function tickLines() {
     for (const l of lines) {
-      if (l.node.isConnected) { l.seen = true; const v = l.text(); if (l.node.textContent !== v) l.node.textContent = v; }
-      else if (l.seen) lines.delete(l);
+      if (!l.node.isConnected) { lines.delete(l); continue; }
+      const v = l.text();
+      if (l.node.textContent !== v) l.node.textContent = v;
     }
     if (!lines.size) { clearInterval(ticking); ticking = 0; }
+  }
+
+  function keepFresh(node, text) {
+    lines.add({ node, text });
+    if (!ticking) { ticking = setInterval(tickLines, 2000); if (ticking && ticking.unref) ticking.unref(); }
+  }
+
+  // a candidate as it is now: where it is, or that it landed or is gone
+  function candidateText(c, now) {
+    const d = window.AircraftLayer && AircraftLayer.data && AircraftLayer.data();
+    const fresh = !!(d && now && now - d.fetched < LOST_S);
+    const x = whereNow(c);
+    const head = [c.callsign, c.type];
+    if (c.landed_at || x.phase === "ground" || x.alt === "ground") return [...head, "landed"].filter(Boolean).join(" · ");
+    if (fresh && !(d.aircraft || []).some((a) => a.hex === c.hex)) return [...head, "gone"].filter(Boolean).join(" · ");
+    return [...head, x.dist !== undefined && x.dist !== null ? `${x.dist} NM` : "",
+            typeof x.alt === "number" ? `${x.alt.toLocaleString()} ft` : ""].filter(Boolean).join(" · ");
   }
 
   function liveLine(x, deps) {
@@ -96,8 +114,7 @@ window.AirportAlerts = (() => {
     const n = acftLine(x, text());
     n.title = `${FOUND_TIP[x.found] || ""}\nClick: follow it on the map`;
     if (deps.now && typeof setInterval === "function") {
-      lines.add({ node: n, text, seen: false });
-      if (!ticking) { ticking = setInterval(tickLines, 2000); if (ticking && ticking.unref) ticking.unref(); }
+      keepFresh(n, text);
     }
     return n;
   }
@@ -122,11 +139,12 @@ window.AirportAlerts = (() => {
     const list = (d.aircraft || []).some((x) => x && x.hex) ? [] : d.candidates || [];
     if (!list.length) return null;
     const box = el("div", "aa-cands");
-    box.append(el("div", "aa-acft", `Which aircraft? ${list.length} fit`));
+    box.append(el("div", "aa-acft", `Which aircraft? ${list.length} ${list.length === 1 ? "fits" : "fit"}`));
     for (const c of list) {
-      const text = [c.callsign, c.type, c.dist !== undefined ? `${c.dist} NM` : "", typeof c.alt === "number" ? `${c.alt.toLocaleString()} ft` : ""]
-        .filter(Boolean).join(" · ");
-      if (deps.readonly) { box.append(el("div", "aa-acft", text)); continue; }
+      const words = () => candidateText(c, deps.now && deps.now());
+      const text = words();
+      const live = (n) => { if (deps.now && typeof setInterval === "function") keepFresh(n, words); return n; };
+      if (deps.readonly) { box.append(live(el("div", "aa-acft", text))); continue; }
       const b = el("button", "mini aa-pick", text);
       b.type = "button";
       b.dataset.pick = c.hex;
@@ -137,7 +155,7 @@ window.AirportAlerts = (() => {
         try { await deps.api("POST", `/api/cad/airport-alert/${a.id}/aircraft`, { hex: c.hex, operator: deps.operator() }); }
         catch (err) { b.disabled = false; UI.toast(`Pick failed: ${err.message}`, "err"); }
       });
-      box.append(b);
+      box.append(live(b));
     }
     return box;
   }
