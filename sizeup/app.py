@@ -6981,8 +6981,9 @@ class App:
                                      daemon=True).start()
             log(f"layers: map caches read in {time.monotonic() - t0:.1f} s"
                 + (f" ({restored} restored from S3)" if restored else "") + ("" if on else "; layers stopped meanwhile"))
-            if on:
-                self._start_providers()
+            with self._layers_lock:                 # asked again: a stop since `on` was read finds nothing started after it
+                if on and self._layers_on:
+                    self._start_providers()
 
     def _route_closures(self) -> list[dict]:
         """The road closures and roadwork the routes avoid (#360): asked for only while a rig is going to a call, so
