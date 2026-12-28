@@ -7597,7 +7597,7 @@ def run_gated(cfg: Config, gate: Path) -> int:
     write until the supervisor says so through the gate file (and the lease file says the lock is ours):
 
         (standby)  prewarm(): imports, the gazetteer, the map providers and their caches, the ATC rules; "warm"; then
-                   warm_matching() and warm_layers() until the gate says something; then wait
+                   warm_matching() (and warm_layers(), off) until the gate says something; then wait
         "init"     the takeover: the databases promoted and Litestream already replicating each (the supervisor
                    confirmed it: docs/cloud.md "Replicate before migrate"). --init-state's work, here (no new Python
                    to start): the migrations; the answer ("ok" / "error: ...") in <gate>.answer; then wait while the
@@ -7613,11 +7613,14 @@ def run_gated(cfg: Config, gate: Path) -> int:
     _answer_gate(gate, "warm")
     log(warm.line("waiting for the takeover"))
     log(f"warm-up: street twins and address points: {warm_matching(cfg, lambda: bool(_gate_says(gate)))}")
-    log(f"warm-up: map layers: {warm_layers(cfg, lambda: bool(_gate_says(gate)))}")
-    # What was read ahead (hundreds of MB) stays: out of the collector's sight, or its next full pass goes over all of it
-    # and stops every thread for about half a second, just between the gate and the CAD serving. Not gc.collect(): that is
-    # the same stop, and a takeover can come during it.
-    gc.freeze()
+    # Off: on the hub (2026-12-28) the two starts that read the layers ahead took 24 and 30 s to take over, the 23 before
+    # them 10 to 14 s: the check of the databases waited for the disk. The app reads the layers once it serves.
+    if os.environ.get("SIZEUP_WARM_LAYERS") == "1":
+        log(f"warm-up: map layers: {warm_layers(cfg, lambda: bool(_gate_says(gate)))}")
+        # What was read ahead (hundreds of MB) stays: out of the collector's sight, or its next full pass goes over all of
+        # it and stops every thread for about half a second, just between the gate and the CAD serving. Not gc.collect():
+        # that is the same stop, and a takeover can come during it.
+        gc.freeze()
     said = _wait_gate(gate, ("init", "run"))
     t = Phases("startup")
     fence = Fence.from_env(log=log)

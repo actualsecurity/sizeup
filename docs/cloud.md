@@ -5225,11 +5225,11 @@ supervisor ([Deploys](#deploys-the-hotcold-handoff)) the app runs only after a t
   the app loads the street lists at once and works the twins out behind the calls (`incident sources: street twins
   worked out in ...`). In those seconds a page and the county's event for one call on such a street may be two cards;
   they become one when the page repeats or the county changes the call's units or location, or closes it.
-  Then it reads the county GIS layers' cache files and indexes the buildings and parcels (`warm_layers`; the log's
-  `warm-up: map layers: 28 ready in ...`): read after the takeover, they took the CPU from the first state and pushes.
-  The app uses each only while its file is still the same, and reads the others itself.
+  It can also read the county GIS layers' cache files and index the buildings and parcels (`warm_layers`), but that is
+  off (`SIZEUP_WARM_LAYERS=1` turns it on). On the hub, 2026-12-28, the first state came 1 to 2 s sooner with it, but
+  the takeover took 24 and 30 s instead of 10 to 14 s: the check of the databases waited for the disk.
 * **In the app, after it serves**: the map caches' restore (whatever the standby didn't bring), the county GIS
-  layers' cache (28 layers, ~50 MB of GeoJSON: the standby's, else read here in small bites, paced so requests keep going), then the providers (roads, road
+  layers' cache (28 layers, ~50 MB of GeoJSON, read in small bites, paced so requests keep going), then the providers (roads, road
   projects, trains, aircraft, weather, the data sources' schedule, the cache mirror): `App._load_layers`. Until a
   layer is read the catalog says `"loading": true` (the Layers box: "loading", asked again every 5 s) and the layer
   answers 503 `{"error":"loading"}` with `Retry-After: 5` and `Cache-Control: no-store`, never an empty layer the
