@@ -129,8 +129,38 @@ const Responding = (() => {
     duty();
   }
 
+  // ---- which rigs are manned (#1441): the hub's `manning`, drawn and never worked out here ----
+  const MAN = { manned: "Manned", coming: "Driver coming", could_be: "Could be manned", crew_coming: "Crew coming" };
+  const manning = (id) => {                  // nothing when not known, off, or the answer is old
+    const m = on() && data && !stale && data.manning && data.manning[String(id)];
+    return m && MAN[m.state] ? m : null;
+  };
+  const manSig = (id) => {
+    const m = manning(id);
+    return m ? JSON.stringify([m, Who.sig(), (m.coming || []).map((c) => fmtTime(c.eta_at))]) : "";
+  };
+  // who and how many: [[words, what they are]]
+  function manWho(m) {
+    const driver = (p, eta) => [Who.text(p, { callsign: false }), eta ? `Driver · ETA ${fmtTime(eta)}` : "Driver"];
+    return [...(m.by || []).map((p) => driver(p)), ...(m.coming || []).map((c) => driver(c.person, c.eta_at)),
+      ...[[m.crew, m.crew === 1 ? "other on duty" : "others on duty"], [m.crew_coming, "crew coming"], [m.area, "in the area"]]
+        .filter(([n]) => n).map(([n, what]) => [`${n} ${what}`])];
+  }
+  // a small mark beside the unit's status (a shape a state, cad.css): the words on it, who on a click
+  function mark(u) {
+    const m = manning(u.id);
+    if (!m) return null;
+    const word = MAN[m.state];
+    const b = UI.menu.button(`${u.name}: ${word}`, () => [{ info: true, label: word },
+      ...manWho(m).map(([label, hint]) => ({ info: true, label, hint }))], { key: `man:${u.id}`, cls: "u-man", face: " " });
+    b.classList.remove("icon", "sm");
+    b.dataset.state = m.state;
+    b.title = [word, ...manWho(m).map((x) => x.filter(Boolean).join(" · "))].join("\n");
+    return b;
+  }
+
   function draw() {
-    if (cad.state) renderQueue();
+    if (cad.state) { renderQueue(); renderUnits(); }
     card();
     coming();
     duty();
@@ -201,6 +231,6 @@ const Responding = (() => {
     document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   }
 
-  return { sig, line };
+  return { sig, line, mark, manSig };
 })();
 window.Responding = Responding;

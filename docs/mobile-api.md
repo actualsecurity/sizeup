@@ -3104,6 +3104,8 @@ every 10 s, at most 360 a minute. A phone with no live stream adds none.
 **Who sees it:** whoever sees the units and the duty list today, which is everyone signed in. The website has it as
 `manning` (unit id to the same object, names as that list shows them) in `GET /api/cad/responders`, where its duty list
 comes from, so the board's own state and its speed are untouched. The wall board has no duty list and shows none.
+The website draws it in the Units column as a small dot beside the unit's status (filled: manned; half: driver coming;
+ring: could be manned; square: crew coming), taking no room of its own; the words are on hover, a click shows who.
 
 **The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
 area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
