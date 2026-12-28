@@ -289,6 +289,9 @@ class AirportAlerts:
         if a.lines and a.aircraft:                     # a source with live details (#235): the newest of each aircraft
             newer = {x.get("hex") or x.get("callsign") for x in a.aircraft}
             data["aircraft"] = [x for x in data.get("aircraft") or [] if (x.get("hex") or x.get("callsign")) not in newer]
+        if a.source in ("atc", "adsb") and a.aircraft:     # the source's own replaces one found for it (#1463), not a pick
+            data["aircraft"] = [x for x in data.get("aircraft") or [] if x.get("found") in (None, "pick")]
+            data.pop("candidates", None)
         data["aircraft"] = _merge_list(data.get("aircraft") or [], a.aircraft, lambda x: x.get("hex") or x.get("callsign"),
                                        MAX_AIRCRAFT)
         data["phrases"] = list(dict.fromkeys([*(data.get("phrases") or []), *a.phrases]))[:MAX_PHRASES]
@@ -345,6 +348,7 @@ class AirportAlerts:
         for s in (d.get("snippets") or [])[-2:]:
             body.append(f"“{s.get('text', '')[:160]}”")
         for x in (d.get("aircraft") or [])[:1]:
+            x = self._where(r["id"], x)
             body.append(aircraft_line(x))
             old = self.clock() - float(x.get("pos_at") or self.clock())
             if x.get("found") and old > 60:              # (#1463: lost: where it was, said so)
@@ -363,6 +367,15 @@ class AirportAlerts:
 
     # -- a source that knows when its trigger is over (#235) ----------------------------------------------------------
 
+    overlay = None               # (pre-alert id, its stored aircraft) -> where it is now (sizeup/alert_aircraft.py)
+
+    def _where(self, pid: int, x: dict) -> dict:
+        try:
+            return self.overlay(pid, x) if self.overlay and x.get("found") else x
+        except Exception as e:  # noqa: BLE001 - never in the push's way
+            self.log(f"airport pre-alert: aircraft: {errkind(e)}")
+            return x
+
     def _latest_open(self, source: str, subject: str) -> dict | None:
         return self.store.one("SELECT * FROM airport_alerts WHERE status = 'open' AND source = ? AND subject = ? "
                               "ORDER BY id DESC LIMIT 1", (source, subject))
@@ -380,7 +393,7 @@ class AirportAlerts:
             if lines is not None:
                 data["lines"] = _lines(lines)
             if aircraft is not None:
-                data["aircraft"] = aircraft[:MAX_AIRCRAFT]
+                data["aircraft"] = _picked(data, aircraft)
             title = row["title"] if title is None else title[:200]
             detail = row["detail"] if detail is None else detail[:400]
             changed = before != json.dumps([title, detail, data.get("lines"), data.get("aircraft")])
@@ -438,7 +451,7 @@ class AirportAlerts:
             if lines is not None:
                 d["lines"] = _lines(lines)
             if aircraft is not None:
-                d["aircraft"] = aircraft[:MAX_AIRCRAFT]
+                d["aircraft"] = _picked(d, aircraft)
             d.update(data or {})
             t = row["title"] if title is None else title[:200]
             changed = before != json.dumps([t, d], sort_keys=True)
@@ -625,7 +638,8 @@ class AirportAlerts:
             ev = d.get("event") or {}
             loc = d.get("location") or {}
             f = {"type": str(ev.get("type") or "AIRPORT")[:24], "subtype": str(ev.get("subtype") or "")[:24],
-                 "received_via": "RADIO", "emergency": True, "remarks": remarks(r)[:4000], "operator": op}
+                 "received_via": "RADIO", "emergency": True, "operator": op,
+                 "remarks": remarks(dict(r, data=dict(d, aircraft=[self._where(pid, x) for x in d.get("aircraft") or []])))[:4000]}
             if loc.get("lat") is not None and loc.get("lon") is not None:
                 f.update(lat=float(loc["lat"]), lon=float(loc["lon"]),
                          geo_label=f"APPROXIMATE (from ATC): {loc.get('basis') or ''}"[:200])
@@ -702,6 +716,12 @@ class AirportAlerts:
         except Exception as e:  # noqa: BLE001 - the pre-alerts stand
             self.log(f"airport pre-alert: events: {errkind(e)}")
         return {"items": items, "open": opened, "events": events, "expire_s": self.expire_s}
+
+
+def _picked(data: dict, aircraft: list) -> list:
+    """A source's newest aircraft, a person's pick kept first (#1463)."""
+    pick = [x for x in data.get("aircraft") or [] if x.get("found") == "pick"]
+    return [*pick, *[x for x in aircraft if x.get("hex") not in {p.get("hex") for p in pick}]][:MAX_AIRCRAFT]
 
 
 def _who(body: dict) -> str:

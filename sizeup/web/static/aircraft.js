@@ -268,14 +268,15 @@ window.AircraftLayer = (() => {
     for (const a of items || []) {
       const level = ALERT_TOKEN[a.level] ? a.level : "medium";
       for (const x of (a.data && a.data.aircraft) || []) {
-        if (!x || !x.hex) continue;
+        if (!x || !x.hex || x.down_at) continue;          // (landed: its ring goes, its next departure isn't ringed)
         const was = by.get(x.hex);
         if (was) { was.ids.push(a.id); was.events.push(a.event_id); if (ALERT_RANK[level] < ALERT_RANK[was.level]) was.level = level; continue; }
         by.set(x.hex, { level, ids: [a.id], events: [a.event_id], cs: x.callsign || "", type: x.type || x.model || "", alt: x.alt,
-                        lon: x.lon, lat: x.lat, at: (x.pos_at || a.at || 0) * 1000 });
+                        lon: x.lon, lat: x.lat, at: (x.pos_at || a.at || 0) * 1000,
+                        gone: !!x.gone_at, probable: !!x.found && x.status === "probable" });
       }
     }
-    const sig = JSON.stringify([...by].map(([k, v]) => [k, v.level, v.ids, v.events, v.lon, v.lat]));
+    const sig = JSON.stringify([...by].map(([k, v]) => [k, v.level, v.ids, v.events, v.lon, v.lat, v.gone, v.probable]));
     if (sig === alerted.sig) { goToNew(items); return; }   // (a map made since the last state goes too)
     alerted.by = by;
     alerted.sig = sig;
@@ -289,7 +290,7 @@ window.AircraftLayer = (() => {
   // an alert level's aircraft, when it comes in (#1463): the Overview's maps go to it once per alert, unless a person
   // moved that map in the last GO_QUIET_MS, it follows something, or a call is open
   const gone = new Set();                   // the alert ids already gone to (or passed over)
-  const GO_QUIET_MS = 30e3, FIT_MS = 700;
+  const GO_QUIET_MS = 30e3;
   function goToNew(items) {
     for (const a of items || []) {
       if (!a.data || !a.data.alert_level || gone.has(a.id) || (a.status && a.status !== "open")) continue;
@@ -298,9 +299,28 @@ window.AircraftLayer = (() => {
       const over = [...maps].filter((m) => m.control.profile !== "incident");
       if (!over.length) continue;           // no Overview map yet: the next state
       gone.add(a.id);
-      if (typeof cad !== "undefined" && cad.mode === "view") continue;
+      if (typeof cad !== "undefined" && (cad.mode === "view" || cad.mode === "new")) continue;
       for (const m of over) m.goTo([x.lon, x.lat]);
     }
+  }
+  // what an event's map keeps in view (cadmap.js fit): its alert's aircraft, unless it is too far to zoom out for
+  const FRAME_NM = 8;
+  function framePoints(inc) {
+    if (!inc || typeof inc.lat !== "number" || typeof inc.lon !== "number") return [];
+    const out = [];
+    for (const [hex, v] of alerted.by) {
+      if (v.gone || !v.events.includes(inc.id)) continue;
+      const a = nowOf(hex), lon = a ? a.lon : v.lon, lat = a ? a.lat : v.lat;
+      if (typeof lat !== "number" || typeof lon !== "number") continue;
+      const nm = Math.hypot(lat - inc.lat, (lon - inc.lon) * Math.cos((inc.lat * Math.PI) / 180)) * 60;
+      if (nm <= FRAME_NM) out.push([lon, lat]);
+    }
+    return out;
+  }
+  // an aircraft as the layer has it now, its fix time with it, or null
+  function nowOf(hex) {
+    const d = store.data, a = d && (d.aircraft || []).find((x) => x.hex === hex);
+    return a ? { ...a, pos_at: d.fetched ? d.fetched - (a.age || 0) : a.pos_at } : null;
   }
   // a card hovered (its aircraft, or none): ringed wider
   function hover(hexes) {
@@ -484,24 +504,24 @@ window.AircraftLayer = (() => {
                                                                  onStop: () => this.draw(true) });
       if (this.isOn()) kick();
     }
+    // may this map be moved without a person asking: not while a new call is filled in, a rig or aircraft is followed, or
+    // a person just moved it or zoomed to a rig or station
+    still() {
+      if (typeof cad !== "undefined" && cad.mode === "new") return true;
+      if (this.following || (this.map.sizeupRig && this.map.sizeupRig())) return true;
+      return Date.now() - Math.max(this.touched, this.map.sizeupHeld || 0) < GO_QUIET_MS;
+    }
     goTo(centre) {
-      if (this.following || Date.now() - this.touched < GO_QUIET_MS || !this.isOn()) return;
+      if (this.still() || !this.isOn()) return;
       const zoom = Math.max(FOLLOW_ZOOM, this.map.getZoom ? this.map.getZoom() : FOLLOW_ZOOM);
       this.map.easeTo({ center: centre, zoom: Math.min(zoom, FOLLOW_ZOOM + 1), duration: 800 });
     }
-    frame() {                 // an event's map: the call and its alert's aircraft both in view, once per opening (#1463)
+    frame() {                 // an event's map: framed again (cadmap.js, its own rules) when its alert's aircraft appears
       const f = this.control.profile === "incident" ? this.control.focused : null;
-      if (this.framed && (!f || this.framed !== f.id)) this.framed = null;
-      if (!f || this.framed === f.id || typeof f.lat !== "number" || typeof f.lon !== "number" || !this.map.fitBounds) return;
-      const v = [...alerted.by.values()].find((x) => x.events.includes(f.id) && typeof x.lat === "number" && typeof x.lon === "number");
-      if (!v) return;
-      this.framed = f.id;
-      setTimeout(() => {                                  // after the map's own move to the event
-        const now = this.control.focused;
-        if (!now || now.id !== f.id || this.following || Date.now() - this.touched < GO_QUIET_MS) return;
-        this.map.fitBounds([[Math.min(v.lon, f.lon), Math.min(v.lat, f.lat)], [Math.max(v.lon, f.lon), Math.max(v.lat, f.lat)]],
-                           { padding: 40, maxZoom: 15, duration: 500 });
-      }, FIT_MS);
+      const key = f ? `${f.id}:${framePoints(f).length ? 1 : 0}` : "";
+      if (key === this.framed) return;
+      this.framed = key;
+      if (f && framePoints(f).length && !this.still()) this.map.fire("sizeup:aircraft");
     }
     get following() { return this.fol.id; }   // the aircraft this map keeps centred (its hex), or ""
     shown() { return this.screen.shown(); }   // on screen (kept: MapFollow.screen), not an Expand shut
@@ -713,7 +733,8 @@ window.AircraftLayer = (() => {
                                    : token("--text", "#E6EDF3") });
         }
         const feat = { type: "Feature", geometry: { type: "Point", coordinates: [mark.lon, mark.lat] }, properties: props };
-        const lit = alerted.by.has(a.hex) || this.following === a.hex;
+        const al = alerted.by.get(a.hex);                  // (gone: its last fix only was the alert's)
+        const lit = !!(al && !al.gone) || this.following === a.hex;
         // a confirmed emergency stays red whatever else it is: sos() after lit(), so an alert's colour never wins
         if (lit || a.sos) hl.push(a.sos ? this.sos(lit ? this.lit(feat, a.hex, false) : feat, now) : this.lit(feat, a.hex, false));
         else marks.push(feat);
@@ -745,7 +766,8 @@ window.AircraftLayer = (() => {
     // a mark in the ringed source: its alert's colour (the mark too), wider while its card is hovered; a followed one
     // that no alert names: a plain ring in the text colour
     lit(f, hex, lost) {
-      const p = f.properties, ac = alertColour(hex), hot = hovered(hex);
+      const p = f.properties, ac = alertColour(hex), hot = hovered(hex), al = alerted.by.get(hex);
+      if (al && al.probable && p.cs) p.cs = `Probable ${p.cs}`;
       Object.assign(p, ac ? { color: lost ? p.color : ac, ringc: ac, rr: hot ? 1.6 : 1.25, ringw: hot ? 5 : 3, ringo: lost ? 0.6 : 1,
                                glow: lost ? 0.12 : hot ? 0.45 : 0.25, scale: p.scale * (hot ? 1.25 : 1.1) }
         : { ringc: token("--text", "#E6EDF3"), rr: 1.25, ringw: 2, ringo: lost ? 0.5 : 0.9, glow: 0 });
@@ -1082,6 +1104,6 @@ window.AircraftLayer = (() => {
 
   // an alert card's aircraft line (airport-alerts.js): that aircraft followed on a map on screen
   const follow = (hex) => focus(hex, { follow: true });
-  return { load, maps, data: () => store.data, KEY, focus, follow, alerts, hover, ringFor: (hex) => ringFor(store.data, hex), Spot,
+  return { load, maps, data: () => store.data, KEY, focus, follow, alerts, framePoints, now: nowOf, hover, ringFor: (hex) => ringFor(store.data, hex), Spot,
            look: (a) => ({ color: colour(a), icon: iconFor(a), cs: callsign(a), scale: iconFor(a)[1] * emphasis(a).scale }) };
 })();

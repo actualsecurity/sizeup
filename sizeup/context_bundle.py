@@ -392,7 +392,7 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
     # the airport's own events; no address key, notes or pre-plan points from the guess (intel's exact-place gate)
     key: dict = {}
     site_lat, site_lon = lat, lon
-    pts = [x for x in d.get("aircraft") or [] if x.get("lat") is not None]
+    pts = [x for x in d.get("aircraft") or [] if x.get("lat") is not None and not x.get("found")]   # (#1463: no guess)
     if not placed and pts:                       # no point from the words: the named aircraft's fix, for "now" only
         site_lat, site_lon = pts[0]["lat"], pts[0]["lon"]
     matched = list(dict.fromkeys(h for s in snips for h in (s.get("hits") or [])))

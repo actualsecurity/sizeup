@@ -71,20 +71,49 @@ window.AirportAlerts = (() => {
                       fits: "The only arriving aircraft that fits the runway or distance heard", pick: "Picked by a person",
                       tower: "Heard on HPN tower" };
 
-  // one found aircraft's line, its words redrawn as its fix ages (no state comes while nothing changes)
+  // x with where the Aircraft layer has it now (the maps' own feed: a position never rebuilds the card)
+  function whereNow(x) {
+    const a = !x.down_at && !x.gone_at && window.AircraftLayer && AircraftLayer.now && AircraftLayer.now(x.hex);
+    if (!a) return x;
+    const out = { ...x };
+    for (const k of ["lat", "lon", "alt", "gs", "dist", "phase", "rwy", "pos_at"]) if (a[k] !== undefined && a[k] !== null) out[k] = a[k];
+    return out;
+  }
+
+  // one timer for every found aircraft's line on the page: its words redrawn in place; it stops when none is left
+  const lines = new Set();
+  let ticking = 0;
+  function tickLines() {
+    for (const l of lines) {
+      if (l.node.isConnected) { l.seen = true; const v = l.text(); if (l.node.textContent !== v) l.node.textContent = v; }
+      else if (l.seen) lines.delete(l);
+    }
+    if (!lines.size) { clearInterval(ticking); ticking = 0; }
+  }
+
   function liveLine(x, deps) {
-    const text = () => aircraftLine(x, deps.now && deps.now());
+    const text = () => aircraftLine(whereNow(x), deps.now && deps.now());
     const n = acftLine(x, text());
     n.title = `${FOUND_TIP[x.found] || ""}\nClick: follow it on the map`;
     if (deps.now && typeof setInterval === "function") {
-      let seen = false;
-      const t = setInterval(() => {
-        if (n.isConnected) { seen = true; const v = text(); if (n.textContent !== v) n.textContent = v; }
-        else if (seen) clearInterval(t);
-      }, 10e3);
-      if (t && t.unref) t.unref();
+      lines.add({ node: n, text, seen: false });
+      if (!ticking) { ticking = setInterval(tickLines, 2000); if (ticking && ticking.unref) ticking.unref(); }
     }
     return n;
+  }
+
+  // "Not this one": the found aircraft is wrong; it is not taken again
+  function reject(a, x, deps) {
+    const b = el("button", "mini quiet aa-reject", "Not this one");
+    b.type = "button";
+    b.title = "Wrong aircraft: off the map, not taken again";
+    b.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      b.disabled = true;
+      try { await deps.api("POST", `/api/cad/airport-alert/${a.id}/aircraft`, { hex: x.hex, reject: true, operator: deps.operator() }); }
+      catch (err) { b.disabled = false; UI.toast(`Not saved: ${err.message}`, "err"); }
+    });
+    return b;
   }
 
   // two or more fit and none is chosen: each to pick (a dispatcher), never a guess
@@ -202,7 +231,7 @@ window.AirportAlerts = (() => {
     if (heard.children.length) li.append(heard);
     const named = (d.lines || []).some(([k]) => k === "Aircraft");
     for (const x of d.aircraft || []) {
-      if (x.found) { li.append(liveLine(x, deps)); continue; }
+      if (x.found) { li.append(liveLine(x, deps)); if (!deps.readonly && x.hex) li.append(reject(a, x, deps)); continue; }
       if (named || (d.lines || []).length) continue;
       const n = acftLine(x, aircraftLine(x));             // on ADS-B: a button that follows it on the map
       if (x.hex && !n.title) n.title = MATCH_TIP;
@@ -296,7 +325,11 @@ window.AirportAlerts = (() => {
     box._sig = sig;
     const kids = [];
     for (const a of items) {
-      for (const x of a.data.aircraft || []) if (x && x.hex) kids.push(liveLine(x, deps));
+      for (const x of a.data.aircraft || []) {
+        if (!x || !x.hex) continue;
+        kids.push(liveLine(x, deps));
+        if (x.found && !deps.readonly) kids.push(reject(a, x, deps));
+      }
       const which = candidates(a, deps);
       if (which) kids.push(which);
     }

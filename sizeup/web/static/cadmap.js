@@ -1641,8 +1641,12 @@ window.CadMap = (() => {
         : null;
       this.layer.fol = this.fol;
       if (this.fol) this.layer.onFollow = (name, near) => this.followUnit(name, near);
+      this.map.sizeupRig = () => !!(this.fol && this.fol.id);          // (aircraft.js: never moved under a follow)
+      this.map.on("sizeup:aircraft", () => {          // an event's alert aircraft appeared (aircraft.js, #1463)
+        if (this.focus && !this.userMoved && !this.opts.manual && !this.map.sizeupRig()) this.fit(true);
+      });
       if (!opts.manual) this.layer.onFocus = (name) => this.focusUnit(name);     // #384: the station list, no follower
-      this.layer.onMoved = () => { this.userMoved = true; };                      // #384: Zoom to, as a move by hand
+      this.layer.onMoved = () => { this.userMoved = true; this.map.sizeupHeld = Date.now(); };   // #384: Zoom to
       rigMaps.add(this);
       // Cameras, incidents, roadwork, signs, mileposts, exits and their Layers button (maplayers.js, #73)
       this.roads = window.MapLayers ? MapLayers.attach(this.map, host, ctrls, { layers: opts.layers }) : null;   // its set: "overview" | "incident" (#111)
@@ -1711,10 +1715,15 @@ window.CadMap = (() => {
       if (window.MapFollow) MapFollow.takeMap(this.map);   // a rig's follower or an aircraft's: let go (#358)
       const ll = rec.marker.getLngLat();
       this.userMoved = true;                           // stay on it until Recenter
+      this.map.sizeupHeld = Date.now();
       try { this.map.easeTo({ center: [ll.lng, ll.lat], zoom: Math.max(this.map.getZoom(), UNIT_ZOOM), duration: 600 }); } catch (_) { /* */ }
       if (lights) lights.pick(name);
       this.layer.draw();
       return true;
+    }
+
+    alertPoints() {                  // an event's alert aircraft, kept in its frame while near (aircraft.js, #1463)
+      return window.AircraftLayer && AircraftLayer.framePoints ? AircraftLayer.framePoints(this.focus) : [];
     }
 
     framePoints() {                  // what the frame is made of: the call's points, or the open calls in our area
@@ -1751,6 +1760,7 @@ window.CadMap = (() => {
       this.host.append(box);
       this.place = [new maplibregl.Marker({ element: pin, anchor: "center" }).setLngLat([p.lon, p.lat]).addTo(this.map), box];
       this.userMoved = true;                           // stay on the place until Recenter
+      this.map.sizeupHeld = Date.now();
       this.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(this.map.getZoom(), 15.5), duration: 500 });
     }
 
@@ -1773,12 +1783,13 @@ window.CadMap = (() => {
                                                      left: p, right: p }, maxZoom: FOCUS_MAX_ZOOM, duration: dur });
       }
       if (!pts.length) return this.map.jumpTo({ center: sc.home.center, zoom: sc.home.zoom });
+      const air = this.alertPoints();
       const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
-      pts.forEach((p) => b.extend(p));
+      pts.concat(air).forEach((p) => b.extend(p));
       const field = window.AirportLayer ? AirportLayer.focusBounds(this.focus) : null;   // at the airport: the whole field (#87)
       if (field) { b.extend(field[0]); b.extend(field[1]); }
       const pad = Math.max(10, Math.min(90, Math.floor(Math.min(w, ht) / 3.5)));   // room for the chips around the edge
-      if (!field && (pts.length === 1 || (b.getEast() - b.getWest() < 1e-4 && b.getNorth() - b.getSouth() < 1e-4))) {
+      if (!field && !air.length && (pts.length === 1 || (b.getEast() - b.getWest() < 1e-4 && b.getNorth() - b.getSouth() < 1e-4))) {
         return this.map.easeTo({ center: b.getCenter(), zoom: 16, duration: dur });
       }
       const top = Math.min(pad + 34, Math.floor(ht / 2.5));        // below the Recenter / Expand buttons

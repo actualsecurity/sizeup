@@ -1123,7 +1123,8 @@ class AirportWatch:
             a.push = False                                # the intel airport pack pushes it (#1070)
         row = None
         lv = self._level_row()
-        if lv is not None and not any((x or {}).get("hex") for x in lv["data"].get("aircraft") or []) \
+        heard = [x or {} for x in (lv or {}).get("data", {}).get("aircraft") or []]     # (a found one aside, #1463)
+        if lv is not None and not any(x.get("hex") and x.get("found") in (None, "tower") for x in heard) \
                 and type_fits(lv["data"].get("alert_level", {}).get("type", ""), tr.type) is not False:
             row = self.alerts.add_to(lv["id"], a)            # 60 Control declared it first: the same story
         if row is None:
@@ -1412,7 +1413,8 @@ class AirportWatch:
     def _tower_row(self, d: dict) -> dict | None:
         """The open tower / ADS-B pre-alert about an aircraft that this declaration is about: the only one, or the
         only one whose type fits."""
-        rows = [r for r in self.alerts.open_rows(ATTACH_S) if r["source"] in ("atc", "adsb") and r["data"].get("aircraft")]
+        rows = [r for r in self.alerts.open_rows(ATTACH_S) if r["source"] in ("atc", "adsb")
+                and any(not (x or {}).get("found") for x in r["data"].get("aircraft") or [])]
         if not rows:
             return None
         fits = [r for r in rows if any(type_fits(d.get("type", ""), (x or {}).get("type", "")) for x in r["data"]["aircraft"])]

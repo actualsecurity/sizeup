@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from sizeup.cad.store import CadError
-from tests.test_aircraft_follow import LOADED, MAP, hub_answer, map_input, needs_node, run_node
+from tests.test_aircraft_follow import LOADED, MAP, STATIC, hub_answer, map_input, needs_node, run_node
 from tests.test_airport_watch import World
 
 AT = "Alert level one at Westchester County Airport, "
@@ -118,11 +118,11 @@ def test_followed_live_then_lost_keeps_its_time_and_landed_ends_nothing(world):
     before = world.open()[0]
     world.planes[0].update(dist=2.0, alt=900)
     tick(world, 30)
-    assert data(world)["aircraft"][0]["alt"] == 900
-    seen = data(world)["aircraft"][0]["pos_at"]
+    assert kept(world, before["id"])["alt"] == 900
+    seen = kept(world, before["id"])["pos_at"]
     gone = world.planes.pop()
     tick(world, 300)
-    assert data(world)["aircraft"][0]["pos_at"] == seen
+    assert kept(world, before["id"])["pos_at"] == seen
     world.planes[:] = [dict(gone, phase="ground", alt="ground", dist=0.4)]
     tick(world, 330)
     row = world.open()[0]
@@ -130,7 +130,7 @@ def test_followed_live_then_lost_keeps_its_time_and_landed_ends_nothing(world):
     assert row["updated_at"] == before["updated_at"] and len(world.push.sent) == 1     # expiry and pushes as before
 
 
-def test_a_pick_stands_against_guesses_and_a_tail_heard_replaces_it(world):
+def test_a_pick_stands_until_a_person_changes_it(world):
     world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N202BB", "SR22"),
                        plane("a00003", "N456CD", "C68A")]
     say(world, 0, AT + "a Cirrus")
@@ -143,7 +143,7 @@ def test_a_pick_stands_against_guesses_and_a_tail_heard_replaces_it(world):
     tick(world, 30)
     assert found(world) == ("a00002", "pick", "identified")
     say(world, 40, "The aircraft is November four five six charlie delta")
-    assert found(world) == ("a00003", "tail", "identified")
+    assert found(world) == ("a00002", "pick", "identified")      # ... an exact tail too: until a person changes it
 
 
 def test_a_probable_one_the_radio_then_contradicts_is_found_again(world):
@@ -252,8 +252,13 @@ def accepted(w, level="two"):
     return pid, w.cad.store.incident(out["incident"]["id"])
 
 
-def kept(w, pid):
+def stored(w, pid):
     return w.cad.airport_alerts.get(pid)["data"]["aircraft"][0]
+
+
+def kept(w, pid):
+    """Where it is: the stored entry, with where the finder last saw it."""
+    return w.cad.alert_aircraft.overlay(pid, stored(w, pid))
 
 
 def unchanged(w, inc):
@@ -268,7 +273,7 @@ def test_an_accepted_prealert_keeps_its_aircraft_live(world):
     tick(world, 30)
     assert (kept(world, pid)["dist"], kept(world, pid)["alt"]) == (2.0, 900)
     [e] = events(world)
-    assert (e["id"], e["event_id"], e["data"]["aircraft"][0]["dist"]) == (pid, inc["id"], 2.0)
+    assert (e["id"], e["event_id"], e["data"]["aircraft"][0]["hex"]) == (pid, inc["id"], "a00001")
     assert not world.open() and unchanged(world, inc) and len(world.push.sent) == pushes
 
 
@@ -416,17 +421,16 @@ const inst = [...A.maps][0];
 A.alerts(IN.items);
 out.none = inst.isOn();
 control.focused = { id: 40 }; out.other = inst.isOn();
-const fits = [];
-inst.map.fitBounds = (b) => fits.push(b);
 control.focused = { id: 41, lat: 41.07, lon: -73.71 }; out.mine = inst.isOn();
 out.eases = rec.eases.length;
+out.frame = A.framePoints(control.focused);
 inst.sync(); inst.sync();
-setTimeout(() => { out.fits = fits; console.log(JSON.stringify(out)); process.exit(0); }, 1500);
+out.asked = rec.fired.filter((t) => t === "sizeup:aircraft").length;
+setTimeout(() => process.exit(0), 0);
 """
     got = run_node(tmp_path, ["motion.js", "glide.js", "mapfollow.js", "aircraft.js"], body,
                    {**map_input(d, profile="incident"), "items": [a]}, pre=MAP)
-    assert got == {"none": False, "other": False, "mine": True, "eases": 0,
-                   "fits": [[[-73.71, 41.02], [-73.69, 41.07]]]}          # the call and the aircraft, once
+    assert got == {"none": False, "other": False, "mine": True, "eases": 0, "frame": [[-73.69, 41.02]], "asked": 1}
     page = run_node(tmp_path, ["airport-alerts.js"], """
 const box = new El("div");
 const deps = { readonly: false, operator: () => "Sam", now: () => 2 };
@@ -436,3 +440,255 @@ window.AirportAlerts.event(box, { open: [], events: IN.items }, { id: 40 }, deps
 out.other = box.hidden;
 """, {"items": [a]})
     assert "N123SA" in page["text"] and "3.4 NM · 1,800 ft" in page["text"] and not page["hidden"] and page["other"]
+
+
+# ---- #1477's review ---------------------------------------------------------------------------------------------------
+
+
+def test_the_tower_hearing_it_later_joins_the_same_row_and_pushes_once(world):
+    world.planes[:] = [dict(world.plane, flight="N123AB")]
+    say(world, 0, AT + "a Citation")
+    assert found(world) == ("a0b1c2", "type", "probable") and len(world.push.sent) == 1
+    world.atc(20, "November one two three alpha bravo going around, we have smoke in the cockpit")
+    assert len(world.alerts.state(world.clock.t)["items"]) == 1 and len(world.push.sent) == 1
+    [a] = data(world)["aircraft"]
+    assert a["callsign"] == "N123AB" and "found" not in a          # the tower's replaced the guess
+
+
+def test_a_pick_is_kept_when_the_tower_joins(world):
+    world.planes[:] = [world.plane, plane("a00002", "N456CD", "C68A")]
+    say(world, 0, AT + "a Citation")
+    pid = world.open()[0]["id"]
+    world.cad.airport_alert(pid, "aircraft", {"hex": "a00002"})
+    world.atc(20, "November one two three alpha bravo going around, we have smoke in the cockpit")
+    world.w.tick(world.planes, world.at(30))
+    assert data(world)["aircraft"][0]["hex"] == "a00002" and len(world.open()) == 1
+
+
+def test_the_search_ends_ten_minutes_after_the_alerts_last_word(world):
+    say(world, 0, AT + "a Cirrus with a rough running engine")
+    say(world, 300, "Alert level one at Westchester County Airport, still waiting on the Cirrus")
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    tick(world, 950)
+    say(world, 960, "The Cirrus at the airport is on approach")
+    assert found(world) is None
+
+
+@pytest.mark.parametrize("words", ["Alert canceled, landed without incident", "The aircraft has landed at the airport",
+                                   "Cancel the alert, he is on the ground safely"])
+def test_a_cancel_or_a_landing_stops_the_search_also_once_it_is_a_call(world, words):
+    say(world, 0, "Alert level two at Westchester County Airport, a Cirrus with a gear problem")
+    pid = world.open()[0]["id"]
+    world.cad.airport_alert(pid, "accept", {"operator": "Sam"})
+    say(world, 60, words)
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    tick(world, 90)
+    say(world, 100, "The Cirrus is back at the airport")
+    assert not world.cad.airport_alerts.get(pid)["data"]["aircraft"]
+
+
+def test_a_closed_event_stops_the_search(world):
+    say(world, 0, "Alert level two at Westchester County Airport, a Cirrus with a gear problem")
+    row = world.open()[0]
+    world.cad.store.dismiss(row["incident_id"], operator="Sam", reason="nothing")
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    tick(world, 60)
+    assert not world.cad.airport_alerts.get(row["id"])["data"]["aircraft"]
+
+
+@pytest.mark.parametrize("words,age", [("landing runway three four", 0), ("on a five mile final", 0),
+                                       ("runway three four, five mile final", 200)])
+def test_a_runway_alone_or_without_a_fresh_distance_identifies_nothing(world, words, age):
+    say(world, 0, AT + words)
+    world.planes[:] = [plane("a00001", "N123SA", "SR22", dist=5.0)]
+    tick(world, 1 + age)
+    assert found(world) is None
+
+
+def test_the_runway_and_a_fresh_distance_must_be_believable(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22", dist=7.0)]
+    say(world, 0, AT + "five mile final runway three four")
+    assert found(world) is None                          # two miles off what was said
+    world.planes[0]["dist"] = 5.4
+    say(world, 20, "Alert level one, five mile final runway three four")
+    assert found(world) == ("a00001", "fits", "probable")
+
+
+@pytest.mark.parametrize("phase,alt", [("ground", "ground"), ("departing", 900)])
+def test_one_character_off_is_never_taken_on_the_ground_or_departing(world, phase, alt):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22", phase=phase, alt=alt)]
+    say(world, 0, AT + "November one two three sierra bravo")
+    assert found(world) is None
+
+
+def test_one_character_off_is_probable_at_most_and_replaces_nothing(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "November one two three sierra bravo")
+    assert found(world) == ("a00001", "tail", "probable")
+    world.planes.append(plane("a00002", "N456CD", "C68A"))
+    say(world, 20, "Alert level one, November four five six charlie echo")
+    assert found(world) == ("a00001", "tail", "probable")
+    say(world, 40, "November four five six charlie delta")              # exact: it may
+    assert found(world) == ("a00002", "tail", "identified")
+    say(world, 60, "Alert level one, November one two three sierra bravo")
+    assert found(world) == ("a00002", "tail", "identified")
+
+
+def test_a_pick_that_drops_off_adsb_stays(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N456CD", "C68A")]
+    say(world, 0, AT + "a Cirrus")
+    world.cad.airport_alert(world.open()[0]["id"], "aircraft", {"hex": "a00002"})
+    world.planes.pop()
+    tick(world, 100)
+    say(world, 120, "Alert level one, the Cirrus at the airport")
+    assert found(world) == ("a00002", "pick", "identified")
+
+
+@pytest.mark.parametrize("words", [
+    "Engine sixty, a Dodge Caravan fire on the parkway", "Medic one inbound with a 22 year old male",
+    "Ambulance to 12 Sample Road, a Challenger in the driveway", "Subaru Legacy into a pole",
+    "Helicopter requested to the parkway for a rollover", "Dodge Caravan fire at the airport parking garage"])
+def test_other_calls_words_on_the_channel_ring_nothing(world, words):
+    say(world, 0, AT + "standing by")
+    world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N456CD", "C208"),
+                       plane("a00003", "N202BB", "CL35"), plane("a00004", "N789EF", "E545"),
+                       plane("a00005", "N303CC", "EC35")]
+    say(world, 30, words)
+    assert found(world) is None and not cands(world)
+
+
+def test_positions_write_nothing_only_changes_and_the_last_fix(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    pid = world.open()[0]["id"]
+    tick(world, 5)
+    rev = world.cad.store.rev
+    for i in range(2, 12):
+        world.planes[0].update(dist=4.0 - i / 10, alt=1800 - i * 10)
+        tick(world, 5 * i)
+    assert world.cad.store.rev == rev and kept(world, pid)["dist"] == pytest.approx(2.9)
+    assert stored(world, pid)["dist"] == 4.0
+    world.planes.pop()
+    tick(world, 130)                                     # lost: the last fix, once
+    assert stored(world, pid)["dist"] == pytest.approx(2.9) and world.cad.store.rev > rev
+    rev = world.cad.store.rev
+    tick(world, 140)
+    assert world.cad.store.rev == rev
+
+
+def test_not_this_one_takes_it_off_and_it_is_not_taken_again(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    pid = world.open()[0]["id"]
+    world.cad.airport_alert(pid, "aircraft", {"hex": "a00001", "reject": True, "operator": "Sam"})
+    tick(world, 30)
+    say(world, 40, "Alert level one, the Cirrus, November one two three sierra alpha")
+    assert found(world) is None
+    world.cad.airport_alert(pid, "aircraft", {"hex": "a00001", "operator": "Sam"})     # ... unless a person says so
+    assert found(world) == ("a00001", "pick", "identified")
+    with pytest.raises(CadError):
+        world.cad.airport_alert(pid, "aircraft", {"hex": "a0ffff", "reject": True})
+
+
+def test_a_candidate_gone_from_adsb_is_dropped_and_the_other_not_taken(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22"), plane("a00002", "N202BB", "SR22", dist=7.0)]
+    say(world, 0, AT + "a Cirrus")
+    tick(world, 10)
+    world.planes.pop()
+    tick(world, 20)
+    assert cands(world) == ["a00001", "a00002"]
+    tick(world, 90)
+    assert cands(world) == ["a00001"] and found(world) is None
+    say(world, 100, "Alert level one, the Cirrus")
+    assert found(world) is None
+
+
+# -- the page
+
+SR = {"hex": "a00001", "callsign": "N123SA", "lat": 41.02, "lon": -73.69, "dist": 3.4, "alt": 1800, "found": "type",
+      "status": "probable"}
+
+
+def alert(**kw):
+    return {"id": 7, "level": "high", "status": "open", "event_id": 41, "at": 1.0,
+            "data": {"alert_level": {"level": 2}, "aircraft": [dict(SR, **kw)]}}
+
+
+def on_map(tmp_path, body, profile="overview", **kw):
+    d, _ly, _clock = hub_answer()
+    start = """
+const m = group.attach(control);
+const A = window.AircraftLayer;
+const inst = [...A.maps][0];
+global.cad = { mode: "idle" };
+"""
+    return run_node(tmp_path, ["motion.js", "glide.js", "mapfollow.js", "aircraft.js"],
+                    start + body + "\nsetTimeout(() => process.exit(0), 0);", {**map_input(d, profile=profile), **kw}, pre=MAP)
+
+
+@needs_node
+def test_landed_takes_the_ring_off(tmp_path):
+    got = on_map(tmp_path, """
+A.alerts(IN.up); out.up = inst.isOn(); out.ring = A.ringFor ? 1 : 0;
+A.alerts(IN.down); out.down = inst.isOn(); out.frame = A.framePoints({ id: 41, lat: 41.07, lon: -73.71 });
+""", up=[alert()], down=[alert(down_at=5.0, landed_at=5.0)])
+    assert got["up"] is True and got["down"] is False and got["frame"] == []
+
+
+@needs_node
+def test_the_map_label_says_probable(tmp_path):
+    got = on_map(tmp_path, """
+A.alerts(IN.items);
+const f = inst.lit({ properties: { cs: "N123SA", scale: 1 } }, "a00001", false);
+out.cs = f.properties.cs;
+""", items=[alert()])
+    assert got["cs"] == "Probable N123SA"
+
+
+@needs_node
+def test_the_map_is_not_moved_during_a_new_call_a_rig_follow_or_after_a_zoom(tmp_path):
+    got = on_map(tmp_path, """
+A.alerts([]);
+const go = () => { const n = rec.eases.length; inst.goTo([-73.69, 41.02]); return rec.eases.length - n; };
+A.alerts(IN.items);
+out.normal = go() || rec.eases.length;
+cad.mode = "new"; out.newCall = go(); cad.mode = "idle";
+inst.map.sizeupRig = () => true; out.rig = go(); inst.map.sizeupRig = () => false;
+inst.map.sizeupHeld = Date.now(); out.zoomed = go();
+""", items=[dict(alert(), data={"aircraft": [SR]})])
+    assert got["normal"] >= 1 and (got["newCall"], got["rig"], got["zoomed"]) == (0, 0, 0)
+
+
+@needs_node
+def test_an_events_map_frames_the_aircraft_only_within_reach(tmp_path):
+    got = on_map(tmp_path, """
+const inc = { id: 41, lat: 41.07, lon: -73.71 };
+A.alerts(IN.near); out.near = A.framePoints(inc).length;
+A.alerts(IN.far); out.far = A.framePoints(inc).length;
+""", near=[alert()], far=[alert(lat=41.3)])
+    assert (got["near"], got["far"]) == (1, 0)
+
+
+def test_an_events_map_keeps_it_in_its_frame_after_a_rig_change():
+    js = (STATIC / "cadmap.js").read_text()
+    fit = js[js.index("    fit(animate) {"):]
+    assert "const air = this.alertPoints();" in fit[:2000] and "pts.concat(air)" in fit[:2000]
+    assert "AircraftLayer.framePoints(this.focus)" in js[js.index("    alertPoints() {"):][:400]
+
+
+@needs_node
+def test_one_timer_for_every_live_line(tmp_path):
+    got = run_node(tmp_path, ["airport-alerts.js"], """
+let timers = 0;
+global.setInterval = () => { timers++; return { unref() {} }; };
+const deps = { readonly: false, operator: () => "Sam", now: () => 2 };
+for (let i = 0; i < 5; i++) {
+  const box = new El("div");
+  window.AirportAlerts.event(box, { open: IN.items }, { id: 41 }, deps);
+}
+out.timers = timers;
+const box = new El("div");
+window.AirportAlerts.event(box, { open: IN.items }, { id: 41 }, deps);
+out.text = box.textContent;
+""", {"items": [alert()]})
+    assert got["timers"] == 1 and "Not this one" in got["text"]

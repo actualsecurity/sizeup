@@ -294,8 +294,9 @@ GET  /api/cad/export/prealerts.csv        every ring kept (90 days) with its out
 POST /api/cad/airport-alert/<id>/accept   {operator?}  an airport pre-alert (HPN ATC, #233; the state's airport_alerts;
                                           sizeup/cad/airport_alerts.py) made into a PENDING event: never a dispatch
 POST /api/cad/airport-alert/<id>/dismiss  {operator?, reason?}  ... that is nothing; dispatchers and admins
-POST /api/cad/airport-alert/<id>/aircraft {hex, operator?}  which aircraft a 60 Control alert is about (#1463,
-                                          sizeup/alert_aircraft.py): one of its candidates or one on ADS-B now
+POST /api/cad/airport-alert/<id>/aircraft {hex, reject?, operator?}  which aircraft a 60 Control alert is about (#1463,
+                                          sizeup/alert_aircraft.py): one of its candidates or one on ADS-B now;
+                                          reject: not this one, never taken again
 GET  /api/cad/export/airport-alerts.csv   every airport pre-alert kept (90 days), ATC and ADS-B, with its outcome
 POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status suggested from the radio (#37, the state's
                                           status_hints; sizeup/cad/statushints.py): set, with "Status from radio
