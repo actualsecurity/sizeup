@@ -206,7 +206,7 @@ class ChiefCars:
                 "FROM app_units p CROSS JOIN assignments a ON a.id = p.assignment_id JOIN units u ON u.id = a.unit_id "
                 "WHERE p.confirmed_at IS NULL AND a.cleared_at IS NULL"):
             # (one who said "Not in the rig" has gone from it, whatever their answer says)
-            gone = self.follow.following and self.follow.not_in(r["person"], r["uid"], r["iid"])
+            gone = self.follow.following and self.follow.not_in(r["person"], r["uid"], r["iid"], r["added_at"])
             if not gone and not self._answer_changed(r):
                 continue
             if self._held(r["iid"], r["person"], r["uid"], ties):
@@ -536,9 +536,11 @@ class ChiefCars:
                "moving": [r["aid"] for r in moving]}
         self._keep(eff, person, card, unit["id"], "waiting")
         undo = [self._took(r) for r in moving]          # (written first, as any take-off of ours)
+        written = False
         try:
             self.store.assign(iid, [unit["id"]], f"{name} · app answer", status=status, by=APP, app=app,
                               cause=oos_cause(APP, f"app answer from {name}", status, incident_id=iid))
+            written = True
         except OosLocked:
             return self._keep(eff, person, card, unit["id"], "not_put", "out_of_service")
         except FencedWrite:
@@ -547,8 +549,9 @@ class ChiefCars:
             self.log(f"chief cars: {type(e).__name__}")
             return self._keep(eff, person, card, unit["id"], "not_put", "failed")
         finally:
-            if app.get("aid") is None:                  # refused or failed: it has moved off nothing
-                for back in undo:
+            # (refused or failed: it has moved off nothing; and only what this write cleared is the app's doing)
+            for r, back in zip(moving, undo):
+                if not written or r["aid"] not in app.get("cleared", ()):
                     back()
         if app.get("aid") is not None:
             for r in moving:
@@ -595,7 +598,8 @@ class ChiefCars:
         seq = self._seq(eff)                               # (read before the CAD's lock)
         with self.store.lock:
             a = self._on(uid, cards)
-            firmed = a is not None and self.store.app_firm(a["id"], person, seq)
+            # (without `rig_follow` their word makes it firm for good, as a person's)
+            firmed = a is not None and self.follow.following and self.store.app_firm(a["id"], person, seq)
             if a is not None:
                 u = self.store.unit(uid)
                 forward = (self.store.lists.role(u["status"]) == "dispatched" and a["enroute_at"] is None

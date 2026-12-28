@@ -2420,6 +2420,8 @@ class Store:
                     db.execute(f"UPDATE full_rigs SET off = 'moved' WHERE assignment_id IN (SELECT a.id FROM assignments a "
                                f"WHERE a.id = ? AND {assumed('a')})", (a["id"],))
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
+                    if app is not None:
+                        app.setdefault("cleared", []).append(a["id"])
                     if was is None:
                         self._event(db, a["incident_id"], "status", f"{u['name']} reassigned to another event", operator, uid, now)
                     else:

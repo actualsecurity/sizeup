@@ -603,12 +603,16 @@ class Follow:
         t = self.rigs._tied().get(unit) if unit else None
         return (unit, t[1], t[2]) if t and t[0] == email else None
 
-    def not_in(self, person: str, unit: int, incident: int) -> bool:
-        """Has this person said they aren't in that rig (on this call, or for a tie since it last moved on)?"""
+    def not_in(self, person: str, unit: int, incident: int, since: float | None = None) -> bool:
+        """Has this person said they aren't in that rig (on this call, or for a tie since it last moved on)? since: when
+        an answer of theirs put it on; a tie's "not in" older than that was for what came before."""
         tie = self._tie(person)
         u = self._unit(str(unit))
-        return self._said_no(person, unit, incident) \
-            or bool(tie and u and tie[0] == u["name"] and tie[2] and not self.rigs._moved_on(unit, int(tie[2])))
+        if self._said_no(person, unit, incident):
+            return True
+        if not (tie and u and tie[0] == u["name"] and tie[2] and not self.rigs._moved_on(unit, int(tie[2]))):
+            return False
+        return since is None or self.rigs._taps().get(person, since) >= since
 
     def in_rig(self, person: str, device: str, unit: int) -> str:
         """For "with the rig": "in" this phone is in that rig, "wait" it may yet be, "no" it can't be (location not
