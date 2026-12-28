@@ -45,6 +45,7 @@ from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
 from sizeup.cad.notices import Notices
+from sizeup.cad.routenotices import RouteNotices
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
@@ -532,6 +533,7 @@ class Cad:
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
         self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
+        self.route_notices = RouteNotices(self)       # a road closed on a rig's way to a call (routenotices.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
         # whole on its maps; .gaz the gazetteer's address points (the app sets it)
         self.footprints = Footprints(self)
@@ -1051,7 +1053,22 @@ class Cad:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
                 self.log(f"CAD: routes: {errkind(e)}")
+            self.route_notices.look()
         return out
+
+    def look_routes(self) -> None:
+        """The routes to the calls worked out with no console asking (notices.sweep: a street notice is up and a rig
+        is going somewhere), so that the app is told of one on the way."""
+        if self.routes is None or not (self.route_notices.shown or self.store.one(
+                "SELECT 1 AS x FROM assignments a JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
+                "AND i.status IN ('queued', 'pending', 'active') LIMIT 1")):
+            return
+        now = self.clock()
+        incs = self.store.q("SELECT * FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+        try:
+            self.map_slice(self.store.units(), incs, self._positions(now), now)
+        except Exception as e:  # noqa: BLE001 - never the sweep's other work
+            self.log(f"CAD: routes: {errkind(e)}")
 
     def _on_location(self, ids: list[int]) -> list[dict]:
         """Store.on_location with each rig's icon, re-read only when something changed."""
