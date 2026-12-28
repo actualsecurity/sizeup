@@ -16,7 +16,7 @@ from sizeup.api.v1.changelog import ACCESS, PREALERT_GAP_S, PrealertsFollow, rea
 from sizeup.api.v1 import prealerts
 from sizeup.api.v1.rev import rev_of
 from sizeup.atc import AtcWatch
-from sizeup.cad.airport_alerts import AirportAlert
+from sizeup.cad.airport_alerts import AirportAlert, told
 from sizeup.intel import airrows
 from sizeup.intel.airport import AirportContext
 from tests import openapi_spec as oas
@@ -133,7 +133,7 @@ def test_an_alert_level_is_listed_with_what_it_is_about_and_how_it_ended(level):
     [row] = listed(w.cad)
     assert row == {"id": f"aircraft:{a['id']}", "source": "airport", "kind": "alert_level", "source_name": "60 Control",
                    "title": "HPN Alert 1 · standby", "about": "Citation · flaps · 5 mi final RWY 16", "at": a["at"],
-                   "status": "open", "incident_id": None, "rev": row["rev"]}
+                   "status": "open", "incident_id": None, "dispatched": False, "rev": row["rev"]}
     assert row["rev"] == rev_of({k: v for k, v in row.items() if k != "rev"})
     w.radio(300, "Engine 99 to 60 Control, we are staged at the gate")
     d = one(w.cad, row["id"])
@@ -167,6 +167,92 @@ def test_a_call_that_comes_takes_it_over_and_it_leaves_the_list_a_day_after_it_e
     w.at(20 + prealerts.RECENT_S + 5)
     assert listed(w.cad) == []
     assert one(w.cad, row["id"])["status"] == "dismissed"                  # (its alert still opens it)
+
+
+# -- nobody sent yet, how sure, and an airport call that came in around it --------------------------------------------
+
+def airport_call(cad, at, status="active", **kw):
+    """An airport call from anywhere (60 Control's, a page's, a person's), tied to no pre-alert."""
+    f = {"type": "AIRPORT", "address": "240 Airport Rd", "lat": 41.0688, "lon": -73.7043, "status": status, **kw}
+    iid = cad.store.create_incident(**f)
+    with cad.store.tx() as db:
+        db.execute("UPDATE incidents SET created_at = ? WHERE id = ?", (at, iid))
+    return iid
+
+
+def test_it_says_that_nobody_is_sent_and_how_sure_it_is_as_ntfy_does(tower):
+    cad, say, _clock, _kept = tower
+    a = cad.airport_alerts.get(say(1, SMOKE, 0)["id"])
+    d = one(cad, f"aircraft:{a['id']}")
+    assert d["dispatched"] is False and listed(cad)[0]["dispatched"] is False
+    assert told(a)["confidence"] == f"alert {d['confidence']} {d['confidence_percent']}%"
+    cad.airport_alerts.dismiss(a["id"], {"operator": "Lt. Example"})
+    assert "dispatched" not in one(cad, f"aircraft:{a['id']}")
+
+
+def test_radio_intel_says_its_level_as_ntfy_does(intel):  # noqa: F811
+    cad, ev, _old = intel
+    d = one(cad, f"radio:{ev.id}", "casey")
+    assert d["confidence"] == ev.level and "confidence_percent" not in d and "dispatched" not in d
+
+
+def test_its_own_call_queued_is_not_dispatched_and_active_is(level):
+    w = level
+    w.radio(20, "60 Control, car 9901, declaring an alert level 2 for a Citation, runway 34")
+    [inc], [row] = w.incidents(), listed(w.cad)
+    assert inc["status"] == "queued" and row["incident_id"] == str(inc["id"]) and row["dispatched"] is False
+    w.cad.store.update_incident(inc["id"], {"status": "active"}, "test")
+    [row] = listed(w.cad)
+    assert row["dispatched"] is True and "near_incident_id" not in row
+
+
+def test_an_airport_call_dispatched_while_a_tower_alert_is_open_is_named_and_nothing_is_linked(tower):
+    cad, say, clock, _kept = tower
+    a = say(1, SMOKE, 0)
+    _f, look, _said = follower(cad)
+    look()
+    clock.t += 1
+    before = cad.airport_alerts.get(a["id"])
+    iid = airport_call(cad, clock())
+    assert list(look()) == [f"aircraft:{a['id']}"]                        # (at once, not after the 5 s of words)
+    [row] = listed(cad)
+    assert (row["near_incident_id"], row["incident_id"], row["status"]) == (str(iid), None, "open")
+    assert "dispatched" not in row and one(cad, row["id"])["near_incident_id"] == str(iid)
+    assert cad.airport_alerts.get(a["id"]) == before                      # the alert is as it was
+    cad.store.update_incident(iid, {"status": "closed"}, "test")
+    [row] = listed(cad)
+    assert "near_incident_id" not in row and row["dispatched"] is False
+
+
+@pytest.mark.parametrize("after,kw", (
+    (-6 * 60, {}), (-21 * 60, {"subtype": "ALERT-2"}), (21 * 60, {}),      # another time
+    (60, {"lat": 41.0, "lon": -73.66}),                                    # off the airport
+    (60, {"status": "queued"}), (60, {"type": "EMS"}),                     # not run, not an airport call
+    (60, {"acft_type": "Cessna"})))                                        # another aircraft (it is an Airbus)
+def test_a_call_that_is_not_its_own_is_not_named(tower, after, kw):
+    cad, say, clock, _kept = tower
+    a = say(1, SMOKE, 0)
+    cad.airport_alerts.update_id(a["id"], data={"aircraft": [{"callsign": "JBU1234", "type": "A320"}]})
+    airport_call(cad, a["at"] + after, **kw)
+    assert "near_incident_id" not in listed(cad)[0]
+
+
+def test_an_alert_already_called_in_is_named_and_two_that_fit_are_not(tower):
+    cad, say, clock, _kept = tower
+    a = say(1, SMOKE, 0)
+    iid = airport_call(cad, a["at"] - 15 * 60, subtype="ALERT-2")
+    assert listed(cad)[0]["near_incident_id"] == str(iid)
+    airport_call(cad, a["at"] + 60)
+    row = listed(cad)[0]
+    assert "near_incident_id" not in row and "dispatched" not in row
+
+
+def test_airport_calls_that_cannot_be_read_cost_only_what_they_say(tower, monkeypatch):
+    cad, say, _clock, _kept = tower
+    say(1, SMOKE, 0)
+    monkeypatch.setattr(cad.airport_alerts, "active_calls", lambda now: 1 / 0)
+    [row] = listed(cad)
+    assert row["status"] == "open" and "dispatched" not in row
 
 
 def test_a_call_keeps_an_open_one_once_closed_and_only_a_dismissed_one_gives_it_back(level):
@@ -720,7 +806,7 @@ def test_a_read_uses_the_indexes_and_reads_no_json_again(tmp_path, monkeypatch):
     del asked[:]
     monkeypatch.setattr(prealerts, "airport_row", lambda *a: 1 / 0)          # nothing changed: nothing is made again
     assert read.build()[0].rows == rows
-    assert first == 3 and len(asked) == 2 and not any("SELECT id, data" in s for s, _ in asked)
+    assert first == 4 and len(asked) == 3 and not any("SELECT id, data" in s for s, _ in asked)
 
 
 def test_many_phones_share_one_read(level, monkeypatch):

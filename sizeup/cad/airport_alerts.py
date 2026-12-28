@@ -665,6 +665,32 @@ class AirportAlerts:
             out[r["id"]] = _data(r["data"])
         return out
 
+    def active_calls(self, now: float) -> list[dict]:
+        """The airport calls being run (of the last day), as the push knows them (sizeup/push/sources.py airport's busy)."""
+        return self.store.q("SELECT id, type, subtype, created_at, lat, lon, acft_type FROM incidents INDEXED BY incidents_created "
+                            "WHERE created_at >= ? AND type = 'AIRPORT' AND status = 'active'", (now - 86400,))
+
+    def near_call(self, at: float, until: float, planes: list[list[str]], calls: list[dict]) -> int | None:
+        """The one of these airport calls that came in around a pre-alert raised at `at`, last added to at `until`, tied to
+        it or not. For the app to say so: nothing is linked, and match() is as it was. The hub's own times for one call
+        (sources.py): made up to 20 minutes after the pre-alert's last word, or 5 minutes before it was raised, 20 for one
+        that is an alert already. Never one placed off the airport, nor one for another aircraft (planes: what each of
+        the pre-alert's is called). None as well when more than one fits: which is not known."""
+        from sizeup.airport_watch import other_aircraft
+        from sizeup.cad import airport
+        from sizeup.cad.sources import ALERT_WINDOW_S, MATCH_WINDOW_S, SAME_CALL_S
+        fit = []
+        for c in calls:
+            before = ALERT_WINDOW_S if c["subtype"] in airport.ALERTS.values() else SAME_CALL_S
+            if not at - before <= c["created_at"] <= until + MATCH_WINDOW_S or \
+                    (c["lat"] is not None and not airport.near(c["lat"], c["lon"])):
+                continue
+            named = self.cad.sources.aircraft_named(c) if planes else []
+            if named and all(any(all(other_aircraft(n, said) for n in named) for said in p) for p in planes):
+                continue
+            fit.append(c["id"])
+        return fit[0] if len(fit) == 1 else None
+
     def state(self, now: float | None = None) -> dict:
         """{items: the last 24 h and every open one, open, expire_s}."""
         now = self.clock() if now is None else now

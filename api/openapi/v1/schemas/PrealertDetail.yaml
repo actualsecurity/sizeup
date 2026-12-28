@@ -6,6 +6,8 @@ allOf:
   - type: object
     required: [facts, place, aircraft_words, transmissions, server_time]
     properties:
+      confidence: {type: string, description: "How sure the alert itself is, not an aircraft's match: low, medium or high. Left out when not known. Clients must tolerate a value they do not know."}
+      confidence_percent: {type: integer, description: "The same as a number, 0 to 100. Left out where there is only the word (radio intel)."}
       facts:
         type: array
         description: What is known, in order, to show as label and text.

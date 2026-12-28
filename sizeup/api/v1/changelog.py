@@ -702,8 +702,8 @@ class DispatchingFollow(_Timed):
 
 class PrealertsFollow(_Timed):
     """The pre-alerts the snapshot lists (prealerts.py), each by its id with the rev its row has there: raised, another
-    title, tied to a call, ended, run out. Its radio is not in the rev: the screen of one reads that again itself. While
-    one stays open, another title or line goes out PREALERT_GAP_S after the last at the soonest. An intel one is told only
+    title, tied to a call, one near it, dispatched, ended, run out. Its radio is not in the rev: the screen of one reads
+    that again itself. While one stays open, another title or line goes out PREALERT_GAP_S after the last at the soonest. An intel one is told only
     to whom may see it (reads_visible); one not shown because its twin is, is gone. ACCESS: who may see intel changed.
 
     It never holds up the others of its recorder: when the list can't be read it says so once and looks again later."""
@@ -711,7 +711,7 @@ class PrealertsFollow(_Timed):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        self._told: dict = {}                            # id -> (when, rev, its status and call), as last told ...
+        self._told: dict = {}                            # id -> (when, rev, its status and calls), as last told ...
         self._next: dict = {}                            # ... and as this look tells it
         self._broken = ""
 
@@ -735,7 +735,8 @@ class PrealertsFollow(_Timed):
         if ends is not None:
             due.append(ends)
         for r in listed.rows:
-            i, state, was = r["id"], (r["status"], r["incident_id"]), self._told.get(r["id"])
+            i, was = r["id"], self._told.get(r["id"])
+            state = tuple(r.get(k) for k in ("status", "incident_id", "near_incident_id", "dispatched"))
             same = was is not None and i in heads and was[2] == state
             if same and was[1] != r["rev"] and now - was[0] < PREALERT_GAP_S:
                 out[i], self._next[i] = heads[i], was
