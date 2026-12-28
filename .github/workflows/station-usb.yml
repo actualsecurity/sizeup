@@ -51,11 +51,12 @@ jobs:
           xorriso -indev sizeup-station-usb.iso -report_el_torito plain | tee boot.txt
           grep -q BIOS boot.txt
           grep -q UEFI boot.txt
-          xorriso -osirrox on -indev sizeup-station-usb.iso -extract /nocloud added/nocloud -extract /sizeup added/sizeup
-          cat added/sizeup/VERSION
-          grep -qx "commit=$COMMIT" added/sizeup/VERSION
-          grep -q 'password: "!"' added/nocloud/user-data
-          ! grep -rEi 'PRIVATE KEY|authorized.keys:|ssh-(rsa|ed25519) AAAA|SIZEUP_(STATION_TOKEN|ACCESS_CLIENT_(ID|SECRET))=[A-Za-z0-9]' added
+          # (each straight into the temporary folder: a parent xorriso makes itself gets the image's read-only mode)
+          xorriso -osirrox on -indev sizeup-station-usb.iso -extract /nocloud added-nocloud -extract /sizeup added-sizeup
+          cat added-sizeup/VERSION
+          grep -qx "commit=$COMMIT" added-sizeup/VERSION
+          grep -q 'password: "!"' added-nocloud/user-data
+          ! grep -rEi 'PRIVATE KEY|authorized.keys:|ssh-(rsa|ed25519) AAAA|SIZEUP_(STATION_TOKEN|ACCESS_CLIENT_(ID|SECRET))=[A-Za-z0-9]' added-nocloud added-sizeup
       - uses: actions/upload-artifact@v4
         with:
           name: sizeup-station-usb-untested
