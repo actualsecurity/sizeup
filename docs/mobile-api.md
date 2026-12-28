@@ -746,7 +746,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 | `dispatch` | a new call: from the county feed, a 60 Control page, or a call typed in (emergency or not) | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
 | `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
-| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | newer words heard; how it ended |
 | `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
 - The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
@@ -803,10 +803,32 @@ wakes the app, which reads the call again for its lock screen card. iOS doesn't 
 Refresh off, and may hold it back. The push type stays `alert`.
 
 **What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
-notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio, except on an airport
+pre-alert (below). An address is only
 one that parsed as an address, a known place or a map result: never free text. None: the type alone. Titles are fixed
 words and the department's type names: an emergency is "MAYDAY", "Emergency button" or "Radio emergency"; an airport
-pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency near HPN".
+pre-alert is "Airport pre-alert", "Airport alert level 2 (full emergency)" (the level's meaning is the department's own
+list's) or "Aircraft emergency near HPN".
+
+**Airport pre-alerts say what was heard** (the admin's decision, 2026-12-27: the app never says less than ntfy). The body
+has ntfy's facts, in at most 200 characters: what it is about, the newest words heard on the radio, the aircraft, the
+place, "not dispatched" while nobody is sent, and how sure it is (not for a declared level). The aircraft's lesser details
+give way to the words. This is for airport pre-alerts only: still no county comments, callers or names from the CAD. An
+aircraft's emergency squawk carries ntfy's line about it. An ending says how and when ("Aircraft landed 17:22", "Alert
+canceled 17:22", "Dismissed 17:22"), never who dismissed it or the reason typed.
+
+An open one is sent again, silently, when it has something new: another level at once (a higher one sounds, as before);
+"not dispatched" gone, or new words matched on the radio, its aircraft or place, not before 5 minutes after the last sound,
+whose notification it would replace on a phone out of reach, and at most once in 60 s; words, 10 times after each sound.
+Its position, talk with nothing matched in it, and a level read back with no new fact send nothing; the next send has the
+newest of them. "Not dispatched" is not said while any call at the airport is being run. After its end only the end is
+sent. "Aircraft landed" is said only when a safe landing of the alert's own aircraft was heard (the airport watch's rule), or
+its ADS-B says so; else "Alert canceled". A pre-alert that cannot be read whole is told by its level, or
+as "Airport pre-alert" when that cannot be read either, and Health says so. One already told keeps its better words.
+
+A mayday or an emergency button whose details cannot be read is told as "Radio emergency", at its usual level and with its
+usual sound, and Health says so; one already told keeps its better words. The CAD's rule still decides whose it is, and when it cannot tell, the answer is yes. If its
+time, its level or its All clear cannot be read, only Health says so.
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 

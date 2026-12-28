@@ -62,6 +62,10 @@ UPDATE_MIN_S = 120                                    # a change or ending lives
 # A silent send waits until this long after the last send with a sound of the same alert to the same phone: Apple keeps
 # only the newest per collapse id for a phone out of reach, so one straight after would take the sound's place
 QUIET_AFTER_LOUD_S = 3.0
+READER_NAMES = {read.__name__ for read in sources.READERS}
+WORDS_EVERY_S = 60.0                                  # an airport alert's newer words: silently, this often at most,
+MAX_WORDS = 10                                        # this many times after each sound,
+WORDS_AFTER_LOUD_S = 300.0                            # and this long after one (as QUIET_AFTER_LOUD_S, for what can wait)
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
 KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
@@ -172,6 +176,7 @@ class PushService:
         self._thread: threading.Thread | None = None
         self.problem = ""                              # the last thing that went wrong, for Health
         self.problem_at = 0.0
+        self._unread: dict[str, float] = {}            # rows that could not be read, already told -> when
         self._pruned = 0.0
         self._looked: dict[str, float] = {}            # per reader: its last look at the CAD that read everything
         self._looked_saved: dict[str, float] = {}
@@ -489,7 +494,11 @@ class PushService:
         alerts, failed = sources.current(self.cad, now, lambda name: self._since(name, now))
         held = {f.split(":")[0] for f in failed}
         if failed:
-            self._fail("not read: " + "; ".join(failed))
+            # (a bad row stays for hours: told once, so it never hides what goes wrong after it)
+            new = [f for f in failed if f not in self._unread]
+            self._unread.update((f, now) for f in new if f.split(":")[0] not in READER_NAMES)
+            if new:
+                self._fail("not read: " + "; ".join(new[:5]) + (" …" if len(new) > 5 else ""))
         alerts = [dataclasses.replace(a, skip="") if a.skip == "not_ours" and self._was_due(a.id) else a for a in alerts]
         # merges undone first, then merges (before their survivors are looked at): so nothing is carried to where a
         # call no longer is
@@ -514,6 +523,7 @@ class PushService:
         self.store.run("UPDATE push_outbox SET state = 'expired', updated = ? WHERE state = 'queued' AND expires <= ?",
                        (now, now))
         self._pick()
+        self._unread = {f: at for f, at in self._unread.items() if now - at < KEEP_S}
         if now - self._pruned > 3600:
             self._pruned = now
             self._prune(now)
@@ -617,12 +627,12 @@ class PushService:
 
     def _record(self, a: sources.Alert, now: float, skipped: str = "", push_id: str = "", into: str = "") -> None:
         self.store.run("INSERT OR IGNORE INTO push_alerts (id, push_id, kind, rev, level, step, fresh, held, title, "
-                       "body, incident, ended, drill, skipped, into_id, born, expires, created) VALUES "
-                       "(?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       "body, incident, ended, drill, skipped, into_id, born, expires, created, matter, matter_at) VALUES "
+                       "(?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (a.id, push_id or a.id, a.kind, self._level(a), a.escalation, a.at, self._held(a), a.title, a.body,
                         a.incident, int(a.ended), int(a.drill), skipped, into, a.born,
                         max(self._keep(a.kind, self._held(a), a.at, now),
-                            a.newest + sources.TTL[a.kind] if a.newest else 0.0), now))
+                            a.newest + sources.TTL[a.kind] if a.newest else 0.0), now, a.matter, now))
 
     def _forget(self, alert: str) -> None:
         self.store.run("DELETE FROM push_outbox WHERE alert = ?", (alert,))
@@ -663,6 +673,8 @@ class PushService:
             # never composed: a notice that is an alarm now, a button that is ours now, or something to hear that there
             # was not before
             # (or: a button cleared before its words were read as a mayday)
+            if a.poor and rec["skipped"] in ("not_ours", "over"):
+                return                                 # (what can't be read any more is no reason to tell it now)
             if rec["skipped"] in WAITING or (rec["skipped"] == "over" and a.tell):
                 if not a.skip:
                     self._forget(a.id)
@@ -673,7 +685,14 @@ class PushService:
                     self._forget(a.id)
                     self._new(dataclasses.replace(a, at=now if again else fresh), phones, now)
             return
-        same = (rec["title"], rec["body"], rec["incident"], bool(rec["ended"]), rec["level"], rec["step"]) == \
+        if a.poor and not a.ended and not rec["ended"] and set(self._marks(a.title)) <= set(self._marks(rec["title"])):
+            # (it can't be read any more: the better words it was told in stay)
+            a = dataclasses.replace(a, title=rec["title"], body=rec["body"], matter=rec.get("matter") or "",
+                                    drill=a.drill or bool(rec["drill"]))
+        if a.matter and a.ended == bool(rec["ended"]) and not news and self._only_words(a, rec, now):
+            return
+        # (an airport alert that comes this far has something to send, though its words may be kept already)
+        same = not a.matter and (rec["title"], rec["body"], rec["incident"], bool(rec["ended"]), rec["level"], rec["step"]) == \
             (a.title, a.body, a.incident, a.ended, level, step)
         held = self._held(a)
         if same and not opened and not news and held == rec["held"]:
@@ -686,7 +705,9 @@ class PushService:
             self.store.run("UPDATE push_alerts SET body = ?, incident = ? WHERE id = ?", (a.body, a.incident, a.id))
             return
         # past the limit a change is still recorded, and sent only to phones that have heard less than the call now is
-        capped = rec["rev"] >= MAX_REVS and not (news or opened or a.ended or first)
+        # (an airport alert's words have a limit of their own, so another level or a call for it always goes)
+        capped = rec["rev"] >= MAX_REVS and not (news or opened or a.ended or first or a.matter)
+        words = 0 if news else (rec.get("words") or 0) + int(self._head(a.matter) == self._head(rec.get("matter")))
         rev = rec["rev"] + 1
         reopened = now if opened else rec["reopened"]
         expires = max(rec["expires"], self._keep(a.kind, held, max(fresh, reopened), now), now + UPDATE_MIN_S,
@@ -700,9 +721,47 @@ class PushService:
                            (rev, expires, now, a.id, int(capped), a.id, level, step))
             # (last, so a crash above is redone at the next look)
             self.store.run("UPDATE push_alerts SET rev = ?, level = ?, step = ?, fresh = ?, reopened = ?, held = ?, "
-                           "title = ?, body = ?, incident = ?, ended = ?, drill = ?, born = ?, expires = ? WHERE id = ?",
+                           "title = ?, body = ?, incident = ?, ended = ?, drill = ?, born = ?, expires = ?, matter = ?, "
+                           "matter_at = ?, words = ? WHERE id = ?",
                            (rev, level, step, fresh, reopened, held, a.title, a.body, a.incident, int(a.ended), int(a.drill),
-                            a.born, expires, a.id))
+                            a.born, expires, a.matter, now, words, a.id))
+
+    @staticmethod
+    def _marks(title: str) -> list[str]:
+        """What a title says of how it stands: the alert level, acknowledged."""
+        return re.findall(r"level \d|^(?:DRILL: )?Acknowledged", title)
+
+    @staticmethod
+    def _head(matter: str | None) -> str:
+        return (matter or "").partition("/")[0]
+
+    def _only_words(self, a: sources.Alert, rec: dict, now: float) -> bool:
+        """An alert whose words move all the time (Alert.matter), neither ended nor opened since: True when nothing is
+        sent for it now; its newest words are kept for a phone still to be sent it. Another title (the level) goes at
+        once. Anything else waits until WORDS_AFTER_LOUD_S after the last sound, whose notification it would take the
+        place of on a phone out of reach, and WORDS_EVERY_S after the last send; what is only words goes MAX_WORDS
+        times."""
+        was, matter = rec.get("matter") or "", a.matter    # (no such column before this release's first write)
+        if matter.endswith("/") and was:               # (the words last sent for were pushed out by ordinary talk)
+            matter += was.rpartition("/")[2]
+        # over, the same, or told by a release before this one in its own words (but for another level)
+        level = [re.findall(r"level \d", x) for x in (a.title, rec["title"])]
+        same = a.ended or matter == was or not was and level[0] == level[1]
+        if not same:
+            if a.title != rec["title"]:
+                return False
+            loud = (self.store.one("SELECT MAX(loud_at) AS at FROM push_given WHERE call = ?", (a.id,)) or {}).get("at") or 0.0
+            # (a clock set back never holds it longer)
+            wait = 0 <= now - loud < WORDS_AFTER_LOUD_S or 0 <= now - rec["matter_at"] < WORDS_EVERY_S
+            if self._head(matter) == self._head(was):
+                wait = wait or rec["words"] >= MAX_WORDS
+            if not wait:
+                return False
+            matter = was                               # (still to be sent: a later look finds it)
+        if (rec["title"], rec["body"], was) != (a.title, a.body, matter):
+            self.store.run("UPDATE push_alerts SET title = ?, body = ?, matter = ? WHERE id = ?",
+                           (a.title, a.body, matter, a.id))
+        return True
 
     def _merge(self, a: sources.Alert, rec: dict | None, now: float) -> None:
         """a's call is now part of a.merged_into: what its phones were given counts for that one, and what was still to
