@@ -521,7 +521,10 @@ class ChiefCars:
             # not at the firehouse yet, or "Not in the rig" said, which always wins
             if not st.share or st.mark is None or "seen" not in st.mark:
                 return self._keep(eff, person, card, want, "waiting")
-        moving = self._movable(person, want, self._family(iid), self._ties(), eff["received_at"]) if scene else []
+        # a rig's newer pick, to the scene or (`rig_follow`, seen at the firehouse above) to the station, moves what the
+        # app put on for this person's older answer (#1584); a car is never moved
+        moves = scene or not car and self.follow.following and not oos
+        moving = self._movable(person, want, self._family(iid), self._ties(), eff["received_at"]) if moves else []
         self._write(person, eff, card, iid, unit, car, scene, moving)
 
     def _seq(self, eff: dict) -> int:

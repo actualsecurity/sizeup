@@ -2,7 +2,7 @@
 docs/mobile-api.md section 10.3). Invented people and places."""
 import pytest
 
-from tests.test_chief_cars import P1, PB, RIG, RIG_B
+from tests.test_chief_cars import P1, PB, RIG, RIG_B, Hub, a_call
 from tests.test_rig_follow import PC, All, empty
 from tests.test_rig_location import status_of, uid
 
@@ -79,15 +79,135 @@ def test_a_rig_their_word_confirmed_before_the_second_answer_stays(tmp_path):
     assert hub.on(a, RIG)["id"] == row["id"] and hub.on(b, RIG) is None
 
 
-def test_a_newer_pick_to_the_station_is_not_confirmed_on_the_first_call(tmp_path):
-    """A pick to the station moves nothing, in the rig or not: A's row stays the app's, Dispatched."""
+def turns(hub, n=4):
+    for _ in range(n):
+        hub.clock.t += 5
+        hub.f.turn()
+        hub.turn()
+
+
+def open_row(hub, a, b):
+    """The rig's one open row: which call it is on."""
+    got = [r for r in hub.rows(RIG) if r["cleared_at"] is None]
+    assert len(got) == 1
+    return {a["id"]: "a", b["id"]: "b"}[got[0]["incident_id"]]
+
+
+def station(hub, inc, **kw):
+    hub.answer(inc, to="station", unit=RIG, **kw)
+
+
+def test_a_newer_pick_to_the_station_moves_the_rig_as_dispatched(tmp_path):
     hub, a, b = picked_on(tmp_path)
-    hub.answer(b, to="station", unit=RIG)
+    station(hub, b)
+    assert open_row(hub, a, b) == "a"                # not yet seen at the firehouse for this pick
     hub.house()
+    assert open_row(hub, a, b) == "b" and status_of(hub.cad, RIG) == "DP" and hub.only(hub.on(b, RIG)["id"])
+    assert hub.mine(b)["state"] == "on"
+    turns(hub)
+    assert open_row(hub, a, b) == "b" and len(hub.rows(RIG)) == 2
     hub.leave()
     hub.f.say(hub.ava, P1, True)
     hub.turn()
-    unmoved(hub, a, b)
+    assert status_of(hub.cad, RIG) == "RS" and open_row(hub, a, b) == "b" and not hub.only(hub.on(b, RIG)["id"])
+
+
+def test_both_picks_before_the_firehouse_put_only_the_newer_one_on(tmp_path):
+    hub = All(tmp_path)
+    a, b = empty(hub), empty(hub)
+    hub.yes()
+    station(hub, a)
+    station(hub, b)
+    hub.house()
+    turns(hub)
+    assert hub.on(b, RIG) and [r["incident_id"] for r in hub.rows(RIG)] == [b["id"]]
+
+
+def test_picking_the_first_call_again_moves_it_back_once(tmp_path):
+    hub, a, b = picked_on(tmp_path)
+    station(hub, b)
+    hub.house()
+    station(hub, a)
+    hub.house()
+    assert open_row(hub, a, b) == "a" and status_of(hub.cad, RIG) == "DP"
+    turns(hub)
+    hub.house()
+    turns(hub)
+    assert open_row(hub, a, b) == "a" and len(hub.rows(RIG)) == 3 and hub.mine(a)["state"] == "on"
+
+
+@pytest.mark.parametrize("how", ["their word", "county", "radio", "console"])
+def test_a_confirmed_rig_stays_and_the_newer_station_pick_says_busy(tmp_path, how):
+    hub, a, b = picked_on(tmp_path)
+    if how == "their word":
+        hub.leave()
+        hub.f.say(hub.ava, P1, True)
+        hub.turn()
+    elif how == "county":
+        hub.cad.store.full_firm(a["id"], uid(hub.cad, RIG))          # the county's listing of the unit
+    elif how == "radio":
+        hub.cad.store.set_unit_status(uid(hub.cad, RIG), "RS", "x", by="radio")
+    else:
+        hub.cad.unit_status(uid(hub.cad, RIG), {"status": "RS", "operator": "x"})
+    row = hub.on(a, RIG)
+    assert not hub.only(row["id"])
+    station(hub, b)
+    hub.house()
+    turns(hub)
+    assert hub.on(a, RIG)["id"] == row["id"] and hub.on(b, RIG) is None
+    # (their word puts them in the rig on the first call, so the newer pick has ended for it: no reason is given)
+    assert hub.mine(b).get("why") == (None if how == "their word" else "busy")
+
+
+def test_somebody_elses_answer_holds_it_against_a_newer_station_pick(tmp_path):
+    hub, a, b = picked_on(tmp_path)
+    hub.yes(hub.ben, PB)
+    station(hub, a, who=hub.ben, phone=PB)
+    station(hub, b)
+    hub.house()
+    turns(hub)
+    assert open_row(hub, a, b) == "a" and hub.only(hub.on(a, RIG)["id"]) and hub.mine(b)["why"] == "busy"
+
+
+def test_another_persons_station_pick_never_moves_it(tmp_path):
+    hub, a, b = picked_on(tmp_path)
+    hub.yes(hub.ben, PB)
+    station(hub, b, who=hub.ben, phone=PB)
+    for _ in range(2):
+        hub.clock.t += 60
+        for _ in range(2):
+            hub.clock.t += 10
+            lat, lon = hub.home
+            hub.f.take(hub.ben, PB, {"lat": lat, "lon": lon, "at": hub.clock.t})
+        hub.turn()
+    assert open_row(hub, a, b) == "a" and hub.mine(b, hub.ben)["why"] == "busy"
+
+
+@pytest.mark.parametrize("to", ["station", "scene"])
+def test_a_chiefs_own_car_is_not_moved_by_this(tmp_path, to):
+    hub = All(tmp_path)
+    a, b = empty(hub), empty(hub)
+    hub.yes()
+    hub.answer(a)                                    # "to the scene": their car
+    assert hub.on(a)
+    hub.answer(b, to=to)
+    hub.house()
+    turns(hub)
+    assert hub.on(b) is None
+    if to == "scene":
+        assert hub.on(a) and hub.mine(b)["why"] == "busy"
+
+
+def test_without_rig_follow_a_newer_station_pick_moves_nothing(tmp_path):
+    hub = Hub(tmp_path)
+    a, b = a_call(hub), a_call(hub)
+    hub.yes()
+    station(hub, a)
+    hub.house()
+    station(hub, b)
+    hub.house()
+    turns(hub)
+    assert open_row(hub, a, b) == "a" and hub.mine(b)["why"] == "busy"
 
 
 @pytest.mark.parametrize("how", ["dispatcher", "radio"])
