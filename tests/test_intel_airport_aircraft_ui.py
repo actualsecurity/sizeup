@@ -45,7 +45,7 @@ def browser():
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright; playwright install chromium)")
     with sync_api.sync_playwright() as pw:
         try:
-            b = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+            b = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader", "--disable-audio-output"])
         except Exception as e:  # noqa: BLE001
             pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
         yield b
@@ -120,4 +120,195 @@ def test_a_live_events_map_follows_its_aircraft(site, browser):  # noqa: F811
     drawn = pg.evaluate("(() => { const c = document.querySelector('#pi-map canvas'); return !!c && c.width > 0; })()")
     assert drawn                                                      # its map, with the trail and the aircraft
     shot(pg, "airport-live", ".pi-view")
+    assert not pg.errors, pg.errors
+
+
+def test_an_alerts_row_has_its_aircraft_on_the_intel_page(site, browser):  # noqa: F811
+    """An alert level's row (#1463): which one to pick (More info), then its words, its trail on the page's map and on
+    More info's, live."""
+    now = time.time()
+    cad = site.cad
+    cad.comms.context_broadcast = True
+    planes = [pic(HX1, "N123SA", "arriving", -3.0, pos_at=now, type="SR22"),
+              pic(HX2, "N202BB", "arriving", -6.0, pos_at=now, type="SR22")]
+    ly = FakeLayer()
+    cad.aircraft_layer, cad.airport_watch.aircraft = ly, lambda: list(planes)
+    text = "Alert level one at Westchester County Airport, a Cirrus with a gear problem"
+    tx = {"id": "a1", "channel": "Fire/EMS 15", "talkgroup": 307, "start": now - 20, "end": now - 16, "text": text}
+    cad.comms.record(dict(tx, source="Fire/EMS 15", status="done"))
+    cad._airport_radio(tx)
+    pid = cad.airport_alerts.state()["open"][0]["id"]
+    cad.alert_aircraft.tick(planes, cad.clock())
+    pg = page(browser, site)
+    pg.evaluate("location.hash = '#intel'")
+    row = pg.locator("#il-rows tr, #intel-view tbody tr").filter(has_text="2 aircraft fit: pick one")
+    row.first.wait_for()
+    assert "Aircraft not identified" in row.first.inner_text()
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_selector("#pi-aircraft:not([hidden])")
+    cands = pg.locator("#pi-aircraft .pi-cand")
+    assert cands.count() == 2 and cands.first.inner_text().startswith("N123SA")
+    flying(ly, HX1, now - 15, now, lat0=ARP[0] - 3 * NM_LAT - 0.0012, dlat=0.0004)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cands.first.locator("button").click()                            # the same pick route as the card's
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('picked')")
+    cad.alert_aircraft.tick(planes, cad.clock())
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Live')")
+    pg.wait_for_selector("#pi-mapbox:not([hidden])")
+    pg.wait_for_timeout(800)
+    shot(pg, "alert-trail-more-info", ".pi-view")
+    pg.evaluate("location.hash = '#intel'")
+    row = pg.locator("#intel-view tbody tr").filter(has_text="N123SA")
+    row.first.wait_for()
+    assert "picked" in row.first.inner_text() and "Aircraft not identified" not in row.first.inner_text()
+    pg.wait_for_selector("#il-map canvas")
+    pg.wait_for_timeout(1000)
+    with pg.expect_response(lambda r: f"aircraft-trail?id=-{pid}" in r.url) as got:
+        row.first.locator("td").first.click()
+    t = got.value.json()
+    assert t["state"] == "live" and t["hex"] == HX1 and len(t["trails"][0]["pts"]) >= 2
+    pg.wait_for_timeout(800)
+    shot(pg, "alert-trail-intel-page")
+    assert not pg.errors, pg.errors
+
+
+def test_a_landed_probable_ones_trail_is_there_and_says_not_confirmed(site, browser):  # noqa: F811
+    now = time.time()
+    cad = site.cad
+    cad.comms.context_broadcast = True
+    planes = [pic(HX1, "N123SA", "arriving", -3.0, pos_at=now, type="SR22")]
+    ly = FakeLayer()
+    cad.aircraft_layer, cad.airport_watch.aircraft = ly, lambda: list(planes)
+    text = "Alert level one at Westchester County Airport, a Cirrus with a gear problem"
+    tx = {"id": "a1", "channel": "Fire/EMS 15", "talkgroup": 307, "start": now - 20, "end": now - 16, "text": text}
+    cad.comms.record(dict(tx, source="Fire/EMS 15", status="done"))
+    cad._airport_radio(tx)
+    pid = cad.airport_alerts.state()["open"][0]["id"]
+    flying(ly, HX1, now - 15, now, lat0=ARP[0] - 3 * NM_LAT - 0.006, dlat=0.002)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cad.alert_aircraft.tick(planes, cad.clock())
+    planes[0] = pic(HX1, "N123SA", "ground", -0.3, pos_at=now, type="SR22", alt="ground", gs=15)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cad.alert_aircraft.tick(planes, cad.clock())
+    pg = page(browser, site)
+    pg.evaluate("location.hash = '#intel'")
+    row = pg.locator("#intel-view tbody tr").filter(has_text="Probable aircraft N123SA (SR22) · landed · not confirmed")
+    row.first.wait_for()
+    pg.wait_for_selector("#il-map canvas")
+    pg.wait_for_timeout(1000)
+    with pg.expect_response(lambda r: f"aircraft-trail?id=-{pid}" in r.url) as got:
+        row.first.locator("td").first.click()
+    t = got.value.json()
+    assert t["note"] == "Not confirmed" and t["live"] is None and len(t["trails"][0]["pts"]) >= 2
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Not confirmed')")
+    sec = pg.locator("#pi-aircraft")
+    assert "landed · not confirmed" in sec.inner_text() and sec.locator(".pi-cand button").count() == 1
+    pg.wait_for_selector("#pi-mapbox:not([hidden])")
+    pg.wait_for_timeout(800)
+    shot(pg, "alert-trail-not-confirmed", ".pi-view")
+    assert not pg.errors, pg.errors
+
+
+# the features of the last trail drawn on More info's map
+WATCH = """(() => {
+  const get = maplibregl.Map.prototype.getSource;
+  maplibregl.Map.prototype.getSource = function (id) {
+    const s = get.call(this, id);
+    if (id === "pi-trail" && s && !s.watched) {
+      const set = s.setData.bind(s);
+      s.watched = true;
+      s.setData = (d) => { window.trailDrawn = d.features.length; return set(d); };
+    }
+    return s;
+  };
+})()"""
+
+
+def followed_alert(site):  # noqa: F811
+    """An alert level with its aircraft heard by tail, flying; -> (cad, its id, the planes, the layer)."""
+    now = time.time()
+    cad = site.cad
+    cad.comms.context_broadcast = True
+    planes = [pic(HX1, "N123SA", "arriving", -3.0, pos_at=now, type="SR22")]
+    ly = FakeLayer()
+    cad.aircraft_layer, cad.airport_watch.aircraft = ly, lambda: list(planes)
+    text = "Alert level one at Westchester County Airport, November one two three sierra alpha"
+    tx = {"id": "a1", "channel": "Fire/EMS 15", "talkgroup": 307, "start": now - 20, "end": now - 16, "text": text}
+    cad.comms.record(dict(tx, source="Fire/EMS 15", status="done"))
+    cad._airport_radio(tx)
+    pid = cad.airport_alerts.state()["open"][0]["id"]
+    flying(ly, HX1, now - 15, now, lat0=ARP[0] - 3 * NM_LAT - 0.006, dlat=0.002)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cad.alert_aircraft.tick(planes, cad.clock())
+    return cad, pid, planes, ly
+
+
+def live_more_info(pg, pid):
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Live')")
+    pg.wait_for_selector("#pi-mapbox:not([hidden])")
+
+
+def test_back_on_the_page_it_reads_again_and_nothing_says_live_before(site, browser):  # noqa: F811
+    cad, pid, _planes, _ly = followed_alert(site)
+    pg = page(browser, site)
+    live_more_info(pg, pid)
+    pg.evaluate("location.hash = '#intel'")
+    pg.wait_for_selector("#prealert-view", state="hidden")
+    held = []
+    pg.route("**/api/cad/prealerts/**", lambda route: held.append(route))             # the answer not in yet
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_selector("#prealert-view:not([hidden])")
+    pg.wait_for_timeout(500)
+    assert "Live" not in pg.locator("#prealert-view").inner_text()
+    assert not pg.locator("#pi-mapbox").is_visible()
+    pg.unroute("**/api/cad/prealerts/**")
+    with pg.expect_response(lambda r: "aircraft-trail" in r.url):                      # its trail is read again
+        for r in held:
+            r.continue_()
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Live')")
+    with pg.expect_response(lambda r: "aircraft-trail" in r.url):                      # ... and followed on
+        pass
+    assert not pg.errors, pg.errors
+
+
+def test_a_rejected_aircrafts_frozen_trail_leaves_the_map(site, browser):  # noqa: F811
+    cad, pid, planes, ly = followed_alert(site)
+    ly.now[HX1] = {**ly.now[HX1], "alt": "ground", "gs": 10}
+    planes[0] = {**planes[0], "alt": "ground", "gs": 10, "phase": "ground", "dist": 0.3}
+    cad.alert_aircraft.tick(planes, cad.clock())
+    assert cad.airport_alerts.trail(pid)["state"] == "landed"
+    pg = page(browser, site)
+    pg.evaluate(WATCH)
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_function("window.trailDrawn === 1")
+    cad.alert_aircraft.pick(pid, {"hex": HX1, "reject": True})
+    pg.locator("#prealert-view").get_by_role("button", name="Refresh").click()       # the open page reads it again
+    pg.wait_for_function("window.trailDrawn === 0")
+    pg.reload()
+    pg.wait_for_selector("#pi-aircraft:not([hidden])")
+    pg.evaluate(WATCH)
+    pg.wait_for_timeout(1000)
+    assert "N123SA · SR22" not in pg.locator("#pi-aircraft").inner_text()
+    assert pg.evaluate("window.trailDrawn || 0") == 0
+    assert not pg.errors, pg.errors
+
+
+def test_the_same_aircraft_again_is_followed_on_the_open_page(site, browser):  # noqa: F811
+    cad, pid, planes, _ly = followed_alert(site)
+    pg = page(browser, site)
+    live_more_info(pg, pid)
+    cad.airport_alerts.set_data(pid, {"aircraft": [], "candidates": []})
+    cad.alert_aircraft.tick(planes, cad.clock())
+    assert cad.airport_alerts.trail(pid)["state"] == "ended"
+    refresh = pg.locator("#prealert-view").get_by_role("button", name="Refresh")
+    refresh.click()
+    pg.wait_for_function("!document.querySelector('#pi-aircraft').textContent.includes('Live')")
+    cad.alert_aircraft.pick(pid, {"hex": HX1})                        # before the next picture
+    refresh.click()
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Live')")
+    for _ in range(2):                                                # it keeps reading
+        with pg.expect_response(lambda r: "aircraft-trail" in r.url, timeout=8000):
+            pass
     assert not pg.errors, pg.errors

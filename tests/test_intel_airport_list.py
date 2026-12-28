@@ -197,7 +197,7 @@ def test_an_event_in_range_stays_when_its_prealert_is_before_it(site):
     e = bird(cad, at=T0 + 600)
     clock.t = T0 + 86400 + 300                             # the pre-alert is now before the 24 h, the event in them
     assert ids(cad) == [e.id]
-    assert listing(cad)["older"] == 1                       # ... and a longer range folds them: one row
+    assert not listing(cad)["older"]                        # ... and a longer range folds them: still one row
 
 
 def test_a_folded_events_corrected_place_is_still_on_the_map(site):

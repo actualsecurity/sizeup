@@ -49,7 +49,14 @@ window.PrealertInfo = (() => {
       if (st.data) follow(st.data);               // a failed re-read is tried again
     }
   }
-  function close() { st.seq++; stopPoll(); stopFollow(); }
+  // left: nothing of it is kept, so on return all is read again and nothing says "Live" before a fresh answer
+  function close() {
+    st.seq++; st.visit = (st.visit || 0) + 1; stopPoll(); stopFollow();
+    st.key = ""; st.data = null;
+    if (st.spot) st.spot.set(null);
+    show($("#pi-mapbox"), false);
+    clear();
+  }
   // the radio after an airport pre-alert: read again while more may come and the page is on screen
   const FOLLOW_MS = 15000, HEAD = 20;
   function stopFollow() { if (st.follow) { clearTimeout(st.follow); st.follow = 0; } }
@@ -310,7 +317,8 @@ window.PrealertInfo = (() => {
         kids.push(row);
       }
     } else kids.push(none(calls.empty));
-    const ac = n.aircraft || { items: [] };
+    // (an alert's followed aircraft is in its Aircraft section, live or said to be lost: never also an older fix here)
+    const ac = (d.aircraft && d.aircraft.follow ? null : n.aircraft) || { items: [] };
     if (ac.items.length) {
       const h = el("h4", "pi-sub", "Aircraft");
       h.title = ac.note || "";
@@ -320,7 +328,7 @@ window.PrealertInfo = (() => {
           x.dist !== undefined && x.dist !== null ? `${x.dist} NM` : "", x.phase, x.found === "pick" ? "picked" : x.found ? x.status : "", x.pos_at ? `fix ${tm(x.pos_at)}` : (x.hex ? "" : "heard, not on ADS-B")];
         kids.push(el("div", "pi-acft small", parts.filter(Boolean).join(" · ")));
       }
-    } else if (d.event.kind === "airport") kids.push(none(ac.empty));
+    } else if (d.event.kind === "airport" && ac.empty) kids.push(none(ac.empty));
     return kids;
   }
   // an airport event's aircraft (context_bundle _air; sizeup/intel/airport.py, airtrail.py): where it was when the call
@@ -335,12 +343,13 @@ window.PrealertInfo = (() => {
   function candLine(c) {
     return [c.callsign || c.hex, c.type, c.phase ? `${c.phase}${c.rwy ? ` ${c.rwy}` : ""}` : "",
       typeof c.dist === "number" ? `${c.dist} NM` : "", typeof c.alt === "number" ? `${c.alt.toLocaleString()} ft` : c.alt === "ground" ? "GND" : "",
-      typeof c.match === "number" ? `match ${pct(c.match)}` : ""].filter(Boolean).join(" · ");
+      typeof c.match === "number" ? `match ${pct(c.match)}` : "", c.note || ""].filter(Boolean).join(" · ");
   }
-  async function pickAircraft(id, hex, btn) {
+  async function pickAircraft(ev, hex, btn) {
     btn.disabled = true;
     try {
-      await api("POST", `/api/cad/intel/${id}/aircraft`, { hex });
+      if (ev.kind === "airport") await api("POST", `/api/cad/airport-alert/${ev.id}/aircraft`, { hex, operator: typeof operator === "function" ? operator() : "" });
+      else await api("POST", `/api/cad/intel/${ev.id}/aircraft`, { hex });
       reload();
     } catch (e) {
       btn.disabled = false;
@@ -354,11 +363,15 @@ window.PrealertInfo = (() => {
       const li = el("li", "pi-cand small");
       const t = el("span", "", candLine(c));
       t.title = [c.worked ? "Worked on this frequency around then" : "", c.fix ? `Then: ${fixLine(c.fix)}` : ""].filter(Boolean).join("\n");
-      const b = el("button", "mini", "Pick");
-      b.type = "button";
-      b.title = "This is the aircraft: attach it and its trail";
-      b.addEventListener("click", () => pickAircraft(d.event.id, c.hex, b));
-      li.append(t, " ", b);
+      li.append(t);
+      // an alert's: while it is followed, by who may on its card
+      if (!d.aircraft.follow || (d.aircraft.pick && (typeof canDo !== "function" || canDo("dispatch")))) {
+        const b = el("button", "mini", "Pick");
+        b.type = "button";
+        b.title = "This is the aircraft: attach it and its trail";
+        b.addEventListener("click", () => pickAircraft(d.event, c.hex, b));
+        li.append(" ", b);
+      }
       ol.append(li);
     }
     return ol;
@@ -366,20 +379,21 @@ window.PrealertInfo = (() => {
   function aircraftSec(d) {
     const a = d.aircraft;
     if (!a || !a.on) return [];
-    const tr = st.air && st.air.hex === a.hex ? TRAIL_STATE[st.air.state] || "" : "";
+    const tr = st.air && st.air.hex === (a.hex || a.trail_hex) ? st.air.note || TRAIL_STATE[st.air.state] || "" : "";
     const kids = [head("Aircraft", tr, "Where it was when the call came in; its path while it was in the area")];
     const others = (a.candidates || []).filter((c) => c.hex !== a.hex);
     if (a.unid) {
       const u = el("div", "pi-unid warn", "Aircraft not identified");
-      u.title = UNID_TIP;
+      u.title = a.follow ? "No one aircraft on ADS-B fits what was heard" : UNID_TIP;
       kids.push(u);
       if (a.line) kids.push(el("div", "pi-acft small", a.line));
-      kids.push(others.length ? candidates(d, others) : none("No aircraft near HPN then"));
+      if (others.length) kids.push(candidates(d, others));
+      else if (!a.follow || a.none) kids.push(none(a.none || "No aircraft near HPN then"));
       return kids;
     }
     kids.push(dl([
       ["Aircraft", a.line, a.status === "probable" ? a.why : ""],
-      ["Then", fixLine(a.fix), "Where it was when the call came in (ADS-B)"],
+      ["Then", fixLine(a.fix), a.recorded ? "Its recorded position, at the time shown (ADS-B)" : "Where it was when the call came in (ADS-B)"],
       ["Picked", a.picked ? [a.picked.by, tm(a.picked.at)].filter(Boolean).join(" · ") : "", "Picked by a person from the aircraft near HPN then"],
     ]));
     if ((a.status === "probable" || a.picked) && others.length) {
@@ -421,7 +435,7 @@ window.PrealertInfo = (() => {
   const DATA = { "pi-after": (d) => d.radio && [d.radio.items, d.radio.following, d.radio.moved, d.radio.ended], "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => [d.before_after, d.siblings],
                  "pi-site": (d) => d.site_history, "pi-place": (d) => d.place,
                  "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome,
-                 "pi-aircraft": (d) => [d.aircraft, st.air && st.air.state] };
+                 "pi-aircraft": (d) => [d.aircraft, st.air && st.air.state, st.air && st.air.note] };
 
   // ---- the page ----------------------------------------------------------------------------------------------------
   function render(d) {
@@ -481,7 +495,8 @@ window.PrealertInfo = (() => {
     for (const a of d.place.alts || []) if (a.lat !== undefined && a.lat !== null) pt(a.lon, a.lat, "alt");
     const c = d.place.corrected;                      // a note's picked place: its own mark
     if (c && c.lat !== null && c.lat !== undefined) pt(c.lon, c.lat, "fix");
-    for (const x of (d.now.aircraft || {}).items || []) if (x.lat !== undefined && x.lat !== null) pt(x.lon, x.lat, "acft");
+    // (an alert's followed aircraft has its trail and its live mark: never also where it was last written)
+    for (const x of (d.aircraft && d.aircraft.follow ? {} : d.now.aircraft || {}).items || []) if (x.lat !== undefined && x.lat !== null) pt(x.lon, x.lat, "acft");
     for (const i of [d.outcome.incident, d.outcome.near_incident, ...((d.now.calls || {}).items || [])]) {
       if (i && i.lat !== null && i.lat !== undefined) pt(i.lon, i.lat, "inc", { id: i.id });
     }
@@ -501,12 +516,17 @@ window.PrealertInfo = (() => {
   function stopPoll() { if (st.poll) { clearTimeout(st.poll); st.poll = 0; } }
   function trailRead(d) {
     const a = d.aircraft;
-    if (d.event.kind !== "intel" || !a || !a.on || !a.hex) return;
-    const want = `${st.key}:${a.hex}`;
+    const id = d.event.kind === "intel" ? d.event.id : a && a.follow ? -d.event.id : 0;     // (< 0: an alert's trail)
+    const hex = a && a.on && (a.hex || a.trail_hex);       // (trail_hex: an alert's, not confirmed)
+    if (!id || !hex) {
+      if (st.trailKey) { st.trailKey = ""; st.air = null; st.trails = []; stopPoll(); }     // (its aircraft taken back)
+      return;
+    }
+    const want = `${st.visit || 0}:${st.key}:${hex}:${a.hex ? "" : "unconfirmed"}`;
     if (st.trailKey === want) return;
     st.trailKey = want;
     stopPoll();
-    pollTrail(d.event.id, st.key, want);
+    pollTrail(id, st.key, want);
   }
   function pollTrail(id, key, want) {
     api("GET", `/api/cad/intel/aircraft-trail?id=${id}`).then((t) => {

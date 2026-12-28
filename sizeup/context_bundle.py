@@ -645,6 +645,18 @@ def _airport_aircraft(a: dict) -> dict:
             "unid": False, "candidates": [], "picked": None, "live": False, "squawk": a.get("kind") == "squawk"}
 
 
+def _alert_aircraft(cad, a: dict, now: float) -> dict:
+    """An alert level's aircraft as it is followed (#1463: sizeup/alert_aircraft.py card); any other pre-alert's, or
+    with that not read, as recorded."""
+    finder = getattr(cad, "alert_aircraft", None)
+    if finder is not None and (a.get("data") or {}).get("alert_level"):
+        try:
+            return finder.card(a, now)
+        except Exception as e:  # noqa: BLE001 - the page with what was recorded
+            cad.log(f"CAD: pre-alert aircraft: {type(e).__name__}")
+    return _airport_aircraft(a)
+
+
 def _pushed_at(a: dict) -> float | None:
     """When an airport pre-alert was pushed (airrows.py's rule): the alert level's own time, else when it was raised."""
     d = a.get("data") or {}
@@ -722,7 +734,7 @@ def _airport(cad, pid: int, admin: bool, may: str, now: float, windows: dict) ->
         "before_after": _window(cad, list(found.values()), window_s, evidence),
         "radio": _radio(cad, a, now),
         "intel_id": _twin(cad, a),
-        "aircraft": _airport_aircraft(a),
+        "aircraft": _alert_aircraft(cad, a, now),
         "place": {"point": point,
                   "label": loc.get("basis") or point["label"], "basis": loc.get("basis") or "", "phrases": d.get("phrases") or [],
                   "alts": [], "key": key, "nearby": {},
