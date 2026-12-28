@@ -910,6 +910,7 @@ function sMergeRow(d, e) {
   tr.dataset.ent = e.key;
   const others = (d.entities || []).filter((x) => x.key !== e.key);
   const sel = sSelect(others.map((x) => [x.key, x.name]), "", null, "Merge into");
+  Object.assign(sel.dataset, { key: `merge-${e.key}`, pick: "1" });
   const go = () => {
     const into = sEntOf(d, sel.value);
     if (!into) return;
@@ -979,6 +980,7 @@ function sMoveRow(d, e, p) {
   let what, value;
   if (S.toneMove.mode === "move") {
     const sel = sSelect((d.entities || []).filter((x) => x.key !== e.key).map((x) => [x.key, x.name]), "", null, "Move to");
+    Object.assign(sel.dataset, { key: `move-${p.id}`, pick: "1" });
     what = sel;
     value = () => { const x = sEntOf(d, sel.value); return x ? { places: x.places, service: x.service } : null; };
   } else {
@@ -1386,6 +1388,7 @@ function sFlow() {
   const f = el("form", "row s-add");
   if (free.length) {
     const pick = sSelect(free.map((x) => [x.code, x.name]), free[0].code, null, "Status");
+    Object.assign(pick.dataset, { key: "flow-add", pick: "1" });
     const add = el("button", "primary", "Add");
     add.type = "submit";
     f.append(el("span", "dim small", "Steps for"), pick, add);
@@ -2960,8 +2963,15 @@ function sCompanyRigs(p, co, send) {
   head.title = "A member's unit is the first of these that is not out of service";
   const key = (rig, what) => `rig-${co.id}-${rig}-${what}`;
   const act = async (action, rig, what, body = {}) => {
-    if (!await send({ action, id: co.id, rig, ...body })) return;
+    let moved = false;          // the person went on while it was being saved: their focus stays where they put it
+    const went = () => { moved = true; };
+    for (const ev of ["keydown", "pointerdown", "focusin"]) document.addEventListener(ev, went, true);
+    const ok = await send({ action, id: co.id, rig, ...body }).finally(() => {
+      for (const ev of ["keydown", "pointerdown", "focusin"]) document.removeEventListener(ev, went, true);
+    });
+    if (!ok) return;
     sRender(true, true);        // (now, also with the focus still in a select, which would put the redraw off)
+    if (moved) return;
     // (the same button, else another of that rig's, else the list's "Add rig")
     for (const k of [...[what, "up", "down", "remove"].map((w) => key(rig, w)), key("", "add")]) {
       const n = $("#s-users").querySelector(`[data-key="${k}"]`);

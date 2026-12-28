@@ -1152,6 +1152,7 @@ function selectIncident(id) {
   show($("#close-form"), false);
   show($("#upgrade-form"), false);
   show($("#r-preview-box"), false);
+  cad.previewSeq = (cad.previewSeq || 0) + 1;          // (a preview still on its way was the other call's)
   cad.boxDispatch = null;             // (a voice still waited for plays all the same: syncVoice)
   $("#r-full").checked = false;
   flash($("#r-error"));
@@ -3096,6 +3097,12 @@ function showSent(title, r) {
   if (pending) cad.voiceWaits.set(r.dispatch_id, { at: Date.now(), seen: false });
   syncVoice();
 }
+// One sent for a call no longer open: a toast, the box left to the call that is; its voice still plays (syncVoice).
+function sentElsewhere(inc, title, r) {
+  UI.toast(`${incTitle(inc)}: ${title}`, "ok");
+  if (r.audio === "pending") cad.voiceWaits.set(r.dispatch_id, { at: Date.now(), seen: false });
+  else if (r.audio_url) voicePlay(r.dispatch_id, r.audio_url, r.audio_note);
+}
 // A preview: its text at once, then its audio (a second, slower call: the voice is rendered for it). A later
 // preview or dispatch takes the box: this one's audio is dropped.
 async function showPreviewThenAudio(title, path, body) {
@@ -3126,12 +3133,13 @@ async function preview() {
   if (!inc || !handDispatch()) return;
   const ids = checkedIds();
   if (!ids.length) return flash($("#r-error"), "Tick a unit");
+  const sent = sentFrom(inc);
   await busy($("#r-preview"), "Rendering", async () => {
     try {
       await showPreviewThenAudio((r) => `Preview${r.kind === "add_on" ? " add-on" : ""}: not logged`,
         `/api/cad/incident/${inc.id}/preview`, { unit_ids: ids, full: $("#r-full").checked, remarks: $("#r-remarks").value });
     } catch (e) {
-      flash($("#r-error"), e.message);
+      sent.refused($("#r-error"), e.message);
     }
   });
 }
@@ -3150,18 +3158,21 @@ async function dispatch() {
   if (!op) return;
   const ids = checkedIds();
   if (!ids.length) return flash($("#r-error"), "Tick a unit");
+  const sent = sentFrom(inc);
   await busy($("#r-dispatch"), "Dispatching", async () => {
     try {
       const r = await api("POST", `/api/cad/incident/${inc.id}/dispatch`,
         { unit_ids: ids, operator: op, channel: $("#r-channel").value, full: $("#r-full").checked, remarks: $("#r-remarks").value });
       const how = r.transmitted ? `transmitted on ${chName({ channel: r.channel })}` : "logged, not transmitted";
-      showSent(`${r.kind === "add-on" ? "Add-on" : "Dispatch"} #${r.dispatch_id}: ${how}`
-        + (r.moved.length ? `. Moved ${r.moved.join(", ")}` : ""), r);
+      const said = `${r.kind === "add-on" ? "Add-on" : "Dispatch"} #${r.dispatch_id}: ${how}`
+        + (r.moved.length ? `. Moved ${r.moved.join(", ")}` : "");
+      if (!sent.here()) return void sentElsewhere(inc, said, r);
+      showSent(said, r);
       $("#r-full").checked = false;
       if (cad.rec) cad.rec.byFull = null;
-      setTimeout(() => recommend(), 300);
+      setTimeout(() => { if (sent.here()) recommend(); }, 300);
     } catch (e) {
-      flash($("#r-error"), e.message);
+      sent.refused($("#r-error"), e.message);
       handRefused(e.message);
     }
   });
@@ -3184,19 +3195,21 @@ async function upgrade(e, previewOnly) {
     body.channel = $("#r-channel").value;
   } else body.preview = true;
   const b = previewOnly ? $("#u-preview") : $("#u-send");
+  const sent = sentFrom(inc, "upgrade");
   await busy(b, previewOnly ? "Rendering" : "Sending", async () => {
     try {
       if (previewOnly) await showPreviewThenAudio(() => "Preview upgrade: not logged", `/api/cad/incident/${inc.id}/upgrade`, body);
       else {
         const r = await api("POST", `/api/cad/incident/${inc.id}/upgrade`, body);
         const how = r.transmitted ? `transmitted on ${chName({ channel: r.channel })}` : "logged, not transmitted";
+        if (!sent.here()) return void sentElsewhere(inc, `Upgrade #${r.dispatch_id}: ${how}`, r);
         showSent(`Upgrade #${r.dispatch_id}: ${how}`, r);
         $("#upgrade-form").reset();
         show($("#upgrade-form"), false);
-        setTimeout(() => recommend(), 300);
+        setTimeout(() => { if (sent.here()) recommend(); }, 300);
       }
     } catch (err) {
-      flash($("#u-error"), err.message);
+      sent.refused($("#u-error"), err.message);
       handRefused(err.message);
     }
   });
@@ -3479,25 +3492,41 @@ async function attach() {
   const inc = selected(), id = Number($("#a-unit").value);
   flash($("#a-error"));
   if (!inc || !id) return flash($("#a-error"), "Pick a unit");
+  const sent = sentFrom(inc);
   try {
     await api("POST", `/api/cad/incident/${inc.id}/attach`, { unit_ids: [id], operator: operator() });
-    $("#a-unit").value = "";
+    if (sent.here() && Number($("#a-unit").value) === id) $("#a-unit").value = "";
   } catch (e) {
-    flash($("#a-error"), e.message);
+    sent.refused($("#a-error"), e.message);
   }
 }
 
 // ---- incident actions --------------------------------------------------------------------
 
-async function act(action, body = {}, errNode = null) {
+// A save answers late: its form may by then be another call's, or opened anew with other words. Taken at the press,
+// asked at the answer. here(): the call is still the one open (and `form`, if named, not opened since). refused():
+// on its own line while that is on screen, else a toast naming the call it was.
+const formOpenings = {};
+function formOpened(form) { formOpenings[form] = (formOpenings[form] || 0) + 1; }
+function sentFrom(inc, form = "") {
+  const n = formOpenings[form] || 0;
+  const here = () => cad.mode === "view" && cad.sel === inc.id && (formOpenings[form] || 0) === n;
+  return { here, refused(node, msg) {
+    if (here() && node && node.getClientRects().length) flash(node, msg);
+    else UI.toast(`${incTitle(inc)}${inc.address ? `, ${inc.address}` : ""}: ${msg}`, "err");
+  } };
+}
+
+async function act(action, body = {}, errNode = null, sent = null) {
   const inc = selected();
   if (!inc) return null;
+  sent = sent || sentFrom(inc);
   try {
     const r = await api("POST", `/api/cad/incident/${inc.id}/${action}`, { operator: operator(), ...body });
-    if (action === "accept") setTimeout(() => recommend(), 300);
+    if (action === "accept") setTimeout(() => { if (sent.here()) recommend(); }, 300);
     return r;
   } catch (e) {
-    if (errNode) flash(errNode, e.message); else UI.toast(e.message, "err");
+    sent.refused(errNode, e.message);
     return null;
   }
 }
@@ -3507,10 +3536,13 @@ async function closeIncident(e) {
   flash($("#c-error"));
   const d = $("#c-disp").value;
   if (!d) return flash($("#c-error"), "Pick a disposition");
-  const ok = window.Notif ? await Notif.confirmClose(selected()) : {};   // hydrants still OOS on it: asked first
-  if (!ok) return;
-  const r = await act("close", { disposition: d, ...ok }, $("#c-error"));
-  if (r) { $("#c-disp").value = ""; show($("#close-form"), false); }
+  const inc = selected();
+  if (!inc) return;
+  const sent = sentFrom(inc, "close");
+  const ok = window.Notif ? await Notif.confirmClose(inc) : {};   // hydrants still OOS on it: asked first
+  if (!ok || !sent.here()) return;
+  const r = await act("close", { disposition: d, ...ok }, $("#c-error"), sent);
+  if (r && sent.here()) { $("#c-disp").value = ""; show($("#close-form"), false); }
 }
 
 // A unit that cleared a call that's still open goes back to it (responding, then on location).
@@ -3671,6 +3703,7 @@ function openAddUnit() {
   const inc = selected();
   if (!inc) return;
   addUnit.iid = inc.id;
+  formOpened("add-unit");
   show($("#o-form"), true);
   show($("#o-open"), false);
   flash($("#o-error"));
@@ -3815,9 +3848,15 @@ async function submitAddUnit(status) {
     ? `${away[0].name} is on ${away[0].incident_number || "another call"}. Move it here?`
     : `${away.map((u) => `${u.name} is on ${u.incident_number || "another call"}`).join(", ")}. Move them here?`,
   { ok: "Move", danger: false })) return;
+  const sent = sentFrom(inc, "add-unit");
   try {
     const r = await api("POST", `/api/cad/incident/${inc.id}/attach`, { unit_ids: take.map((u) => u.id), status, operator: op });
     if (r.moved && r.moved.length) UI.toast(`Moved ${r.moved.join(", ")}`, "info");
+    if (!sent.here()) {
+      const not = unknown.length ? [`Not found: ${unknown.join(", ")}`] : [];
+      UI.toast(`${incTitle(inc)}: ${[`Added ${take.map((u) => u.name).join(", ")}`, ...not, ...notes].join(". ")}`, "info");
+      return;
+    }
     if (unknown.length) {                         // the rest stay in the box, to fix: the note says so
       $("#o-unit").value = unknown.join(" ");
       renderAddPreview();
@@ -3828,7 +3867,7 @@ async function submitAddUnit(status) {
     closeAddUnit();
     if (notes.length) UI.toast(`Added ${take.map((u) => u.name).join(", ")}. ${notes.join(". ")}`, "info");
   } catch (e) {
-    flash(err, e.message);
+    sent.refused(err, e.message);
   }
 }
 
@@ -4050,6 +4089,7 @@ function openNew() {
   cad.mode = "new";
   cad.sel = null;
   cad.rec = null;
+  formOpened("new");
   $("#new-form").reset();
   newAddr.set("", null);
   qualSelect($("#f-qual"), "");
@@ -4090,11 +4130,13 @@ async function createIncident(e) {
   if (!body.type) { $("#f-type").focus(); return flash($("#f-error"), "Pick a type"); }
   if (createIncident.busy) return;
   createIncident.busy = true;
+  const n = formOpenings.new, here = () => cad.mode === "new" && formOpenings.new === n;
   try {
     const inc = await api("POST", "/api/cad/incident", body);
-    selectIncident(inc.id);
+    if (here()) selectIncident(inc.id); else UI.toast(`${incTitle(inc)} created${inc.address ? `, ${inc.address}` : ""}`, "ok");
   } catch (err) {
-    flash($("#f-error"), err.message);
+    if (here()) flash($("#f-error"), err.message);
+    else UI.toast(`New call${body.address ? ` at ${body.address}` : ""} not created: ${err.message}`, "err");
   } finally {
     createIncident.busy = false;
   }
@@ -4142,6 +4184,7 @@ function openEdit() {
   show($("#e-quiet-w"), !closed);
   show($("#e-closed"), closed);
   flash($("#e-error"));
+  formOpened("edit");
   show($("#edit-form"), true);
 }
 
@@ -4164,16 +4207,19 @@ async function saveEdit(e) {
     body.location_qualifier = $("#e-qual").value;      // with the address (another address without one: it goes)
     Object.assign(body, editAddr.geo());
   }
+  const sent = sentFrom(inc, "edit");
   try {
     await api("POST", `/api/cad/incident/${inc.id}`, body);
-    show($("#edit-form"), false);
+    if (sent.here()) show($("#edit-form"), false);
     if (inc.status === "closed" && cad.extra.has(inc.id)) {       // a closed one opened from Records: no push carries it
       cad.extra.set(inc.id, await api("GET", `/api/cad/incident/${inc.id}`));
       render();
     }
-    if (body.type !== inc.type || body.subtype !== inc.subtype || "emergency" in body) setTimeout(() => recommend(), 300);
+    if (body.type !== inc.type || body.subtype !== inc.subtype || "emergency" in body) {
+      setTimeout(() => { if (sent.here()) recommend(); }, 300);
+    }
   } catch (err) {
-    flash($("#e-error"), err.message);
+    sent.refused($("#e-error"), err.message);
   }
 }
 
@@ -4749,6 +4795,7 @@ $("#d-dismiss").addEventListener("click", () => {
 $("#d-close").addEventListener("click", () => {
   const f = $("#close-form");
   show(f, f.hidden);
+  if (!f.hidden) formOpened("close");
   flash($("#c-error"));
   if (!f.hidden) $("#c-disp").focus();
 });
@@ -4792,6 +4839,7 @@ $("#r-add-btn").addEventListener("click", () => {
 $("#u-open").addEventListener("click", () => {
   const f = $("#upgrade-form");
   show(f, f.hidden);
+  if (!f.hidden) formOpened("upgrade");
   flash($("#u-error"));
   if (!f.hidden) $("#u-info").focus();
 });
@@ -4818,14 +4866,16 @@ $("#note-form").addEventListener("submit", async (e) => {
   if (!inc || !input.value.trim()) return;
   $("#d-cmts-list")._follow = true;                // your own comment: to the newest, wherever the box was (before the
   try {                                            // answer: the state push with it may come first)
-    const units = noteUnits(input.value), places = notePlaces(input.value);
+    const units = noteUnits(input.value), places = notePlaces(input.value), typed = input.value;
     await api("POST", `/api/cad/incident/${inc.id}/note`, Object.assign({ text: input.value.trim(), operator: operator() },
                                                                        units.length ? { units } : {}, places.length ? { places } : {}));
-    input.value = "";
-    clearNoteTags();
+    if (input.value === typed) {       // (not what was typed since, here or on the call opened meanwhile)
+      input.value = "";
+      clearNoteTags();
+    }
     if (cad.extra.has(inc.id)) { cad.extra.set(inc.id, await api("GET", `/api/cad/incident/${inc.id}`)); render(); }
   } catch (err) {
-    UI.toast(err.message, "err");
+    sentFrom(inc).refused(null, err.message);
   }
 });
 $("#note-text").addEventListener("input", () => { syncNoteTags(); suggestNote(); });

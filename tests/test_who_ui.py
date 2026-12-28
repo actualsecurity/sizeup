@@ -217,6 +217,28 @@ def test_a_rig_picked_outlives_the_last_saves_redraw(browser, site):  # noqa: F8
     pg.context.close()
 
 
+def test_a_rig_saved_late_leaves_the_focus_where_the_person_put_it(browser, site):  # noqa: F811
+    for code in ("E99", "E98"):
+        post(site.cad, "units", action="add", code=code, unit={"kind": "engine"})
+    titled(site)
+    pg = open_page(browser, site, email=CASEY, path="/cad#settings/app/users/titles")
+    add = pg.get_by_label("Example Engine Co.: add rig")
+    held = []
+    pg.route("**/api/cad/settings/profiles", lambda r: held.append((r, r.fetch())))
+    add.select_option("E98")
+    pg.get_by_role("button", name="Add rig to Example Engine Co.").click()
+    pg.wait_for_selector(".s-co-rigs .s-co-rig:text-is('E98')")
+    add.focus()                                             # on to the next one while the first is being saved
+    pg.evaluate("window.before = document.querySelector('.s-co-rigs')")
+    route, answer = held.pop()
+    route.fulfill(response=answer)
+    pg.wait_for_function("document.querySelector('.s-co-rigs') !== window.before")
+    pg.wait_for_timeout(200)
+    assert pg.evaluate("document.activeElement.getAttribute('aria-label')") == "Example Engine Co.: add rig"
+    assert pg.errors == []
+    pg.context.close()
+
+
 def rigs_stored(site, cid):  # noqa: F811
     return next(c for c in site.cad.settings.profile_lists()["companies"] if c["id"] == cid)["rigs"]
 
