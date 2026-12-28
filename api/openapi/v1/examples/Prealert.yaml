@@ -1,0 +1,13 @@
+id: aircraft:12
+source: airport
+kind: alert_level
+source_name: 60 Control
+title: HPN Alert 1 · standby
+about: Citation · flaps · 5 mi final RWY 16
+at: 1767225000.0
+status: ended
+ended_at: 1767225660.0
+end_code: landed
+end_text: Aircraft landed
+incident_id: null
+rev: 7a1b2c3d4e5f6071

@@ -1,0 +1,58 @@
+description: >
+  One pre-alert with what was heard and seen: the fields of its row (Prealert, whose `rev` this one's is not) and the
+  rest. It never says who dismissed or accepted it, and has no note, comment or caller.
+allOf:
+  - $ref: ./Prealert.yaml
+  - type: object
+    required: [facts, place, aircraft_words, transmissions, server_time]
+    properties:
+      facts:
+        type: array
+        description: What is known, in order, to show as label and text.
+        items:
+          type: object
+          required: [label, text]
+          properties:
+            label: {type: string}
+            text: {type: string}
+      place:
+        description: Where, as far as heard; null when nothing was.
+        oneOf:
+          - $ref: ./PrealertPlace.yaml
+          - type: "null"
+      aircraft_words:
+        type: array
+        description: >
+          The aircraft it is about, in words, as last known; empty when none is. An `aircraft` object with a position and
+          the time of that position may be added beside it later: a client ignores it until it knows it.
+        items:
+          $ref: ./PrealertAircraft.yaml
+      transmissions:
+        type: array
+        description: >
+          What it was raised from and the radio after it: on the channel it was heard on, then on the one it moved to.
+          Oldest first. The audio is at /api/v1/clips/{id}/audio where `has_audio` is true.
+        items:
+          $ref: ./PrealertTransmission.yaml
+      following:
+        type: object
+        description: >
+          The channel its radio is followed on now, to open a live listen with (`channel_key`, GET /api/v1/listen). It may
+          go on for a few minutes after the end. Left out when no channel is followed.
+        required: [channel, since]
+        properties:
+          channel: {type: string, description: "To show."}
+          channel_key: {type: string, description: "As /api/v1/channels keys it. Left out while it is not known, or when the person may not hear it."}
+          since: {type: number, description: "Followed there since then, hub clock."}
+      moved:
+        type: object
+        description: Where its radio went from the channel it was heard on. Left out when it has not moved, or the hub does not say.
+        required: [channel, at, how]
+        properties:
+          channel: {type: string, description: "To show."}
+          at: {type: number}
+          channel_key: {type: string, description: "As following's."}
+          how: {type: string, description: "said: told on the radio to switch. event: the channel of the call it became. Clients must tolerate a value they do not know."}
+      radio_open: {type: boolean, description: "true: more radio may come, so read it again. Left out by a hub that does not say: read as the status being open."}
+      radio_capped: {type: boolean, description: "true: older transmissions after it were left out. Left out otherwise."}
+      server_time: {type: number}

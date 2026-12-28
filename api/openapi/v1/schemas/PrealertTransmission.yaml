@@ -1,0 +1,8 @@
+description: A transmission in a pre-alert's detail.
+allOf:
+  - $ref: ./RadioRow.yaml
+  - type: object
+    required: [evidence, phase]
+    properties:
+      evidence: {type: boolean, description: "true: one it was raised from, or that was added to it. false: it came after."}
+      phase: {type: string, description: "heard: on the channel it was heard on. moved: on the channel it was told to switch to. event: the radio of the call it became. Read an unknown value as heard."}
