@@ -176,7 +176,7 @@ def _notices(i: dict) -> dict:
     if i.get("notice") and (n := i.get("notice_info")):
         out["notice_info"] = {k: n[k] for k in ("what", "title", "until_at", "open_ended")}
     if i.get("place_notices"):
-        out["place_notices"] = [{**{k: n[k] for k in ("title", "until_at", "open_ended")},
+        out["place_notices"] = [{**{k: n[k] for k in ("title", "until_at", "open_ended", "why", "place") if k in n},
                                  "incident_id": sid(n["incident_id"])} for n in i["place_notices"]]
     return out
 
