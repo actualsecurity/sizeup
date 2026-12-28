@@ -1624,6 +1624,25 @@ class AutoDispatch:
 
     # -- one click: undo -------------------------------------------------------------------------------------------
 
+    def heard_responding(self, cards: set[int], name: str, uid: int) -> bool:
+        """Does the county's report have an en route time for this unit, or has the radio heard it say so?"""
+        for card in cards:
+            a = self._on_here(card, uid)
+            if a is not None and self.store.one(
+                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = 'enroute' AND who IN "
+                    "('talker', 'named') AND outcome != 'dismissed' AND heard_at >= ? AND "
+                    "(incident_id IS NULL OR incident_id = ?)", (uid, a["assigned_at"], card)):
+                return True
+            for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),
+                      *self.store.q("SELECT seen FROM auto_runs WHERE incident_id = ?", (card,))]:
+                seen = json.loads(r["seen"] or "{}")
+                units = [_key(n) for n in seen.get("units") or []]
+                times = {_key(n): v for n, v in (seen.get("unit_times") or {}).items()}
+                mine = times.get(_key(name)) or (seen.get("times") if units == [_key(name)] and not times else None)
+                if (mine or {}).get("responding") is not None:
+                    return True
+        return False
+
     def rig_step(self, iid: int, uid: int, t: float, person: str) -> bool:
         """A phone left with a rig as its radio keyed up (#1482): responding, as the radio's own word would make it, on
         a tracked call. While PCFD dispatches nothing is automatic: said once to the dispatcher. person: whose phone, so

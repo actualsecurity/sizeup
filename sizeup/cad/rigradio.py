@@ -7,7 +7,8 @@ import threading
 from .. import sourcekeys
 
 KEEP_S = 2.0
-BEFORE_S = 90.0          # a transmission this long before the first fix away counts (a crew says so, then rolls)
+BEFORE_S = 90.0          # a transmission this long before the last fix near counts (a crew says so, then rolls)
+NEAR_S = 120.0           # ... that fix at most this long before the first one away, else counted from the latter
 MARGIN_S = 30.0          # ... and this long after it: first guesses
 LEFT_WITHIN_S = 900.0    # a departure counts at most this long after the rig was put on the call
 
@@ -45,15 +46,17 @@ class KeyUps:
                 got = self._kept[key] = (now, made, rows)
         return got[1], got[2]
 
-    def at_departure(self, iid: int, assigned: float, unit: str, left: float) -> tuple[float | None, float | None]:
+    def at_departure(self, iid: int, assigned: float, unit: str, left: float,
+                     near_at: float | None = None) -> tuple[float | None, float | None]:
         """(seconds from the departure, the first fix away, to the unit's transmission at about that moment, or None;
         the same to its nearest transmission at any time, for the log)."""
         made, rows = self.call(iid, assigned)
         gaps = [start - left for start, u in rows if u == unit]
         near = min(gaps, key=abs) if gaps else None
+        since = left - near_at if near_at is not None and 0 <= left - near_at <= NEAR_S else 0.0
         if not made <= left <= assigned + LEFT_WITHIN_S:
             return None, near
-        hits = [g for g in gaps if -BEFORE_S <= g <= MARGIN_S]
+        hits = [g for g in gaps if -since - BEFORE_S <= g <= MARGIN_S]
         return (min(hits, key=abs) if hits else None), near
 
     def any(self, iid: int, assigned: float, unit: str) -> bool:

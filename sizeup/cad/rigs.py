@@ -135,17 +135,33 @@ class Departures:
         self.last_near: dict = {}      # ... the latest one near it
         self.away: dict = {}           # ... the first of a run away from it
         self.first_metres: dict = {}   # (time, metres) of that first one away
+        self.came: dict = {}           # (*who, pick, a fix away since the last arrival, when it arrived)
 
     def forget(self, key) -> None:
         for runs in (self.first, self.last_near, self.away, self.first_metres):
             runs.pop(key, None)
 
     def drop(self, whose) -> None:
-        for runs in (self.first, self.last_near, self.away):
+        for runs in (self.first, self.last_near, self.away, self.came):
             for key in [k for k, v in runs.items() if whose(v[:2])]:
                 del runs[key]
         for key in [k for k in self.first_metres if k not in self.away]:
             del self.first_metres[key]
+
+    def note(self, key, who: tuple, pick: float, pos: dict, houses: list) -> None:
+        """Has the phone come to the firehouse from away on this pick, and when (`rig_signs`)?"""
+        kept = self.came.get(key)
+        *_, gone, at = kept if kept is not None and kept[:3] == (*who, pick) else (False, None)
+        metres = _metres(pos, houses)
+        if metres - pos.get("accuracy", 0.0) > FOLLOW_AWAY_M:
+            gone = True
+        elif gone and metres <= FOLLOW_AT_M:
+            gone, at = False, pos["at"]
+        self.came[key] = (*who, pick, gone, at)
+
+    def arrived_at(self, key) -> float | None:
+        kept = self.came.get(key)
+        return None if kept is None else kept[4]
 
     @staticmethod
     def run(runs: dict, key, who: tuple, at: float, not_before: float) -> float | None:
@@ -177,7 +193,7 @@ class Departures:
             self.last_near[key] = (*who, at)
             self.away.pop(key, None)
             if metres <= FOLLOW_AT_M and gone:                  # back: it has not left
-                mark = {**{k: v for k, v in mark.items() if k != "left"}, "seen": at}
+                mark = {**{k: v for k, v in mark.items() if k not in ("left", "near")}, "seen": at}
             return mark, False
         left = self.run(self.away, key, who, at, not_before)
         if (begun := self.away.get(key)) and begun[2] == at:
@@ -186,7 +202,7 @@ class Departures:
             return mark, False
         near = self.last_near.get(key)
         if "left" not in mark and near and near[:2] == who and 0 <= left - near[2] <= FOLLOW_GAP_S:
-            mark = {**mark, "left": left}
+            mark = {**mark, "left": left, "near": near[2]}
         return mark, True
 
     def seen_now(self, key, who: tuple, at: float) -> None:
@@ -612,6 +628,8 @@ class Rigs:
         pick = self.choice.tied_station(unit) if self.choice is not None else None
         good = bool(pick and houses) and _metres(pos, houses) <= FOLLOW_AT_M and pos.get("accuracy", 0.0) <= GOOD_M
         gone = bool(houses) and _metres(pos, houses) > FOLLOW_AWAY_M
+        if pick and houses:
+            self._runs.note(unit, who, pick["acted_at"], pos, houses)
         if a is None or (pick and a["incident_id"] not in self.choice._family(pick["incident"])):
             if good:                                            # not on the call yet: only that it was there
                 self._early[unit] = (*who, pos["at"], pick["acted_at"])

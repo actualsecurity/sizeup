@@ -1912,10 +1912,13 @@ accurate to 50 m), from when sharing starts, or the phone's last known one sent 
 only, never served); or automatic duty already having them there (10.3, never anything typed).
 
 **About the moment.** The departure is the first fix away (more than 250 m, later than the wheels moving). A
-transmission counts when it starts from 90 s before it to 30 s after it (first guesses). A departure counts at most 15
+transmission counts when it starts from 90 s before the last fix near the firehouse (taken at most 2 minutes before the
+departure; else before the departure itself) to 30 s after the departure (first guesses). A departure counts at most 15
 minutes after the rig was put on the call, and not more than 3 minutes after its en route time. With no fix near the
 firehouse for 2 minutes before it, it counts only if the first fix away is within 1 km of the firehouse and the next is
 farther out: a phone found far off may be coming in. A transmission minutes later (on location) does not count.
+**Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
+transmission that would count, is not the rig by the radio. One there from its first fix is.
 
 **The transmission** is one logged to the unit (any radio the website gives it) on a county fire talkgroup or a
 fireground channel, not a dispatcher's and not a page, in a radio call **the rig opened** (`turn` 0, or none). The unit
@@ -1935,8 +1938,10 @@ never told it will be shown once it leaves.
 
 **Apart from "Responding with the rig"** (#1401): that tap stays as it is, with its own rules above.
 
-**Only their own "Not in the rig"** takes back the responding their phone gave, and not while another phone is in the
-rig; it marks nothing a person's, so the county and the radio go on.
+**"Not in the rig"** takes back the responding their own phone gave (when the last rider says no, whoever's it was),
+not while another phone is in the rig, and not once the county's report has an en route time for the unit or the radio
+has heard it responding; it marks nothing a person's, so the county and the radio go on. A status that failed to write
+is tried again for 3 minutes, and not after their "no".
 
 **Records** which signs there were and the seconds between the departure and the transmission, never a place, so the
 limits can be set from real calls.

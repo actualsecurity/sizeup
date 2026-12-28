@@ -72,6 +72,7 @@ def _to_edge(pos: dict, geometry: dict) -> float:
     return best
 
 
+RETRY_S = 180.0           # a status that failed to write is tried again this long
 ASK_WAIT_S = 30.0      # after leaving, before "In <rig>?": a transmission reaches the log only once transcribed
 
 
@@ -102,7 +103,7 @@ class Follow:
         self.radio = rigradio.KeyUps(cad)
         self._moving: dict = {}                        # key -> the first fix near a firehouse it never stood at
         self._logged: set = set()                      # (key, departure) already said in the log
-        self._retry: set = set()                       # status steps that failed: tried again at the next turn
+        self._retry: dict = {}                         # status steps that failed -> since: tried again for a while
         self._warned = False
         self.district = lambda: []                     # the district's boundaries
         # (person, unit id, call) -> why not: the app puts the rig on the call
@@ -520,7 +521,7 @@ class Follow:
             return mark
         return {**mark, "away_at": away[2]}
 
-    def by_radio(self, unit: str, mark: dict, a: dict) -> tuple[float | None, str]:
+    def by_radio(self, unit: str, mark: dict, a: dict, came: float | None) -> tuple[float | None, str]:
         """(seconds between the departure and the rig's transmission at about that moment, None: it doesn't count;
         which sign is missing)."""
         left = mark.get("left", mark.get("away_at"))
@@ -530,7 +531,11 @@ class Follow:
             return None, "left after the rig was on scene"
         if a["enroute_at"] is not None and left - a["enroute_at"] > rig.FOLLOW_WENT_OUT_S:
             return None, "left long after the rig"
-        got, near = self.radio.at_departure(a["incident_id"], a["assigned_at"], unit, left)
+        got, near = self.radio.at_departure(a["incident_id"], a["assigned_at"], unit, left, mark.get("near"))
+        # (came to the firehouse from away, after the rig had gone or keyed up: they missed it)
+        if got is not None and came is not None and (came > left + got or a["enroute_at"] is not None
+                                                     and came > a["enroute_at"]):
+            return None, "got to the firehouse after the rig"
         return got, "no transmission at that moment" + ("" if near is None else f" (nearest {near:+.0f} s)")
 
     def signs_of(self, key, mark: dict, who: tuple, runs, pos: dict, houses: list, unit: str, a: dict) -> tuple:
@@ -539,7 +544,7 @@ class Follow:
         place."""
         try:
             mark = self.departed(key, mark, who, runs, pos, houses)
-            radio, missing = self.by_radio(unit, mark, a)
+            radio, missing = self.by_radio(unit, mark, a, runs.arrived_at(key))
         except Exception as e:  # noqa: BLE001
             self._warn(e)
             return mark, None
@@ -560,9 +565,9 @@ class Follow:
 
     def step_status(self, iid: int, uid: int, t: float, person: str) -> None:
         if not self.cad.auto.rig_step(iid, uid, t, person):
-            self._retry.add((iid, uid, t, person))
+            self._retry.setdefault((iid, uid, t, person), self.cad.clock())
         else:
-            self._retry.discard((iid, uid, t, person))
+            self._retry.pop((iid, uid, t, person), None)
 
     def done_with(self, unit: str, incident: int) -> bool:
         """The rig has been on this call and is off it."""
@@ -618,15 +623,24 @@ class Follow:
         return mark
 
     def not_in_step(self, person: str, unit: int, incident: int) -> None:
-        """"Not in the rig" takes back the responding this person's phone gave, unless another phone is in the rig or a
-        person has set a status since. Nothing is marked a person's: the county and the radio go on as before."""
-        if self._another_in(person, unit):
+        """"Not in the rig" takes back the responding the signs gave: their own phone's, or with the last rider's "no"
+        another's who has said no too. Never while another phone is in the rig, never once the county or the radio has
+        it responding, and never over a status a person has set since. Nothing is marked a person's."""
+        for found in [f for f in list(self._retry) if f[1] == unit and f[3] == person]:
+            self._retry.pop(found, None)
+        u = self._unit(str(unit))
+        if u is None or self._another_in(person, unit):
             return
         cards = self._family(incident)
         marks = ",".join("?" * len(cards))
-        for s in self.cad.store.q(f"SELECT id, incident_id FROM auto_steps WHERE source = 'rig' AND kind = 'status' "
-                                  f"AND unit_id = ? AND ref LIKE ? AND undone_at IS NULL AND incident_id IN ({marks})",
-                                  (unit, f"%:{person}", *cards)):
+        for s in self.cad.store.q(f"SELECT id, incident_id, ref FROM auto_steps WHERE source = 'rig' AND "
+                                  f"kind = 'status' AND unit_id = ? AND undone_at IS NULL AND incident_id IN ({marks})",
+                                  (unit, *cards)):
+            owner = s["ref"].partition(":")[2]
+            if owner != person and not self.not_in(owner, unit, s["incident_id"]):
+                continue
+            if self.cad.auto.heard_responding(cards, u["name"], unit):
+                continue
             try:
                 self.cad.auto.undo(s["incident_id"], s["id"], f"{self.cars_name(person)} · app", mark=False)
             except CadError:
@@ -638,7 +652,9 @@ class Follow:
             if m and m.get("unit") == unit and m.get("in_rig") and "ended" not in m:
                 return True
         m = self.rigs._marks().get(str(unit)) or {}
-        return m.get("counts") is True and str(m.get("who")) != person
+        u = self._unit(str(unit))
+        return bool(u and m.get("counts") is True and str(m.get("who")) != person
+                    and m.get("device") == self.rigs.phone_of(u["name"]) and self.rigs.sharing(u["name"]).on)
 
     def cars_name(self, person: str) -> str:
         r = self.cad.store.one("SELECT name FROM operators WHERE id = ?", (person,))
@@ -659,6 +675,8 @@ class Follow:
         if st.direct:
             self._get_in(key, st, pos, now)
             return
+        if self.signs and st.house is not None:
+            self._runs.note(key, key, st.since_pick, pos, [st.house])
         if (self.signs and mark and mark.get("unseen") and not mark.get("tap") and st.house is not None
                 and rig._metres(pos, [st.house]) <= rig.FOLLOW_AT_M and pos.get("accuracy", 0.0) <= rig.GOOD_M):
             mark = st.mark = None                        # seen there after all
@@ -693,7 +711,7 @@ class Follow:
             elif self._stayed(key, new, unit, pos) or self._scene_far(key, new, unit, pos, not_before):
                 new.update(in_rig=False, asked=now)
                 new.pop("tap", None)
-            elif (share.on and not new.get("fed") and not new.get("followed")
+            elif (share.on and not new.get("fed") and not new.get("followed") and not new.get("waits")
                   and not new.get("put")       # ("with the rig" from near, and the rig went on: their word holds)
                   and self._astray(unit, pos, st.house)):
                 a = self._assignment(unit["id"])
@@ -1183,8 +1201,11 @@ class Follow:
     def turn(self) -> None:
         """Now and then: places and marks whose share has ended go, whether or not anyone looks."""
         if self._retry and self.cad.may_write():
-            for found in list(self._retry):
-                self.step_status(*found)
+            for found, since in list(self._retry.items()):
+                if self.cad.clock() - since > RETRY_S:
+                    self._retry.pop(found, None)
+                else:
+                    self.step_status(*found)
         self.follow_rigs()
         self._current()
         with self._lock:                               # no coordinates are kept past the share they came from
