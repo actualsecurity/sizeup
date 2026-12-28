@@ -2868,6 +2868,13 @@ route for that: a phone that has left with no en route from anyone is `left`, is
 makes it `in_rig`. (The hub finds `in_rig` by itself only after an en route from the radio, the county or the console,
 so the app never writes Responding on a finding of the hub's own.)
 
+With `rig_follow`, that word confirms the rig only on the call of the person's **newest** standing answer that names it
+(cards joined into one call count as that call), and only while the phone is in the rig for that call (#1584). Somebody
+who answers one call "to the station", picks a rig and, before it leaves, answers another "with the rig" takes it to the
+second: what the app put on the first is not confirmed by their word, and moves as it does before anybody is in the rig.
+A second pick "to the station" moves nothing, so the rig stays Dispatched on the first, unconfirmed. Another person's
+answer never moves it, and their own newest answer is what their word goes by.
+
 **Allowed or taken away during a call.**
 
 - **Allowed:** a picked rig whose pick still stands starts to wait, and goes on when fixes from after the yes show the
