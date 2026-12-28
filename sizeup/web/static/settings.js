@@ -2573,6 +2573,7 @@ function sTitleList(p, list, title, help) {
     else li.append(sBtn("Remove", "", () => sAsk(roles ? sRemoveRole(p, x) : `Remove ${label}? It comes off everyone who has it.`,
       () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
     if (co) li.append(sCompanyRigs(p, x, send));
+    if (list === "quals" && x.driver && (p.unit_kinds || []).length) li.append(sQualKinds(p, x));
     ol.append(li);
   });
   if (!rows.length) ol.append(el("li", "empty", "None"));
@@ -2597,6 +2598,33 @@ function sTitleList(p, list, title, help) {
     if (S.deferred && S.section === "users") sRender(true, true);      // (added with Enter: the new row shows now)
   });
   return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
+}
+
+// The kinds of rig a driver's qualification covers (#1475), a tick a kind; none: every rig. It decides who counts as
+// driving a rig, never which rigs a person is offered.
+function sQualKinds(p, q) {
+  const stored = () => (S.data.profiles.quals.find((x) => x.id === q.id) || {}).kinds || [];
+  const have = stored(), set = el("fieldset", "s-quals s-kinds");
+  const legend = el("legend", "", have.length ? "Rigs" : "Rigs · every rig");
+  legend.title = "The kinds of rig this counts as a driver for; none selected: every rig. A person's drivers list stays as it is";
+  set.append(legend);
+  const names = new Map([...p.unit_kinds.map((k) => [k.id, k.name]),
+    ...have.filter((id) => !p.unit_kinds.some((k) => k.id === id)).map((id) => [id, `${id} (not offered)`])]);
+  for (const [id, name] of names) {
+    const [label, box] = sCheck(name, have.includes(id));
+    box.value = id;
+    box.dataset.key = `qual-${q.id}-${id}`;
+    box.setAttribute("aria-label", `${q.short}: ${name}`);
+    box.addEventListener("change", async () => {
+      // every tick as it stands here, one still being saved too; a kind that isn't offered any more is let go
+      const kinds = [...set.querySelectorAll("input:checked")].map((i) => i.value).filter((k) => p.unit_kinds.some((u) => u.id === k));
+      if (!await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds }, `${q.short}: rigs saved`, true)) {
+        for (const i of set.querySelectorAll("input")) i.checked = stored().includes(i.value);
+      }
+    });
+    set.append(label);
+  }
+  return set;
 }
 
 const S_APP_DEFAULT = "firefighter";     // rbac.APP_DEFAULT: everyone's until set, and it stays
