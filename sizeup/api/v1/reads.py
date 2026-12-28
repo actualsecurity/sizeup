@@ -36,7 +36,7 @@ from .paging import BadRequest
 from .rev import rev_of
 from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
                         radio_row, radio_rows,
-                         site_document, size_up, unit, with_rev)
+                         sid, site_document, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
 QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
@@ -464,6 +464,7 @@ class Reads:
             where = (building and inc.get("addr_label")) or ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
             self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
         premise = preplan = None
+        keyed = inc is not None
         if inc is None:
             failed += ["premise", "preplan", "history"]
             inc = {"lat": p["lat"], "lon": p["lon"], "address": p["label"], "place_address": p["detail"]}
@@ -474,6 +475,13 @@ class Reads:
             preplan = self._part("preplan", lambda i: self._cad.preplan.for_incident(i, may), inc, failed)
             parts = self._surroundings(self._cad.lookup.surroundings, inc, failed)
         more = {}
+        notices = getattr(self._cad, "notices", None)      # (sizeup/cad/notices.py: a hub that keeps no notices up)
+        if notices is not None:
+            if keyed:
+                if got := self._part("notices", lambda i: self._place_notices(notices, i), inc, failed):
+                    more["place_notices"] = got
+            else:
+                failed.append("notices")
         if with_around:                        # the map point and the street are enough for it, keyed or not
             more["around"] = self._part("around", self._cad.lookup.around, inc, failed)
         if with_documents:                     # which building's: not known without its key
@@ -484,6 +492,13 @@ class Reads:
                 more["documents"] = self._part("documents", lambda i: self._documents(i, may, placed), inc, failed)
         body = with_rev(place_size_up(place(p, pid), premise, preplan, parts, failed, more, self._cad.store.lists))
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _place_notices(self, notices, inc: dict) -> list[dict]:
+        """The notices up at a looked-up place's building, as a call there is given them (Notices._decorate: the same
+        lines, the same words). Writes nothing: a notice is keyed by what keys every call."""
+        now = self._cad.clock()
+        return [{"incident_id": sid(n), **{k: notices._info(r, now)[k] for k in ("title", "until_at", "open_ended")}}
+                for n, r in notices._lines(notices.up(), inc.get("bldg_key") or "")]
 
     def _activity(self, principal, kind: str, summary: str, ok: bool = True, logged: str | None = None) -> None:
         """A line in the person's activity (sizeup/cad/activity.py), as a console search has: never in the way of the
