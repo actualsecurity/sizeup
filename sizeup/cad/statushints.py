@@ -211,7 +211,7 @@ SENTENCE = re.compile(r"[^.;!?\n]+[.;!?\n]?")
 CALLSIGNS = re.compile(r"(?:[\s,&]|\band\b|(?:(?:engine|ladder|tower|rescue|truck|tanker|squad|car|battalion)\s+)?\d{1,4}\b)*",
                        re.I)                              # other units named before ours
 NEAR = re.compile(r"in\s+the\s+(?:area|vicinity)|on\s+the\s+block|pulling\s+up", re.I)
-FINE_WORD = re.compile(r"\bf(?:ine|un|unny|ind)\b", re.I)
+FINE_WORD = re.compile(r"\bf(?:ine|un|unny|ind)\b|\brunning\b|\bresponded\b|\bsixty|\b60['’]s", re.I)   # gated words
 # "in the area" said of being free nearby, or offered: never an arrival
 NEAR_NOT = re.compile(r"(?<![\w'])(?:back\s+in\s+the\s+area|if\s+you\s+need|we\s+can\s+take|can\s+take|available|"
                       r"in\s+the\s+(?:area|vicinity)\s+of)(?![\w'])", re.I)
@@ -314,32 +314,37 @@ class Phrases:
         self.spoken = dict(units)
         # every unit number any board knows (ours, Rye Brook's, mutual aid's): a heard one is never someone else's
         self.known_numbers = set(known_numbers) | {re.sub(r"\D", "", c) for c in units if c.isdigit()}
-        # (text, talker, dispatcher, fine_ok given) -> (fixed, fixes, the fine_ok answers it was made with); one
+        # (text, talker, dispatcher, fine_ok given, ...) -> (fixed, fixes, the answers it was made with); one
         # Phrases per lists (StatusHints._refresh), so a change of units makes a new, empty cache
-        self._repaired: OrderedDict[tuple, tuple[str, list[dict], tuple[tuple[str, bool], ...]]] = OrderedDict()
+        self._repaired: OrderedDict[tuple, tuple[str, list[dict], tuple[tuple[int, str, bool], ...]]] = OrderedDict()
         self._repaired_lock = threading.Lock()
 
-    def repair(self, text: str, talker: str = "", fine_ok=None, dispatcher: bool = False) -> tuple[str, list[dict]]:
+    def repair(self, text: str, talker: str = "", fine_ok=None, dispatcher: bool = False, going_ok=None
+               ) -> tuple[str, list[dict]]:
         """The text with misheard status words after our callsigns put back (sizeup/cad/statusrepair.py).
 
         Memoised: every CAD rebuild repairs every radio row of every open event again. The result depends on the
-        text, the talker, dispatcher and, for "is fine", the fine_ok answers (live dispatch state): an entry keeps
-        the answers it was made with, in the order asked, and is used only while fine_ok still gives them all (the
-        repair is deterministic, so the same answers replay the same path); otherwise it is made again."""
-        key = (text, talker, bool(dispatcher), fine_ok is None)
+        text, the talker, dispatcher and, for "is fine" and the going words, the fine_ok / going_ok answers (live
+        dispatch state): an entry keeps the answers it was made with, in the order asked, and is used only while
+        they still give them all (the repair is deterministic, so the same answers replay the same path); otherwise it
+        is made again."""
+        key = (text, talker, bool(dispatcher), fine_ok is None, going_ok is None)
+        checks = (fine_ok, going_ok)
         with self._repaired_lock:
             hit = self._repaired.get(key)
             if hit is not None:
                 self._repaired.move_to_end(key)
-        if hit is not None and all(bool(fine_ok(code)) == said for code, said in hit[2]):
+        if hit is not None and all(bool(checks[i](code)) == said for i, code, said in hit[2]):
             return hit[0], [dict(x) for x in hit[1]]
-        asked: list[tuple[str, bool]] = []
+        asked: list[tuple[int, str, bool]] = []
 
-        def ask(code: str) -> bool:
-            said = bool(fine_ok(code))
-            asked.append((code, said))
-            return said
-        fixed, fixes = repair(text, self.named, self.spoken, talker, None if fine_ok is None else ask, dispatcher)
+        def ask(i: int):
+            def one(code: str) -> bool:
+                said = bool(checks[i](code))
+                asked.append((i, code, said))
+                return said
+            return None if checks[i] is None else one
+        fixed, fixes = repair(text, self.named, self.spoken, talker, ask(0), dispatcher, ask(1))
         with self._repaired_lock:
             self._repaired[key] = (fixed, [dict(x) for x in fixes], tuple(asked))
             self._repaired.move_to_end(key)
@@ -595,6 +600,7 @@ class StatusHints:
         (shown) and "fixes" [{heard, to}] (on hover); the row's own text stays what speech-to-text wrote."""
         self._refresh()
         dispatched: dict[str, bool] = {}
+        just: dict[str, bool] = {}                # going_ok, asked once a unit
         for r in rows:
             if r.get("kind", "radio") != "radio" or not r.get("text"):
                 continue
@@ -615,7 +621,13 @@ class StatusHints:
                     if code not in dispatched:
                         dispatched[code] = self.fine_ok(code)
                     return code in heard_fine[0] or dispatched[code]
-                fixed, fixes = self.phrases.repair(text, talker, ok, bool(r.get("dispatcher")))
+                def going(code, heard_fine=heard_fine, ok=ok):
+                    if ok(code) and code in heard_fine[0]:      # ok() fills heard_fine: taken so when heard
+                        return True
+                    if code not in just:
+                        just[code] = self.going_ok(code)
+                    return just[code]
+                fixed, fixes = self.phrases.repair(text, talker, ok, bool(r.get("dispatcher")), going)
             if fixes or fixed != r["text"]:
                 r["fixed_text"], r["fixes"] = fixed, vfixes + fixes
         return rows
@@ -665,7 +677,7 @@ class StatusHints:
             ours_channel = bool(only)
         want: dict[str, tuple[Found, str]] = {}
         if ours_channel and now - t["start"] < self.cfg.expire_s and (t["text"] or "").strip():
-            want = self._read(t, self.fine_ok)
+            want = self._read(t, self.fine_ok, self.going_ok)
             if only is not None:
                 want = {u: x for u, x in want.items() if u in only}
         made = []
@@ -680,7 +692,7 @@ class StatusHints:
                     made.append(h)
         return made
 
-    def _read(self, t: dict, fine_ok=None) -> dict[str, tuple[Found, str]]:
+    def _read(self, t: dict, fine_ok=None, going_ok=None) -> dict[str, tuple[Found, str]]:
         """unit code -> (what was said of it, who: named | talker | caller), the last phrase for each unit.
 
         Who gets a status (the radio format is "<addressee>, <who is talking> <status>"):
@@ -696,7 +708,7 @@ class StatusHints:
         disp = bool(t["dispatcher"])
         # the text as shown: its channel's terms put back as it was written (#879),
         # COALESCE(NULLIF(corr_text, ''), text)
-        text, fixes = self.phrases.repair(stt_correct.shown_text(t), talker, fine_ok, disp)
+        text, fixes = self.phrases.repair(stt_correct.shown_text(t), talker, fine_ok, disp, going_ok)
         known_other = disp or (bool(rigs) and not talker)
         caller = "" if known_other or talker else self.phrases.caller(text)
         out: dict[str, tuple[Found, str]] = {}
@@ -744,11 +756,17 @@ class StatusHints:
                     out.setdefault(u, (f, "named"))
         return out
 
-    def fine_ok(self, code: str) -> bool:
+    def going_ok(self, code: str) -> bool:
+        """Dispatched now on an open call and not yet responding, a full department rig nothing says went too (its
+        "responded" is what says so)."""
+        return self.fine_ok(code, assumed_too=True)
+
+    def fine_ok(self, code: str, assumed_too: bool = False) -> bool:
         """May "<code> is fine" be its en route: dispatched now on an open call (a welfare "fine" is said on scene)."""
         L = self._lists()
         u = self.store.one("SELECT u.status FROM units u JOIN assignments a ON a.unit_id = u.id AND a.cleared_at IS NULL "
-                           f"JOIN incidents i ON i.id = a.incident_id AND i.status IN ('pending', 'active') WHERE u.name = ? AND NOT {assumed('a')}",
+                           f"JOIN incidents i ON i.id = a.incident_id AND i.status IN ('pending', 'active') WHERE u.name = ?"
+                           + ("" if assumed_too else f" AND NOT {assumed('a')}"),
                            (code,))
         return u is not None and L.role(u["status"]) == "dispatched"
 
