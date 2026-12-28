@@ -77,6 +77,7 @@ from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
 from sizeup.geo.places import typed_range
 from sizeup.radio.tones import base_name
+from sizeup.timing import lap
 from sizeup.tts import VoiceCfg
 from sizeup.tts import voices as tts_voices
 
@@ -582,19 +583,26 @@ class Cad:
         key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
+            lap("run_cards")
             self.addrs.key_open()                         # a new or moved address keyed first: its notes show (#403)
+            lap("addresses")
             incs = self._with_radio(self.store.incidents())
+            lap("incidents")
             self.premise.decorate(incs)
             self.preplan.decorate(incs)                   # its building's pre-plan points (#456)
             self.hydrants.decorate(incs)                  # its nearest hydrants, the out-of-service ones (#799)
             self.notif.decorate(incs)                     # a notification's sub-type and its hydrants OOS (notif.py)
             self.notices.decorate(incs)                   # what is out until when, on it and at its building (notices.py)
+            lap("buildings")
             self.footprints.decorate(incs)                # its building's footprint(s), lit on its maps
+            lap("footprints")
             try:
                 self.sources.decorate(incs)               # a feed's jurisdiction and run numbers on the incident (#297)
             except Exception as e:  # noqa: BLE001
                 self.log(f"CAD: incident sources: {type(e).__name__}")
+            lap("sources")
             self._decorate_auto(incs)
+            lap("dispatch_mode")
             units = self.store.units()
             self._state = (key, {
                 "department": self.s.department,
@@ -650,9 +658,11 @@ class Cad:
                 "op_channels": [{"tg": tg, "name": radionames.name({"talkgroup": tg, "channel": n})}
                                 for tg, n in sorted(self.opchan.names().items())],
             })
+            lap("lists")
         st = self._state[1]
         now = self.clock()
         pos = self._positions(now)
+        lap("positions")
         # a sign-in's fix is on its map marker only: on the units too, every fix would send every page the unit list again
         shown = {k: v for k, v in pos.items() if v.get("source") != mapview.RIG_LOGIN}
         units = [dict(u, position=shown[u["name"]]) if u["name"] in shown else u for u in st["units"]] if shown else st["units"]

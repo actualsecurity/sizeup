@@ -180,6 +180,7 @@ from sizeup.api.v1.handler import V1
 from sizeup.api.v1.layers import Layers
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
+from sizeup.timing import SlowBuilds, build_parts, lap
 from sizeup.web import bundle as bundle_mod
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -427,7 +428,9 @@ class Broadcaster:
     MIN_GAP_S = 0.25   # poke() pushes at once, but never more often than this
     EVENTS_KEPT = 64   # event(): (push, since) pairs kept, of the newest two pushes only (then: not kept)
 
-    def __init__(self, state_fn: Callable[[], dict], period_s: float = 1.0, reuse: bool = False):
+    def __init__(self, state_fn: Callable[[], dict], period_s: float = 1.0, reuse: bool = False,
+                 slow: SlowBuilds | None = None):
+        self.slow = slow                      # the "slow build" log line (the hub)
         self.state_fn, self.period_s = state_fn, period_s
         # reuse: state_fn hands back the same object for a section that hasn't changed and never changes one in place
         # (Cad.state: its cached sections, rebuilt only on a new store.state_rev): that section's JSON is kept, not made again
@@ -488,12 +491,17 @@ class Broadcaster:
             self.stats.publish(trigger, time.monotonic() - t0)
 
     def _publish(self, st: dict | None) -> int:
+        t0 = time.monotonic()
         with self._building:
+            t1, c1 = time.monotonic(), time.thread_time()
+            laps = build_parts() if self.slow is not None else None
             try:
                 st = self.state_fn() if st is None else st
                 if not isinstance(st, dict):
                     raise TypeError(f"state is a {type(st).__name__}, not a dict")
+                lap("rest")
                 parts = self._serialize(st)
+                lap("json")
             except Exception as e:  # never let one bad state kill the display
                 parts = {"time": json.dumps(time.time()).encode(), "error": json.dumps(f"{type(e).__name__}: {e}").encode()}
             with self._cond:
@@ -503,6 +511,12 @@ class Broadcaster:
                 gone.update({k: seq for k in prev if k not in sections})
                 self._seq, self._sections, self._gone = seq, sections, gone
                 self._cond.notify_all()
+            if laps is not None:
+                build_parts(False)
+                try:
+                    self.slow.note(t1 - t0, time.monotonic() - t1, time.thread_time() - c1, laps.parts)
+                except Exception:  # noqa: BLE001 - a log line is never in the push's way
+                    pass
             return seq
 
     def _serialize(self, st: dict) -> dict[str, bytes]:
@@ -2136,10 +2150,12 @@ class WebServer:
         self.access_enforced = access is not None
         self.gate = Gate(fence)
         self.station = station
-        self.broadcaster = Broadcaster(state_fn)
+        slow = lambda what: SlowBuilds(what, access_log) if access_log is not None else None     # noqa: E731 (the hub)
+        self.broadcaster = Broadcaster(state_fn, slow=slow("monitor"))
         # The CAD's own state push (the whole console rebuilt and sent once a second): not on a station,
         # whose page has no CAD (role = "station": its /api/cad/stream is refused).
-        self.cad_broadcaster = Broadcaster(cad.cad.state, reuse=True) if cad is not None and role != "station" else None
+        self.cad_broadcaster = (Broadcaster(cad.cad.state, reuse=True, slow=slow("cad"))
+                                if cad is not None and role != "station" else None)
         self.cad_api = cad
         self.perf = perf                # sizeup/perf.py Perf (the hub, #425): each request thread's CPU as it ends
         if perf is not None and self.cad_broadcaster is not None:
