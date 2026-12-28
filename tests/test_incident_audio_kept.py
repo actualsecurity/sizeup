@@ -12,6 +12,7 @@ from sizeup.cad.api import CadApi, needs
 from sizeup.cloud.hub import HubApp
 from sizeup.cloud.hubstore import AudioDb
 from tests.test_attachments import store_for
+from tests.test_page_nest import scene, streets  # noqa: F401 - the page scene's street map
 from tests.test_radios import Clock, _event_with, cad, tx
 from tests.test_roles import AMY, CASEY, JORDAN, call, people
 
@@ -274,3 +275,36 @@ def test_another_systems_clip_on_the_incident_is_left_alone(tmp_path):
     c.comms.link("theirs", iid, "Val Example")
     got = att.delete_audio(iid, "Val Example")
     assert dropped == [] and rows(att) == [] and got["said"] == "No radio audio deleted"
+
+
+# -- a page card merged into the call ---------------------------------------------------------------------------------
+
+
+def linked_on_a_card(tmp_path):
+    """A call, a queued page card with a transmission a person linked to it, the card merged into the call."""
+    rig, call_, card = scene(tmp_path, "9 Elsewhere Road", "structure fire")
+    c, live = rig.cad, {"t-1": b"RIFFt-1"}
+    c.attachments = att = store_for(c.store, clock=c.store.clock)
+    att.audio = live.get
+    att.drop_audio = lambda tids: ([t for t in tids if live.pop(t, None) is not None], 0)
+    c.record_traffic(tx("t-1", c.store.clock() - att_mod.SETTLE_S - 60))
+    assert c.comms.link("t-1", card, "Val Example")["linked"]
+    att.sync_radio()
+    c.merge(card, {"into": call_, "operator": "Val Example"})
+    assert att.has("t-1") and statuses(att) == {card: "stored"}
+    return c, att, live, call_, card
+
+
+def test_delete_on_the_call_takes_what_a_merged_page_card_holds(tmp_path):
+    c, att, live, call_, card = linked_on_a_card(tmp_path)
+    got = att.delete_audio(call_, "Val Example")
+    assert got["said"] == "Radio audio of 1 transmission deleted"
+    assert not live and att.fake.objects == {} and set(statuses(att).values()) == {"deleted"}
+
+
+def test_after_the_merge_is_undone_it_is_the_cards_again(tmp_path):
+    c, att, live, call_, card = linked_on_a_card(tmp_path)
+    c.merge(card, {"undo": True, "operator": "Val Example"})
+    got = att.delete_audio(call_, "Val Example")
+    assert got["said"] == "No radio audio deleted"
+    assert "t-1" in live and statuses(att) == {card: "stored"} and att.has("t-1")

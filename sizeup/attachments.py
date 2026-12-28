@@ -686,13 +686,19 @@ class Attachments:
         iid, now = inc["id"], self.clock()
         with self.store.lock:
             db = self.store.db
-            linked = {r[0]: r for r in db.execute(
-                "SELECT t.id, t.channel, t.talkgroup, t.start, t.end FROM radio_links l JOIN radio_traffic t "
-                f"ON t.id = l.traffic_id WHERE l.incident_id = ? AND t.system IN {OURS_SQL}", (iid,)).fetchall()}
-            own = {r[0] for r in db.execute("SELECT ref FROM attachments WHERE kind = 'radio' AND incident_id = ?",
-                                            (iid,)).fetchall()}
             merged = self._merged_into(db, iid)
-            tids = sorted(own | set(linked))
+            # (with what the incidents merged into this one still have: a person's link stays on a merged page card)
+            linked, refs, own = {}, set(), set()
+            for on in (iid, *sorted(merged)):
+                linked.update({r[0]: r for r in db.execute(
+                    "SELECT t.id, t.channel, t.talkgroup, t.start, t.end FROM radio_links l JOIN radio_traffic t "
+                    f"ON t.id = l.traffic_id WHERE l.incident_id = ? AND t.system IN {OURS_SQL}", (on,)).fetchall()})
+                had = {r[0] for r in db.execute("SELECT ref FROM attachments WHERE kind = 'radio' AND incident_id = ?",
+                                                (on,)).fetchall()}
+                refs |= had
+                if on == iid:
+                    own = had
+            tids = sorted(refs | set(linked))
             copies, spoke, also = [], set(), {}           # (spoke: a copy with audio; also: kept on another)
             for t in tids:
                 rows = db.execute("SELECT id, incident_id, status, objects FROM attachments WHERE kind = 'radio' AND "
