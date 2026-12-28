@@ -16,6 +16,7 @@ name = "Port Chester FD South End"  # shown in Settings, health and alerts
 lat = 40.99600
 lon = -73.66453
 '''
+NAMES = 'sdr_names = { v4 = "V4", adsb = "V3", "00000001" = "V3 #2" }   # names in the web app (by serial)'
 
 
 def first_station(template: str | None = None) -> str:
@@ -24,4 +25,7 @@ def first_station(template: str | None = None) -> str:
     t = t[:a] + STATION + t[b:]
     off = "auto_assign = false               # true:"
     assert t.count(off) == 1
-    return t.replace(off, "auto_assign = true                # true:")
+    t = t.replace(off, "auto_assign = true                # true:")
+    names = [ln for ln in t.splitlines() if ln.startswith("sdr_names = {}")]
+    assert len(names) == 1
+    return t.replace(names[0], NAMES)

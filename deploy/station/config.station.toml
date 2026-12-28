@@ -38,7 +38,7 @@ rtl_fm = "/opt/sizeup/rtl-sdr/bin/rtl_fm"
 # trunk-recorder, or Off). On a new station each starts Off until a person picks its job, so it never takes over
 # another station's (deploy/station/README.md). A job picked (Off included) is kept across restarts.
 sdrs = "auto"
-sdr_names = { v4 = "V4", adsb = "V3", "00000001" = "V3 #2" }   # names in the web app (by serial)
+sdr_names = {}                     # names in the web app, by serial: { "00000001" = "Roof" }
 sdr_ignore = []
 start_mode = "South 2"            # only with listed serials (not "auto"): the first one's job at a fresh start
 auto_assign = false               # true: a new dongle takes the next free job in auto_assign_order by itself

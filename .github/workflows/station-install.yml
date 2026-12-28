@@ -20,6 +20,7 @@ on:
       - "tests/test_system_python.py"
       - ".github/workflows/station-install.yml"
       - ".github/scripts/station-update.sh"
+      - ".github/scripts/station-update-from-main.sh"
   pull_request:
     paths:
       - "deploy/station/**"
@@ -31,6 +32,7 @@ on:
       - "tests/test_system_python.py"
       - ".github/workflows/station-install.yml"
       - ".github/scripts/station-update.sh"
+      - ".github/scripts/station-update-from-main.sh"
   workflow_dispatch:
 
 permissions:
@@ -50,7 +52,7 @@ jobs:
         run: |
           shellcheck -x deploy/station/install-linux.sh deploy/station/sizeup-station deploy/station/health-check.sh \
             deploy/station/start-station deploy/station/start-whisper deploy/trunk-recorder/unit-event.sh \
-            .github/scripts/station-update.sh
+            .github/scripts/station-update.sh .github/scripts/station-update-from-main.sh
       - name: PowerShell parse
         shell: pwsh
         run: |
@@ -62,6 +64,24 @@ jobs:
             else { "$($f.Name): parses" }
           }
           exit $bad
+
+  # what a running station does when this is merged: the commit before, installed and started, updates itself to this one
+  update-from-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: the installed updater switches to this change
+        run: |
+          sudo git config --global --add safe.directory '*'
+          sudo bash .github/scripts/station-update-from-main.sh "$GITHUB_SHA^1" "$GITHUB_SHA"
+      - if: always()
+        run: |
+          sudo cat /var/log/sizeup-update.log /var/lib/sizeup-update/state.json || true
+          sudo journalctl -u sizeup-update -u sizeup-station --no-pager -n 200 || true
+          sudo tail -n 100 /var/log/sizeup-install.log || true
 
   install:
     runs-on: ubuntu-24.04

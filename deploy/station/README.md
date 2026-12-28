@@ -631,6 +631,10 @@ hub process names any adapter installed in its environment in its log and never 
 
 Only one station should forward at a time (two would send everything twice).
 
+**Before step 1:** a new install starts with every dongle Off and hears nothing. To be the first station it needs that
+station's `id`, `name`, `lat` / `lon`, `sdr_names` and `auto_assign = true` in `/etc/sizeup/config.toml` (set them, or
+copy the old station's file), then `sudo sizeup-station restart`.
+
 1. On the Mac: its station page's Settings (Settings > Station > Hub link if it runs the CAD), turn
    **Forward to hub** off (or stop sizeup there). What it had queued goes up first.
 2. Move the dongles to the new station (all at once, or one by one: a dongle the Mac still has is
@@ -639,9 +643,7 @@ Only one station should forward at a time (two would send everything twice).
    job as it arrives (FG1, then Fire/EMS 15, then South 2, then FG2). Check or change them at
    http://localhost:8091, Radios (or from the hub's monitor). The hub's Station row says "connected".
 
-Both use station id `pcfd-hq`: to the hub it is the same station, moved. Going back is the reverse. A new install
-starts empty-handed, so to move the first station onto one, set `id`, `name`, `lat` / `lon` and `auto_assign = true`
-in its `/etc/sizeup/config.toml` (or copy the old one's) and restart it.
+Both use station id `pcfd-hq`: to the hub it is the same station, moved. Going back is the reverse.
 
 ## Dongles get a job by themselves
 
@@ -1209,7 +1211,7 @@ read it on the hub: Settings > Station > Logs (#494). The whole story: [docs/sta
 | PC restart, Windows Update restart | The sizeup-wsl task starts WSL at boot, systemd starts the station, sizeup-usb attaches the dongles: a couple of minutes. |
 | Power cut | The same, once the PC powers on: BIOS "Restore on AC power loss = Power On". |
 | WSL stopped or updated | The keep-alive loop starts it again within 10 s (the task every 5 minutes, should the loop itself die). |
-| Dongle unplugged and plugged back in | sizeup-usb attaches it again within ~10 s; sizeup finds it by serial and resumes the mode it had (one that never had one gets the next job by itself). |
+| Dongle unplugged and plugged back in | sizeup-usb attaches it again within ~10 s; sizeup finds it by serial and resumes the mode it had (one that never had one gets the next job by itself with `auto_assign = true`, else it stays Off). |
 | Hub or internet down | Everything queues in `/var/lib/sizeup/state/outbox.sqlite` and goes up in order when the hub is back, also across restarts (docs/cloud.md). The hub shows "Station offline since ...". |
 | Missing or wrong token | The station runs and queues; its page (Settings) and `doctor` say what is missing: `sizeup-station secrets`. |
 | Disk filling up | Audio older than 12 h is deleted (every 10 min); the outbox drops the oldest queued clips over 300 MB (never transcripts); the journal is capped at 200 MB. |
