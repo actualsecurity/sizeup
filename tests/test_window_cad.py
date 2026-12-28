@@ -676,6 +676,8 @@ async function run(ms) {                                  // the clock forward, 
   const two = make(() => { n++; return new Promise(() => {}); }, () => {});
   for (let i = 0; i < 1000; i++) { two.ask({ key: "a", subject: "a" }, false); two.ask({ key: "b", subject: "b" }, false); }
   out.turns = n;
+  await run(250);                                        // one comes free: the newest asked for is read, not 5 s later
+  out.next = n - out.turns;
   console.log(JSON.stringify(out));
 })();
 """
@@ -692,7 +694,7 @@ def test_a_hub_that_stays_broken_is_asked_every_64_s_while_the_list_is_on_screen
                                     timeout=30).stdout)
     assert out["shown"] == [0, 2, 6, 14, 30, 62, 126, 190, 254, 318, 382]
     assert out["away"] == 0 and out["back"] == 1
-    assert out["limits"] == [15, 30, 60, 60] and out["after"] == 15 and out["turns"] <= 6, out
+    assert out["limits"] == [15, 30, 60, 60] and out["after"] == 15 and out["turns"] <= 20 and out["next"] == 1, out
 
 
 def test_a_browser_in_another_zone_keeps_the_consoles_days_and_hours(browser, hub):
@@ -808,4 +810,28 @@ def test_a_read_that_always_takes_longer_than_the_limit_finishes(browser, hub, m
     pg.evaluate("listReader.limitMs = 1000")
     pg.locator(f"#q-pending li >> text={ADDRESS}").first.click()
     pg.wait_for_selector("#d-docs >> text=Open plan", timeout=15000)
+    assert pg.errors == []
+
+
+def test_ten_calls_clicked_through_quickly_leave_the_last_ones_lists_there_at_once(browser, hub):
+    hub.keep("knox_box", "dispatcher")                       # every call's points are read, as its documents are
+    for i in range(9):
+        hub.cad.create({"type": "STRU", "address": f"{200 + 2 * i} Example Ave", "lat": lat_of(104) + 0.01, "lon": LON,
+                        "operator": "JD"})
+    hub.cad.addrs.catch_up()
+    hub.point("fdc", "Tenth inlet")
+    hub.doc("Tenth plan")
+    calls = hub.cad.state()["incidents"]
+    tenth = next(x["id"] for x in calls if x["address"].startswith("104"))
+    ids = [x["id"] for x in calls if x["id"] != tenth] + [tenth]
+    assert len(ids) == 10
+    pg = signed(browser, hub, JORDAN, height=1200)
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    for iid in ids[:-1]:
+        pg.evaluate(f"selectIncident({iid})")
+        pg.wait_for_timeout(300)
+    pg.evaluate(f"selectIncident({tenth})")
+    pg.wait_for_function("""() => document.querySelector('#d-docs').innerText.includes('Tenth plan')
+        && document.querySelector('#d-preplan').innerText.includes('Tenth inlet')""", timeout=1500)
     assert pg.errors == []

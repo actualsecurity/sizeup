@@ -38,19 +38,22 @@ function heldOpen(...boxes) {
 // newest read after it, so the list keeps moving under frequent changes. Another subject, or forget() (access changed,
 // the list closed), lets go of the one out at once: it is aborted and its answer not taken. A read with no answer in
 // limitMs has failed, and the next gets twice as long (up to four times), until one is answered. However it is asked, one
-// reader starts no more than BURST reads in BURST_MS (a mistake that asks in turns cannot become a flood). A failed one is never done: again after 2, 4 ... 64 s, then every 64 s while shown() and the
+// reader starts BURST reads at once and then BURST in each BURST_MS, one as each comes free: more than a person can ask
+// for, and a mistake that asks in turns cannot become a flood. A failed one is never done: again after 2, 4 ... 64 s, then every 64 s while shown() and the
 // page is visible (else when next asked for on screen). read(w, signal); take(data, w, err).
 function listReader(read, take, shown) {
-  let want = null, flight = null, timer = 0, tries = 0, idle = false, late = 0, starts = [];
+  let want = null, flight = null, timer = 0, tries = 0, idle = false, late = 0, free = listReader.BURST, at = Date.now();
   function go() {
     clearTimeout(timer);
     timer = 0;
     idle = false;
     if (flight || !want) return;
     const now = Date.now();
-    starts = starts.filter((t) => now - t < listReader.BURST_MS);
-    if (starts.length >= listReader.BURST) { timer = setTimeout(go, starts[0] + listReader.BURST_MS - now); return; }
-    starts.push(now);
+    const each = listReader.BURST_MS / listReader.BURST;
+    free = Math.min(listReader.BURST, free + (now - at) / each);
+    at = now;
+    if (free < 1) { timer = setTimeout(go, Math.ceil((1 - free) * each)); return; }     // (the next one free: short)
+    free -= 1;
     const ctl = new AbortController(), mine = flight = { w: want, ctl };
     const limit = setTimeout(() => { late = Math.min(late + 1, 2); ctl.abort(); }, listReader.limitMs * 2 ** late);
     const gaveUp = new Promise((_, no) => ctl.signal.addEventListener("abort", () => no(new Error("No answer"))));
@@ -96,7 +99,7 @@ function listReader(read, take, shown) {
   };
 }
 listReader.limitMs = 15000;
-listReader.BURST = 6;
+listReader.BURST = 20;
 listReader.BURST_MS = 5000;
 // drawn now (not in a view that is put away)
 const onScreen = (node) => !!node && node.getClientRects().length > 0;
