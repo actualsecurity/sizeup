@@ -229,7 +229,8 @@ class Notices:
         rows = self.store.q(
             "SELECT i.id AS incident_id, i.type, i.subtype, i.emergency, i.until_at, i.bldg_key, i.source, i.created_at, "
             "r.what AS said_what, r.code, r.tied, r.until AS said_until, r.open_ended, r.ended, r.since, r.set_until, "
-            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street "
+            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street, "
+            "i.lat, i.lon "
             "FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
             "notif_incidents k ON k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND "
             "(i.until_at IS NULL OR i.until_at > ?)" + (" AND i.id = ?" if iid is not None else ""),
@@ -311,6 +312,7 @@ class Notices:
                 inc["notice_info"] = self._ended_info(over[inc["id"]], now)
         if not up:
             return
+        going = self.cad.route_notices.shown
         self.cad.addrs.key_open()                          # a call just made: its building now
         up = self.up()
         opened = [i for i in incs if i.get("status") in OPEN]
@@ -331,6 +333,21 @@ class Notices:
             others = self._there({n: r for n, r in up.items() if n != inc["id"]}, row, now, ways)
             if others:
                 inc["place_notices"] = others
+            if ahead := self._ahead(up, going.get(inc["id"]) or {}, {x["incident_id"] for x in others} | {inc["id"]}, now):
+                inc["route_notices"] = ahead
+
+    def _ahead(self, up: dict[int, dict], on: dict, said: set, now: float) -> list[dict]:
+        """route_notices: the notices on the way there (routenotices.py) not said already, each with its rigs."""
+        out = []
+        for n, units in sorted(on.items()):
+            r = up.get(n)
+            if r is None or n in said or not r["street"]:
+                continue
+            info = {k: v for k, v in self._info(r, now).items() if k != "what"}
+            if place := streetnotices.where(r):
+                info = dict(info, title=f"{info['title']}, {place}", place=place)
+            out.append({"incident_id": n, **info, "units": list(units)})
+        return out
 
     def _streets(self, up: dict[int, dict]) -> dict[int, tuple]:
         """{id: (town, streets)} of the notices up that are about a street."""
@@ -470,6 +487,8 @@ class Notices:
             return
         now = self.cad.clock()
         self._turn(now)
+        if self.cad.route_notices.ways() or self.cad.route_notices.shown:
+            self.cad.look_routes()
         for r in self.store.q("SELECT i.id, i.status, i.source, i.until_at, r.ended, r.closing, r.set_until, r.end_county, "
                               "r.what FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
                               "AND (r.incident_id IS NOT NULL OR i.until_at IS NOT NULL)"):

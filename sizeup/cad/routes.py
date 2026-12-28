@@ -349,6 +349,7 @@ class Routes:
                 if ent is None or ent["to"] != m["line_to"]:      # (a call moved, not routed yet: none)
                     continue
                 self._move(ent, m, now)
+                ent["place"], ent["unsure"] = m.get("place"), bool(m.get("start_unknown"))     # (paths)
                 out.append(self._public(ent, m, now, p))
             except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError) as e:   # one bad route: that one
                 self.log(f"routes: {m['unit']}: route dropped ({errkind(e)})")   # (routed afresh next build)
@@ -748,6 +749,15 @@ class Routes:
         with self._lock:
             e = self.cache.get((unit, incident_id))
             return list(e["coords"]) if e and e.get("by") == "road" else None
+
+    def paths(self, now: float | None = None) -> dict:
+        """{(unit, incident_id): {coords, along (metres gone), place}} of each rig going by a road route from a known
+        start (routenotices.py)."""
+        now = self.clock() if now is None else now
+        with self._lock:
+            return {k: {"coords": e["coords"], "place": e.get("place"),
+                        "along": along_at(e["move"], now) if e.get("move") else e.get("along") or 0.0}
+                    for k, e in self.cache.items() if e.get("by") == "road" and not e.get("unsure")}
 
     # -- the recommendation -----------------------------------------------------------------------------------
 
