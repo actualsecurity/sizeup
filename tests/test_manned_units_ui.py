@@ -1,5 +1,5 @@
-"""Which rigs are manned in the website's Units column (#1441, docs/mobile-api.md 10.6): a small mark beside a rig's
-status, the words and who on hover and click. It draws the hub's `manning` (GET /api/cad/responders) and works nothing
+"""Which rigs are manned in the website's Units column (#1441, docs/mobile-api.md 10.6): a mark and its words beside a
+rig's status (the mark alone where a long one doesn't fit), who on hover and click. It draws the hub's `manning` (GET /api/cad/responders) and works nothing
 out. Headless Chromium and Firefox. Everything here is invented; SIZEUP_SHOTS=<dir> writes pictures of the column."""
 from __future__ import annotations
 
@@ -65,7 +65,20 @@ BOXES = """() => [...document.querySelectorAll('#units li.urow')].map((li) => [l
       const r = n.getBoundingClientRect(); return [r.x, r.width, r.height].map(Math.round).join(); })])"""
 
 
-@pytest.mark.parametrize("width,view", [(1600, "overview"), (1101, "incident"), (390, "overview"), (1600, "incident")])
+# each mark: its width, whether its words are whole on its line, and the room left to what is before and after it
+MARKS = """() => Object.fromEntries([...document.querySelectorAll('#units .u-man')].map((b) => {
+  const r = b.getBoundingClientRect(), w = b.querySelector('.u-man-word'), q = w.getBoundingClientRect();
+  const shown = q.top < r.bottom - 2 && w.scrollWidth <= w.clientWidth + 1 && q.right <= r.right + 1;
+  const near = [...b.closest('.uh').querySelectorAll(':scope > *, .ust > *')]
+    .filter((n) => !n.classList.contains('spacer') && !n.contains(b) && !n.matches('.ust'))
+    .map((n) => n.getBoundingClientRect()).filter((o) => o.width && o.top < r.bottom && o.bottom > r.top);
+  const gaps = near.map((o) => (o.left >= r.left ? o.left - r.right : r.left - o.right));
+  return [b.dataset.state, { shown, dot: parseFloat(getComputedStyle(b, '::before').width), gap: Math.min(...gaps) }];
+}))"""
+
+
+@pytest.mark.parametrize("width,view", [(1600, "overview"), (1101, "incident"), (390, "overview"), (1600, "incident"),
+                                        (390, "incident"), (1101, "overview")])
 def test_each_state_is_marked_and_nothing_else_moves(browser, site, width, view):  # noqa: F811
     call = site.call()
     pg = open_page(browser, site, width=width, height=900)
@@ -81,6 +94,12 @@ def test_each_state_is_marked_and_nothing_else_moves(browser, site, width, view)
     on["it"] = manning(site.cad)
     pg.wait_for_selector("#units .u-man")
     assert pg.evaluate(BOXES) == before                         # nothing pushed, wrapped or made taller
+    marks = pg.evaluate(MARKS)
+    for state, m in marks.items():
+        assert m["dot"] >= 10 and m["gap"] >= 5.5, (state, m)
+    # the tiles have the room for all four, but for the longest in the narrowest column (two on the page's side)
+    always = WORDS if view == "incident" and width != 1101 else ("manned", "coming")
+    assert all(marks[s]["shown"] for s in always), marks
     for code, state in UNITS.items():
         mark = row(pg, site.cad, code).locator(".u-man")
         if state is None:
@@ -122,6 +141,13 @@ def test_a_click_shows_who_and_leaves_the_row_shut(browser, site):  # noqa: F811
     assert row(pg, site.cad, "E99").get_attribute("aria-expanded") == "false"
     title = row(pg, site.cad, "E99").locator(".u-man").get_attribute("title")
     assert "Jordan E99 LT ECC" in title and "2 others on duty" in title
+    if SHOTS:
+        row(pg, site.cad, "E99").scroll_into_view_if_needed()
+        a, b = row(pg, site.cad, "E99").bounding_box(), pg.locator("#ui-menu").bounding_box()
+        x, y = min(a["x"], b["x"]), min(a["y"], b["y"])
+        pg.screenshot(path=str(Path(SHOTS) / "manned-popover.png"), clip={
+            "x": x, "y": y, "width": max(a["x"] + a["width"], b["x"] + b["width"]) - x,
+            "height": max(a["y"] + a["height"], b["y"] + b["height"]) - y})
     pg.keyboard.press("Escape")
     got = said("E98")
     assert got[0] == "Driver coming" and got[1].startswith("Casey Driver · ETA ") and got[2] == "1 crew coming"

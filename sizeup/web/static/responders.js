@@ -146,17 +146,21 @@ const Responding = (() => {
       ...[[m.crew, m.crew === 1 ? "other on duty" : "others on duty"], [m.crew_coming, "crew coming"], [m.area, "in the area"]]
         .filter(([n]) => n).map(([n, what]) => [`${n} ${what}`])];
   }
-  // a small mark beside the unit's status (a shape a state, cad.css): the words on it, who on a click
+  // beside the unit's status (cad.css): a mark, a shape a state, then its words (where they fit); who on a click
   function mark(u) {
     const m = manning(u.id);
     if (!m) return null;
     const word = MAN[m.state];
     const b = UI.menu.button(`${u.name}: ${word}`, () => [{ info: true, label: word },
-      ...manWho(m).map(([label, hint]) => ({ info: true, label, hint }))], { key: `man:${u.id}`, cls: "u-man", face: " " });
+      ...manWho(m).map(([label, hint]) => ({ info: true, label, hint }))],
+      { key: `man:${u.id}`, cls: "u-man", face: el("span", "u-man-word", word) });
     b.classList.remove("icon", "sm");
     b.dataset.state = m.state;
     b.title = [word, ...manWho(m).map((x) => x.filter(Boolean).join(" · "))].join("\n");
-    return b;
+    const slot = el("span", "u-man-slot");      // the room it has: the button stays as small as what it says
+    slot.dataset.state = m.state;
+    slot.append(b);
+    return slot;
   }
 
   function draw() {
