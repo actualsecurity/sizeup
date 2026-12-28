@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from sizeup.cad import sources as src
 from sizeup.cad.sources import same_place
 from sizeup.dispatch import addresses, parse
 
@@ -60,3 +61,46 @@ def test_ordinary_talk_is_no_address(talk):
 
 def test_terr_is_the_same_street_as_terrace():
     assert same_place("12 Lincoln Terr", "12 LINCOLN TERRACE") and same_place("12 Lincoln Ter", "12 Lincoln Terr")
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("12 Sample Dr North", "12 SAMPLE DR N", True), ("12 Sample Dr North", "12 N SAMPLE DR", True),
+    ("12 North Sample Drive", "12 SAMPLE DR N", True), ("12 Sample Dr North", "12 SAMPLE DR", True),
+    ("12 Sample Dr", "12 SAMPLE DR N", True),
+    ("12 Sample Dr North", "12 SAMPLE DR S", False), ("12 North Sample Dr", "12 SAMPLE DR S", False),
+    ("12 Sample Dr South", "12 N SAMPLE DR", False), ("12 N Sample Dr W", "12 W SAMPLE DR N", False),
+    ("12 Route 9 North", "12 ROUTE 9 S", False),
+    ("12 Sample Parkway North", "12 SAMPLE PKWY", False), ("12 Sample Highway North", "12 N SAMPLE HWY", False),
+    ("12 Sample Dr North", "14 SAMPLE DR N", False), ("12 Sample Dr North", "12 SAMPLE RD N", False)])
+def test_a_direction_at_either_end(a, b, same):
+    assert src.same_place(a, b) is same and src.same_place(b, a) is same
+
+
+@pytest.mark.parametrize("a, b", [("1212 Sample Dr North", "12 N SAMPLE DR"),
+                                  ("1212 North Sample Dr", "12 SAMPLE DR")])
+def test_a_doubled_number_with_a_direction_at_the_other_end(a, b):
+    assert src.same_place_halved(a, b, True, False)
+
+
+@pytest.mark.parametrize("listed, a, b, two", [
+    (("Sample Dr N",), "12 North Sample Drive", "12 SAMPLE DR N", False),       # one street, written both ways
+    (("Sample Dr N",), "12 Sample Drive", "12 SAMPLE DR N", False),
+    (("Sample Dr", "Sample Dr N"), "12 Sample Drive", "12 Sample Drive North", True),
+    (("Sample Dr", "Sample Dr N"), "12 North Sample Drive", "12 SAMPLE DR", True),
+    (("N Sample Dr", "Sample Dr N"), "12 North Sample Drive", "12 SAMPLE DR N", True),
+    (("Sample Dr N", "Sample Dr S"), "12 North Sample Drive", "12 South Sample Drive", True)])
+def test_two_streets_with_a_direction_at_either_end(monkeypatch, listed, a, b, two):
+    monkeypatch.setattr(src, "STREETS", src.STREETS)
+    monkeypatch.setattr(src, "TWINS", src.TWINS)
+    src.set_streets({"Port Chester": list(listed)})
+    assert src.two_streets(a, b) is two and src.two_streets(b, a) is two
+
+
+@pytest.mark.parametrize("listed, same", [(("Sample Dr N",), True), (("Sample Dr", "Sample Dr N"), True),
+                                          (("N Sample Dr", "Sample Dr N"), False)])
+def test_one_direction_at_two_ends_the_map_has_both(monkeypatch, listed, same):
+    monkeypatch.setattr(src, "STREETS", src.STREETS)
+    monkeypatch.setattr(src, "TWINS", src.TWINS)
+    src.set_streets({"Port Chester": list(listed)})
+    assert src.same_place("12 North Sample Drive", "12 SAMPLE DR N") is same
+
