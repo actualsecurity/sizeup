@@ -141,6 +141,7 @@ from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
 from sizeup.cad import worse as worse_mod
 
+WHY = {"rig": "App and radio"}    # a status line's "why", where it is not the county's
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
 SAID = {m: f"{who} is dispatching" for m, who in SHORT.items()}      # the app's words (#1398)
@@ -152,7 +153,7 @@ SECTION, KEY = "dispatch_mode", "mode"
 ASSIGN_WINDOW_S = 20 * 60.0
 OPEN_AGAIN_S = 1800.0             # open again within this of the close: its units come back
 JUST_S = 60.0                    # automation put it on this long ago: a person's "Add unit" raced it (add_heard)
-SOURCES = ("county", "radio")
+SOURCES = ("county", "radio", "rig")
 RANK = {"dispatched": 1, "enroute": 2, "onscene": 3}
 HINT_INTENTS = ("enroute", "onscene", "staging", "free", "quarters")
 FEED_STATUS = {"responding": "enroute", "on_location": "onscene", "in_service": "free"}
@@ -1231,7 +1232,7 @@ class AutoDispatch:
         if person():
             return                                       # re-checked just before the write (L4)
         try:
-            self.store.set_unit_status(u["id"], code, op, why=f"County {_hm(t)}", by=source,
+            self.store.set_unit_status(u["id"], code, op, why=f"{WHY.get(source, 'County')} {_hm(t)}", by=source,
                                        cause=oos_cause(source, f"{op.removesuffix(' · auto')}: {L.status_phrase(code)} {_hm(t)}",
                                                        intent, incident_id=iid))
         except OosLocked:
@@ -1616,6 +1617,26 @@ class AutoDispatch:
 
     # -- one click: undo -------------------------------------------------------------------------------------------
 
+    def rig_step(self, iid: int, uid: int, t: float) -> None:
+        """A phone left with a rig as its radio keyed up (#1482): responding, as the radio's own word would make it, on
+        a tracked call. While PCFD dispatches nothing is automatic: said once to the dispatcher."""
+        try:
+            with self._lock:
+                u = self.store.unit(uid)
+                a = self._on_here(iid, uid)
+                if a is None or u["response"] != "fire" or not self.tracked(iid) \
+                        or self.store.incident(iid)["status"] not in ("pending", "active"):
+                    return
+                if self.mode() == "60control":
+                    self._unit_step(iid, u, "enroute", t, "App and radio · auto", "rig", str(a["id"]))
+                elif a["enroute_at"] is None and a["onscene_at"] is None and not self.store.one(
+                        "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'rig?' AND ref = ?",
+                        (iid, str(a["id"]))):
+                    self._step(iid, "rig?", "rig", f"{u['name']} looks to be responding (app and radio): set its status",
+                               t, ref=str(a["id"]), own_event=True, operator="App and radio · auto")
+        except Exception as e:  # noqa: BLE001 - never costs the phone its answer
+            self.log(f"CAD: dispatch mode: {type(e).__name__}")
+
     def undo(self, iid: int, sid: int, operator: str = "") -> dict:
         """POST /api/cad/incident/<id>/auto-undo {step}: an automatic step taken back; the unit (or the close) is then
         a person's."""
@@ -1627,7 +1648,7 @@ class AutoDispatch:
                 raise CadError("already undone")
             L = self.store.lists
             inc = self.store.incident(iid)
-            if s["kind"] in ("accept", "asked", "close?", "release?"):
+            if s["kind"] in ("accept", "asked", "close?", "release?", "rig?"):
                 raise CadError("an accepted event stays accepted: close it" if s["kind"] == "accept" else "nothing to undo")
             if s["unit"]:
                 at = self._marked_at(iid, f"unit:{s['unit']}")

@@ -16,7 +16,7 @@ FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_
             "listen", "documents", "site_info", "auto_answers",
             "profiles", "area", "dispatching", "listen_clips",
             "response_location", "rig_follow", "chief_cars",
-            "driver_lists")
+            "driver_lists", "rig_signs")
 
 
 class Switches:

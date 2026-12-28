@@ -1210,6 +1210,13 @@ class Responders:
         now = next((s["name"] for s in self._sites() if s["id"] == stored["id"]), None)
         return {"id": stored["id"], "name": now or stored["name"]}
 
+    def house_of(self, person: str) -> str | None:
+        """The firehouse their phone's own report has them at now (never anything typed); None: not said."""
+        if self.blob is None:
+            return None
+        value = self._value(self._sharing(person), self._state()["people"].get(person))
+        return value.get("house") if value else None
+
     def _auto_of(self, person: str) -> dict | None:
         """Their automatic duty as of now, from the copy in memory (no store call). It stands only while automatic duty
         is on, under the same yes to sharing, and until they say anything of their duty themselves."""

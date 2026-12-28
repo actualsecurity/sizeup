@@ -79,11 +79,12 @@ def responding(hub, unit="E60"):
 
 
 def asked(hub):
+    hub.clock.t += 30                        # the radio log has had its time (ASK_WAIT_S)
     return hub.cad.rigs.choice.tied_asks("E60")
 
 
 def steps(hub):
-    return hub.cad.store.q("SELECT * FROM auto_steps WHERE source = 'rig' AND undone_at IS NULL")
+    return hub.cad.store.q("SELECT * FROM auto_steps WHERE source = 'rig' AND kind = 'status' AND undone_at IS NULL")
 
 
 def test_the_call_replayed_in_the_house_one_fix_a_key_up_and_leaving(hub):
@@ -245,6 +246,7 @@ def test_not_in_the_rig_takes_it_all_back(hub):
     leave(hub)
     assert responding(hub)
     hub.cad.rigs.not_in_rig(DEE, PD)
+    hub.f.tied_out(DEE, "E60")
     hub.turn()
     assert status_of(hub.cad, "E60") == was and assignment(hub)["enroute_at"] is None and not steps(hub)
 
@@ -273,3 +275,54 @@ def test_without_the_flag_nothing_changes(tmp_path):
     key_up(hub)
     leave(hub)
     assert not responding(hub)
+
+
+def test_until_it_is_the_rig_a_tied_phones_place_is_shown_to_nobody(hub):
+    """Sharing from the answer is for this rule alone: nothing held for a map, no person on the way, no rig."""
+    inc = empty(hub)
+    pick(hub, inc, "E60", hub.dee, PD)
+    assert hub.cad.rigs.sharing("E60").on and hub.f.my_tied_rig(hub.dee, PD)["share"]
+    for north in (900, 20, 400):
+        at(hub, north)
+        assert hub.cad.positions() == {} and hub.f.people() == [] and hub.f.positions() == {}
+
+
+def test_sharing_starts_at_the_answer_and_home_before_the_call_counts(hub):
+    inc = empty(hub)
+    pick(hub, inc, "E60", hub.dee, PD)
+    at(hub, 20)                              # before the rig is on the call
+    county(hub, inc, "E60")
+    key_up(hub)
+    leave(hub)
+    assert responding(hub)
+
+
+def test_the_last_known_place_is_proof_and_nothing_else(hub):
+    before = hub.clock.t
+    answered(hub)
+    lat, lon = hub.home
+    with pytest.raises(hub.cad.rigs.Refused):
+        hub.cad.rigs.take({"lat": lat, "lon": lon, "at": before}, DEE, PD)
+    assert hub.cad.positions() == {}
+    key_up(hub)
+    leave(hub)
+    assert responding(hub)
+
+
+def test_the_radio_is_read_once_by_time_and_only_for_a_phone_that_has_left(hub, monkeypatch):
+    read, q = [], hub.cad.store.q
+    monkeypatch.setattr(hub.cad.store, "q", lambda sql, *a: (read.append(sql) if "+rig != ''" in sql else None) or q(sql, *a))
+    answered(hub)
+    home(hub)
+    key_up(hub)
+    home(hub)
+    assert read == []                        # at the firehouse: nothing to look up
+    leave(hub)
+    assert len(read) == 1
+    sql, args = hub.f.radio.sql()
+    with hub.cad.store.tx() as db:
+        db.executemany("INSERT INTO radio_traffic (id, start, end, channel, rig, updated_at) VALUES (?, ?, ?, ?, ?, 0)",
+                       [(f"old{n}", n, n + 1, "FG1", f"E{n % 40}") for n in range(20000)])
+        db.execute("ANALYZE")
+    plan = " ".join(r["detail"] for r in q("EXPLAIN QUERY PLAN " + sql, (0.0, 1.0, *args)))
+    assert "radio_traffic_start" in plan and "start>? AND start<?" in plan, plan

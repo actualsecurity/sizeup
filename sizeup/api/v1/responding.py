@@ -219,7 +219,7 @@ def put_response(ctx, service, person, device):
     follow = getattr(service.cad, "follow", None)
     if follow is not None:
         try:
-            mine = follow.my_rig(person, device)
+            mine = follow.my_rig(person, device) or follow.my_tied_rig(person, device)
             if mine and mine["share"] and mine["incident_id"] == str(iid):
                 out = {**out, "my_rig": mine}            # so the app starts while it is still open (#1380)
         except Exception as e:  # noqa: BLE001 - the rig's part never costs the answer
