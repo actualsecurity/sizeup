@@ -4762,7 +4762,13 @@ class Editor:
         return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()],
                 "units": self._primary_units(),
                 "chiefs": [u["name"] for u in self.store.units() if u["kind"] == "chief"],
+                "unit_kinds": self._driven_kinds(),                  # (what a qualification can stand for, #1475)
                 "rigs": self.drivers_page()["units"]}                 # (what a company's list is picked from)
+
+    def _driven_kinds(self) -> list[dict]:
+        """[{id, name}] of the unit kinds a qualification can stand for (#1475): ours that somebody drives."""
+        return [{"id": k["id"], "name": k["label"]} for k in self.cad.lists.unit_kinds
+                if not (k.get("by_name") or k.get("attach_only")) and k["id"] != "chief"]
 
     def _primary_units(self) -> list[str]:
         """The units a person can be given as their primary one."""
@@ -4912,8 +4918,7 @@ class Editor:
                     item["driver"] = driver
                 if name == "quals" and (action == "add" or "kinds" in body):
                     kinds = body.get("kinds", [])
-                    known = [k["id"] for k in self.cad.lists.unit_kinds
-                             if not (k.get("by_name") or k.get("attach_only")) and k["id"] != "chief"]
+                    known = [k["id"] for k in self._driven_kinds()]
                     if not isinstance(kinds, list) or not all(k in known for k in kinds):
                         raise CadError("kinds: not unit kinds of ours")
                     item["kinds"] = [k for k in known if k in kinds]

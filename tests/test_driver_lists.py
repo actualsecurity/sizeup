@@ -287,6 +287,27 @@ def set_kinds_raw(api, kinds):
     api.cad.settings.post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": kinds, "operator": "Casey"})
 
 
+def test_the_page_is_given_the_kinds_the_check_takes(on):
+    served = on.cad.settings.profiles_page()["unit_kinds"]
+    assert {"id": "engine", "name": "Engine"} in served
+    ids = [k["id"] for k in served]
+    assert "chief" not in ids and "ems" not in ids and len(ids) == len(set(ids))
+    set_kinds(on, "ecc", *ids)                                            # every one served is taken
+    for other in {k["id"] for k in on.cad.lists.unit_kinds} - set(ids):
+        with pytest.raises(CadError):
+            set_kinds(on, "ecc", other)
+
+
+def test_an_edit_without_kinds_leaves_them_and_an_empty_list_clears_them(on):
+    def ecc():
+        return on.cad.settings.profile_lists()["quals"][0]
+    set_kinds(on, "ecc", "engine")
+    on.cad.settings.post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "driver": True, "operator": "Casey"})
+    assert ecc()["kinds"] == ["engine"]
+    set_kinds(on, "ecc")
+    assert ecc()["kinds"] == []
+
+
 def test_a_kind_only_an_unticked_qualification_names_is_open(on):
     set_kinds(on, "ecc", "engine")
     set_kinds(on, "lcc", "utility")

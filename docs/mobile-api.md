@@ -2669,7 +2669,7 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 
 **Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
 says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
-permission role: any rank is an officer, a driving qualification (ECC, LCC or RCC; one the admins add does not count) a
+permission role: any rank is an officer, any qualification ticked as driving (one the admins add too) makes a
 driver, and someone can be both. For everyone else "to the station" stays one tap.
 
 - `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
@@ -3093,6 +3093,8 @@ person's kinds is kept and shown, and alone never makes a rig manned.
   so nothing changes until an admin sets them. With kinds set, a kind no driving qualification names (utility, marine,
   say) still counts for anyone who holds a driving qualification and has no list.
 - **A pick sent again** (a new ETA) keeps the rig of the standing answer on that call, whatever the list says by then.
+  A rig no longer on the list is kept only while the standing answer still has it: "To station" said again without a rig
+  drops it, and it can't then be picked again.
 - **Order.** Dispatched to the call first, spares last, and between them a listed person's company rigs first.
 - **A pick by someone who does not drive the rig** never says it is manned ([10.6](#106-which-rigs-are-manned-1441)):
   they are counted as crew.
