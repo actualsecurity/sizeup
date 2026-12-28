@@ -79,10 +79,15 @@ class Machine:
                 shutil.copy(OVMF_VARS, vars_)
             argv += ["-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
                      "-drive", f"if=pflash,format=raw,file={vars_}"]
+        else:                                             # what the BIOS itself says about each disk it tries
+            argv += ["-chardev", f"file,id=bios,path={work / f'serial-{name}-bios.log'}",
+                     "-device", "isa-debugcon,iobase=0x402,chardev=bios"]
         argv += ["-device", "ahci,id=ahci"]
         for i, (disk, serial) in enumerate(disks):
             argv += ["-drive", f"if=none,id=d{i},format=raw,file={disk}"]
-            dev = f"nvme,drive=d{i}" if i == 0 else f"ide-hd,drive=d{i},bus=ahci.{i}"
+            # (a PC with a BIOS starts from SATA; many can't from NVMe)
+            nvme = i == 0 and firmware == "uefi"
+            dev = f"nvme,drive=d{i}" if nvme else f"ide-hd,drive=d{i},bus=ahci.{i}"
             argv += ["-device", f"{dev},serial={serial},bootindex={1 if stick else i}" if i == 0 else
                      f"{dev},serial={serial}"]
         if stick:
