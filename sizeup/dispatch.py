@@ -126,13 +126,13 @@ def _number_said() -> re.Pattern:
 
 
 # wires or what carries them, named: "electrical fire" is theirs, else a fire in a building
-_WIRES_NAMED = re.compile(r"\b(?:wires?|power lines?|pole|transformer|manhole|vault|utility|meter outside|car|vehicle|"
+_WIRES_NAMED = re.compile(r"\b(?:wires?|power lines?|pole|transformer|manhole|vault|meter outside|car|vehicle|"
                           r"auto|truck|bus|van)\b")
 
 
 def electrical_fire_as(text: str, words: str) -> str:
     """A normalised page's text with "electrical fire" said as `words`, unless it names wires, a pole, a transformer
-    (a manhole, a vault, a utility, the meter outside, or a vehicle): then as it is. "No electrical fire" is none."""
+    (a manhole, a vault, the meter outside, or a vehicle): then as it is. "No electrical fire" is none."""
     text = re.sub(r"\bno electrical fire\b", " ", text)
     if _WIRES_NAMED.search(UNIT.sub(" , ", text)):
         return text

@@ -23,7 +23,7 @@ def test_an_electrical_fire_is_a_structure_fire():
 @pytest.mark.parametrize("words", [
     "an electrical fire, wires down", "an electrical fire on a wire", "an electrical fire on a pole",
     "an electrical fire at the transformer",
-    "an electrical fire in a manhole", "an electrical fire in a vault", "an electrical fire, utility",
+    "an electrical fire in a manhole", "an electrical fire in a vault",
     "an electrical fire at the meter outside", "an electrical odor", "arcing wires", "a transformer fire", "a pole fire"])
 def test_wires_named_are_a_wires_call_as_before(words):
     d = heard(words)
