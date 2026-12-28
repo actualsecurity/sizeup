@@ -9,7 +9,7 @@
 //                the last 5 calls at the same building (date · type · disposition · units, each opens the call), the
 //                last 12 months by type, the repeat false alarms. Folded or open as last left (localStorage, try/catch).
 //   Note form    noteForm(host, {note | incident_id | where, text}, done): add or edit a note; also the comment box's
-//                "Save as address note" (what is typed there) and the Search page's Address notes.
+//                "Save as site note" (what is typed there) and Search's Site information.
 //   Peek         a History here entry opens that past call read-only over the current view (#peek-overlay): its
 //                summary, location, units, comments and timeline; Close / Esc / the scrim back to the same entry, the
 //                main view's call never changes ("Open" switches to it, by choice). ⌘ / Ctrl / middle click: a new
@@ -21,6 +21,8 @@ window.AddrHistory = (() => {
   const OPEN_KEY = "sizeup.cad.hereOpen";
   const CATS = { hazard: "Hazard", access: "Access/Knox", medical: "Medical/O2", animals: "Animals", hoarding: "Hoarding", other: "Other" };
   const PRIO = { 1: "High", 2: "Normal", 3: "Low" };
+  // a note is titled by its kind; one without ("Other") is a site note
+  const title = (c) => (c && c !== "other" ? CATS[c] || c : "Site note");
   const st = { iid: null, sig: "", here: null, seq: 0, open: remembered(), notesSig: "", hereSig: "", readonly: true, inc: null };
 
   function remembered() {
@@ -102,15 +104,20 @@ window.AddrHistory = (() => {
     box.replaceChildren(...rows);
   }
   function noteRow(n, inc) {
-    const row = el("div", `pn p${n.priority}` + (n.ack ? " seen" : ""));
-    const cat = el("span", `chip pn-cat ${n.category}`, CATS[n.category] || n.category);
+    // another address of this building: its priority is said, but never marks this call (no red row)
+    const row = el("div", `pn p${n.at_address ? 2 : n.priority}` + (n.ack ? " seen" : ""));
+    const cat = el("span", `chip pn-cat ${n.category}`, title(n.category));
     const text = el("span", "pn-text", n.text);
     const meta = [n.priority === 1 ? "High" : "", `${n.author_name || who(n.updated_by) || "?"} ${day(n.updated_at)}`].filter(Boolean).join(" · ");
     const m = el("span", "pn-meta dim small", meta);
     m.title = `Added ${day(n.created_at)}` + (n.updated_by ? `, last changed by ${who(n.updated_by)}` : "")
       + (n.review_at ? `; review by ${day(n.review_at)}` : "") + (n.expires_at ? `; expires ${day(n.expires_at)}` : "");
     row.append(cat);
-    if (n.nearby) {                           // shown by its point, not this building: whose it is, visibly
+    if (n.at_address) {
+      const w = el("span", "chip pn-near", `At ${n.at_address}`);
+      w.title = "In this building, filed under another address";
+      row.append(w);
+    } else if (n.nearby) {                    // shown by its point, not this building: whose it is, visibly
       const w = el("span", "chip pn-near", `Nearby · ${n.label || "?"}`);
       w.title = "A note on another address within 20 m (this call or that note has no exact address)";
       row.append(w);
@@ -128,7 +135,7 @@ window.AddrHistory = (() => {
       b.addEventListener("click", () => ack(n, inc));
       row.append(b);
     }
-    if (!st.readonly) row.append(UI.menu.button(`Address note: ${CATS[n.category] || ""}`, () => [
+    if (!st.readonly) row.append(UI.menu.button(`${title(n.category)}: on this call`, () => [
       { label: "Edit", run: () => noteForm($("#d-premise-form"), { note: n }, reload) },
       { label: "Expire", hint: "no longer shown", run: () => expire(n, reload) },
     ], { key: `pn:${n.id}` }));
@@ -143,7 +150,7 @@ window.AddrHistory = (() => {
   async function expire(n, done) {
     try {
       await api("POST", `/api/cad/premise/${n.id}`, { action: "expire", operator: operator() });
-      UI.toast("Address note expired");
+      UI.toast("Site note expired");
       if (done) done();
     } catch (e) { UI.toast(e.message, "err"); }
   }
@@ -221,7 +228,7 @@ window.AddrHistory = (() => {
     const f = el("form", "pn-form card");
     f.autocomplete = "off";
     const head = el("div", "pn-form-head");
-    head.append(el("b", "", n ? "Edit address note" : "Address note"), el("span", "dim small", n ? n.label : opts.label || ""));
+    head.append(el("b", "", n ? "Edit site note" : "Site note"), el("span", "dim small", n ? n.label : opts.label || ""));
     f.append(head);
     let where = null;
     if (!n && opts.incident_id == null) {
@@ -263,7 +270,7 @@ window.AddrHistory = (() => {
         if (n) await api("POST", `/api/cad/premise/${n.id}`, body);
         else await api("POST", "/api/cad/premise", { ...body, ...(where ? { where: where.value } : { incident_id: opts.incident_id }) });
         closeForm(host);
-        UI.toast(n ? "Address note saved" : "Address note added");
+        UI.toast(n ? "Site note saved" : "Site note added");
         if (done) done();
       } catch (ex) { setText(err, ex.message); }
     });
@@ -405,5 +412,5 @@ window.AddrHistory = (() => {
   $("#d-here-note").addEventListener("click", () => forIncident(""));
   $("#note-premise").addEventListener("click", () => forIncident($("#note-text").value.trim()));
 
-  return { card, noteForm, expire, CATS, PRIO, day, isoDay, peek, peekClose, peekHref };
+  return { card, noteForm, expire, CATS, PRIO, title, day, isoDay, peek, peekClose, peekHref };
 })();

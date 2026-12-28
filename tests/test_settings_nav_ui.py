@@ -51,7 +51,7 @@ CARDS = {
     "Push notifications": "platform/alerts", "Hub error alerts": "platform/alerts", "Audio retention": "platform/storage",
     "Data file": "platform/storage", "Backup": "platform/access", "Audit log": "app/console/records",
     "Records": "app/console/records", "Style guide": "platform/access", "Map display": "app/console/general",
-    "Camera wall": "app/console/general", "Aircraft area": "app/console/general", "Address notes": "app/console/general", "Emergency alarms": "app/console/alerts",
+    "Camera wall": "app/console/general", "Aircraft area": "app/console/general", "Site notes": "app/console/general", "Emergency alarms": "app/console/alerts",
     "Transcript corrections": "app/console/records", "Reception test": "platform/stations/receivers",
     "Intel": "app/console/alerts",
     "ATC talkers": "app/console/alerts", "Operators": "app/users/people", "Receivers": "platform/stations/receivers",

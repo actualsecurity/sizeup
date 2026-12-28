@@ -30,7 +30,14 @@ properties:
   phase:
     type: string
     enum: [on_way, at_firehouse, left, in_rig]
-    description: "Only for a choice, decided by the hub (section 6.2). Read an unknown value as none."
+    description: >
+      Decided by the hub (section 6.2): for a choice, and with `rig_signs` for a tied person's chosen phone while it
+      shares. Left out: not known. Read an unknown value as none.
+  yes_kept:
+    type: boolean
+    description: >
+      Only with `rig_signs` (#1482). True: their "yes, I'm in it" is kept and the rig isn't responding yet, so don't ask
+      or announce it again, also after a restart. For a choice `phase` may already say in_rig. Left out: false.
   ask:
     type: boolean
     description: >

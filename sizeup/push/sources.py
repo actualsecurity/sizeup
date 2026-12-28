@@ -497,14 +497,15 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
     # declares another level than the alert has now (an earlier one, or one misheard and corrected since)
     snips = [s for s in data.get("snippets") or [] if not str(s.get("text")).startswith(f"{s.get('channel')}: ")
              and all(m.group(1) == str(level.get("level")) for h in s.get("hits") or [] if (m := _LEVEL_HIT.fullmatch(str(h))))]
-    mine = alert_aircraft(r, level)
-    say = airport_told({**r, "data": {**data, "snippets": snips, "aircraft": mine}})
+    mine = [cad.airport_alerts._where(r["id"], x) for x in alert_aircraft(r, level)]     # (where a found one is now)
+    say = airport_told({**r, "data": {**data, "snippets": snips, "aircraft": mine}}, cad.clock())
     heard = [x for x in reversed(say["heard"]) if x.strip()]
     acft = [x for x in _line(say["aircraft"], 300).split(" · ") if x]
     what = _TITLE_HEAD.sub("", _line(r["title"], 200))
     for who in (acft[:1] + acft[0].split(" (")[:1]) if acft else ():       # (named once)
         what = what.removesuffix(f" · {who}").removesuffix(f": {who}")
-    what, acft[:1] = _cut(what, 70), [_cut(x, 25) for x in acft[:1]]
+    # ("Probable aircraft " is over and above the name's room: the callsign is kept)
+    what, acft[:1] = _cut(what, 70), [_cut(x, 43 if x.startswith("Probable aircraft ") else 25) for x in acft[:1]]
     if over:
         how = how_ended(r)
         # (how a cancel on the radio was said, as ntfy's words were: the first look at whether it was read right)
@@ -535,7 +536,8 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
         quotes.append(f"“{_cut(text, room)}”")
         room -= len(quotes[-1]) + 3
     body = " · ".join(x for x in (what, *quotes, *acft, place, alone, *sure) if x)
-    return title, _cut(body, BODY_MAX), _matter(title + alone, " · ".join((what, *acft[:1], say["location"])), _news(snips, level))
+    named = [] if mine and mine[0].get("found") else acft[:1]     # (#1463: one found or dropped sends nothing by itself)
+    return title, _cut(body, BODY_MAX), _matter(title + alone, " · ".join((what, *named, say["location"])), _news(snips, level))
 
 
 def _alone(r: dict, busy: bool) -> str:

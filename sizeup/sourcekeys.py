@@ -31,6 +31,7 @@ SERVICES = ("fire", "police", "ems", "transit", "air", "other")
 SYSTEM = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 P25_KEY = re.compile(r"p25:(?P<system>[a-z][a-z0-9_-]{0,23}):(?P<tg>\d{1,9})")
 TG_KEY = re.compile(r"tg:(?P<tg>\d{1,9})")
+FS_ID = re.compile(r"\d{3}-\d{4}")        # a FleetSync radio ID, "167-1002"
 # service by the group's words, whole words only ("Law Dispatch" is police: no "atc" inside "dispatch"); the first
 # rule that matches wins (police before fire: "Fire Police"; fire before EMS: "Fire/EMS"). A talkgroups file's own
 # "Service" column always wins over this (the other systems' files have one).
@@ -43,6 +44,11 @@ SERVICE_WORDS = (("police", {"police", "pd", "law", "sheriff", "wcpd", "mtapd", 
 OURS_SYSTEMS = ("", COUNTY, "analog", "airband")      # the systems whose rows are not "context"
 RESERVED_SYSTEMS = tuple(x for x in OURS_SYSTEMS if x)  # never another P25 system's name (systems.discover refuses it)
 OURS_SQL = "(" + ", ".join(f"'{x}'" for x in OURS_SYSTEMS) + ")"
+
+def fm_system(radio_id: str) -> str:
+    """The radio registry's system for an ID decoded on an analog channel: FleetSync "167-1002", else MDC "0611"."""
+    return "fleetsync" if FS_ID.fullmatch(str(radio_id or "").strip()) else "mdc"
+
 
 # -- who may be shown another system's traffic (#419: police / context transcripts and audio only behind a sign-in) --
 #

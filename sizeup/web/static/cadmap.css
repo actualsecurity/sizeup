@@ -707,14 +707,11 @@
     display: flex; align-items: center; gap: var(--s-2); inline-size: min(30rem, calc(100% - var(--s-4)));
   }
 
-  /* ---- Edit buildings (bldg-edit.js, #1181): in the Overview's place, the queue and the header as ever --------- */
-  .overview.be-on > .ov-head, .overview.be-on > .ov-pages, .overview.be-on > .ov-grid { display: none; }
+  /* ---- Site information (bldg-edit.js, site-info.js, #1181, #1448): Search's tab; its bar on any view --- */
   .be-bar:not([hidden]) { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
-  .be { display: flex; flex-direction: column; gap: var(--s-2); min-inline-size: 0; flex: 1 1 0; min-block-size: var(--map-h-min);
-    border: var(--bw-mark) solid var(--warn); border-radius: var(--radius); padding: var(--s-2); }
-  .be-head { display: flex; align-items: center; gap: var(--s-1) var(--s-3); flex-wrap: wrap; }
-  .be-flag { font-size: var(--fs-xs); line-height: var(--lh-xs); font-weight: 700; text-transform: uppercase; color: var(--warn); }
-  .be-body { flex: 1 1 auto; display: flex; gap: var(--s-2); min-block-size: 0; }
+  .be { display: flex; gap: var(--s-2); min-inline-size: 0; block-size: calc(var(--map-h) * 1.25); }
+  /* open for editing: marked */
+  .be.be-editing { border: var(--bw-mark) solid var(--warn); border-radius: var(--radius); padding: var(--s-2); }
   .be-mapbox { position: relative; flex: 1 1 auto; min-inline-size: 0; border-radius: var(--radius); overflow: hidden; border: var(--bw) solid var(--line); }
   .be-map { position: absolute; inset: 0; }
   .be-tools { position: absolute; inset-block-start: var(--s-2); inset-inline-start: var(--s-2); z-index: var(--z-map);
@@ -725,9 +722,21 @@
   .be-hint, .be-zoom { padding: var(--s-0) var(--s-2); font-size: var(--fs-xs); line-height: var(--lh-xs); font-weight: 700;
     border: var(--bw) solid var(--line-strong); border-radius: var(--radius); }
   .be-zoom { position: absolute; inset-block-end: var(--s-6); inset-inline-start: var(--s-2); z-index: var(--z-map); background: var(--panel); color: var(--warn); }
-  .be-side { flex: 0 0 min(20rem, 40%); display: flex; flex-direction: column; gap: var(--s-2); overflow: auto; min-block-size: 0;
+  .be-col { flex: 0 0 min(22rem, 45%); display: flex; flex-direction: column; gap: var(--s-3); overflow: auto; min-block-size: 0;
     padding: var(--s-1); overscroll-behavior: contain; }
+  .be-col > * { flex: none; }
+  .be-side, .si-more, .si-sec, .si-body { display: flex; flex-direction: column; gap: var(--s-2); min-inline-size: 0; }
   .be-side > * { flex: none; }
+  .si-more { gap: var(--s-3); }
+  .si-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); padding-block-start: var(--s-2);
+    border-block-start: var(--bw) solid var(--line); }
+  .si-head h3 { font-size: var(--fs-md, var(--fs-sm)); color: var(--text); }
+  .si-list { list-style: none; display: flex; flex-direction: column; gap: var(--s-1); }
+  .si-row { display: flex; align-items: flex-start; gap: var(--s-2); }
+  .si-row.retired { color: var(--dim); }
+  .si-body { flex: 1 1 auto; gap: var(--s-0); }
+  .si-text { overflow-wrap: anywhere; font-weight: 600; }
+  button.si-open { align-self: flex-start; justify-content: flex-start; text-align: start; white-space: normal; overflow-wrap: anywhere; padding-inline: 0; }
   .be-title, .be-done, .be-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); }
   .be-title h3 { min-inline-size: 0; overflow-wrap: anywhere; font-size: var(--fs-lg); line-height: var(--lh-lg); color: var(--text); }
   .be-done { padding: var(--s-1) var(--s-2); border: var(--bw) solid var(--ok); border-radius: var(--radius); font-size: var(--fs-sm); line-height: var(--lh-sm); }
@@ -738,8 +747,7 @@
   .be-former { display: flex; flex-direction: column; border: var(--bw) solid var(--line); border-radius: var(--radius); padding: var(--s-1) var(--s-2); margin: 0; min-inline-size: 0; }
   .be-hides, .be-refused { overflow-wrap: anywhere; font-weight: 400; color: var(--text); }
   .be-decision, .be-conflict { display: flex; flex-direction: column; gap: var(--s-1); }
-  .be-tabs { min-inline-size: 0; }
-  .be-entry { align-items: flex-start; }
+  .be-back { align-self: flex-start; }
   .be-list { list-style: none; display: flex; flex-direction: column; gap: var(--s-1); }
   .be-list > li, .be-row { display: flex; align-items: center; gap: var(--s-2); }
   .be-pick { flex: 1 1 auto; min-inline-size: 0; display: flex; flex-direction: column; align-items: flex-start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
@@ -753,10 +761,15 @@
   .be-corner.sel::after { inline-size: var(--s-4); block-size: var(--s-4); background: var(--accent-text); border-color: var(--text); }
   .be-num { font: 700 var(--fs-xs)/var(--lh-xs) var(--mono); padding: var(--s-0) var(--s-1); pointer-events: none;
     color: var(--text); background: var(--on-fill); border: var(--bw) solid var(--ok); border-radius: var(--radius-s); }
+  /* a building's page (not the editor, not the list) runs as long as it is: no section hidden below a scroll of its own */
+  @media (min-width: 1101px) {
+    .be:has(.si-more:not([hidden])) { block-size: auto; align-items: flex-start; }
+    .be:has(.si-more:not([hidden])) .be-mapbox { position: sticky; inset-block-start: 0; block-size: calc(var(--map-h) * 1.25); }
+    .be:has(.si-more:not([hidden])) .be-col { overflow: visible; }
+  }
   @media (max-width: 1100px) {
-    .be { flex: none; }
-    .be-body { flex-direction: column; }
-    .be-mapbox { flex: none; block-size: 60vh; }
-    .be-side { flex: none; overflow: visible; }
+    .be { flex-direction: column; block-size: auto; }
+    .be-mapbox { flex: none; block-size: 55vh; }
+    .be-col { flex: none; overflow: visible; }
   }
 }

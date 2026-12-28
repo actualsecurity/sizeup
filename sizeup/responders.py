@@ -108,6 +108,9 @@ SCHEMA = (
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "PRIMARY KEY (person, unit, incident))",
+    # who came to a rig's firehouse from away on a call, and when (#1482): times alone, never a place
+    "CREATE TABLE IF NOT EXISTS responder_follow_came (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
+    "gone INTEGER NOT NULL, at REAL, noted REAL NOT NULL, PRIMARY KEY (person, unit, incident))",
     # cards that have been one call (the made columns: each incident's created_at, so a reused id is not it)
     "CREATE TABLE IF NOT EXISTS responder_linked (card INTEGER NOT NULL, card_made REAL NOT NULL, call INTEGER NOT NULL, "
     "call_made REAL NOT NULL, PRIMARY KEY (card, card_made, call, call_made))",
@@ -456,29 +459,37 @@ class CadRigs:
         return self.asked(person)[0]
 
     def asked(self, person: str) -> tuple[bool, set[str] | None]:
-        """(is this person asked, the codes they may be offered: None, all). Asked: an officer (any rank on their
-        profile, #1273) or a driver (a driving qualification), or both; with `driver_lists`, also whoever has a list of
-        the rigs they drive (#1393), who is offered those and the unit they are tied to. No permission role, of the
-        website or the app, is looked at. A CAD from before profiles has no such columns: nobody is. Profiles off: no
-        title counts (what is stored stays, and counts again when they are on). One read, whatever is on."""
+        """(is this person asked, the codes they may be offered: None, all)."""
+        return self.choosing(person)[:2]
+
+    def choosing(self, person: str) -> tuple[bool, set[str] | None, list[str] | None]:
+        """asked(), and for somebody with a driver list their company's rigs, first in what they are offered (None: no
+        list). Asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or both; with
+        `driver_lists`, also whoever has a list of the rigs they drive (#1393), who is offered those and the unit they
+        are tied to. Only a list narrows the choice (#1475): what a qualification's kinds stand for decides what counts
+        as driving (manning.py), never what is offered. No permission role, of the website or the app, is looked at. A CAD from before
+        profiles has no such columns: nobody is. Profiles off: no title counts (what is stored stays, and counts again
+        when they are on). One read, whatever is on."""
         lists, titles = getattr(self.cad, "driver_lists", False), self.cad.profiles
         if not (lists or titles):
-            return False, None
-        cols = [*(("rank", "quals") if titles else ()), *(("rigs", "rig_unit") if lists else ())]
+            return False, None, None
+        cols = [*(("rank", "quals", "company") if titles else ()), *(("rigs", "rig_unit") if lists else ())]
         try:
             r = self.store.one(f"SELECT {', '.join(cols)} FROM operators WHERE id = ? AND active = 1", (person,))
         except sqlite3.OperationalError as e:
             if "no such column" in str(e):
-                return False, None
+                return False, None, None
             raise
         if r is None:
-            return False, None
+            return False, None, None
         if lists and (mine := driverlists.codes(r["rigs"])):
-            return True, {*mine, r["rig_unit"]}
+            have = self.cad.settings.profile_lists()["companies"] if titles else []
+            company = next((c["rigs"] for c in have if c["id"] == r["company"]), [])
+            return True, {*mine, r["rig_unit"]}, company
         if not titles:
-            return False, None
+            return False, None, None
         drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
-        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None
+        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, None
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
@@ -824,7 +835,7 @@ class Responders:
                 **({"by_hub": True} if self.scene and b.get("by_hub") else {}),
                 **({"auto": True} if own and b.get("auto") else {})}      # (the person is told, nobody else)
 
-    def _getting(self, person: str, place, rig) -> dict:
+    def _getting(self, person: str, place, rig, iid: int | None = None) -> dict:
         """{place?, rig?} as stored, of those we know; {} for a person who isn't asked. Never a refusal: that they are
         coming matters more. A rig that has left since the tap still counts (the tap may have waited for a signal)."""
         if self.rigs is None or not (place or rig):
@@ -835,14 +846,17 @@ class Responders:
         where = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == place), None)
         what = self.rigs.find(rig) if rig else None
         if what and only is not None and what["name"] not in only:
-            what = None                                      # not on their list: as an id we don't know
+            # not on their list: as an id we don't know, unless their answer on this call has it (sent again)
+            had = self.standing(iid).get(person) if iid is not None else None
+            if not had or (had["body"].get("rig") or {}).get("id") != what["id"]:
+                what = None
         return {**({"place": where} if where else {}), **({"rig": what} if what else {})}
 
     def _rig_choice(self, person: str, iid: int) -> dict | None:
         """What this person is asked after "to the station"; None: they aren't."""
         if self.rigs is None:
             return None
-        may, only = self.rigs.asked(person)
+        may, only, company = self.rigs.choosing(person)
         if not may:
             return None
         sites = [{"id": s["id"], "name": s["name"]} for s in self._sites()]
@@ -850,10 +864,13 @@ class Responders:
         cards = {iid, *self.calls.family(iid)[1]}
 
         def options(rigs):                                   # of their driver list only, where they have one (#1393)
-            return [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])} for r in rigs
-                    if only is None or r["name"] in only]
+            got = [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])} for r in rigs
+                   if only is None or r["name"] in only]
+            first = {code: n for n, code in enumerate(company or [])}
+            # (dispatched to this call first, then their company's in their list, spares last)
+            return sorted(got, key=lambda r: (not r["due"], r["spare"], first.get(r["name"], len(first))))
 
-        return {**({} if only is None else {"from_list": True}), "places": sites,
+        return {**({} if company is None else {"from_list": True}), "places": sites,
                 "rigs": options(self.rigs.available(cards)),
                 **({"scene_rigs": options(self.rigs.scene(cards))} if self.scene else {})}
 
@@ -889,7 +906,7 @@ class Responders:
             raise Invalid("place, rig: only while responding to the station")
         digest = _digest({"status": status, "to": to, "eta_s": eta, **getting, **({"auto": True} if auto else {})})
         who = self._person(person)[person]
-        getting = self._getting(person, getting.get("place"), getting.get("rig"))
+        getting = self._getting(person, getting.get("place"), getting.get("rig"), iid)
         self._link(iid)
         scope = self._call(iid)
         call, now = scope.call, self.clock()
@@ -1212,6 +1229,15 @@ class Responders:
             return None
         now = next((s["name"] for s in self._sites() if s["id"] == stored["id"]), None)
         return {"id": stored["id"], "name": now or stored["name"]}
+
+    def house_of(self, person: str) -> str | None:
+        """The firehouse their phone's own report has them at now (never anything typed); None: not said. From the copy
+        in memory alone: this is asked under locks the CAD takes, so never a read of the store."""
+        kept = self._cache
+        if self.blob is None or kept is None:
+            return None
+        value = self._value(self._sharing(person), kept[0]["people"].get(person))
+        return value.get("house") if value else None
 
     def _auto_of(self, person: str) -> dict | None:
         """Their automatic duty as of now, from the copy in memory (no store call). It stands only while automatic duty

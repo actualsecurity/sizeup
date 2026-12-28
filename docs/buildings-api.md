@@ -1,6 +1,7 @@
 # Our own buildings: the console's API (#1181)
 
 A layer over the county's footprints (`sizeup/cad/ownbuildings.py`). Everyone signed in reads; app admins change.
+The console's one place for them is Search, **Site information** (`/cad#search?tab=site`, `static/bldg-edit.js`).
 Ours have the outline id `buildings/own-<id>`; a county one is named by its `ref` (from `at`, or an earlier read).
 The map's `buildings` layer (`/api/cad/gis/buildings`) is already merged: ours have feature id `own-<id>` and the
 properties `ACTUAL_HEIGHT` (feet), `NAME`, `FLOORS`. The layer has no roof type, so none is stored.
@@ -21,6 +22,7 @@ county: [ref], decision, created_by, created_at, updated_by, updated_at}`
 | `?state=` (empty \| `live` \| `provisional` \| `retired` \| `decision` \| `all`) | `{buildings, decisions, gen, county_loaded}` (right after a county refresh `decisions` can lag by the rebuild); `provisional` adds `spots: [{lat, lon, points, documents}]`: added in the app "not on the map" |
 | `/<id>` | `{building, gen}` |
 | `/at?lat=&lon=` or `?ref=` | `{building, county, gen}`: ours, or `county: {ref, geometry, height_ft, addresses}`, or neither |
+| `/at?where=<address>` | `{buildings, county, how, gen}`: what a call at that address would light, ours and county ones (as `county` above); empty for an address the map doesn't know. `how`: `address`, `nearest` ... |
 | `/history?id=` | `{changes: [{id, at, by, op, buildings, moved, undone_at, undone_by, can_undo}]}`, newest first, at most 200 |
 
 ## Changing (POST /api/cad/buildings/<op>)
@@ -66,6 +68,9 @@ stands in it, besides what is keyed to that address. A split changes no row. An 
 was added since, where it stands in a building without its address (never what a person filed on a call). A new point is keyed as without our buildings (the
 county's lot) wherever the county has a building in reach; `building.label` is ours all the same. Premise notes and earlier calls stay as
 written and are read from every address of a live building, except an address that two buildings of ours list.
+
+Notes, points and documents in the outline a place is in show at every address in it (`sizeup/cad/atbuilding.py`); one
+filed under an address our building doesn't list is shown with that address (`at_address`), never as critical.
 
 A county building is hidden only while it is the outline that was put under ours. One the county redraws much
 differently, fuses with its neighbours or adds there is shown as well, with a `decision`.

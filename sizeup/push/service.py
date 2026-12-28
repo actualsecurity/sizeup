@@ -81,7 +81,7 @@ LATE_S = 3600.0
 TIMES_WAIT_S = 0.2                                    # a phone's report waits this long for a busy database, then 503
 TIMES_HINT = ("From the hub's send to the phone, last 7 days: median / slowest (how many). Received: iOS woke the app, "
               "so the alert arrived by then. Delivered: iOS's date on an alert still listed when the app next ran, so "
-              "mostly ones left unread. Not the same measure; neither says anyone saw or heard it")
+              "mostly ones tapped or left unread. Not the same measure; neither says anyone saw or heard it")
 WAITING = ("notice", "not_ours")           # skipped until the alarm becomes one to tell
 PRESS_AGAIN_S = 120.0                      # between two critical sounds for one person's incoming pages
 ASK_AGAIN_S = 5.0                          # a queued alarm that should not alert just now

@@ -84,8 +84,19 @@ oneOf:
       id: {type: string, description: "For /api/v1/clips/{id}/audio. Never played twice."}
       at: {type: number, description: "Unix seconds it was keyed."}
       dur_s: {type: number, minimum: 0, description: "Its length; 0 when not known."}
-      from_s: {type: number, minimum: 0, description: "Play from here: this much of it was already sent live."}
+      from_s: {type: number, minimum: 0, description: "Where the first part of it that was not sent live begins: 0 when its start is missing. Later parts may have been sent. A client that knows by position what it played skips those; one that does not plays from here to the end."}
       emergency: {type: boolean}
+      unit: {type: string, description: "Who talked, as the radio rows name them; left out when not known."}
+  - title: talker
+    description: >
+      Who is talking on a `stream` this listen is being sent: once known, and again when another is. `at` is when they
+      began: show the name when what is played reaches it. No line: not known. Never a bare radio ID.
+    required: [type, sid, unit, at]
+    properties:
+      type: {const: talker}
+      sid: {type: string}
+      unit: {type: string}
+      at: {type: number, description: "Unix seconds, on the same clock as the stream's `at`."}
   - title: alert
     description: An alert is sounding on the person's devices. Make way for it. It carries no content of the alert.
     required: [type, kind, id, at]

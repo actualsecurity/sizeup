@@ -1,18 +1,24 @@
 """#1181: random towns, random changes. Two hubs get the same county and the same points; one also gets an admin's
-buildings (edits, merges, splits, retires, restores, undos) and both get the county's refreshes. The one without is what
-main shows. After every step:
+buildings (edits, merges, splits, retires, restores, undos) and both get the county's refreshes. The one without, read
+by address alone, is what an address has as its own. After every step:
 
   A  a county building is off the map only while its outline is one an admin put under one of ours;
-  D  a call at an address shows every point main would show there.
+  D  a call at an address shows every point and document that is its own, and shows it as its own (no at_address).
+
+"Its own" leaves out what atbuilding.py's outline step adds from the other addresses under the same roof, always with
+their address: that depends on which building the roof is, and an admin who splits one, or draws it smaller than the
+county's, has said it is not the same roof.
 
 Fixed seeds in the suite (SEEDS); by hand, longer: SIZEUP_FUZZ=1000:200 (first seed : how many). Invented addresses."""
 from __future__ import annotations
 
 import os
 import random
+from unittest import mock
 
 import pytest
 
+from sizeup.cad import atbuilding
 from sizeup.cad.ownbuildings import STATES, same_shape
 from sizeup.docstore import FsDocStore
 from sizeup.cad.store import CadError
@@ -151,7 +157,7 @@ class Town:
 
     def documents(self, c, number, pin):
         lat, lon = (lat_of(number - number % 4), LON) if pin else (None, None)
-        return {d["title"] for d in c.preplan_docs._at(key(number), lat, lon)}
+        return {d["title"] for d in c.preplan_docs._at(key(number), lat, lon) if not d.get("at_address")}
 
     def targets(self):
         """Every building that can be changed, as the editor would name it."""
@@ -247,7 +253,12 @@ class Town:
     def shows(self, c, number, pin):
         lat, lon = (lat_of(number - number % 4), LON) if pin else (None, None)
         got = c.preplan.for_incident({"bldg_key": key(number), "lat": lat, "lon": lon}, "admin")
-        return {p["label"] for p in got}
+        return {p["label"] for p in got if not p.get("at_address")}
+
+    def by_address(self, read, number, pin):
+        """What the hub without our buildings has for the address by itself: no outline step."""
+        with mock.patch.object(atbuilding, "outlines", lambda *a: {}):
+            return read(self.main, number, pin)
 
     def check_d(self):
         rows = {r["label"]: r for r in self.main.store.q("SELECT * FROM preplan_points")}
@@ -256,9 +267,9 @@ class Town:
             for pin in (False, True):
                 if pin and number >= 500:
                     continue
-                lost = self.documents(self.main, number, pin) - self.documents(self.real, number, pin) - self.free
+                lost = self.by_address(self.documents, number, pin) - self.documents(self.real, number, pin) - self.free
                 assert not lost, f"D: a call at {number} (pin {pin}) lost the documents {sorted(lost)}\n" + "\n".join(self.log)
-                missing = self.shows(self.main, number, pin) - self.shows(self.real, number, pin) - self.free
+                missing = self.by_address(self.shows, number, pin) - self.shows(self.real, number, pin) - self.free
                 assert not missing, (f"D: a call at {number} (pin {pin}) lost {sorted(missing)}; main: "
                                      f"{ {m: rows[m]['bldg_key'] for m in missing} } ours: "
                                      f"{ {m: (real[m]['bldg_key'], real[m]['lat']) for m in missing} }\n" + "\n".join(self.log))

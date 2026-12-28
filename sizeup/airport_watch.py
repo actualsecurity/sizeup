@@ -1296,7 +1296,8 @@ class AirportWatch:
             a.push = False                                # the intel airport pack pushes it (#1070)
         row = None
         lv = self._level_row()
-        if lv is not None and not any((x or {}).get("hex") for x in lv["data"].get("aircraft") or []) \
+        heard = [x or {} for x in (lv or {}).get("data", {}).get("aircraft") or []]     # (a found one aside, #1463)
+        if lv is not None and not any(x.get("hex") and x.get("found") in (None, "tower") for x in heard) \
                 and type_fits(lv["data"].get("alert_level", {}).get("type", ""), tr.type) is not False:
             row = self.alerts.add_to(lv["id"], a)            # 60 Control declared it first: the same story
         if row is None:
@@ -1439,7 +1440,8 @@ class AirportWatch:
             car = CAR.search(norm)
             was = (cur or {}).get("data") or {}
             over = canceled(text, [(was.get("alert_level") or {}).get("type") or "",
-                                   *((x or {}).get("callsign") or "" for x in was.get("aircraft") or [])])
+                                   *((x or {}).get("callsign") or "" for x in was.get("aircraft") or []
+                                     if (x or {}).get("found") in (None, "pick"))])     # (never a guess's, #1463)
             # "alert one is canceled, alert level three": raised, whatever else is canceled. "did they cancel alert level
             # two?", "alert level two has not been canceled": talk of a cancel, never a level
             up = _declared_levels(text, ctx)
@@ -1594,7 +1596,8 @@ class AirportWatch:
     def _tower_row(self, d: dict) -> dict | None:
         """The open tower / ADS-B pre-alert about an aircraft that this declaration is about: the only one, or the
         only one whose type fits."""
-        rows = [r for r in self.alerts.open_rows(ATTACH_S) if r["source"] in ("atc", "adsb") and r["data"].get("aircraft")]
+        rows = [r for r in self.alerts.open_rows(ATTACH_S) if r["source"] in ("atc", "adsb")
+                and any(not (x or {}).get("found") for x in r["data"].get("aircraft") or [])]
         if not rows:
             return None
         fits = [r for r in rows if any(type_fits(d.get("type", ""), (x or {}).get("type", "")) for x in r["data"]["aircraft"])]
@@ -1625,7 +1628,8 @@ class AirportWatch:
                 d["level"] = max(int(d["level"]), p)
         target = cur or self._tower_row(d)
         if target is not None and not d.get("type"):     # the type the tower's aircraft has on ADS-B
-            d["type"] = next((x.get("type") for x in target["data"].get("aircraft") or [] if (x or {}).get("type")), "")
+            d["type"] = next((x.get("type") for x in target["data"].get("aircraft") or []          # (never one found on
+                              if (x or {}).get("type") and not x.get("found")), "")               # ADS-B for it, #1463)
         n = int(d["level"])
         title = level_title(d)
         hm = datetime.fromtimestamp(at, TZ).strftime("%H:%M")
@@ -1768,7 +1772,8 @@ class AirportWatch:
             row = self.alerts.get(r["id"])
             was = row["data"].get("alert_level") or {}
             if d.get("type"):
-                types = [was.get("type", "")] + [(x or {}).get("type", "") for x in row["data"].get("aircraft") or []]
+                types = [was.get("type", "")] + [(x or {}).get("type", "") for x in row["data"].get("aircraft") or []
+                                                 if (x or {}).get("found") in (None, "tower")]      # (#1463: not one found)
                 if not any(t and (t.lower() == d["type"].lower() or type_fits(d["type"], t) or type_fits(t, d["type"]))
                            for t in types):
                     continue

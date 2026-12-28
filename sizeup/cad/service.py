@@ -45,6 +45,7 @@ from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
 from sizeup.cad.notices import Notices
+from sizeup.cad.routenotices import RouteNotices
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
@@ -344,6 +345,7 @@ class Cad:
         # "In service?" for a person.
         self.oos = OosNotices(self)
         self.comms.on_text = self._on_text
+        self.comms.voice_units = self.hints.units_known  # 60 Control's words under a rig's ID (#1484)
         self.comms.fix = self.hints.decorate             # the Radio rows: misheard status words put back, heard on hover
         # Incident sources, ranked (#297, sizeup/cad/sources.py): external CAD feeds first, the paging decoder the backup;
         # which may make an incident, whose fields win, the possible-incoming notices. The app starts its ticker.
@@ -435,9 +437,11 @@ class Cad:
         # ... and the ones that build up over several transmissions (#369, sizeup/airport_watch.py): an abnormal go-around
         # on HPN ATC followed through its frequency changes, "alert level N" on 60 Control's fire radio (_on_text)
         from sizeup.airport_watch import AirportWatch
+        from sizeup.alert_aircraft import AlertAircraft
         self.airport_watch = AirportWatch(self.airport_alerts, s.airband,
                                           fire_talkgroups=(301, *s.incident_talkgroups, *s.airport_talkgroups),
                                           log=log, clock=clock)
+        self.alert_aircraft = AlertAircraft(self)          # ... and an alert level's aircraft on ADS-B (#1463)
         # Radio pre-alerts (sizeup/intel, #411): police / fire chatter rules -> events, pushed on the INTEL kind. Fed by
         # _on_text (our channels) and Comms.on_context_text (other systems' rows, #483); the app starts its thread on the
         # CAD of record and sets its leader check, locator and notifier. Never writes incidents, links, incoming or alarms.
@@ -531,6 +535,7 @@ class Cad:
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
         self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
+        self.route_notices = RouteNotices(self)       # a road closed on a rig's way to a call (routenotices.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
         # whole on its maps; .gaz the gazetteer's address points (the app sets it)
         self.footprints = Footprints(self)
@@ -717,9 +722,14 @@ class Cad:
             try:                                          # "alert level N" for the airport (#369)
                 t = self.store.one("SELECT id, channel, talkgroup, start, text, talker, dispatcher, system FROM radio_traffic WHERE id = ?", (tid,))
                 if t and not sourcekeys.is_context(t) and self.airport_watch.active():   # not on a forwarding station
-                    self.airport_watch.heard_radio(t)
+                    self._airport_radio(t)
             except Exception as e:  # noqa: BLE001 - a pre-alert never stops the transcript
                 self.log(f"CAD: airport alert level: {errkind(e)}")
+
+    def _airport_radio(self, t: dict) -> None:
+        """A fire-radio transcript for the airport: an alert level (#369), then that alert's aircraft on ADS-B (#1463)."""
+        row = self.airport_watch.heard_radio(t)
+        self.alert_aircraft.heard(t, row)
 
     def _on_late_text(self, tid: str) -> None:
         """A transcript on a P25 call written while sizeup was down (#747): the per-incident radio log (#311) only. It is
@@ -1050,7 +1060,22 @@ class Cad:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
                 self.log(f"CAD: routes: {errkind(e)}")
+            self.route_notices.look()
         return out
+
+    def look_routes(self) -> None:
+        """The routes to the calls worked out with no console asking (notices.sweep: a street notice is up and a rig
+        is going somewhere), so that the app is told of one on the way."""
+        if self.routes is None or not (self.route_notices.shown or self.store.one(
+                "SELECT 1 AS x FROM assignments a JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
+                "AND i.status IN ('queued', 'pending', 'active') LIMIT 1")):
+            return
+        now = self.clock()
+        incs = self.store.q("SELECT * FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+        try:
+            self.map_slice(self.store.units(), incs, self._positions(now), now)
+        except Exception as e:  # noqa: BLE001 - never the sweep's other work
+            self.log(f"CAD: routes: {errkind(e)}")
 
     def _on_location(self, ids: list[int]) -> list[dict]:
         """Store.on_location with each rig's icon, re-read only when something changed."""

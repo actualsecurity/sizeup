@@ -594,6 +594,11 @@ class StatusHints:
                                                     if re.fullmatch(r"[\d\s-]+", str(n).strip() or "x")}, self.cfg.kinds)
             self._for = L
 
+    def units_known(self) -> Phrases:
+        """The units the board knows, as the lists say now."""
+        self._refresh()
+        return self.phrases
+
     def decorate(self, rows: list[dict]) -> list[dict]:
         """Each row whose channel's terms were put back as it was written (#879: corr_text, sizeup/stt_correct.py), and
         each row on our fire channels whose status words were put back after them (statusrepair.py): "fixed_text"
@@ -676,7 +681,8 @@ class StatusHints:
             only = self.channel_units(t)
             ours_channel = bool(only)
         want: dict[str, tuple[Found, str]] = {}
-        if ours_channel and now - t["start"] < self.cfg.expire_s and (t["text"] or "").strip():
+        # (never from 60 Control's words under a rig's ID, #1484: nothing of it is a status)
+        if ours_channel and not t["voice"] and now - t["start"] < self.cfg.expire_s and (t["text"] or "").strip():
             want = self._read(t, self.fine_ok, self.going_ok)
             if only is not None:
                 want = {u: x for u, x in want.items() if u in only}

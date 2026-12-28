@@ -2158,6 +2158,15 @@ class Sources:
     def acting(self, now: float | None = None) -> dict | None:
         return next((t for t in self.tiers(now) if t["acting"]), None)
 
+    def seen_until(self, now: float | None = None) -> float | None:
+        """Until when this hub can say that the county has sent nobody because it knows of no call; None: it can't now.
+        Only a feed that acts and last said "ok" to this very run of the hub: not paging alone, not one stale, failing,
+        backing off or only just ok again (tiers), and none before its first report after a restart."""
+        a = self.acting(now)
+        if a is None or a["source"] == PAGING or not a["settled"] or (a["ok_at"] or 0.0) < self._started:
+            return None
+        return a["ok_at"] + REPORT_STALE_S
+
     # -- reports -------------------------------------------------------------------------------------------------------
 
     def _report(self, source: str, ref: str) -> dict | None:

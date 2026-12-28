@@ -3375,8 +3375,8 @@ function sHubErrors(e) {
 // rig is a dot (idle at a firehouse: one badge). The console's maps and the wall board's. Admins.
 // Who sees each category of address notes (#403, sizeup/cad/premise.py; Settings key premise_visibility). Admins.
 function sPremiseVisibility(d) {
-  const card = sCard(sCardHead("Address notes", "",
-    sHelp("Who sees each category of address notes on the incident card and the Search page. Dispatchers: dispatchers "
+  const card = sCard(sCardHead("Site notes", "",
+    sHelp("Who sees each category of site notes on the incident card and in Search. Dispatchers: dispatchers "
       + "and admins; Admins: admins only. A restricted category is never in the screen's live push.")));
   card.id = "s-premise-vis";
   const names = { everyone: "Everyone", dispatcher: "Dispatchers", admin: "Admins" };

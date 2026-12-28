@@ -607,7 +607,7 @@ class Want:
 
 # -- the ring -----------------------------------------------------------------------------------------------------
 class Stream:
-    __slots__ = ("sid", "kind", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
+    __slots__ = ("sid", "kind", "first_at", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
                  "emergency", "chunks", "bytes", "secs", "next_seq", "first_seq", "gaps", "end", "ended_at", "last_at",
                  "station", "closed", "closed_at", "born", "taken", "until", "quiet_s")
 
@@ -620,7 +620,8 @@ class Stream:
         self.start = 0.0
         self.provisional = False
         self.emergency = False
-        self.chunks: deque = deque()     # (seq, line bytes, n bytes, ms)
+        self.chunks: deque = deque()     # (seq, line bytes, n bytes, seconds, its air time)
+        self.first_at: float | None = None   # the air time of the first one that came (#1406)
         self.bytes = 0
         self.secs = 0.0
         self.next_seq = 0
@@ -1155,7 +1156,9 @@ class Relay:
         with self.cond:
             if not st.chunks:
                 st.first_seq = seq
-            st.chunks.append((seq, line, len(line), ms / 1000))
+            st.chunks.append((seq, line, len(line), ms / 1000, float(t0)))
+            if st.first_at is None:
+                st.first_at = float(t0)
             st.bytes += len(line)
             st.secs += ms / 1000
             self.total += len(line)
@@ -1169,7 +1172,7 @@ class Relay:
         return ""
 
     def _pop(self, st: Stream) -> None:
-        _, _, n, secs = st.chunks.popleft()
+        _, _, n, secs, _ = st.chunks.popleft()
         st.bytes -= n
         st.secs -= secs
         self.total -= n
@@ -1411,8 +1414,8 @@ class Relay:
                     lines, end, closed, whole = [], {"outcome": "lost", "clips": []}, False, False
                 else:
                     # every chunk from here to the last one taken still in the ring (none freed or trimmed away)
-                    whole = [seq for seq, _, _, _ in st.chunks if seq >= nxt] == list(range(nxt, st.next_seq))
-                    lines = [ln for seq, ln, _, _ in st.chunks if seq >= nxt]
+                    whole = [seq for seq, *_ in st.chunks if seq >= nxt] == list(range(nxt, st.next_seq))
+                    lines = [ln for seq, ln, *_ in st.chunks if seq >= nxt]
                     if lines:
                         nxt = st.chunks[-1][0] + 1
                     end, closed = st.end, st.closed
@@ -1458,7 +1461,7 @@ class Relay:
                 continue
             seq = have.get(st.sid, 0) if mark is None else mark
             lines = []
-            for n, ln, _, _ in reversed(st.chunks):      # (the new ones only: every phone asks after every chunk, cond held)
+            for n, ln, *_ in reversed(st.chunks):      # (the new ones only: every phone asks after every chunk, cond held)
                 if n < seq:
                     break
                 lines.append(ln)

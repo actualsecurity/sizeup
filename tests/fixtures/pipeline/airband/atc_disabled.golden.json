@@ -74,7 +74,26 @@
         "context": false
        }
       ],
-      "aircraft": [],
+      "aircraft": [
+       {
+        "callsign": "N123AB",
+        "hex": "a0b1c2",
+        "spoken": "N123AB",
+        "match": 0.5,
+        "found": "type",
+        "status": "probable",
+        "type": "C68A",
+        "lat": 41.04,
+        "lon": -73.69,
+        "alt": 1400,
+        "gs": 130,
+        "trk": 340,
+        "phase": "arriving",
+        "rwy": "34",
+        "dist": 3.1,
+        "pos_at": -1.0
+       }
+      ],
       "location": null,
       "phrases": [],
       "kinds": [
@@ -106,7 +125,8 @@
        "talker": "",
        "top": 2,
        "pushed_at": 60.0
-      }
+      },
+      "candidates": []
      }
     }
    ],

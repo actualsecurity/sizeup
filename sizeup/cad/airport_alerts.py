@@ -70,11 +70,12 @@ from datetime import datetime
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
-from sizeup.cad.store import TZ, CadError, OPERATOR_MAX
+from sizeup.cad.store import TZ, CadError, OPERATOR_MAX, OPEN
 
 SOURCES = {"atc": "HPN ATC", "adsb": "ADS-B", "radio": "60 Control"}
 KEEP_S = 90 * 24 * 3600
 LIST_S = 24 * 3600
+FOLLOW_KEEP_S = 6 * 3600.0      # an alert level's aircraft followed this long at most, with its event open (#1463)
 GROUP_S = 90.0                 # the same group (ATC: the channel) this recently: the same exchange, one pre-alert
 MAX_SNIPPETS = 12
 MAX_AIRCRAFT = 4
@@ -104,6 +105,7 @@ CREATE TABLE IF NOT EXISTS airport_alerts (
   note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS airport_alerts_at ON airport_alerts(at);
+CREATE INDEX IF NOT EXISTS airport_alerts_status ON airport_alerts(status, outcome_at);   -- recent(): the app's list
 """
 
 
@@ -288,6 +290,9 @@ class AirportAlerts:
         if a.lines and a.aircraft:                     # a source with live details (#235): the newest of each aircraft
             newer = {x.get("hex") or x.get("callsign") for x in a.aircraft}
             data["aircraft"] = [x for x in data.get("aircraft") or [] if (x.get("hex") or x.get("callsign")) not in newer]
+        if a.source in ("atc", "adsb") and a.aircraft:     # the source's own replaces one found for it (#1463), not a pick
+            data["aircraft"] = [x for x in data.get("aircraft") or [] if x.get("found") in (None, "pick")]
+            data.pop("candidates", None)
         data["aircraft"] = _merge_list(data.get("aircraft") or [], a.aircraft, lambda x: x.get("hex") or x.get("callsign"),
                                        MAX_AIRCRAFT)
         data["phrases"] = list(dict.fromkeys([*(data.get("phrases") or []), *a.phrases]))[:MAX_PHRASES]
@@ -339,7 +344,8 @@ class AirportAlerts:
         n = self.notifier
         if n is None or not getattr(n, "enabled", False):
             return False
-        d, say = r["data"], told(r)
+        d = r["data"]
+        say = told(dict(r, data=dict(d, aircraft=[self._where(r["id"], x) for x in d.get("aircraft") or []])), self.clock())
         body = [f"“{t[:160]}”" for t in say["heard"]] + [say["aircraft"], say["location"]]
         body.append(f"{say['confidence']} · not dispatched · accept or dismiss in the CAD")
         prio = 5 if d.get("alert_level") else 4          # an alert level declared (#369): the top priority
@@ -351,6 +357,15 @@ class AirportAlerts:
             return False
 
     # -- a source that knows when its trigger is over (#235) ----------------------------------------------------------
+
+    overlay = None               # (pre-alert id, its stored aircraft) -> where it is now (sizeup/alert_aircraft.py)
+
+    def _where(self, pid: int, x: dict) -> dict:
+        try:
+            return self.overlay(pid, x) if self.overlay and x.get("found") else x
+        except Exception as e:  # noqa: BLE001 - never in the push's way
+            self.log(f"airport pre-alert: aircraft: {errkind(e)}")
+            return x
 
     def _latest_open(self, source: str, subject: str) -> dict | None:
         return self.store.one("SELECT * FROM airport_alerts WHERE status = 'open' AND source = ? AND subject = ? "
@@ -369,7 +384,7 @@ class AirportAlerts:
             if lines is not None:
                 data["lines"] = _lines(lines)
             if aircraft is not None:
-                data["aircraft"] = aircraft[:MAX_AIRCRAFT]
+                data["aircraft"] = _picked(data, aircraft)
             title = row["title"] if title is None else title[:200]
             detail = row["detail"] if detail is None else detail[:400]
             changed = before != json.dumps([title, detail, data.get("lines"), data.get("aircraft")])
@@ -427,7 +442,7 @@ class AirportAlerts:
             if lines is not None:
                 d["lines"] = _lines(lines)
             if aircraft is not None:
-                d["aircraft"] = aircraft[:MAX_AIRCRAFT]
+                d["aircraft"] = _picked(d, aircraft)
             d.update(data or {})
             t = row["title"] if title is None else title[:200]
             changed = before != json.dumps([t, d], sort_keys=True)
@@ -437,6 +452,44 @@ class AirportAlerts:
         if changed:
             self.on_change()
         return self.get(row["id"])
+
+    def set_data(self, pid: int, patch: dict) -> bool:
+        """data keys of a pre-alert not dismissed, in place, updated_at untouched (#1463: an aircraft followed, also once
+        it is its event's, must not change when it expires). True: something changed."""
+        with self._lock:
+            row = self.store.one("SELECT data FROM airport_alerts WHERE id = ? AND status != 'dismissed'", (int(pid),))
+            if row is None:
+                return False
+            d = json.loads(row["data"] or "{}")
+            before = json.dumps(d, sort_keys=True)
+            d.update(patch)
+            if json.dumps(d, sort_keys=True) == before:
+                return False
+            with self.store.tx() as db:
+                db.execute("UPDATE airport_alerts SET data = ? WHERE id = ?", (json.dumps(d), int(pid)))
+        self.on_change()
+        return True
+
+    def levels(self) -> list[dict]:
+        """The alert levels whose aircraft is still followed (#1463), newest first: the pre-alert open, or its event
+        (accepted, expired or ended, the pre-alert is that event's still). Each with "event_id": its open event, through
+        any merge, else None."""
+        rows = self._rows("a.status != 'dismissed' AND a.at >= ? AND a.data LIKE '%\"alert_level\"%'",
+                          (self.clock() - FOLLOW_KEEP_S,), 20)
+        for r in rows:
+            r["event_id"] = self._open_event_id(r["incident_id"])
+        return [r for r in rows if r["status"] == "open" or r["event_id"]]
+
+    def _open_event_id(self, iid: int | None) -> int | None:
+        for _ in range(5):                                   # (merged into a county call, and that one on)
+            if iid is None:
+                return None
+            m = self.store.one("SELECT into_id FROM incident_merges WHERE incident_id = ?", (iid,))
+            if m is None:
+                break
+            iid = m["into_id"]
+        inc = self.store.one("SELECT status FROM incidents WHERE id = ?", (iid,))
+        return iid if inc is not None and inc["status"] in OPEN else None
 
     def end_id(self, pid: int, why: str) -> dict | None:
         """Open pre-alert pid is over ("60 Control: alert canceled", "ADS-B: landed at HPN"): status "ended"."""
@@ -576,7 +629,8 @@ class AirportAlerts:
             ev = d.get("event") or {}
             loc = d.get("location") or {}
             f = {"type": str(ev.get("type") or "AIRPORT")[:24], "subtype": str(ev.get("subtype") or "")[:24],
-                 "received_via": "RADIO", "emergency": True, "remarks": remarks(r)[:4000], "operator": op}
+                 "received_via": "RADIO", "emergency": True, "operator": op,
+                 "remarks": remarks(dict(r, data=dict(d, aircraft=[self._where(pid, x) for x in d.get("aircraft") or []])))[:4000]}
             if loc.get("lat") is not None and loc.get("lon") is not None:
                 f.update(lat=float(loc["lat"]), lon=float(loc["lon"]),
                          geo_label=f"APPROXIMATE (from ATC): {loc.get('basis') or ''}"[:200])
@@ -625,14 +679,88 @@ class AirportAlerts:
                             f"LEFT JOIN incidents i ON i.id = a.incident_id WHERE {where} "
                             "ORDER BY a.at DESC, a.id DESC LIMIT ?", (*args, limit))
         for r in rows:
-            try:
-                r["data"] = json.loads(r["data"] or "{}")
-            except ValueError:
-                r["data"] = {}
+            r["data"] = _data(r["data"])
             r["level"] = level(float(r["confidence"]))
             r["source_name"] = SOURCES.get(r["source"], r["source"])
             r["group"] = r.pop("grp", "")
         return rows
+
+    def recent(self, since: float, limit: int, pid: int | None = None) -> list[dict]:
+        """The open pre-alerts and those ended since then, newest first (the app's list, sizeup/api/v1/prealerts.py), or
+        pre-alert pid alone. Reads only, through an index, and leaves `data` out: details() reads that. `event`: the
+        status of the incident it is tied to; `source_name`: SOURCES'; `size`: data's length, so a change of it shows."""
+        cols = ("SELECT a.id, a.source, a.kind, a.at, a.updated_at, a.title, a.count, a.status, a.outcome_at, "
+                "a.incident_id, a.note, LENGTH(a.data) AS size, i.status AS event FROM airport_alerts a LEFT JOIN incidents i ON i.id = a.incident_id ")
+        if pid is not None:
+            rows = self.store.q(cols + "WHERE a.id = ?", (int(pid),))
+        else:
+            rows = self.store.q(cols + "WHERE a.status = 'open' OR (a.status IN ('accepted', 'dismissed', 'expired', 'ended') "
+                                "AND a.outcome_at >= ?) ORDER BY (a.status = 'open') DESC, a.at DESC, a.id DESC LIMIT ?",
+                                (since, limit))
+        for r in rows:
+            r["source_name"] = SOURCES.get(r["source"], r["source"])
+        return rows
+
+    def calls(self, ids: list[int]) -> dict[int, tuple[int, str]]:
+        """{incident: (the call it is now, that one's status)}: itself, or the one it was folded into, followed to the end
+        (incident_merges; the push's rule, sizeup/push/sources.py _survivor). One read, by primary keys."""
+        rows = self.store.q(
+            "WITH RECURSIVE f(id, now, n) AS (SELECT value, value, 0 FROM json_each(?) UNION SELECT f.id, m.into_id, f.n + 1 "
+            "FROM f JOIN incident_merges m ON m.incident_id = f.now JOIN incidents i ON i.id = f.now "
+            "WHERE i.status IN ('dismissed', 'closed') AND f.n < 10) "
+            "SELECT f.id, f.now, i.status FROM f JOIN incidents i ON i.id = f.now ORDER BY f.n", (json.dumps(ids),)) if ids else []
+        return {r["id"]: (r["now"], r["status"]) for r in rows}
+
+    def details(self, ids: list[int]) -> dict[int, dict]:
+        """{id: its data} (the module doc) of these pre-alerts."""
+        out = {}
+        for r in self.store.q(f"SELECT id, data FROM airport_alerts WHERE id IN ({','.join('?' * len(ids))})", ids) if ids else []:
+            out[r["id"]] = _data(r["data"])
+        return out
+
+    def airport_calls(self, now: float) -> list[dict]:
+        """The calls of the last day at the airport, open or closed: of the type, placed there, or of no type and no place
+        yet. `sent`: somebody may have been sent, whatever its status is here: a feed or a page has it, or it has or had a unit
+        (one whose units have cleared is pending again)."""
+        from sizeup.cad import airport
+        rows = self.store.q("SELECT i.id, i.type, i.subtype, i.status, i.created_at, i.lat, i.lon, i.acft_type, EXISTS (SELECT 1 "
+                            "FROM source_reports r WHERE r.incident_id = i.id) OR EXISTS (SELECT 1 FROM assignments u WHERE "
+                            "u.incident_id = i.id) AS sent FROM incidents i INDEXED BY "
+                            "incidents_created WHERE i.created_at >= ? AND i.status != 'dismissed'", (now - 86400,))
+        return [r for r in rows if r["type"] == airport.TYPE
+                or (airport.near(r["lat"], r["lon"]) if r["lat"] is not None else not r["type"])]
+
+    def nobody_sent(self, at: float, own: int | None, calls: list[dict]) -> bool:
+        """None of these calls (airport_calls) can be one somebody was sent to for a pre-alert raised at `at`: none is
+        open, whosever it is, nor was made around it or since and closed. Except its own (own), while it waits here and has
+        no `sent`: an alert level's is made queued, never dispatched."""
+        from sizeup.cad.sources import ALERT_WINDOW_S
+        from sizeup.cad.store import OPEN
+        return not any((c["status"] in OPEN or c["created_at"] >= at - ALERT_WINDOW_S)
+                       and not (c["id"] == own and c["status"] in ("queued", "pending") and not c["sent"]) for c in calls)
+
+    def near_call(self, at: float, until: float, planes: list[list[str]], calls: list[dict]) -> int | None:
+        """The one of these calls (airport_calls) that is an airport call being run and came in around a pre-alert raised at `at`, last added to at `until`, tied to
+        it or not. For the app to say so: nothing is linked, and match() is as it was. The hub's own times for one call
+        (sources.py): made up to 20 minutes after the pre-alert's last word, or 5 minutes before it was raised, 20 for one
+        that is an alert already. Never one placed off the airport, nor one for another aircraft (planes: what each of
+        the pre-alert's is called). None as well when more than one fits: which is not known."""
+        from sizeup.airport_watch import other_aircraft
+        from sizeup.cad import airport
+        from sizeup.cad.sources import ALERT_WINDOW_S, MATCH_WINDOW_S, SAME_CALL_S
+        fit = []
+        for c in calls:
+            if c["type"] != airport.TYPE or c["status"] != "active":
+                continue
+            before = ALERT_WINDOW_S if c["subtype"] in airport.ALERTS.values() else SAME_CALL_S
+            if not at - before <= c["created_at"] <= until + MATCH_WINDOW_S or \
+                    (c["lat"] is not None and not airport.near(c["lat"], c["lon"])):
+                continue
+            named = self.cad.sources.aircraft_named(c) if planes else []
+            if named and all(any(all(other_aircraft(n, said) for n in named) for said in p) for p in planes):
+                continue
+            fit.append(c["id"])
+        return fit[0] if len(fit) == 1 else None
 
     def state(self, now: float | None = None) -> dict:
         """{items: the last 24 h and every open one, open, expire_s}."""
@@ -643,7 +771,22 @@ class AirportAlerts:
         # an alert level declared on 60 Control first (#369: the highest), then the newest
         opened = sorted((r for r in items if r["status"] == "open"),
                         key=lambda r: -int((r["data"].get("alert_level") or {}).get("level") or 0))
-        return {"items": items, "open": opened, "expire_s": self.expire_s}
+        # ... and the ones no longer open whose event is: their aircraft stays on the maps and the event (#1463)
+        events = []
+        try:
+            levels = {r["id"]: r for r in self.levels()}
+            for r in items:
+                r["event_id"] = levels.get(r["id"], {}).get("event_id")
+            events = [r for r in levels.values() if r["status"] != "open"]
+        except Exception as e:  # noqa: BLE001 - the pre-alerts stand
+            self.log(f"airport pre-alert: events: {errkind(e)}")
+        return {"items": items, "open": opened, "events": events, "expire_s": self.expire_s}
+
+
+def _picked(data: dict, aircraft: list) -> list:
+    """A source's newest aircraft, a person's pick kept first (#1463)."""
+    pick = [x for x in data.get("aircraft") or [] if x.get("found") == "pick"]
+    return [*pick, *[x for x in aircraft if x.get("hex") not in {p.get("hex") for p in pick}]][:MAX_AIRCRAFT]
 
 
 def _who(body: dict) -> str:
@@ -660,16 +803,36 @@ def _reason(body: dict) -> str:
     return r.strip()[:200]
 
 
-def told(r: dict) -> dict:
+def _data(raw) -> dict:
+    """A row's stored `data`; {} for one that can't be read or is no object."""
+    try:
+        got = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def told(r: dict, now: float | None = None) -> dict:
     """What a push says of a pre-alert, for ntfy (_push) and the app (sizeup/push/sources.py airport), each in its own
     order and length: {heard: the last two transmissions' words, oldest first; aircraft; location; confidence}."""
     d = r["data"]
     loc = d.get("location") or {}
     return {"heard": [str(s.get("text") or "") for s in (d.get("snippets") or [])[-2:]],
-            "aircraft": next((aircraft_line(x) for x in (d.get("aircraft") or [])[:1]), ""),
+            "aircraft": next((_fix_line(x, now) for x in (d.get("aircraft") or [])[:1]), ""),
             "location": ("approx. location: " if loc.get("lat") is not None else "location: ") + loc["basis"]
             if loc.get("basis") else "",
             "confidence": f"alert {conf_text(r['confidence'])}"}
+
+
+def _fix_line(x: dict, now: float | None) -> str:
+    """aircraft_line, and for a found one not heard for a minute how old its position is (#1463: said right after the
+    name, so it is never read as where it is now)."""
+    line = aircraft_line(x)
+    old = (now or 0) - float(x.get("pos_at") or now or 0)
+    if x.get("found") and old > 60:
+        name, _sep, rest = line.partition(" · ")
+        line = " · ".join(p for p in (name, f"last fix {int(old // 60)} min ago", rest) if p)
+    return line
 
 
 def aircraft_line(x: dict) -> str:
@@ -688,6 +851,10 @@ def aircraft_line(x: dict) -> str:
         parts.append(("near HPN" if x["phase"] == "near" else f"{x['phase']}") + (f" {x['rwy']}" if x.get("rwy") else ""))
     if x.get("hex") is None and x.get("spoken"):
         parts.append("heard, not on ADS-B")
+    elif x.get("found"):                                 # (#1463: found for a 60 Control alert)
+        if x.get("status") == "probable":                # never read as the aircraft: said first
+            parts[0] = f"Probable aircraft {parts[0]}"
+        parts.append("picked" if x["found"] == "pick" else str(x.get("status") or ""))
     elif x.get("match"):
         parts.append(f"ADS-B match {round(float(x['match']) * 100)}%")      # the callsign to aircraft match, not the alert's
     if x.get("adsb"):

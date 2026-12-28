@@ -827,7 +827,7 @@ function renderPrealert() {
   // airport pre-alerts (airport-alerts.js, #233): HPN ATC; accept makes a pending event (never a dispatch)
   const aa = cad.state && cad.state.airport_alerts;
   if (window.AirportAlerts) {
-    AirportAlerts.column($(BOARD ? "#b-airport" : "#q-airport"), aa, { ...deps, readonly: BOARD || !canDo("dispatch"), more: !BOARD, select: selectIncident, alarms: cad.state && cad.state.alarms });
+    AirportAlerts.column($(BOARD ? "#b-airport" : "#q-airport"), aa, { ...deps, readonly: BOARD || !canDo("dispatch"), more: !BOARD, select: selectIncident, alarms: cad.state && cad.state.alarms, now: serverNow });
     AirportAlerts.notify(aa);
   }
   show($("#csv-airport-alerts"), !!aa);
@@ -1176,6 +1176,10 @@ function renderDetail() {
   }
   setText($("#d-empty .big"), "No incident");
   if (!inc) return;
+  if (window.AirportAlerts) {                    // its alert's aircraft, live (airport-alerts.js, #1463)
+    AirportAlerts.event($("#d-aircraft"), cad.state && cad.state.airport_alerts, inc,
+                        { api, operator, readonly: !canDo("dispatch"), now: serverNow });
+  }
   const open = isOpen(inc);
   const kept = !!(inc.notice && inc.notice_info);    // a notice that stays up (notif.js): no rigs, no response times
   const dh = $("#d-card > .card-head");                // the event's reminder flashes its head, "Pending 6 min" (reminders.js)
@@ -1438,6 +1442,13 @@ function noIdChip(t) {
   c.title = why;
   return c;
 }
+// 60 Control's words under a rig's radio ID (comms.py voice, #1484): who is talking, the ID's rig on hover.
+function voiceTag(t) {
+  const c = el("span", "rigtag");
+  c.append(el("b", "unit", t.voice === "console" ? "60 Control" : "talker unsure"));
+  c.title = `ID says ${t.id_says}`;
+  return c;
+}
 // ---- who is talking on HPN Tower (#252, sizeup/atc_talkers.py) ----------------------------------------------------
 // An airband row's "atc": the callsign heard (speech-derived, never a radio ID), matched to ADS-B, and who said it, as a
 // chip like a unit's: "TWR → JBU1234 · A320 ✓" (the tower to it), "JBU1234 · A320 ✓" (it speaking), "probable: ..." (one
@@ -1644,7 +1655,7 @@ function radioRow(t, ctx = {}) {
   b.disabled = t.has_audio === false;
   playBtn(b, clipUrl(t, false));
   meta.append(b, el("span", "t", fmtTime(t.start, true)));
-  const tag = Radio.rigTag({ rig: t.rig, radio_id: t.radio_id, unit: t.talker });
+  const tag = t.voice ? voiceTag(t) : Radio.rigTag({ rig: t.rig, radio_id: t.radio_id, unit: t.talker });
   if (tag) meta.append(tag);
   const src = el("span", "chip src", chName(t));          // the channel once; never in the talker's place
   src.title = chTitle(t);                                 // which system and talkgroup: never ambiguous
@@ -2229,7 +2240,7 @@ function renderRadio(inc) {
   const one = {
     key: (x) => x.key,
     sig: (x) => x.kind === "radio" ? JSON.stringify([x.t.text, x.t.fixed_text, x.t.atc_text, x.t.atc_weak, x.t.atc_snaps, x.t.status, x.t.rig, x.t.why, x.t.link_kept, x.t.has_audio, talkSig(x.t.rig),
-                                                     x.t.talker, x.t.radio_id,      // a Radio IDs label, as named now
+                                                     x.t.talker, x.t.radio_id, x.t.voice, x.t.id_says,   // a Radio IDs label, as named now
                                                      x.t.alt_text, x.t.rerun_at, (x.t.events || []).map((e) => [e.id, e.why]), cad.txRev,
                                                      emSig(x.t), atcSig(x.t)])
       : JSON.stringify([x.e.text, x.e.units]),
@@ -4286,7 +4297,7 @@ function renderUnits() {
     syncList(g.querySelector("ol"), rows, {
       key: (u) => String(u.id),
       sig: (u) => JSON.stringify([u.status, u.assumed, u.status_at, u.incident_number, u.out_of_service, u.spare, cad.openUnit === u.id,
-        talkSig(u.name),
+        talkSig(u.name), window.Responding ? Responding.manSig(u.id) : "",
         cad.ask && cad.ask.uid === u.id && cad.ask.where === "board" ? cad.ask.status : null, cad.listSig.length,
         cad.pick && cad.pick.uid === u.id ? cad.pick.status : null, !BOARD && onMap(u.name),
         cad.openUnit === u.id ? [cad.sel, (u.incident_ids || []).join(), u.incident_id] : null]),
@@ -4344,6 +4355,8 @@ function renderUnits() {
         const ust = el("span", "ust");                                        // the status and its time: one piece (#205)
         ust.append(lighter(statusChip(u.status, agencySet(u) ? statusLabel(u, u.status) : undefined), u), since(el("span", "ut"), u.status_at, true));   // compact, exact on hover (#209)
         head.append(el("span", "spacer"), ust);
+        const man = window.Responding && Responding.mark(u);              // manned (#1441): beside the status
+        if (man) ust.before(man);
         li.replaceChildren(head);
         const sub = [];
         if (u.incident_number) {

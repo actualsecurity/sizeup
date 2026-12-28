@@ -253,7 +253,7 @@ window.PrealertInfo = (() => {
     ]));
     const nb = p.nearby || {};
     const pp = (nb.preplan || {}).items || [];
-    if (pp.length) kids.push(dl([["Pre-plan", pp.map((x) => `${x.kind}${x.label ? `: ${x.label}` : ""}`).join(" · "), "Pre-plan points at this building"]]));
+    if (pp.length) kids.push(dl([["Pre-plan", pp.map((x) => `${x.kind}${x.label ? `: ${x.label}` : ""}${x.at_address ? ` (At ${x.at_address})` : ""}`).join(" · "), "Pre-plan points at this building"]]));
     const cams = (nb.cameras || {}).items || [];
     if (cams.length) kids.push(dl([["Cameras", cams.map((c) => `${c.name} (${c.km} km)`).join(" · ")]]));
     return kids;
@@ -261,7 +261,7 @@ window.PrealertInfo = (() => {
   function site(d) {
     const s = d.site_history;
     const kids = [head("Site history", s.site ? `${s.site}${s.unconfirmed ? " · unconfirmed place" : ""}` : "",
-      "Earlier calls at this address or site (5 years), its earlier pre-alerts and its address notes"
+      "Earlier calls at this address or site (5 years), its earlier pre-alerts and its site notes"
       + (s.unconfirmed ? "\nUnconfirmed place: the words didn't confirm it, but it was the only reading and a sure one" : ""))];
     const calls = s.calls || { items: [] };
     if (calls.items.length) {
@@ -293,8 +293,8 @@ window.PrealertInfo = (() => {
     }
     const notes = s.notes || { items: [] };
     if (notes.items.length) {
-      kids.push(el("h4", "pi-sub", "Address notes"));
-      for (const n of notes.items) kids.push(el("div", "pi-note small", `${n.category ? `${n.category}: ` : ""}${n.text}`));
+      kids.push(el("h4", "pi-sub", "Site notes"));
+      for (const n of notes.items) kids.push(el("div", "pi-note small", `${n.at_address ? `At ${n.at_address} · ` : ""}${n.category ? `${n.category}: ` : ""}${n.text}`));
     }
     return kids;
   }
@@ -317,7 +317,7 @@ window.PrealertInfo = (() => {
       kids.push(h);
       for (const x of ac.items) {
         const parts = [x.callsign || x.spoken || "aircraft", x.type || x.model, typeof x.alt === "number" ? `${x.alt.toLocaleString()} ft` : x.alt,
-          x.dist !== undefined && x.dist !== null ? `${x.dist} NM` : "", x.phase, x.pos_at ? `fix ${tm(x.pos_at)}` : (x.hex ? "" : "heard, not on ADS-B")];
+          x.dist !== undefined && x.dist !== null ? `${x.dist} NM` : "", x.phase, x.found === "pick" ? "picked" : x.found ? x.status : "", x.pos_at ? `fix ${tm(x.pos_at)}` : (x.hex ? "" : "heard, not on ADS-B")];
         kids.push(el("div", "pi-acft small", parts.filter(Boolean).join(" · ")));
       }
     } else if (d.event.kind === "airport") kids.push(none(ac.empty));

@@ -28,7 +28,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
     <!-- the Incident view (#216: it was "Dispatch"; the id and the view's key, "dispatch", are unchanged) -->
     <button id="dispatch-open" class="tab" type="button" title="The open incident"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-dispatch"/></svg><span class="lbl">Incident</span></button>
     <a id="radio-open" class="tab" href="#radio" title="All transmissions"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-radio"/></svg><span class="lbl">Radio</span></a>
-    <a id="search-open" class="tab" href="#search" title="Past calls: address, type, unit, words; address notes"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg><span class="lbl">Search</span></a>
+    <a id="search-open" class="tab" href="#search" title="Past calls: address, type, unit, words; site information; hydrants"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg><span class="lbl">Search</span></a>
     <!-- every radio intel event, pushed or not, and why (intel-page.js): signed-in viewers (cad.js shows it with the state's intel) -->
     <a id="intel-open" class="tab" href="#intel" title="Radio intel events: every level, pushed or not, and why" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-intel"/></svg><span class="lbl">Intel</span></a>
     <a id="settings-open" class="tab" href="#settings" title="Settings"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg><span class="lbl">Settings</span></a>
@@ -117,6 +117,8 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
   <!-- the selected incident, or the new-incident form -->
   <section id="detail" class="detail">
+    <!-- a building's edit put aside, on whatever view is there (bldg-edit.js) -->
+    <div id="be-bar" class="be-bar notice" hidden></div>
     <div id="d-empty" class="d-empty">
       <div class="big dim">No incident</div>
     </div>
@@ -222,7 +224,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
     <!-- Search (search-view.js, /cad#search?where=&type=&unit=&disposition=&text=&from=&to=&page=, #403): past calls by
          address, street or place, type, unit, disposition, dates and words in the remarks, comments and transcripts;
-         a table and the map; Address notes (premise notes) to list, add, edit and expire -->
+         a table and the map; Site information and Hydrants in their tabs -->
     <div id="search-view" class="search-view" hidden>
       <div class="view-head">
         <h2 class="view-title">Search</h2>
@@ -230,8 +232,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <span class="spacer"></span>
         <span id="sv-tabs" class="seg" role="group" aria-label="Show">
           <button type="button" data-tab="calls" aria-pressed="true" title="Past calls">Calls</button>
-          <button type="button" data-tab="notes" aria-pressed="false" title="Premise notes: shown on every call at the building">Address notes</button>
-          <button type="button" data-tab="preplan" aria-pressed="false" title="Pre-plan points: a building's Knox box, FDC, shutoffs on the map">Pre-plan</button>
+          <button type="button" data-tab="site" aria-pressed="false" title="A building's record, notes, pre-plan points and documents">Site information</button>
           <button type="button" data-tab="hydrants" aria-pressed="false" title="Hydrants: number, street, asset id, status, class, town">Hydrants</button>
         </span>
         <a id="sv-csv" class="nav sm" href="#" download hidden title="These results as a spreadsheet (admins; in your activity)">CSV</a>
@@ -254,6 +255,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <div id="sv-mapbox" class="sv-mapbox"><div id="sv-map" class="sv-map"></div><div id="sv-nomap" class="nomap dim" hidden>No map points</div>
           <div id="sv-map-h" class="dmap-handle dmap-h"></div></div>
         <div class="sv-results">
+          <div id="sv-site-line" class="sv-site-line small" hidden></div>
           <div class="tscroll"><table class="evtable db sv-table"><thead><tr><th>Received</th><th>Number</th><th>Type</th><th>Location</th><th>Disposition</th><th>Units</th></tr></thead>
             <tbody id="sv-rows"></tbody></table></div>
           <div class="sv-pager row"><button id="sv-prev" type="button" class="sm">Newer</button><span id="sv-page" class="dim small"></span><button id="sv-next" type="button" class="sm">Older</button></div>
@@ -264,31 +266,51 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           </div>
         </div>
       </div>
-      <div id="sv-notes" class="sv-notes" hidden>
-        <div class="row"><label class="inline check"><input id="sv-notes-all" type="checkbox"> <span>Expired too</span></label>
-          <span class="spacer"></span><button id="sv-note-add" type="button" class="sm"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Address note</button></div>
-        <div id="sv-note-form" hidden></div>
-        <div class="tscroll"><table class="evtable db sv-table"><thead><tr><th>Address</th><th>Note</th><th>Priority</th><th>Review by</th><th>By</th><th><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody id="sv-note-rows"></tbody></table></div>
-      </div>
       <!-- hydrants (#840, search-view.js / hydrants.js): by number, street, asset id, status, class, town; Show on map -->
       <div id="sv-hydrants" class="sv-notes" hidden>
         <div class="tscroll"><table class="evtable db sv-table hy-results"><thead><tr><th>No.</th><th>Town</th><th>Class</th><th>Status</th><th>Location</th><th><span class="sr-only">Map</span></th></tr></thead>
           <tbody id="sv-hy-rows"></tbody></table></div>
       </div>
-      <!-- pre-plan points (#456, preplan.js): one building's (the address box), on its own map, to add, edit, move and
-           delete; every point and the CSV: admins -->
-      <div id="sv-preplan" class="sv-body" hidden>
-        <div class="sv-mapbox"><div id="sv-pp-map" class="sv-map"></div></div>
-        <div class="sv-results">
-          <div class="row"><span class="spacer"></span>
-            <a id="sv-pp-csv" class="nav sm" href="#" download hidden title="Every pre-plan point (admins; in your activity)">CSV</a>
-            <button id="sv-pp-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Point</button></div>
-          <div id="sv-pp-form" class="pp-formhost" hidden></div>
-          <ol id="sv-pp-rows" class="pp-list"></ol>
-          <div id="sv-pp-docs-form" class="pp-formhost" hidden></div>
-          <div id="sv-pp-docs" class="pp-box" hidden aria-label="Site documents"></div>
+      <!-- Site information (#1448): a building's page (Building, Notes, Pre-plan, Documents) or the list, on one map.
+           bldg-edit.js: the tab, its map, the building and its editor; site-info.js: the other parts -->
+      <div id="sv-site" class="sv-notes" hidden>
+        <div class="row">
+          <select id="be-filter" aria-label="List"></select>
+          <label class="inline check" hidden><input id="sv-notes-all" type="checkbox"> <span>Expired too</span></label>
+          <span class="spacer"></span>
+          <a id="sv-pp-csv" class="nav sm" href="#" download hidden title="Every pre-plan point (admins; in your activity)">CSV</a>
+          <button id="sv-note-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Note</button>
+          <button id="be-add" type="button" class="sm" hidden title="Draw its outline on the map"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Add building</button>
         </div>
+        <div id="sv-note-form" hidden></div>
+        <div id="sv-pp-list-form" class="pp-formhost" hidden></div>
+        <div id="sv-docs-list-form" class="pp-formhost" hidden></div>
+        <section id="be-root" class="be" aria-label="Site information">
+          <div class="be-mapbox"><div class="be-map"></div><div id="be-tools" class="be-tools"></div><div id="be-zoom" class="be-zoom" hidden>Zoom in</div></div>
+          <div class="be-col">
+            <aside id="be-side" class="be-side" aria-live="polite"></aside>
+            <div id="si-more" class="si-more" hidden>
+              <section class="si-sec" aria-label="Notes">
+                <div class="si-head"><h3>Notes</h3><span id="si-note-n" class="dim small"></span><span class="spacer"></span>
+                  <button id="si-note-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Note</button></div>
+                <div id="si-note-form" hidden></div>
+                <ol id="si-note-rows" class="si-list"></ol>
+              </section>
+              <section class="si-sec" aria-label="Pre-plan">
+                <div class="si-head"><h3>Pre-plan</h3><span id="si-pp-n" class="dim small"></span><span class="spacer"></span>
+                  <button id="sv-pp-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Point</button></div>
+                <div id="sv-pp-form" class="pp-formhost" hidden></div>
+                <ol id="sv-pp-rows" class="pp-list"></ol>
+              </section>
+              <section class="si-sec" aria-label="Documents">
+                <div class="si-head"><h3>Documents</h3><span id="si-doc-n" class="dim small"></span><span class="spacer"></span>
+                  <button id="sv-doc-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Document</button></div>
+                <div id="sv-pp-docs-form" class="pp-formhost" hidden></div>
+                <div id="sv-pp-docs" class="pp-box"></div>
+              </section>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -458,7 +480,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
         <div id="d-apart" class="qmerge" hidden></div>
         <div id="d-acks" class="d-acks" hidden></div>
-        <!-- what is out at this building or on this street (notif.js): each a link to its notice -->
+        <!-- what is out at this building, on this street or on a rig's way here (notif.js): each a link to its notice -->
         <div id="d-place-notices" class="nf-places" hidden aria-label="Notices here" aria-live="polite"></div>
 
         <div id="d-queued" class="warnbox notice" hidden>
@@ -473,7 +495,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
         <!-- premise notes at this building (#403, addr-history.js): ranked, each to acknowledge; open calls get them in the
              state push, so they show as soon as the address is set or changed -->
-        <div id="d-premise" class="premise" hidden aria-label="Address notes" aria-live="polite"></div>
+        <div id="d-premise" class="premise" hidden aria-label="Site notes" aria-live="polite"></div>
         <div id="d-premise-form" hidden></div>
 
         <form id="close-form" class="closebox" hidden autocomplete="off">
@@ -492,6 +514,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
             <div id="d-cross" class="d-cross"></div>
             <div id="d-geo" class="geo"></div>
             <div id="d-geo-alts" class="geo-alts" hidden></div>
+            <div id="d-aircraft" class="d-aircraft" hidden></div>
             <!-- a notice that stays up (notif.js): time left, "Still offline?", what the feed said -->
             <div id="d-nstat" class="d-nstat" hidden></div>
             <div id="d-release"></div>
@@ -552,7 +575,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
                   <ol id="note-sugg" class="sugg note-sugg" role="listbox" hidden></ol>
                 </div>
                 <button id="note-add" type="submit">Add</button>
-                <button id="note-premise" type="button" class="sm quiet" title="Save what is typed as a note on this address: shown on every call here">Save as address note</button>
+                <button id="note-premise" type="button" class="sm quiet" title="Save what is typed as a note on this address: shown on every call here">Save as site note</button>
                 <div id="note-tags" class="note-tags" hidden></div>
               </form>
             </section>
@@ -568,9 +591,9 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <!-- pre-plan points at this building (#456, preplan.js): "Knox box · Front door left", on the map too; + Point -->
           <div id="d-preplan-form" class="pp-formhost" hidden></div>
           <div id="d-preplan" class="pp-box" hidden aria-label="Pre-plan points"></div>
-          <!-- site documents at this building (#459, preplan-docs.js): "Site docs (3)", the plan's floors, opacity; + Doc -->
+          <!-- site documents at this building (#459, preplan-docs.js): "Documents (3)", the plan's floors, opacity; + Document -->
           <div id="d-docs-form" class="pp-formhost" hidden></div>
-          <div id="d-docs" class="pp-box" hidden aria-label="Site documents"></div>
+          <div id="d-docs" class="pp-box" hidden aria-label="Documents"></div>
           <!-- the nearest hydrants (#799, hydrants.js): "9001 · A 1200 gpm · 40 m", out-of-service ones called out -->
           <div id="d-hydrants" class="pp-box" hidden aria-label="Nearest hydrants"></div>
           <div id="d-cams" class="ml-cams" hidden aria-label="Cameras"></div>
@@ -1006,6 +1029,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
 <script src="/static/bldg-highlight.js"></script>
 <script src="/static/bldg-geom.js"></script>
 <script src="/static/bldg-edit.js"></script>
+<script src="/static/site-info.js"></script>
 <script src="/static/hydrants.js"></script>
 <script src="/static/notif.js"></script>
 <script src="/static/streetview.js"></script>

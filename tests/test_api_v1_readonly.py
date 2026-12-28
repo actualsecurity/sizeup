@@ -18,6 +18,7 @@ from sizeup.api.v1.responding import ResponderService
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
+from sizeup.cad.airport_alerts import AirportAlert
 from sizeup.incoming import IncomingPages
 from sizeup.prealert import PreAlerts
 from sizeup.cloud.hubstore import MonitorDb
@@ -180,6 +181,8 @@ def all_gets(cad, tmp_path, monkeypatch):
                                   png())["doc"]["id"]
     monkeypatch.setattr(docfiles, "page_image", lambda *a: b"\xff\xd8\xff" + bytes(16))
     monkeypatch.setattr(docfiles, "can_plan_images", lambda: True)
+    # and a pre-alert (#1461), one for everyone who may read
+    alert, _ = cad.airport_alerts.raise_alert(AirportAlert("atc", "emergency", "x", "HPN ATC: emergency", push=False))
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
@@ -197,6 +200,8 @@ def all_gets(cad, tmp_path, monkeypatch):
             out += [(r.path.replace("{key}", "999999"), "")]
         elif "{listen_id}" in r.path:
             out.append((r.path.replace("{listen_id}", "999999"), ""))
+        elif r.path == "/api/v1/prealerts/{id}":
+            out += [(r.path.replace("{id}", i), "") for i in (f"aircraft:{alert['id']}", "radio:999999")]
         elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:
