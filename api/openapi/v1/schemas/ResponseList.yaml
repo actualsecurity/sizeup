@@ -35,7 +35,7 @@ properties:
       - $ref: ./Response.yaml
       - type: "null"
   my_unit:
-    description: "Left out when the signed-in person's answer puts no unit on the call, and without the `chief_cars` feature."
+    description: "Left out when the signed-in person's answer puts no unit on the call, and without the `chief_cars` and `rig_follow` features."
     $ref: ./MyUnit.yaml
   rig_choice:
     description: >

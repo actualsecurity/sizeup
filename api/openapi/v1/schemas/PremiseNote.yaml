@@ -11,3 +11,9 @@ properties:
   expires_at: {type: [number, "null"]}
   updated_at: {type: [number, "null"]}
   nearby: {type: boolean}
+  at_address:
+    type: string
+    description: >
+      Present only when this is in the building but filed under another of its addresses (or another house or shop under
+      its roof): that address, to show with it. `nearby` is then true, it comes after all of this address's own, and its
+      `priority` is sent as 2 whatever is recorded: it is never critical here. Site information has the recorded one.

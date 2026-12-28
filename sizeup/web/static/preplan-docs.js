@@ -342,6 +342,11 @@ window.PreplanDocs = (() => {
       li.append(img);
     }
     li.append(go);
+    if (d.at_address) {
+      const n = el("span", "chip pp-near", `at ${d.at_address}`);
+      n.title = "In this building, filed under another address";
+      li.append(n);
+    }
     if (d.floor) li.append(el("span", "dim small", levelOf(d.floor)));
     if (d.heading != null) li.append(el("span", "dim small", facing(d.heading)));
     if (OVERLAY.includes(d.kind) && !d.corners && !readonly) li.append(el("span", "chip warn", "Align"));

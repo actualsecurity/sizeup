@@ -273,6 +273,8 @@ class PreplanDocs:
                                  "bldg_key", "addr_label", "building_ref", "lat", "lon", "created_at", "updated_at",
                                  "aligned_at", "at_lat", "at_lon", "heading", "note", "version")}
         out["building_ref"] = self.cad.own_buildings.ref_of(d)       # (ours, when it stands in one: #1181)
+        if d.get("at_address"):
+            out["at_address"] = d["at_address"]
         out["corners"] = json.loads(d["corners"]) if d["corners"] else None
         out["plan"] = bool(d["plan"])
         out["admin_only"] = bool(d["admin_only"])
@@ -284,19 +286,15 @@ class PreplanDocs:
     @staticmethod
     def order(docs: list[dict]) -> list[dict]:
         kinds = list(KINDS)
-        return sorted(docs, key=lambda d: (kinds.index(d["kind"]) if d["kind"] in kinds else 99, floor_key(d["floor"]),
+        return sorted(docs, key=lambda d: (bool(d.get("at_address")), kinds.index(d["kind"]) if d["kind"] in kinds else 99, floor_key(d["floor"]),
                                            d["title"].lower(), d["id"]))
 
-    def _at(self, bldg_key: str, lat, lon) -> list[dict]:
-        """A building's active documents; with no building key on the call or the document, those whose building is the
-        footprint the call's pin is in (both with a footprint), else within addrkey.GROUP_M of it ("nearby"). Two keyed
-        buildings never share."""
-        rows = addrkey.building_rows(self.db.q, "preplan_docs", bldg_key,     # (a range and each of its numbers)
-                                     also=self.cad.own_buildings.keys(bldg_key))
-        have = {r["id"] for r in rows}
-        rows += [r for r in self.cad.own_buildings.standing("preplan_docs", bldg_key) if r["id"] not in have]
-        for r in rows:
-            r["nearby"] = False
+    def _at(self, bldg_key: str, lat, lon, alone: bool = True) -> list[dict]:
+        """A building's active documents (atbuilding.py: its key's, and its outline's under any address); with no building
+        key on the call or the document, also those whose building is the footprint the call's pin is in (both with a
+        footprint), else within addrkey.GROUP_M of it ("nearby")."""
+        from sizeup.cad import atbuilding
+        rows = atbuilding.at_building(self.cad, "preplan_docs", bldg_key, lat, lon, alone=alone)     # (and its outline's: nearby if another's)
         if lat is not None and lon is not None:
             fp = footprint(getattr(self.cad, "gis", None), lat, lon)
             ref = fp["ref"] if fp else None
@@ -321,7 +319,9 @@ class PreplanDocs:
 
     def for_incident(self, inc: dict, may: str) -> list[dict]:
         out = []
-        for d in self.order([d for d in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"))
+        from sizeup.cad import atbuilding
+        for d in self.order([d for d in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"),
+                                                  atbuilding.pin_alone(inc.get("address"), inc.get("place_address")))
                              if self.may_see(d, may)]):
             s = self.shown(d)
             s["nearby"] = d.get("nearby", False)
@@ -346,12 +346,13 @@ class PreplanDocs:
                 raise CadError("incident: a number") from None
             return {"docs": self.for_incident(inc, may), "gen": self.gen, "configured": self.store is not None}
         if one("where"):
+            from sizeup.cad import atbuilding
             where = self.cad.own_buildings.site_address(one("where"))     # (a place's name: its address)
             k = self.cad.premise._key_text(where)
             if not k.bldg_key:
                 raise CadError("Not an address the map knows")
             pt = self.cad.preplan._point_of(where)
-            docs = self._at(k.bldg_key, *(pt or (None, None)))
+            docs = self._at(k.bldg_key, *(pt or (None, None)), alone=atbuilding.pin_alone(where))
             return {"docs": [self.shown(d) | {"nearby": d.get("nearby", False)} for d in self.order(docs)
                              if self.may_see(d, may)], "gen": self.gen, "configured": self.store is not None}
         raise CadError("incident or where: the building")

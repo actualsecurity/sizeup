@@ -69,6 +69,9 @@ was added since, where it stands in a building without its address (never what a
 county's lot) wherever the county has a building in reach; `building.label` is ours all the same. Premise notes and earlier calls stay as
 written and are read from every address of a live building, except an address that two buildings of ours list.
 
+Notes, points and documents in the outline a place is in show at every address in it (`sizeup/cad/atbuilding.py`); one
+filed under an address our building doesn't list is shown with that address (`at_address`), never as critical.
+
 A county building is hidden only while it is the outline that was put under ours. One the county redraws much
 differently, fuses with its neighbours or adds there is shown as well, with a `decision`.
 

@@ -15,6 +15,7 @@ from sizeup import responders as R
 from sizeup.cad import driverlists, profiles
 from sizeup.cad import rigs as rig
 from sizeup.cad.fulldept import UNMANNED
+from sizeup.cad.store import app_only
 from sizeup.fence import FencedWrite
 
 WORK_EVERY_S = 1.0           # worked out at once on a change, then at most this often
@@ -231,7 +232,8 @@ class Manning:
         who = sorted({p for p, _u, _at in rows})
         last = dict(r._rows(f"SELECT person, MAX(acted_at) FROM responder_changes WHERE applied = 1 AND person IN "
                             f"({','.join('?' * len(who))}) AND (thing = 'duty' OR (thing >= 'call:' AND "
-                            f"thing < 'call;')) AND json_extract(body, '$.auto') IS NULL GROUP BY person", who))   # (by hand)
+                            f"thing < 'call;')) AND json_extract(body, '$.auto') IS NULL "
+                            "AND json_extract(body, '$.by_hub') IS NULL GROUP BY person", who))   # (by hand: not the hub's)
         auto = r._cache[0]["auto"] if r._cache else {}
         out: dict = {}
         lifted = []
@@ -342,6 +344,13 @@ class Manning:
         cars = [u for u in all_ if u["kind"] == "chief" and u["board"] != "" and u["response"] == "fire"
                 and not u["placeholder"] and u["name"] in tied]
         back = self.store.last_clears(now - rig.RETURN_MAX_S)
+        # (one only the app put on, taken off again soon with no time of its own, never left: "Not in the rig" after
+        # "Responding with the rig")
+        for r in self.store.q(f"SELECT a.unit_id, a.cleared_at FROM assignments a WHERE a.cleared_at >= ? AND "
+                              f"{app_only('a')} AND a.enroute_at IS NULL AND a.onscene_at IS NULL AND "
+                              "a.cleared_at - a.assigned_at <= ?", (now - rig.RETURN_MAX_S, rig.TAKEN_BACK_S)):
+            if r["unit_id"] in back and back[r["unit_id"]]["cleared_at"] == r["cleared_at"]:
+                del back[r["unit_id"]]
         quarters = self.cad.eta.quarters_status
         out = []
         self._cleared = []

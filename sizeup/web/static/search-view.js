@@ -126,7 +126,7 @@ window.SearchView = (() => {
       const [notes, points, docs] = await Promise.all([read("/api/cad/premise", "notes"), read("/api/cad/preplan", "points"),
                                                        read("/api/cad/preplan/docs", "docs")]);
       if (seq !== st.lseq) return;
-      const own = docs.filter((d) => !d.nearby);
+      const own = docs.filter((d) => !d.nearby || d.at_address);      // (in the building: listed on its page)
       const photos = own.filter((d) => d.kind === "photo").length;
       const n = (count, one, many = `${one}s`) => (count ? `${count} ${count === 1 ? one : many}` : "");
       const parts = [n(notes.length, "note"), n(points.length, "pre-plan", "pre-plan"), n(photos, "photo"),

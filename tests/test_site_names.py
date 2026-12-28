@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from sizeup import docfiles, docstore
-from sizeup.cad import lookup
+from sizeup.cad import atbuilding, lookup
 from sizeup.cad.api import CadApi
 from sizeup.geo.gazetteer import Gazetteer
 from sizeup.geo.places import PlaceIndex
@@ -393,3 +393,21 @@ def test_a_typed_range_finds_the_same_building_as_the_apps_look_up(named):
     lit = named.cad.footprints.for_incident(lookup.subject(named.cad, app))
     web = named.read("/api/cad/buildings/at", typed)[1]["buildings"]
     assert [f["ref"] for f in lit["footprints"]] == [b["ref"] for b in web] and len(web) == 1
+
+
+def test_a_note_of_another_address_says_it_on_the_buildings_page_and_is_counted(browser, named, monkeypatch):
+    named.cad.premise.create({"where": "104 Example Ave", "category": "hazard", "text": "Gas in the back", "priority": 1,
+                              "operator": "JD"})
+    real = atbuilding.at_building
+
+    def elsewhere(cad, table, *a, **k):
+        rows = real(cad, table, *a, **k)
+        return [dict(r, at_address="100 Example Ave", nearby=True) for r in rows] if table == "premise_notes" else rows
+
+    monkeypatch.setattr(atbuilding, "at_building", elsewhere)
+    pg = open_page(browser, named)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_selector("#si-note-rows >> text=At 100 Example Ave")
+    pg.click("#sv-tabs button[data-tab=calls]")
+    pg.wait_for_selector("#sv-site-line", state="visible")
+    assert "1 note" in pg.inner_text("#sv-site-line")

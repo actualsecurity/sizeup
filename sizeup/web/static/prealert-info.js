@@ -253,7 +253,7 @@ window.PrealertInfo = (() => {
     ]));
     const nb = p.nearby || {};
     const pp = (nb.preplan || {}).items || [];
-    if (pp.length) kids.push(dl([["Pre-plan", pp.map((x) => `${x.kind}${x.label ? `: ${x.label}` : ""}`).join(" · "), "Pre-plan points at this building"]]));
+    if (pp.length) kids.push(dl([["Pre-plan", pp.map((x) => `${x.kind}${x.label ? `: ${x.label}` : ""}${x.at_address ? ` (At ${x.at_address})` : ""}`).join(" · "), "Pre-plan points at this building"]]));
     const cams = (nb.cameras || {}).items || [];
     if (cams.length) kids.push(dl([["Cameras", cams.map((c) => `${c.name} (${c.km} km)`).join(" · ")]]));
     return kids;
@@ -294,7 +294,7 @@ window.PrealertInfo = (() => {
     const notes = s.notes || { items: [] };
     if (notes.items.length) {
       kids.push(el("h4", "pi-sub", "Site notes"));
-      for (const n of notes.items) kids.push(el("div", "pi-note small", `${n.category ? `${n.category}: ` : ""}${n.text}`));
+      for (const n of notes.items) kids.push(el("div", "pi-note small", `${n.at_address ? `At ${n.at_address} · ` : ""}${n.category ? `${n.category}: ` : ""}${n.text}`));
     }
     return kids;
   }

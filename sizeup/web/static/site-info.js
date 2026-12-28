@@ -31,6 +31,11 @@ window.SiteInfo = (() => {
     const body = el("div", "si-body");
     const text = el("div", "si-text");
     text.append(el("span", `chip pn-cat ${n.category}`, A.title(n.category)), " ", n.text);
+    if (n.at_address) {                       // in this building, filed under another of its addresses
+      const at = el("span", "chip pn-near", `At ${n.at_address}`);
+      at.title = "In this building, filed under another address";
+      body.append(at);
+    }
     const meta = el("div", "dim small");
     meta.append([A.PRIO[n.priority] || "", n.review_at ? `Review by ${day(n.review_at)}` : "", n.active ? "" : "Expired",
                  `${n.author_name || ""} ${day(n.updated_at)}`.trim()].filter(Boolean).join(" · "));

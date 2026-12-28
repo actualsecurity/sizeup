@@ -96,7 +96,7 @@ def rank(notes: list[dict], call_type: str = "") -> list[dict]:
     """Priority, then the category's relevance to the call type, then the newest (then the id: deterministic)."""
     order = RELEVANCE.get(call_type) or tuple(CATEGORIES)
     pos = {c: i for i, c in enumerate(order)}
-    return sorted(notes, key=lambda n: (n["priority"], pos.get(n["category"], len(pos)), -n["updated_at"], -n["id"]))
+    return sorted(notes, key=lambda n: (bool(n.get("at_address")), n["priority"], pos.get(n["category"], len(pos)), -n["updated_at"], -n["id"]))
 
 
 def may_see(category: str, may: str, visible: dict | None = None) -> bool:
@@ -136,19 +136,21 @@ class Premise:
     def can_see(self, n: dict, may: str) -> bool:
         return may_see(n["category"], may, self.visible())
 
-    def _at(self, bldg_key: str, lat, lon) -> list[dict]:
-        """The active notes at a building (cached until the next write): its key's (a range's and each of its numbers':
-        addrkey.building_rows); and, when the call or the note has no building key (known only by its point, or a place), the notes whose point is within GROUP_M of the call's.
-        Two keyed buildings never share notes, however close."""
+    def _at(self, bldg_key: str, lat, lon, alone: bool = True) -> list[dict]:
+        """The active notes at a building (cached until the next write): its key's and its outline's under any address
+        (atbuilding.py); and, when the call or the note has no building key (known only by its point, or a place), the notes whose point is within GROUP_M of the call's.
+        Another outline's notes are never shared, however close."""
         if not bldg_key and lat is None:
             return []
-        ck = (bldg_key, round(lat, 5) if lat is not None else None, round(lon, 5) if lon is not None else None)
+        from sizeup.cad import atbuilding
+        ck = (bldg_key, round(lat, 5) if lat is not None else None, round(lon, 5) if lon is not None else None,
+              atbuilding.mark(self.cad), alone)
         with self._lock:
             hit = self._cache.get(ck)
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = addrkey.building_rows(self.store.q, "premise_notes", bldg_key, also=self.cad.own_buildings.keys(bldg_key))
+        rows = atbuilding.at_building(self.cad, "premise_notes", bldg_key, lat, lon, alone=alone)
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             seen = {r["id"] for r in rows}
@@ -167,6 +169,8 @@ class Premise:
                                  "updated_by", "review_at", "expires_at", "incident_id", "version")}
         out["active"] = bool(n["active"]) and not (n["expires_at"] is not None and n["expires_at"] <= now)
         out["review_due"] = n["review_at"] is not None and n["review_at"] <= now
+        if n.get("at_address"):
+            out["at_address"] = n["at_address"]
         out["author_name"] = who(n["author"])
         out["restricted"] = n["category"] in self.visible()    # not in the state push: the card asks (History here)
         return out
@@ -175,7 +179,9 @@ class Premise:
         """An incident's notes the viewer may see (may: their standing; the state push: "viewer", what everyone may),
         ranked, each with its acknowledgement on this incident (ack: {at, by} | None; an edit after it: None again)."""
         now = self.cad.clock()
-        notes = [n for n in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"))
+        from sizeup.cad import atbuilding
+        notes = [n for n in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"),
+                                                  atbuilding.pin_alone(inc.get("address"), inc.get("place_address")))
                  if (n["expires_at"] is None or n["expires_at"] > now) and self.can_see(n, may)]
         if not notes:
             return []
@@ -187,7 +193,8 @@ class Premise:
             a = acks.get(n["id"])
             s["ack"] = {"at": a["at"], "by": who(a["operator"])} if a and a["at"] >= n["updated_at"] else None
             # shown by its point, not its building: the card says whose it is ("nearby" and the note's own address)
-            s["nearby"] = not (inc.get("bldg_key") and self.cad.own_buildings.same(inc["bldg_key"], n["bldg_key"]))
+            s["nearby"] = not (n.get("here") or inc.get("bldg_key")
+                               and self.cad.own_buildings.same(inc["bldg_key"], n["bldg_key"]))
             out.append(s)
         return out
 
@@ -209,18 +216,25 @@ class Premise:
         if one("all") != "1":
             conds.append("active = 1")
         where = one("where")
+        other: dict[int, str] = {}                       # id -> the address it is filed under, when not the one asked
         if where:
             words = where.lower().replace("%", "")
             like = f"% {words}%" if words[:1].isdigit() else f"%{words}%"     # ("6 Example" is not "106 Example")
-            k = self._key_text(self.cad.own_buildings.site_address(where))    # (a place's name: its address)
-            ids = ([r["id"] for r in addrkey.building_rows(self.store.q, "premise_notes", k.bldg_key, False,
-                                                           self.cad.own_buildings.keys(k.bldg_key))]
-                   if k.bldg_key else [])
+            at = self.cad.own_buildings.site_address(where)                   # (a place's name: its address)
+            k = self._key_text(at)
+            from sizeup.cad import atbuilding
+            found = atbuilding.at_building(self.cad, "premise_notes", k.bldg_key,
+                                           *(self.cad.preplan._point_of(at) or (None, None)), active=False,
+                                           alone=atbuilding.pin_alone(at)) \
+                if k.bldg_key else []
+            ids = [r["id"] for r in found]
+            other = {r["id"]: r["at_address"] for r in found if r.get("at_address")}
             conds.append("(' ' || lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
             args += [like] + ids                          # (the building's: a range and each of its numbers)
         rows = self.store.q("SELECT * FROM premise_notes" + (f" WHERE {' AND '.join(conds)}" if conds else "")
                             + " ORDER BY updated_at DESC, id DESC LIMIT 500", args)
         now = self.cad.clock()
+        rows = sorted((r | {"at_address": other.get(r["id"])} for r in rows), key=lambda r: bool(r["at_address"]))
         return {"notes": [self.shown(r, now) for r in rows if self.can_see(r, may)], "categories": CATEGORIES,
                 "priorities": {str(k): v for k, v in PRIORITIES.items()}}
 

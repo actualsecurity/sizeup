@@ -74,8 +74,14 @@ def my_rig(reads, principal) -> dict | None:
     on, reason = share.on, share.reason
     if on and chosen and chosen[0].car_tie(chosen[1]) and chosen[0].sharing_of(chosen[1], principal.device) != "on":
         on, reason = False, "off"                  # a chief's car: only with their yes on this phone
+    more = {}
+    if chosen and chosen[0].following:             # (#1401: a tie is told its call and asked as a pick is)
+        if call := rigs.on_call(code):
+            more["incident_id"] = call
+        if on and phone == principal.device and chosen[0].tied_asks(code):
+            more["ask"] = True
     return {"unit_id": unit["id"], "name": code, "share": on,
-            "this_phone": None if not phone else phone == principal.device, "reason": reason}
+            "this_phone": None if not phone else phone == principal.device, "reason": reason, **more}
 
 
 def _result(reads, unit: str | None, share: bool, kept: bool, reason: str) -> tuple:
@@ -84,6 +90,14 @@ def _result(reads, unit: str | None, share: bool, kept: bool, reason: str) -> tu
     if share:
         out["every_s"] = EVERY_S
     return 200, out
+
+
+def _on_call(reads, rigs, email: str, unit: str | None) -> dict:
+    """{incident_id} with `rig_follow` (#1401): which call the unit is on now; {} otherwise."""
+    chosen = reads.follow(email)
+    if unit is None or chosen is None or not chosen[0].following:
+        return {}
+    return {"incident_id": rigs.on_call(unit)}
 
 
 def _handover():
@@ -115,7 +129,8 @@ def put_position(ctx, reads, rigs):
             return _result(reads, None, False, False, "not_tied")
         got = chosen[0].take(chosen[1], device, fix)
         status, out = _result(reads, got["unit"], got["share"], got["kept"], got["reason"])
-        return status, {**out, **({"phase": got["phase"]} if "phase" in got else {}),
+        return status, {**out, **_on_call(reads, rigs, email, got["unit"]),
+                        **({"phase": got["phase"]} if "phase" in got else {}),
                         **({"ask": True} if got.get("ask") else {})}
     try:
         rigs.take(fix, email, device)
@@ -127,7 +142,9 @@ def put_position(ctx, reads, rigs):
             return _handover()
         kept = False
     share = rigs.sharing(unit)
-    return _result(reads, unit, share.on, kept, share.reason)
+    status, out = _result(reads, unit, share.on, kept, share.reason)
+    asked = share.on and chosen is not None and chosen[0].following and chosen[0].tied_asks(unit)
+    return status, {**out, **_on_call(reads, rigs, email, unit), **({"ask": True} if asked else {})}
 
 
 @_handler
@@ -143,6 +160,8 @@ def put_phone(ctx, reads, rigs):
         return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
     try:
         (rigs.choose_phone if in_rig else rigs.not_in_rig)(ctx.principal.email, ctx.principal.device)
+        if not in_rig and chosen:
+            chosen[0].tied_out(ctx.principal.email, rigs.unit_of(ctx.principal.email))
     except rigs.Refused:
         pass                                   # not allowed now: nothing changed, and the answer shows how it is
     return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
