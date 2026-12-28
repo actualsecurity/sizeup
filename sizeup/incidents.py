@@ -109,6 +109,11 @@ class Incident:
         return inc
 
 
+def _sure_town(geo: dict | None) -> str:
+    """The town the map puts a confirmed reading in, "" else."""
+    return (geo or {}).get("town", "") if geo and geo.get("confirmed", True) is not False else ""
+
+
 class IncidentStore:
     def __init__(self, ours: set[str], geocode: Callable[[Dispatch], dict | None] = lambda d: None,
                  clock: Callable[[], float] = time.time, path: str | Path | None = None,
@@ -242,7 +247,9 @@ class IncidentStore:
                     g = self._geocode(replace(d, text=" ... ".join(inc.page_text)), tone_departments)
                     if g is not None and (inc.geo is None or g.get("confirmed") or
                                           g.get("confidence", 0) >= inc.geo.get("confidence", 0)):
-                        inc.geo = g
+                        was, inc.geo = inc.geo, g
+                        if another:                                  # the map's place may now be the other address
+                            self._keep_first(inc, was)
                 for x in depts:
                     if x not in inc.departments:
                         inc.departments.append(x)
@@ -264,6 +271,15 @@ class IncidentStore:
         self.save()
         return inc
 
+    @staticmethod
+    def _keep_first(inc: Incident, was: dict | None) -> None:
+        """A join moved the map's place off the address the first page said: that one stays beside it (also)."""
+        from sizeup.pagepick import SAME, heard_apart, real_address
+        label = (inc.geo or {}).get("label") or ""
+        if (label and inc.location and real_address(inc.location, was) and heard_apart(inc.location, label) != SAME
+                and all(x["location"].lower() != inc.location.lower() for x in inc.also)):
+            inc.also.append({"location": inc.location, "geo": was})
+
     def _repeat_of(self, page_id: str, d: Dispatch, geo: dict | None,
                    at: float) -> tuple[Incident | None, Incident | None, bool]:
         """(the incident this page repeats, else one it may be the same call as, whether it says that one's address
@@ -271,43 +287,50 @@ class IncidentStore:
         Only two real addresses can tell two calls apart (pagepick.real_address: a scrap of a sentence never does):
         one clearly another is never a repeat (heard_apart); one that could be the first misheard joins only with the
         units not contradicting and the same units, nearly the same words, or SOON_S."""
-        from sizeup.pagepick import MAYBE, SAME, heard_apart, real_address   # (it imports the CAD, which imports this)
+        from sizeup.pagepick import MAYBE, SAME, alike_other, heard_apart, real_address   # (it imports the CAD)
         new = bool(d.location) and real_address(d.location, geo)
+
+        def unsaid(inc):                                         # an address the card has not got: kept beside (also)
+            shown = [x for x, g in [(inc.location, inc.geo), *((a["location"], a.get("geo")) for a in inc.also)]
+                     if x and real_address(x, g)]
+            return new and all(heard_apart(x, d.location) != SAME for x in shown)
+
         for inc in reversed(self.incidents):                     # (a page read again stays where it is)
             if page_id in inc.pages and inc.status == "active" and at - inc.opened < REPEAT_S:
-                said = [x for x in (inc.location, *(a["location"] for a in inc.also)) if x]
-                another = bool(d.location and said and real_address(d.location, geo)) \
-                    and all(heard_apart(x, d.location) != SAME for x in said)
-                return inc, None, another
+                return inc, None, unsaid(inc)
         best = bare = maybe = None
         for inc in reversed(self.incidents):
             if not (inc.status == "active" and at - inc.opened < REPEAT_S and (
                     (d.location and d.location == inc.location) or not d.location
                     or (d.incident_type == inc.incident_type and d.incident_type != "Unknown"))):
                 continue
-            said = [x for x, g in [(inc.location, inc.geo), *((a["location"], a.get("geo")) for a in inc.also),
-                                   *((a, None) for t in inc.page_text for a in addresses(t))]
+            said = [(x, g) for x, g in [(inc.location, inc.geo), *((a["location"], a.get("geo")) for a in inc.also),
+                                        *((a, None) for t in inc.page_text for a in addresses(t))]
                     if x and real_address(x, g)]
             if not d.location or d.location == inc.location:
-                return inc, None, False
+                return inc, None, unsaid(inc) if d.location else False
             if not new or not said:                              # nothing to tell them apart: as ever, the newest,
                 bare = bare or inc                               # unless one below is this page's own address
                 continue
             mapped = bool(geo and inc.geo) and all(g.get("confirmed", True) is not False for g in (geo, inc.geo))
-            got = {heard_apart(x, y, mapped) for x in said for y in [d.location, *addresses(d.text)]}
-            if SAME in got or self._offered(inc, d.location, geo):
-                return inc, None, False
-            if MAYBE not in got:
-                continue
+            got = {heard_apart(x, y, mapped) for x, _ in said for y in [d.location, *addresses(d.text)]}
+            if SAME in got:
+                return inc, None, unsaid(inc)
+            offered = self._offered(inc, d.location, geo)
             mine, theirs = set(getattr(d, "units", [])), set(inc.units)
-            words = SequenceMatcher(None, inc.page_text[-1].lower().split(), d.text.lower().split()).ratio()
-            if not (mine and theirs and not mine & theirs) and (
-                    (mine and mine == theirs) or words >= SAME_WORDS or at - inc.page_starts[-1] <= SOON_S):
-                best = best or inc
-            else:
-                maybe = maybe or inc
+            contradict = bool(mine and theirs and not mine & theirs)
+            if offered or MAYBE in got:
+                words = SequenceMatcher(None, inc.page_text[-1].lower().split(), d.text.lower().split()).ratio()
+                if not contradict and (offered or (mine and mine == theirs) or words >= SAME_WORDS
+                                       or at - inc.page_starts[-1] <= SOON_S):
+                    best = best or inc
+                else:
+                    maybe = maybe or inc
+            elif any(alike_other(x, d.location, (_sure_town(g), _sure_town(geo))) for x, g in said):
+                maybe = maybe or inc                             # noted on both, never joined on it
         if best or bare:
-            return best or bare, None, new
+            inc = best or bare
+            return inc, None, unsaid(inc)
         return None, maybe, False
 
     @staticmethod

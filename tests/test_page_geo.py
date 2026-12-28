@@ -210,7 +210,7 @@ def test_an_unconfirmed_page_is_not_placed_and_offers_the_readings(gaz):
     assert inc2 is inc and inc.geo["confirmed"] is True
     ev2 = cad.from_monitor(inc2)
     assert ev2["id"] == ev["id"] and ev2["address"] == "135 S Regent St, Port Chester" and ev2["lat"] is not None
-    assert ev2["geo_alts"] == ""
+    assert [a["label"] for a in json.loads(ev2["geo_alts"])] == ["135 S Remon St"]      # the first hearing stays seen
 
 
 def test_picking_a_reading_places_the_event(gaz):

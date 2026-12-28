@@ -19,6 +19,7 @@ from sizeup.cad.pagematch import number_fit, one_letter_name, spellings
 from sizeup.cad import sources
 from sizeup.cad.sources import _same_street, _town, halved, place_key, same_place, same_place_halved, street_part
 from sizeup.dispatch import highway, near_marker
+from sizeup.geo.houserange import same_number
 
 AGREE, KEPT, USED, UNDECIDED = "agree", "kept", "used", "undecided"
 SAME, MAYBE, OTHER = "same", "maybe", "other"      # heard_apart's answers
@@ -148,6 +149,22 @@ def heard_apart(a: str, b: str, both_mapped: bool = False) -> str:
         return OTHER if fit == "other" else MAYBE
     sides = [[k[2:]] if k[0] == "addr" else list(k[1]) for k in (x, y)]      # a corner against a number, or a corner
     return MAYBE if any(_alike(i, j) for i in sides[0] for j in sides[1]) else OTHER
+
+
+def alike_other(a: str, b: str, towns: tuple[str, str] = ("", "")) -> bool:
+    """Two addresses heard_apart calls OTHER that a mishearing could still have made of one: the same house number, or
+    the same street name (another number, suffix or direction), and towns not known to differ (towns: what the map says
+    of each, where the words name none). Noted "possibly the same", never joined on it."""
+    ta, tb = _town(a) or towns[0].lower(), _town(b) or towns[1].lower()
+    if ta and tb and ta != tb:
+        return False
+    road_a, road_b = highway(a), highway(b)
+    if road_a is not None or road_b is not None:
+        return road_a is not None and road_b is not None and road_a.route.lower() == road_b.route.lower()
+    x, y = place_key(a), place_key(b)
+    if x is None or y is None or x[0] != "addr" or y[0] != "addr":
+        return False
+    return bool(x[1] and y[1] and same_number(x[1], y[1])) or bool(spellings(x[4]) & spellings(y[4]))
 
 
 _DECIDED = ((0, "unclear", "the other was unclear"), (1, "real", "address confirmed"),

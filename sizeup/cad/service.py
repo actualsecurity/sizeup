@@ -3345,9 +3345,9 @@ class Cad:
                     self.log(f"CAD: Alert 1 page: {errkind(e)}")
                 return None
             iid = self._create_from_page(data)
-            # another address than an open card's, not clearly another call (IncidentStore.on_page): noted on both
+            # another address than a recent card's (closed too), not clearly another call (IncidentStore.on_page): noted on both
             near = self.page_card(inc.near, []) if getattr(inc, "near", "") else None
-            if near and near["status"] in ("queued", "pending", "active") and all(x["id"] != near["id"] for x in got):
+            if near and near["status"] in ("queued", "pending", "active", "closed") and all(x["id"] != near["id"] for x in got):
                 got = [*got, near]
             self.sources.created_by_page(str(inc.id), iid, got)
             self._page_scope(iid, inc)

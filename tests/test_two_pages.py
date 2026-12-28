@@ -3,10 +3,15 @@ Synthetic only: made-up streets, numbers and units."""
 
 from __future__ import annotations
 
+import itertools
+import json
+
 import pytest
 
 from sizeup.cad import sources as src
 from sizeup.dispatch import parse
+from sizeup.incidents import IncidentStore
+from sizeup.pagepick import alike_other
 from tests.test_page_duplicates import Dup, gaz  # noqa: F401 - the made-up street map
 from tests.test_push_merges import Phones
 
@@ -54,7 +59,8 @@ def test_a_second_address_is_its_own_card_and_push(rig, where, units, dept):
     assert one["id"] != two["id"] and [c["id"] for c in cards(rig)] == [one["id"], two["id"]]
     assert one["address"].startswith("12 Sample") and two["address"].split()[0] == where.split()[0]
     assert alerts(rig) == [str(one["id"]), str(two["id"])]
-    assert not any("Possibly the same" in t for t in timeline(rig, two["id"]))     # clearly another call
+    noted = any(t.startswith("Possibly the same") for t in timeline(rig, two["id"]))
+    assert noted == ("Sample" in where)                                            # one street: it could be misheard
 
 
 def test_when_it_cannot_be_told_two_cards_noted_on_both(rig):
@@ -113,3 +119,99 @@ def test_one_address_written_two_ways_for_both_departments_is_one_card(rig):
     one = page(rig, "1212 Quill Haven Street")
     two = page(rig, "1212, 1212 Quillhaven Street", "Engine 64", "Rye Brook", after=44)
     assert one["id"] == two["id"] and len(cards(rig)) == 1 and not two["geo_alts"]
+
+
+# -- whatever is joined stays seen ----------------------------------------------------------------------------------
+
+def seen(rig, card: dict, address: str) -> bool:
+    """The address can be read on the card: its own, the map's, a second reading, or a line saying it was heard."""
+    card = rig.cad.store.incident(card["id"])
+    shown = [card["address"], card["geo_label"], *(a["label"] for a in json.loads(card["geo_alts"] or "[]"))]
+    shown += [t.split(": ", 1)[1].replace(" (not on the map)", "") for t in timeline(rig, card["id"])
+              if t.startswith(("Second reading heard: ", "Also heard on a page: "))]
+    return any(x and src.same_place(x, address) for x in shown)
+
+
+ADDRESSES = ("12 Sample Road", "14 Sample Road", "15 Sample Road", "50 Sample Road", "105 Sample Road",
+             "150 Sample Road", "12 Sample Court", "12 Sample Avenue", "12 Sampler Road", "12 Other Road",
+             "40 Olive Street", "12 Quillmere Road", "12 Twillmere Road", "14 Twillmere Road")
+
+
+@pytest.mark.parametrize("units, gap", [("Engine 62", 8), ("Engine 62", 120), ("Engine 60", 8), ("Engine 60", 120)])
+def test_two_addresses_are_two_cards_or_both_seen_on_one(tmp_path, gaz, monkeypatch, units, gap):  # noqa: F811
+    monkeypatch.setattr(src, "STREETS", src.STREETS)
+    lost = []
+    r = Dup(None, gaz)
+    r.phones, r.pid = Phones(r, tmp_path), 0
+    for first, second in itertools.permutations(ADDRESSES, 2):
+        r.clock.t += 3600                                           # past every window: a pair of its own
+        one = page(r, first)
+        two = page(r, second, units, after=gap)
+        if one["id"] == two["id"] and not (seen(r, one, first) and seen(r, one, second)):
+            lost.append((first, second))
+    assert not lost
+
+
+@pytest.mark.parametrize("other, units", [("12 Sample Court", "Engine 60"), ("12 Sample Avenue", "Engine 62")])
+def test_an_offered_reading_keeps_both_addresses(tmp_path, gaz, monkeypatch, other, units):  # noqa: F811
+    """The map couldn't confirm the first and offers the second as what it may have been: units that contradict make two
+    cards; else one, with both on it."""
+    monkeypatch.setattr(src, "STREETS", src.STREETS)
+
+    def geo(d, departments=()):
+        first = "road" in d.location.lower()
+        return {"label": d.location.title(), "confirmed": not first, "lat": 41.0, "lon": -73.6, "town": "Port Chester",
+                "kind": "address", "confidence": 0.5 if first else 0.9,
+                "alts": [{"label": other, "lat": 41.0, "lon": -73.6, "town": "Port Chester"}] if first else []}
+    r = Dup(None, gaz)
+    r.phones, r.pid = Phones(r, tmp_path), 0
+    r.monitor = IncidentStore({"Port Chester FD"}, geocode=geo, clock=r.clock)
+    one = page(r, "12 Sample Road")
+    two = page(r, other, units, after=120)
+    if units == "Engine 62":
+        assert one["id"] == two["id"] and seen(r, two, "12 Sample Road") and seen(r, two, other)
+    else:
+        assert one["id"] != two["id"]
+        assert any(t.startswith("Possibly the same") for t in timeline(r, two["id"]))
+
+
+def test_a_join_that_moves_the_maps_place_keeps_the_first_address(tmp_path, gaz, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(src, "STREETS", src.STREETS)
+
+    def geo(d, departments=()):
+        later = "17 " in d.text
+        number = "17" if later else "15"
+        return {"label": f"{number} Tamarind Avenue", "confirmed": later, "lat": 41.0, "lon": -73.6, "town": "Port Chester",
+                "kind": "address", "confidence": 0.9 if later else 0.4,
+                "alts": [] if later else [{"label": "15 Tamarind Court", "lat": 41.0, "lon": -73.6, "town": "Port Chester"}]}
+    r = Dup(None, gaz)
+    r.phones, r.pid = Phones(r, tmp_path), 0
+    r.monitor = IncidentStore({"Port Chester FD"}, geocode=geo, clock=r.clock)
+    one = page(r, "15 Tamarind Avenue")
+    two = page(r, "17 Tamarind Avenue")
+    assert one["id"] == two["id"] and two["address"].startswith("17 Tamarind")
+    assert seen(r, two, "15 Tamarind Avenue") and seen(r, two, "17 Tamarind Avenue")
+
+
+def test_the_note_is_made_when_the_first_call_is_already_closed(rig):
+    one = page(rig, "12 Sample Road")
+    rig.cad.store.update_incident(one["id"], {"status": "closed"}, operator="JD")
+    two = page(rig, "14 Sample Road", "Engine 60")
+    assert one["id"] != two["id"]
+    for card in (one, two):
+        assert any(t.startswith("Possibly the same as") for t in timeline(rig, card["id"]))
+
+
+@pytest.mark.parametrize("first, second, noted", [
+    ("15 Sample Road", "50 Sample Road", True), ("105 Sample Road", "150 Sample Road", True),
+    ("12 Sample Road", "12 Sample Court", True), ("12 Quillmere Road", "12 Twillmere Road", True),
+    ("12 Sample Road", "40 Olive Street", False)])
+def test_clearly_another_but_alike_is_noted_never_joined(rig, first, second, noted):
+    one = page(rig, first)
+    two = page(rig, second, "Engine 60", after=8)
+    assert one["id"] != two["id"]
+    for card in (one, two):
+        assert any(t.startswith("Possibly the same as") for t in timeline(rig, card["id"])) == noted
+
+    assert not alike_other("12 Sample Road, Port Chester", "12 Sample Road, Rye Brook")      # towns known to differ
+    assert not alike_other("12 Sample Road", "12 Sample Road", ("Port Chester", "Rye Brook"))

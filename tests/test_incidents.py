@@ -97,7 +97,8 @@ def two(first, second, gap: float = 40, **kw):
 def test_a_clearly_different_address_is_another_incident(other, units):
     a, b = two(said("12 Sample Road"), said(other, units), gap=8)        # however soon, whatever the rigs
     assert a is not b and b.location and a.location != b.location
-    assert a.pages == ["p1"] and b.pages == ["p2"] and b.near == "" and a.also == []
+    assert a.pages == ["p1"] and b.pages == ["p2"] and a.also == []
+    assert b.near == (a.id if other in ("410 Sample Road", "12 Sample Avenue") else "")   # a number or name in common
 
 
 def test_the_other_department_to_another_street_is_another_incident():

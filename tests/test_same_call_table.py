@@ -144,7 +144,8 @@ ROWS = [
         pg("40 Olive Street", units="Engine 63"), "new"),
     Row("other_kind_other_address_pages", "two pages of two kinds", PAGE,
         pg("40 Olive Street", what="a brush fire"), "new"),
-    Row("same_rigs_same_street_pages", "two pages, two numbers on one street", PAGE, pg("410 Sample Road"), "new"),
+    Row("same_rigs_same_street_pages", "two pages, two numbers on one street", PAGE, pg("410 Sample Road"), "noted",
+        but=says(new="ab:restart ba:restart")),
     Row("two_departments_pages", "Port Chester paged, then Rye Brook to another street, one kind of call", PAGE,
         pg("40 Olive Street", units="Engine 64", to="rb"), "new"),
     # -- two real calls in one building
