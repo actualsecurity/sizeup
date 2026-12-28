@@ -6,6 +6,7 @@ import base64
 
 from jsonschema import Draft202012Validator
 
+from sizeup.api.v1 import holdstats
 from sizeup.api.v1 import listen as listen_mod
 from sizeup.cloud.hub import RemoteLive
 from tests import openapi_spec as oas
@@ -178,7 +179,7 @@ def test_counted_once_however_many_listen(cad):
     said(cad, COUNTY_TG, "c1", start=air.now - 4.0, end=air.now - 2.0)
     air.got(), air.rig.next(other)
     line = counted(air.rig.listens)
-    assert line.count("county: 1 streams, 1 with a hold: recording 1 (") == 2, line     # the window and since start
+    assert line.count("county: 1 streams, 1 with a hold: recording named 1 (") == 2, line     # the window and since start
     assert COUNTY_TG not in line and "c1" not in line
 
 
@@ -225,3 +226,27 @@ def test_a_count_that_fails_never_touches_the_listen(cad, monkeypatch):
     air.keyed(4.0, 1.2)
     air.stream("s2", 1.2)
     assert types(air.got()) == ["stream", "coming", "audio"]
+
+
+def test_a_renewed_listen_holds_for_nothing_keyed_before_it_opened(cad):
+    first = Air(cad)
+    now = first.now
+    first.keyed(4.0, 1.2)                                       # the first was heard on the listen before ...
+    cad.clock.t += 0.5
+    again = first.rig.open(keys=(COUNTY_TG,), since=[str(int(now - 30))])    # ... which the new one can't know
+    first.stream("s2", 1.2)
+    got = types(first.rig.next(again))
+    assert "audio" in got and "coming" not in got, got
+
+
+def test_said_after_a_hold_was_counted_is_dropped():
+    tally, lines = holdstats.Tally(), []
+    tally.put("held", COUNTY_TG, 100.0)
+    tally.put("end", COUNTY_TG, 100.0, "out of time", 2.5)
+    tally.tick(0.0, lines.append)
+    tally.tick(1000.0, lines.append)                            # counted
+    tally.put("late", COUNTY_TG, 100.0, 95.0)
+    tally.put("end", COUNTY_TG, 100.0, "recording named", 95.0)
+    tally.tick(1001.0, lines.append)
+    tally.tick(3000.0, lines.append)
+    assert len(lines) == 1 and "out of time 1" in lines[0] and "listen left" not in lines[0], lines

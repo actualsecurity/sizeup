@@ -12,8 +12,8 @@ from .missed import SAME_S
 
 WINDOW_S = 900.0                  # a log line at most this often
 SETTLE_S = 90.0                   # a transmission is counted when no listen can still say anything of it
-ENDS = ("recording", "its stream came", "no audio", "out of time", "channel off", "listen left")   # the best one first
-KEPT = 2000                       # seconds kept for the median and 95 % of each; streams remembered as counted
+ENDS = ("recording named", "its stream came", "no audio", "out of time", "channel off", "listen left")   # the best one first
+KEPT = 2000                       # seconds kept for the median and 95 % of each; streams and holds remembered as counted
 
 
 def _name(system: str) -> str:
@@ -62,6 +62,7 @@ class Tally:
         self._streams: dict[str, list] = {}             # sid -> [system, held, first told]
         self._holds: list[dict] = []
         self._counted: deque = deque(maxlen=KEPT)       # sids already counted
+        self._done: deque = deque(maxlen=KEPT)          # (channel, at) of the holds already counted
         self.total, self._window = _Sum(), _Sum()
         self._logged: float | None = None
 
@@ -70,7 +71,10 @@ class Tally:
         ("late", channel, at, seconds): safe from any thread, and nothing is worked out here."""
         self._in.append(event)
 
-    def _hold(self, channel: str, at: float, now: float) -> dict:
+    def _hold(self, channel: str, at: float, now: float) -> dict | None:
+        """Its entry, else a new one; None: counted already, what is said of it now is dropped."""
+        if any(c == channel and abs(t - at) < SAME_S for c, t in self._done):
+            return None
         for h in self._holds:
             if h["channel"] == channel and abs(h["at"] - at) < SAME_S:
                 return h
@@ -90,12 +94,12 @@ class Tally:
                 self._hold(*event, now)
             elif kind == "late":
                 channel, at, seconds = event
-                h = self._hold(channel, at, now)
-                h["late"] = seconds if h["late"] is None else min(h["late"], seconds)
+                if h := self._hold(channel, at, now):
+                    h["late"] = seconds if h["late"] is None else min(h["late"], seconds)
             else:
                 channel, at, how, seconds = event
                 h = self._hold(channel, at, now)
-                if ENDS.index(how) < ENDS.index(h["how"]):          # the listen that fared best speaks for it
+                if h and ENDS.index(how) < ENDS.index(h["how"]):    # the listen that fared best speaks for it
                     h["how"], h["seconds"] = how, seconds
         for sid in [s for s, v in self._streams.items() if now - v[2] >= SETTLE_S]:
             system, held, _ = self._streams.pop(sid)
@@ -104,6 +108,7 @@ class Tally:
                 s.stream(system, held)
         for h in [h for h in self._holds if now - h["told"] >= SETTLE_S]:
             self._holds.remove(h)
+            self._done.append((h["channel"], h["at"]))
             system = h["channel"].split(":")[1]
             for s in (self.total, self._window):
                 s.end(system, h["how"], h["seconds"])

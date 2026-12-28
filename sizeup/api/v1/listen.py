@@ -78,6 +78,7 @@ class Listen:
         self.named: dict[str, tuple] = {}      # sid -> (the talker's time, the unit) last said of it
         self.weighed: dict[str, tuple] = {}    # sid -> what its talker was last picked from: not again until it changes
         self.holds = missed.Holds()            # ... and, asked for recordings, what was said to be coming (#1509)
+        self.opened = 0.0                      # when (the hub's clock): nothing keyed before it is held for
 
 
 class Listens:
@@ -202,6 +203,7 @@ class Listens:
             return 200, b"", NDJSON, headers
         listen = Listen(secrets.token_hex(16), principal, asked, codec, {m[1]: int(m[2]) for m in have})
         listen.clips = clips
+        listen.opened = self.clock()
         if recordings == "true":
             now = self.clock()
             listen.sent = listenclips.Sent(max(float(since), now - listenclips.FRESH_S) if since else now)
@@ -465,7 +467,9 @@ class Body:
             heard = history(st.channel)
             if heard:
                 known = on_air + [(s, v.channel, v.start, v.until) for s, v in sent.spans.items()]
-                if got := self.listen.holds.judge(sid, st, heard[0], known, self.listens.clock(), sent.after,
+                # (keyed before it opened: the phone may have had it live on the listen before)
+                after = max(sent.after, self.listen.opened)
+                if got := self.listen.holds.judge(sid, st, heard[0], known, self.listens.clock(), after,
                                                   float(skew()) if skew is not None else 0.0):
                     out[sid] = got
                     for h in got:
@@ -564,7 +568,7 @@ class Body:
                     elif h.open:
                         h.open = False
                         late = self.listens.clock() >= h.deadline         # (the phone had let go already)
-                        self._ended(h, "out of time" if late else "recording")
+                        self._ended(h, "out of time" if late else "recording named")
                         if late:
                             self.listens.tally.put("late", h.channel, h.at, self.listens.clock() - h.keyed)
                     elif h.how == "out of time":

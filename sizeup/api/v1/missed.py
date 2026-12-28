@@ -49,7 +49,7 @@ class Holds:
     def judge(self, sid: str, st, entries: tuple, streams: list, now: float, after: float, skew: float) -> list[Hold]:
         """The key-ups before stream `sid` that have no stream, when it is first sent: now held. entries: its channel's
         talkers (RemoteLive.heard); streams: (sid, channel, start, until) of every stream known of, sent or not; after:
-        nothing over before the listen (the hub's clock)."""
+        nothing keyed before it (the hub's clock)."""
         if sid in self.judged or not st.start:
             return []
         self.judged.add(sid)
