@@ -3,12 +3,14 @@ belongs to (the addressee, lists, the talker), and a heard status never leaving 
 times and IDs are invented."""
 
 import re
+import time
 
 import pytest
 
 from sizeup.cad.feed import load_cfg
 from sizeup.cad.lists import load
 from sizeup.cad.statushints import Phrases, StatusHints
+from sizeup.cad.statusrepair import repair
 from sizeup.channels import vocabulary_suggestions
 from sizeup.transcribe import build_vocabulary
 from tests.test_dispatch_modes import AutoRig
@@ -342,3 +344,71 @@ def test_an_unknown_radio_never_repairs_is_fine_or_a_clause_final_on_route():
     assert fixed("Engine 61 is fine.", talker="", dispatcher=False) == ("Engine 61 is fine.", [])
     assert fixed("Engine 61 on route.", talker="", dispatcher=False) == ("Engine 61 on route.", [])
     assert read("Engine 61 is fine.") == read("Engine 61 on route.") == {}
+
+
+# -- a unit just dispatched: "is running", "responded", "Sixty's responding" (#1483) -------------------------------
+
+def going(text, rig="E61", dispatcher=0, ok=YES):
+    return P.repair(text, rig, None, bool(dispatcher), ok)[0]
+
+
+@pytest.mark.parametrize("heard,rig,shown", [
+    ("Engine 61 is running.", "E61", "Engine 61 en route."),
+    ("Engine 61, running.", "E61", "Engine 61, en route."),
+    ("Engine 61 responded.", "E61", "Engine 61 responding."),
+    (". Engine 61 responded, 1412.", "E61", ". Engine 61 responding, 1412."),
+    ("60 Control, Rescue 40 responded", "R40", "60 Control, Rescue 40 responding"),
+    ("Sixty's responding, Main Street.", "E60", "Engine 60 responding, Main Street."),
+    ("Sixty's responding, North Main Street", "E60", "Engine 60 responding, North Main Street"),
+    ("Engine 61 is running, 14:12.", "E61", "Engine 61 en route, 14:12."),
+    ("60's responding", "E60", "Engine 60 responding"),
+])
+def test_a_unit_just_dispatched_saying_it_goes(heard, rig, shown):
+    assert going(heard, rig) == shown
+    assert read(heard, rig, fine_ok=None) == {}                         # nothing without going_ok
+    h = StatusHints.__new__(StatusHints)
+    h.phrases = P
+    got = h._read({"text": heard, "rig": rig, "dispatcher": 0}, None, YES)
+    assert {u: (f.intent, who) for u, (f, who) in got.items()} == {rig: ("enroute", "talker")}
+
+
+@pytest.mark.parametrize("text,rig", [
+    ("The pump is running.", "E61"), ("Engine 61 is running hot.", "E61"), ("Engine 61 is running, hot.", "E61"),
+    ("Engine 61 is running late.", "E61"), ("Engine 61 is running low.", "E61"), ("Engine 61 is running the call.", "E61"),
+    ("Engine 61 is running?", "E61"), ("Is Engine 61 running.", "E61"), ("The engine is running.", "E61"),
+    ("OK, Engine 61 is running.", "E61"), ("Engine 61 was running.", "E61"),
+    ("Engine 61 responded?", "E61"), ("Who responded.", "E61"), ("You responded.", "E61"), ("Has Engine 61 responded.", "E61"),
+    ("After Engine 61 responded.", "E61"), ("Engine 61 responded to a call earlier.", "E61"),
+    ("Engine 61 responded. No injuries.", "E61"), ("Engine 62 responded.", "E61"), ("Engine 61 responded.", ""),
+    ("Sixty's responding to the pump.", "E60"), ("Sixty's responding.", "E61"), ("Sixty's funny.", "E60"),
+    ("Is sixty's responding.", "E60"), ("Sixty's responding, is the patient OK", "E60"),
+])
+def test_the_going_words_otherwise_stay_as_heard(text, rig):
+    assert going(text, rig) == text
+
+
+def test_the_going_words_need_the_units_own_radio_and_the_dispatch():
+    assert going("Engine 61 responded.", dispatcher=1) == "Engine 61 responded."
+    assert going("Engine 61 responded.", ok=lambda code: False) == "Engine 61 responded."
+    assert going("Engine 61 responded.", ok=None) == "Engine 61 responded."
+
+
+def test_responded_moves_the_dispatched_unit_and_the_row_stays_put_back(rig):
+    rig.created(units=("E60", "L31"))
+    rig.radio("307-30-call_30-t0", T0 + 20, "Ladder 31 responded.", rig="L31", unit="L31")
+    assert rig.status("L31") == rig.cad.hints.status_for("enroute")
+    rows = {r["id"]: r for r in rig.cad.comms.query(limit=10)}
+    assert rows["307-30-call_30-t0"]["fixed_text"] == "Ladder 31 responding."
+    rig.radio("307-31-call_31-t0", T0 + 40, "Ladder 31 is running.", rig="L31", unit="L31")     # already responding
+    assert rig.cad.store.one("SELECT 1 AS x FROM status_hints WHERE traffic_id = '307-31-call_31-t0'") is None
+
+
+@pytest.mark.parametrize("stutter", ["a" * 2000, "a-" * 1000, "a " * 1000, "a' " * 700, "street" * 330])
+@pytest.mark.parametrize("head", ["Sixty's responding, ", "Engine 60 responded ", "Engine 60 is running "])
+def test_a_long_stutter_is_read_at_once(head, stutter):
+    took = []
+    for k in range(3):
+        t = time.perf_counter()
+        repair(f"{head}{stutter}{k}!x", P.named, P.spoken, "E60", None, False, YES)
+        took.append(time.perf_counter() - t)
+    assert min(took) < 0.05

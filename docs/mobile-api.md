@@ -1888,6 +1888,8 @@ assumed by the full department rule does not count) while redirected, on scene, 
 - On the call they leave, if it is still open: where they had arrived, or the rig was on scene, their answer is
   `arrived`; otherwise it is withdrawn, so they are not listed. A closed call is left as it was.
 - The app raises one quiet notification, "Responding with <rig>", with **Not in the rig**. No push.
+- **How the phone learns of it:** each position answer says which call the rig is on (`incident_id`, null for none);
+  when that changes the app reads the board once.
 
 **How long, and the location between calls.** As long as the rig's share goes on, which is no longer than today: on the
 call, then back until the in-quarters status, two fixes at its station, the estimated drive home or 60 minutes after
@@ -1920,9 +1922,22 @@ rig's place.
 as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
 the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
 the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
-radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it; a
-rig out of service or on another open call is not moved, and the answer stands. "Not in the rig" or a changed answer by
-hand takes off what the app put on.
+radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it;
+one only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
+anyone else has said the rig is there. "Not in the rig" or a changed answer by hand takes off what the app put on.
+
+**From one call to the next it is one step.** With the same rig on another call, what the app put on leaves the first
+call in the same write that puts it on the second. If the second doesn't take it (closed, too late, out of service,
+taken off by a person), nothing changes. A rig out of service or confirmed on another call is not moved and the answer
+stands; its place is then not used until they answer "In <rig>?" (`ask`) with yes.
+
+**The put and the flags.** It needs `rig_follow` alone: it works with `chief_cars` off, when nobody has a car and a
+pick to the station writes nothing. With `driver_lists`, `scene_rigs` is of the person's list, with `from_list`, as
+`rigs` is. `my_unit` says what became of the put under either flag. **Somebody else's standing answer that asks for the
+unit keeps it on:** anybody's, so of two in one rig one may change their answer or say "Not in the rig" and the rig
+stays. A tied person's rig that is on no call yet shares for 2 minutes after their tap, so that their first place can
+put it on. A tied phone whose first place is too far gets `too_far` while the rig is on no call (on one, its tie
+shares as before); one found apart from its rig stops feeding it and is asked, as a picked phone is.
 
 ---
 
@@ -2456,7 +2471,10 @@ made by hand. The county closes its event at once; the hub keeps the notice up.
 **A street notice** (#1437): a road closed, a water main, work in the road; its address is a street or a crossing.
 
 - **On the same street**: in `place_notices` of each open event on that street, with `why: street` (`building`, or left
-  out, for one at the same building). A crossing counts for both its streets.
+  out, for one at the same building). A crossing counts for both its streets. The same street means the same town too: an
+  address whose town is not known matches nothing. Which kinds are about a street is their "About" in Settings >
+  Lists (road closure, water main and gas or utility work to begin with). `title` ends with where on the street when the
+  notice gives it ("Road closure until 18:00, Example St at Sample Rd"), and `place` has it alone.
 - **On the way**: `route_notices` (`schemas/RouteNotice.yaml`) of an open event has each street notice on the likely
   route of a rig going to it, with `units`, those rigs. One already in `place_notices` is not repeated.
 - **Who sees which.** Everyone sees `place_notices`. One in `route_notices` is shown only when the rig the person picked,

@@ -656,7 +656,7 @@ def _mobile(data: dict, role: str) -> dict:
 MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice", "profiles",
                    # (known together, each off and without effect until its own change is in)
                    "around", "documents", "listen", "lookup", "site_info", "auto_answers", "area",
-                   "dispatching", "listen_clips", "response_location", "chief_cars",
+                   "dispatching", "listen_clips", "response_location", "rig_follow", "chief_cars",
                    "driver_lists", "manning", "alert_times")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
@@ -747,6 +747,8 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             raise ConfigError('mobile.features "rig_choice" needs "responders" there')
         if "response_location" in features and not {"rigs", "rig_choice"} <= features:
             raise ConfigError('mobile.features "response_location" needs "rigs" and "rig_choice" there')
+        if "rig_follow" in features and "response_location" not in features:
+            raise ConfigError('mobile.features "rig_follow" needs "response_location" there')
         if "chief_cars" in features and "response_location" not in features:
             raise ConfigError('mobile.features "chief_cars" needs "response_location" there')
         if "manning" in features and "responders" not in features:

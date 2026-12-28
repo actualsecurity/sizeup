@@ -10,7 +10,7 @@
 //                everyone sees it.
 //   What is out  a notice's title, "Alarm offline until 18:00" (inc.notice_info, sizeup/cad/notices.py), in place of its
 //                type; #d-nstat on its page (time left, inc.notice_info.ask, what the feed said), and #d-place-notices on
-//                every other event at that building.
+//                every other event at that building, or on that street for a notice about one (why "street").
 //   Held open    "2 hydrants OOS" on the queue card (and the wall board's Notices line); the county's in service and an Until
 //                never close it; Close asks first. All back: "All back in service" with Close.
 // Uses cad.js's helpers (el, $, show, setText, api, operator, canDo, UI, cad, BOARD): loaded after it and hydrants.js.
@@ -105,7 +105,7 @@ window.Notif = (() => {
     }
     box.replaceChildren(el("div", "nf-left", rest), ...(ask ? [askRow(inc, "row")] : []), list);
   }
-  // every other event at the building: the notice's title, and a click to it
+  // every other event at the building or on the street: the notice's title (where on the street), and a click to it
   function place(inc) {
     const box = $("#d-place-notices");
     if (!box) return;
@@ -114,7 +114,8 @@ window.Notif = (() => {
     const s = JSON.stringify(rows.map((r) => [r.incident_id, r.title]));
     if (box._sig === s) return;
     box._sig = s;
-    box.replaceChildren(...rows.map((r) => btn(`${r.title} ›`, "Open the notice", () => selectIncident(r.incident_id), "nf-place")));
+    box.replaceChildren(...rows.map((r) => btn(`${r.title} ›`, r.why === "street" ? "On this call's street: open the notice"
+      : "At this address: open the notice", () => selectIncident(r.incident_id), "nf-place")));
   }
 
   async function post(inc, path, body, ok) {

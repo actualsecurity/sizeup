@@ -34,7 +34,7 @@ properties:
   ask:
     type: boolean
     description: >
-      Only for a choice. True: ask "Are you in <name>?" and send the answer with PUT /api/v1/me/rig/phone. Left out:
+      Only for a choice, and with `rig_follow` a tie. True: ask "Are you in <name>?" and send the answer with PUT /api/v1/me/rig/phone. Left out:
       false. With `rig_follow` it is true only when this phone and the rig are apart, for a tied phone too: "Still in
       <name>?".
   place:

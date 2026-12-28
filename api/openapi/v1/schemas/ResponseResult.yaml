@@ -25,6 +25,6 @@ properties:
       snapshot's, so the app starts while it is still open. Left out otherwise.
     $ref: ./MyRig.yaml
   my_unit:
-    description: "Left out when this answer puts no unit on the call, and without the `chief_cars` feature."
+    description: "Left out when this answer puts no unit on the call, and without the `chief_cars` and `rig_follow` features."
     $ref: ./MyUnit.yaml
   server_time: {type: number}
