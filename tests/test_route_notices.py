@@ -250,6 +250,12 @@ def test_a_short_block_needs_both_its_ends(rig, start, to, hit):
     assert rig.ahead(rig.call(*to, "3 Elm Ct" + PC)) == ([(n, ["E60"])] if hit else [])
 
 
+def test_a_route_around_a_short_block_has_not_gone_along_it():
+    g, mark = short_block(), routenotices._samples([(0.0, 0.0), (21.0, 0.0)])
+    assert routenotices.passes(g, [(-80, 0), (0, 0), (21, 0), (100, 0)], mark) is not None
+    assert routenotices.passes(g, [(-80, 0), (0, 0), (0, 60), (21, 60), (21, 0), (100, 0)], mark) is None
+
+
 def test_the_ends_of_a_block_are_left_out_further_than_a_route_reaches():
     assert routenotices.END_M > routenotices.ON_M
 

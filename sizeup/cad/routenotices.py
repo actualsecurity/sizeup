@@ -191,6 +191,8 @@ def passes(g, line: list, spot_: list) -> float | None:
             continue
         if others:
             at = [a for d2, a, _, _ in (g._onto(line, *p) for p in others) if d2 <= NODE_M]
+            if len(others) == 1:            # a short block: along it, not around it from the one end to the other
+                at = [a for a in at if abs(a - along) <= 2 * (END_M + NODE_M)]
             if not at:
                 continue
             along = max(along, *at) if len(others) == 1 else along       # (a short block: its far end)
