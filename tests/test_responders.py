@@ -136,7 +136,7 @@ def test_only_the_apps_api_uses_it():
                    if re.search(r"from sizeup\.responders import|import sizeup\.responders|from sizeup import .*\bresponders\b",
                                 p.read_text()))
     # behind the `responders`, `area` and `chief_cars` flags, off
-    assert users == ["area_blob.py", "chiefcars.py", "responding.py", "wire.py"]
+    assert users == ["area_blob.py", "chiefcars.py", "manning.py", "responding.py", "wire.py"]
 
 
 def test_reading_and_constructing_make_no_table(hub):

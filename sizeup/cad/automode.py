@@ -87,9 +87,10 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                (keep_card; sources.py _keep_card); in 60 Control mode, cards that came in then are dismissed as before.
                Held open (_hold_reason says why; one timeline line, "<feed> in service 14:32:10: kept open until
                18:00", no "close?"): a notification holding hydrants out of service (the units listed are released),
-               and a notice whose Until is still ahead (every unit comes off; the Until closes it, Store.expire_until,
-               even one a unit was sent to; not when the hold was only seen as a drop off the list). An Until past or
-               none, or a regular call's: closed.
+               and a notice still out (sizeup/cad/notices.py why_held, the one rule: its end ahead, or one with no end that stays
+               up; every unit comes off; its time closes it, Store.expire_until, even one a unit was sent to; not when the
+               hold was only seen as a drop off the list). One whose end is past or said, one that says nothing of an end,
+               or a regular call's: closed.
                Only a source whose report was seen OPEN here (open_srcs: this very report: not closed, not first seen
                over ASSIGN_WINDOW_S after its dispatch, by when the station first had it, never when the hub applied it)
                closes; one first seen closed or late records its times and asks "close?" (it may be matched to the wrong
@@ -767,8 +768,11 @@ class AutoDispatch:
 
     def _possibly_open(self, iid: int) -> dict | None:
         """An open accepted incident this one is possibly the same as (auto_possibly), else None."""
-        return self.store.one("SELECT i.* FROM auto_possibly p JOIN incidents i ON i.id = p.other_id WHERE p.incident_id = ? "
-                              "AND i.status IN ('pending', 'active') ORDER BY i.id LIMIT 1", (iid,))
+        rows = self.store.q("SELECT i.* FROM auto_possibly p JOIN incidents i ON i.id = p.other_id WHERE p.incident_id = ? "
+                            "AND i.status IN ('pending', 'active') ORDER BY i.id", (iid,))
+        notices = getattr(self.cad, "notices", None)         # a notice kept up is no call already running (notices.py)
+        held = notices.up() if rows and notices is not None else {}
+        return next((r for r in rows if r["id"] not in held), None)
 
     def _apply(self, iid: int, old: dict, new: dict, label: str, live: bool = True, others=None) -> None:
         """others: the other live runs of a co-run call (_on_co_runs): what they list stays; the call closes only when
@@ -1258,7 +1262,7 @@ class AutoDispatch:
         if marked is not None and (t is None or t <= marked):
             return
         at = t or self.clock()
-        why, everyone = self._hold_reason(iid)
+        why, everyone = self._hold_reason(iid, at)
         if everyone and self._said(iid, self._held_line(at, label, why)):
             return                                       # that close had its turn: what a person put on since stays
         was = self.store.q("SELECT id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,))
@@ -1414,14 +1418,14 @@ class AutoDispatch:
             t = (data.get("times") or {}).get("in_service") or s["at"]
             self._close(iid, t, f"{label} · auto", label, data.get("units") or [])
 
-    def _hold_reason(self, iid: int) -> tuple[str, bool]:
+    def _hold_reason(self, iid: int, at: float | None = None) -> tuple[str, bool]:
         """Held open: why the county's close leaves this call open, as the timeline words it after "kept open" ("":
         nothing holds it), and whether every unit on it comes off all the same (else only the ones listed). The one
-        place for a reason to hold."""
-        inc = self.store.incident(iid)
-        until, now = inc["until_at"], self.clock()
-        if until and until > now and self.store.lists.is_notification(inc["type"]) and self.store.notice(iid):
-            return f"until {_when(until, now)}", True    # a notice up until its time (Store.expire_until closes it)
+        place for a reason to hold. at: the timeline line's own time, so it reads the same when said again."""
+        notices = getattr(self.cad, "notices", None)
+        why = notices.why_held(iid, at) if notices is not None else ""
+        if why:                                          # a notice still out (notices.py, the one place that says so)
+            return why, True
         notif = getattr(self.cad, "notif", None)
         n = notif.held(iid) if notif is not None else 0
         if n:                                            # its hydrants back in service close it or ask then
@@ -1437,9 +1441,11 @@ class AutoDispatch:
 
     def _held_open(self, iid: int, t: float, op: str, label: str, gone: bool = False) -> bool:
         """True: something holds it (_hold_reason): neither closed nor asked, said once on its timeline."""
-        why, everyone = self._hold_reason(iid)
+        why, everyone = self._hold_reason(iid, t)
         if not why:
             return False
+        if everyone and not gone:                        # remembered: its time closes it (never on a drop off the list)
+            self.cad.notices.hold(iid)
         text = self._held_line(t, label, why, gone)
         if not self._said(iid, text):
             with self.store.tx() as db:
@@ -1452,7 +1458,8 @@ class AutoDispatch:
     def _county_held(self, iid: int) -> bool:
         """The county's close (never a drop off its list) found it held until its time: the Until closes it though a
         unit was once sent (Store.expire_until)."""
-        return bool((self._tracking(iid) or {}).get("county_held"))
+        notices = getattr(self.cad, "notices", None)
+        return bool((self._tracking(iid) or {}).get("county_held")) or (notices is not None and notices.held(iid))
 
     def close_pending(self, iid: int) -> dict | None:
         """The latest "close?" on an open incident not closed by automation since: the step, else None."""
@@ -1671,6 +1678,7 @@ class AutoDispatch:
                 if inc["status"] != "closed":
                     raise CadError(f"event is {inc['status']}")
                 self.store.reopen(iid, operator)
+                self.cad.notices.reopened(iid)
                 self.mark(iid, ["close"], operator)
                 self._restore(iid, s, operator)
                 self.store.staffed(iid, operator)        # reopened pending; its units back on it: active

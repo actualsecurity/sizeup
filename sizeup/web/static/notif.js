@@ -8,6 +8,9 @@
 //                where and how far, Show on map), + Add (not in the hydrant list: place it on the call's map). Apply
 //                does every one that needs no choice. Linked ones: Back in service. Admins only (hydrant edits);
 //                everyone sees it.
+//   What is out  a notice's title, "Alarm offline until 18:00" (inc.notice_info, sizeup/cad/notices.py), in place of its
+//                type; #d-nstat on its page (time left, inc.notice_info.ask, what the feed said), and #d-place-notices on
+//                every other event at that building.
 //   Held open    "2 hydrants OOS" on the queue card (and the wall board's Notices line); the county's in service and an Until
 //                never close it; Close asks first. All back: "All back in service" with Close.
 // Uses cad.js's helpers (el, $, show, setText, api, operator, canDo, UI, cad, BOARD): loaded after it and hydrants.js.
@@ -31,6 +34,7 @@ window.Notif = (() => {
 
   // the type with the sub-type after it: "Notification / Fire · Hydrants OOS"
   function label(inc, base) {
+    if (inc && inc.notice && inc.notice_info) return inc.notice_info.title;
     const k = inc && inc.notif && inc.notif.kind_name;
     return k ? (base ? `${base} · ${k}` : k) : base;
   }
@@ -41,6 +45,7 @@ window.Notif = (() => {
   const heldText = (count) => `${plural(count, "hydrant")} OOS`;
   // the queue card's line: "2 hydrants OOS" while held, "All back in service" once every one is
   function line(inc) {
+    if (inc && inc.notice_info && inc.notice_info.ask && may("dispatch")) return askRow(inc, "qs q-still");
     const n = inc && inc.notif;
     if (!n || !["queued", "pending", "active"].includes(inc.status)) return null;
     if (held(inc)) {
@@ -53,8 +58,64 @@ window.Notif = (() => {
     if (todo) return Object.assign(el("div", "qs dim nf-line", toApplyText(todo)), { title: "Open it to apply" });
     return null;
   }
-  const sig = (inc) => JSON.stringify(inc.notif ? [inc.notif.kind_name, inc.notif.oos, inc.notif.all_back,
-    (inc.notif.rows || []).map((r) => [r.state, r.action])] : null);
+  const sig = (inc) => JSON.stringify([inc.notif ? [inc.notif.kind_name, inc.notif.oos, inc.notif.all_back,
+    (inc.notif.rows || []).map((r) => [r.state, r.action])] : null, inc.notice_info || null]);
+
+  // -- a notice that stays up ------------------------------------------------------------------------------------------
+  function askRow(inc, cls) {
+    const row = el("div", `${cls} nf-ask`);
+    const answer = async (action) => {
+      const ok = action === "close" ? await confirmClose(inc) : {};
+      if (ok) post(inc, "still-offline", { action, ...ok }, action === "keep" ? "Kept" : "Closed");
+    };
+    row.append(el("span", "warn", inc.notice_info.ask), btn("Close", "No longer offline: close it", () => answer("close")),
+      btn("Keep", "Still offline: keep it up, asked again in 24 h", () => answer("keep")));
+    return row;
+  }
+  // "3 h 12 min left", "2 days left"
+  function left(until, now) {
+    const min = Math.max(0, Math.round((until - now) / 60));
+    if (min >= 48 * 60) return `${Math.floor(min / 1440)} days left`;
+    const h = Math.floor(min / 60);
+    return h ? `${h} h ${min % 60} min left` : `${min} min left`;
+  }
+  // What a feed said, without its own system lines ("** ...") and empty ones
+  function said(inc) {
+    return (inc.events || []).filter((e) => e.kind === "feed" && e.text.includes(" comment: ")).map((e) => {
+      const at = e.text.indexOf(" comment: ");
+      return { at: e.at, who: e.text.slice(0, at), text: e.text.slice(at + 10).replace(/^[\s~]+/, "") };
+    }).filter((c) => c.text && !c.text.startsWith("**") && c.text !== "(none)");
+  }
+  function stat(inc, open) {
+    const box = $("#d-nstat");
+    if (!box) return;
+    const n = inc && inc.notice && inc.notice_info;
+    show(box, !!n);
+    if (!n) { box._sig = ""; return; }
+    const rest = !n.until_at ? "No end time given" : n.until_at <= serverNow() ? "Ended" : left(n.until_at, serverNow());
+    const lines = said(inc), ask = !!n.ask && open && may("dispatch");
+    const s = JSON.stringify([inc.id, rest, lines, ask]);
+    if (box._sig === s) return;
+    box._sig = s;
+    const list = el("ol", "nf-said");
+    for (const c of lines) {
+      const li = el("li");
+      li.append(el("span", "dim", `${fmtTime(c.at, true)} · ${c.who} `), el("span", "nf-words", c.text));
+      list.append(li);
+    }
+    box.replaceChildren(el("div", "nf-left", rest), ...(ask ? [askRow(inc, "row")] : []), list);
+  }
+  // every other event at the building: the notice's title, and a click to it
+  function place(inc) {
+    const box = $("#d-place-notices");
+    if (!box) return;
+    const rows = (inc && inc.place_notices) || [];
+    show(box, rows.length > 0);
+    const s = JSON.stringify(rows.map((r) => [r.incident_id, r.title]));
+    if (box._sig === s) return;
+    box._sig = s;
+    box.replaceChildren(...rows.map((r) => btn(`${r.title} ›`, "Open the notice", () => selectIncident(r.incident_id), "nf-place")));
+  }
 
   async function post(inc, path, body, ok) {
     try {
@@ -157,6 +218,8 @@ window.Notif = (() => {
 
   // the event's card (#d-notif): its sub-type and its hydrants; hidden on anything but a Notification
   function card(inc, open) {
+    stat(inc, open);
+    place(inc);
     const box = $("#d-notif");
     if (!box) return;
     const n = inc && inc.notif;

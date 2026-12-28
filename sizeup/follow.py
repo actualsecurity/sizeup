@@ -955,6 +955,7 @@ class Follow:
                         writes.append(("UPDATE responder_follow SET doc = ? WHERE person = ? AND device = ?",
                                        (json.dumps(m), person, device_id)))
                 self._write(*writes)
+                if kept := getattr(self.cad, "manning", None): kept.not_in(person, st.unit["name"])  # noqa: E701
                 self._drop(lambda who: who[0] == person)
                 if self.following:
                     if self.cars is not None:              # what the app put on for them comes off
@@ -964,6 +965,7 @@ class Follow:
                 return
             self._write(*(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",
                            (*said[:2], card)) for card in self._family(st.incident)))
+            if kept := getattr(self.cad, "manning", None): kept.in_rig(person, st.unit["name"])  # noqa: E701
             if mark is None:                               # never seen at the firehouse: it says nothing (a second way
                                                            # in, for a crew already out, would start a mark here)
                 return

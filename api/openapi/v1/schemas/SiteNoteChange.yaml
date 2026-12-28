@@ -1,0 +1,9 @@
+type: object
+description: Only what is sent is changed. A note's building is not changed.
+required: [version]
+additionalProperties: false
+properties:
+  version: {type: integer, minimum: 1}
+  category: {type: string}
+  text: {type: string, minLength: 1, maxLength: 500}
+  priority: {type: integer, minimum: 1, maximum: 3}

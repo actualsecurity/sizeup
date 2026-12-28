@@ -12,6 +12,7 @@ from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.api.v1.wire import make_responders
 from sizeup.cad import rigs as rig
+from sizeup.manning import Manning
 from sizeup.cad.store import CadError, OosLocked, app_only, assumed
 from sizeup.cloud.hubstore import MonitorDb
 from tests.test_api_v1_rigs import fits
@@ -920,6 +921,52 @@ def test_only_what_the_write_cleared_is_marked_as_the_apps_taking_off(tmp_path, 
     hub.with_rig(second, turn=False)
     sends(hub, "picked")
     assert not hub.mdb.db.execute("SELECT 1 FROM responder_units WHERE aid = ? AND took = 1", (aid,)).fetchone()
+
+
+def manned(hub):
+    """`manning` as well, with two on duty at the rig's firehouse who can drive it. -> what it says of E60 now."""
+    kept = hub.cad.manning = Manning(hub.r, hub.cad, hub.f, area=False)
+    house = next(f["id"] for f in hub.cad.firehouses if f["name"] == "PCFD Headquarters")
+    for p in (hub.ben, hub.ava):
+        hub.cad.settings.post("driver_lists", {"action": "add", "id": int(p), "unit": "E60", "operator": "x"})
+        hub.r.set_duty(p, "d" + p, {"on": True, "place": house, "seq": 1, "age_s": 0})
+
+    def say():
+        hub.clock.t += 30
+        hub.turn()
+        kept.turn()
+        got = kept.current().get(str(uid(hub.cad, "E60")))
+        return got and (got["state"], sorted(x["id"] for x in got.get("by", [])))
+    return say
+
+
+@pytest.mark.parametrize("who", ["picked", "tied"])
+def test_manning_and_rig_follow_agree_about_with_the_rig_and_not_in_it(tmp_path, who):
+    hub = tied(tmp_path) if who == "tied" else All(tmp_path)
+    me = (hub.dee, PD) if who == "tied" else (hub.cy, PC)
+    say = manned(hub)
+    before = say()
+    assert before == ("could_be", sorted([hub.ava, hub.ben]))
+    inc = empty(hub)
+    if who == "picked":
+        hub.yes(*me)
+    hub.with_rig(inc, who=me[0], phone=me[1])
+    sends(hub, who)
+    assert hub.on(inc, "E60") and say() is None                     # out with them: nobody's to man
+    not_in(hub, me, who)
+    assert hub.on(inc, "E60") is None and say() == before           # it never left
+    assert me[0] in hub.cad.manning._not_in()
+
+
+def test_an_answer_the_hub_wrote_does_not_take_back_not_in_the_rig(tmp_path):
+    hub = All(tmp_path)
+    say = manned(hub)
+    inc = empty(hub)
+    hub.cad.manning.not_in(hub.ben, "E60")
+    assert say() == ("could_be", [hub.ava])
+    hub.clock.t += 5
+    hub.r.hub_answer(hub.ben, inc["id"], {"id": str(uid(hub.cad, "E60")), "name": "E60"})
+    assert hub.cad.manning._not_in() == {hub.ben: {"E60"}}
 
 
 def test_a_lock_taken_before_the_watch_is_still_freed():

@@ -1,0 +1,79 @@
+put:
+  operationId: putMySiteNote
+  summary: Add an address note
+  description: >
+    What crews should know about a building: the website's Address notes. It is on every call there at once. Needs the
+    permission "Add site information", whatever the person's role. The same key always gets the note it made, as it now
+    is, and never makes a second one, however late the retry. Feature `site_info`.
+  parameters:
+    - name: key
+      in: path
+      required: true
+      description: >
+        A UUID the app makes for one new note and keeps until it knows the outcome. Per person.
+      schema: {type: string, format: uuid, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/SiteNoteAdd.yaml
+        example:
+          $ref: ../examples/SiteNoteAdd.yaml
+  responses:
+    "200":
+      description: Saved.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/SiteNoteResult.yaml
+          example:
+            $ref: ../examples/SiteNoteResult.yaml
+    "400":
+      description: "A body or key that is not the schema's, or a category the person may not use (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Not allowed to add site information (forbidden), or deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "site_full: this building has as many notes as it may. building_changed: `site.choice` is not one the hub offers there now; read `/api/v1/site` again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

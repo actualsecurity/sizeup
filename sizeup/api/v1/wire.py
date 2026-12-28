@@ -20,6 +20,7 @@ from typing import Mapping
 from sizeup.area_blob import S3AreaBlob
 from sizeup.chiefcars import ChiefCars
 from sizeup.follow import Follow
+from sizeup.manning import Manning
 from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
@@ -109,6 +110,9 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
             follow.put_on = service.cars.put
         if auth is not None:
             auth.add_revoke_hook(lambda d: follow.device_revoked(d["id"]))
+    if answers and switches.allows("manning"):                  # which rigs are manned (#1441): it only informs
+        service.manning = cad.manning = Manning(responders, cad, getattr(cad, "follow", None) if
+                                                switches.allows("response_location") else None, area=area, log=log)
     if auth is not None and area:
         auth.add_revoke_hook(lambda d: responders.device_revoked(d["id"]))
     threading.Thread(target=service.run, args=(app._stopping,), name="responders", daemon=True).start()
