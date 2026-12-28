@@ -1825,9 +1825,14 @@ rig's place.
 as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
 the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
 the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
-radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it; a
-rig out of service or on another open call is not moved, and the answer stands. "Not in the rig" or a changed answer by
-hand takes off what the app put on.
+radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it;
+one only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
+anyone else has said the rig is there. "Not in the rig" or a changed answer by hand takes off what the app put on.
+
+**From one call to the next it is one step.** With the same rig on another call, what the app put on leaves the first
+call in the same write that puts it on the second. If the second doesn't take it (closed, too late, out of service,
+taken off by a person), nothing changes. A rig out of service or confirmed on another call is not moved and the answer
+stands; its place is then not used until they answer "In <rig>?" (`ask`) with yes.
 
 **The put and the flags.** It needs `rig_follow` alone: it works with `chief_cars` off, when nobody has a car and a
 pick to the station writes nothing. With `driver_lists`, `scene_rigs` is of the person's list, with `from_list`, as

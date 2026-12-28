@@ -1,4 +1,5 @@
 """In the rig until they aren't (#1401, the `rig_follow` feature). Invented people and places."""
+import random
 import threading
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.api.v1.wire import make_responders
 from sizeup.cad import rigs as rig
+from sizeup.cad.store import CadError, app_only, assumed
 from sizeup.cloud.hubstore import MonitorDb
 from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import PB, Hub as Cars, Watched, a_call, going
@@ -679,20 +681,9 @@ def test_put_says_why_it_put_nothing_on(tmp_path):
     assert said == ["busy"]
 
 
-@pytest.mark.parametrize("north", [500.0, 4500.0])
-def test_a_rig_busy_elsewhere_takes_only_a_phone_that_could_be_in_it(tmp_path, north):
-    hub = All(tmp_path)
-    first = empty(hub)
-    hub.cad.dispatch(first["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
-    inc = a_call(hub)
-    hub.yes(hub.cy, PC)
-    hub.with_rig(inc)
-    hub.near_call(north=north)
-    assert ("E60" in hub.f.positions()) == (north < rig.FOLLOW_YES_M)
-
-
 def test_a_direct_mark_that_never_fed_the_rig_is_looked_at_when_it_goes_out(tmp_path, monkeypatch):
     hub = FollowHub(tmp_path)
+    hub.f.put_on = None                                         # (nothing puts it on)
     inc = empty(hub)
     hub.yes()
     hub.with_rig(inc)
@@ -869,3 +860,299 @@ def test_the_two_locks_are_never_taken_both_ways_round(tmp_path, monkeypatch):
     hub.f.tied_out(DEE, "L31")
     hub.turn()
     assert not bad, sorted(set(bad))
+
+
+# -- from one call to the next: all or nothing ------------------------------------------------------------------------
+
+
+def riding(tmp_path, who):
+    """E60 put on a call by the app, and its phone there for several places."""
+    hub = tied(tmp_path) if who == "tied" else All(tmp_path)
+    me = (hub.dee, PD) if who == "tied" else (hub.cy, PC)
+    first = empty(hub)
+    hub.with_rig(first, who=me[0], phone=me[1])
+    if who == "picked":
+        hub.yes(*me)
+    for _ in range(3):
+        sends(hub, who)
+    hub.turn()
+    assert hub.on(first, "E60")
+    return hub, me, first
+
+
+def sends(hub, who, north=500.0):
+    """One place from the phone, and the hub's looks after it. -> the answer, None: refused."""
+    try:
+        got = place(hub, north) if who == "tied" else hub.near_call(north=north, turn=False)
+    except rig.FixRefused:
+        got = None
+    hub.turn()
+    return got
+
+
+def served(hub) -> bool:
+    return "E60" in (hub.cad.rigs.positions() if hub.cad.rigs.phone_of("E60") else hub.f.positions())
+
+
+@pytest.mark.parametrize("who", ["picked", "tied"])
+def test_after_several_places_the_next_call_takes_the_rig_with_them(tmp_path, who):
+    hub, me, first = riding(tmp_path, who)
+    second = a_call(hub)
+    hub.with_rig(second, who=me[0], phone=me[1])
+    sends(hub, who)
+    sends(hub, who)
+    assert hub.on(second, "E60") and hub.on(first, "E60") is None
+    assert hub.mine(second, me[0])["state"] == "on" and served(hub)
+
+
+@pytest.mark.parametrize("who", ["picked", "tied"])
+@pytest.mark.parametrize("why", ["too_late", "call_over"])
+def test_a_call_that_does_not_take_the_rig_changes_nothing(tmp_path, who, why):
+    hub, me, first = riding(tmp_path, who)
+    a = hub.on(first, "E60")
+    second = a_call(hub)
+    if why == "call_over":
+        with hub.cad.store.tx() as db:
+            db.execute("UPDATE incidents SET status = 'queued' WHERE id = ?", (second["id"],))
+    hub.with_rig(second, who=me[0], phone=me[1], age=600 if why == "too_late" else 0)
+    sends(hub, who)
+    sends(hub, who)
+    assert hub.on(second, "E60") is None and hub.on(first, "E60")["id"] == a["id"]
+    assert hub.mine(second, me[0])["why"] == why and served(hub)
+    assert me[0] in {i["person"]["id"] for i in hub.r.responders(first["id"], *me)["items"]}
+    assert hub.on(first, "E60") and status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute")
+
+
+def test_after_the_rigs_share_has_ended_a_new_tap_starts_again(tmp_path):
+    hub, me, first = riding(tmp_path, "picked")
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.store.lists.status_for("free")})
+    hub.clock.t += 3600
+    second = a_call(hub)
+    hub.with_rig(second)
+    sends(hub, "picked")
+    assert hub.on(second, "E60")
+
+
+# -- after "Not in the rig" -------------------------------------------------------------------------------------------
+
+
+def not_in(hub, me, who):
+    if who == "tied":
+        hub.cad.rigs.not_in_rig(DEE, PD)
+        hub.f.tied_out(DEE, "E60")
+    else:
+        hub.f.say(*me, False)
+    hub.turn()
+
+
+def test_the_app_may_put_it_on_that_call_again_after_not_in_the_rig(tmp_path):
+    hub, me, first = riding(tmp_path, "picked")
+    not_in(hub, me, "picked")
+    assert hub.on(first, "E60") is None
+    hub.there(hub.ben, PB, inc=first)
+    assert hub.on(first, "E60") and hub.mine(first, hub.ben)["state"] == "on"
+
+
+def test_a_dispatchers_take_off_still_blocks(tmp_path):
+    hub, me, first = riding(tmp_path, "picked")
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.store.lists.status_for("free")})
+    hub.there(hub.ben, PB, inc=first)
+    assert hub.on(first, "E60") is None and hub.mine(first, hub.ben)["why"] == "removed"
+
+
+@pytest.mark.parametrize("who", ["picked", "tied"])
+@pytest.mark.parametrize("how", ["not in the rig", "not coming", "not coming, radio first"])
+def test_a_rig_made_firm_by_their_word_is_assumed_again_without_it(tmp_path, who, how):
+    hub = tied(tmp_path) if who == "tied" else All(tmp_path)
+    me = (hub.dee, PD) if who == "tied" else (hub.cy, PC)
+    inc = assumed_on(hub)
+    before = status_of(hub.cad, "E60")
+    a = hub.on(inc, "E60")
+    hub.with_rig(inc, who=me[0], phone=me[1])
+    if who == "picked":
+        hub.yes(*me)
+    sends(hub, who)
+    assert not hub.cad.store.unit(uid(hub.cad, "E60"))["assumed"]
+    if how.endswith("radio first"):
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    if how == "not in the rig":
+        not_in(hub, me, who)
+    else:
+        hub.answer(inc, who=me[0], phone=me[1], status="not_coming")
+    kept = how.endswith("radio first")
+    assert hub.on(inc, "E60")["id"] == a["id"]
+    assert hub.cad.store.unit(uid(hub.cad, "E60"))["assumed"] is not kept
+    assert status_of(hub.cad, "E60") == (hub.cad.store.lists.status_for("enroute") if kept else before)
+
+
+# -- a rig already out ------------------------------------------------------------------------------------------------
+
+
+def test_one_whose_word_put_the_rig_on_is_not_dropped_for_being_far(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.yes(hub.cy, PC)
+    hub.with_rig(inc)
+    for _ in range(4):
+        got = sends(hub, "picked", north=4500)
+    assert served(hub) and not got.get("ask")
+
+
+def test_yes_to_the_question_brings_them_back(tmp_path):
+    hub = FollowHub(tmp_path)
+    hub.f.put_on = None
+    inc = empty(hub)
+    hub.yes()
+    hub.with_rig(inc)
+    hub.at(500)
+    hub.cad.dispatch(inc["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    got = hub.at(4500, after=200)
+    assert got["ask"] and not hub.f.positions()
+    hub.f.say(hub.ava, P1, True)
+    hub.at(4500, after=60)
+    got = hub.at(4500, after=60)
+    assert not got["ask"] and "E60" in hub.f.positions()
+
+
+# -- busy -------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("who", ["picked", "tied"])
+@pytest.mark.parametrize("north", [500.0, 4500.0])
+def test_a_rig_out_on_another_call_is_not_served_until_they_say_they_are_in_it(tmp_path, who, north):
+    hub = tied(tmp_path) if who == "tied" else All(tmp_path)
+    me = (hub.dee, PD) if who == "tied" else (hub.cy, PC)
+    first = empty(hub)
+    hub.cad.dispatch(first["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.clock.t += 60
+    inc = a_call(hub)
+    if who == "picked":
+        hub.yes(*me)
+    hub.with_rig(inc, who=me[0], phone=me[1])
+    sends(hub, who, north)
+    sends(hub, who, north)
+    asks = lambda: hub.f.tied_asks("E60") if who == "tied" else bool(hub.f.my_rig(*me).get("ask"))
+    assert asks() and not served(hub) and hub.on(inc, "E60") is None
+    if who == "tied":
+        hub.cad.rigs.choose_phone(DEE, PD)
+    else:
+        hub.f.say(*me, True)
+    sends(hub, who, north)
+    sends(hub, who, north)
+    assert served(hub) and not asks()
+
+
+# -- cost -------------------------------------------------------------------------------------------------------------
+
+
+def test_a_look_reads_the_units_once_however_many_answer(tmp_path, monkeypatch):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    for who, phone in ((hub.cy, PC), (hub.dee, PD), (hub.ben, PB)):
+        hub.answer(inc, who=who, phone=phone, unit="E60", turn=False)
+    hub.cars.turn()
+    reads = []
+    units = hub.cad.store.units
+    monkeypatch.setattr(hub.cad.store, "units", lambda *a: reads.append(1) or units(*a))
+    hub.cars._put_on()
+    assert len(reads) <= 2                                      # the board's, and the rigs' own
+
+
+# -- any order -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("who", ["picked", "tied"])
+@pytest.mark.parametrize("seed", range(60))
+def test_taps_places_and_the_board_in_any_order(tmp_path, who, seed):
+    """What must hold whatever comes first. A seed that fails replays."""
+    r = random.Random(seed)
+    hub = tied(tmp_path) if who == "tied" else All(tmp_path)
+    me = (hub.dee, PD) if who == "tied" else (hub.cy, PC)
+    calls = [assumed_on(hub) if r.random() < 0.25 else empty(hub), a_call(hub)]
+    if who == "picked":
+        hub.yes(*me)
+    e60 = uid(hub.cad, "E60")
+    store, done = hub.cad.store, []
+
+    def rows():
+        return {x["id"]: x for x in store.q(
+            f"SELECT a.id, a.incident_id, {app_only('a')} AS app, {assumed('a')} AS maybe FROM assignments a WHERE "
+            "a.unit_id = ? AND a.cleared_at IS NULL", (e60,))}
+
+    def board(what):
+        try:
+            what()
+        except CadError:
+            pass                                                # (the board refuses it: nothing to check)
+
+    def act(op, inc):
+        if op == "tap":
+            try:
+                hub.with_rig(inc, who=me[0], phone=me[1], turn=False, age=600 if r.random() < 0.15 else 0)
+            except R.CallClosed:
+                pass
+        elif op == "place":
+            sends(hub, who, r.choice([0.0, 500.0, 2500.0, 40_000.0]))
+        elif op == "not in":
+            if hub.f.my_rig(*me) is not None if who == "picked" else True:
+                not_in(hub, me, who)
+        elif op == "not coming":
+            hub.answer(inc, who=me[0], phone=me[1], status="not_coming", turn=False)
+        elif op == "put on":
+            board(lambda: hub.cad.dispatch(inc["id"], {"unit_ids": [e60], "operator": "x"}))
+        elif op == "take off":
+            board(lambda: hub.cad.unit_status(e60, {"status": store.lists.status_for("free"), "operator": "x"}))
+        elif op == "radio":
+            board(lambda: hub.cad.unit_status(e60, {"status": r.choice(["RS", store.lists.status_for("onscene")]),
+                                                    "operator": "radio"}))
+        elif op == "out of service":
+            board(lambda: hub.cad.unit_status(e60, {"status": store.lists.status_for("oos"), "operator": "x"}))
+            board(lambda: hub.cad.unit_status(e60, {"status": store.lists.status_for("free"), "operator": "x"}))
+        elif op == "follow":
+            hub.f.turn()
+        elif op == "cars":
+            hub.cars.turn()
+
+    ops = ["tap"] * 5 + ["place"] * 6 + ["follow", "cars"] * 2 + ["not in", "not coming", "put on", "take off", "radio",
+                                                                  "out of service"]
+    gone = set()                                                # calls they said they are not coming to in it
+    for _ in range(16):
+        op, inc = r.choice(ops), r.choice(calls)
+        before = rows()
+        hub.clock.t += r.choice([1, 20, 60])
+        done.append((op, inc["id"]))
+        act(op, inc)
+        now = rows()
+        assert len(now) <= 1, done                              # one call
+        if op in ("not in", "not coming"):
+            gone |= {c["id"] for c in calls} if op == "not in" else {inc["id"]}
+        if op in ("place", "follow", "cars") and not now:       # a move that didn't happen takes nothing off
+            assert not [x for x in before.values() if x["app"] and x["incident_id"] not in gone], ("off both", done)
+        for aid, was in before.items():
+            firm = not was["app"] and not was["maybe"]
+            if firm and op not in ("put on", "take off", "radio", "out of service"):
+                assert aid in now, ("a confirmed unit taken off", done)
+        if served(hub):
+            mine = hub.f._mark(me) or {}
+            tied_mark = hub.cad.rigs._marks().get(str(e60)) or {}
+            assert (tied_mark.get("counts") if who == "tied" else mine.get("in_rig")), ("served with nobody in it", done)
+    for inc in calls:
+        try:
+            hub.answer(inc, who=me[0], phone=me[1], status="not_coming")
+        except R.CallClosed:
+            pass
+    hub.turn()
+    hub.turn()
+    assert not [x for x in rows().values() if x["app"]], ("left on with nobody in it", done)
+
+
+def test_the_any_order_test_reaches_what_it_is_for(tmp_path):
+    """Its guard: a plain run of the same steps does put the rig on, serve it and move it."""
+    hub, me, first = riding(tmp_path, "picked")
+    assert served(hub)
+    second = a_call(hub)
+    hub.with_rig(second)
+    sends(hub, "picked")
+    assert hub.on(second, "E60") and served(hub)

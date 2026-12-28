@@ -500,6 +500,7 @@ class Follow:
                 new.update(in_rig=False, asked=now)
                 new.pop("tap", None)
             elif (share.on and not new.get("fed") and not new.get("followed")
+                  and not new.get("put")       # ("with the rig" from near, and the rig went on: their word holds)
                   and self._astray(unit, pos, st.house)):
                 a = self._assignment(unit["id"])
                 new.update(in_rig=False, disputed=f"far:{a['assigned_at'] if a else 0}", asked=now)
@@ -539,13 +540,18 @@ class Follow:
         if self._unit_share(st.unit).on:
             mark["fed"] = True
         self._save(key, mark)
-        if self.put_on is not None and self.refused(self.put_on(key[0], st.unit["id"], st.incident), st.unit, pos):
+        if self.put_on is None:
+            return
+        why = self.put_on(key[0], st.unit["id"], st.incident)
+        if why in rig.PUT_REFUSED:
             self._end(key)
-
-    def refused(self, why: str | None, unit: dict, pos: dict) -> bool:
-        """The app's put didn't happen (chiefcars.py's `why`): is this phone therefore not the rig? Busy: the rig is
-        out on another call, so only a phone that is where that rig could be."""
-        return why in rig.PUT_REFUSED or why == "busy" and self._astray(unit, pos, self._house(None, unit)[1])
+        elif why == "busy":                    # out on another call: not served, the mark kept, and they are asked
+            a = self._assignment(st.unit["id"])
+            mark.pop("fed", None)
+            mark.update(in_rig=False, disputed=f"busy:{a['assigned_at'] if a else 0}", asked=now)
+            self._save(key, mark)
+        elif why == "":
+            self._save(key, {**mark, "put": True})
 
     def _stayed(self, key, new: dict, unit: dict, pos: dict) -> bool:
         """Taken along to another call, the rig is en route and the phone hasn't moved: another crew took it. Notes
@@ -749,8 +755,9 @@ class Follow:
         old = mark["call"]
         there = self.cad.store.one("SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND "
                                    "onscene_at IS NOT NULL", (unit["id"], old))
-        if tapped and self.cars is not None:        # what the app put on the old call comes off before their answer
-            self.cars.leave(person, unit["id"], to[0])
+        # their tap moves the rig first, in one step; if the new call doesn't take it, nothing here changes
+        if tapped and self.put_on is not None and self.put_on(person, unit["id"], to[0]):
+            return
         self.responders.hub_leave(person, old, str(unit["id"]), arrived=there is not None)
         self.responders.hub_answer(person, to[0], {"id": str(unit["id"]), "name": unit["name"]})
         new = {k: v for k, v in mark.items() if k not in ("ok", "disputed", "asked", "row")}
@@ -758,8 +765,6 @@ class Follow:
             new["row"] = a["id"]
         self._save(key, {**new, "pick": to[0], "call": to[0], "moved_at": to[1], "followed": True})
         self._stay.pop(key, None)
-        if tapped and self.put_on is not None and self.put_on(person, unit["id"], to[0]) in rig.PUT_REFUSED:
-            self._end(key)
 
     def _astray(self, unit: dict, pos: dict, house: list | None) -> bool:
         """A yes given before the rig was out, looked at once the unit shares: is this phone far from its station and

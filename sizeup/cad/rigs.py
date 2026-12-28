@@ -737,7 +737,13 @@ class Rigs:
         mark()
         if self.choice.put_on is not None:
             why = self.choice.put_on(tap["person"], uid, tap["incident"])
-            if self.choice.refused(why, self._board(self.cad.clock())[0][unit], pos):
+            if why == "busy":                           # out on another call: not served, and they are asked
+                a = self._assignment(uid)
+                at = a["assigned_at"] if a else None
+                self._mark_put(uid, {"who": row["id"], "device": device, "unit": unit, "counts": False, "call": at,
+                                     "disputed": f"busy:{at}", "asked": self.cad.clock(), "tap": tap["acted_at"],
+                                     "at": self.cad.clock()})
+            elif why in PUT_REFUSED:
                 # not on the call: this phone is not the rig, and its place is never served as the rig's
                 self._mark_put(uid, {"who": row["id"], "device": device, "unit": unit, "counts": False,
                                      "refused": "not_on_call", "tap": tap["acted_at"], "at": self.cad.clock()})
