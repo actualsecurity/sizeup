@@ -703,8 +703,9 @@ class DispatchingFollow(_Timed):
 class PrealertsFollow(_Timed):
     """The pre-alerts the snapshot lists (prealerts.py), each by its id with the rev its row has there: raised, another
     title, tied to a call, one near it, dispatched, ended, run out. Its radio is not in the rev: the screen of one reads
-    that again itself. While one stays open, another title or line goes out PREALERT_GAP_S after the last at the soonest. An intel one is told only
-    to whom may see it (reads_visible); one not shown because its twin is, is gone. ACCESS: who may see intel changed.
+    that again itself. While one stays open, another title or line goes out PREALERT_GAP_S after the last at the soonest.
+    An intel one is told only to whom may see it (reads_visible); one not shown because its twin is, is gone. ACCESS: who
+    may see intel changed.
 
     It never holds up the others of its recorder: when the list can't be read it says so once and looks again later."""
     kind = "prealert"

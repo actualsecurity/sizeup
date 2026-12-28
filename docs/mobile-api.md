@@ -1110,7 +1110,7 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   to the detail; clients must ignore fields they don't know.
 - **No switch of its own**: on with `reads`.
 - **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: three indexed
-  queries without the JSON (one of them the active airport calls), one for the calls they are tied to, one for the rows
+  queries without the JSON (one of them the last day's calls), one for the feeds' health while one is open, one for the calls they are tied to, one for the rows
   that changed, and one for the twins when an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
   row is still the same. A detail is shared for up to 5 s. Measured
   with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
