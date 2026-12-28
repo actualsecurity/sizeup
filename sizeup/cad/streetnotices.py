@@ -10,7 +10,7 @@ from sizeup.cad import sources as src
 # a block, "A between B and C" ("&", "/"): its own street alone is closed
 BETWEEN = re.compile(r"^(.*?)\s+between\s+(.+?)(?:\s+and\s+|\s*[&/]\s*)(.+)$", re.I)
 # one numbered road by any of its names ("US 1", "Route 1", "Rt 1"); not "CT", a court
-ROUTE_WORDS = frozenset(("us", "rt", "rte", "ny", "nys", "sr"))
+ROUTE_WORDS = {"us": "us", "ny": "ny", "nys": "ny", "sr": "ny", "rt": "rt", "rte": "rt"}
 FIELDS = ("address", "address_raw", "place_address", "geo_label", "cross_street", "geo_alts")
 
 
@@ -25,11 +25,23 @@ def _part(text: str) -> str:
 
 
 def _road(st: tuple) -> tuple:
-    """A street (pre, suffix, name, post) with a numbered road's name said one way."""
+    """A street (pre, suffix, name, post) with a numbered road's name said one way: "us", "ny" (a state road) or "rt"
+    (either: "Route 9")."""
     number = [w for w in st[2] if w[0].isdigit()]
-    if len(number) == 1 and len(st[2]) > 1 and st[2] - set(number) <= ROUTE_WORDS:
-        return st[0], st[1], frozenset(("rt", number[0])), st[3]
+    if len(number) == 1 and len(st[2]) > 1 and st[2] - set(number) <= set(ROUTE_WORDS):
+        kinds = {ROUTE_WORDS[w] for w in st[2] - set(number)}
+        kind = "us" if "us" in kinds else "ny" if "ny" in kinds else "rt"
+        return st[0], st[1], frozenset((kind, number[0])), st[3]
     return st
+
+
+def _same(a: tuple, b: tuple, town_: str) -> bool:
+    """Two of _road()'s streets are one, in one town: "Route 9" is US 9 or NY 9, which are not each other."""
+    if a[2] != b[2] and "rt" in a[2] | b[2]:
+        rest = (a[2] - {"rt", "us", "ny"}) == (b[2] - {"rt", "us", "ny"})
+        if rest and a[2] & {"rt", "us", "ny"} and b[2] & {"rt", "us", "ny"}:
+            a = (a[0], a[1], b[2], a[3])
+    return src._same_street(a, b, (town_,))
 
 
 def streets(row) -> set:
@@ -66,19 +78,37 @@ def town(row) -> str:
 def on(mine: tuple, theirs: tuple) -> bool:
     """(town, streets) twice: a street of one is a street of the other, in one town."""
     (town_a, a), (town_b, b) = mine, theirs
-    return bool(town_a) and town_a == town_b and any(src._same_street(x, y, (town_a,)) for x in a for y in b)
+    return bool(town_a) and town_a == town_b and any(_same(x, y, town_a) for x in a for y in b)
+
+
+def _stretch(row) -> tuple[str, frozenset, frozenset]:
+    """(house number, its streets, a block's ends): how much of a street a place is, by its address and the county's
+    cross streets. A crossing is both its streets, however it is written."""
+    part = src.street_part(src.match_address(row))
+    named = lambda text: frozenset().union(*(streets({"address": p}) for p in src.INTERSECTION.split(text) if p.strip()))
+    if m := BETWEEN.match(part):
+        return "", named(m.group(1)), named(m.group(2)) | named(m.group(3))
+    mine = named(part)
+    number = (src.place_key(part) or ("", ""))
+    number = number[1] if number[0] == "addr" else ""
+    cross = src.street_part(row.get("cross_street") or "")
+    others = named(cross) if cross and not number else frozenset()
+    if len(mine) == 1 and len(others) == 1:
+        return "", mine | others, frozenset()
+    return number, mine, others
 
 
 def opens(said, closed) -> bool:
     """Words that the road is open, said at `said`, are about the closure at `closed`: the same town and street, said of
-    the whole street or of the very same spot (the same streets and house number)."""
+    the whole street (no block, crossing, cross street or house number) or of the very same stretch."""
     mine, theirs = of(said), of(closed)
     if not on(mine, theirs):
         return False
-    parts = [src.street_part(src.match_address(r)) for r in (said, closed)]
-    bare = not BETWEEN.match(parts[0]) and (src.place_key(parts[0]) or ("", "x"))[:2] == ("addr", "")
-    number = [(src.place_key(_part(p)) or ("", ""))[:2] for p in parts]
-    return bare or (mine[1] == theirs[1] and number[0] == number[1])
+    a, b = _stretch(said), _stretch(closed)
+    if not a[0] and len(a[1]) == 1 and not a[2]:
+        return True
+    alike = lambda x, y: len(x) == len(y) and all(any(_same(p, q, mine[0]) for q in y) for p in x)
+    return a[0] == b[0] and alike(a[1], b[1]) and alike(a[2], b[2])
 
 
 def of(row) -> tuple[str, set]:

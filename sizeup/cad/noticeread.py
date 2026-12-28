@@ -53,10 +53,16 @@ FURTHER = re.compile(r"\bUFN\b|\bFURTHER NOTICE\b|\bINDEFINITELY\b")
 BACK_AT = re.compile(r"\b(?:WILL|SHOULD|EXPECTED TO|TO)\b[^.;,]{0,20}?\bBACK (?:ONLINE|IN SERVICE)\s+(?:AT|BY)\b")
 END = re.compile(r"\b(?:NOT|NO LONGER) OFFLINE\b|\bBACK ONLINE\b|\bBACK IN SERVICE\b|\bALL CLEAR\b|\bOFF TEST(?:ING)?\b|"
                  r"\b(?:RESTORED|RETURNED) TO (?:NORMAL|SERVICE)\b")
-# a road open again: "ROAD REOPENED", "SAMPLE ST IS NOW OPEN", "ROAD BACK OPEN"; never in part
-ROAD_OPEN = re.compile(r"\b(?:ROADS?|ROADWAY|STREETS?|BRIDGE|RAMP|RD|ST|AVE)(?: (?:IS|ARE|NOW|HAS BEEN|HAVE BEEN|ALL))*"
-                       r" (?:RE-?OPEN(?:ED)?|BACK OPEN(?:ED)?|OPEN(?:ED)?)\b(?!\s+(?:TO|FOR|ONE|IN ONE|PARTIAL|UNTIL|TIL)\b)")
-ONE_WAY = re.compile(r"\bLANES?\b|\bONE (?:SIDE|DIRECTION|WAY)\b|\b(?:NORTH|SOUTH|EAST|WEST)BOUND\b")
+# a road open again, only when the words can't mean less (a closure wrongly ended is worse than one that stays):
+# "ROAD REOPENED", "REOPENED", "SAMPLE RD BACK OPEN", "ROAD IS NOW OPEN", or "ROAD OPEN" and nothing else
+_ROAD = r"(?:ROAD|ROADWAY|STREET|BRIDGE|RAMP|RD|ST|AVE)"
+ROAD_OPEN = re.compile(rf"(?:^|\b{_ROAD}\b[^.;,]{{0,20}}?)\b(?:RE-?OPENED|BACK OPEN)\b|\b{_ROAD} IS NOW OPEN\b|"
+                       r"^ROAD OPEN\W*$")
+# ... never with a time, one to come, a limit, a denial, a question, or anything said to be closed
+NOT_OPEN = re.compile(r"\b(?:AT|BY|UNTILL?|TILL?|ETA|EXPECT\w*|WILL|SHOULD|TO BE|WHEN|ONCE|IF|NOT|NO|LANES?|ALTERNAT\w*|"
+                      r"LOCAL|ONE|OTHERS?|DETOUR\w*|PARTIAL\w*|PART|SOME|ONLY|EXCEPT|BUT|SIDE|DIRECTION|\w+BOUND|CLOSED|"
+                      r"CLOSURE|SHUT|BLOCKED)\b|N'T\b|\?|\b\d{1,2}:\d{2}\b|\b\d{4}\b")
+SHUT_AGAIN = re.compile(r"\b(?:CLOSED|CLOSURE|RE-?CLOSED|SHUT)\b")      # after a reopening
 UNIT_IS = re.compile(r"\b[A-Z]{1,3}\d{1,3}\b[^.;,]{0,10}\bI/S\b")
 # whose "back in service" it is (_ends)
 ALARM_WORDS = re.compile(r"\b(?:ALARMS?|SYSTEMS?|PANEL|SPRINKLERS?)\b")
@@ -297,12 +303,12 @@ def read(comments, tz) -> Read | None:
         s = normal(text)
         if not s.startswith("**"):
             found = {name_ for name_, rx in TOPICS if rx.search(s)}
-            m = ROAD_OPEN.search(s)
-            if m and _done(s, m) and not any(ONE_WAY.search(c) for c in CLAUSE.split(s)):
+            if ROAD_OPEN.search(s) and not NOT_OPEN.search(s):
                 opened = said, i
-                found -= {"Road closure"}                    # ("CLOSURE LIFTED, ROAD OPEN")
-            elif "Road closure" in found:
-                opened = None                                # shut again
+            elif "Road closure" in found or opened and SHUT_AGAIN.search(s):
+                if opened:
+                    found.add("Road closure")                # "CLOSED AGAIN UNTIL 2000"
+                opened = None
             topics |= found
         if ends == "yes" or ends == "units" and state == "coverage":
             ended, until, open_ended, since, changed, by = True, None, False, None, said, i
