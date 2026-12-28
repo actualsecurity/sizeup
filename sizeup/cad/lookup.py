@@ -16,6 +16,8 @@ import time
 
 from sizeup.cad.sources import proper_case
 from sizeup.cad.surroundings import Surroundings
+from sizeup.geo.normalize import street_key
+from sizeup.geo.places import typed_range
 
 KINDS = ("address", "place", "intersection", "milemarker", "exit")     # a street alone is no place to size up
 Q_MIN, Q_MAX = 3, 80
@@ -39,6 +41,12 @@ def in_area(lat: float, lon: float) -> bool:
 
 # -- searching ----------------------------------------------------------------------------------------------------------
 
+def our_buildings(cad):
+    """PlaceIndex.search's buildings: our own live buildings (#1181) at a house number on a street in a town."""
+    def at(number: str, street: str, town: str) -> list[dict]:
+        return cad.own_buildings.at_address(number.lower(), street_key(street), cad.lists.town_of(town).lower())[0]
+    return at
+
 def search(cad, text: str, near=None, limit: int = LIMIT) -> tuple[list[dict], bool]:
     """(the places, our district first, at most limit; True when there is none because only a street was named).
     Each place: {kind, label, detail, town, lat, lon, approximate}."""
@@ -49,7 +57,7 @@ def search(cad, text: str, near=None, limit: int = LIMIT) -> tuple[list[dict], b
 
     def hits(q: str) -> list[dict]:
         return ix.search(q, near=near, limit=WIDE, extra=extra, priority=tuple(L.geo_town_order), at_address=True,
-                         town_of=L.town_of)
+                         town_of=L.town_of, buildings=our_buildings(cad))
 
     def in_town(q: str) -> list[dict]:
         """As typed; with nothing found and a town named at the end, without it: that town's results, else (the town
@@ -57,7 +65,9 @@ def search(cad, text: str, near=None, limit: int = LIMIT) -> tuple[list[dict], b
         found = hits(q)
         if any(h["kind"] in KINDS for h in found):
             return found
-        words = " ".join(re.findall(r"[a-z0-9/]+", q.lower()))
+        typed = typed_range(q)                                   # a range keeps its dash
+        words = " ".join(([typed[0].written] if typed else [])
+                         + re.findall(r"[a-z0-9/]+", (typed[1] if typed else q).lower()))
         for alias, town in sorted(L.geo_town_aliases.items(), key=lambda kv: -len(kv[0])):
             if words.endswith(" " + alias):
                 rest = hits(words[:-len(alias) - 1])

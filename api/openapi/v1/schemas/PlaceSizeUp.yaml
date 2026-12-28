@@ -39,6 +39,14 @@ properties:
     oneOf:
       - $ref: ./AroundHistory.yaml
       - type: "null"
+  place_notices:
+    type: array
+    minItems: 1
+    description: >
+      The notices up at the place's building, as an event there has them (`Incident.place_notices`). Left out when there
+      are none, and by a hub that keeps no notices up; when they could not be read, `notices` is in `failed`.
+    items:
+      $ref: ./PlaceNotice.yaml
   around:
     $ref: ./Around.yaml
   documents:
@@ -53,7 +61,7 @@ properties:
     description: The parts the hub could not read this time; ask again. Empty when all were read.
     items:
       type: string
-      description: "premise | preplan | hydrants | building | history | around | documents; clients must tolerate a value they do not know."
+      description: "premise | preplan | hydrants | building | history | around | documents | notices; clients must tolerate a value they do not know."
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

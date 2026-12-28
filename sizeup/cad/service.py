@@ -42,8 +42,9 @@ from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
 from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
-from sizeup.cad.lookup import Lookup
+from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
+from sizeup.cad.notices import Notices
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
@@ -73,6 +74,7 @@ from sizeup.cad.transmit import Transmitter, TxResult, make_transmitter
 from sizeup.cad.voicequeue import VoiceQueue
 from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
+from sizeup.geo.places import typed_range
 from sizeup.radio.tones import base_name
 from sizeup.tts import VoiceCfg
 from sizeup.tts import voices as tts_voices
@@ -528,6 +530,7 @@ class Cad:
         # A notification's sub-type and the hydrants out of service it names (sizeup/cad/notif.py): the admins' rules
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
+        self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
         # whole on its maps; .gaz the gazetteer's address points (the app sets it)
         self.footprints = Footprints(self)
@@ -580,6 +583,7 @@ class Cad:
             self.preplan.decorate(incs)                   # its building's pre-plan points (#456)
             self.hydrants.decorate(incs)                  # its nearest hydrants, the out-of-service ones (#799)
             self.notif.decorate(incs)                     # a notification's sub-type and its hydrants OOS (notif.py)
+            self.notices.decorate(incs)                   # what is out until when, on it and at its building (notices.py)
             self.footprints.decorate(incs)                # its building's footprint(s), lit on its maps
             try:
                 self.sources.decorate(incs)               # a feed's jurisdiction and run numbers on the incident (#297)
@@ -1308,7 +1312,13 @@ class Cad:
         self._place(f)
         airport.default_location(f)            # an Airport event with no location: the terminal (#87)
         self._auto_geo(f)
+        kind = _text(body, "kind", 24).upper()     # a Notification's sub-type, chosen with it (notif.py)
+        if kind and not (self.lists.is_notification(f["type"])
+                         and kind in {k["code"] for k in self.lists.notification_kinds if not k.get("retired")}):
+            raise CadError(f"kind: {kind} is not a notification sub-type of this event")
         iid = self.store.create_incident(**f, source="manual", status="pending", operator=_text(body, "operator", OPERATOR_MAX))
+        if kind:
+            self.notif.set_kind(iid, {"kind": kind, "operator": _text(body, "operator", OPERATOR_MAX)})
         self.notif.scan(iid)                       # a notification typed in by hand: its remarks (notif.py)
         inc = self.store.incident(iid)
         self._prealert_match(inc)
@@ -1428,6 +1438,7 @@ class Cad:
         """Notices whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its
         start and every TICK_S), each one a line in the hub log."""
         done = self.store.expire_until(now)
+        self.notices.sweep()                          # "back online" closed; an unaccepted one that is over (notices.py)
         for d in done:
             until = datetime.fromtimestamp(d["until_at"], TZ).strftime("%m/%d %H:%M")
             self.log(f"CAD: {d['number'] or d['id']}: until {until} passed: "
@@ -1440,6 +1451,7 @@ class Cad:
         it by itself (#311)."""
         op = _text(body, "operator", OPERATOR_MAX)
         out = self.store.reopen(iid, op)
+        self.notices.reopened(iid)
         self.sources.reopened(iid)                 # a page reopened by a person: its own full card
         self.sources.settle_nested()
         self.auto.mark(iid, ["close"], op)
@@ -1539,6 +1551,7 @@ class Cad:
     def full(self, iid: int) -> dict:
         inc = self._decorate_auto(self._with_radio([self.store.full(iid)], limit=1000))[0]
         self.footprints.decorate([inc])                   # a closed call's building too
+        self.notices.decorate([inc])
         return inc
 
     def history(self) -> dict:
@@ -2899,6 +2912,12 @@ class Cad:
             return cross
         ms = [m for m in self._ranked(q) if m["confidence"] >= 0.2]
         hits = self._place_hits(q, limit=8) if len(q) <= 120 else []
+        if any(m.get("kind") == "address" for m in ms):    # a range the gazetteer placed: the box's answer as it was
+            hits = [h for h in hits if not h.get("range")]
+        else:                                             # ... one it did not (the street still being typed)
+            ms = [dict(self._as_match(h), label=f"{h['label']}, {h['sub']}" if h["sub"] else h["label"],
+                       precision=h["precision"], house_number=h["house_number"], street=h["street"])
+                  for h in hits if h.get("range") and h["kind"] == "address"] + ms
         highway = [self._as_match(h) for h in hits if h["kind"] in ("milemarker", "exit")]
         known = {(m["label"].split(",")[0].strip().lower()) for m in ms}
         named = [self._as_match(h) for h in hits if h["kind"] == "place" and not h.get("at")
@@ -3072,7 +3091,8 @@ class Cad:
             return []
         L = self.lists
         hits = ix.search(q, near=near, limit=limit, extra=self.local_places(), priority=tuple(L.geo_town_order),
-                         **({"at_address": True, "town_of": L.town_of} if at_address else {}))
+                         **({"at_address": True, "town_of": L.town_of} if at_address else {}),
+                         **({"buildings": our_buildings(self)} if typed_range(q) else {}))
         for h in hits:
             h["sub"] = L.town_of(h["sub"])
         return hits

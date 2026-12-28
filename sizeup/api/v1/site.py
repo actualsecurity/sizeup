@@ -59,6 +59,14 @@ def put_point_change(ctx):
     return _run(ctx, lambda s: s.change_point(ctx.principal, ctx.params["id"], _json(ctx)))
 
 
+def put_note(ctx):
+    return _run(ctx, lambda s: s.add_note(ctx.principal, ctx.params["key"], _json(ctx)))
+
+
+def put_note_change(ctx):
+    return _run(ctx, lambda s: s.change_note(ctx.principal, ctx.params["id"], _json(ctx)))
+
+
 def put_document_change(ctx):
     return _run(ctx, lambda s: s.change_document(ctx.principal, ctx.params["id"], _json(ctx)))
 
@@ -70,6 +78,10 @@ def _version(ctx) -> int | None:
 
 def delete_point(ctx):
     return _run(ctx, lambda s: s.remove_point(ctx.principal, ctx.params["id"], _version(ctx)))
+
+
+def delete_note(ctx):
+    return _run(ctx, lambda s: s.remove_note(ctx.principal, ctx.params["id"], _version(ctx)))
 
 
 def delete_document(ctx):

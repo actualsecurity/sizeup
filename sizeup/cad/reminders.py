@@ -192,7 +192,11 @@ class Reminders:
         cfg = cfg or self.cfg()
         snz = self._snoozes()
         out = []
+        notices = getattr(self.cad, "notices", None)      # one kept up (notices.py) waits in the queue for hours: no nag
+        held = notices.up() if notices is not None else {}
         for c in candidates(cfg, incs, units, self.cad.lists):
+            if c["kind"] == "queued" and c["iid"] in held:
+                continue
             due = c["since"] + c["after"]
             s = snz.get(c["key"])
             it = {"key": c["key"], "kind": c["kind"], "iid": c["iid"], "unit": c["unit"], "status": c["status"],
