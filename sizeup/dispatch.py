@@ -95,6 +95,29 @@ CO_HEARD_AFTER = re.compile(rf"\b(residential|residence|commercial)\s+{CO_SAID}\
 CO_HEARD_BEFORE = re.compile(rf"\b{CO_SAID}\s+(alarm|alarms|detector|detectors|activation|condition)\b")
 
 
+# "Number four, Sample Drive": a house number said after "number", a comma (or the number again) before the street.
+# Not right after a rig's word ("Engine number four, Sample Drive"), nor going on a list of them ("engine number one,
+# number four, ...")
+_HOUSE = rf"(?:\d{{1,5}}|{'|'.join(WORD_NUM)})"
+_RIG_WORD = r"(?:engine|ladder|tower|rescue|squad|truck|battalion|car|chief|ambulance|medic|utility|tanker|brush|unit)s?"
+_NUMBER_SAID = (
+    rf"(?<!\w)(?P<rigs>\b{_RIG_WORD} (?:number {_HOUSE}[,.]? (?:and )?(?:(?:number )?{_HOUSE}[,.]? (?:and )?)*)?)?"
+    rf"\bnumber (?P<n>{_HOUSE})(?:[,.]? (?:number )?(?P=n)\b)*,? "
+    rf"(?=(?:(?!(?:and|at|between|cross|for|on|respond|responding|to|number|{_RIG_WORD})\b)[a-z]+ ){{1,4}}?(?:%s)\b)")
+
+
+def _numbered_house(text: str) -> str:
+    """A normalised page's text with "number four, sample drive" as "4 sample drive" (_NUMBER_SAID)."""
+    def say(m: re.Match) -> str:
+        return m[0] if m["rigs"] else f"{WORD_NUM.get(m['n'], m['n'])} "
+    return _number_said().sub(say, text)
+
+
+@lru_cache(maxsize=1)
+def _number_said() -> re.Pattern:
+    return re.compile(_NUMBER_SAID.replace("%s", SUFFIX))          # (SUFFIX is made below)
+
+
 def _landing_number(text: str) -> str:
     """"one sample landing" -> "1 sample landing" (a house number said as a word, before that street)."""
     return re.sub(rf"\b({'|'.join(WORD_NUM)})\s+(?={LANDING}\b)", lambda m: WORD_NUM[m.group(1)] + " ", text)
@@ -925,7 +948,8 @@ def _after_opening(t: str) -> str:
 def addresses(text: str) -> list[str]:
     """Every numbered street address the page's words say, in order, each once ("47473 Sample Ford Avenue ... repeating,
     473 Sampleford Avenue": both). parse() keeps the first."""
-    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _landing_number(_spoken_digits(_norm(text or "")))))
+    t = _numbered_house(_spoken_digits(_norm(text or "")))
+    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _landing_number(t)))
     for p in (UNIT, EMD, TIME_OUT):
         t = p.sub(" , ", t)
     return list(dict.fromkeys(f"{m.group(1)} {_clean_street(m.group(2))}" for m in _addresses_in(t)))
@@ -939,7 +963,7 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     # "16-10-191-22": 60 Control's run number, not engines (the normalising below turns "-" into spaces).
     t = _spoken_digits(_norm(_unit_slash(re.sub(r"\b\d{1,3}(?:\s*-\s*\d{1,3}){3,}(?=\s*[,.])", " , ", text), known)))
     t = re.sub(rf"\b({_YOUR} (?:engine|ladder|tower ladder|rescue)) (?:number|no\.?) (?=\d)", r"\1 ", t)
-    t = engine_address(_landing_number(t))
+    t = engine_address(_landing_number(_numbered_house(t)))
     t = re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", t)          # "42 42 stratton road": a repeat, not two numbers
     t = undouble(t)                                       # "412412 sample road": the repeat run together
     for name, phrases in DEPARTMENTS.items():
