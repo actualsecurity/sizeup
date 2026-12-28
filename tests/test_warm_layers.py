@@ -85,7 +85,9 @@ def test_after_the_takeover_no_map_cache_is_read_and_no_footprint_indexed(tmp_pa
         save(cfg, l)
     monkeypatch.setattr(overlap, "hub_cfg", lambda tp, **kw: hub_cfg(tp, **{**kw, "gis_layers": LAYERS}))
     start_layers = app_mod.App.start_layers
-    cfg, gate, th, _result, servers, made = overlap._gated(tmp_path, monkeypatch)
+    frozen: list[tuple[int, bool]] = []            # (layers read by then, the takeover begun)
+    cfg, gate, th, _result, servers, made = overlap._gated(
+        tmp_path, monkeypatch, freeze=lambda: frozen.append((len(reads), (tmp_path / "run" / "app-gate").exists())))
     monkeypatch.setattr(app_mod.App, "start_layers", start_layers)
     monkeypatch.setattr(app_mod.App, "_start_providers", lambda self: None)        # no network
     out: list[str] = []
@@ -97,6 +99,8 @@ def test_after_the_takeover_no_map_cache_is_read_and_no_footprint_indexed(tmp_pa
         assert overlap.soon(lambda: said("warm-up: street twins"), 60)
         assert overlap.soon(lambda: sorted(reads) == sorted(NAMES), 20), "not read while standing by"
         assert overlap.soon(lambda: said("warm-up: map layers: 3 ready in "), 20)
+        # what was read is out of the collector's sight before the takeover: no full pass over it in the middle of one
+        assert overlap.soon(lambda: frozen == [(3, False)], 20), frozen
 
         def again(*a, **k):
             raise AssertionError("indexed again")

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import gc
 import select as select_mod
 import json
 import math
@@ -7664,6 +7665,10 @@ def run_gated(cfg: Config, gate: Path) -> int:
     log(warm.line("waiting for the takeover"))
     log(f"warm-up: street twins and address points: {warm_matching(cfg, lambda: bool(_gate_says(gate)))}")
     log(f"warm-up: map layers: {warm_layers(cfg, lambda: bool(_gate_says(gate)))}")
+    # What was read ahead (hundreds of MB) stays: out of the collector's sight, or its next full pass goes over all of it
+    # and stops every thread for about half a second, just between the gate and the CAD serving. Not gc.collect(): that is
+    # the same stop, and a takeover can come during it.
+    gc.freeze()
     said = _wait_gate(gate, ("init", "run"))
     t = Phases("startup")
     fence = Fence.from_env(log=log)
