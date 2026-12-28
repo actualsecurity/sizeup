@@ -104,7 +104,8 @@ ESCAPE_NOW, ESCAPE_RECENT, ESCAPE_OVER = 10, 3, 2   # ... while 3 of the last 10
 ESCAPE_PERSIST = 25         # ... and only once it has been hot for 0.5 s of speech in a row (a burst is over by then)
 ESCAPE_COOL = 75            # ... its ceiling back up at DRIFT_DB_S after 1.5 s with none
 GAIN_DB = (-26.0, 52.0)     # a seed's bounds
-SEED = {"fm": (23.0, 0.0), "paging": (15.0, -5.0), "airband": (0.0, 0.0)}   # a channel with no clips: (gain, offset) dB
+SEED = {"fm": (23.0, 0.0), "paging": (15.0, -5.0), "airband": (0.0, 0.0),   # a channel with no clips: (gain, offset) dB
+        "p25": (22.0, 0.0)}     # (P25: a talkgroup's, radio/livep25.py; decoded speech is about -38 dBFS)
 HIST_N = 16                 # a channel's clips the seed is from (each sort)
 HALF_LIFE_S = 8 * 3600.0    # ... each weighed half as much this much older ...
 MIN_CLIPS = 3.0             # ... and this much weight needed to leave the kind's SEED (less: pulled toward it)
@@ -328,7 +329,7 @@ class Voice:
         nb = len(buf) // BLOCK
         if nb:
             blocks = buf[:nb * BLOCK].reshape(nb, BLOCK)
-            e, tonal, self._prev = block_levels(blocks, self._prev)
+            e, tonal, self._prev = self._levels(blocks)
             peak = np.abs(blocks)
         ramp = np.arange(1, BLOCK + 1) / BLOCK
         out = np.empty((nb + 1) * BLOCK)
@@ -348,6 +349,9 @@ class Voice:
             if k > 0:
                 g[m:m + k] = np.minimum(g[m:m + k], cap + (g[m:m + k] - cap) * np.arange(1, k + 1) / k)
         return g
+
+    def _levels(self, blocks: np.ndarray) -> tuple:
+        return block_levels(blocks, self._prev)
 
     def _step(self, e: float, tonal: bool, over: int = 0, peak: float = 0.0) -> None:
         """One 20 ms block heard (over: its samples over ESCAPE_LEVEL; peak: its largest, before the gain): counted,
@@ -550,8 +554,10 @@ class GainBook:
             try:
                 with open(path) as f:
                     got = json.load(f)
-                self._h = {str(k): {str(c): [float(e[0]), float(e[1]), float(e[2])] for c, e in v.items()}
-                           for k, v in got.items() if isinstance(v, dict)}
+                h = {str(k): {str(c): [float(e[0]), float(e[1]), float(e[2])] for c, e in v.items()}
+                     for k, v in got.items() if isinstance(v, dict)}
+                # (a clip whose numbers are none would leave its channel without live audio until it is forgotten)
+                self._h = {k: {c: e for c, e in v.items() if np.isfinite(e).all()} for k, v in h.items()}
             except Exception:  # noqa: BLE001 - none yet or unreadable: the defaults
                 self._h = {}
 
@@ -623,6 +629,20 @@ class GainBook:
         g, o = self._one(label, SEED.get(kind, SEED["fm"]), now)
         plain = self._one(self.key(label, True), (0.0, 0.0), now)[1] if kind == "paging" else o
         return 10 ** (g / 20), o, plain
+
+    def mean(self, label: str, kind: str, spread: float) -> tuple[float, float, float]:
+        """(gain, offset dB, how far apart its clips' gains are: their standard deviation, dB) for a stream that corrects
+        itself early (P25: a talkgroup's talkers come at levels of their own, so the median clip is one talker's): the
+        clips' means, weighed and pulled toward SEED as _one's. spread: that of a channel with no clips, worth MIN_CLIPS."""
+        now = self.clock()
+        with self._lock:
+            got = [e for e in self._h.get(label, {}).values() if now - e[0] <= MAX_AGE_S]
+        w = np.array([0.5 ** (max(now - e[0], 0.0) / HALF_LIFE_S) for e in got] + [0.0])
+        g, o = (np.array([e[i] for e in got] + [d]) for i, d in ((1, SEED[kind][0]), (2, SEED[kind][1])))
+        w[-1] = max(MIN_CLIPS - w.sum(), 0.0)
+        g0, o0 = float((w * g).sum() / w.sum()), float((w * o).sum() / w.sum())
+        var = ((w[:-1] * (g[:-1] - g0) ** 2).sum() + MIN_CLIPS * spread ** 2) / (w[:-1].sum() + MIN_CLIPS)
+        return 10 ** (g0 / 20), o0, float(np.sqrt(var))
 
 
 _HANN = np.hanning(BLOCK)
@@ -783,13 +803,23 @@ class LiveAudio:
         if p is not None and p[0] == start:
             del self._pend[label]
             self._say(label, "late", f"live started {max(0.0, at - start):.1f} s late: {MISS_WHY[p[1]]}"
-                      + (f" ({p[2]})" if p[2] else ""))
+                      + (f" ({d})" if (d := self._detail(p[2])) else ""))
 
     def _flush_miss(self, label: str) -> None:
         p = self._pend.pop(label, None)
         if p is not None:
             _start, key, detail = p
+            detail = self._detail(detail)
             self._say(label, key, f"live wanted, no stream: {MISS_WHY[key]}" + (f" ({detail})" if detail else ""))
+
+    def _detail(self, d) -> str:
+        """A miss's detail; the lane's refusal (LiveLane.last_refused) as it tells it now (#1494)."""
+        if not isinstance(d, tuple):
+            return d
+        try:
+            return self.sink.refusal_text(d)
+        except Exception:  # noqa: BLE001 - (no lane any more)
+            return str(d[0])
 
     def _say(self, label: str, key: str, text: str) -> None:
         """Counted under key; one line per channel and key every MISS_LOG_S, the rest counted into the next."""
@@ -939,7 +969,7 @@ class LiveAudio:
                     return
                 self._announce(st)
                 if st.refused:
-                    self._missed(label, st.start, "refused", st.why or "?")
+                    self._missed(label, st.start, "refused", getattr(self.sink, "last_refused", None) or st.why or "?")
                     c.was_open = True
                     return
                 if self._pend:

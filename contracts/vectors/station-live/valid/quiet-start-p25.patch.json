@@ -1,0 +1,15 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "replace",
+   "path": "/streams/0/kind",
+   "value": "p25"
+  },
+  {
+   "op": "add",
+   "path": "/streams/0/quiet_s",
+   "value": 2.36
+  }
+ ]
+}

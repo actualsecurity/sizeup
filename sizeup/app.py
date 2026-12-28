@@ -786,6 +786,8 @@ class App:
         # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
         self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
+        if self.live_p25 is not None:     # (#1495) P25's streams: the same book of gains (per talkgroup), the same A/B
+            self.live_p25.gains, self.live_p25.ab = self.live_audio.gains, self.live_audio.ab
         # each channel's finished transmissions, off its reader (radio/fm.py SegmentWorkers): one per channel, kept for
         # every receiver made of it (a dongle move), so they are handled in order and never two at once
         self._seg_workers: dict[str, SegmentWorkers] = {}
@@ -2142,8 +2144,7 @@ class App:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]
                 if late:
                     t.late = True  # from while sizeup was down (#747): no pre-alert; an emergency alarms, labelled late  # type: ignore[attr-defined]
-                self._keep_clip(t.id, radio_voice(pc.audio, deemph=False), processed=True)
-                self._keep_source(t.id, pc.audio)
+                self._keep_p25(self.tg.county, call, t.id, pc.audio)
                 if kept:
                     t.kept = kept  # on a talkgroup switched off: kept for the emergency  # type: ignore[attr-defined]
                 if pc.emergency and stuck:
@@ -2227,8 +2228,7 @@ class App:
                 t.dept = info.get("department") or ""  # type: ignore[attr-defined]
                 if getattr(call, "late", False):
                     t.late = True  # from while sizeup was down (#747): no intel pre-alert or push  # type: ignore[attr-defined]
-                self._keep_clip(t.id, radio_voice(pc.audio, deemph=False), processed=True)
-                self._keep_source(t.id, pc.audio)
+                self._keep_p25(name, call, t.id, pc.audio)
                 if pc.stt and getattr(call, "late", False):     # (#747) after the live traffic in whisper's queue
                     self._stt(t, pc.audio, eng, key, late=True)
                 elif pc.stt:
@@ -2239,6 +2239,15 @@ class App:
                     self._transcribed(t)
         self._p25_live_clips(name, call, made)
         self._drop_recorder_files(call, False)
+
+    def _keep_p25(self, system: str, call: Call, cid: str, audio: np.ndarray) -> None:
+        """A P25 row's clip and its source. (#1495) A part's gain is learnt for its talkgroup's live voice: a part is the
+        transmission's own WAV, what the live tap sends; a whole call's WAV has been through ffmpeg's loudnorm."""
+        z, g = radio_voice_gain(audio, deemph=False)
+        self._keep_clip(cid, z, processed=True)
+        self._keep_source(cid, audio)
+        if self.live_p25 is not None and call.part is not None:
+            self.live_p25.learn(system, call.talkgroup, cid, audio, g)
 
     def _p25_live_clips(self, system: str, call: Call, made: list) -> None:
         """(#1036 PR 3, radio/livep25.py ClipHandoff) The P25 live streams of this call's transmissions end with the

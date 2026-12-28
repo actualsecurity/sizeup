@@ -457,7 +457,8 @@ class Body:
             if due:
                 out.append((channel, _line({"type": "stream", "sid": sid, "channel": channels[st.channel]["key"],
                                             "name": channels[st.channel]["name"], "at": round(st.start, 3),
-                                            "emergency": st.emergency, "provisional": st.provisional})))
+                                            "emergency": st.emergency, "provisional": st.provisional,
+                                            **({"quiet_s": st.quiet_s} if st.quiet_s else {})})))
             heard = history(st.channel) if st is not None and history is not None else None
             if heard and (line := self._talker(sid, st, end is not None, heard, on_air)):
                 out.append((channel, line))

@@ -1231,6 +1231,9 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
   transmission for 60 s if it posts before the app is back.
 - **Recording or live.** After `end` `clip` with every `seq` heard, the clips are heard: don't play them again. With a
   gap, or `lost`, play the clip from where live stopped.
+- **A quiet start.** A `stream` line may have `quiet_s` (#1494, optional, P25): the station left out that much of the start
+  because nothing was said in it. The first `audio` line's `t0` is then `at` + `quiet_s`, and the beginning counts as heard.
+  Without the field nothing changes.
 - **Station away.** `live_available` is false and nothing streams. Recordings still work.
 
 #### Who is talking

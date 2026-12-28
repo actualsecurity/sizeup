@@ -470,6 +470,18 @@ def test_the_slack_for_a_clips_start_is_the_streams_kinds():
     assert got == [["X-1"], [], [], [], ["X-1"], ["X-1"]]
 
 
+def test_a_start_the_station_called_quiet_counts_as_heard_and_nothing_past_it():
+    """#1494: quiet_s in the stream's header covers that much of the start; a first sample later than it, no quiet_s (an
+    older station or hub) or one that is no number: missed, as before."""
+    clip = [{"id": "c1-t1", "offset_s": 0.0, "dur_s": 6.0}]
+    got = run(f"""const e = {{ outcome: "clip", clips: {json.dumps(clip)} }};
+        const L = (off, q) => ({{ started: true, done: true, closed: true, played: 6.0, firstOff: C.missedTo(off, q), row: {{ kind: "p25" }} }});
+        out([[2.4, 2.4], [3.4, 2.4], [2.4], [2.4, "2.4"], [2.4, NaN], [2.4, -1], [0.0], [-0.2], [2.4, 9]]
+          .map((a) => {{ const x = L(...a); return [C.handoff(x, e).heard.length, C.joinedLate(x), C.heardWhole(x)]; }}));""")
+    heard, missed = [1, False, True], [0, True, False]
+    assert got == [heard, missed, missed, missed, missed, missed, heard, heard, heard]
+
+
 def test_a_closed_stream_heard_whole_that_ended_lost_counts_only_its_own_clip_heard():
     """#1035 review: a closed stream's audio was complete; heard whole, a lost end (its call's end never came) is no
     reason to play it again. Its own clip is heard: the sid, or a one-piece call's bare id within 0.5 s when no other

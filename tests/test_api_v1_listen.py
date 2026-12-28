@@ -163,6 +163,22 @@ def test_a_listen_sends_its_first_line_then_the_transmission(monkeypatch):
     assert all(g["sid"] == "s1" for g in got)
 
 
+def test_a_quiet_start_is_said_on_the_stream_line_and_only_then(monkeypatch):
+    from jsonschema import Draft202012Validator
+    from tests import openapi_spec as oas
+    rig = Rig(monkeypatch)
+    it = iter(rig.open()[1])
+    next(it)
+    chunk = {"seq": 0, "t0": 1002.5, "ms": 250, "codec": "mulaw8k", "data": base64.b64encode(b"\xff" * 2000).decode()}
+    schema = oas.bundle({"$ref": "schemas/ListenLine.yaml"}, oas.SPEC_DIR / "openapi.yaml")
+    for sid, more in (("s1", {"quiet_s": 2.5}), ("s2", {})):
+        rig.relay.ingest({"streams": [{"sid": sid, "key": liveaudio.channel_of_source("fm:FG1"), "start": 1000.0, "kind": "fm",
+                                       "chunks": [chunk], **more}]}, "station")
+        got = next(x for x in lines(next(it)) if x["type"] == "stream")
+        assert got["at"] == 1000.0 and {k: v for k, v in got.items() if k == "quiet_s"} == more
+        assert not list(Draft202012Validator(schema).iter_errors(got))
+
+
 def test_keep_renews_end_closes_and_a_lapse_closes(monkeypatch):
     rig = Rig(monkeypatch)
     body = rig.open()[1]

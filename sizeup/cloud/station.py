@@ -388,6 +388,7 @@ class StationLink:
         if p25 is not None:
             p25.sink, p25.want = self.live_lane, self.live_want
             p25.codec = self.live_codec
+            self.live_lane.on_first_post = p25.first_post      # (#1494: a stream late for a slow first POST)
             self.live_want.on_change = p25.poke     # (its wanted file written at once on a change)
         self.stt_sent = 0
         app.events, app.link = self.emit, self
@@ -1258,6 +1259,7 @@ class StationLink:
             except HubError as e:
                 self._fail(e)
                 self._stop.wait(backoff.fail(e))
+            self.live_lane.flush_log()          # (the live lane's own lines, off its thread)
             wait = LIVE_REFRESH_S if talking or paging else STATUS_S
             if livelane.CAP in self.hub_caps:
                 wait = min(wait, livelane.POLL_S)       # (#986) the first listener's live_want within one post

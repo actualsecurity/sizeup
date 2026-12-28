@@ -29,7 +29,7 @@ person has Listen on (armed) and their Listening rules hold the channel at Prior
 The station's lane (sizeup/radio/*, the radio session):
 
     POST /api/station/live {v, station, streams: [{sid, kind: fm|paging|airband|p25, key, source, system, channel,
-                            talkgroup?, start, provisional, emergency?, chunks: [{seq, t0, ms, codec, data}], end?}]}
+                            talkgroup?, start, provisional, emergency?, quiet_s?, chunks: [{seq, t0, ms, codec, data}], end?}]}
          -> {ok, took, dropped: {reason: n}, stop?: [sid], live_want}
          stop: the sids this hub refused or no longer takes (unwanted, Record off, the stream cap): the station stops
          sending them. A sid refused at its start stays refused REFUSED_KEEP_S (never created from a later chunk).
@@ -39,12 +39,15 @@ The station's lane (sizeup/radio/*, the radio session):
          (taken once). Dropped and counted, never relayed: a channel nobody wants (WANT_GRACE_S after it left the set),
          Record off, another codec, more than MAX_STREAMS at once, a bad chunk.
 
+         quiet_s (#1494): the station left out this much of the start, with nothing said in it: chunk 0 begins there. Passed
+         on in the GET's first line and the app's `stream` line, so a listener doesn't take it as speech missed.
+
 The ring: per stream at most RING_S of audio or RING_BYTES, all streams at most TOTAL_BYTES (the oldest audio goes
 first); an ended stream's ring is kept END_KEEP_S (a GET just starting still gets it; a player that had only
 queued it plays the clip), then freed whole; nobody wanting the channel any more frees it at once; one with no chunk for IDLE_LOST_S
 ends as "lost". The console's state push carries `live_audio` {on, streams: [...]}: a new stream and its end push at once.
 
-    GET /api/live/<sid>?from=<seq>[&wait=0]   NDJSON, chunked: {"sid", "start", "first"} then one line per chunk
+    GET /api/live/<sid>?from=<seq>[&wait=0]   NDJSON, chunked: {"sid", "start", "first", "quiet_s"?} then one line per chunk
                                               ({seq, t0, ms, codec, data}) as they come, then {"end": {...}}; a blank
                                               line every KEEPALIVE_S while idle. wait=0: what there is, then the answer
                                               ends (the poll fallback). codecs=pcm16_8k: the player plays
@@ -606,7 +609,7 @@ class Want:
 class Stream:
     __slots__ = ("sid", "kind", "first_at", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
                  "emergency", "chunks", "bytes", "secs", "next_seq", "first_seq", "gaps", "end", "ended_at", "last_at",
-                 "station", "closed", "closed_at", "born", "taken", "until")
+                 "station", "closed", "closed_at", "born", "taken", "until", "quiet_s")
 
     def __init__(self, sid: str, kind: str, channel: str, station: str):
         self.sid, self.kind, self.channel, self.station = sid, kind, channel, station
@@ -632,6 +635,7 @@ class Stream:
         self.born = 0.0                  # when this hub first saw it (#1027)
         self.taken = 0                   # chunks taken
         self.until = 0.0                 # the air time its chunks reach (#1394)
+        self.quiet_s = 0.0               # (#1494) this much of its start left out by the station: nothing said in it
 
 
 class Relay:
@@ -998,7 +1002,7 @@ class Relay:
                             full = True
                     if not full:
                         st = self.streams[sid] = Stream(sid, kind, channel, station)
-                        st.last_at = now
+                        st.last_at, st.quiet_s = now, self._quiet(s)
                 if full:
                     refuse(sid, "streams_cap", max(1, len(chunks)))
                     continue
@@ -1101,6 +1105,13 @@ class Relay:
             return ""
         key = f"{'airband' if kind == 'airband' else 'fm'}:{label}"
         return key if CHANNEL.fullmatch(key) else ""
+
+    @staticmethod
+    def _quiet(s: dict) -> float:
+        """(#1494) The stream's `quiet_s`; 0 (nothing said: a listener that starts late missed it) without one."""
+        q = s.get("quiet_s")
+        ok = isinstance(q, (int, float)) and not isinstance(q, bool) and math.isfinite(q) and q > 0
+        return round(float(q), 3) if ok else 0.0
 
     def _meta(self, st: Stream, s: dict) -> None:
         start = s.get("start")
@@ -1393,7 +1404,8 @@ class Relay:
                     # player like a chunk that never came (a seq gap: a false hole, its clip played again)
                     first = st.first_seq if st is not None else 0
                     start = st.start if st is not None else 0.0
-                    head = json.dumps({"sid": sid, "start": round(start, 3), "first": first},
+                    quiet = {"quiet_s": st.quiet_s} if st is not None and st.quiet_s else {}
+                    head = json.dumps({"sid": sid, "start": round(start, 3), "first": first, **quiet},
                                       separators=(",", ":")).encode() + b"\n"
                     yield_head = True
                 else:

@@ -315,10 +315,15 @@ window.ListenCore = (() => {
     return sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5;
   }
   // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart (the ring's
-  // front was trimmed), firstOff (the first sample this player got, s from the stream's start), failed, skipped, done}.
+  // front was trimmed), firstOff (the first sample this player got, s from the stream's start, a quiet start taken off:
+  // missedTo), failed, skipped, done}.
   // heard: clip ids never to play (heard live); resume: {clip id: s into it} (live stopped there); dequeue: out of the
   // queue (it never started: its clip, if any, is played as any other); stop: playing now and must stop (dropped)
   const slackOf = (L) => (L.row && L.row.kind === "airband" ? 0.8 : 0.3);
+  // The first sample's place (off, s from the stream's start) as judged against what was missed (firstOff): a start the
+  // station left out because nothing was said in it (quiet, the header's quiet_s, #1494) counts as heard; what lies past
+  // it doesn't. None, or not a number: every second before the first sample was missed, as before
+  const missedTo = (off, quiet) => (typeof quiet === "number" && quiet > 0 && Number.isFinite(quiet) ? Math.max(0, off - quiet) : off);
   // its beginning never played here: the ring's front trimmed, or joined mid-transmission (its first sample later than
   // its kind's slack after `start`): its clip plays whole
   const joinedLate = (L) => !!(L && (L.missedStart || +L.firstOff > slackOf(L)));
@@ -559,7 +564,7 @@ window.ListenCore = (() => {
     return Math.max(0, hi - lo);
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, nextP, gone, expire, nowCut, stale, heldStale, keepNow, urgent, oldest, endAt, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
+           make, add, next, nextP, gone, expire, nowCut, stale, heldStale, keepNow, urgent, oldest, endAt, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate, missedTo,
            heardTo, holeAt, firstHole, muteCut, muteReplay, muteStale, SILENT_VOL,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
@@ -817,6 +822,7 @@ window.LivePlayer = (() => {
       if (m.sid !== undefined) {                    // the header: the stream's start and the ring's first seq
         if (S.expect !== null) return;               // (the poll fallback sends it with every answer: the first counts)
         S.start = +m.start || 0;
+        S.quiet = m.quiet_s;
         S.expect = Number.isInteger(m.first) && m.first > 0 ? m.first : 0;
         return;
       }
@@ -836,7 +842,7 @@ window.LivePlayer = (() => {
           // resume, what lies between is a gap. Where the first sample sits against the clips is the handoff's (firstOff)
           if (!(at > 0) && m.seq > 0) S.missedStart = true;
           else if (at > 0 && off > at + 0.3) { S.gap = true; S.hole = C.firstHole(S.hole, at); }
-          if (!(at > 0)) S.firstOff = off;
+          if (!(at > 0)) S.firstOff = C.missedTo(off, S.quiet);
         }
         S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, rate, dur: pcm.length / rate, off });
         S.lags.push([Date.now() / 1000, off]);      // (spread())

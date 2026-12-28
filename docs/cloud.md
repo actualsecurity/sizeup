@@ -1571,9 +1571,24 @@ wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"
   newest of the lowest rank (it ends `lost`); at an equal rank the new one is refused. Rank is the listener's level
   (Priority > Normal), then the kind: paging > FM = P25 > airband. A closed stream (audio over, end pending) holds no slot.
 - **Logs.** Station: `p25 live: on for <systems>` at start and an hourly `p25 live: last hour: N datagrams (bad),
-  N streams announced, N never announced (silent), N refused; ended: ...` (counts only). trunk-recorder logs
+  N streams announced, N never announced (silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
+  `p25 live: a stream started N s late: <reason> (N s); wanted for N s`, a line per reason a minute at most: a quiet start; a
+  faint one (speech under the announce level); the tap gave it late; the lane refused it first; its audio came late; its
+  first POST was slow or failed. One the lane refused and never took: `p25 live: a transmission of N s never went live:
+  <reason>; a phones' key; N up; over N s later` (how long the lane went on refusing after it; FM and airband: `<label>: live
+  wanted, no stream: ...` with the same). The lane itself: `live lane: slow uplink: a POST took N s (N KB of audio, N
+  streams); phones' streams held off for N s`, `live lane: slow uplink over after N s: ...`, `live lane: a stream let in never went
+  live: ...`. The hourly line has the live delay (`first sound N s after the key-up, slowest N s`: the first chunk with the
+  lane, typical and slowest) and ends with the lane's refusals by reason, chunks dropped late, slow POSTs and the longest.
+  trunk-recorder logs
   `sizeup live: last hour: ...` (sent, dropped, ended encrypted). **Health:** Settings > Station > Stations, Live column
   (streams now; sent, failed, refused on hover). The station state `live_audio` carries the P25 counts.
+- **A quiet start** (#1494). At most 1 s is held before a stream is announced. When the station had the transmission from its
+  first sample and what it left out is near digital silence (under -75 dBFS but for a click), the stream says so (`quiet_s`, also in the app's `stream` line)
+  and the player takes that start as heard. Any other late start: the clip plays whole.
+- **Level** (#1495). One gain per stream, a mix of what the talkgroup's last clips were given (`live_gains.json`, as FM's) and
+  the clip's own measure of the speech so far, so it is right within the first second and moves at most 1 dB/s after. Its
+  difference from the clip per talkgroup: the `live A/B ... p25` lines.
 - **On or off for a system.** Edit its `config.json` `live` and deploy. MRRS (`deploy/trunk-recorder/systems/mrrs`):
   only its trunk-recorder restarts, between calls. The county (`deploy/trunk-recorder/config.json`): the whole
   sizeup-trunk-recorder service restarts at the update (MRRS with it). Every deploy restarts sizeup-station (one county
