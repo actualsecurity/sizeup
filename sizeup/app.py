@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import gc
 import select as select_mod
 import json
 import math
@@ -240,6 +241,7 @@ def make_providers(cfg: Config, gaz) -> dict:
     """The map's data providers (constructed, not started: App.start_layers starts them), each having read its cache
     from the state dir. The county GIS layers' own cache (~50 MB) is read later, in the background (_load_layers)."""
     from sizeup.aircraft import AircraftLayer
+    from sizeup.cad.footprints import LAYER, PARCELS, index_layer
     from sizeup.gis import Gis
     from sizeup.roadgraph import RoadGraph
     from sizeup.roadprojects import RoadProjects
@@ -248,7 +250,9 @@ def make_providers(cfg: Config, gaz) -> dict:
     from sizeup.vessels import VesselLayer
     from sizeup.weather import Weather
     roads = Roads.from_config(cfg, log=log)
-    return {"roads": roads, "gis": Gis.from_config(cfg, log=log, load=False),
+    gis = Gis.from_config(cfg, log=log, load=False)
+    gis.indexers = {LAYER: index_layer, PARCELS: index_layer}
+    return {"roads": roads, "gis": gis,
             "roadwork": RoadProjects.from_config(cfg, roads=roads, gaz=gaz, log=log),
             "trains": Trains.from_config(cfg, log=log),
             "aircraft": AircraftLayer.from_config(cfg, log=log, devices=lambda: sdr_lookup.devices(cfg.rtl_fm)),
@@ -318,6 +322,27 @@ def warm_matching(cfg: Config, stop: Callable[[], bool] = lambda: False) -> str:
     except Exception as e:  # noqa: BLE001 - the app builds what isn't here
         return f"incomplete ({type(e).__name__})"
     return f"ready in {time.monotonic() - t0:.1f} s"
+
+
+def warm_layers(cfg: Config, stop: Callable[[], bool] = lambda: False) -> str:
+    """The county GIS layers' cache files (~50 MB) read and indexed while the hub stands by, after "warm" as
+    warm_matching(): read after the takeover, they slowed the first state and the first pushes. _load_layers puts them in,
+    each only while its file is the same, and reads what is missing. For the log: how it went."""
+    gis = (_WARM.get("providers") or {}).get("gis")
+    if gis is None or not gis.configured:
+        return "nothing (no layers)"
+
+    def pace() -> None:
+        if stop():
+            raise _TakenOver
+    t0 = time.monotonic()
+    try:
+        n = gis.read_ahead(pace)
+    except _TakenOver:
+        return f"cut short by the takeover after {time.monotonic() - t0:.1f} s"
+    except Exception as e:  # noqa: BLE001 - the app reads what isn't here
+        return f"incomplete ({type(e).__name__})"
+    return f"{n} ready in {time.monotonic() - t0:.1f} s"
 
 
 def renamed_overrides(ov: dict, kinds: dict) -> dict:
@@ -7572,7 +7597,7 @@ def run_gated(cfg: Config, gate: Path) -> int:
     write until the supervisor says so through the gate file (and the lease file says the lock is ours):
 
         (standby)  prewarm(): imports, the gazetteer, the map providers and their caches, the ATC rules; "warm"; then
-                   warm_matching() until the gate says something; then wait
+                   warm_matching() and warm_layers() until the gate says something; then wait
         "init"     the takeover: the databases promoted and Litestream already replicating each (the supervisor
                    confirmed it: docs/cloud.md "Replicate before migrate"). --init-state's work, here (no new Python
                    to start): the migrations; the answer ("ok" / "error: ...") in <gate>.answer; then wait while the
@@ -7588,6 +7613,11 @@ def run_gated(cfg: Config, gate: Path) -> int:
     _answer_gate(gate, "warm")
     log(warm.line("waiting for the takeover"))
     log(f"warm-up: street twins and address points: {warm_matching(cfg, lambda: bool(_gate_says(gate)))}")
+    log(f"warm-up: map layers: {warm_layers(cfg, lambda: bool(_gate_says(gate)))}")
+    # What was read ahead (hundreds of MB) stays: out of the collector's sight, or its next full pass goes over all of it
+    # and stops every thread for about half a second, just between the gate and the CAD serving. Not gc.collect(): that is
+    # the same stop, and a takeover can come during it.
+    gc.freeze()
     said = _wait_gate(gate, ("init", "run"))
     t = Phases("startup")
     fence = Fence.from_env(log=log)

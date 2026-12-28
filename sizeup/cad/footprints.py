@@ -357,7 +357,12 @@ class Footprints:
             got = self._grids.get(layer)
             if rev is None or (got is not None and got[0] == rev):
                 return
-            grid = index_layer(layer, self.cad.gis.county(layer), pace)     # (ours go over it at read: resolve)
+            gis = self.cad.gis
+            made = getattr(gis, "indexed", {}).pop(layer, None)              # indexed as its cache file was read
+            if made is not None and made[0] is gis.data[layer]:
+                grid = made[1]
+            else:
+                grid = index_layer(layer, gis.county(layer), pace)           # (ours go over it at read: resolve)
             with self._lock:
                 self._grids[layer] = (rev, grid)
 
