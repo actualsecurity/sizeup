@@ -24,14 +24,17 @@ import uuid
 from dataclasses import fields
 from pathlib import Path
 from collections import deque
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
-from sizeup.dispatch import Dispatch
+from sizeup.dispatch import Dispatch, addresses
 from sizeup.radio.tones import base_name
 
 SPLIT_PAGE_S = 30.0      # voice this soon after a tones-only page for us = that page's voice
 REPEAT_S = 300          # same location paged again within 5 min = the repeat
+SOON_S = 20.0           # a page this soon after the last one is its repeat, when nothing says the address is another
+SAME_WORDS = 0.9        # ... or one in nearly the same words (difflib's ratio of the two pages' words)
 QUIET_CLOSE_S = 3600    # an hour with no page or traffic -> closed
 HISTORY = 50
 
@@ -83,6 +86,8 @@ class Incident:
     traffic: list[Traffic] = field(default_factory=list)
     tone_departments: list[str] = field(default_factory=list)   # whose tones opened it (what makes it ours)
     qualifier: str = ""                 # where at the location, as heard ("across from": its code, Dispatch.qualifier)
+    also: list[dict] = field(default_factory=list)   # other addresses joined pages said, {location, geo}: shown beside
+    near: str = ""                      # an incident this one may be the same call as (not joined: another address)
 
     def as_dict(self) -> dict:
         d = {k: v for k, v in self.__dict__.items() if k not in ("traffic", "page_starts")}
@@ -213,47 +218,44 @@ class IncidentStore:
         if not self.is_ours(tone_departments):
             return None
         depts = list(dict.fromkeys(tone_departments + d.departments))
+        geo = self._geocode(d, tone_departments) if d.location else None
         with self._lock:
-            for inc in reversed(self.incidents):
-                if inc.status == "active" and at - inc.opened < REPEAT_S and (
-                        (d.location and d.location == inc.location) or not d.location
-                        or (d.incident_type == inc.incident_type and d.incident_type != "Unknown")):
-                    inc.pages.append(page_id)
-                    inc.page_text.append(d.text)
-                    inc.page_starts.append(at)
-                    inc.updated = at
-                    if not inc.location and d.location:              # the place heard now: where at it too
-                        inc.qualifier = getattr(d, "qualifier", "")
-                    for k in ("location", "cross_street", "time_out"):
-                        if not getattr(inc, k) and getattr(d, k):
-                            setattr(inc, k, getattr(d, k))
-                    if inc.incident_type == "Unknown" and d.incident_type != "Unknown":
-                        inc.incident_type, inc.category = d.incident_type, d.category
-                    inc.code = inc.code or getattr(d, "code", "")
-                    for u in getattr(d, "units", []):
-                        if u not in inc.units:
-                            inc.units.append(u)
-                    if d.location and (inc.geo is None or inc.geo.get("confirmed") is False):
-                        # the repeat read too: every reading of the location competes again (#176)
-                        g = self._geocode(replace(d, text=" ... ".join(inc.page_text)), tone_departments)
-                        if g is not None and (inc.geo is None or g.get("confirmed") or
-                                              g.get("confidence", 0) >= inc.geo.get("confidence", 0)):
-                            inc.geo = g
-                    for x in depts:
-                        if x not in inc.departments:
-                            inc.departments.append(x)
-                    for x in tone_departments:
-                        if x not in inc.tone_departments:
-                            inc.tone_departments.append(x)
-                    merged = inc
-                    break
-            else:
-                merged = None
-        if merged is not None:
+            inc, near, another = self._repeat_of(page_id, d, geo, at)
+            if inc is not None:
+                inc.pages.append(page_id)
+                inc.page_text.append(d.text)
+                inc.page_starts.append(at)
+                inc.updated = at
+                if not inc.location and d.location:              # the place heard now: where at it too
+                    inc.qualifier = getattr(d, "qualifier", "")
+                for k in ("location", "cross_street", "time_out"):
+                    if not getattr(inc, k) and getattr(d, k):
+                        setattr(inc, k, getattr(d, k))
+                if inc.incident_type == "Unknown" and d.incident_type != "Unknown":
+                    inc.incident_type, inc.category = d.incident_type, d.category
+                inc.code = inc.code or getattr(d, "code", "")
+                for u in getattr(d, "units", []):
+                    if u not in inc.units:
+                        inc.units.append(u)
+                if d.location and (inc.geo is None or inc.geo.get("confirmed") is False):
+                    # the repeat read too: every reading of the location competes again (#176)
+                    g = self._geocode(replace(d, text=" ... ".join(inc.page_text)), tone_departments)
+                    if g is not None and (inc.geo is None or g.get("confirmed") or
+                                          g.get("confidence", 0) >= inc.geo.get("confidence", 0)):
+                        inc.geo = g
+                for x in depts:
+                    if x not in inc.departments:
+                        inc.departments.append(x)
+                for x in tone_departments:
+                    if x not in inc.tone_departments:
+                        inc.tone_departments.append(x)
+                if another and all(x["location"].lower() != d.location.lower() for x in inc.also):
+                    inc.also.append({"location": d.location, "geo": geo})
+        if inc is not None:
             self.save()
-            return merged
+            return inc
         inc = Incident(uuid.uuid4().hex[:10], at, at, depts, d.incident_type, d.category, d.location,
-                       d.cross_street, d.time_out, self._geocode(d, tone_departments) if d.location else None,
+                       d.cross_street, d.time_out, geo, near=near.id if near else "",
                        pages=[page_id], page_text=[d.text], page_starts=[at],
                        units=list(getattr(d, "units", [])), code=getattr(d, "code", ""),
                        tone_departments=list(tone_departments), qualifier=getattr(d, "qualifier", ""))
@@ -261,6 +263,66 @@ class IncidentStore:
             self.incidents.append(inc)
         self.save()
         return inc
+
+    def _repeat_of(self, page_id: str, d: Dispatch, geo: dict | None,
+                   at: float) -> tuple[Incident | None, Incident | None, bool]:
+        """(the incident this page repeats, else one it may be the same call as, whether it says that one's address
+        otherwise). Caller holds the lock. A repeat: within REPEAT_S, the same location, none, or the same known type.
+        Only two real addresses can tell two calls apart (pagepick.real_address: a scrap of a sentence never does):
+        one clearly another is never a repeat (heard_apart); one that could be the first misheard joins only with the
+        units not contradicting and the same units, nearly the same words, or SOON_S."""
+        from sizeup.pagepick import MAYBE, SAME, heard_apart, real_address   # (it imports the CAD, which imports this)
+        new = bool(d.location) and real_address(d.location, geo)
+        for inc in reversed(self.incidents):                     # (a page read again stays where it is)
+            if page_id in inc.pages and inc.status == "active" and at - inc.opened < REPEAT_S:
+                said = [x for x in (inc.location, *(a["location"] for a in inc.also)) if x]
+                another = bool(d.location and said and real_address(d.location, geo)) \
+                    and all(heard_apart(x, d.location) != SAME for x in said)
+                return inc, None, another
+        best = bare = maybe = None
+        for inc in reversed(self.incidents):
+            if not (inc.status == "active" and at - inc.opened < REPEAT_S and (
+                    (d.location and d.location == inc.location) or not d.location
+                    or (d.incident_type == inc.incident_type and d.incident_type != "Unknown"))):
+                continue
+            said = [x for x, g in [(inc.location, inc.geo), *((a["location"], a.get("geo")) for a in inc.also),
+                                   *((a, None) for t in inc.page_text for a in addresses(t))]
+                    if x and real_address(x, g)]
+            if not d.location or d.location == inc.location:
+                return inc, None, False
+            if not new or not said:                              # nothing to tell them apart: as ever, the newest,
+                bare = bare or inc                               # unless one below is this page's own address
+                continue
+            mapped = bool(geo and inc.geo) and all(g.get("confirmed", True) is not False for g in (geo, inc.geo))
+            got = {heard_apart(x, y, mapped) for x in said for y in [d.location, *addresses(d.text)]}
+            if SAME in got or self._offered(inc, d.location, geo):
+                return inc, None, False
+            if MAYBE not in got:
+                continue
+            mine, theirs = set(getattr(d, "units", [])), set(inc.units)
+            words = SequenceMatcher(None, inc.page_text[-1].lower().split(), d.text.lower().split()).ratio()
+            if not (mine and theirs and not mine & theirs) and (
+                    (mine and mine == theirs) or words >= SAME_WORDS or at - inc.page_starts[-1] <= SOON_S):
+                best = best or inc
+            else:
+                maybe = maybe or inc
+        if best or bare:
+            return best or bare, None, new
+        return None, maybe, False
+
+    @staticmethod
+    def _offered(inc: Incident, location: str, geo: dict | None) -> bool:
+        """One reading the map couldn't confirm offers, as what it may have been, the address the other page said and
+        the map did confirm: a misheard street read back."""
+        from sizeup.pagepick import SAME, heard_apart
+        def sure(g):
+            return bool(g) and g.get("confirmed", True) is not False
+        for x, g in [(inc.location, inc.geo), *((a["location"], a.get("geo")) for a in inc.also)]:
+            for unsure, other, name in ((g, geo, location), (geo, g, x)):
+                if unsure and not sure(unsure) and sure(other) and any(
+                        a.get("label") and heard_apart(a["label"], name) == SAME for a in unsure.get("alts") or []):
+                    return True
+        return False
 
     def reread(self, page_id: str, d: Dispatch, picked: str = "") -> Incident | None:
         """A page read again (a re-run of speech-to-text) with another location: that page's incident, when the new
@@ -294,6 +356,8 @@ class IncidentStore:
                 return inc if same and picked else None    # nothing says it is better: the first reading stands
             if same and not (sure(g) and not sure(was)):
                 return inc                   # (the same place: matched again with what else it says)
+            if len(inc.pages) > 1 and inc.location and not same:       # another page said it: kept beside
+                inc.also.append({"location": inc.location, "geo": was})
             inc.location, inc.geo = d.location, g
             inc.qualifier = getattr(d, "qualifier", "") or ""
             if d.cross_street:

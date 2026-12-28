@@ -1,3 +1,5 @@
+import pytest
+
 from sizeup.dispatch import parse
 from sizeup.incidents import IncidentStore, Traffic
 
@@ -74,3 +76,119 @@ def test_only_our_tones_open_an_incident():
     assert s.is_ours(["Fairview"]) is False and s.is_ours(["Port Chester FD (heard)"]) is True
 
 
+
+
+# -- two pages, two addresses: two incidents (#1528) --------------------------------------------------------------------
+
+
+def said(where: str, units: str = "Engine 61", kind: str = "an activated fire alarm"):
+    return parse(f"Port Chester Fire Department, {units}, respond to {kind}. {where}.")
+
+
+def two(first, second, gap: float = 40, **kw):
+    """(the first page's incident, the second's) from a monitor that placed nothing."""
+    s = IncidentStore({"Port Chester FD", "Rye Brook FD"}, geocode=lambda d: None, clock=lambda: 1000.0)
+    a = s.on_page("p1", ["Port Chester FD"], first, at=1000.0)
+    return a, s.on_page("p2", ["Port Chester FD"], second, at=1000.0 + gap)
+
+
+@pytest.mark.parametrize("other", ["40 Olive Street", "410 Sample Road", "12 Sample Avenue", "88 Invented Avenue"])
+@pytest.mark.parametrize("units", ["Engine 61", "Engine 63"])
+def test_a_clearly_different_address_is_another_incident(other, units):
+    a, b = two(said("12 Sample Road"), said(other, units), gap=8)        # however soon, whatever the rigs
+    assert a is not b and b.location and a.location != b.location
+    assert a.pages == ["p1"] and b.pages == ["p2"] and b.near == "" and a.also == []
+
+
+def test_the_other_department_to_another_street_is_another_incident():
+    s = store({"t": 0.0})
+    a = s.on_page("p1", ["Port Chester FD"], said("12 Sample Road"))
+    assert s.on_page("p2", ["Rye Brook FD"], said("40 Olive Street")) is not a
+
+
+@pytest.mark.parametrize("other", ["14 Sample Road", "12 Simple Road", "212 Sample Road"])
+def test_a_misheard_looking_address_with_the_same_rigs_joins_and_is_kept(other):
+    a, b = two(said("12 Sample Road"), said(other))
+    assert a is b and a.location.lower() == "12 sample road"
+    assert [x["location"].lower() for x in a.also] == [other.lower()]
+
+
+def test_a_misheard_looking_address_seconds_after_joins():
+    a, b = two(said("12 Sample Road"), said("14 Sample Road", "Engine 61, Ladder 31", "a person trapped by a fire alarm"),
+               gap=10)
+    assert a is b
+
+
+@pytest.mark.parametrize("gap", [8, 40])
+def test_when_it_cannot_be_told_they_are_two_and_noted(gap):
+    a, b = two(said("12 Sample Road"), said("14 Sample Road", "Engine 63"), gap=gap)    # other rigs: never joined
+    assert a is not b and b.near == a.id
+
+
+def test_other_words_and_rigs_later_cannot_be_told():
+    a, b = two(said("12 Sample Road"),
+               parse("Port Chester Fire Department, a fire alarm again, caller now says smoke in the basement at "
+                     "14 Sample Road, use caution on arrival."), gap=90)
+    assert a is not b and b.near == a.id
+
+
+@pytest.mark.parametrize("again", ["12 Sample Road", "1212 Sample Road", "Sample Road"])
+def test_the_same_address_said_again_still_merges(again):
+    a, b = two(said("12 Sample Road"), said(again, "Engine 63"), gap=90)
+    assert a is b and a.also == []
+
+
+def test_a_repeat_joins_the_incident_it_repeats_not_the_newest():
+    s = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=lambda: 1000.0)
+    a = s.on_page("p1", ["Port Chester FD"], said("12 Sample Road"), at=1000)
+    b = s.on_page("p2", ["Port Chester FD"], said("40 Olive Street"), at=1040)
+    assert s.on_page("p3", ["Port Chester FD"], said("12 Sample Road"), at=1080) is a
+    # no address: the newest, as before
+    assert s.on_page("p4", ["Port Chester FD"], parse("Port Chester Fire Department, respond."), at=1120) is b
+
+
+def test_a_page_read_again_stays_on_its_incident():
+    s = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=lambda: 1000.0)
+    a = s.on_page("p1", ["Port Chester FD"], said("12 Sample Road"), at=1000)
+    assert s.on_page("p1", ["Port Chester FD"], said("40 Olive Street"), at=1000) is a
+    assert [x["location"] for x in a.also] and len(s.incidents) == 1
+
+
+# -- shapes seen on real pages (invented values) -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first, second", [("1212 Quill Haven Street", "1212, 1212 Quillhaven Street"),
+                                           ("1212 Quill Haven Street", "12 Quillhaven Street"),
+                                           ("12 Quillhaven Street", "1212 Quill Haven Street")])
+def test_a_doubled_number_and_a_name_in_one_word_or_two_is_one_address(first, second):
+    s = store({"t": 0.0})
+    a = s.on_page("p1", ["Port Chester FD"], said(first, "Engine 61"), at=1000)
+    assert s.on_page("p2", ["Rye Brook FD"], said(second, "Ladder 30"), at=1044) is a and a.also == []
+
+
+SCRAP = "Port Chester Rescue, at the scene, reported extrication. 999, 1200 hours."
+HIGHWAY = ("Port Chester Fire Department added to the assignment, I 999 northbound 3.2 for a motor vehicle accident, "
+           "reported extrication.")
+
+
+@pytest.mark.parametrize("order", [(SCRAP, HIGHWAY), (HIGHWAY, SCRAP)])
+def test_a_scrap_of_a_sentence_never_splits_a_call(order):
+    first, second = (parse(t) for t in order)
+    second.incident_type = first.incident_type = "Rescue"        # (both heard as one kind)
+    assert {first.location, second.location} == {"the scene, reported extrication", "I-999 NB MM 3.2"}
+    a, b = two(first, second, gap=88)
+    assert a is b and b.near == ""
+    assert [x["location"] for x in a.also] == (["I-999 NB MM 3.2"] if second.location.startswith("I-") else [])
+
+
+def test_two_places_named_only_are_as_before():
+    a, b = two(said("at the Sample Plaza"), said("at the Model School", "Engine 63"))
+    assert a is b and a.also == []
+
+
+def test_the_first_page_read_again_after_a_second_call_stays_on_its_own():
+    s = store({"t": 0.0})
+    a = s.on_page("p1", ["Port Chester FD"], said("12 Sample Road"), at=1000)
+    b = s.on_page("p2", ["Port Chester FD"], said("40 Olive Street"), at=1040)
+    again = s.on_page("p1", ["Port Chester FD"], said("12 Sample Road"), at=1000)
+    assert again is a is not b and a.also == [] and len(s.incidents) == 2

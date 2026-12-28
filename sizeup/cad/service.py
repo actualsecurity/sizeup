@@ -3209,6 +3209,9 @@ class Cad:
         """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
         notes: list[str] = []
         ev = self._from_monitor(inc, notes)
+        if ev:
+            self._page_also(ev["id"], inc, notes)
+            ev = self.store.incident(ev["id"])
         worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
         if ev and notes:
             with self.store.tx() as db:
@@ -3342,6 +3345,10 @@ class Cad:
                     self.log(f"CAD: Alert 1 page: {errkind(e)}")
                 return None
             iid = self._create_from_page(data)
+            # another address than an open card's, not clearly another call (IncidentStore.on_page): noted on both
+            near = self.page_card(inc.near, []) if getattr(inc, "near", "") else None
+            if near and near["status"] in ("queued", "pending", "active") and all(x["id"] != near["id"] for x in got):
+                got = [*got, near]
             self.sources.created_by_page(str(inc.id), iid, got)
             self._page_scope(iid, inc)
             return self.store.incident(iid)
@@ -3403,6 +3410,26 @@ class Cad:
             fill["geo_alts"] = json.dumps(json.loads(fill.get("geo_alts") or "[]") + kept) if kept \
                 or fill.get("geo_alts") else ""
         return self.store.update_incident(old["id"], fill, log=False, announce=False, unheard=True)
+
+    def _page_also(self, iid: int, inc, notes: list[str]) -> None:
+        """The other addresses the pages joined into this monitor incident said (Incident.also): each kept visible on
+        the card, as a second reading is; where the card takes none (a feed's, a person's location, two already), a
+        timeline line says it."""
+        for a in getattr(inc, "also", []) or []:
+            g = a.get("geo") or {}
+            sure = bool(g.get("label")) and g.get("confirmed", True) is not False
+            road = highway(a["location"])                       # (a highway position is written its one way)
+            label = g["label"] if sure else road.shown() if road else \
+                self._page_address(a["location"].title(), {}, self._page_towns(inc))
+            alt = {"label": label, "lat": g.get("lat") if sure else None, "lon": g.get("lon") if sure else None,
+                   "town": g.get("town", "") if sure else "", "why": "the other reading"}
+            card = self.store.incident(iid)
+            if self.page_other_address(card, alt, a["location"]):
+                continue
+            shown = [match_address(card), card.get("address"), card.get("geo_label"),
+                     *(x.get("label") for x in _readings(card.get("geo_alts")))]
+            if not any(x and (x == n or same_place(x, n)) for x in shown for n in (label, a["location"]) if n):
+                notes.append(f"Also heard on a page: {label}")
 
     def page_card(self, monitor_id: str, pages) -> dict | None:
         """The event a monitor incident's page is on (from_monitor's ways of finding it), None for none."""
