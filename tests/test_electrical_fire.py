@@ -22,7 +22,9 @@ def test_an_electrical_fire_is_a_structure_fire():
 
 @pytest.mark.parametrize("words", [
     "an electrical fire, wires down", "an electrical fire on a wire", "an electrical fire on a pole",
-    "an electrical fire at the transformer", "an electrical odor", "arcing wires", "a transformer fire", "a pole fire"])
+    "an electrical fire at the transformer",
+    "an electrical fire in a manhole", "an electrical fire in a vault", "an electrical fire, utility",
+    "an electrical fire at the meter outside", "an electrical odor", "arcing wires", "a transformer fire", "a pole fire"])
 def test_wires_named_are_a_wires_call_as_before(words):
     d = heard(words)
     assert d.incident_type == "Wires down" and typed(d) == ("HAZARD", "WIRES")
@@ -39,3 +41,10 @@ def test_a_county_structure_fire_covers_an_electrical_fire():
     assert pagenest.emergency("an electrical fire at 4 Sample Drive", "STRU", "", none) == ""
     assert pagenest.emergency("an electrical fire, wires down", "STRU", "", none) == "electrical"
     assert pagenest.emergency("an electrical fire", "BLS", "", none) == "fire"
+
+
+def test_no_electrical_fire_is_none():
+    d = heard("an odor, no electrical fire,")
+    assert d.incident_type not in ("Structure fire", "Wires down")
+    none = lambda name: False                                                                   # noqa: E731
+    assert pagenest.emergency("there is no electrical fire at 4 Sample Drive", "BLS", "", none) == ""

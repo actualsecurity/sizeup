@@ -102,6 +102,34 @@ def test_any_trouble_asking_sends_it(nest):
     assert sounds(nest.hub) == [True]
 
 
+def test_a_broken_hold_is_logged_once(nest, monkeypatch):
+    county(nest)
+    said = []
+    monkeypatch.setattr(push_sources, "_WAIT_SAID", set())
+    monkeypatch.setattr(nest.rig.cad, "log", said.append)
+
+    def broken(ref):
+        raise KeyError("x")
+
+    nest.rig.cad.second_owed = broken
+    card(nest)
+    for _ in range(3):
+        nest.look()
+    assert [x for x in said if "second reading" in x] == ["push: the wait for a second reading: Error: KeyError"]
+
+
+def test_a_card_dismissed_while_it_waits_sends_nothing(nest):
+    """A person has said it is no call: no alert then, and none when the time is up."""
+    county(nest)
+    page = card(nest)
+    nest.look()
+    nest.rig.cad.dismiss(page, {})
+    assert nest.rig.cad.store.incident(page)["status"] == "dismissed"
+    for _ in range(20):
+        nest.look()
+    assert sounds(nest.hub) == [], titles(nest.hub)
+
+
 @pytest.mark.parametrize("tail", [
     "commercial alarm, mayday mayday", "commercial alarm, firefighter down", "mutual aid to the scene",
     "second alarm", "commercial alarm, entrapment", "commercial alarm, a person shot"])

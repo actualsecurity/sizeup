@@ -96,20 +96,27 @@ CO_HEARD_BEFORE = re.compile(rf"\b{CO_SAID}\s+(alarm|alarms|detector|detectors|a
 
 
 # "Number four, Sample Drive": a house number said after "number", a comma (or the number again) before the street.
-# Not right after a rig's word ("Engine number four, Sample Drive"), nor going on a list of them ("engine number one,
-# number four, ...")
+# Read only where a new thing is said: at the start, after a sentence or clause end, or after "to" / "at" / "for".
+# "number" after any other word numbers that word ("pole number four", "Engine company number four")
 _HOUSE = rf"(?:\d{{1,5}}|{'|'.join(WORD_NUM)})"
 _RIG_WORD = r"(?:engine|ladder|tower|rescue|squad|truck|battalion|car|chief|ambulance|medic|utility|tanker|brush|unit)s?"
+_NUMBERED = (rf"(?:{_RIG_WORD}|poles?|alarms?|box(?:es)?|buildings?|hydrants?|company|companies|stations?|firehouses?|"
+             r"exits?|apartments?)")
+# a clause that ends in one of those, or in its number or numbers ("engine number one, number four"): after a comma,
+# the number is still its
+_CLAUSE_NUMBERED = re.compile(rf"\b{_NUMBERED}(?: (?:(?:number|and) )?{_HOUSE},?)*,$")
 _NUMBER_SAID = (
-    rf"(?<!\w)(?P<rigs>\b{_RIG_WORD} (?:number {_HOUSE}[,.]? (?:and )?(?:(?:number )?{_HOUSE}[,.]? (?:and )?)*)?)?"
-    rf"\bnumber (?P<n>{_HOUSE})(?:[,.]? (?:number )?(?P=n)\b)*,? "
+    r"(?:^|(?<=[.,;] )|(?<=\bto )|(?<=\bat )|(?<=\bfor ))"
+    rf"number (?P<n>{_HOUSE})(?:[,.]? (?:number )?(?P=n)\b)*,? "
     rf"(?=(?:(?!(?:and|at|between|cross|for|on|respond|responding|to|number|{_RIG_WORD})\b)[a-z]+ ){{1,4}}?(?:%s)\b)")
 
 
 def _numbered_house(text: str) -> str:
     """A normalised page's text with "number four, sample drive" as "4 sample drive" (_NUMBER_SAID)."""
     def say(m: re.Match) -> str:
-        return m[0] if m["rigs"] else f"{WORD_NUM.get(m['n'], m['n'])} "
+        if _CLAUSE_NUMBERED.search(m.string[:m.start()].rstrip()):
+            return m[0]
+        return f"{WORD_NUM.get(m['n'], m['n'])} "
     return _number_said().sub(say, text)
 
 
@@ -119,12 +126,14 @@ def _number_said() -> re.Pattern:
 
 
 # wires or what carries them, named: "electrical fire" is theirs, else a fire in a building
-_WIRES_NAMED = re.compile(r"\b(?:wires?|power lines?|pole|transformer|car|vehicle|auto|truck|bus|van)\b")
+_WIRES_NAMED = re.compile(r"\b(?:wires?|power lines?|pole|transformer|manhole|vault|utility|meter outside|car|vehicle|"
+                          r"auto|truck|bus|van)\b")
 
 
 def electrical_fire_as(text: str, words: str) -> str:
     """A normalised page's text with "electrical fire" said as `words`, unless it names wires, a pole, a transformer
-    (or a vehicle): then as it is."""
+    (a manhole, a vault, a utility, the meter outside, or a vehicle): then as it is. "No electrical fire" is none."""
+    text = re.sub(r"\bno electrical fire\b", " ", text)
     if _WIRES_NAMED.search(UNIT.sub(" , ", text)):
         return text
     return re.sub(r"\belectrical fire\b", words, text)

@@ -12,6 +12,7 @@ Each reader returns Alerts for rows of the last LOOK_S, so a later change or end
 `ended` says its title and body are now the closing words."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -36,6 +37,7 @@ from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING,
 from sizeup.cad.store import TZ
 from sizeup.context_bundle import alert_aircraft, ended as ended_as
 from sizeup.incoming import words as page_words
+from sizeup.logerr import kind as errkind
 
 STREETS_WAIT_S = 0.2                    # a look that waited longer for the street lists says so in the log
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
@@ -217,17 +219,24 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 # card (held, or a restart in between) still lives its whole TTL from then
 HOLD_S = 20.0
 HELD_TTL_S = 60.0
+_WAIT_SAID: set[str] = set()
 
 
 def _waits(cad, r: dict, now: float) -> bool:
     """This page card's alert waits (the card itself shows at once): unconfirmed, its second reading still coming, and
-    an open county call it may turn out to be. Any trouble: it alerts now."""
+    an open county call it may turn out to be. Any trouble: it alerts now, and the trouble is logged once. A card a
+    person dismisses while it waits sends no alert at all: they have said it is no call."""
     try:
         owed = getattr(cad, "second_owed", None)
         return bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
                     and 0 <= now - float(r["created_at"]) < HOLD_S and owed(r["source_ref"])
                     and cad.sources.may_be_a_county_call(cad.store.incident(r["id"])))
-    except Exception:  # noqa: BLE001 - never a reason to keep an alert back
+    except Exception as e:  # noqa: BLE001 - never a reason to keep an alert back
+        said = errkind(e)
+        if said not in _WAIT_SAID:                  # once: a hold that stopped working is seen
+            _WAIT_SAID.add(said)
+            with contextlib.suppress(Exception):
+                cad.log(f"push: the wait for a second reading: {said}")
         return False
 
 
