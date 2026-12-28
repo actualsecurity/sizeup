@@ -36,7 +36,7 @@ from .paging import BadRequest
 from .rev import rev_of
 from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
                         radio_row, radio_rows,
-                         site_document, size_up, unit, with_rev)
+                         sid, site_document, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
 QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
@@ -464,6 +464,7 @@ class Reads:
             where = (building and inc.get("addr_label")) or ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
             self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
         premise = preplan = None
+        keyed = inc is not None
         if inc is None:
             failed += ["premise", "preplan", "history"]
             inc = {"lat": p["lat"], "lon": p["lon"], "address": p["label"], "place_address": p["detail"]}
@@ -474,6 +475,12 @@ class Reads:
             preplan = self._part("preplan", lambda i: self._cad.preplan.for_incident(i, may), inc, failed)
             parts = self._surroundings(self._cad.lookup.surroundings, inc, failed)
         more = {}
+        at_place = getattr(getattr(self._cad, "notices", None), "at_place", None)      # (none: no notices kept up)
+        if at_place is not None:
+            if not keyed:                                   # which building is not known: nor are its notices
+                failed.append("notices")
+            elif got := at_place(inc):                      # (as a call there has them; it never raises)
+                more["place_notices"] = [{**n, "incident_id": sid(n["incident_id"])} for n in got]
         if with_around:                        # the map point and the street are enough for it, keyed or not
             more["around"] = self._part("around", self._cad.lookup.around, inc, failed)
         if with_documents:                     # which building's: not known without its key
