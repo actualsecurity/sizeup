@@ -662,6 +662,11 @@ class Rigs:
                                          "call": a["assigned_at"], "at": now, "counts": False, "seen": first})
             return False
         now_mark, away = self._runs.step(unit, who, pos, not_before, houses, mark)
+        if self.choice is not None and self.choice.signs:       # said to the app as `left`, as for a picked rig
+            if away:
+                now_mark = {**now_mark, "gone": True}
+            elif _metres(pos, houses) <= FOLLOW_AT_M:
+                now_mark = {k: v for k, v in now_mark.items() if k != "gone"}
         if now_mark != mark:
             self._mark_put(u["id"], now_mark)
         radio = None
