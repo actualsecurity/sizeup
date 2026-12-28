@@ -18,7 +18,8 @@
 window.PrealertInfo = (() => {
   const KINDS = ["airport", "intel"];
   const st = { key: "", seq: 0, data: null, sigs: {}, map: null, mapReady: false, framed: "", waiting: 0 };
-  const href = (kind, id) => `#prealert/${kind}/${id}`;
+  // (a negative intel id: an airport pre-alert's row among the intel events, sizeup/intel/airrows.py)
+  const href = (kind, id) => (kind === "intel" && id < 0 ? `#prealert/airport/${-id}` : `#prealert/${kind}/${id}`);
   function parse(rest) {
     const m = /^(airport|intel)\/(\d{1,9})$/.exec(String(rest || "").replace(/[?#].*$/, ""));
     return m ? { kind: m[1], id: Number(m[2]) } : null;
@@ -34,18 +35,33 @@ window.PrealertInfo = (() => {
   async function open(rest) {
     const p = parse(rest);
     const key = p ? `${p.kind}/${p.id}` : "";
-    if (key !== st.key) { st.key = key; st.data = null; st.sigs = {}; st.framed = ""; st.trails = []; st.air = null; st.trailKey = ""; stopPoll(); clear(); }
-    if (window.IntelNotes) IntelNotes.mount($("#pi-notes"), p && p.kind === "intel" ? p.id : null);   // read on a new id only
+    if (key !== st.key) { stopFollow(); st.key = key; st.data = null; st.sigs = {}; st.framed = ""; st.trails = []; st.air = null; st.trailKey = ""; stopPoll(); clear(); }
+    // read on a new id only; an airport pre-alert's: its twin event's, once the bundle names it (render)
+    if (window.IntelNotes && !(p && p.kind === "airport" && st.data)) IntelNotes.mount($("#pi-notes"), p && p.kind === "intel" ? p.id : null);
     if (!p) return fail("No such pre-alert");
     const seq = ++st.seq;
     try {
       const d = await api("GET", `/api/cad/prealerts/${p.kind}/${p.id}`);
       if (seq === st.seq) render(d);
     } catch (e) {
-      if (seq === st.seq) fail(e.message);
+      if (seq !== st.seq) return;
+      fail(e.message);
+      if (st.data) follow(st.data);               // a failed re-read is tried again
     }
   }
-  function close() { st.seq++; stopPoll(); }
+  function close() { st.seq++; stopPoll(); stopFollow(); }
+  // the radio after an airport pre-alert: read again while more may come and the page is on screen
+  const FOLLOW_MS = 15000, HEAD = 20;
+  function stopFollow() { if (st.follow) { clearTimeout(st.follow); st.follow = 0; } }
+  function follow(d) {
+    if (!(st.key && d.radio && d.radio.open)) { stopFollow(); return; }   // (only the page opened on one: reload() reads it)
+    if (st.follow) return;                        // one pending: a redraw (a live trail's, every 2 s) never puts it off
+    st.follow = setTimeout(() => {
+      st.follow = 0;
+      if (document.hidden || $("#prealert-view").hidden) follow(d); else reload();
+    }, FOLLOW_MS);
+    if (st.follow && st.follow.unref) st.follow.unref();      // (under node: never what keeps it running)
+  }
   function reload() { if (st.key) open(st.key); }
 
   function fail(msg) {
@@ -128,7 +144,30 @@ window.PrealertInfo = (() => {
   }
 
   // ---- the sections ------------------------------------------------------------------------------------------------
-  const SECTIONS = ["pi-why", "pi-trigger", "pi-around", "pi-site", "pi-aircraft", "pi-place", "pi-now", "pi-outcome"];
+  // what came after an airport pre-alert raised (context_bundle radio_after): its channel, where it moved, its event's
+  const HOW = { said: "Said on the air", event: "Its event's radio" };
+  function after(d) {
+    const r = d.radio;
+    if (!r) return [];
+    const items = r.items.filter((t) => !t.evidence).map((t) => ({ ...t, channel: t.channel || t.channel_name }));
+    const bits = [`${items.length} tx`];
+    if (r.following && !r.ended) bits.push(`following ${r.following.channel}`);
+    if (r.ended) bits.push(`${r.ended.words} ${tm(r.ended.at)}`);
+    if (r.capped) bits.push("cut");
+    const kids = [head("Since", bits.join(" · "), "Heard after it was raised: on its channel until it ended or moved, and its event's radio")];
+    if (r.moved) {
+      const m = el("div", "pi-sibs small", `Moved to ${r.moved.channel} ${tm(r.moved.at)}`);
+      m.title = HOW[r.moved.how] || "";
+      kids.push(m);
+    }
+    if (r.capped && items.length > HEAD) {                      // the cut, where it is (context_bundle RADIO_HEAD)
+      const cut = el("div", "dim small", "… earlier ones left out …");
+      cut.title = `The first ${HEAD} after it and the newest are shown`;
+      kids.push(txList(items.slice(HEAD), "pi-after"), cut, txList(items.slice(0, HEAD), "pi-after-first"));
+    } else kids.push(items.length ? txList(items, "pi-after") : none("Nothing since"));
+    return kids;
+  }
+  const SECTIONS = ["pi-after", "pi-why", "pi-trigger", "pi-around", "pi-site", "pi-aircraft", "pi-place", "pi-now", "pi-outcome"];
 
   // the local model's answer (sizeup/intel/backing.py) when it raised or noted this event: what, how sure, why
   function localModel(m) {
@@ -146,9 +185,9 @@ window.PrealertInfo = (() => {
     });
     const score = d.event.kind === "intel"
       ? `what ${pct(w.score.what)} · where ${pct(w.score.where)} (${w.score.precision}${w.score.confirmed ? "" : ", unconfirmed"})`
-      : `${w.score.level} ${pct(w.score.confidence)}` + (w.score.pushed !== undefined && w.score.pushed !== null ? ` · pushed at ${pct(w.score.pushed)}` : "");
+      : `what ${pct(w.score.confidence)}` + (w.score.pushed !== undefined && w.score.pushed !== null ? ` · pushed at ${pct(w.score.pushed)}` : "");
     const kids = [head("Why"), dl([
-      [d.event.kind === "intel" ? "Rules" : "Kinds", rules.length ? rules : "", w.ruleset_hash ? `Rule set ${w.ruleset_hash}` : ""],
+      ["Rules", rules.length ? rules : "", w.ruleset_hash ? `Rule set ${w.ruleset_hash}` : ""],
       ["Matched", (w.matched || []).length ? [...chips(w.matched, "chip pi-word"), ...(w.rules_changed ? [el("span", "warn small", "rules changed")] : [])]
         : (w.phrases_hidden ? "rule phrases: admins" : ""),
         w.phrases_hidden ? "The rules' phrases are for admins (Settings > App > Console > Alerts)"
@@ -201,7 +240,7 @@ window.PrealertInfo = (() => {
   function place(d) {
     const p = d.place;
     const kids = [head("Place")];
-    if (!p.point) kids.push(none(p.empty));
+    if (p.empty) kids.push(none(p.empty));             // (a point may still show: the airport's or the aircraft's)
     const pt = p.point;
     const c = p.corrected;                            // a note's picked place (intel-notes.js): apart from the engine's
     kids.push(dl([
@@ -355,7 +394,7 @@ window.PrealertInfo = (() => {
     const kids = [head("Outcome")];
     const fb = (o.feedback || []).map((f) => `${f.verdict}${f.operator ? ` · ${f.operator}` : ""} · ${tm(f.at)}`);
     kids.push(dl([
-      ["Status", [STATUS[o.status] || o.status, o.by ? ` · ${o.by}` : "", o.at ? ` · ${tm(o.at)}` : ""].join("")],
+      ["Status", [(d.radio && d.radio.ended && d.radio.ended.words) || STATUS[o.status] || o.status, o.by ? ` · ${o.by}` : "", o.at ? ` · ${tm(o.at)}` : ""].join("")],
       ["Note", o.note || ""],
       ["Ack", o.acknowledged ? `${o.acknowledged.by || ""} · ${tm(o.acknowledged.at)}` : ""],
       ["Event", o.incident ? incLink(o.incident) : ""],
@@ -368,7 +407,7 @@ window.PrealertInfo = (() => {
         : o.pushed ? "pushed" : "", o.held && o.held.key ? [o.held.tip, o.held.detail].filter(Boolean).join("\n")
         : o.suppressed ? "Not pushed, and why" : ""],
       // the last push at ntfy: "sent 16:21:27" / "not sent: 429" (sizeup/intel/events.py delivery)
-      ["Delivery", o.pushed_at && window.IntelCard ? IntelCard.delivered(o, tm) : "",
+      ["Delivery", o.pushed_at && "delivery" in o && window.IntelCard ? IntelCard.delivered(o, tm) : "",
         o.delivery ? (o.delivery.ok ? `ntfy took it (HTTP ${o.delivery.status}${o.delivery.id ? `, message ${o.delivery.id}` : ""})`
           : `ntfy didn't take it: ${o.delivery.error || o.delivery.status}`) : "Queued: no answer from ntfy yet"],
       ["Votes", fb.join("; ")],
@@ -377,9 +416,9 @@ window.PrealertInfo = (() => {
     ]));
     return kids;
   }
-  const BUILD = { "pi-why": why, "pi-trigger": trigger, "pi-around": around, "pi-site": site, "pi-place": place,
+  const BUILD = { "pi-after": after, "pi-why": why, "pi-trigger": trigger, "pi-around": around, "pi-site": site, "pi-place": place,
                   "pi-now": now, "pi-outcome": outcome, "pi-aircraft": aircraftSec };
-  const DATA = { "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => [d.before_after, d.siblings],
+  const DATA = { "pi-after": (d) => d.radio && [d.radio.items, d.radio.following, d.radio.moved, d.radio.ended], "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => [d.before_after, d.siblings],
                  "pi-site": (d) => d.site_history, "pi-place": (d) => d.place,
                  "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome,
                  "pi-aircraft": (d) => [d.aircraft, st.air && st.air.state] };
@@ -389,15 +428,17 @@ window.PrealertInfo = (() => {
     if (!d || !d.event) return;
     st.data = d;
     show($("#pi-error"), false);
+    follow(d);
+    if (window.IntelNotes && d.event.kind === "airport") IntelNotes.mount($("#pi-notes"), d.intel_id || null);
     const s = d.summary;
     setTextIf($("#pi-title"), s.title || "");
-    const csig = JSON.stringify([s.level, s.source_name, s.at, d.outcome.status, s.drill]);
+    const csig = JSON.stringify([s.level, s.source_name, s.at, d.outcome.status, s.drill, d.radio && d.radio.ended]);
     const cbox = $("#pi-chips");
     if (cbox._sig !== csig) {
       cbox._sig = csig;
       const lv = el("span", `chip pi-level ${s.level || ""}`, s.level || "");
       lv.title = "The pre-alert's level";
-      cbox.replaceChildren(...[s.drill ? el("span", "chip", "DRILL") : null, lv, el("span", "chip", STATUS[d.outcome.status] || d.outcome.status),
+      cbox.replaceChildren(...[s.drill ? el("span", "chip", "DRILL") : null, d.event.kind === "airport" ? el("span", "chip", "airport") : null, lv, el("span", "chip", (d.radio && d.radio.ended && d.radio.ended.words) || STATUS[d.outcome.status] || d.outcome.status),
         el("span", "dim small", `${s.source_name || ""} · ${tm(s.at)}${s.count > 1 ? ` · ${s.count} tx` : ""}`)].filter(Boolean));
     }
     const gen = $("#pi-gen");
