@@ -289,23 +289,45 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <div class="be-col">
             <aside id="be-side" class="be-side" aria-live="polite"></aside>
             <div id="si-more" class="si-more" hidden>
-              <section class="si-sec" aria-label="Notes">
+              <section id="si-crit" class="si-sec" aria-label="Critical" hidden>
+                <div class="si-head"><h3>Critical</h3><span class="spacer"></span></div>
+                <ol id="si-crit-notes" class="si-list"></ol>
+                <ol id="si-crit-points" class="pp-list"></ol>
+              </section>
+              <section id="si-notices-sec" class="si-sec" aria-label="Notices at this address" hidden>
+                <div id="si-notices"></div>
+              </section>
+              <section id="si-notes-sec" class="si-sec" aria-label="Notes" hidden>
                 <div class="si-head"><h3>Notes</h3><span id="si-note-n" class="dim small"></span><span class="spacer"></span>
                   <button id="si-note-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Note</button></div>
                 <div id="si-note-form" hidden></div>
+                <ol id="si-haz-rows" class="pp-list"></ol>
                 <ol id="si-note-rows" class="si-list"></ol>
               </section>
-              <section class="si-sec" aria-label="Pre-plan">
+              <section id="si-pp-sec" class="si-sec" aria-label="Pre-plan" hidden>
                 <div class="si-head"><h3>Pre-plan</h3><span id="si-pp-n" class="dim small"></span><span class="spacer"></span>
                   <button id="sv-pp-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Point</button></div>
                 <div id="sv-pp-form" class="pp-formhost" hidden></div>
                 <ol id="sv-pp-rows" class="pp-list"></ol>
               </section>
-              <section class="si-sec" aria-label="Documents">
+              <section id="si-doc-sec" class="si-sec" aria-label="Documents" hidden>
                 <div class="si-head"><h3>Documents</h3><span id="si-doc-n" class="dim small"></span><span class="spacer"></span>
                   <button id="sv-doc-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Document</button></div>
-                <div id="sv-pp-docs-form" class="pp-formhost" hidden></div>
                 <div id="sv-pp-docs" class="pp-box"></div>
+              </section>
+                  <div id="sv-pp-docs-form" class="pp-formhost" hidden></div>
+              <section id="si-photo-sec" class="si-sec" aria-label="Photos" hidden>
+                <div class="si-head"><h3>Photos</h3><span id="si-photo-n" class="dim small"></span><span class="spacer"></span>
+                  <button id="sv-photo-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Photo</button></div>
+                <ol id="sv-photo-rows" class="pp-list"></ol>
+              </section>
+              <section id="si-building-sec" class="si-sec" aria-label="Building" hidden>
+                <div id="si-building"></div>
+                <div id="si-county"></div>
+              </section>
+              <section id="si-here-sec" class="si-sec" aria-label="History here" hidden>
+                <div class="si-head"><h3>History here</h3><span class="spacer"></span></div>
+                <div id="si-here"></div>
               </section>
             </div>
           </div>
@@ -491,6 +513,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
         <!-- premise notes at this building (#403, addr-history.js): ranked, each to acknowledge; open calls get them in the
              state push, so they show as soon as the address is set or changed -->
+        <ol id="d-haz" class="pp-list premise" hidden aria-label="Hazards on the map"></ol>
         <div id="d-premise" class="premise" hidden aria-label="Site notes" aria-live="polite"></div>
         <div id="d-premise-form" hidden></div>
 
@@ -587,6 +610,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <!-- site documents at this building (#459, preplan-docs.js): "Documents (3)", the plan's floors, opacity; + Document -->
           <div id="d-docs-form" class="pp-formhost" hidden></div>
           <div id="d-docs" class="pp-box" hidden aria-label="Documents"></div>
+          <div id="d-building" class="pp-box" hidden aria-label="Building"></div>
           <!-- the nearest hydrants (#799, hydrants.js): "9001 · A 1200 gpm · 40 m", out-of-service ones called out -->
           <div id="d-hydrants" class="pp-box" hidden aria-label="Nearest hydrants"></div>
           <div id="d-cams" class="ml-cams" hidden aria-label="Cameras"></div>

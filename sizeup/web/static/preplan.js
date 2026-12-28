@@ -371,17 +371,23 @@ window.Preplan = (() => {
     renderList(inc);
     for (const m of maps) if (m.isCall()) m.sync();
   }
+  // a hazard is listed under Notes, however it was added (#1478)
+  function hazardRow(r) {
+    r.querySelector(".pp-go").append(el("span", "dim small", "on the map"));
+    return r;
+  }
   function renderList(inc) {
     const box = $("#d-preplan");
     if (!box) return;
     const pts = pointsOf(inc);
     const located = !!(inc.bldg_key || inc.lat != null);
     const sig = JSON.stringify([inc.id, pts, st.readonly, located]);
-    show(box, pts.length > 0 || (!st.readonly && located));
+    const rest = pts.filter((p) => p.kind !== "hazard");
+    show(box, rest.length > 0 || (!st.readonly && located));
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     const head = el("div", "pp-head");
-    head.append(el("span", "pp-title", "Pre-plan"), el("span", "dim small", pts.length ? String(pts.length) : ""), el("span", "spacer"));
+    head.append(el("span", "pp-title", "Pre-plan"), el("span", "dim small", rest.length ? String(rest.length) : ""), el("span", "spacer"));
     if (!st.readonly && located) {
       const add = el("button", "sm quiet", "+ Point");
       add.type = "button";
@@ -393,8 +399,13 @@ window.Preplan = (() => {
       head.append(add);
     }
     const list = el("ol", "pp-list");
-    for (const p of pts) list.append(row(p, () => callMap(), $("#d-preplan-form"), st.readonly));
+    for (const p of rest) list.append(row(p, () => callMap(), $("#d-preplan-form"), st.readonly));
     box.replaceChildren(head, list);
+    const haz = $("#d-haz");
+    if (haz) {
+      haz.replaceChildren(...pts.filter((p) => p.kind === "hazard").map((p) => hazardRow(row(p, () => callMap(), $("#d-preplan-form"), st.readonly))));
+      show(haz, haz.childElementCount > 0);
+    }
   }
   function row(p, mapOf, host, readonly, open) {       // open: a click does this too (Site information's list)
     const li = el("li", "pp-row" + (p.nearby ? " near" : ""));
@@ -408,6 +419,7 @@ window.Preplan = (() => {
       if (open) open();
     });
     li.append(go);
+    if (p.at_address && window.AddrHistory) li.append(AddrHistory.atAddress(p));
     if (p.nearby) {
       const n = el("span", "chip pp-near", "nearby");
       n.title = `${p.addr_label || "No building"}: within 20 m (this call or that point has no exact address)`;
@@ -662,15 +674,19 @@ window.Preplan = (() => {
     const s = st.search;
     if (!s) return;
     const d = s.data, pts = (d && d.points) || [];
-    setText($("#si-pp-n"), pts.length ? String(pts.length) : "");
     const body = $("#sv-pp-rows");
-    if (!d) body.replaceChildren(el("li", "empty", s.err || "Loading"));
-    else if (!pts.length) body.replaceChildren(el("li", "empty", "None"));
-    else body.replaceChildren(...pts.map((p) => {
+    const one = (p) => {
       const r = row({ ...p, nearby: false }, () => s.pm, $("#sv-pp-form"), !canDo("dispatch"));
       if (!s.where && p.addr_label) r.append(el("span", "dim small", p.addr_label));
       return r;
-    }));
+    };
+    // the page's order (#1478): Critical, then hazards with the notes, then the rest
+    const critical = pts.filter((p) => p.priority === 1), hazards = pts.filter((p) => p.priority !== 1 && p.kind === "hazard");
+    $("#si-crit-points").replaceChildren(...critical.map(one));
+    $("#si-haz-rows").replaceChildren(...hazards.map((p) => hazardRow(one(p))));
+    if (!d) body.replaceChildren(el("li", "empty", s.err || "Loading"));
+    else body.replaceChildren(...pts.filter((p) => !critical.includes(p) && !hazards.includes(p)).map(one));
+    if (window.SiteInfo) SiteInfo.layout();
     const pm = searchMap();
     if (!pm || (pm.listed && !s.where)) return;          // (the list's points are on the map)
     pm.listed = false;

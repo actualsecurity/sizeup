@@ -45,6 +45,7 @@ window.AddrHistory = (() => {
     if (inc.id !== st.iid) {
       st.iid = inc.id;
       st.here = null;
+      st.site = null;
       st.allNotes = false;
       closeForm($("#d-premise-form"));
     }
@@ -56,11 +57,13 @@ window.AddrHistory = (() => {
     }
     renderNotes(inc);
     renderHere(inc);
+    renderBuilding();
     show($("#note-premise"), !st.readonly && located(inc));
   }
 
   async function load(iid) {
     const seq = ++st.seq;
+    loadBuilding(iid, seq);
     try {
       const h = await api("GET", `/api/cad/incident/${iid}/here`);
       if (seq !== st.seq || st.iid !== iid) return;
@@ -75,6 +78,56 @@ window.AddrHistory = (() => {
     st.sig = "";
     if (st.inc) card(st.inc, { readonly: st.readonly });
   }
+
+  // ---- the building: what we recorded and what the county has, here and on Site information's page (#1478) ------------
+  async function loadBuilding(iid, seq) {
+    try {
+      const got = await api("GET", `/api/cad/site?incident=${iid}`);
+      if (seq !== st.seq || st.iid !== iid) return;
+      st.site = got;
+      renderBuilding();
+    } catch (_) { /* History here says when the hub can't be read */ }
+  }
+  // our name, floors, height and notes, as [name, value]; own: {name, floors, height_ft, notes}
+  function ownRows(own) {
+    const o = own || {};
+    return [["Name", o.name], ["Floors", o.floors != null ? String(o.floors) : ""],
+            ["Height", o.height_ft != null ? `${o.height_ft} ft` : ""], ["Notes", o.notes]].filter((r) => r[1]);
+  }
+  function countyRows(c) {
+    if (!c) return [];
+    return [["Height", c.height_ft ? `${Math.round(c.height_ft)} ft${c.height_as_of ? ` (measured ${c.height_as_of})` : ""}` : ""],
+            ["Use", c.use_code], ["Style", c.style], ["Built", c.year_built ? String(c.year_built) : ""],
+            ["Living area", c.living_area_sqft ? `${c.living_area_sqft.toLocaleString("en-US")} sq ft (whole lot)` : ""],
+            ["Heat", [c.fuel, c.heat].filter(Boolean).join(" · ")], ["Tax record", c.record_as_of]].filter((r) => r[1]);
+  }
+  function facts(rows) {
+    const dl = el("dl", "be-facts");
+    for (const [k, v] of rows) dl.append(el("dt", "", k), el("dd", "", v));
+    return dl;
+  }
+  // the county's record under its own heading; [] with none
+  function county(c) {
+    const rows = countyRows(c);
+    if (!rows.length) return [];
+    const out = [el("div", "dim small", "County record")];
+    if (!c.at_point) out.push(el("div", "small warn", "Nearest building. May not be this address."));
+    return [...out, facts(rows)];
+  }
+  function renderBuilding() {
+    const box = $("#d-building");
+    if (!box) return;
+    const own = ownRows(st.site && st.site.own), theirs = county(st.site && st.site.county);
+    show(box, own.length + theirs.length > 0);
+    const sig = JSON.stringify([st.iid, st.site && [st.site.own, st.site.county]]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const head = el("div", "pp-head");
+    head.append(el("span", "pp-title", "Building"));
+    box.replaceChildren(head, ...(own.length ? [facts(own)] : []), ...theirs);
+  }
+  // a note or a point filed under another of the building's addresses says which
+  const atAddress = (x) => (x && x.at_address ? el("span", "dim small", `At ${x.at_address}`) : "");
 
   // ---- premise notes on the card ------------------------------------------------------------------------------------
   // An open call's notes come in the push (what everyone may see, live); History here's add any of a category kept to
@@ -103,8 +156,9 @@ window.AddrHistory = (() => {
     }
     box.replaceChildren(...rows);
   }
-  function noteRow(n, inc) {
-    const row = el("div", `pn p${n.priority}` + (n.ack ? " seen" : ""));
+  // inc: the call it is shown on; page: Site information's building page instead ({host: its form's, done})
+  function noteRow(n, inc, page) {
+    const row = el(page ? "li" : "div", `pn p${n.priority}` + (n.ack ? " seen" : "") + (page ? " si-row" : ""));
     const cat = el("span", `chip pn-cat ${n.category}`, title(n.category));
     const text = el("span", "pn-text", n.text);
     const meta = [n.priority === 1 ? "High" : "", `${n.author_name || who(n.updated_by) || "?"} ${day(n.updated_at)}`].filter(Boolean).join(" · ");
@@ -117,8 +171,17 @@ window.AddrHistory = (() => {
       w.title = "A note on another address within 20 m (this call or that note has no exact address)";
       row.append(w);
     }
-    row.append(text, m);
+    row.append(text, m, atAddress(n));
     if (n.review_due) row.append(el("span", "chip pn-due", "Review due"));
+    if (page) {
+      if (!n.active) row.append(el("span", "chip", "Expired"));
+      if (canDo("dispatch")) row.append(UI.menu.button(`${title(n.category)}: ${n.label}`, () => [
+        { label: "Edit", run: () => noteForm(page.host, { note: n }, page.done) },
+        n.active ? { label: "Expire", hint: "no longer shown", run: () => expire(n, page.done) }
+          : { label: "Restore", run: () => restore(n, page.done) },
+      ], { key: `svn:${n.id}` }));
+      return row;
+    }
     if (n.ack) {
       const a = el("span", "pn-acked dim small", `✓ ${n.ack.by || "Seen"} ${fmtTime(n.ack.at)}`);
       a.title = "Acknowledged on this call";
@@ -140,6 +203,12 @@ window.AddrHistory = (() => {
     try {
       await api("POST", `/api/cad/premise/${n.id}/ack`, { incident_id: inc.id, operator: operator() });
       if (!Array.isArray(inc.premise)) reload();             // a closed call's: no push carries it
+    } catch (e) { UI.toast(e.message, "err"); }
+  }
+  async function restore(n, done) {
+    try {
+      await api("POST", `/api/cad/premise/${n.id}`, { action: "restore", operator: operator() });
+      if (done) done();
     } catch (e) { UI.toast(e.message, "err"); }
   }
   async function expire(n, done) {
@@ -179,6 +248,10 @@ window.AddrHistory = (() => {
       body.replaceChildren(el("div", "dim small", h && h.error ? `Not loaded: ${h.error}` : h ? "No other calls here" : "Loading"));
       return;
     }
+    body.replaceChildren(...hereNodes(h));
+  }
+  // the last calls at a building, the year by type and the false alarms: the call's and Site information's page
+  function hereNodes(h) {
     const list = el("ol", "here-list");
     for (const r of h.recent) {
       const li = el("li");
@@ -208,7 +281,7 @@ window.AddrHistory = (() => {
       f.append(el("span", "", `False alarms 12 mo: ${h.false_alarms.n}`), el("span", "dim", ` · ${h.false_alarms.calls.map((x) => day(x.created_at)).join(", ")}`));
       parts.push(f);
     }
-    body.replaceChildren(...parts);
+    return parts;
   }
 
   // ---- the note form ------------------------------------------------------------------------------------------------
@@ -407,5 +480,5 @@ window.AddrHistory = (() => {
   $("#d-here-note").addEventListener("click", () => forIncident(""));
   $("#note-premise").addEventListener("click", () => forIncident($("#note-text").value.trim()));
 
-  return { card, noteForm, expire, CATS, PRIO, title, day, isoDay, peek, peekClose, peekHref };
+  return { card, noteForm, noteRow, expire, restore, atAddress, hereNodes, ownRows, county, facts, CATS, PRIO, title, day, isoDay, peek, peekClose, peekHref };
 })();

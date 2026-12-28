@@ -728,6 +728,7 @@
   .be-side, .si-more, .si-sec, .si-body { display: flex; flex-direction: column; gap: var(--s-2); min-inline-size: 0; }
   .be-side > * { flex: none; }
   .si-more { gap: var(--s-3); }
+  .si-sec[hidden] { display: none; }
   .si-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); padding-block-start: var(--s-2);
     border-block-start: var(--bw) solid var(--line); }
   .si-head h3 { font-size: var(--fs-md, var(--fs-sm)); color: var(--text); }

@@ -128,8 +128,8 @@ def test_search_opens_the_buildings_page_by_its_name_with_the_photo(browser, nam
     pg.wait_for_selector(f"#be-side .be-row >> text={NAME}")          # typing: listed
     pg.press("#sv-where", "Enter")
     pg.wait_for_selector("#si-more", state="visible")
-    pg.wait_for_selector("#sv-pp-docs .pp-row >> text=Front of the house")
-    pg.wait_for_function("() => { const i = document.querySelector('#sv-pp-docs .pp-row img'); return !!i && i.naturalWidth > 0; }")
+    pg.wait_for_selector("#sv-photo-rows .pp-row >> text=Front of the house")
+    pg.wait_for_function("() => { const i = document.querySelector('#sv-photo-rows .pp-row img'); return !!i && i.naturalWidth > 0; }")
     assert "104-106 Example Ave" in pg.inner_text("#be-side")
     shot(pg, "60-by-name")
 

@@ -114,6 +114,8 @@ GET  /api/cad/preplan/docs?incident=<id> | where=<address> | all=1 (admins)
 GET  /api/cad/preplan/docs/<id>           {doc, footprint}: one, and its building's county footprint (the align tool)
 GET  /api/cad/preplan/docs/<id>/file | /plan (?dl=1)
 GET  /api/cad/preplan/docs/<id>/thumb     a picture, small (a JPEG), for the lists; who may see the document
+GET  /api/cad/site?incident=<id> | where= a building's own record, the county's, its notices and, by where, its earlier
+                                          calls (sizeup/cad/sitepage.py)
                                           the file, or a floor plan's picture, streamed by the hub from the store (no
                                           links to it): nosniff, Content-Disposition, no-store, a CSP; 503 when busy;
                                           in the person's activity ("Opened site doc 12")
@@ -526,7 +528,7 @@ from urllib.parse import parse_qs, unquote
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
-from sizeup.cad import airport, driverlists, profiles
+from sizeup.cad import airport, driverlists, profiles, sitepage
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
@@ -1830,6 +1832,8 @@ class CadApi:
                 return self._search(parse_qs(query), who, csv=path.endswith(".csv"))
             if m := BUILDING.fullmatch(path):
                 return self._buildings_get(m.group(1), parse_qs(query), who)
+            if path == "/api/cad/site":
+                return _json(200, sitepage.read(self.cad, parse_qs(query)))
             if path == "/api/cad/premise":
                 return _json(200, self.cad.premise.listing(parse_qs(query), self._may(who)))
             if path in ("/api/cad/preplan", "/api/cad/preplan/where", "/api/cad/preplan.csv"):
