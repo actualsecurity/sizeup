@@ -142,9 +142,10 @@ COLUMNS = (("repeat_at", "REAL"), ("pushed", "INTEGER"), ("push_note", "TEXT NOT
 # to raise, today) are left off (held = 0); they can still be cleared from their Radio row.
 HELD_MAX = 100                             # the newest this many on the screens
 # The screens' open list and notices (state). Never left out: a mayday (any alarm phrase but "emergency traffic" alone),
-# the emergency button, an aircraft emergency. The rest (those, and drills) fill what room is left, the newest; "more"
-# says how many are not listed.
+# the emergency button, an aircraft emergency. The rest (those, and drills) fill what room is left, the newest, and the
+# newest REST_MIN of them always; "more" says how many are not listed.
 OPEN_MAX = 20
+REST_MIN = 3
 NOTICE_MAX = RECENT_MAX = 10
 UNACKED = "a.ack_at IS NULL AND a.level = 'alarm'"
 NEVER_LEFT_OUT = """a.drill = 0 AND (a.emergency = 1 OR a.source = 'adsb' OR a.keywords NOT IN ('[]', '["emergency traffic"]'))"""
@@ -2045,7 +2046,7 @@ class Alarms:
     def _open(self, limit: int = OPEN_MAX) -> tuple[list[dict], int]:
         """(the unacknowledged alarms listed, how many are not): NEVER_LEFT_OUT all of them, the newest of the rest."""
         rows = self._rows(f"{UNACKED} AND {NEVER_LEFT_OUT}", (), -1)
-        rows += self._rows(f"{UNACKED} AND NOT ({NEVER_LEFT_OUT})", (), max(0, limit - len(rows)), "a.at DESC, a.id DESC")
+        rows += self._rows(f"{UNACKED} AND NOT ({NEVER_LEFT_OUT})", (), max(REST_MIN, limit - len(rows)), "a.at DESC, a.id DESC")
         total = self.store.one(f"SELECT COUNT(*) AS n FROM alarms a WHERE {UNACKED}")["n"]
         return sorted(rows, key=lambda a: (a["at"], a["id"])), max(0, total - len(rows))
 

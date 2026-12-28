@@ -47,9 +47,9 @@ def test_a_mayday_a_button_and_an_aircraft_are_never_left_out(tmp_path):
     squawk = cad.alarms.on_aircraft({"hex": "abc123", "code": "7700", "meaning": "emergency", "at": time.time() - 900})
     first = button(cad)
     maydays = [mayday(cad, i) for i in range(22)]
-    later = [small(cad, i, at=time.time() - 5 + i / 100) for i in range(3)]
+    later = [small(cad, i, at=time.time() - 5 + i / 100) for i in range(5)]
     st = cad.alarms.state()
-    assert set(ids(st["open"])) == {squawk, first, *maydays} and st["more"] == len(later)
+    assert set(ids(st["open"])) == {squawk, first, *maydays, *later[-3:]} and st["more"] == 2   # the newest few of the rest too
 
 
 def test_a_drill_never_takes_a_place_from_a_real_alarm(tmp_path):
@@ -95,4 +95,23 @@ def test_the_console_shows_and_sounds_a_new_alarm_with_the_list_full(site, brows
     pg.wait_for_function("document.querySelectorAll('.alarm-card').length === 28", timeout=15000)
     site.cad.alarm_ack(newest, {"operator": "JD"})
     pg.wait_for_function("document.querySelectorAll('.alarm-card').length === 27", timeout=15000)
+    assert pg.errors == []
+
+
+def test_older_notices_coming_into_the_list_are_not_announced_as_new(site, browser):  # noqa: F811
+    def notice(i, at):
+        return site.cad.alarms.on_traffic(tx(f"tg-{i}", emergency=True, source="WCPD Ch 1", talkgroup=383,
+                                             radio_id=str(900 + i), at=at))["id"]
+    got = [notice(i, time.time() - 100 + i) for i in range(13)]
+    pg = siren_console(browser, site)
+    pg.wait_for_function("document.querySelector('.alarm-more')", timeout=15000)
+    pg.evaluate("() => { window.__said = []; const t = UI.toast; UI.toast = (m, ...r) => { window.__said.push(m); return t(m, ...r); }; }")
+    said = "() => window.__said.filter((m) => m.startsWith('Emergency button')).length"
+    site.cad.alarm_ack(got[-1], {"operator": "JD"})                         # room for an older one
+    pg.wait_for_function("document.querySelector('.alarm-more').textContent === '2 more'", timeout=15000)
+    pg.click(".alarm-more")
+    pg.wait_for_function("document.querySelector('.alarm-more') === null", timeout=15000)
+    assert pg.evaluate(said) == 0
+    notice(50, time.time())
+    pg.wait_for_function(f"({said})() === 1", timeout=15000)                # a new one is
     assert pg.errors == []

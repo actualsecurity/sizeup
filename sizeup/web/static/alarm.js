@@ -23,7 +23,7 @@
 "use strict";
 
 window.Alarm = (() => {
-  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], more: 0, noticesMore: 0, all: null, allSig: "", gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
+  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], top: 0, more: 0, noticesMore: 0, all: null, allSig: "", gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
                busy: new Set(), playing: null, audio: null, overlay: null, strip: null, pill: null };
 
   function mk(tag, cls, text) {
@@ -606,10 +606,12 @@ window.Alarm = (() => {
       }
       st.acked.add(a.id);
     }
+    // new = later than any seen: "N more", or room made by an acknowledgement, lists older ones
     for (const a of st.notices) {
-      if (st.seen && !st.seen.has(a.id)) UI.toast(`Emergency button: ${a.who} on ${ch(a)}`, "alert", "Not ours · notice");
+      if (st.seen && a.id > st.top) UI.toast(`Emergency button: ${a.who} on ${ch(a)}`, "alert", "Not ours · notice");
     }
     st.seen = new Set([...open, ...st.notices, ...(s.recent || [])].map((a) => a.id));
+    st.top = Math.max(st.top, ...st.seen);
     draw();
     sound();
   }
