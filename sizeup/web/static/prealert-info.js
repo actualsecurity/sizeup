@@ -317,7 +317,7 @@ window.PrealertInfo = (() => {
       kids.push(h);
       for (const x of ac.items) {
         const parts = [x.callsign || x.spoken || "aircraft", x.type || x.model, typeof x.alt === "number" ? `${x.alt.toLocaleString()} ft` : x.alt,
-          x.dist !== undefined && x.dist !== null ? `${x.dist} NM` : "", x.phase, x.pos_at ? `fix ${tm(x.pos_at)}` : (x.hex ? "" : "heard, not on ADS-B")];
+          x.dist !== undefined && x.dist !== null ? `${x.dist} NM` : "", x.phase, x.found === "pick" ? "picked" : x.found ? x.status : "", x.pos_at ? `fix ${tm(x.pos_at)}` : (x.hex ? "" : "heard, not on ADS-B")];
         kids.push(el("div", "pi-acft small", parts.filter(Boolean).join(" · ")));
       }
     } else if (d.event.kind === "airport") kids.push(none(ac.empty));

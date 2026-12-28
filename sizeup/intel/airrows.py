@@ -85,6 +85,8 @@ def aircraft_of(a: dict) -> dict:
     if not x:
         return {}
     out = {k: v for k, v in x.items() if k in SHOWN and v is not None}
+    if x.get("found"):                      # (#1463: found for a 60 Control alert: its line says "Probable aircraft")
+        out["found"] = x["found"]
     if x.get("lat") is not None and "fix" not in out:
         out["fix"] = {k: v for k, v in (("lat", x.get("lat")), ("lon", x.get("lon")), ("alt", x.get("alt")),
                                         ("gs", x.get("gs")), ("trk", x.get("trk")), ("at", x.get("pos_at"))) if v is not None}

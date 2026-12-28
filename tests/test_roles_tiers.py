@@ -93,6 +93,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/unit/3/station", {}, "app"),
     ("/api/cad/prealert/3/dismiss", {}, "dispatch"),
     ("/api/cad/airport-alert/3/accept", {}, "dispatch"),
+    ("/api/cad/airport-alert/3/aircraft", {"hex": "a00002"}, "dispatch"),
     ("/api/cad/hint/3/accept", {}, "dispatch"),
     ("/api/cad/oos-notice/3/service", {}, "dispatch"),
     ("/api/cad/notice/3/acknowledge", {}, "active"),

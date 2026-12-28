@@ -1934,6 +1934,84 @@ shares as before); one found apart from its rig stops feeding it and is asked, a
 
 ---
 
+#### Responding, worked out from the signs (#1482)
+
+Two questions, apart. **Behind `rig_signs`** (needs `rig_follow`), off by default.
+
+**Is the rig responding?** The app is never required: heard saying so, the county's time or a dispatcher, as today. None
+of those uses a phone's place without the person's part below.
+
+**Whose phone is the rig?** All three, for a unit already on the call (one only assumed doesn't count):
+
+1. the person's newest pick on the call (to the station with this rig), or their own tied rig and "to the station";
+2. their phone was at that firehouse, also if already there before the call, and then left it;
+3. the rig's radio: heard responding (today's `left_with_it` window stands), or **any transmission at about the moment
+   the phone left**, whatever was said.
+
+All three also make the rig responding, when nothing else has. A tap alone gives neither responding nor a place. A phone
+leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
+it replaces nothing: it only settles which phone gives the place and which stands by, as above.
+
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
+is the rig its place is used for this rule alone: not on any map, not as the rig's, and a tied person is never listed
+among people on the way. It is kept as every other place is (memory only, never written).
+
+**At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
+accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
+only, never served); or automatic duty already having them there (10.3, never anything typed).
+
+**About the moment.** The departure is the first fix away (more than 250 m, later than the wheels moving). A
+transmission counts when it starts from 90 s before the last fix near the firehouse (taken at most 2 minutes before the
+departure; else before the departure itself) to 30 s after the departure (first guesses). A departure counts at most 15
+minutes after the rig was put on the call, and not more than 3 minutes after its en route time. With no fix near the
+firehouse for 2 minutes before it, it counts only if the first fix away is within 1 km of the firehouse and the next is
+farther out: a phone found far off may be coming in. A transmission minutes later (on location) does not count.
+**Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
+transmission that would count, is not the rig by the radio. One there from its first fix is.
+
+**Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none; arriving is
+about the firehouse, so a rig picked afterwards that is kept there counts from the same arrival. "From away"
+is two fixes away in a row, or one over 500 m off.
+
+**A yes given before the rig is out** counts only if the rig goes out within 15 minutes of the phone leaving; later
+they are asked again.
+
+**Known limit:** with no en route time anywhere, a rig that keys up before a person reaches the firehouse and again from
+the road as they leave makes them look to be on it.
+
+**The transmission** is one logged to the unit (any radio the website gives it) on a county fire talkgroup or a
+fireground channel, not a dispatcher's and not a page, in a radio call **the rig opened** (`turn` 0, or none). The unit
+named only on a later part of another's call does not count: the log can put a rig's ID on another's voice.
+
+**The status** goes through automation: source `rig`, "App and radio HH:MM", forward only, never over a newer status a
+person set, out of service refused, only on a tracked call, one click to undo. The en route time, if the unit has none,
+is the departure. While **PCFD dispatching** it is a suggestion for the dispatcher. **Not in the rig** takes back the
+place and undoes that step.
+
+**"In <rig>?"** (`ask: true`, from 30 s after leaving, the time a transmission takes to reach the log), on the screen and as the app's own notification, when the pick (or own rig) stands, the
+rig isn't responding by any way, and either the phone left with no clean transmission, or it was never seen at the
+firehouse but is moving away from near it (first fix within 1 km, the next at least 100 m farther) after the rig keyed
+up. **A yes is kept and used only once the rig is responding**: it sets no status and gives no place before that. A phone
+coming from somewhere else is not asked and never becomes the rig. A phone away from the firehouse that isn't the rig is
+never told it will be shown once it leaves.
+
+**Apart from "Responding with the rig"** (#1401): that tap stays as it is, with its own rules above.
+
+**"Not in the rig"** takes back the responding their own phone gave (when the last rider says no, whoever's it was),
+not while another phone is in the rig, and not once the county's report has an en route time for the unit or the radio
+has heard it responding; it marks nothing a person's, so the county and the radio go on. A status that failed to write
+is tried again for 3 minutes, and not after their "no".
+
+**Records** which signs there were and the seconds between the departure and the transmission, never a place, so the
+limits can be set from real calls.
+
+**Cost.** One read of the radio log by time (16 minutes of rows) for a call, at most every 2 s, and only when a phone with
+a pick of a rig on it has left a firehouse or is moving near one. A phone at the firehouse, or nobody with a pick: none.
+
+**The app** (optional for older ones): sends its last known fix when sharing starts; says "Are you in <rig>?" where it
+now says "once you leave the firehouse"; raises the notification.
+
+
 ## 7. OpenAPI
 
 **Where the specs live (proposed).** Hand-written OpenAPI 3.1 YAML, one file per domain, at the repo root so the app
