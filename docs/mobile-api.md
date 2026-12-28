@@ -2947,7 +2947,7 @@ and this is where who is there for it shows. It never changes the status. From R
 as in every other status and out of service. A rig somebody is in (`in_rig`, or "Responding with the rig", #1401) has
 left with them, whatever its status says yet. A **returning** one has none until it is back: in a free status other
 than the in-quarters one, cleared off a call less than an hour before (as long as
-[6.1](#61-rig-location-from-a-phone-1285) follows a way back).
+[6.1](#61-rig-location-from-a-phone-1285) follows a way back), one dispatched again meanwhile included.
 
 **The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
@@ -2983,11 +2983,13 @@ coming" never takes the place of an answer to another call):
   already says: on duty at the rig's firehouse stays `manned`.
 - **`coming` ends with nobody there** when they cancel ("not coming", withdrawn) or change to "to the scene", when the
   call closes, or when the answer itself runs out, as answers do (2 h after the later of the tap and the ETA). Then
-  the rig is back to what duty says. "Not in the rig" (6.2) cancels the pick. Location that stops arriving ends
-  nothing by itself: that person is then like one who never shared it.
+  the rig is back to what duty says. "Not in the rig" (6.1 or 6.2) cancels the pick, and whoever said it does not
+  count for that unit in any way until their next answer or change of duty (an automatic one's too). A station answer
+  is left out a day after the tap; "to the scene" stands as long as the call is open. Location that stops arriving
+  ends nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or
-  by duty at that firehouse. **Never by time:** an ETA passing changes nothing. "Arrived" that names no firehouse
-  (none was said before it either) counts for nothing until they say more: they may be at the scene.
+  by duty at that firehouse. **Never by time:** an ETA passing changes nothing. "Arrived" that follows neither "to the
+  station" nor a firehouse counts for nothing until they say more: they may be at the scene.
 - **A pick by someone who does not drive that rig** (an officer) still counts for that rig, and for nothing else
   meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
   state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
@@ -3011,7 +3013,7 @@ coming" never takes the place of an answer to another call):
 - **`crew`:** others on duty at the firehouses where those in `by` are (with nobody in `by`, at the rig's own);
   somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
   those who drive it, in the area (10.4) and not on duty. Somebody shown as coming is in neither `area` nor
-  `could_be`.
+  `could_be`, and nor is somebody an answer has put at a firehouse in `area`.
 
 **Names.** Everyone signed in already sees who is coming to a call, with the time and ETA, and who is on duty, so those
 names stand here too.

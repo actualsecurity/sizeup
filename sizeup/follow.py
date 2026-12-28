@@ -509,6 +509,7 @@ class Follow:
                         writes.append(("UPDATE responder_follow SET doc = ? WHERE person = ? AND device = ?",
                                        (json.dumps(m), person, device_id)))
                 self._write(*writes)
+                if kept := getattr(self.cad, "manning", None): kept.not_in(person, st.unit["name"])  # noqa: E701
                 self._drop(lambda who: who[0] == person)
                 return
             self._write(*(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",

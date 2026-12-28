@@ -21,7 +21,7 @@ from tests.test_api_v1_rigs import fits
 from tests.test_follow import AVA, P1
 from tests.test_follow import Hub as FollowHub
 from tests.test_responders import Blob, _two_cards
-from tests.test_rig_location import CALL, add, call, make, person, uid
+from tests.test_rig_location import CALL, RIG, TAB, add, call, make, person, uid
 
 HQ = "PCFD Headquarters"
 
@@ -209,8 +209,11 @@ def test_the_reads_one_look_takes_with_60_people_and_20_answers(hub):
 
 
 def states(hub, kept=None):
-    hub.clock.t += 2
-    (kept or hub.kept).turn()
+    for _ in range(2):                                          # (an old area copy is read on a thread of its own)
+        hub.clock.t += 2
+        (kept or hub.kept).turn()
+        if (kept or hub.kept)._reader is not None:
+            (kept or hub.kept)._reader.join(5)
     names = {str(u["id"]): u["name"] for u in hub.cad.store.units()}
     return {names[k]: v["state"] for k, v in (kept or hub.kept).current().items()}
 
@@ -274,7 +277,7 @@ def test_a_returning_rig_shows_nothing_for_an_hour_and_one_that_never_set_out_is
             hub.clock.t += 60
         hub.cad.unit_status(e60, {"status": "AV"})
         assert hub.cad.store.unit(e60)["status"] != home
-        assert states(hub) == ({} if set_out else {"E60": "manned"}), set_out
+        assert states(hub) == {}, set_out                      # cleared within the hour, whether or not it set out
         hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
     hub.clock.t += 3600
     assert states(hub) == {"E60": "manned"}
@@ -383,3 +386,109 @@ def test_with_real_company_rigs(hub):
     assert states(hub) == {"E60": "manned", "E61": "could_be"}
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OS", "note": "x", "operator": "x"})
     assert states(hub) == {"E61": "manned"}
+
+
+# -- after the second look ------------------------------------------------------------------------------------------
+
+
+def test_not_in_the_rig_keeps_them_off_that_unit_until_they_say_something_new(rode):
+    with rode.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'E61' WHERE id = ?", (int(rode.ava),))
+    rode.kept.counted = lambda store, companies, rows=None: {int(rode.ava): "E61"}
+    rode.cad.manning = rode.kept
+    rode.r.set_duty(rode.ava, P1, {"on": True, "seq": 900, "age_s": 0})
+    assert states(rode)["E61"] == "could_be"
+    rode.cad.manning.not_in(rode.ava, "E61")
+    assert "E61" not in states(rode)
+    rode.clock.t += 60
+    rode.r.set_duty(rode.ava, P1, {"on": True, "seq": 901, "age_s": 0})     # their next change of duty
+    assert states(rode)["E61"] == "could_be"
+
+
+def test_both_not_in_the_rig_taps_are_recorded(rode, tmp_path):
+    rode.cad.manning = rode.kept
+    picked(rode)
+    rode.f.say(rode.ava, P1, False)
+    assert rode.r._rows("SELECT person, unit FROM responder_not_in") == [(rode.ava, "E61")]
+    assert "E61" not in states(rode)
+
+    cad, _ = make(tmp_path / "tied")
+    got = []
+    cad.manning = SimpleNamespace(not_in=lambda person, unit: got.append(unit))
+    cad.rigs.not_in_rig(RIG, TAB)
+    assert got == ["E60"]
+
+
+def test_a_rig_dispatched_again_on_the_way_back_still_shows_nothing(hub):
+    ava = hub.member("Ava Sample", "E60")
+    e60 = uid(hub.cad, "E60")
+    hub.duty(ava)
+    first = call(hub.cad, "E60")
+    hub.cad.unit_status(e60, {"status": "AV"})
+    assert states(hub) == {}
+    hub.cad.close(first["id"], {"disposition": "COMPLETE", "operator": "x"})
+    call(hub.cad, "E60")
+    assert states(hub) == {}
+    hub.cad.unit_status(e60, {"status": hub.cad.eta.quarters_status})
+    assert states(hub) == {"E60": "manned"}
+
+
+def test_a_station_answer_lasts_a_day_and_to_the_scene_as_long_as_the_call(hub):
+    ava, ben = hub.member("Ava Sample", "E60"), hub.member("Ben Sample", "E61")
+    inc = hub.call()
+    hub.answer(ava, inc, to="station", place=hub.house, rig=str(uid(hub.cad, "E60")))
+    hub.answer(ava, inc, status="arrived")
+    hub.answer(ben, inc, to="scene")
+    hub.answer(ben, inc, status="arrived")
+    assert states(hub) == {"E60": "manned"}
+    hub.clock.t += R.DUTY_S
+    hub.duty(ben)
+    assert states(hub) == {}                                     # hers is over; he is still at the scene
+
+
+def test_a_hundred_open_calls_cost_no_reads_of_their_own(hub):
+    ava = hub.member("Ava Sample", "E60")
+    calls = [hub.call() for _ in range(100)]
+    hub.duty(ava)
+
+    def reads():
+        seen = []
+        hub.cad.store.db.set_trace_callback(seen.append)
+        hub.mdb.db.set_trace_callback(seen.append)
+        try:
+            hub.kept._work(hub.clock.t)
+        finally:
+            hub.cad.store.db.set_trace_callback(None)
+            hub.mdb.db.set_trace_callback(None)
+        return len(seen)
+
+    quiet = reads()
+    hub.answer(ava, calls[50], to="scene")
+    assert reads() < quiet + 40 and quiet < 100
+
+
+def test_a_store_that_hangs_holds_up_no_look_and_a_failed_one_waits(hub):
+    ava = hub.member("Ava Sample", "E60")
+    hub.duty(ava)
+    let_go, asked = threading.Event(), []
+
+    def get():
+        asked.append(hub.clock.t)
+        let_go.wait(20)
+        raise OSError("down")
+
+    hub.r.blob.get = get
+    hub.clock.t += R.BLOB_RELOAD_S
+    hub.kept.turn()                                              # returns while the read hangs
+    assert hub.kept.current() and len(asked) <= 1
+    let_go.set()
+    hub.kept._reader.join(5)
+    for _ in range(4):
+        hub.clock.t += 2
+        hub.duty(ava)
+        hub.kept.turn()
+    assert len(asked) == 1
+    hub.clock.t += 10
+    hub.kept.turn()
+    hub.kept._reader.join(5)
+    assert len(asked) == 2

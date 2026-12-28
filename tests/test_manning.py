@@ -223,10 +223,38 @@ def test_their_only_rig_there_having_left_they_count_for_none_elsewhere_nor_as_c
     assert run({"a": who(None, ["E99", "E98"])}, units=units, duty={"a": H1}) == {}
 
 
-@pytest.mark.parametrize("to", [None, "station"])
-def test_arrived_without_a_place_counts_for_nothing(to):
-    got = run({"a": AVA}, duty={"a": H1}, answers={"a": answer(to, rig="E99", status="arrived")})
-    assert got == {}
+def test_arrived_that_says_neither_station_nor_firehouse_counts_for_nothing():
+    assert run({"a": AVA}, duty={"a": H1}, answers={"a": answer(None, status="arrived")}) == {}
+
+
+def test_to_the_station_then_arrived_stays_counted_there():
+    assert run({"a": AVA}, answers={"a": answer(rig="E99", status="arrived")})["E99"]["state"] == "manned"
+
+
+def test_somebody_an_answer_put_at_a_firehouse_is_not_in_the_area_too():
+    got = run({"a": AVA}, area={"a"}, answers={"a": answer(rig="E99", place=H1, status="arrived")})
+    assert got == {"E99": {"state": "manned", "by": ["a"]}}
+    officer = {"a": who("E99", home=H2), "b": AVA}
+    got = run(officer, area={"a"}, duty={"b": H1}, answers={"a": answer(rig="E99", place=H1, status="arrived")})
+    assert "area" not in got["E99"]
+
+
+def test_an_officer_who_arrived_at_another_house_is_crew_there():
+    got = run({"a": who("E99", home=H2), "b": AVA, "c": who("E98", ["E98"])},
+              units=[unit("E99"), unit("E98", H2)], duty={"a": H2, "b": H1, "c": H2},
+              answers={"a": answer(rig="E99", place=H1, status="arrived")})
+    assert got["E99"]["crew"] == 1 and "crew" not in got["E98"]
+
+
+def test_not_in_a_unit_takes_them_off_it_and_gives_them_no_other():
+    units = [unit("E99"), unit("E98")]
+    said = {**who("E99", ["E99", "E98"]), "not_in": {"E99"}}
+    assert run({"a": said}, units=units, duty={"a": H1}) == {"E98": {"state": "could_be", "by": ["a"]}}
+    assert "E99" not in run({"a": said}, units=units, duty={"a": H1}, answers={"a": answer(rig="E99")})
+    assert run({"a": {**who(None, ["E99", "E98"]), "not_in": {"E99"}}}, units=units,
+               duty={"a": H1})["E98"]["state"] == "could_be"                   # not "the only rig listed there"
+    left = [unit("E99", left=True), unit("E98")]
+    assert run({"a": said}, units=left, duty={"a": H1})["E98"]["state"] == "could_be"
 
 
 # -- what the hub does with it -----------------------------------------------------------------------------------------
@@ -288,4 +316,5 @@ def test_only_the_wiring_reads_it():
     reads = re.compile(r"sizeup\.manning|from sizeup import [^\n]*\bmanning\b|\.manning\b|getattr\([^)\n]*[\"']manning[\"']")
     users = sorted(p.name for p in Path(sizeup.__file__).parent.rglob("*.py")
                    if p.name != "manning.py" and reads.search(p.read_text()))
-    assert users == ["reads.py", "responding.py", "server.py", "wire.py"]
+    # (follow.py and rigs.py only tell it "Not in the rig")
+    assert users == ["follow.py", "reads.py", "responding.py", "rigs.py", "server.py", "wire.py"]
