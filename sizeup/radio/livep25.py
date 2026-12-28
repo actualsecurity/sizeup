@@ -33,10 +33,14 @@ Each trunk-recorder stream (one transmission of a wanted talkgroup, followed by 
     announced   (lane.admit) only after ANNOUNCE_S of voice (20 ms blocks over VOICE_DBFS): a kerchunk or
                 a stream with no voice at all (an encrypted Phase 2 call decodes to silence) never is. What came before
                 is held (HOLD_S at most) and goes as the first chunks.
+    quiet_s     (#1494) in the meta when a start was left out over HOLD_S and nothing was said in it (_was_quiet): chunk 0
+                is this many seconds after `start`, and the player takes that start as heard. Only when every sample
+                from offset 0 was looked at: a want that came mid-transmission, a gap, a stream refused and offered
+                again or streamed again (".2") says nothing, so its clip plays whole.
     chunks      one per trunk-recorder audio datagram (at most 2000 samples, 250 ms): seq from 0, t0 = start +
                 offset / rate (no pre-roll: digital audio starts at the transmission's start; a want added
                 mid-transmission starts at its offset > 0), ms from the samples, mulaw8k as the FM lane makes it
-                (liveaudio.mulaw_encode) after a slow AGC for 8 kHz vocoder audio (Agc: no voice filter). A datagram
+                (liveaudio.mulaw_encode) at one gain per stream, as FM has (P25Voice, #1495; no voice filter). A datagram
                 lost before one (its offset jumps) skips a seq number, so the player sees the gap (never "heard
                 whole"). Only 8 kHz streams (P25 / DMR): another rate is never announced (no resampling here).
     sid         unique per stream: the same transmission streamed again (its want gone and back mid-way) gets
@@ -88,7 +92,7 @@ go from the app's thread through closed_ended (the hold let go, the end sent onc
 reader calls on_closed under its own).
 
 Where the encoding happens: in the reader thread, as the FM lane encodes on its receiver's reader thread. It is cheap
-(about 0.1 ms for 2000 samples: an AGC over 20 ms blocks and the mu-law table, no filter) next to the ~180 ms of audio
+(about 0.1 ms for 2000 samples: a gain per 20 ms block and the encoding, no filter) next to the ~180 ms of audio
 each datagram carries, so 8 streams take well under 1% of a core, and the lane's chunk() is a bounded deque under a lock
 held for a few dict operations (drop-oldest). The lane's own cap and pause decide admit(); a stream it refuses or cuts
 is not encoded again, unless that was as a phones' stream and a console has asked for the channel since (#1291: offered
@@ -96,7 +100,19 @@ again, a cut one under a new sid). trunk-recorder is never waited for: the kerne
 datagrams on Linux), and if the reader falls behind the patch's sendto fails and is counted there.
 
 Counts (stats(), the station's live_audio state; an hourly line, no talkgroup and no radio ID): datagrams, bad ones,
-streams announced, never announced (silent), refused, ended by reason.
+streams announced, never announced (silent), refused, ended by reason, started late by reason.
+
+Late starts (#1494): a stream whose first audio goes over LATE_S after its transmission began (by the clock, or in its own
+audio) is said with the reason that has the most of it (LATE_WHY) and how long its channel had been wanted:
+
+    p25 live: a stream started 3.4 s late: the tap gave it late (3.2 s); wanted for 0 s
+
+one line per reason every LATE_LOG_S (seconds and reasons only); all are in the hourly line. The first POST's part is the
+lane's to tell (LiveLane.on_first_post).
+
+The level (#1495): each part's clip (App._keep_p25; never a whole call's: its WAV has been through ffmpeg's loudnorm, the tap's
+audio has not) teaches its talkgroup's gain (learn, in LiveAudio's GainBook under "p25:<system>:<tg>"), and a sample of the
+streams is measured against their clips like FM's (radio/liveab.py, kind p25).
 
 Nothing here touches the recording path: CallIngest, the per_tx parts and the clips are the same with this on or off.
 """
@@ -104,6 +120,7 @@ Nothing here touches the recording path: CallIngest, the per_tx parts and the cl
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import socket
@@ -120,7 +137,8 @@ from sizeup import sourcekeys, tiers
 from sizeup.logerr import kind as errkind
 from sizeup.radio import trlive
 from sizeup.cloud.livelane import NORMAL
-from sizeup.radio.liveaudio import CODEC, CODEC_PCM16, TARGET, encode
+from sizeup.radio.liveaudio import (BLOCK, CODEC, CODEC_PCM16, DRIFT_DB_S, GAIN_DB, LEVEL_BINS, LEVEL_LO, OUT_RATE,
+                                    SPEECH_OVER_DB, TARGET, GainBook, Voice, encode)
 
 SOCK = "live.sock"
 WANT = "live_want.json"
@@ -146,7 +164,26 @@ RENEW_S = 1.0                   # the wanted file written again when its until m
 PREF_TTL_S = 1.0                # a talkgroup's Record / tier looked at again this often
 REPORT_S = 3600.0
 MAX_TRACKED = 64                # streams followed at once (the oldest let go of first)
-GAIN_MIN, GAIN_MAX = 0.1, 8.0   # the AGC's range: vocoder audio is level-held by the radio already
+# P25Voice (#1495), set on ~320 real clips of six talkgroups, county and MRRS
+TARGET_DB = 20 * math.log10(TARGET)
+SPREAD_DB = 5.0                 # how far apart a talkgroup's clips' gains are, until it has clips of its own
+LEVEL_VAR = 115.0               # the variance (dB^2) of a level measured over n speech blocks: this / n (2.7 dB off after 16
+                                # blocks, 2.1 after 25, 1.3 after 50)
+SPEECH_RANGE_DB = 22.0          # speech is at most this far under a stream's loudest blocks
+EXPECT_DB = 10.0                # a block this far under what the seed expects doesn't count as measured speech ...
+UNSURE_N = 75                   # ... until there are this many (1.5 s): a quiet talker after all
+UNDER_DB = 0.7                  # aimed this far under the clip: a gain not sure yet clips on the loud side only
+EARLY_S, EARLY_DB_S, DOWN_DB_S = 1.0, 12.0, 30.0
+AIM_BLOCKS = 5                  # the mix is made again every 0.1 s
+LEARN_S = 0.5                   # a clip with less speech than this teaches nothing
+# what of a start left out counts as nothing said (quiet_s, #1494): under ANNOUNCE_S of it over VOICE_DBFS, and over this
+# far under the speech that followed (the clip has one gain: a talker too faint for VOICE_DBFS is speech in it)
+QUIET_UNDER_DB = 20.0
+LATE_S = 1.5                    # a stream whose first audio goes this late is said, with why (LATE_WHY)
+LATE_LOG_S = 60.0               # ... at most a line this often per reason, the rest counted into the next
+LATE_WHY = {"quiet": "a quiet start", "faint": "a faint start, under the announce level", "tap": "the tap gave it late",
+            "refused": "the lane refused it first", "arrived": "its audio came late", "post": "its first POST was slow or failed"}
+AB_HELD = 3                     # streams held for the live A/B at once (radio/liveab.py holds 6, FM's and airband's too)
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,79}")    # contracts/schemas/station-live: a stream's sid
 _SILENT = 10 ** (SILENT_DBFS / 20)
 _VOICE = 10 ** (VOICE_DBFS / 20)
@@ -207,35 +244,85 @@ def voiced(pcm: np.ndarray, rate: int = trlive.RATE) -> int:
     return n
 
 
-class Agc:
-    """A slow AGC for 8 kHz vocoder audio (IMBE / AMBE+2: the voice band already, level-held by the radio): the speech
-    level followed over the louder 20 ms blocks (silence moves nothing), the gain held to GAIN_MIN..GAIN_MAX and ramped
-    across a chunk, a soft knee over 0.6. No filter."""
+def _level_bins(x: np.ndarray, block: int = BLOCK) -> tuple[np.ndarray, np.ndarray]:
+    """(the 0.5 dB level bin, the samples) of each 20 ms block of int16 x (the last may be short)."""
+    at = np.arange(0, len(x), block)
+    n = np.diff(np.append(at, len(x)))
+    e = np.sqrt(np.add.reduceat((x.astype(np.float64) / 32768.0) ** 2, at) / n)
+    return np.clip(((20 * np.log10(e + 1e-12) - LEVEL_LO) * 2).astype(int), 0, LEVEL_BINS - 1), n
 
-    def __init__(self, rate: int = trlive.RATE):
-        self.block = max(1, int(rate * BLOCK_S))
-        self.speech: float | None = None
-        self.gain: float | None = None
 
-    def __call__(self, x: np.ndarray) -> np.ndarray:
-        x = np.asarray(x, np.float64)
-        n = len(x) // self.block
-        if n:
-            e = np.sqrt((x[:n * self.block].reshape(n, self.block) ** 2).mean(axis=1))
-            e = e[e >= _SILENT]
-            if len(e):
-                lvl = float(np.percentile(e, 90))
-                s = self.speech
-                self.speech = lvl if s is None else (0.5 * s + 0.5 * lvl if lvl > s else 0.95 * s + 0.05 * lvl)
-        g = float(min(max(TARGET / self.speech, GAIN_MIN), GAIN_MAX)) if self.speech else 1.0
-        g0 = g if self.gain is None else self.gain
-        self.gain = g
-        z = x * np.linspace(g0, g, len(x)) if len(x) else x
-        knee = 0.6
-        a = np.abs(z)
-        over = a > knee
-        z[over] = np.sign(z[over]) * (knee + (1 - knee) * np.tanh((a[over] - knee) / (1 - knee)))
-        return z
+class P25Voice(Voice):
+    """One P25 stream's gain (#1495): Voice's machinery (radio/liveaudio.py: a gain per 20 ms block, set by the blocks before
+    it, the same however the stream is cut; the clip's soft limit). Nothing else is done to the audio: vocoder audio is
+    8 kHz voice already (no filter, notch or gate).
+
+    The clip has one gain for the whole transmission, from its speech's loudness (stt.radio_voice_gain), known only at
+    its end, and decoded speech comes at any level (two talkers of a talkgroup 10 dB apart and more). So the gain is a mix:
+
+        the seed      what this talkgroup's last clips were given (GainBook), worth as much as they agree (spread_db)
+        measured      what the clip would set for the speech so far (speech(), the clip's measure, and the talkgroup's
+                      offset_db), worth more with every block of it: off by about sqrt(LEVEL_VAR / n) dB after n
+
+    prime() measures the audio held before the stream was announced, so its first sample has a measured gain. From
+    there the gain follows the mix: for the first EARLY_S of speech up at EARLY_DB_S and down at DOWN_DB_S at most (too loud
+    is what clips), then DRIFT_DB_S (1 dB/s)."""
+
+    def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
+        super().__init__(False, gain, offset_db)
+        self.k = LEVEL_VAR / max(float(spread_db), 1.0) ** 2     # the speech blocks at which the two weigh the same
+        self._aim = self.seed_db
+        self._ahead = 0                         # blocks prime() counted, still to be played
+
+    def band(self, x: np.ndarray) -> np.ndarray:
+        return x
+
+    def prime(self, x: np.ndarray) -> None:
+        """The stream's first samples (float), measured before any of them is played."""
+        self._ahead = n = len(x) // BLOCK
+        for e in np.sqrt((x[:n * BLOCK].reshape(n, BLOCK) ** 2).mean(axis=1)):
+            self._count(float(e))
+        self._aim = self.gain_db = self._mix()
+        self._g0 = self._g1 = 10 ** (self.gain_db / 20)
+
+    def _count(self, e: float) -> None:
+        i = min(max(int((20 * np.log10(e + 1e-12) - LEVEL_LO) * 2), 0), LEVEL_BINS - 1)
+        self._n[i] += 1
+        self._e2[i] += e * e
+        self._blocks += 1
+
+    def speech(self) -> tuple[int, float, int]:
+        """(speech blocks so far, their level in dBFS, the lowest level bin among them): the clip's measure, the RMS of the
+        blocks SPEECH_OVER_DB over the 5th percentile, less those SPEECH_RANGE_DB under the loudest (over digital silence the
+        noise of an open microphone passes the first test, and would count as quiet speech)."""
+        c = np.cumsum(self._n)
+        a = int(np.searchsorted(c, 0.05 * self._blocks)) + int(SPEECH_OVER_DB * 2) + 1
+        top = int(np.searchsorted(c, c[-1] - 2.5))                                       # (the third loudest: no click)
+        a = max(a if a <= top else 0, top - int(SPEECH_RANGE_DB * 2))      # (nothing over the floor: all of it, as the clip)
+        n = int(self._n[a:].sum())
+        return n, float(10 * np.log10(self._e2[a:].sum() / n + 1e-24)) if n else LEVEL_LO, a
+
+    def _mix(self) -> float:
+        n, level, a = self.speech()
+        # blocks well under what the seed expects may be the talker not speaking yet: no evidence until there are many
+        low = TARGET_DB + self.offset_db - self.seed_db - EXPECT_DB
+        self._speech_n = n = max(int(self._n[max(a, int((low - LEVEL_LO) * 2)):].sum()), n - UNSURE_N)
+        d = TARGET_DB - level + self.offset_db - self.seed_db
+        g = self.seed_db + (n / (n + self.k) * d if n else 0.0) - UNDER_DB
+        return float(min(max(g, GAIN_DB[0]), GAIN_DB[1]))
+
+    def _step(self, e: float, tonal: bool, over: int = 0, peak: float = 0.0) -> None:
+        self._g0 = self._g1
+        self._blocks_in += 1
+        if self._ahead:
+            self._ahead -= 1
+        else:
+            self._count(e)
+        if self._blocks_in % AIM_BLOCKS == 0:
+            self._aim = self._mix()
+        up, down = (EARLY_DB_S, DOWN_DB_S) if self._speech_n < EARLY_S * 50 else (DRIFT_DB_S, DRIFT_DB_S)
+        self.gain_db += min(max(self._aim - self.gain_db, -down * BLOCK_S), up * BLOCK_S)
+        self._g1 = 10 ** (self.gain_db / 20)
 
 
 def write_want(run_dir: str | Path, tgs: dict[str, list[int]], until: float) -> None:
@@ -273,13 +360,18 @@ class _St:
     voiced: int = 0                 # non-silent samples seen
     held: list = field(default_factory=list)       # [(offset, int16 array)] before it is announced
     seq: int = 0
-    agc: Agc | None = None
+    voice: P25Voice | None = None
     codec: str = CODEC                 # fixed when the stream is announced (the hub's live_pcm16 cap then)
     sent_next: int | None = None    # the offset after the last audio sent (a jump: a seq number skipped)
     sid: str = ""                   # start.sid, or start.sid + ".<n>" for the same transmission streamed again
     phones: bool = False            # (#1291) its key was wanted by phones alone when the lane last took or refused it
     again: bool = False             # refused or cut as a phone's, or for the phones: a console's want offers it again
     tried: float = 0.0              # ... when last refused (monotonic)
+    whole: bool = False             # (#1494) had from offset 0 with no gap, never refused: what it leaves out is known
+    dropped: np.ndarray | None = None   # ... the samples left out (over HOLD_S before it was announced) by level bin
+    first: int | None = None        # (a late start's reasons) its first datagram's offset
+    no_at: int | None = None        # ... where the lane first refused or cut it, and the lane's reason
+    no_why: str = ""
 
 
 class LiveP25:
@@ -298,6 +390,9 @@ class LiveP25:
         self.sink = None
         self.codec: Callable[[], str] = lambda: CODEC      # the station: pcm16_8k once the hub has live_pcm16
         self.want = None
+        self.gains = GainBook(clock=clock)      # each talkgroup's gain, from its clips (learn); the App's is LiveAudio's
+        self.ab = None                          # radio/liveab.py LiveAB (the App's): live vs clip, on a sample
+        self._ab: dict[str, float] = {}         # ... the sids it holds -> their transmission's start
         # (#1036 PR 3, ClipHandoff.closed) a closed stream's end: True = it ends it later (closed_ended), a dict = this
         # end now, False / None = not taken (lost after CLOSE_LOST_S)
         self.on_closed: Callable[[str, dict], bool | dict] | None = None
@@ -312,6 +407,9 @@ class LiveP25:
         self._sock: socket.socket | None = None
         self._ino: int | None = None
         self._written: tuple[dict, float] | None = None
+        self._since: dict[tuple[str, int], float] = {}     # (monotonic) since when the wanted file lists a talkgroup
+        self._posting: dict[str, tuple] = {}    # sid -> (s late, its parts, wanted s): its first POST still to come
+        self._late_log: dict[str, list] = {}    # LATE_WHY key -> [(monotonic) last line, not said since]
         self._report_at = 0.0
         self._reported: dict = {}
         self.counts = {"datagrams": 0, "bad": 0, "errors": 0, "orphans": 0, "starts": 0, "unwanted": 0,
@@ -321,6 +419,7 @@ class LiveP25:
         self.ends = {"normal": 0, "encrypted": 0, "ignored": 0, "dropped": 0, "unwanted": 0, "idle": 0,
                      "replaced": 0, "stopped": 0}
         self.outcomes = {"clip": 0, "lost": 0, "dropped": 0, "cut": 0}    # (cut: the lane's own end, not ours)
+        self.late = dict.fromkeys(LATE_WHY, 0)
         self.encode_s = 0.0
 
     # -- the wanted file ---------------------------------------------------------------------------------------------
@@ -370,6 +469,8 @@ class LiveP25:
                 self.log(f"p25 live: {WANT} not written ({self.counts['want_errors']}): {errkind(e)}")
             return False
         self._written = (tgs, until)
+        t = self.mono()
+        self._since = {k: self._since.get(k, t) for k in ((tr, tg) for tr, v in tgs.items() for tg in v)}
         self.counts["want_writes"] += 1
         return True
 
@@ -429,8 +530,7 @@ class LiveP25:
                     self._lane_end(st, "lost", "stopped")
             self._streams.clear()
             for sid in self._closed:
-                if self.sink is not None:
-                    self.sink.end(sid, {"outcome": "lost", "clips": []})
+                self._sink_end(sid, {"outcome": "lost", "clips": []})
             self._closed.clear()
         self._written = None
         try:
@@ -535,7 +635,8 @@ class LiveP25:
             self._let_go(old, "replaced")            # (the README: a start with a known id replaces that stream)
         s = self.by_tr.get(d.system)
         key = sourcekeys.p25(s.key, d.tg) if s is not None else ""
-        st = _St(d, key, s.key if s is not None else "", d.start_time_ms / 1000.0, d.offset, self.mono())
+        st = _St(d, key, s.key if s is not None else "", d.start_time_ms / 1000.0, d.offset, self.mono(),
+                 whole=d.offset == 0)
         self.counts["starts"] += 1
         if d.rate != RATE:
             st.skip = True                           # (mulaw8k with nothing resampled: never another rate)
@@ -587,9 +688,12 @@ class LiveP25:
             return
         if a.offset > st.next:
             self.counts["gaps"] += 1                 # a datagram lost before it: t0 says where this one is
+            st.whole = False
         st.next = a.offset + a.n
         if not a.n:
             return
+        if st.first is None:
+            st.first = a.offset
         pcm = np.frombuffer(a.pcm, "<i2")
         if not st.announced:
             st.voiced += voiced(pcm, st.start.rate)
@@ -597,6 +701,7 @@ class LiveP25:
             excess = sum(len(x) for _o, x in st.held) - int(HOLD_S * st.start.rate)
             while excess > 0 and st.held:
                 o, x = st.held[0]
+                self._left_out(st, x[:excess])
                 if len(x) <= excess:
                     st.held.pop(0)
                     excess -= len(x)
@@ -612,6 +717,23 @@ class LiveP25:
             return
         self._send(st, a.offset, pcm)
 
+    @staticmethod
+    def _left_out(st: _St, x: np.ndarray) -> None:
+        if st.dropped is None:
+            st.dropped = np.zeros(LEVEL_BINS)
+        np.add.at(st.dropped, *_level_bins(x))
+
+    @staticmethod
+    def _was_quiet(st: _St, held: list) -> bool:
+        """Nothing was said in what was left out of the start (QUIET_UNDER_DB), judged by the speech now held."""
+        if st.dropped is None:
+            return True                              # (nothing left out)
+        k, n = _level_bins(np.concatenate([x for _o, x in held]))
+        voice = int((VOICE_DBFS - LEVEL_LO) * 2)
+        loud = 10 ** ((k[k >= voice] / 2 + LEVEL_LO) / 10)
+        limit = voice if not len(loud) else min(voice, int((10 * np.log10(loud.mean()) - QUIET_UNDER_DB - LEVEL_LO) * 2))
+        return float(st.dropped[max(0, limit):].sum()) < ANNOUNCE_S * st.start.rate
+
     def _announce(self, st: _St) -> None:
         held, st.held = st.held, []
         if not self._wanted(st):
@@ -622,13 +744,19 @@ class LiveP25:
         meta = {"sid": st.sid, "kind": "p25", "key": st.key, "source": st.key, "system": st.system,
                 "channel": str(self.label(st.system, d.tg) or f"TG {d.tg}")[:60], "talkgroup": d.tg,
                 "start": round(st.t_start, 3), "provisional": False, "emergency": bool(d.emergency)}
+        quiet = self._was_quiet(st, held)
+        skip = held[0][0]                            # (every sample before it looked at, or it says nothing)
+        if skip > 0 and quiet and st.whole and st.sid == d.sid and st.dropped is not None and st.dropped.sum() == skip:
+            meta["quiet_s"] = round(skip / d.rate, 3)
         st.phones = self._is_phones(st.key)
         if self.sink is None or not self.sink.admit(meta):
             st.refused, st.tried = True, self.mono()
+            self._refused(st, str(getattr(self.sink, "last_refusal", "") or "no hub link"))
             st.again = st.again or st.phones or bool(getattr(self.sink, "blames_phones", lambda: False)())
             self.counts["refused"] += 1
             return
-        st.announced, st.agc = True, Agc(d.rate)
+        st.announced, st.voice = True, P25Voice(*self.gains.mean(st.key, "p25", SPREAD_DB))
+        st.voice.prime(np.concatenate([x for _o, x in held]) / 32768.0)
         try:
             st.codec = CODEC_PCM16 if self.codec() == CODEC_PCM16 else CODEC
         except Exception:  # noqa: BLE001 - never breaks the receiver
@@ -637,10 +765,65 @@ class LiveP25:
         self._sids[d.sid] = self._sids.get(d.sid, 0) + 1
         while len(self._sids) > SIDS_KEPT:
             del self._sids[next(iter(self._sids))]
+        if self.ab is not None and len(self._ab) < AB_HELD and self.ab.begin(meta["channel"], "p25", st.sid, st.codec):
+            self._ab[st.sid] = st.t_start
         for off, x in held:
             if st.refused:
                 break
             self._send(st, off, x)
+        if not st.refused:
+            self._started(st, skip, quiet)
+
+    # -- why a stream starts late (#1494) --------------------------------------------------------------------------------
+
+    @staticmethod
+    def _refused(st: _St, why: str) -> None:
+        st.whole = False
+        if st.no_at is None:
+            st.no_at, st.no_why = st.next, why
+
+    def _started(self, st: _St, offset: int, quiet: bool) -> None:
+        """Its first audio (from `offset`) is with the lane: how late in its own audio or by the clock, and what each
+        reason has of it (s)."""
+        rate, now = st.start.rate, self.clock()
+        lag = now - (st.t_start + st.next / rate)    # (its newest audio's air time against the clock)
+        said = st.next if st.no_at is None else st.no_at
+        parts = {"tap": (st.first or 0) / rate, "quiet" if quiet else "faint": (said - (st.first or 0)) / rate,
+                 "refused": (st.next - said) / rate, "arrived": lag}
+        late = max(offset / rate, now - st.t_start)
+        since = self._since.get((st.start.system, st.start.tg))
+        wanted = None if since is None else self.mono() - since
+        if late > LATE_S:
+            self._say_late(late, parts, wanted, st.no_why)
+        else:
+            self._posting[st.sid] = (late, parts, wanted)
+            while len(self._posting) > MAX_TRACKED:
+                del self._posting[next(iter(self._posting))]
+
+    def first_post(self, sid: str, waited: float, took: float, idle: float | None, answered: bool) -> None:
+        """The lane's (LiveLane.on_first_post, its thread): the POST with this stream's first audio is over, `waited` s after
+        it was admitted; it took `took`, `idle` s after the POST before it. Not answered: what it carried is lost."""
+        with self._lock:
+            p = self._posting.pop(sid, None)
+            if p is None or p[0] + waited <= LATE_S:
+                return
+            late, parts, wanted = p
+            self._say_late(late + waited, {**parts, "post": waited}, wanted,
+                           f"it {'took' if answered else 'failed after'} {took:.1f} s" + ("" if idle is None else f" after {idle:.0f} s with none"))
+
+    def _say_late(self, late: float, parts: dict, wanted: float | None, detail: str) -> None:
+        """Seconds and the reason only (no talkgroup, no radio ID): one line per reason every LATE_LOG_S."""
+        why = max(parts, key=parts.get)
+        self.late[why] += 1
+        now, m = self.mono(), self._late_log.get(why)
+        if m is not None and now - m[0] < LATE_LOG_S:
+            m[1] += 1
+            return
+        more, self._late_log[why] = m[1] if m is not None else 0, [now, 0]
+        self.log(f"p25 live: a stream started {late:.1f} s late: {LATE_WHY[why]} ({parts[why]:.1f} s"
+                 + (f": {detail}" if detail and why in ("refused", "post") else "") + ")"
+                 + ("" if wanted is None else f"; wanted for {wanted:.0f} s")
+                 + (f" (+{more} more since the last line)" if more else ""))
 
     def _send(self, st: _St, offset: int, pcm: np.ndarray) -> None:
         rate = st.start.rate
@@ -650,7 +833,7 @@ class LiveP25:
         for i in range(0, len(pcm), trlive.MAX_SAMPLES):
             x = pcm[i:i + trlive.MAX_SAMPLES]
             t = time.perf_counter()
-            data = encode(st.agc(x.astype(np.float64) / 32768.0), st.codec)
+            data = encode(st.voice(x.astype(np.float64) / 32768.0), st.codec)
             self.encode_s += time.perf_counter() - t
             doc = {"seq": st.seq, "t0": round(st.t_start + (offset + i) / rate, 3),
                    "ms": max(1, int(round(len(x) * 1000 / rate))), "codec": st.codec, "data": data}
@@ -661,7 +844,11 @@ class LiveP25:
                 st.again = st.phones or bool(getattr(self.sink, "gave_way", lambda _s: False)(st.sid))
                 st.tried = self.mono()
                 self.counts["cut"] += 1
+                self._refused(st, "cut")
+                self._ab_end(st.sid, {"outcome": "lost", "clips": []})
                 return
+            if st.sid in self._ab:
+                self.ab.add(st.sid, doc["t0"], data, st.codec)
             st.phones = phones
             self.counts["chunks"] += 1
 
@@ -683,6 +870,7 @@ class LiveP25:
                 # cap, stopped by the hub: its end the lane's): never closed, never handed off, never held
                 self.counts["close_gap" if ours else "close_cut"] += 1
                 self.outcomes["lost" if ours else "cut"] += 1
+                self._ab_end(st.sid, {"outcome": "lost", "clips": []})
                 return
             self.counts["closed"] += 1
             taken: bool | dict = False
@@ -696,7 +884,7 @@ class LiveP25:
                     self._failed(x)
             if isinstance(taken, dict):              # its end known already: now (no hold)
                 self.outcomes[taken["outcome"]] = self.outcomes.get(taken["outcome"], 0) + 1
-                self.sink.end(st.sid, taken)
+                self._sink_end(st.sid, taken)
                 return
             # held either way: the hook's end, or, with none, lost once `closed` has gone out on its own (sweep)
             self._closed[st.sid] = (self.mono(), bool(taken))
@@ -709,8 +897,19 @@ class LiveP25:
         if reason is not None:
             self.ends[reason] += 1
         self.outcomes[outcome] += 1
+        self._sink_end(st.sid, {"outcome": outcome, "clips": []})
+
+    def _sink_end(self, sid: str, end: dict) -> None:
         if self.sink is not None:
-            self.sink.end(st.sid, {"outcome": outcome, "clips": []})
+            self.sink.end(sid, end)
+        self._ab_end(sid, end)
+
+    def _ab_end(self, sid: str, end: dict) -> None:
+        """A stream sampled for the live A/B is over: compared with the clips it became, else let go."""
+        start = self._ab.pop(sid, None)
+        if start is not None and self.ab is not None:
+            self.ab.end(sid, end["outcome"], [(c["id"], start + c["offset_s"], start + c["offset_s"] + c["dur_s"])
+                                              for c in end["clips"]])
 
     def _let_go(self, st: _St, reason: str) -> None:
         """A stream no datagram will finish: ended lost if it was streaming, else counted."""
@@ -733,15 +932,16 @@ class LiveP25:
                 age = self.sink.closed_age(sid) if self.sink is not None else None
                 if age is None:
                     del self._closed[sid]            # not the lane's any more (cut, stopped, ended): nothing to send
+                    self._ab_end(sid, {"outcome": "lost", "clips": []})
                 elif not hooked and age >= CLOSE_LOST_S:
                     del self._closed[sid]
                     self.outcomes["lost"] += 1
-                    self.sink.end(sid, {"outcome": "lost", "clips": []})
+                    self._sink_end(sid, {"outcome": "lost", "clips": []})
                 elif now - at > CLOSED_HOLD_S:
                     del self._closed[sid]
                     self.counts["closed_lost"] += 1
                     self.outcomes["lost"] += 1
-                    self.sink.end(sid, {"outcome": "lost", "clips": []})
+                    self._sink_end(sid, {"outcome": "lost", "clips": []})
 
     def closed_ended(self, sid: str, end: dict | None = None) -> bool:
         """(#1036 PR 3) A closed stream's end: no longer held here, and `end` ({outcome, clips}) sent, once. False: not
@@ -751,8 +951,7 @@ class LiveP25:
                 return False
             if end is not None:
                 self.outcomes[end["outcome"]] = self.outcomes.get(end["outcome"], 0) + 1
-                if self.sink is not None:
-                    self.sink.end(sid, end)
+                self._sink_end(sid, end)
             return True
 
     def keeps(self, system: str, tg: int) -> bool:
@@ -761,10 +960,30 @@ class LiveP25:
         want = self.want
         return system in self.by_key and want is not None and bool(want.wants(sourcekeys.p25(system, tg)))
 
+    def learn(self, system: str, tg: int, cid: str, audio: np.ndarray, gain: float | None, rate: int = 16000) -> None:
+        """App: the clip cid was made from this decoded transmission (its own WAV: what the live tap sends) with this gain
+        (stt.radio_voice_gain's). Kept as the talkgroup's, with its speech's level at that gain over TARGET (the clip's
+        peak limit; what is under the clip's band). One that would not have been announced teaches nothing. Never raises."""
+        try:
+            if not gain or gain <= 0 or system not in self.by_key:
+                return
+            x = np.asarray(audio, np.float64)[::max(1, rate // OUT_RATE)]
+            if voiced(x * 32768.0) < int(ANNOUNCE_S * OUT_RATE):
+                return
+            v = P25Voice(gain)
+            v.prime(x)
+            n, level, _a = v.speech()
+            if n >= LEARN_S * 50:
+                g = 20 * math.log10(gain)
+                self.gains.add(sourcekeys.p25(system, tg), cid, g, level + g - TARGET_DB)
+        except Exception as e:  # noqa: BLE001 - never in the clip's way
+            self._failed(e)
+
     # -- counts -------------------------------------------------------------------------------------------------------
 
     def _totals(self) -> dict:
-        return {**self.counts, **{f"end_{k}": v for k, v in self.ends.items()}}
+        return {**self.counts, **{f"end_{k}": v for k, v in self.ends.items()},
+                **{f"late_{k}": v for k, v in self.late.items()}}
 
     def report(self) -> None:
         """The hourly line: counts only (no talkgroup, no radio ID); nothing in an hour with no datagram."""
@@ -774,14 +993,17 @@ class LiveP25:
         if not d["datagrams"]:
             return
         ends = ", ".join(f"{d[f'end_{k}']} {k}" for k in self.ends if d[f"end_{k}"]) or "none"
+        late = ", ".join(f"{d[f'late_{k}']} {v}" for k, v in LATE_WHY.items() if d[f"late_{k}"])
         self.log(f"p25 live: last hour: {d['datagrams']} datagrams ({d['bad']} bad), {d['announced']} streams "
-                 f"announced, {d['never_announced']} never announced (silent), {d['refused']} refused; ended: {ends}")
+                 f"announced, {d['never_announced']} never announced (silent), {d['refused']} refused; ended: {ends}"
+                 + (f"; started over {LATE_S:g} s late: {late}" if late else ""))
 
     def stats(self) -> dict:
         with self._lock:
             open_ = sum(1 for s in self._streams.values() if s.announced and not s.refused and not s.done)
             held = len(self._closed)
         return {**self.counts, "ends": dict(self.ends), "outcomes": dict(self.outcomes), "streams": open_,
+                "late": dict(self.late),
                 "closed_held": held, "encode_ms": round(self.encode_s * 1000, 1),
                 "systems": sorted(self.by_key), "want": self._written[0] if self._written else {}}
 

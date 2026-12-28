@@ -238,6 +238,7 @@ class _S:
     cut: bool = False
     silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
     closed_at: float | None = None  # (#1036) when a POST the hub answered carried its closed: true (None: not yet)
+    posted: bool = False            # a POST that carried its first chunks is over (on_first_post)
     gap: bool = False               # a queued chunk was discarded (cut, late, overflow): it is never marked closed
 
 
@@ -267,6 +268,11 @@ class LiveLane:
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
                        "refused_paused": 0, "refused_unwanted": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
         self.last_post_s: float | None = None
+        # (sid, s since it was admitted, s the POST took, s since the POST before it: None: the first; answered) once the POST
+        # with a stream's first chunks is over: why it started late (sizeup/radio/livep25.py first_post). Not answered: those
+        # chunks are gone (never sent again), so the hub has it from the next POST on
+        self.on_first_post: Callable[[str, float, float, float | None, bool], None] | None = None
+        self._post_end: float | None = None
         self.last_refusal = ""          # why admit() last said no (the capture's "live wanted, no stream" line)
 
     # -- the capture side (reader threads) -----------------------------------------------------------------------------
@@ -607,7 +613,7 @@ class LiveLane:
         if body is None:
             return False
         n = sum(len(s["chunks"]) for s in body["streams"])
-        self._inflight = self.clock()
+        self._inflight = began = self.clock()
         self._idle.clear()
         try:
             r = client.request("POST", PATH, body, timeout=POST_TIMEOUT_S)
@@ -616,6 +622,7 @@ class LiveLane:
             self._inflight = None
             self._idle.set()
             self._slow = took > SLOW_POST_S
+            self._first_posts(body, began, False)
             if getattr(e, "status", None) != 404:
                 with self._lock:
                     self._posted(took, True)
@@ -629,6 +636,7 @@ class LiveLane:
         self._inflight = None
         self._idle.set()
         self._slow = took > SLOW_POST_S
+        self._first_posts(body, began, True)
         with self._lock:
             self._posted(took, False)
         self.last_post_s = took
@@ -649,6 +657,23 @@ class LiveLane:
         if isinstance(r, dict) and self.on_answer is not None:
             self.on_answer(r)
         return True
+
+    def _first_posts(self, body: dict, began: float, answered: bool) -> None:
+        """A POST is over: on_first_post for each stream whose first chunks it carried (outside the lock)."""
+        now, before, first = self.clock(), self._post_end, []
+        self._post_end = now
+        with self._lock:
+            for doc in body["streams"]:
+                s = self._streams.get(doc["sid"])
+                if s is not None and doc["chunks"] and not s.posted:
+                    s.posted = True
+                    first.append((doc["sid"], now - s.since))
+        hook = self.on_first_post
+        for sid, waited in first if hook is not None else ():
+            try:
+                hook(sid, waited, now - began, None if before is None else began - before, answered)
+            except Exception:  # noqa: BLE001 - a log line is never in the way
+                pass
 
     def stats(self) -> dict:
         with self._lock:

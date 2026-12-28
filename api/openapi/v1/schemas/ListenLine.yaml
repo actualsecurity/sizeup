@@ -37,6 +37,12 @@ oneOf:
       at: {type: number, description: "Unix seconds it was keyed."}
       emergency: {type: boolean}
       provisional: {type: boolean, description: "It may turn out to be noise (`end` outcome `dropped`)."}
+      quiet_s:
+        type: number
+        exclusiveMinimum: 0
+        description: >
+          Optional. The first sample comes this many seconds after `at` because nothing was said before it: that start
+          counts as heard. A first sample later than `at` + `quiet_s` (absent: later than `at`) missed something.
   - title: audio
     description: About a quarter of a second of 8 kHz mono audio.
     required: [type, sid, seq, t0, ms, codec, data]

@@ -1,0 +1,479 @@
+"""How a P25 live stream begins (#1494) and how loud it is (#1495): the start it left out with nothing said in it
+(`quiet_s`, station -> hub -> player and app; anything else says nothing, so its clip plays), why one started late (the
+station's line), its gain (P25Voice, GainBook) and its A/B against the clip. Datagrams as the patch writes them
+(tests/test_livep25.py); the audio is made up."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import numpy as np
+import pytest
+
+from sizeup import sourcekeys
+from sizeup.cloud.liveaudio import Relay, Want
+from sizeup.radio import livep25
+from sizeup.radio.liveab import LiveAB, speech_dbfs
+from sizeup.radio.liveaudio import CODEC_PCM16, GainBook, Voice, pcm16_decode
+from sizeup.radio.livep25 import ClipHandoff, P25Voice
+from sizeup.stt import radio_voice_gain
+from tests.test_live_audio import FakeClient
+from tests.test_live_player import run as node
+from tests.test_livep25 import (A_HI, COUNTY, STEM, T0_MS, blocks, d_audio, d_end, d_start, feed, rig, sent)
+from tests.test_livep25 import run_dir  # noqa: F401 (fixture)
+from tests.test_p25_systems import two  # noqa: F401 (fixture)
+
+KEY = sourcekeys.p25(COUNTY, 101)
+SID, S = f"{STEM}-t0", A_HI | 1
+P = "p25:westchester:101"
+
+
+def talk(secs: float, dbfs: float = -38.0, seed: int = 1) -> np.ndarray:
+    """Syllables (4 a second, gaps between) of a harmonic voice at this speech level, int16 at 8 kHz."""
+    rng, n = np.random.default_rng(seed), int(secs * 8000)
+    t = np.arange(n) / 8000.0
+    x = sum(np.sin(2 * np.pi * 140 * k * t + rng.uniform(0, 6)) / k for k in range(2, 20))
+    amp = np.repeat(rng.uniform(0.5, 1.0, int(secs * 4) + 1), 2000)[:n]
+    x = x * amp * np.clip(np.sin(2 * np.pi * 4 * t) + 0.6, 0, 1)
+    return np.round(x * 10 ** ((dbfs - speech_dbfs(x)) / 20) * 32768).astype("<i2")
+
+
+def quiet(secs: float, amp: float = 0.0) -> np.ndarray:
+    return np.round(np.random.default_rng(3).standard_normal(int(secs * 8000)) * amp).astype("<i2")
+
+
+def meta(ln, sid=SID) -> dict:
+    return ln._streams[sid].meta
+
+
+def test_a_start_left_out_with_nothing_said_in_it_is_told_in_every_post(run_dir):  # noqa: F811
+    from tests import contracts as k
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    x = np.concatenate([quiet(3.0, 12), talk(2.0)])                     # an open microphone's noise, then the talker
+    d, c = blocks(S, x), FakeClient()
+    for part in ([d_start(), *d[:19]], d[19:24], [*d[24:], d_end(S, len(x))]):     # (the lane queues 8 chunks)
+        feed(rx, part)
+        assert ln.send_once(c)
+    first, last = c.bodies[0]["streams"][0], c.bodies[-1]["streams"][0]
+    assert first["chunks"][0]["seq"] == 0
+    assert first["quiet_s"] == last["quiet_s"] == round(first["chunks"][0]["t0"] - T0_MS / 1000, 3) > 1.9
+    for b in c.bodies:
+        assert k.errors("station-live", b) == [] and k.undeclared("station-live", b) == []
+
+
+def test_a_start_within_what_is_held_says_nothing(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    feed(rx, [d_start(), *blocks(S, np.concatenate([quiet(0.5), talk(0.5)]))])
+    assert sent(ln, SID)[0]["t0"] == round(T0_MS / 1000, 3) and "quiet_s" not in meta(ln)
+
+
+def test_speech_left_out_a_gap_or_a_late_want_is_never_called_quiet(run_dir):  # noqa: F811
+    x = np.concatenate([quiet(3.0), talk(2.0)])
+    dgs = blocks(S, x)
+    cases = {
+        # a talker under the announce level (-45 dBFS) for 3 s, then nearer: the clip plays it as loud as the rest
+        "faint": [d_start(), *blocks(S, np.concatenate([talk(3.0, -52.0), talk(2.0, -38.0)]))],
+        "gap": [d_start(), *dgs[:4], *dgs[5:]],                         # a datagram lost in the part left out
+        "first lost": [d_start(), *dgs[1:]],
+        "late want": [d_start(offset=8000), *blocks(S, x, at=8000)],
+    }
+    for name, d in cases.items():
+        rx, ln, *_ = rig(run_dir, want=[KEY])
+        feed(rx, d)
+        assert sent(ln, SID)[0]["t0"] > T0_MS / 1000 + 1.0, name        # it starts late ...
+        assert "quiet_s" not in meta(ln), name                          # ... and says nothing about it
+
+
+def test_an_error_that_lost_the_held_audio_is_never_called_quiet(run_dir):  # noqa: F811
+    """The lane raising once in admit() loses what was held, speech in it: the next datagram announces the stream."""
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    real, n = ln.admit, []
+
+    def admit(m):
+        n.append(m)
+        if len(n) == 1:
+            raise RuntimeError("once")
+        return real(m)
+    ln.admit = admit
+    feed(rx, [d_start(), *blocks(S, np.concatenate([quiet(3.0), talk(3.0)]))])
+    assert "quiet_s" in n[0] and "quiet_s" not in meta(ln)
+
+
+def test_a_refused_stream_offered_again_and_a_second_stream_say_nothing(run_dir):  # noqa: F811
+    x = np.concatenate([quiet(3.0), talk(4.0)])
+    rx, ln, w, mono, _ = rig(run_dir)
+    w.set([KEY], 60.0, phone=[KEY])
+    ln._slow = True                                                     # refused as the phones': a slow uplink
+    ln._streams["x"] = type("X", (), {"silent": False, "q": [1], "end": None, "meta": {}, "tier": 0, "since": 0.0})()
+    feed(rx, [d_start(), *blocks(S, x[:32000])])
+    assert rx.counts["refused"] == 1 and SID not in ln._streams
+    del ln._streams["x"]
+    ln._slow = False
+    w.set([KEY], 60.0)                                                  # a console takes the channel up
+    mono.t += 1.0
+    feed(rx, blocks(S, x[32000:], at=32000))
+    assert sent(ln, SID) and "quiet_s" not in meta(ln)
+    # ... the same transmission streamed once more (its want gone and back at its very start): ".2"
+    rx2, ln2, *_ = rig(run_dir, want=[KEY])
+    feed(rx2, [d_start(), *blocks(S, x[:32000]), d_end(S, 32000, 2)])
+    feed(rx2, [d_start(sid=A_HI | 2), *blocks(A_HI | 2, x[:32000])])
+    assert "quiet_s" in meta(ln2) and "quiet_s" not in meta(ln2, f"{SID}.2")
+
+
+# -- through the real hub, to the player's decision ---------------------------------------------------------------------
+
+def heard(run_dir, dgs, clip_s: float, old_station=False, old_hub=False, end="clip") -> dict:
+    """The stream through the real lane and relay; what the player makes of its clip (its own functions, in node)."""
+    r = Relay(Want(clock=time.time), clock=time.time, log=lambda m: None)
+    r.want.heartbeat("tab-a", "who:a@x", [P], True)
+    rx, ln, w, mono, _ = rig(run_dir, want=[KEY])
+    h = ClipHandoff(rx)
+
+    class Hub:
+        def request(self, method, path, body=None, timeout=None, **kw):
+            for s in body["streams"]:
+                if old_station:
+                    s.pop("quiet_s", None)
+            return r.ingest(json.loads(json.dumps(body)), "")
+    for i, d in enumerate(dgs):
+        feed(rx, [d])
+        if i % 4 == 3:
+            ln.send_once(Hub())
+    ln.send_once(Hub())
+    assert h is not None
+    if end == "clip":
+        rx.closed_ended(SID, {"outcome": "clip", "clips": [{"id": SID, "offset_s": 0.0, "dur_s": clip_s}]})
+    elif end == "lost":                                                 # its end datagram never came
+        mono.t += livep25.IDLE_S + 1
+        rx.sweep()
+    ln.send_once(Hub())
+    lines = [json.loads(x) for x in b"".join(r.listen(SID, 0, wait=False)).splitlines() if x.strip()]
+    if old_hub:
+        lines[0].pop("quiet_s", None)
+    return node(f"""const M = {json.dumps(lines)}, head = M[0], ch = M.filter((m) => m.seq !== undefined);
+        const e = (M.find((m) => m.end) || {{}}).end;
+        const seqs = ch.every((m, i) => m.seq === i), last = ch[ch.length - 1];
+        const hole = ch.findIndex((m, i) => m.seq !== i);
+        const L = {{ sid: head.sid, started: true, done: e.outcome !== "lost", gap: !seqs || e.outcome === "lost",
+                    firstOff: C.missedTo(ch[0].t0 - head.start, head.quiet_s), played: last.t0 + last.ms / 1000 - head.start,
+                    hole: hole < 0 ? undefined : ch[hole - 1].t0 + ch[hole - 1].ms / 1000 - head.start,
+                    row: {{ kind: "p25", source: "{P}", start: head.start }} }};
+        const h = C.handoff(L, e);
+        const losts = [{{ sid: L.sid, source: "{P}", start: head.start, played: C.joinedLate(L) ? 0 : C.heardTo(L) }}];
+        out({{ quiet: head.quiet_s, late: C.joinedLate(L), heard: h.heard.length === 1, resume: h.resume[L.sid],
+              lostAt: C.lostAt({{ id: L.sid, source: "{P}", start: head.start }}, losts) }});""")
+
+
+X = np.concatenate([quiet(3.0, 12), talk(3.0)])
+
+
+def test_a_quiet_start_heard_live_is_heard_and_missed_speech_still_plays(run_dir):  # noqa: F811
+    got = heard(run_dir, [d_start(), *blocks(S, X), d_end(S, len(X))], 6.0)
+    assert got["quiet"] > 1.9 and got["heard"] and not got["late"]
+    faint = np.concatenate([talk(3.0, -52.0), talk(3.0)])               # said, but under the announce level: missed
+    got = heard(run_dir, [d_start(), *blocks(S, faint), d_end(S, len(faint))], 6.0)
+    assert got["late"] and not got["heard"] and "quiet" not in got and got["lostAt"] == 0
+    got = heard(run_dir, [d_start(offset=16000), *blocks(S, X[16000:], at=16000), d_end(S, len(X))], 6.0)      # a late want
+    assert got["late"] and not got["heard"]
+
+
+def test_a_quiet_start_then_a_hole_or_a_lost_end_plays_the_rest_of_its_clip(run_dir):  # noqa: F811
+    d = blocks(S, X)
+    got = heard(run_dir, [d_start(), *d[:25], *d[26:], d_end(S, len(X))], 6.0)
+    assert not got["heard"] and got["resume"] == pytest.approx(25 * 0.18 - 0.5, abs=0.01)      # from the hole
+    got = heard(run_dir, [d_start(), *d[:28]], 6.0, end="lost")
+    assert not got["late"] and got["lostAt"] == pytest.approx(28 * 0.18 - 0.5, abs=0.01)       # from where live stopped
+
+
+def test_an_old_station_or_an_old_hub_replays_the_clip_as_before(run_dir):  # noqa: F811
+    d = [d_start(), *blocks(S, X), d_end(S, len(X))]
+    for kw in ({"old_station": True}, {"old_hub": True}):
+        got = heard(run_dir, d, 6.0, **kw)
+        assert got["late"] and not got["heard"] and "quiet" not in got, kw
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "2", None, float("inf"), float("nan")])
+def test_the_hub_takes_only_a_real_quiet_s(bad):
+    r = Relay(Want(clock=time.time), clock=time.time, log=lambda m: None)
+    r.want.heartbeat("tab-a", "who:a@x", [P], True)
+    s = {"sid": SID, "kind": "p25", "key": P, "start": 1000.0, "chunks": [
+        {"seq": 0, "t0": 1002.0, "ms": 250, "codec": "mulaw8k", "data": "/w=="}]}
+    r.ingest({"streams": [dict(s, quiet_s=bad)]}, "")
+    assert "quiet_s" not in json.loads(next(iter(r.listen(SID, wait=False))))
+    r.ingest({"streams": [dict(s, quiet_s=2.0)]}, "")                   # (never from a later post: what it had is known)
+    assert "quiet_s" not in json.loads(next(iter(r.listen(SID, wait=False))))
+
+
+# -- why a stream started late ------------------------------------------------------------------------------------------
+
+def late(run_dir, dgs, clock=None, setup=None):
+    rx, ln, w, mono, wall = rig(run_dir, want=[KEY])
+    said = []
+    rx.log = said.append
+    rx.write_wanted()
+    mono.t += 5.0
+    if setup:
+        setup(rx, ln)
+    for i, d in enumerate(dgs):
+        wall.t = T0_MS / 1000 + (i * 0.18 if clock is None else clock(i))
+        feed(rx, [d])
+    return rx, ln, mono, said
+
+
+def test_a_late_start_says_its_reason_once_a_minute_and_counts_in_the_hour(run_dir):  # noqa: F811
+    x = np.concatenate([quiet(3.0), talk(1.0)])
+    rx, ln, mono, said = late(run_dir, [d_start(), *blocks(S, x)])
+    assert len(said) == 1 and said[0].startswith("p25 live: a stream started 3.")
+    assert "s late: a quiet start (3." in said[0] and said[0].endswith("; wanted for 5 s")
+    _, _, _, s2 = late(run_dir, [d_start(offset=24000), *blocks(S, x[24000:], at=24000)])
+    assert "the tap gave it late (3.0 s)" in s2[0]
+    _, _, _, s3 = late(run_dir, [d_start(), *blocks(S, talk(1.0))], clock=lambda i: 2.5 + i * 0.18)
+    assert "its audio came late (2.5 s)" in s3[0]
+    _, _, _, s4 = late(run_dir, [d_start(), *blocks(S, np.concatenate([talk(3.0, -52.0), talk(1.0)]))])
+    assert "a faint start, under the announce level (" in s4[0]
+    _, _, _, s5 = late(run_dir, [d_start(), *blocks(S, talk(1.0))])
+    assert s5 == []                                                     # on time: nothing
+    for n in range(2, 5):                                               # more of them within the minute: counted
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x)])
+    assert len(said) == 1
+    mono.t += livep25.LATE_LOG_S
+    rx.want.set([KEY], 60.0)
+    feed(rx, [d_start(sid=A_HI | 9, k=9), *blocks(A_HI | 9, x)])
+    assert "(+3 more since the last line)" in said[1]
+    rx.report()
+    assert "; started over 1.5 s late: 5 a quiet start" in said[-1]
+    for m in said:                                                      # seconds and reasons only
+        assert "Fire A" not in m and "101" not in m and STEM not in m
+
+
+def test_a_stream_refused_first_says_the_lanes_reason_and_for_how_long(run_dir):  # noqa: F811
+    x = talk(5.0)
+
+    def setup(rx, ln):
+        real = ln.admit
+
+        def admit(m):
+            if len(ln.counts) and rx.mono() < 107.0:
+                ln.last_refusal = "a slow uplink: new streams paused"
+                return False
+            return real(m)
+        ln.admit, ln.blames_phones = admit, lambda: True
+    rx, ln, w, mono, wall = rig(run_dir, want=[KEY])
+    said, rx.log = [], lambda m: said.append(m)
+    setup(rx, ln)
+    said.clear()
+    for i, d in enumerate([d_start(), *blocks(S, x)]):
+        wall.t, mono.t = T0_MS / 1000 + i * 0.18, 104.0 + i * 0.18
+        feed(rx, [d])
+    assert len(said) == 1 and "the lane refused it first (2." in said[0]
+    assert ": a slow uplink: new streams paused)" in said[0]
+
+
+def test_a_slow_first_post_is_the_lanes_to_tell(run_dir):  # noqa: F811
+    rx, ln, w, mono, wall = rig(run_dir, want=[KEY])
+    said = []
+    rx.log, ln.on_first_post = said.append, rx.first_post
+    c = FakeClient()
+
+    class Slow:
+        def request(self, *a, **kw):
+            mono.t += self.took
+            return c.request(*a, **kw)
+    slow = Slow()
+
+    def one(n, took, idle):
+        mono.t += idle
+        w.set([KEY], 60.0)
+        wall.t = T0_MS / 1000 + 0.6
+        slow.took = took
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, talk(0.5))])
+        assert ln.send_once(slow)
+        feed(rx, [d_audio(A_HI | n, 4000, talk(0.1))])
+        assert ln.send_once(slow)                                       # (its next POST says nothing)
+    one(1, 0.1, 0.0)
+    assert said == []
+    one(2, 1.8, 90.0)
+    assert len(said) == 1 and "its first POST was slow or failed (1.8 s: it took 1.8 s after 90 s with none)" in said[0]
+    assert rx.late["post"] == 1 and rx._posting == {}
+
+
+def test_a_first_post_that_hangs_loses_the_streams_start_and_says_so(run_dir):  # noqa: F811
+    """The first POST after an idle spell on a connection that died unseen: it hangs for POST_TIMEOUT_S and its chunks are
+    never sent again, so the hub has the stream seconds late. The line says why; the clip plays whole."""
+    r = Relay(Want(clock=time.time), clock=time.time, log=lambda m: None)
+    r.want.heartbeat("tab-a", "who:a@x", [P], True)
+    rx, ln, w, mono, wall = rig(run_dir, want=[KEY])
+    said = []
+    rx.log, ln.on_first_post = said.append, rx.first_post
+
+    class Hub:
+        dead = True
+
+        def request(self, method, path, body=None, timeout=None, **kw):
+            if self.dead:
+                self.dead = False
+                mono.t += 2.0
+                raise TimeoutError
+            return r.ingest(json.loads(json.dumps(body)), "")
+    hub, d = Hub(), blocks(S, talk(5.0))
+    wall.t = T0_MS / 1000 + 0.4
+    feed(rx, [d_start(), *d[:3]])
+    assert not ln.send_once(hub)                                        # (what is spoken meanwhile waits: 2 s at most)
+    feed(rx, d[3:14])
+    assert ln.send_once(hub)
+    assert len(said) == 1 and "first POST was slow or failed (2.0 s: it failed after 2.0 s)" in said[0]
+    head, first = [json.loads(x) for x in b"".join(r.listen(SID, wait=False)).splitlines()[:2]]
+    assert first["seq"] == head["first"] > 2 and first["t0"] - head["start"] > 1.0 and "quiet_s" not in head
+
+
+# -- the level ------------------------------------------------------------------------------------------------------------
+
+def level(rx, ln, n: int, x: np.ndarray) -> tuple[float, float]:
+    """(live - clip, dB, of the whole; of its first second of speech) of one transmission through the receiver."""
+    rx.codec = lambda: CODEC_PCM16
+    got = []
+    real = ln.chunk
+    ln.chunk = lambda sid, doc: got.append(doc) or real(sid, doc)
+    try:
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x, n=1120), d_end(A_HI | n, len(x))])
+    finally:
+        ln.chunk = real
+    ln._streams.clear()
+    y = pcm16_decode(b"".join(d["data"] for d in got))
+    up = np.interp(np.arange(2 * len(x)) / 2, np.arange(len(x)), x / 32768.0)      # (as read_wav_16k)
+    z, g = radio_voice_gain(up, deemph=False)
+    rx.learn(COUNTY, 101, f"c{n}", up, g)
+    z = z[::2][len(x) - len(y):]
+    return speech_dbfs(y) - speech_dbfs(z), speech_dbfs(y[:8000]) - speech_dbfs(z[:8000])
+
+
+def test_live_is_as_loud_as_the_clip_seeded_from_the_talkgroups_clips(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    rng = np.random.default_rng(4)
+    d = np.array([level(rx, ln, n, talk(3.0, -38 + rng.uniform(-4, 4), seed=n)) for n in range(1, 25)])[6:]
+    assert abs(np.median(d[:, 0])) < 1.0 and abs(np.median(d[:, 1])) < 1.5
+    assert np.mean(np.abs(d[:, 0]) > 3) <= 0.1
+    assert rx.gains._h.keys() == {KEY}
+
+
+def test_a_talker_10_db_off_the_others_is_right_within_the_first_second(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    for n in range(1, 9):
+        level(rx, ln, n, talk(3.0, -38, seed=n))
+    for n, db in ((20, -28), (21, -46)):
+        x = talk(5.0, db, seed=n).astype(np.float64) / 32768
+        v = P25Voice(*rx.gains.mean(KEY, "p25", livep25.SPREAD_DB))
+        v.prime(x[:4000])
+        y = np.concatenate([v(x[i:i + 1120]) for i in range(0, len(x), 1120)])
+        clip = radio_voice_gain(np.repeat(x, 2), deemph=False)[0][::2]
+        assert abs(speech_dbfs(y[12000:]) - speech_dbfs(clip[12000:])) < 3.0, db
+
+
+def test_the_gain_is_the_streams_however_it_is_cut_and_slow_after_the_first_second():
+    x = talk(8.0).astype(np.float64) / 32768
+
+    def one(cuts):
+        v = P25Voice(10.0, 0.5, 4.0)
+        v.prime(x[:4000])
+        g, real = [], Voice.gains
+        for a, b in zip(cuts, cuts[1:]):
+            g.append(real(v, x[a:b]).copy())
+        return np.concatenate(g)
+    a, b = one([0, 100, 1540, 9000, 33333, len(x)]), one(list(range(0, len(x), 1120)) + [len(x)])
+    assert np.array_equal(a, b)
+    db = 20 * np.log10(a[20000:])                                       # (2.5 s in: over 1 s of speech)
+    assert np.abs(db[8000:] - db[:-8000]).max() <= 1.01                 # 1 dB/s
+
+
+def test_steady_sound_with_no_floor_is_measured_and_silence_keeps_the_seed():
+    v = P25Voice(10.0, 0.0, 5.0)                                        # (seed: 20 dB)
+    v.prime(0.1 * np.sin(2 * np.pi * 700 * np.arange(8000) / 8000))     # an alert tone at -23 dBFS
+    assert 6.0 < v.gain_db < 9.0
+    v = P25Voice(10.0, 0.0, 5.0)
+    y = v(np.zeros(8000))
+    assert not y.any() and v.gain_db == pytest.approx(20.0 - livep25.UNDER_DB, abs=0.1)
+    assert v(np.zeros(0)).shape == (0,)
+
+
+def test_learning_only_from_a_streamed_systems_speech_and_kept_like_the_others(run_dir, tmp_path):  # noqa: F811
+    rx, *_ = rig(run_dir, want=[KEY])
+    now = [1_800_000_000.0]
+    rx.gains = book = GainBook(tmp_path / "g.json", clock=lambda: now[0])
+    x = np.repeat(talk(3.0, -34) / 32768.0, 2)
+    rx.learn("other", 101, "a", x, 10.0)                                # not streamed here
+    rx.learn(COUNTY, 101, "b", np.zeros(48000), 10.0)
+    rx.learn(COUNTY, 101, "c", x[:4000], 10.0)                          # (0.25 s)
+    rx.learn(COUNTY, 101, "d", x, None)
+    rx.learn(COUNTY, 101, "e", None, 10.0)                              # never raises
+    assert book._h == {}
+    assert book.mean(KEY, "p25", 5.0) == pytest.approx((10 ** (22 / 20), 0.0, 5.0))
+    for i, g in enumerate((14.0, 14.0, 22.0, 22.0, 14.0, 22.0)):        # two talkers 8 dB apart: between them
+        rx.learn(COUNTY, 101, f"t{i}", x, 10 ** (g / 20))
+    gain, _off, spread = book.mean(KEY, "p25", 5.0)
+    assert 20 * np.log10(gain) == pytest.approx(18.0, abs=0.1) and 3.9 < spread < 5.0
+    book.flush()
+    assert GainBook(tmp_path / "g.json", clock=lambda: now[0]).mean(KEY, "p25", 5.0) == book.mean(KEY, "p25", 5.0)
+
+
+def test_the_app_teaches_it_from_parts_only_and_the_clip_is_as_before(two, run_dir):  # noqa: F811
+    two = two[0]
+    from sizeup.radio.p25 import Call, Turn
+    from sizeup.stt import radio_voice
+    from tests.test_livep25_clips import live
+    rx, *_ = live(two, run_dir, [sourcekeys.p25(two.tg.county, 307)])
+    x = np.repeat(talk(3.0) / 32768.0, 2).astype(np.float32)
+    want = (np.clip(radio_voice(x, deemph=False), -1, 1) * 32767).astype(np.int16)
+    for part, cid in ((None, "a-1790000000_1-call_1"), (0, "a-1790000009_1-call_2")):
+        two._call(Call(cid, 307, "Fire/EMS 15", 1_790_000_000.0, 1_790_000_003.0, [], x,
+                       turns=[Turn(0.0, "", at=1_790_000_000.0, length=3.0, tx=0)], part=part, part_tx=(0,) if part == 0 else ()))
+        [got] = [v[0] for k, v in two.clips.items() if k.startswith(cid)]
+        assert np.array_equal(got, want)
+        assert len(rx.gains._h.get(sourcekeys.p25(two.tg.county, 307), {})) == (0 if part is None else 1)
+
+
+# -- live vs clip in the log --------------------------------------------------------------------------------------------
+
+def test_a_p25_stream_is_compared_with_its_clip_in_the_same_line(run_dir):  # noqa: F811
+    rx, ln, w, mono, _ = rig(run_dir, want=[KEY])
+    clips, said = {}, []
+    rx.ab = LiveAB(clips.get, log=said.append, clock=mono, sync=True)
+    x = np.concatenate([quiet(3.0), talk(4.0)])                         # (its first 2 s left out)
+    clips[SID] = (radio_voice_gain(np.repeat(x / 32768.0, 2), deemph=False)[0] * 32767).astype(np.int16)
+    for d in [d_start(), *blocks(S, x), d_end(S, len(x))]:
+        feed(rx, [d])
+        ln.send_once(FakeClient())
+    assert rx.ab.held()[0] == 1
+    rx._closed[SID] = (mono(), True)
+    assert rx.closed_ended(SID, {"outcome": "clip", "clips": [{"id": SID, "offset_s": 0.0, "dur_s": 7.0}]})
+    [line] = said
+    assert line.startswith(f"live A/B Fire A {SID} p25 7.0 s lag ") and rx.ab.n["compared"] == 1
+    assert float(line.split(" r ")[1].split(":")[0]) > 0.9
+    # the next one within its 2 minutes isn't sampled; streams held at once are bounded; every other end lets go
+    feed(rx, [d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, talk(1.0))])
+    assert rx.ab.held()[0] == 0 and rx.ab.n["skipped"] == 1
+    for n in range(3, 8):
+        mono.t += 121.0
+        w.set([KEY], 60.0)
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, talk(1.0))])
+    assert rx.ab.held()[0] == livep25.AB_HELD == len(rx._ab)
+    rx.stop()
+    assert rx.ab.held()[0] == 0 and rx._ab == {}
+
+
+def test_the_p25_voice_costs_less_than_fms():
+    """Relative to the FM lane's voice for the same air time, the two interleaved (a loaded runner slows both alike)."""
+    x = talk(20.0).astype(np.float64) / 32768
+    up = np.repeat(x, 2)
+    p25, fm = [], []
+    for _ in range(5):
+        a, b = P25Voice(10.0), Voice(gain=10.0)
+        t = time.thread_time()
+        for i in range(0, len(x), 2000):
+            a(x[i:i + 2000])
+        u = time.thread_time()
+        for i in range(0, len(up), 4000):
+            b(up[i:i + 4000])
+        p25.append(u - t)
+        fm.append(time.thread_time() - u)
+    assert min(p25) < 1.5 * min(fm)

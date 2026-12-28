@@ -104,7 +104,8 @@ ESCAPE_NOW, ESCAPE_RECENT, ESCAPE_OVER = 10, 3, 2   # ... while 3 of the last 10
 ESCAPE_PERSIST = 25         # ... and only once it has been hot for 0.5 s of speech in a row (a burst is over by then)
 ESCAPE_COOL = 75            # ... its ceiling back up at DRIFT_DB_S after 1.5 s with none
 GAIN_DB = (-26.0, 52.0)     # a seed's bounds
-SEED = {"fm": (23.0, 0.0), "paging": (15.0, -5.0), "airband": (0.0, 0.0)}   # a channel with no clips: (gain, offset) dB
+SEED = {"fm": (23.0, 0.0), "paging": (15.0, -5.0), "airband": (0.0, 0.0),   # a channel with no clips: (gain, offset) dB
+        "p25": (22.0, 0.0)}     # (P25: a talkgroup's, radio/livep25.py; decoded speech is about -38 dBFS)
 HIST_N = 16                 # a channel's clips the seed is from (each sort)
 HALF_LIFE_S = 8 * 3600.0    # ... each weighed half as much this much older ...
 MIN_CLIPS = 3.0             # ... and this much weight needed to leave the kind's SEED (less: pulled toward it)
@@ -623,6 +624,20 @@ class GainBook:
         g, o = self._one(label, SEED.get(kind, SEED["fm"]), now)
         plain = self._one(self.key(label, True), (0.0, 0.0), now)[1] if kind == "paging" else o
         return 10 ** (g / 20), o, plain
+
+    def mean(self, label: str, kind: str, spread: float) -> tuple[float, float, float]:
+        """(gain, offset dB, how far apart its clips' gains are: their standard deviation, dB) for a stream that corrects
+        itself early (P25: a talkgroup's talkers come at levels of their own, so the median clip is one talker's): the
+        clips' means, weighed and pulled toward SEED as _one's. spread: that of a channel with no clips, worth MIN_CLIPS."""
+        now = self.clock()
+        with self._lock:
+            got = [e for e in self._h.get(label, {}).values() if now - e[0] <= MAX_AGE_S]
+        w = np.array([0.5 ** (max(now - e[0], 0.0) / HALF_LIFE_S) for e in got] + [0.0])
+        g, o = (np.array([e[i] for e in got] + [d]) for i, d in ((1, SEED[kind][0]), (2, SEED[kind][1])))
+        w[-1] = max(MIN_CLIPS - w.sum(), 0.0)
+        g0, o0 = float((w * g).sum() / w.sum()), float((w * o).sum() / w.sum())
+        var = ((w[:-1] * (g[:-1] - g0) ** 2).sum() + MIN_CLIPS * spread ** 2) / (w[:-1].sum() + MIN_CLIPS)
+        return 10 ** (g0 / 20), o0, float(np.sqrt(var))
 
 
 _HANN = np.hanning(BLOCK)

@@ -694,6 +694,29 @@ def test_a_p25_stream_without_pre_roll_marks_its_clip_heard(browser, site):  # n
     assert not pg.errors, pg.errors
 
 
+def test_a_p25_stream_whose_start_was_quiet_marks_its_clip_heard(browser, site):  # noqa: F811
+    """#1494: the talker said nothing for 2.4 s, the station left it out and said so (quiet_s): chunk 0 is 2.4 s after
+    `start` and still nothing was missed, so the clip is never fetched."""
+    from tests.live_fake_station import chunk
+    air, fetched = Air(), []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time() - 2.4
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    s = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+         "channel": "PD Main", "talkgroup": 2222, "start": s0, "provisional": False, "quiet_s": 2.4}
+    site.relay.ingest({"v": 1, "station": "", "streams": [dict(s, chunks=[chunk(k, s0 + 2.4 + k * 0.25) for k in range(8)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    air.heard(sid, "p25:westchester:2222", "police", False, 4.4, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    end = {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.4}]}
+    site.relay.ingest({"v": 1, "station": "", "streams": [dict(s, chunks=[], end=end)]})
+    wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
+    pg.wait_for_timeout(800)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
 def test_a_p25_call_split_into_transmissions_plays_once(browser, site):  # noqa: F811
     """One stream for a call, several clips (#647's turns) with increasing offsets, their rows coming before and after
     the stream's end: each is marked heard, none is queued or fetched."""

@@ -1,6 +1,9 @@
 """Live vs clip, measured on the station (A/B metrics): how what a listener heard live (radio/liveaudio.py Voice, then
 mu-law or 16-bit PCM) differs from the clip of the same transmission (stt.radio_voice, as App._keep_clip stores it). Numbers only.
 
+P25 streams (#1495, radio/livep25.py: kind p25, the label its talkgroup's) are measured the same way, at most 3 held at once.
+Their live voice has no filter: a lag of about 0, and what the decoder has under 300 Hz is in live only (level, tilt).
+
 The admin (2026-12): live still does not sound as good as the recording. Before changing the live voice again, each
 difference is measured on the station, per transmission, on real audio: the level, the gain over time (pumping, the
 attack), the spectrum (tilt), steady tones the clip notched and live kept, steps at the 250 ms chunk edges, the soft
@@ -310,7 +313,7 @@ def summary(label: str, ms: list[dict]) -> str:
 # -- the sampler and its worker ------------------------------------------------------------------------------------------
 
 class LiveAB:
-    """The A/B of sampled live streams against their clips. begin / add / end: from LiveAudio under the channel's lock
+    """The A/B of sampled live streams against their clips. begin / add / end: from LiveAudio (or LiveP25) under its lock
     (cheap, never raise); the comparison on a worker thread (or at once with sync, for tests). clip(cid): the clip's
     PCM as stored (int16 or float, 16 kHz), or None."""
 

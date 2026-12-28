@@ -407,7 +407,8 @@ class Body:
             if due:
                 out.append((channel, _line({"type": "stream", "sid": sid, "channel": channels[st.channel]["key"],
                                             "name": channels[st.channel]["name"], "at": round(st.start, 3),
-                                            "emergency": st.emergency, "provisional": st.provisional})))
+                                            "emergency": st.emergency, "provisional": st.provisional,
+                                            **({"quiet_s": st.quiet_s} if st.quiet_s else {})})))
             head = b'{"type":"audio","sid":' + json.dumps(sid).encode() + b","
             for ln in chunks:                 # the ring's own line, named: nothing is decoded or copied twice
                 if self.listen.codec == "mulaw8k":
