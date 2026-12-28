@@ -4970,7 +4970,8 @@ if (!BOARD) {
 // was authed with one time code to set the operators name dynamically?"
 // whoami (#137: it was asked on every state change, 4 at once): once per page load, one request shared by
 // every caller; again (fresh) only when the page comes back into view, after a 401/403, or when
-// Settings > Users changed (the state's users_rev).
+// Settings > Users changed (the state's users_rev). One of those not answered, with someone known, is asked again
+// (ever further apart, 64 s at most) only while the page is visible: coming back into view asks anyway.
 const whoFetch = { p: null, busy: false };
 function whoami(fresh) {
   if (whoFetch.p && (whoFetch.busy || !fresh)) return whoFetch.p;
@@ -4986,7 +4987,9 @@ async function loadWho(fresh) {
   cad.whoFailed = !w && !cad.who;                    // never learnt who this is (notices: nothing folded unseen)
   clearTimeout(whoFetch.retry);
   if (!w && cad.who) {                  // asked because it may have changed, and not answered: again, ever further apart
-    whoFetch.retry = setTimeout(() => loadWho(true), Math.min(64000, 2000 * 2 ** (whoFetch.tries = (whoFetch.tries || 0) + 1) / 2));
+    const wait = Math.min(64000, 2000 * 2 ** (whoFetch.tries = whoFetch.tries || 0));
+    whoFetch.tries = Math.min(whoFetch.tries + 1, 5);
+    whoFetch.retry = setTimeout(() => { if (!document.hidden) loadWho(true); }, wait);
   }
   if (!w || w.source !== "access") return;
   whoFetch.tries = 0;
