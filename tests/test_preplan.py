@@ -397,6 +397,7 @@ def test_the_page_loads_the_script_and_hooks_it_in():
 
 NODE_HARNESS = r"""
 global.window = global;
+global.listReader = () => ({ ask() {}, forget() {} });     // (ui.js's, loaded before it)
 require(process.argv[2]);
 const P = window.Preplan;
 const out = {};
@@ -454,7 +455,7 @@ def test_the_script_wires_the_layer_the_list_and_the_editor():
         assert f'id: "{lid}", type: "line"' in cm, lid
     # off by default, per viewer, in a try; a viewport by bbox at zoom 16+, again only when the map leaves it
     assert re.search(r"try \{ return localStorage\.getItem\(PREF_KEY\) === \"1\"; \} catch", src)
-    assert "/api/cad/preplan?bbox=" in src and "this.map.getZoom() >= LAYER_ZOOM" in src
+    assert "/api/cad/preplan?bbox=" in src and "this.map.getZoom() < LAYER_ZOOM" in src
     assert 'this.map.on("moveend"' in src and "requestAnimationFrame" not in src           # nothing per frame
     # the call's: from the push, plus a restricted kind's per person (only when one is restricted and they may)
     assert "inc.preplan" in src and "/api/cad/preplan?incident=" in src and "restricted.length" in src
@@ -589,11 +590,12 @@ def test_edit_only_from_the_calls_own_map_and_one_idle_wait():
     assert '!st.readonly && this.map.getContainer().closest("#d-map")' in src         # never under the large map's overlay
     assert 'if (!this.waiting) { this.waiting = true; this.map.once("idle"' in src
     assert "urls[kind] || (urls[kind] = drawn(kind).toDataURL())" in src
-    assert "inc.status, pstate().levels || {}]" in src
+    assert "inc.status, pstate().levels || {}, standing()]" in src
 
 
 PAD_HARNESS = r"""
 global.window = global;
+global.listReader = () => ({ ask() {}, forget() {} });     // (ui.js's, loaded before it)
 require(process.argv[2]);
 console.log(JSON.stringify(window.Preplan.padBox([-73.70, 41.0, -73.64, 41.01])));   // a 0.06-degree-wide screen at zoom 16
 """
