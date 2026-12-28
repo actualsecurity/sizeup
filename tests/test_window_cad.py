@@ -619,7 +619,7 @@ def test_a_read_with_no_answer_is_given_up_and_asked_again(browser, hub):
 READER = r"""
 const vm = require("vm"), fs = require("fs");
 let now = 0, timers = [];
-const ctx = { AbortController, Promise, console, document: { hidden: false },
+const ctx = { AbortController, Promise, console, document: { hidden: false }, Date: { now: () => now },
   setTimeout: (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
   clearTimeout: (t) => { timers = timers.filter((x) => x !== t); } };
 const src = fs.readFileSync(process.argv[2], "utf8");
@@ -652,6 +652,30 @@ async function run(ms) {                                  // the clock forward, 
   reader.ask({ key: "a", subject: "a" }, true);            // drawn again: read at once
   await run(0);
   out.back = at.length - out.shown.length;
+  // never answered: each given twice as long to, up to four times; an answer puts it back
+  const make = vm.runInNewContext("listReader", ctx);
+  let answer = false;
+  const gone = [];
+  const slow = make((w, signal) => {
+    const from = now;
+    signal.addEventListener("abort", () => gone.push((now - from) / 1000));
+    return answer ? Promise.resolve(1) : new Promise(() => {});
+  }, () => {});
+  slow.ask({ key: "s", subject: "s" }, false);
+  await run(200000);
+  out.limits = gone.slice(0, 4);
+  answer = true;
+  await run(200000);
+  answer = false;
+  gone.length = 0;
+  slow.ask({ key: "s2", subject: "s" }, true);
+  await run(20000);
+  out.after = gone[0];
+  // asked in turns by two callers: no flood
+  let n = 0;
+  const two = make(() => { n++; return new Promise(() => {}); }, () => {});
+  for (let i = 0; i < 1000; i++) { two.ask({ key: "a", subject: "a" }, false); two.ask({ key: "b", subject: "b" }, false); }
+  out.turns = n;
   console.log(JSON.stringify(out));
 })();
 """
@@ -668,6 +692,7 @@ def test_a_hub_that_stays_broken_is_asked_every_64_s_while_the_list_is_on_screen
                                     timeout=30).stdout)
     assert out["shown"] == [0, 2, 6, 14, 30, 62, 126, 190, 254, 318, 382]
     assert out["away"] == 0 and out["back"] == 1
+    assert out["limits"] == [15, 30, 60, 60] and out["after"] == 15 and out["turns"] <= 6, out
 
 
 def test_a_browser_in_another_zone_keeps_the_consoles_days_and_hours(browser, hub):
@@ -681,3 +706,106 @@ def test_a_browser_in_another_zone_keeps_the_consoles_days_and_hours(browser, hu
     assert len(out["week"]) == 7 and set(out["week"]) == {"00:00"}, out
     assert all(x.endswith(":00") and int(x[:2]) % 3 == 0 for x in out["day"]), out
     assert out["when"].startswith("11/01 00:00") and pg.errors == []
+
+
+# ---- the large map, and how often anything is asked -------------------------------------------------------------------
+
+def counted(pg):
+    """The list reads from here on: (seconds, path) each."""
+    seen = []
+    pg.on("request", lambda r: seen.append((time.monotonic(), r.url.split("/api/cad/")[1]))
+          if r.method == "GET" and re.search(r"/api/cad/(preplan|premise|incident/\d+/here)", r.url) and "/thumb" not in r.url else None)
+    return seen
+
+
+def most_in_5s(seen):
+    """The most one list was asked in any 5 seconds: (how often, which)."""
+    return max(((sum(1 for t, v in seen if v == u and t0 <= t < t0 + 5), u) for t0, u in seen), default=(0, ""))
+
+
+def two_needing_reads(hub, how):
+    if how == "restricted":
+        hub.keep("knox_box", "dispatcher")
+        hub.cad.create({"type": "STRU", "address": "100 Example Ave", "lat": lat_of(100), "lon": LON, "operator": "JD"})
+        hub.cad.addrs.catch_up()
+        ids = sorted(x["id"] for x in hub.cad.state()["incidents"])
+        a, b = ids[0], ids[-1]
+    else:
+        a, b = two_calls(hub)
+        hub.cad.close(b, {"disposition": "COMPLETE", "operator": "JD"})
+    for n, where in ((104, ADDRESS), (100, "100 Example Ave")):
+        hub.cad.preplan.create({"where": where, "kind": "fdc", "label": f"Inlet {n}", "lat": lat_of(n), "lon": LON,
+                                "operator": "JD"})
+    return a, b
+
+
+def expand(pg):
+    pg.wait_for_selector("#d-map canvas")
+    pg.locator("#d-map button >> text=Expand").click()
+    pg.wait_for_selector(".cm-big canvas")
+    pg.wait_for_timeout(2500)
+
+
+@pytest.mark.parametrize("how", ["restricted", "closed"])
+@pytest.mark.parametrize("big", ["closed again", "open"])
+def test_the_large_map_never_sets_two_calls_asking_in_turns(browser, hub, how, big):
+    a, b = two_needing_reads(hub, how)
+    pg = signed(browser, hub, JORDAN, height=1200)
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector("#q-pending")
+    pg.evaluate(f"selectIncident({a})")
+    pg.wait_for_selector("#d-preplan >> text=Inlet")
+    expand(pg)
+    if big == "closed again":
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".cm-big", state="hidden")
+    seen = counted(pg)
+    pg.evaluate(f"selectIncident({b})")
+    pg.wait_for_timeout(5000)
+    assert most_in_5s(seen)[0] <= 2 and len(seen) <= 8, (most_in_5s(seen), len(seen))
+    assert "Inlet" in words(pg, "#d-preplan") and pg.errors == []
+
+
+def test_no_list_is_asked_more_than_a_few_times_in_5_s_on_a_walk_round_the_console(browser, hub):
+    a, b = two_needing_reads(hub, "restricted")
+    hub.doc("Open plan")
+    pg = signed(browser, hub, JORDAN, height=1200)
+    pg.evaluate("localStorage.setItem('sizeup.preplanLayer', '1')")
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector("#q-pending")
+    seen = counted(pg)
+    for iid in (a, b):
+        pg.evaluate(f"selectIncident({iid})")
+        expand(pg)
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".cm-big", state="hidden")
+    for where in (f"#search?where={ADDRESS.replace(' ', '+')}&tab=site", "#search", "#search?tab=hydrants",
+                  "#search?where=100+Example+Ave&tab=site", "#radio", ""):
+        pg.evaluate(f"location.hash = '{where}'")
+        pg.wait_for_timeout(1000)
+    pg.evaluate(f"selectIncident({a})")
+    expand(pg)
+    pg.evaluate(f"selectIncident({b})")                      # switched behind the large map
+    pg.wait_for_timeout(6000)
+    n, url = most_in_5s(seen)
+    assert seen and n <= 6, (n, url, len(seen))             # (one for each screen that shows it)
+    seen.clear()
+    pg.wait_for_timeout(5000)
+    assert len(seen) <= 2 and pg.errors == [], seen          # left alone: quiet
+
+
+def test_a_read_that_always_takes_longer_than_the_limit_finishes(browser, hub, monkeypatch):
+    real = hub.cad.preplan_docs.for_incident
+
+    def slow(inc, may):
+        time.sleep(1.6)
+        return real(inc, may)
+    monkeypatch.setattr(hub.cad.preplan_docs, "for_incident", slow)
+    hub.doc("Open plan")
+    pg = signed(browser, hub, JORDAN)
+    pg.goto(hub.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.evaluate("listReader.limitMs = 1000")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").first.click()
+    pg.wait_for_selector("#d-docs >> text=Open plan", timeout=15000)
+    assert pg.errors == []

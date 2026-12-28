@@ -37,24 +37,30 @@ function heldOpen(...boxes) {
 // again. One read at a time; asked for another of the same subject while one is out, the finished one is taken and the
 // newest read after it, so the list keeps moving under frequent changes. Another subject, or forget() (access changed,
 // the list closed), lets go of the one out at once: it is aborted and its answer not taken. A read with no answer in
-// limitMs has failed. A failed one is never done: again after 2, 4 ... 64 s, then every 64 s while shown() and the
+// limitMs has failed, and the next gets twice as long (up to four times), until one is answered. However it is asked, one
+// reader starts no more than BURST reads in BURST_MS (a mistake that asks in turns cannot become a flood). A failed one is never done: again after 2, 4 ... 64 s, then every 64 s while shown() and the
 // page is visible (else when next asked for on screen). read(w, signal); take(data, w, err).
 function listReader(read, take, shown) {
-  let want = null, flight = null, timer = 0, tries = 0, idle = false;
+  let want = null, flight = null, timer = 0, tries = 0, idle = false, late = 0, starts = [];
   function go() {
     clearTimeout(timer);
     timer = 0;
     idle = false;
     if (flight || !want) return;
+    const now = Date.now();
+    starts = starts.filter((t) => now - t < listReader.BURST_MS);
+    if (starts.length >= listReader.BURST) { timer = setTimeout(go, starts[0] + listReader.BURST_MS - now); return; }
+    starts.push(now);
     const ctl = new AbortController(), mine = flight = { w: want, ctl };
-    const limit = setTimeout(() => ctl.abort(), listReader.limitMs);
-    const late = new Promise((_, no) => ctl.signal.addEventListener("abort", () => no(new Error("No answer"))));
-    Promise.race([read(mine.w, ctl.signal), late]).then((d) => done(mine, limit, d, null), (e) => done(mine, limit, null, e));
+    const limit = setTimeout(() => { late = Math.min(late + 1, 2); ctl.abort(); }, listReader.limitMs * 2 ** late);
+    const gaveUp = new Promise((_, no) => ctl.signal.addEventListener("abort", () => no(new Error("No answer"))));
+    Promise.race([read(mine.w, ctl.signal), gaveUp]).then((d) => done(mine, limit, d, null), (e) => done(mine, limit, null, e));
   }
   function done(mine, limit, d, err) {
     clearTimeout(limit);
     if (flight !== mine) return;                       // let go of
     flight = null;
+    if (!err) late = 0;
     if (want !== mine.w) {                             // asked for a newer one meanwhile: taken if answered, then that
       if (!err) { tries = 0; take(d, mine.w, null); }
       go();
@@ -90,6 +96,8 @@ function listReader(read, take, shown) {
   };
 }
 listReader.limitMs = 15000;
+listReader.BURST = 6;
+listReader.BURST_MS = 5000;
 // drawn now (not in a view that is put away)
 const onScreen = (node) => !!node && node.getClientRects().length > 0;
 

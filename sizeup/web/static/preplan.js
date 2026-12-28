@@ -218,15 +218,20 @@ window.Preplan = (() => {
     st.fetched = { place: w.subject, points: d.points || [] };
     redrawCall();
   }, () => onScreen($("#d-body")));
+  // The card's render alone asks (renderList): a map only shows what is held (heldOf), so no two callers ever ask one
+  // reader for different calls
+  const placeOf = (inc) => JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon]);
+  const heldOf = (inc) => (st.fetched && st.fetched.place === placeOf(inc) ? st.fetched.points
+    : Array.isArray(inc.preplan) ? inc.preplan : []);
   function pointsOf(inc) {
     if (!inc) return [];
     const restricted = pstate().restricted || [];
     const need = !Array.isArray(inc.preplan) || (restricted.length && mayMore());
     if (!need) return inc.preplan;
-    const place = JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon]);
+    const place = placeOf(inc);
     const have = !!st.fetched && st.fetched.place === place;
     callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, pstate().gen, inc.status, pstate().levels || {}, standing()]) }, have);
-    return have ? st.fetched.points : (Array.isArray(inc.preplan) ? inc.preplan : []);
+    return heldOf(inc);
   }
 
   // ---- one map's points: the call's and the layer's -------------------------------------------------------------------
@@ -258,7 +263,10 @@ window.Preplan = (() => {
     }
     own() {
       if (this.fixed) return this.fixed;
-      return this.isCall() ? pointsOf(this.control.focused) : [];
+      const inc = this.isCall() && this.control.focused;
+      if (!inc) return [];
+      // (another call than the card's, e.g. a large map since closed: the push's copy, nothing asked)
+      return st.inc && st.inc.id === inc.id ? heldOf(st.inc) : Array.isArray(inc.preplan) ? inc.preplan : [];
     }
     ensure() {
       const map = this.map;
