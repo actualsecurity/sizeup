@@ -699,8 +699,9 @@ class Follow:
                 return True
         m = self.rigs._marks().get(str(unit)) or {}
         u = self._unit(str(unit))
-        return bool(u and str(m.get("who")) != person and m.get("device") == self.rigs.phone_of(u["name"])
-                    and self.rigs._counting(u["name"], self._email(str(m.get("who"))), m["device"]))
+        return bool(u and m.get("counts") is True and str(m.get("who")) != person
+                    and m.get("device") == self.rigs.phone_of(u["name"])
+                    and self.rigs._counting(u["name"], self._email(str(m.get("who"))), m.get("device")))
 
     def cars_name(self, person: str) -> str:
         r = self.cad.store.one("SELECT name FROM operators WHERE id = ?", (person,))

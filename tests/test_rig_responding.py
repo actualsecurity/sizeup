@@ -758,9 +758,9 @@ def test_an_untied_late_comer_too(tmp_path, between):
 def test_one_stray_fix_is_not_coming_from_away(hub):
     answered(hub)
     home(hub)
+    key_up(hub)                              # (and one wild fix while still in the house)
     at(hub, 420)
     home(hub)
-    key_up(hub)
     leave(hub)
     assert responding(hub)
 
