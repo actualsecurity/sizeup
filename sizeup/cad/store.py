@@ -1452,17 +1452,6 @@ class Store:
         return self.one(f"SELECT 1 AS x FROM assignments a JOIN app_units p ON p.assignment_id = a.id WHERE a.unit_id = ? "
                         f"AND a.cleared_at IS NULL AND p.added_at > ? AND {app_only('a')}", (uid, at)) is not None
 
-    def app_taken_off(self, uid: int, at: float) -> list[int]:
-        """The open calls automation took this unit off before `at`, where its last time was one the app put it on,
-        and it has gone to no call since (no en route or on location time): its own "responding" puts it back there
-        (not after a person's take-off: the caller's manual_edits)."""
-        return [r["iid"] for r in self.q(
-            "SELECT a.incident_id AS iid FROM assignments a JOIN app_units p ON p.assignment_id = a.id JOIN incidents i "
-            "ON i.id = a.incident_id WHERE a.unit_id = ? AND a.cleared_at < ? AND i.status IN ('pending', 'active') "
-            "AND a.id = (SELECT MAX(b.id) FROM assignments b WHERE b.unit_id = a.unit_id AND b.incident_id = "
-            "a.incident_id) AND NOT EXISTS (SELECT 1 FROM assignments c WHERE c.unit_id = a.unit_id AND c.id > a.id "
-            "AND (c.enroute_at IS NOT NULL OR c.onscene_at IS NOT NULL))", (uid, at))]
-
     def app_heard(self, iid: int, uid: int) -> None:
         """The county or the radio has a status of this unit on the call: a unit the app put there is confirmed."""
         r = self.one("SELECT a.id FROM assignments a JOIN app_units p ON p.assignment_id = a.id WHERE a.incident_id = ? "

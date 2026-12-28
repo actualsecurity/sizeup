@@ -443,7 +443,7 @@ def by_a_person(rig, hub, inc, unit):
 
 
 def radio_brings(rig, hub, inc, unit):
-    rig.clock.t += 1500                                     # no call just opened: the one it was taken off
+    rig.clock.t += 1500                                     # long after: no call just opened
     heard(rig, "307-p-call_p-t0", f"{SAYS[unit]} responding", unit=unit)
 
 
@@ -462,14 +462,15 @@ def answer_brings(rig, hub, inc, unit):
 
 
 BRINGS = (radio_brings, county_brings, console_brings, answer_brings)
-# (what takes it off or moves it, the unit, whether each of BRINGS puts it back)
+# (what takes it off or moves it, the unit, whether each of BRINGS puts it back. The radio's "responding" long after
+# never does: it may be for a call the county hasn't listed yet)
 TABLE = [
-    (by_answer, CAR, (True, True, True, True)),
-    (by_answer, RIG, (True, True, True, True)),
-    (by_apps_move, RIG, (True, True, True, True)),          # (a car is never moved by an answer: "busy")
-    (by_county_move, CAR, (True, True, True, True)),
-    (by_radio_returning, CAR, (True, True, True, False)),   # real news: a new answer alone does not (#1424)
-    (by_county_in_service, CAR, (True, True, True, False)),
+    (by_answer, CAR, (False, True, True, True)),
+    (by_answer, RIG, (False, True, True, True)),
+    (by_apps_move, RIG, (False, True, True, True)),          # (a car is never moved by an answer: "busy")
+    (by_county_move, CAR, (False, True, True, True)),
+    (by_radio_returning, CAR, (False, True, True, False)),   # real news: a new answer alone does not (#1424)
+    (by_county_in_service, CAR, (False, True, True, False)),
     (by_a_person, CAR, (False, True, True, False)),         # (the county sends it again: as main, for any rig)
 ]
 
@@ -494,4 +495,44 @@ def test_one_only_the_app_had_on_a_call_closed_and_reopened_comes_back(tmp_path,
     assert hub.on(inc) is None
     rig.cad.reopen(inc["id"], {"operator": "Lt. Test"})
     brings(rig, hub, inc, CAR)
-    assert hub.on(inc)
+    assert (hub.on(inc) is not None) is (brings is not radio_brings)
+
+
+# -- its next "responding" is for the next call --------------------------------------------------------------------
+
+
+def worked_and_cleared_by_county(rig, hub, inc):
+    heard(rig, "307-q-call_q-t0", "2391 responding")
+    rig.clock.t += 60
+    rig.change_(units=("R40", CAR), unit_times={CAR: {"in_service": rig.clock.t}})
+
+
+def worked_and_returning(rig, hub, inc):
+    heard(rig, "307-r-call_r-t0", "2391 responding")
+    rig.clock.t += 60
+    heard(rig, "307-s-call_s-t0", "2391 returning")
+
+
+@pytest.mark.parametrize("left", [worked_and_cleared_by_county, worked_and_returning,
+                                  lambda rig, hub, inc: hub.answer(inc, status="not_coming"), county_moves_it],
+                         ids=["county in service", "returning", "declined", "county move"])
+def test_the_next_responding_is_the_next_calls(tmp_path, left):
+    """A still open, 35 minutes on: "responding" before the county has listed the new call."""
+    rig, hub, inc = start(tmp_path)
+    hub.answer(inc)
+    rig.clock.t += 30
+    left(rig, hub, inc)
+    assert hub.on(inc) is None
+    had = hub.rows()
+    rig.clock.t += 2100
+    heard(rig, "307-t-call_t-t0", "2391 responding")
+    assert hub.on(inc) is None
+    rig.clock.t += 45
+    rig.feed.put("C3", type="ALARM/COMM", location="9 Invented Road", units=(CAR,), times={"dispatched": rig.clock.t})
+    rig.poll()
+    third = {"id": rig.iid("C3")}
+    assert hub.on(third)
+    rig.clock.t += 120
+    t = heard(rig, "307-u-call_u-t0", "2391 on location")
+    assert hub.on(third)["onscene_at"] == t and hub.on(inc) is None
+    assert [r for r in hub.rows() if r["incident_id"] == inc["id"]] == [r for r in had if r["incident_id"] == inc["id"]]
