@@ -437,14 +437,6 @@ class Notices:
             "SELECT data FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,))]
         return bool(got) and all(d.get("closed") or (d.get("times") or {}).get("in_service") is not None for d in got)
 
-    def _only_dropped(self, iid: int) -> bool:
-        """The county only stopped listing it (never a close: no hold): no clock closes a call once worked on that."""
-        if self.held(iid) or not self.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'source_reports'"):
-            return False
-        return any(r["gone_at"] is not None or (json.loads(r["data"] or "{}").get("extra") or {}).get("gone")
-                   for r in self.store.q(
-                       "SELECT data, gone_at FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,)))
-
     def sweep(self) -> None:
         """The leader only; reads decide, so a quiet look writes nothing."""
         if not self.store.may_write():
@@ -470,8 +462,8 @@ class Notices:
             if (closing and r["end_county"] and r["source"] != "manual" and self.cad.auto.county_never(iid)
                     or passed and self.county_time(iid)):
                 continue
-            # (a call once worked is not closed by its time, Store.expire_until: a notice now, it is, here)
-            if closing or (passed and self.store.was_worked(iid) and not self._only_dropped(iid)) or (r["until_at"] is None and self._let_go(iid)):
+            # (its time closes it in Store.expire_until: one once worked only when the county closed it, held())
+            if closing or (r["until_at"] is None and self._let_go(iid)):
                 self._close(iid)
 
     def _turn(self, now: float) -> None:
