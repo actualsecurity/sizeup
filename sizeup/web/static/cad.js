@@ -467,13 +467,25 @@ function fillSubtypes(sel, t, blank = "—") {
   sel.title = t && !subs.length ? `${nameOf("event_types", t)} takes no subtype` : "";
 }
 
+// New incident's subtype: a Notification's own sub-types too (Settings > Lists), "kind:CODE" (notif.py)
+function newSubtypes() {
+  const sel = $("#f-subtype"), t = $("#f-type").value, keep = sel.value;
+  fillSubtypes(sel, t);
+  if (t !== "NOTIF") return;
+  const kinds = (L().notification_kinds || []).filter((k) => !k.retired && k.code !== "OTHER");
+  sel.options[0].after(...kinds.map((k) => new Option(k.name, `kind:${k.code}`)));
+  sel.disabled = sel.options.length < 2;
+  sel.title = "";
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+
 function fillListSelects() {
   const sig = JSON.stringify([L().event_types, L().event_subtypes, L().dispositions, L().received_via, L().type_subtypes]);
   if (sig === cad.listSig) return;
   cad.listSig = sig;
   for (const id of ["#f-type", "#e-type", "#d-acc-type", "#u-type"]) fillTypes($(id));
   fillTypes($("#rc-type"), undefined);
-  fillSubtypes($("#f-subtype"), $("#f-type").value);
+  newSubtypes();
   fillSubtypes($("#e-subtype"), $("#e-type").value);
   fillSubtypes($("#d-acc-sub"), $("#d-acc-type").value);
   fillSubtypes($("#u-subtype"), $("#u-type").value);
@@ -758,7 +770,7 @@ function fillQueueItem(li, inc) {
     else li.append(el("div", "qs dim", mo ? `Same call as ${mo.ref}?` : "Accept or Dismiss"));
   } else if (!inc.emergency && isOpen(inc)) {
     const u = untilInfo(inc);
-    if (u) li.append(Object.assign(el("div", u.warn ? "qs warn" : "qs dim", `Until ${u.text}`), { title: u.tip }));
+    if (u && !(inc.notice && inc.notice_info)) li.append(Object.assign(el("div", u.warn ? "qs warn" : "qs dim", `Until ${u.text}`), { title: u.tip }));
   } else if (!isOpen(inc)) {
     const foot = el("div", "qs dim closed-foot");
     foot.append(el("span", "", inc.status === "dismissed" ? "Dismissed" : nameOf("dispositions", inc.disposition) || "Closed"));
@@ -927,7 +939,7 @@ function renderQueue() {
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
   const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency, i.notice,
-    i.until_at, i.county_closed, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
+    i.until_at, i.county_closed, untilInfo(i)?.text, i.notice_info && i.notice_info.title, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],
@@ -967,7 +979,7 @@ const mayAck = () => !BOARD && !!(cad.who && cad.who.person) && !!(cad.state && 
 const newNotice = (i) => mayAck() && !noticeAcks(i.id).some((a) => a.person === cad.who.person);
 // Something on it wants a person (a page that may be this call, "County in service: close?", units on it, someone
 // talking on it, a reminder due): never folded.
-const noticeAsks = (i) => nestedPages(i.id).length > 0 || !!(i.auto && i.auto.close_pending) || openAssignments(i).length > 0
+const noticeAsks = (i) => !!(i.notice_info && i.notice_info.ask) || nestedPages(i.id).length > 0 || !!(i.auto && i.auto.close_pending) || openAssignments(i).length > 0
   || callLive(callSummary(i.id)).length > 0 || !!(window.Reminders && Reminders.dueNow(serverNow()).has(`i:${i.id}`));
 // Who has seen what can't be told (the hub couldn't read it: notice_acks null; or this page never learnt who it is):
 // nothing is folded away unseen. A hub that keeps none leaves notice_acks out, and folds them all.
@@ -1169,6 +1181,7 @@ function renderDetail() {
                         { api, operator, readonly: !canDo("dispatch"), now: serverNow });
   }
   const open = isOpen(inc);
+  const kept = !!(inc.notice && inc.notice_info);    // a notice that stays up (notif.js): no rigs, no response times
   const dh = $("#d-card > .card-head");                // the event's reminder flashes its head, "Pending 6 min" (reminders.js)
   if (open) { if (dh.dataset.remInc !== String(inc.id)) dh.dataset.remInc = String(inc.id); } else { delete dh.dataset.remInc; delete dh.dataset.rem; $("#d-rem").replaceChildren(); }
   setText($("#d-number"), incTitle(inc));
@@ -1250,6 +1263,7 @@ function renderDetail() {
   setText($("#d-elapsed-l"), open ? "Elapsed" : "Duration");
   if (open) since(elapsed, inc.created_at);
   else { since(elapsed, null); setText(elapsed, fmtDur((inc.closed_at || 0) - inc.created_at)); }
+  show(elapsed.parentElement, !kept);
   if (window.Incoming) Incoming.facts($("#d-feed"), inc, { api, operator, readonly: BOARD || !canDo("dispatch") });
   if (window.AddrHistory) AddrHistory.card(inc, { readonly: BOARD || !canDo("dispatch") });   // notes, History here (#403)
   if (window.IntelNotes && !BOARD) IntelNotes.incident(inc);        // the notes on its intel events (intel-notes.js)
@@ -1257,7 +1271,7 @@ function renderDetail() {
   show($("#d-via-w"), !!inc.received_via || !!viaFeed);
   setText($("#d-via"), viaFeed ? inc.feed.label : inc.received_via ? nameOf("received_via", inc.received_via) : "");
   const until = untilInfo(inc);
-  show($("#d-until-w"), !!until);
+  show($("#d-until-w"), !!until && !kept);
   setText($("#d-until"), until ? until.text : "");
   $("#d-until").classList.toggle("warn", !!until && until.warn);
   $("#d-until").title = until ? until.tip : "";
@@ -1281,6 +1295,8 @@ function renderDetail() {
   // Attach: a notice's own units, no dispatch. Other agencies (EMS, PD, utilities, keyholders) are added from
   // Assigned > Add unit, on any event (PCFD, 2026-11-17): no Other agencies card; the ones on it show in Assigned.
   show($("#d-attach"), open && inc.status !== "queued" && !!inc.notice);
+  if (kept) show($("#d-attach"), false);
+  if (kept) show($("#d-feed"), false);                 // the feed's run numbers: folded away (the Timeline has them)
   renderAttach(inc);
   renderDispatchCard(inc, open);
   renderRadio(inc);
@@ -2668,7 +2684,8 @@ function commentItems(inc, all) {
   const events = inc.events || [];
   const made = events.find((e) => e.kind === "created" || e.kind === "accepted");
   const who = (made && made.operator) || (inc.source && inc.source !== "manual" ? inc.source : "");
-  const first = inc.remarks ? [{ id: "remarks", kind: "remarks", at: inc.created_at, operator: who, text: inc.remarks }] : [];
+  const system = inc.notice && inc.notice_info && inc.source !== "manual";     // a feed's own "event ... (none)" line
+  const first = inc.remarks && !system ? [{ id: "remarks", kind: "remarks", at: inc.created_at, operator: who, text: inc.remarks }] : [];
   return [...first, ...events.filter((e) => all || e.kind === "note")];
 }
 const cmtsAtEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight <= CMTS_SLACK;
@@ -4061,6 +4078,7 @@ async function createIncident(e) {
     operator: operator(), ...newAddr.geo(), location_qualifier: $("#f-qual").value,
   };
   airportBody("f", body);
+  if (body.subtype.startsWith("kind:")) { body.kind = body.subtype.slice(5); body.subtype = ""; }
   if (!body.type) { $("#f-type").focus(); return flash($("#f-error"), "Pick a type"); }
   if (createIncident.busy) return;
   createIncident.busy = true;
@@ -4699,7 +4717,7 @@ $("#new-form").addEventListener("keydown", (e) => {
 $("#new-incident").addEventListener("click", openNew);
 $("#new-cancel").addEventListener("click", () => { cad.mode = cad.sel ? "view" : "none"; render(); });
 $("#new-form").addEventListener("submit", createIncident);
-$("#f-type").addEventListener("change", () => { fillSubtypes($("#f-subtype"), $("#f-type").value); airportForm("f"); entryClass(); });
+$("#f-type").addEventListener("change", () => { newSubtypes(); airportForm("f"); entryClass(); });
 $("#f-acft-souls").addEventListener("input", () => airportSoulsToLevel("f"));
 $("#e-acft-souls").addEventListener("input", () => airportSoulsToLevel("e"));
 $("#f-subtype").addEventListener("change", entryClass);

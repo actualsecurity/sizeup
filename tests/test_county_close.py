@@ -4,10 +4,12 @@ it, whoever put it there; in PCFD mode it does neither. Invented data only: a sc
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 
 from sizeup.cad.sources import PAGING
+from sizeup.cad.store import TZ
 from tests.test_alarms import tx as alarm_tx
 from tests.test_auto_release import WHO, by_hand, own_call, status, steps, undo, wait
 from tests.test_early_accept import on_call, restart
@@ -1100,3 +1102,164 @@ def test_county_words_of_mutual_aid_returned_release_nothing_on_a_pcfd_call(rig)
     rig.change_(comments=((T0 + 195, "RETURN ALL MA COMPANIES"),))
     wait(rig, 100)
     assert "R40" in on_call(rig, iid) and not steps(rig, iid, "release?")
+
+
+# -- a notice kept up, with the county's close (sizeup/cad/notices.py) -----------------------------------------------------
+
+END = 4 * 3600
+
+
+def said(rig, words) -> int:
+    """A county notification with our units listed and these words as its comment."""
+    rig.county(units=("R40", "E60"), kind="NOTIF", comments=((rig.clock.t, words),))
+    return rig.iid()
+
+
+def said_notice(rig, words="ALARM OFFLINE UNTIL {}", at=END):
+    """A county notice with a unit sent on it, its end in the county's comment."""
+    until = (T0 + at) // 60 * 60
+    iid = said(rig, words.format(datetime.fromtimestamp(until, TZ).strftime("%H%M")))
+    if status(rig, iid) == "queued":
+        rig.cad.store.accept(iid, "Lt. Test")
+    return iid, until
+
+
+def past(rig, until):
+    rig.at(until - T0 + 60)
+    rig.cad.expire_until()
+
+
+def test_the_countys_close_leaves_a_notice_the_comment_says_is_out_and_its_time_closes_it_over_a_restart(rig):
+    iid, until = said_notice(rig)
+    rig.put_on(iid, "E62")
+    county_close(rig)
+    assert status(rig, iid) in ("pending", "active") and on_call(rig, iid) == []
+    assert rig.cad.notices.held(iid) and held_lines(rig, iid) and not asks(rig, iid)
+    restart(rig)
+    past(rig, until)
+    assert status(rig, iid) == "closed"
+
+
+def test_one_with_no_end_given_stays_up_after_the_countys_close(rig):
+    iid, _ = said_notice(rig, words="ALARM OFFLINE")
+    county_close(rig)
+    assert status(rig, iid) in ("pending", "active") and held_lines(rig, iid)[0].endswith("kept open (no end time given)")
+
+
+@pytest.mark.parametrize("words", ["CALLER WILL ADVISE", "ALARM BACK ONLINE"])
+def test_the_countys_close_closes_a_notice_with_nothing_ahead(rig, words):
+    iid, _ = said_notice(rig, words=words)
+    county_close(rig)
+    assert status(rig, iid) == "closed"
+
+
+def test_the_county_opening_it_again_and_closing_it_again_keeps_the_hold_right(rig):
+    iid, until = said_notice(rig)
+    county_close(rig)
+    county_opens(rig, 900)
+    county_close(rig, 1200)
+    assert status(rig, iid) in ("pending", "active") and rig.cad.notices.held(iid)
+    past(rig, until)
+    assert status(rig, iid) == "closed"
+    assert len([t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if t.startswith("Event closed")]) == 1
+
+
+def test_undoing_a_release_on_a_held_one_keeps_it_until_the_unit_is_off(rig):
+    iid, until = said_notice(rig)
+    rig.put_on(iid, "E62")
+    county_close(rig)
+    step = next(s for s in steps(rig, iid, "status") + steps(rig, iid, "release") if not s["undone"])
+    undo(rig, iid, step)
+    assert on_call(rig, iid)
+    past(rig, until)
+    assert status(rig, iid) == "active"
+    for name in on_call(rig, iid):
+        by_hand(rig, name)
+    rig.cad.expire_until()
+    assert status(rig, iid) == "closed"
+
+
+def test_a_card_merged_into_a_held_one_and_unmerged_leaves_the_hold(rig):
+    iid, until = said_notice(rig)
+    county_close(rig)
+    rig.paged(pid="p9", text="Port Chester Fire Department, respond to a fire alarm, 7 Made Up Lane.")
+    [card] = [i["id"] for i in rig.incidents() if i["id"] != iid]
+    rig.cad.sources.merge_page(card, iid, "Lt. Test")
+    rig.cad.merge(card, {"undo": True, **WHO})
+    assert rig.cad.notices.held(iid) and status(rig, iid) in ("pending", "active")
+    past(rig, until)
+    assert status(rig, iid) == "closed"
+
+
+def test_begun_under_pcfd_the_countys_time_closes_nothing_and_a_persons_does(rig):
+    rig.mode("pcfd")
+    until = (T0 + END) // 60 * 60
+    iid = said(rig, f"ALARM OFFLINE UNTIL {datetime.fromtimestamp(until, TZ):%H%M}")
+    rig.cad.store.accept(iid, "Lt. Test")
+    rig.mode("60control")
+    county_close(rig)
+    assert status(rig, iid) in ("pending", "active")
+    past(rig, until)
+    assert status(rig, iid) in ("pending", "active") and rig.cad.store.incident(iid)["until_at"] == until
+    rig.cad.update(iid, {"until_at": until + 600, **WHO})
+    past(rig, until + 600)
+    assert status(rig, iid) == "closed"
+
+
+@pytest.mark.parametrize("came", ["pcfd", "before the switch back"])
+def test_a_queued_card_from_pcfd_dispatching_stays_past_its_time_until_a_person_clears_it(rig, came):
+    rig.mode("pcfd")
+    until = (T0 + END) // 60 * 60
+    iid = said(rig, f"ALARM OFFLINE UNTIL {datetime.fromtimestamp(until, TZ):%H%M}")
+    assert status(rig, iid) == "queued"
+    if came != "pcfd":
+        rig.mode("60control")
+    county_close(rig)
+    card = next(i for i in rig.cad.state()["incidents"] if i["id"] == iid)
+    assert card["county_closed"] and card["notice_info"]["title"].startswith("Alarm offline until ")
+    past(rig, until)
+    card = next(i for i in rig.cad.state()["incidents"] if i["id"] == iid)
+    assert card["status"] == "queued" and card["county_closed"] and card["notice_info"]["title"].startswith("Alarm offline, ended")
+    assert rig.cad.notices.waits(iid)
+    rig.cad.dismiss(iid, {**WHO, "reason": "done"})
+    assert status(rig, iid) == "dismissed"
+
+
+@pytest.mark.parametrize("words", ["ROAD CLOSED UNTIL {}", "FIRE DRILL UNTIL {}", None])
+def test_a_reopened_one_with_no_until_is_closed_by_the_countys_next_close(rig, words):
+    until = (T0 + END) // 60 * 60
+    iid = said(rig, words.format(f"{datetime.fromtimestamp(until, TZ):%H%M}") if words else "CALLER WILL ADVISE")
+    if status(rig, iid) == "queued":
+        rig.cad.store.accept(iid, "Lt. Test")
+    rig.put_on(iid, "E62")
+    if words:
+        county_close(rig)
+        past(rig, until)
+        by_hand(rig, "E62")
+        rig.cad.expire_until()
+    else:
+        county_close(rig)
+    assert status(rig, iid) == "closed"
+    at = until - T0 + 600
+    rig.at(at)
+    rig.cad.reopen(iid, WHO)
+    wait(rig, 60)
+    assert status(rig, iid) in ("pending", "active")          # the close from before the reopen: not again
+    assert bool(words) == ("notice_info" in next(i for i in rig.cad.state()["incidents"] if i["id"] == iid)) or not words
+    county_opens(rig, at + 300)
+    county_close(rig, at + 900)
+    assert status(rig, iid) == "closed"
+
+
+def test_the_countys_words_of_an_end_leave_a_persons_time_on_a_pcfd_call(rig):
+    rig.mode("pcfd")
+    until = (T0 + END) // 60 * 60
+    iid = said(rig, "CALLER WILL ADVISE")
+    rig.cad.store.accept(iid, "Lt. Test")
+    rig.cad.note(iid, {"text": f"ALARM OFFLINE UNTIL {datetime.fromtimestamp(until, TZ):%H%M}", **WHO})
+    assert rig.cad.store.incident(iid)["until_at"] == until
+    rig.mode("60control")
+    rig.at(600)
+    rig.change_(comments=((rig.clock.t - 600, "CALLER WILL ADVISE"), (rig.clock.t, "ALARM BACK ONLINE")))
+    past(rig, until)
+    assert status(rig, iid) == "closed"

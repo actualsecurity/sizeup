@@ -331,7 +331,7 @@ def test_me_says_what_may_be_added_and_a_permission_taken_away_is_refused_at_the
         assert status == 200, out
         return out
 
-    assert me("val")["site_info"] == {"add": False, "point_kinds": [], "document_kinds": []}
+    assert me("val")["site_info"] == {"add": False, "note_kinds": [], "point_kinds": [], "document_kinds": []}
     post(cad, "premise_visibility", action="set", key="knox_box", value="dispatcher")
     allow(cad, VAL)
     mine = me("val")["site_info"]

@@ -170,12 +170,24 @@ def _assumed(row: dict) -> dict:
     return {"assumed": True} if row.get("assumed") else {}
 
 
+def _notices(i: dict) -> dict:
+    """notice_info (on a notice) and place_notices (at its building), as sizeup/cad/notices.py put them; else no key."""
+    out = {}
+    if i.get("notice") and (n := i.get("notice_info")):
+        out["notice_info"] = {k: n[k] for k in ("what", "title", "until_at", "open_ended")}
+    if i.get("place_notices"):
+        out["place_notices"] = [{**{k: n[k] for k in ("title", "until_at", "open_ended")},
+                                 "incident_id": sid(n["incident_id"])} for n in i["place_notices"]]
+    return out
+
+
 def incident_summary(i: dict, lists=None) -> dict:
     """What a list or the snapshot shows of an incident (no rev yet). notice (#1349): the store's, left out when false.
     lists: the CAD's, for the names beside the codes."""
     return {**_names(i, lists, *NAMED),
             **({"notice": True} if i.get("notice") else {}),
-            **({"acknowledged": i["acknowledged"]} if i.get("notice") and i.get("acknowledged") else {}), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
+            **({"acknowledged": i["acknowledged"]} if i.get("notice") and i.get("acknowledged") else {}),
+            **_notices(i), "id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
             "subtype": i.get("subtype") or "", "emergency": bool(i.get("emergency")),
             "received_via": i.get("received_via") or "", "priority": i.get("priority"),
             "address": scrub(i.get("address")), "unit": scrub(i.get("unit")), "cross_street": scrub(i.get("cross_street")),

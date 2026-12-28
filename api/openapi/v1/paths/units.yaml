@@ -3,7 +3,8 @@ get:
   summary: The units
   description: >
     Every unit on the board, in board order, in cursor pages (`after`, `limit`: 100 by default, at most 500).
-    `ETag` is the page's rev.
+    `ETag` is the page's rev; it covers each unit's
+    `manning` where there is one.
   parameters:
     - $ref: ../parameters/After.yaml
     - $ref: ../parameters/Limit.yaml

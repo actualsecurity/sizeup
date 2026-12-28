@@ -164,7 +164,8 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
     assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "around",
                              "lookup", "listen", "documents", "site_info", "auto_answers", "profiles", "area",
                              "dispatching", "listen_clips", "response_location",
-                             "chief_cars", "driver_lists", "alert_times"}
+                             "chief_cars", "driver_lists",
+                             "manning", "alert_times"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------

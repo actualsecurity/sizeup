@@ -45,11 +45,23 @@ properties:
       (#1256). Null: the hub has no document storage, or could not read them (then in `failed`).
     items:
       $ref: ./SiteEntry.yaml
+  notes:
+    type: [array, "null"]
+    description: >
+      The building's address notes in force, by priority, then category. Null only when they could not be read (`notes`
+      is then in `failed`). Optional: an older hub does not send it, nor `kinds.notes`.
+    items:
+      $ref: ./SiteNote.yaml
   kinds:
     type: object
     description: What may be added, by this person, in the order to offer it.
     required: [points, documents]
     properties:
+      notes:
+        type: array
+        description: "Address note categories this person may see, `kind` being the category."
+        items:
+          $ref: ./SiteKind.yaml
       points:
         type: array
         items:
@@ -67,7 +79,7 @@ properties:
       admin_only: {type: boolean, description: "An admin: may mark a document admin-only."}
   failed:
     type: array
-    items: {type: string, description: "building | points | documents. building: its outline could not be read (match none)."}
+    items: {type: string, description: "building | points | documents | notes. building: its outline could not be read (match none)."}
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

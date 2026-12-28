@@ -5,11 +5,11 @@ import yaml
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
 
-from sizeup.cad import preplan, preplan_docs
+from sizeup.cad import premise, preplan, preplan_docs
 from tests import openapi_spec as oas
 
 PATHS = ("/api/v1/site", "/api/v1/me/site-points/{key}", "/api/v1/me/site/points/{id}", "/api/v1/me/site-documents/{key}",
-         "/api/v1/me/site/documents/{id}")
+         "/api/v1/me/site/documents/{id}", "/api/v1/me/site-notes/{key}", "/api/v1/me/site/notes/{id}")
 
 
 def load(rel: str):
@@ -53,7 +53,11 @@ def test_the_limits_are_the_hubs():
     assert (add["label"]["maxLength"], add["note"]["maxLength"], add["level"]["maxLength"]) == (
         preplan.LABEL_MAX, preplan.NOTE_MAX, preplan.LEVEL_MAX)
     assert (doc["title"]["maxLength"], doc["floor"]["maxLength"]) == (preplan_docs.TITLE_MAX, preplan_docs.FLOOR_MAX)
+    for name in ("SiteNoteAdd", "SiteNoteChange"):
+        assert load(f"schemas/{name}.yaml")["properties"]["text"]["maxLength"] == premise.TEXT_MAX
+    assert errors(load("schemas/SiteNoteChange.yaml"), {"text": "x"})                  # never without the version
     example = load("examples/Site.yaml")
+    assert all(n["category"] in premise.CATEGORIES for n in example["notes"])
     assert all(p["kind"] in preplan.KINDS for p in example["points"])
     assert all(d["kind"] in preplan_docs.KINDS for d in example["documents"])
 
