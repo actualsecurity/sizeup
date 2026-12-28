@@ -507,7 +507,7 @@ def test_a_champion_change_tells_intel_first_and_is_kept(tmp_path):
         [(row, at_the_time)] = seen
         assert row["prealert"] and row["new"] == QWEN and at_the_time == Q5
         assert app.stt_choices.model_for("tg:307", "fire") == QWEN
-        [kept] = app.stt_champion_log(before)
+        [kept] = [r for r in app.mdb.champion_changes(None, None, None) if r["at"] > before]
         assert kept["key"] == "tg:307" and kept["old"] == "" and kept["by"] == "Admin A"
         api_set("tg:999", {"callsigns": ["Base"]})                           # (no model change: nobody told)
         assert len(seen) == 1

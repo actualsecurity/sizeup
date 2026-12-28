@@ -196,7 +196,7 @@ def _trigrams(s: str) -> set[str]:
 
 
 class Gazetteer:
-    """In-memory gazetteer + geocoder. Load once; ``geocode`` / ``find_in_text`` are pure."""
+    """In-memory gazetteer + geocoder. Load once; ``geocode`` is pure."""
 
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else DEFAULT_DB
@@ -864,14 +864,6 @@ class Gazetteer:
         if not cands or cands[0].confidence < min_confidence:
             return None
         return cands[0]
-
-    def find_in_text(self, transcript: str, min_confidence: float = 0.2) -> Match | None:
-        """Find the incident location anywhere in a full page transcript.
-
-        Department names, unit numbers, "time out 1432", box numbers etc. are
-        tolerated: numbers after such words are never taken as house numbers.
-        """
-        return self.geocode(transcript, min_confidence)
 
     def _points_in(self, town: str, names) -> np.ndarray:
         """The centreline samples and address points, in town, of the streets written so."""

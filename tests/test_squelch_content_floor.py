@@ -1,4 +1,4 @@
-"""The squelch's content rule against the transmission's own dead air (radio/fm.py content_mask, NoiseSquelch._track).
+"""The squelch's content rule against the transmission's own dead air (radio/fm.py content_flags, NoiseSquelch._track).
 
 A weak carrier held the paging channel for minutes at ~10 dB of quieting, over and over, and every 30 s of it was cut
 as "no tones or speech" (the steady rule, #116 / #1057) and thrown away. Content was the voice band 3 dB over the
@@ -14,8 +14,8 @@ marked "main:" fail there, the rest pass on both (no change)."""
 import numpy as np
 import pytest
 
-from sizeup.radio.fm import (_HF, FRAME, RATE, STEADY_FRAMES, NoiseSquelch, _floors, _voice_frames,
-                             content_mask, content_note)
+from sizeup.radio.fm import (_HF, FRAME, RATE, STEADY_FRAMES, NoiseSquelch, _floors, _frame_stats, _voice_frames,
+                             content_flags, content_note)
 
 PAGING = dict(hang_s=1.5, continue_s=3.0)       # config defaults for kind = "paging"
 T0 = 1000.0
@@ -152,7 +152,7 @@ def test_a_dead_carrier_is_never_content(cnr):
     S = _voice_frames(fm_link(ctcss(RATE * 60), cnr, rng))
     hiss = np.percentile(_voice_frames(fm_link(silence(10.0), 0, rng, carrier=False))[:, _HF].mean(axis=1), 80)
     q = 10 * np.log10(hiss / S[:, _HF].mean(axis=1))
-    assert not content_mask(S, q, 6.0, _floors(S)).any()
+    assert not content_flags(_frame_stats(S), q, 6.0, _floors(S)).any()
     # ... so the 30 s rule still cuts it (#116), once: a weak one dropped, a strong one one "carrier" row (#1057)
     audio, t0 = keyed(silence(65.0), cnr, seed=int(cnr * 10))
     seen = []
@@ -178,7 +178,7 @@ def test_a_fading_carrier_and_a_squelch_tail_are_not_content(low):
     cnr = 18 + (low - 18) * 0.5 * (1 - np.cos(2 * np.pi * t / 15))
     held = fading_link(ctcss(n), cnr, rng)
     S = _voice_frames(held)
-    assert not content_mask(S, np.full(len(S), 99.0), 6.0, _floors(S)).any()
+    assert not content_flags(_frame_stats(S), np.full(len(S), 99.0), 6.0, _floors(S)).any()
     audio = np.concatenate([fm_link(silence(4.0), 0, rng, carrier=False), held,
                             fm_link(silence(6.0), 0, rng, carrier=False)])
     segs, holds, sq = run(audio)
@@ -203,7 +203,7 @@ def test_rising_flat_hiss_is_not_content():
     t = np.arange(n) / RATE
     S = _voice_frames(0.4 * 10 ** (-np.where(t < 30, 22 - 15 * t / 30, 7.0) / 20) * rng.standard_normal(n))
     q = 10 * np.log10(hiss / S[:, _HF].mean(axis=1))
-    assert q.min() >= 6.0 and not content_mask(S, q, 6.0, _floors(S)).any()
+    assert q.min() >= 6.0 and not content_flags(_frame_stats(S), q, 6.0, _floors(S)).any()
 
 
 @pytest.mark.parametrize("cnr", [8, 10])

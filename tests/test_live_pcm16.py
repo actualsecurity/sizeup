@@ -10,8 +10,13 @@ import pytest
 
 from sizeup.cloud import livelane
 from sizeup.radio import liveaudio
-from sizeup.radio.liveaudio import encode, mulaw_encode, pcm16_decode, pcm16_encode
+from sizeup.radio.liveaudio import encode, mulaw_encode, pcm16_encode
 from tests.test_live_audio import DT, TX, FakeClient, Clock, Rig, lane, meta  # noqa: F401
+
+
+def _floats(data: bytes):
+    """16-bit little-endian PCM bytes -> float -1..1."""
+    return np.frombuffer(data, "<i2").astype(np.float32) / 32768.0
 
 
 def test_pcm16_round_trip_is_lossless_at_int16_and_clips():
@@ -23,11 +28,9 @@ def test_pcm16_round_trip_is_lossless_at_int16_and_clips():
     assert np.max(np.abs(got.astype(int) - pcm.astype(int))) <= 1          # (-32768 is the one that clips)
     y = np.clip(rng.uniform(-0.9, 0.9, 2000), -1, 1)
     assert np.array_equal(np.frombuffer(pcm16_encode(y), "<i2"), np.round(y * 32767).astype("<i2"))
-    assert np.max(np.abs(pcm16_decode(pcm16_encode(y)) - y)) < 1.5 / 32768     # the only loss is the int16 grid
+    assert np.max(np.abs(_floats(pcm16_encode(y)) - y)) < 1.5 / 32768           # the only loss is the int16 grid
     hot = np.array([2.0, -2.0, 1.0, -1.0, 0.0])
     assert list(np.frombuffer(pcm16_encode(hot), "<i2")) == [32767, -32768, 32767, -32767, 0]
-    with pytest.raises(ValueError):
-        pcm16_decode(b"\x00\x01\x02")
     assert encode(y, "pcm16_8k") == pcm16_encode(y) and encode(y) == mulaw_encode(y) == encode(y, "mulaw8k")
 
 
@@ -47,7 +50,7 @@ def test_no_cap_is_mulaw_and_the_cap_is_pcm16_with_the_chunks_ms_unchanged():
     assert all(len(d["data"]) == d["ms"] * 8 for d in old) and all(len(d["data"]) == d["ms"] * 16 for d in new)
     # the same voice, two encodings: mu-law decodes to within its step of the PCM
     a = liveaudio.mulaw_decode(old[1]["data"])
-    b = pcm16_decode(new[1]["data"])
+    b = _floats(new[1]["data"])
     assert len(a) == len(b) and np.max(np.abs(a - b)) < 0.05
 
 

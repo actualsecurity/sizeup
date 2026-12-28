@@ -2778,11 +2778,6 @@ class HubApp(SecondReading, App):
         label = key.split(":", 1)[1] if key.startswith(("fm:", "air:")) else key
         return self._source_key(label) if label else key
 
-    def stt_champion_log(self, since: float = 0.0) -> list[dict]:
-        """Every field of the champion changes after `since` (newest last): {at, channel, key, old, new, why, by,
-        prealert} (Settings' audit-like view; intel reads champion_changes)."""
-        return [r for r in self.mdb.champion_changes(None, None, None) if r["at"] > since]
-
     def stt_chosen(self, cid: str) -> str:
         """The engine the route chose for this clip now (sizeup/sttroute.py Routes.chosen): "GPU" (any GPU worker), a
         pinned worker's id ("gpu-pc", "station:north"), "pool" (any worker: a GPU, another station's whisper), "AWS",
