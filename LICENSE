@@ -1,0 +1,37 @@
+sizeup
+
+Copyright (c) 2026 Corey Sabia and contributors. All rights reserved.
+
+This software is not open source. The source is published so that it can be read. That does not give anyone the right
+to use it.
+
+1. No permission without a written agreement
+
+You may not run, copy, change, publish, distribute, sublicense, sell or host this software, or offer it as a service,
+in whole or in part, without written permission from Corey Sabia. An agreement signed by Corey Sabia takes the place of
+this notice for the people and organizations it names.
+
+GitHub's Terms of Service let GitHub users view and fork public repositories on GitHub. This notice does not take that
+away, and it adds nothing to it.
+
+2. Other people's work
+
+Parts of this repository come from others and stay under their own terms: for example the map library in
+sizeup/web/static/vendor/ and the map, address and airport data in data/. See "Data sources and licences" in README.md
+and the notes in the files themselves. This notice claims no rights in that work and does not limit any right its own
+license gives you.
+
+3. Names and badges
+
+This notice gives no right to use the name sizeup, or the name, badge or patch of any fire department.
+
+4. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+It supplements official dispatch and does not replace it. It can be late, wrong or unavailable. Do not rely on it as the
+only source of an alarm, an address, a unit's status or a call for help.
+
+TO THE EXTENT THE LAW ALLOWS, THE COPYRIGHT HOLDERS AND CONTRIBUTORS ARE NOT LIABLE FOR ANY CLAIM, DAMAGE OR OTHER
+LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
