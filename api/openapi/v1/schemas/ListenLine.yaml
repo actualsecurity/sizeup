@@ -87,6 +87,26 @@ oneOf:
       from_s: {type: number, minimum: 0, description: "Where the first part of it that was not sent live begins: 0 when its start is missing. Later parts may have been sent. A client that knows by position what it played skips those; one that does not plays from here to the end."}
       emergency: {type: boolean}
       unit: {type: string, description: "Who talked, as the radio rows name them; left out when not known."}
+      ref: {type: string, description: "Only when a `coming` line named this transmission: its `ref`."}
+  - title: coming
+    description: >
+      A transmission on a picked channel that has no live stream, said when the next one there is about to be sent: after
+      that one's `stream` line and before its first audio. Hold that channel only, until the `recording` with this `ref`,
+      `not_coming`, or `hold_s` after the later one's `at`; then play in order. Never hold an emergency. Only on a listen
+      opened with `recordings=true`.
+    required: [type, ref, channel, at, hold_s]
+    properties:
+      type: {const: coming}
+      ref: {type: string, description: "Names this one; no other listen's `coming` has it."}
+      channel: {type: string, description: "The channel's key."}
+      at: {type: number, description: "Unix seconds the missing one was keyed."}
+      hold_s: {type: number, exclusiveMinimum: 0, description: "Seconds, counted from the later one's `at`."}
+  - title: not_coming
+    description: "Nothing more will come for this `coming`: go on. Its stream came after all, it has no sound, or time ran out."
+    required: [type, ref]
+    properties:
+      type: {const: not_coming}
+      ref: {type: string}
   - title: talker
     description: >
       Who is talking on a `stream` this listen is being sent: once known, and again when another is. `at` is when they

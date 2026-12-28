@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import threading
 import time
+from collections import deque
 from itertools import islice
 
 from . import audio
@@ -36,6 +37,7 @@ class Fresh:
         self._lock = threading.Lock()
         self._at, self._rows = -1e9, []
         self.reads = 0
+        self.bare: list[dict] = []                       # fresh rows with no audio (missed.py)
         self._looked = -1e9                              # when a listen last asked
         self._told: dict[str, dict] = {}                 # rows handed in (add) that no read has had yet
         self._count = itertools.count(1)
@@ -88,6 +90,7 @@ class Fresh:
                     row["heard"] = False
                 if not row["heard"]:                     # none (yet): the read finds it when it has it
                     self._told.pop(rid, None)
+                    self.bare = [*self.bare, row]        # ... and what was awaited is told none is coming (missed.py)
                     continue
             if now - (row["ended"] - (row["stop"] - row["start"])) >= LIVE_LAG_S:
                 more.append(row)
@@ -109,12 +112,13 @@ class Fresh:
 
     def _read(self, cad) -> list[dict]:
         skew, now = self._skew(cad), self.clock()
-        out = []
+        out, bare = [], []
         for row in cad.comms.newest(now - skew - FRESH_S - LOOKBACK_S, MAX_ROWS):
             got = self._shape(row, skew, now)
-            if got is not None and cad.has_clip(row["id"]):
-                out.append(got)
+            if got is not None:
+                (out if cad.has_clip(row["id"]) else bare).append(got)
         out.reverse()
+        self.bare = bare
         return out
 
 
