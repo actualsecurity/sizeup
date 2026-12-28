@@ -662,12 +662,6 @@ class Comms:
             if sources.is_context({"system": (sources.parse(source) or ("", 0))[0]}):
                 self.quiet()                             # another system's key-ups: no reader's rev but theirs moves
 
-    def activity_rows(self, since: float, source: str = "", limit: int = 2000) -> list[dict]:
-        """[{source, minute, calls, seconds, radios}] since then, newest first (GET /api/cad/comms/activity, admins)."""
-        return self.store.q("SELECT source, minute, calls, seconds, radios FROM radio_activity WHERE minute >= ? "
-                            + ("AND source = ? " if source else "") + "ORDER BY minute DESC LIMIT ?",
-                            (int(since // 60), *([source] if source else []), int(limit)))
-
     def audio_per_day(self, days: float = 7.0) -> dict[str, float]:
         """Seconds of audio logged per day, per tier, over the last `days` (the expected storage, sizeup/tiers.py)."""
         since = self.clock() - days * 86400

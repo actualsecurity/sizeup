@@ -1122,7 +1122,7 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     assert not rt.live.grants("mrrs", PD, 0, 2e10)
     clock.t += 61
     rt.activity.flush(everything=True)
-    assert not app.cad.comms.activity_rows(0)
+    assert not app.cad.store.q("SELECT 1 FROM radio_activity")
     st = app.reception_state()
     run = st["active"]["running"]
     assert (run["voice"]["calls"], run["encrypted_grants"], run["unknown_grants"]) == (4, 1, 1)

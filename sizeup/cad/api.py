@@ -270,8 +270,6 @@ POST /api/cad/radio-id                    {system: mdc | fleetsync, radio_id, un
                                           new FG1 radio is (#163, the state's radio_ids; sizeup/cad/newids.py): unit
                                           names it (its transmissions go on that unit's events), label just says who,
                                           ignore stops asking; dispatchers and admins, only for an ID nobody has set
-GET  /api/cad/comms/activity?source=&hours=   per-minute activity per source (#409: an encrypted talkgroup's key-ups
-                                          and which radios keyed, a week at most); admins only (ADMIN_READS)
 GET  /api/cad/comms?unit=&channel=&event=&pcfd=1&emergency=1&since=&until=&main_limit=&limit=&rev=
                                           every transmission (newest first) with its rig, radio ID, events, the
                                           emergency button and its alarm (emergency=1: only those, #128); Main
@@ -286,8 +284,6 @@ GET  /api/cad/radio-names              {rev, names, shorts, systems, freqs}: wha
 GET  /api/cad/comms/sources?rev=          the Radio page's tree: {live, sources: [{key, system, group, name, service,
                                           tier, ours, last, counts: [[minutes ago, calls]], emergency}], folders: the
                                           admins' folders (#607) | null, views: the rail's views} (Cad.comms_sources)
-GET  /api/cad/feed?limit=&tg=307,333      the pinned 60 Control feed: newest transmissions on the incident
-                                          talkgroup(s), pc = why it is talking to us (sizeup/cad/feed.py)
 POST /api/cad/incident/<id>/link          {traffic_id, operator}  put a transmission on the event (why manual)
 POST /api/cad/incident/<id>/unlink        {traffic_id, operator}  take it off: an auto link (unit, channel,
                                           dispatcher) stays off (sizeup/cad/comms.py radio_link_exclusions)
@@ -604,7 +600,6 @@ ADMIN_READS = {
     "/api/cad/health": "station health is for admins (Settings > Station > Health)",   # #203: off the header, on an admin tab
     "/api/reception": "reception tests are the admins' (Settings > Radios)",          # #410 (server.py serves both)
     "/api/reception/sample": "a reception test's audio is for the admin running it",
-    "/api/cad/comms/activity": "radio activity (which radios keyed) is for admins",   # #409: encrypted talkgroups
     "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Station > Health)",          # #425 (sizeup/perf.py)
     "/api/cad/perf/profile": "the hub's CPU profile is for admins (Settings > Station > Health)",
     "/api/cad/perf/mem": "what grows in the hub's memory is for admins (sizeup/memdiag.py)",
@@ -1796,18 +1791,6 @@ class CadApi:
                 return _json(200, self.cad.comms_sources(parse_qs(query)))
             if path == "/api/cad/radio-names":        # one name per source, every label on the page (sizeup/radionames.py)
                 return _json(200, self.cad.radio_names())
-            if path == "/api/cad/comms/activity":      # per-minute activity per source (#409); ?source=&hours= (24)
-                # which radios keyed an encrypted talkgroup: a verified, signed-in admin only (read_refused checks the
-                # admin when someone is signed in; with nobody verified, never: sourcekeys.may_see_context)
-                if not sourcekeys.may_see_context():
-                    return _json(403, {"error": "radio activity needs a sign-in (Cloudflare Access)"})
-                q = parse_qs(query)
-                try:
-                    hours = min(24.0 * 90, max(0.1, float((q.get("hours") or ["24"])[0])))
-                except ValueError:
-                    hours = 24.0
-                return _json(200, {"rows": self.cad.comms.activity_rows(self.cad.clock() - hours * 3600,
-                                                                        (q.get("source") or [""])[0][:80])})
             if m := INTEL_EXPORT.fullmatch(path):
                 return self._intel_export(m.group(1), query, who)
             if (m := INTEL_NOTES.fullmatch(path)) or (mi := INCIDENT_INTEL.fullmatch(path)):    # notes: signed in
@@ -1839,8 +1822,6 @@ class CadApi:
                 return _json(200, ia.page() if path == "/api/cad/intel" else ia.events(parse_qs(query), self._admin(who)))
             if m := PREALERT_INFO.fullmatch(path):
                 return self._prealert_info(m.group(1), int(m.group(2)), who)
-            if path == "/api/cad/feed":
-                return _json(200, self.cad.feed_query(parse_qs(query)))
             if path == "/api/cad/rigs":
                 return _json(200, self.cad.rig_list())
             if path == "/api/cad/alarms":

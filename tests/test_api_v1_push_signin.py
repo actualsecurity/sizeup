@@ -115,7 +115,7 @@ def test_enroll_register_get_an_alert_then_the_sign_in_ends_and_get_nothing(hub,
     s, state = hub.register(tok)                      # a PUT with a body, read by the sign-in's body reader
     assert s == 200 and state["registered"], state
     device = hub.app.cad.devices.list_devices(CASEY)[0]["id"]
-    assert service.working_registration(device)
+    assert service.installed().working(device)
     assert hub.ring() == 1
     endpoint, payload, _ = hub.sns.sent[0]
     assert endpoint.endswith(device) and payload["aps"]["interruption-level"] == "critical"
@@ -170,13 +170,13 @@ def test_a_registration_stops_working(hub):
     for change in ("disabled = 1", "notifications = 'denied'", "refused = updated + 1", "updated = 1"):
         before = hub.push.store.one("SELECT * FROM push_phones")
         run(f"UPDATE push_phones SET {change}")
-        assert service.working_registration(device) is False, change
+        assert service.installed().working(device) is False, change
         run("UPDATE push_phones SET disabled = ?, notifications = ?, refused = ?, updated = ?, accepted = ?",
             (before["disabled"], before["notifications"], before["refused"], before["updated"], before["accepted"]))
-        assert service.working_registration(device)
+        assert service.installed().working(device)
     run("UPDATE push_phones SET updated = 1, accepted = ?", (time.time(),))       # a send SNS took counts too
-    assert service.working_registration(device)
-    assert service.working_registration("dv0000000000000000") is False
+    assert service.installed().working(device)
+    assert service.installed().working("dv0000000000000000") is False
 
 
 def test_working_alerts_keep_an_idle_sign_in_and_the_hub_is_told_by_push(hub):

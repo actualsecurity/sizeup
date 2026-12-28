@@ -28,6 +28,7 @@ from sizeup.cad.transmit import AudioPttTransmitter, NullTransmitter, make_trans
 from sizeup.config import ConfigError, load
 from sizeup.dispatch import parse
 from sizeup.incidents import IncidentStore
+from sizeup.tts import VoiceCfg
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "cad_lists.json"
@@ -871,8 +872,8 @@ def peak_hz(x, rate=16000):
 @pytest.mark.skipif(not (shutil.which("say") and shutil.which("afconvert")), reason="macOS say/afconvert not here")
 def test_dispatch_audio_tones_then_voice_twice(tmp_path):
     tones = [(349.1, 1.0), (311.1, 3.0)]
-    path = dispatcher.render_audio("Port Chester Fire, Engine 60, respond to 209 Westchester Avenue.", tones, tmp_path,
-                                   voice="Samantha")
+    path = dispatcher.render_dispatch("Port Chester Fire, Engine 60, respond to 209 Westchester Avenue.", tones, tmp_path,
+                                   VoiceCfg("say", "Samantha"))[0]
     with wave.open(str(path)) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
         x = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768
@@ -880,8 +881,8 @@ def test_dispatch_audio_tones_then_voice_twice(tmp_path):
     voice = x[int((4 + dispatcher.GAP_S) * 16000):]
     assert len(voice) / 16000 > 4 and np.sqrt(np.mean(voice ** 2)) > 0.02      # the voice, read twice
     assert np.max(np.abs(x[64500:int(4.5 * 16000)])) < 0.01                    # the gap is quiet
-    again = dispatcher.render_audio("Port Chester Fire, Engine 60, respond to 209 Westchester Avenue.", tones, tmp_path,
-                                    voice="Samantha")
+    again = dispatcher.render_dispatch("Port Chester Fire, Engine 60, respond to 209 Westchester Avenue.", tones, tmp_path,
+                                    VoiceCfg("say", "Samantha"))[0]
     assert again == path                                                        # cached: preview = dispatch
 
 

@@ -152,7 +152,6 @@ READ_TIER = {
     "/api/cad/health": "platform",             # station health: infrastructure
     "/api/reception": "platform",              # reception tests drive the receivers
     "/api/reception/sample": "platform",
-    "/api/cad/comms/activity": "app",          # which radios keyed: the department's own radio intelligence
     "/api/cad/perf": "platform",               # the hub's CPU and memory
     "/api/cad/perf/profile": "platform",
     "/api/cad/perf/mem": "platform",

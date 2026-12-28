@@ -44,6 +44,12 @@ PD, PD_TAC, PD_SECURE, EMS = 9211, 9212, 9213, 9570
 DAY_S = 86400
 
 
+def activity_rows(c, source: str = "") -> list[dict]:
+    """radio_activity's rows, newest first."""
+    return c.store.q("SELECT source, minute, calls, seconds, radios FROM radio_activity "
+                     + ("WHERE source = ? " if source else "") + "ORDER BY minute DESC", (source,) if source else ())
+
+
 # -- the system as shipped ------------------------------------------------------------------------------------------------
 
 
@@ -732,7 +738,7 @@ def test_two_systems_calls_are_tagged_and_the_other_systems_stay_context(two):
     assert (tg["p25:mrrs:9213"]["dropped"], tg["p25:westchester:307"]["tier"], tg["p25:westchester:307"]["tier_set"]) == (
         1, "text", False)
     # per-minute activity for every source that logged a row
-    assert {r["source"] for r in app.cad.comms.activity_rows(0)} == {"p25:westchester:307", "p25:mrrs:9211", "p25:mrrs:9049"}
+    assert {r["source"] for r in activity_rows(app.cad)} == {"p25:westchester:307", "p25:mrrs:9211", "p25:mrrs:9049"}
 
 
 def test_stt_class_follows_the_tier_and_never_passes_fire_traffic(two):
@@ -806,10 +812,10 @@ def test_unknown_talkgroups_are_counted_and_encrypted_ones_are_activity_only(two
     assert [(u["tg"], u["source"], u["count"]) for u in st["unknown"]] == [(9999, "p25:mrrs:9999", 2)]
     assert sum("unknown talkgroup seen: 9999" in m for m in logs) == 1
     assert [(e["tg"], e["name"]) for e in st["encrypted"]] == [(9213, "PD Secure")] * 2 and "4100009" not in json.dumps(st)
-    assert not app.cad.comms.activity_rows(0)                 # the minute isn't over
+    assert not activity_rows(app.cad)                 # the minute isn't over
     now[0] += 61
     rt.activity.flush()
-    assert app.cad.comms.activity_rows(0) == [{"source": "p25:mrrs:9213", "minute": 1_800_000_000 // 60, "calls": 2,
+    assert activity_rows(app.cad) == [{"source": "p25:mrrs:9213", "minute": 1_800_000_000 // 60, "calls": 2,
                                                "seconds": 0.0, "radios": "4100009"}]
     assert not rows(app)                                      # never a transmission row
     assert {r["source"]: r["count"] for r in app.talkgroups_state()}["p25:mrrs:9213"] == 2
@@ -1132,11 +1138,11 @@ def test_the_hub_never_gives_another_systems_radio_a_rig_or_a_dispatcher(tmp_pat
     assert (row["rig"], row["dispatcher"], row["ours"], row["system"], row["source"]) == ("", 0, 0, "mrrs", "p25:mrrs:9211")
     assert not hub.cad.store.q("SELECT * FROM alarms") and all(x.id != "9211-h2" for i in hub.store.incidents for x in i.traffic)
     hub.apply("activity", {"source": "p25:mrrs:9213", "minute": int(now // 60), "calls": 3, "radios": ["4100009"]}, None)
-    assert hub.cad.comms.activity_rows(0, "p25:mrrs:9213")[0]["calls"] == 3
+    assert activity_rows(hub.cad, "p25:mrrs:9213")[0]["calls"] == 3
     # radio IDs in the activity table: a week at most
     hub.cad.comms.activity("p25:mrrs:9213", int(now // 60) - 8 * 1440, 1, ["4100009"])
     hub.cad.comms.prune()
-    old = [r for r in hub.cad.comms.activity_rows(0, "p25:mrrs:9213") if r["minute"] < int(now // 60) - 1440]
+    old = [r for r in activity_rows(hub.cad, "p25:mrrs:9213") if r["minute"] < int(now // 60) - 1440]
     assert old and all(r["radios"] == "" for r in old)
     # version skew: a station from before this never gets a "p25:" channel key; this hub says what it knows
     hub._chan_ov = {"p25:mrrs:9211": {"engine": "aws"}, "tg:307": {"engine": "local"}}
@@ -1309,8 +1315,6 @@ def test_no_ids_hub_caps_and_queue_stats(tmp_path):
     q.put((stt.CONTEXT, None, "pd", None, "p25:mrrs:9211"))
     q.put((stt.LIVE, None, "fire", None, "tg:301"))
     assert q.stats()["context"] == 1 and q.stats()["live"] == 1
-    api = (ROOT / "sizeup" / "cad" / "api.py").read_text()
-    assert '"/api/cad/comms/activity": "radio activity' in api and 'if path == "/api/cad/comms/activity":' in api
 
 
 # -- another system's traffic is only ever shown to a signed-in person (#419) ---------------------------------------------------
@@ -1427,8 +1431,8 @@ def _sse(url, seconds=1.5) -> bytes:
 
 
 UNSIGNED = ("/api/state", "/api/cad/state", "/api/cad/comms", "/api/cad/comms?channel=PD%20Dispatch", "/api/cad/comms?q=zebra",
-            "/api/cad/comms?unit=UNIT-ZQ9", "/api/cad/feed", "/api/cad/radios", "/api/cad/activity", "/api/cad/health",
-            "/api/cad/comms/activity", "/api/station/status", "/api/station/hello", "/healthz", "/api/scene",
+            "/api/cad/comms?unit=UNIT-ZQ9", "/api/cad/radios", "/api/cad/activity", "/api/cad/health",
+            "/api/station/status", "/api/station/hello", "/healthz", "/api/scene",
             "/api/reception")
 
 
@@ -1441,7 +1445,6 @@ def _sweep(url, iid, app) -> None:
     for path in ("/api/stream", "/api/cad/stream"):
         assert not _leaks(_sse(url + path)), path
     assert _get(url + f"/api/audio/{PD_ID}.wav")[0] == 404 and _get(url + f"/api/audio/{PD_ID}.src.wav")[0] == 404
-    assert _get(url + "/api/cad/comms/activity")[0] in (403, 409)
     # a reception test's captured calls (#410) are the same audio: no list and no call, whatever the id
     code, rx = _get(url + "/api/reception")
     assert code != 200 or not isinstance(rx, dict) or rx.get("reception") is None or (

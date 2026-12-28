@@ -22,7 +22,6 @@
                                  Kokoro server (sizeup/tts.py) or Amazon Polly (sizeup/polly.py, the
                                  hub's) or, when that's down, errors or takes over 10 s, macOS `say`
                                  with the fallback voice
-    render_audio(text, tones)    the same with `say` only (the WAV's path)
 
 The written text is what the timeline shows; speech() rewrites it the way a dispatcher says it
 (sizeup/cad/speech.py: "two oh nine Westchester Avenue", "time out fourteen thirty-two"), the same
@@ -263,14 +262,6 @@ def compose(kind: str, *, department: str, incident: dict, units: list[str], phr
     return tidy(s)
 
 
-def build_text(department: str, incident: dict, unit_names: list[str], phrase: str = "",
-               at: float | None = None, full: bool = False, wording: dict | None = None, remarks: str = "") -> str:
-    """A first dispatch. unit_names as spoken ("Engine 60", "23 98"); phrase as spoken ("a
-    commercial fire alarm", from the run card or the data file); remarks: "Reported: ..."."""
-    return compose("new", department=department, incident=incident, units=unit_names, phrase=phrase, at=at,
-                   full=full, wording=wording, remarks=remarks)
-
-
 def speech(text: str, location: str = "", spoken: dict[str, str] | None = None) -> str:
     """Written dispatch -> words for the voice (sizeup/cad/speech.py): "two oh nine Westchester
     Avenue", "Ladder thirty-one and twenty-three ninety-eight", "Time out fifteen thirteen".
@@ -458,9 +449,3 @@ def render_dispatch(text: str, tones, out_dir: str | Path, voice: VoiceCfg, repe
         _write(path, assemble(tts(body, say_voice, voice.rate_wpm), tones, repeat,
                               tts(tail, say_voice, voice.rate_wpm) if tail else None))
     return path, voice.label(fallback)
-
-
-def render_audio(text: str, tones, out_dir: str | Path, voice: str = "", rate_wpm: int = 0,
-                 repeat: int = 2) -> Path:
-    """The dispatch said by macOS `say` (render_dispatch for the engine choice). Raises AudioUnavailable."""
-    return render_dispatch(text, tones, out_dir, VoiceCfg("say", voice, rate_wpm=rate_wpm), repeat)[0]

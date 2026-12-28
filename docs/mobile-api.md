@@ -118,7 +118,7 @@ roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone
 | Units | `POST /api/cad/unit/<id>/status`, `/station`; `GET /api/cad/incident/<id>/units?q=`, `/api/cad/rigs` | dispatch / admin | units have no standalone GET; they come only in the blob |
 | Dispatch | `POST /api/cad/dispatch-mode`; `GET /api/cad/dispatch/<id>.wav`, `/api/cad/audio/<key>.wav`, `/tts/voices` | dispatch | actions + WAV |
 | Alerts | `POST /api/cad/{prealert,airport-alert,hint,alarm}/<id>/...`, `GET /api/cad/alarms`, `POST /api/cad/intel/<id>/{dismiss,feedback}`, `GET /api/cad/intel/events?since=` | dispatch / read | resources (intel events: `since` cursor) |
-| Radio / audio | `GET /api/cad/comms` (cursor pages), `/comms/sources`, `/comms/activity` (admin), `/feed`; `GET /api/audio/<id>.wav`; `POST /api/cad/radio-id`, `/radios` | read / admin | resources; audio is **WAV only** |
+| Radio / audio | `GET /api/cad/comms` (cursor pages), `/comms/sources`; `GET /api/audio/<id>.wav`; `POST /api/cad/radio-id`, `/radios` | read / admin | resources; audio is **WAV only** |
 | Map layers | `/api/cad/{roads,gis,gis/<key>?bbox=,roadprojects,trains,weather,radar tiles,vessels,aircraft,airport,geocode,places}` | read | reusable resources with ETag, gzip and max-age (`server.py:633-645`) |
 | Cameras / DVR | `/api/cad/cameras[?for=,area=]`, `/<id>/image`, `/<id>/stream/*.m3u8,.ts`, `/<id>/dvr`, `/dvr/index.m3u8`; `POST .../dvr/{pin,clip}` | read / dispatch | HLS proxied through the hub, cookie auth; at most 8 live streams hub-wide (`roads.py:237 STREAM_MAX`) |
 | Pre-plans / docs / premise | `/api/cad/preplan[?bbox=]`, `/preplan/docs[/<id>/file]`, `/premise`; POST variants; upload with `X-Sizeup-Doc` (25 MB) | read / dispatch; restricted kinds filtered per role | resources |
@@ -1003,7 +1003,7 @@ auth does not start), and this hub is the leader. Tests use a fake SNS only: not
 A registration belongs to the signed-in device. Sign-out, a revoke and a deactivation remove it at once (the sign-in's
 revoke hook); a sign-in that has run out, which calls no hook, is asked about at every send, and gets nothing.
 
-**A working registration** (`sizeup.push.service.working_registration(device_id)`, for the sign-in: such a phone is
+**A working registration** (`PushService.working(device_id)` in `sizeup/push/service.py`, for the sign-in: such a phone is
 not to be signed out for being idle) is: push on, the phone registered and allowing notifications, not disabled or
 refused by SNS or Apple since the app last registered it or a send was last accepted, and, within the last 30 days, registered by the app or sent
 something SNS accepted. The expiry rule itself is the sign-in's and is not changed here.

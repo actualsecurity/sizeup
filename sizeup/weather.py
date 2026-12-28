@@ -425,11 +425,6 @@ def tile_bbox(z: int, x: int, y: int) -> tuple[float, float, float, float]:
     return (-r + x * s, r - (y + 1) * s, -r + (x + 1) * s, r - y * s)
 
 
-def frame_id(iso: str) -> str:
-    """'2026-10-14T15:36:13.000Z' -> '20261014T153613Z'."""
-    return datetime.fromtimestamp(_iso(iso), timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-
 def frame_iso(fid: str) -> str:
     return datetime.strptime(fid, "%Y%m%dT%H%M%SZ").strftime("%Y-%m-%dT%H:%M:%S.000Z")
 

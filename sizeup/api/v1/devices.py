@@ -455,14 +455,6 @@ class DeviceDb:
             return None  # no write at all for a device that isn't there
         return self._tx(work)
 
-    def revoke_all(self, email: str, by: str = "", why: str = "") -> list[dict]:
-        """Every active device of a person (a deactivated user's): the ones revoked."""
-        out = []
-        for d in self.devices(email):
-            if d["active"] and (done := self.revoke(d["id"], by, why)):
-                out.append(done)
-        return out
-
     def touch(self, did: str) -> None:
         """last_seen, at most every TOUCH_S per device: bookkeeping (a fenced task skips it, the request goes on)."""
         now = self.clock()

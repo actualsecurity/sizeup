@@ -114,8 +114,6 @@ ID_DIGIT_CUES = {"radio", "id", "badge", "dob", "birth", "born"}
 NUMBER_CUES = PLATE_CUES | UNIT_DIGIT_CUES | ID_DIGIT_CUES
 FILLER = {"is", "reads", "of", "was", "number"}
 NOT_PLATE = {"at", "on", "to", "the", "in", "and", "by", "for", "a", "an", "from", "near", "is", "of", "was", "go", "all"}
-SUFFIX = (r"(?:st|street|ave|avenue|av|rd|road|pl|place|ln|lane|dr|drive|blvd|boulevard|ct|court|pkwy|parkway|ter|terrace|"
-          r"way|hwy|highway|tpke|turnpike|cir|circle)")
 STREET_NEXT = re.compile(rf"^\s*(?:[A-Za-z]+\.?\s+){{0,3}}?{SUFFIX}\b", re.I)
 # ABC 1234, ABC-1234 as written (upper case); never a route label ("NY 120", "US 1", "RT 120", "CR 104")
 SPACED_PLATE = re.compile(r"\b(?!(?:NY|US|SR|CR|RT|RTE|CT|NJ|PA|I|ROUTE|HWY|EXIT|MM)[\s-])[A-Z]{2,4}[\s-]\d{3,4}\b")

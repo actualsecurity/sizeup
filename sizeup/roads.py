@@ -1484,42 +1484,6 @@ def _since(headers, since_q: str) -> float | None:
     return None
 
 
-def ts_frames(b: bytes) -> int:
-    """Video frames in an MPEG-TS segment: the PES starts on the video PID (from the PAT and PMT)."""
-    pmt_pid = video_pid = None
-    n = 0
-    for i in range(0, len(b) - 187, 188):
-        if b[i] != 0x47:
-            continue
-        pid = ((b[i + 1] & 0x1F) << 8) | b[i + 2]
-        pusi = (b[i + 1] >> 6) & 1
-        afc = (b[i + 3] >> 4) & 3
-        off = 4 + (1 + b[i + 4] if afc & 2 else 0)
-        if off >= 188:
-            continue
-        try:
-            if pid == 0 and pmt_pid is None:
-                p = off + 1 + b[i + off]
-                pmt_pid = ((b[i + p + 10] & 0x1F) << 8) | b[i + p + 11]
-            elif pid == pmt_pid and video_pid is None:
-                p = off + 1 + b[i + off]
-                sl = ((b[i + p + 1] & 0x0F) << 8) | b[i + p + 2]
-                pil = ((b[i + p + 10] & 0x0F) << 8) | b[i + p + 11]
-                j, end = p + 12 + pil, p + 3 + sl - 4
-                while j < end:
-                    stype = b[i + j]
-                    epid = ((b[i + j + 1] & 0x1F) << 8) | b[i + j + 2]
-                    eil = ((b[i + j + 3] & 0x0F) << 8) | b[i + j + 4]
-                    if stype in (0x1B, 0x24, 0x02):
-                        video_pid = epid
-                    j += 5 + eil
-            elif pid == video_pid and pusi:
-                n += 1
-        except IndexError:
-            continue
-    return n
-
-
 def _segment_duration(chunklist: bytes, name: str) -> float:
     """The #EXTINF before `name` in a chunklist, or 0."""
     dur = 0.0

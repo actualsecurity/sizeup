@@ -106,7 +106,9 @@ def ts_whole(body: bytes) -> list[str]:
     pids = {((body[i + 1] & 0x1F) << 8) | body[i + 2] for i in range(0, len(body) - 187, 188)}
     if 0 not in pids:
         bad.append("no PAT")
-    if r.ts_frames(body) < 1:
+    try:
+        hlsseg.check(body)
+    except hlsseg.Bad:
         bad.append("no video frame")
     return bad
 
