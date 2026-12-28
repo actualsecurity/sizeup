@@ -55,18 +55,14 @@ def test_a_person_accepting_a_hint_marks_the_call_the_unit_was_on(rig):
 # -- H2: no automatic close over a unit still on it; an undone close puts back what it released -------------------------
 
 
-def test_no_automatic_close_over_a_unit_a_person_dispatched(rig):
+def test_the_countys_close_releases_a_unit_a_person_dispatched(rig):
     rig.created(units=("E60",))
     rig.put_on(rig.iid(), "E62")
     rig.cad.unit_status(rig.uid("E62"), {"status": "OL", "operator": "Lt. Test"})
     rig.at(900)
     rig.change(times={"in_service": T0 + 890})
-    assert rig.inc()["status"] == "active" and rig.status("E62") == "OL"
-    ask = rig.step("close?")
-    ev = next(e for e in rig.inc()["events"] if e["id"] == ask["event_id"])
-    assert ev["text"].startswith("County in service") and "close?" in ev["text"] and "E62" in ev["text"]
-    rig.cad.close(rig.iid(), {"disposition": "COMPLETE", "operator": "Lt. Test"})  # the one click: a person's close
-    assert rig.inc()["status"] == "closed"
+    assert rig.inc()["status"] == "closed" and rig.status("E62") == "AV" and not rig.inc()["auto"]["close_pending"]
+    assert not [s for s in rig.inc()["auto"]["steps"] if s["kind"] == "close?"]
 
 
 def test_undoing_a_close_puts_back_the_units_it_released(rig):
@@ -303,24 +299,26 @@ def test_incident_times_only_close_the_call_and_free_its_units_for_the_next(rig)
     assert b["status"] == "active" and {x["name"] for x in b["assignments"] if not x["cleared_at"]} == {"E60", "L31"}
 
 
-def test_a_unit_the_feed_doesnt_list_holds_the_close_until_the_radio_clears_it(rig):
+def test_a_unit_the_feed_doesnt_list_comes_off_at_its_close(rig):
     rig.created(units=("E60",))
     rig.radio("307-r1-call_r1-t0", T0 + 40, "Engine 62 responding", rig="E62", unit="E62")   # placed by its own radio
     assert rig.here("E62")
     rig.at(900)
     rig.change(times=_times(in_service=T0 + 890))
-    inc = rig.inc()
-    assert inc["status"] == "active" and rig.here("E60") is None and rig.here("E62")
-    assert inc["auto"]["close_pending"] and "E62" in inc["auto"]["close_pending"]["text"]
-    rig.radio("307-r2-call_r2-t0", T0 + 905, "Engine 62 back in service", rig="E62", unit="E62")
-    assert rig.inc()["status"] == "closed" and rig.inc()["auto"]["close_pending"] is None
+    assert rig.inc()["status"] == "closed" and rig.here("E60") is None and rig.here("E62") is None
+
+
+def waiting(rig):
+    """A "close?" asked before the county's close was the last word, the report shown open since."""
+    rig.created(units=("E60",))
+    rig.put_on(rig.iid(), "E62")
+    rig.cad.unit_status(rig.uid("E60"), {"status": "AV", "operator": "Lt. Test"})
+    rig.cad.auto._step(rig.iid(), "close?", "county", "County in service: close? (still on it: E62)", T0 + 295,
+                       ref=f"kept:{T0 + 295}", own_event=True)
 
 
 def test_a_person_clearing_the_last_unit_lets_the_pending_close_go(rig):
-    rig.created(units=("E60",))
-    rig.put_on(rig.iid(), "E62")
-    rig.at(900)
-    rig.change(times=_times(in_service=T0 + 890))
+    waiting(rig)
     assert rig.inc()["status"] == "active" and rig.here("E62")
     rig.cad.unit_status(rig.uid("E62"), {"status": "AV", "operator": "Lt. Test"})  # the board
     assert rig.inc()["status"] == "closed"
@@ -413,10 +411,7 @@ def test_undoing_a_release_on_a_closed_call_says_undo_the_close_first(rig):
 
 
 def test_moving_the_last_unit_to_another_call_lets_the_pending_close_go(rig):
-    rig.created(units=("E60",))
-    rig.put_on(rig.iid(), "E62")
-    rig.at(300)
-    rig.change(times=_times(in_service=T0 + 295))
+    waiting(rig)
     assert rig.inc()["status"] == "active" and rig.inc()["auto"]["close_pending"]
     other = rig.cad.create({"type": "STRU", "address": "400 Sample St", "operator": "Lt. Test"})
     rig.put_on(other["id"], "E62")
