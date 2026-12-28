@@ -1076,8 +1076,11 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   made up to 20 minutes after its last word or 5 before it was raised (20 for a call that is an alert already), not one
   placed off the airport or for another aircraft; left out when more than one fits. Only the answer says so: nothing is
   linked by it.
-- **Nobody sent yet**: `dispatched` is `false` on an open airport one while no call made from it, nor any other airport call,
-  is active (the push's "not dispatched"), `true` once the call made from it is. Left out otherwise: not known.
+- **Nobody sent yet**: `dispatched` is `false` on an open airport one only when the hub knows it: a county feed acts and has
+  said "ok" since the hub started and in the last 3 minutes (`Sources.seen_until`), and no call at the airport can be the
+  one: none open, in whatever status, nor one made from 20 minutes before it on and closed. Its own call doesn't count
+  while it waits here, is in no feed and no page, and never had a unit. `true` once the call made from it is active. Left out otherwise, and a client
+  never reads a missing one as `false`. A call is known when the feed has been read, some seconds after 60 Control makes it.
 - **How sure**: the detail's `confidence` (`low`, `medium`, `high`) and, for an airport one, `confidence_percent`, as ntfy
   says them. It is the alert's own, not the aircraft's match, which is in `aircraft_words`.
 - **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to

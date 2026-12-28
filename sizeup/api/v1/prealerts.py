@@ -318,9 +318,10 @@ class Prealerts:
         data = alerts.details([r["id"] for r in rows if (hit := made.get(key(r))) is None or hit[0][0] != r])
         calls = self._calls(rows, "incident_id")
         try:
-            running = alerts.active_calls(now) if rows else []
+            there = alerts.airport_calls(now) if rows else []
+            sure = self._cad.sources.seen_until(now) if any(r["status"] == "open" for r in rows) else None
         except Exception as e:  # noqa: BLE001 - not known: nothing is said of it
-            running = None
+            there, sure = [], None
             self.log(f"api v1: pre-alerts: airport calls not read: {type(e).__name__}")
 
         def make(r: dict) -> tuple[dict, float | None]:
@@ -334,16 +335,19 @@ class Prealerts:
                 ended_at = min(quiet, ended_at or quiet)    # (the same before and after a tick writes it down)
             planes = _named(data[r["id"]]) if r["id"] in data else hit[3] if hit else []
             call, near, sent = _call(r["incident_id"], status, calls), None, None
-            if running and call is None:
-                near = alerts.near_call(r["at"], r["updated_at"], planes, running)
-            if status == "open" and running is not None:         # (as its push says "not dispatched": sources.py _alone)
-                own = calls.get(r["incident_id"], (0, ""))[1] if call else ""
-                sent = True if own == "active" else False if not running and own in ("", "queued", "pending") else None
+            if there and call is None:
+                near = alerts.near_call(r["at"], r["updated_at"], planes, there)
+            if status == "open":           # (false is only said when it is known: else a phone says nothing of it)
+                if call and calls[r["incident_id"]][1] == "active":
+                    sent = True
+                elif sure is not None and alerts.nobody_sent(r["at"], call, there):
+                    sent = False
             made_of = (r, status, call, near, sent)
             if hit is None or hit[0] != made_of:
                 d = data[r["id"]] if r["id"] in data else alerts.details([r["id"]]).get(r["id"], {})
                 hit = made[key(r)] = (made_of, airport_row(r, d, status, ended_at, call, near, sent), level, planes)
-            return hit[1], quiet if status == "open" and not held else None
+            ends = [t for t in (quiet if status == "open" and not held else None, sure if sent is False else None) if t]
+            return hit[1], min(ends, default=None)
         return self._each(AIRPORT, rows, make)
 
     def _intel(self, rows: list[dict], now: float) -> list[tuple[dict, float | None]]:
