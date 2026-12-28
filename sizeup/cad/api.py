@@ -411,7 +411,7 @@ POST /api/cad/settings/notify             {action: set {key: alerts | status, to
 POST /api/cad/settings/datasources        {action: set, key, value: off | hourly | daily | weekly | monthly} | {action:
                                           reset, key?}: how often a data source is refreshed; admins
 POST /api/cad/settings/atc                {action: set {key: identify | map | vocab, value: true | false} | reset {key}}: who is
-                                          talking on HPN Tower (#252, sizeup/atc_talkers.py) on the rows / the map; admins
+                                          talking on HPN Tower (#252, sizeup/atc_talkers.py) on the rows / the map; platform admins
 POST /api/cad/settings/hydrant_display    {action: set {key: assume_c, value: true | false} | reset {key}}: untested hydrants
                                           drawn as an assumed Class C, marked "C*" (#840, sizeup/cad/hydrants.py); admins
 POST /api/cad/settings/rig_location       {action: set {key: on, value: true | false} | reset {key: on}}: rig location
@@ -464,7 +464,7 @@ POST /api/cad/stt/correction/<id>       {corrected, domain?, tags?: [{kind, star
                                           admin, counts, no words; another system's: redacted for a reader with no sign-in)
 POST /api/cad/settings/stt_corrections  {action: set, key: keep, value: true | false} | {action: reset, key: keep}: a
                                           corrected clip is a keeper (its transcript never pruned, its audio a record): admins
-GET  /api/cad/intel                       Settings > System > Intel (sizeup/intel/admin.py): the packs, categories and rules
+GET  /api/cad/intel                       Settings > Platform > Alerts > Intel (sizeup/intel/admin.py): the packs, categories and rules
                                           with their modes, weights and 7-day hits, the policy (kill switch, caps)
 GET  /api/cad/intel/events?since=&bbox=w,s,e,n&mode=map,push&status=open|all&limit=
                                           radio pre-alert events (the map layer's): {events: [{id, pack, category, label,
@@ -517,8 +517,8 @@ GET  /api/cad/prealerts/<kind>/<id>       a pre-alert's More info (kind airport 
 POST /api/cad/intel/<id>/feedback         {verdict: useful | noise | wrong_place | wrong_type | late | missed | should_push,
                                           category?}
                                           anyone signed in
-POST /api/cad/settings/intel              {action: set | pack | category | rule | local | reset, ...}: Settings > System >
-                                          Intel; admins; audited
+POST /api/cad/settings/intel              {action: set | pack | category | rule | local | reset, ...}: Settings > Platform >
+                                          Alerts > Intel; platform admins; audited
 POST /api/cad/settings/alert_mutes        {action: mute {key: a health alert kind, hours?} | unmute {key}}: shown on
                                           Settings > Station > Health, not pushed (#340, sizeup/cloud/health.py); admins
 """
@@ -618,7 +618,7 @@ ADMIN_READS = {
     "/api/cad/stations": "stations and their tokens are for admins (Settings > Station > Stations)",
     "/api/cad/stt-workers": "speech-to-text workers and their tokens are for admins (Settings > Station > STT workers)",
     "/api/cad/metrics": "the station's signal metrics are for admins (Settings > Radios)",
-    "/api/cad/intel": "the radio pre-alert rules are for admins (Settings > System > Intel)",   # #411: rule phrases
+    "/api/cad/intel": "the radio pre-alert rules are in Settings > Platform > Alerts > Intel",   # #411: rule phrases
     "/api/cad/intel/export.csv": "the intel export is for admins",           # notes, names, transcripts at once
     "/api/cad/intel/export.jsonl": "the intel export is for admins",
 }

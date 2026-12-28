@@ -46,7 +46,7 @@ county would be about 1,040 phrases and 19 KB before the home streets; the measu
   numbers are not added.
 - It looks every 3 h and pushes only when the list's signature changed. Only the hub's lease holder does it.
 - While the new list is PENDING, new airband streams open without a vocabulary. Open streams keep the one they have.
-- Switch: Settings > System > ATC talkers, "Refresh the ATC vocabulary from the traffic" (on by default).
+- Switch: Settings > Platform > Alerts > ATC talkers, "Refresh the ATC vocabulary from the traffic" (on by default).
 
 ### Police (`sizeup-pd`)
 

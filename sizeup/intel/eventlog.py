@@ -138,8 +138,8 @@ SUPPRESSED = {
     "fd_there": ("FD there", "The words said the FD was already there"),
     "fd_late": ("FD late", "Held for the FD, and that incident gone more than 5 min after the call: too late"),
     "shadow": ("shadow", "Counted only: its pack, category or rule is in shadow"),
-    "off": ("pushes off", "The kill switch (Settings > System > Intel: Push) was off"),
-    "quiet": ("quiet hours", "In quiet hours (Settings > System > Intel)"),
+    "off": ("pushes off", "The kill switch (Settings > Platform > Alerts > Intel: Push) was off"),
+    "quiet": ("quiet hours", "In quiet hours (Settings > Platform > Alerts > Intel)"),
     "rate": ("cap", "Over a push cap (an hour, a day, a category an hour): in the digest instead"),
     "merged": ("merged", "An update within the repush limits of an earlier push"),
     "scrub": ("scrubbed", "Withheld by the PII scrub (PII off)"),
@@ -149,8 +149,8 @@ SUPPRESSED = {
 }
 # derived when Event.suppressed is empty (HELD_SQL): label, hover
 DERIVED = {
-    "mode_pack": ("pack", "Its pack's mode (Settings > System > Intel) is below push"),
-    "mode_category": ("category", "Its category's mode (Settings > System > Intel) is below push"),
+    "mode_pack": ("pack", "Its pack's mode (Settings > Platform > Alerts > Intel) is below push"),
+    "mode_category": ("category", "Its category's mode (Settings > Platform > Alerts > Intel) is below push"),
     "mode_rule": ("rules", "Its rules at push mode alone don't reach the threshold (a rule at a lower mode adds to the "
                            "score, never to the level)"),
     "uncorroborated": ("uncorroborated", "The model's alone: no dispatch cue or rule word of its category and no "

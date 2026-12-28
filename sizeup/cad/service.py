@@ -643,7 +643,7 @@ class Cad:
                 "settings_rev": self.settings.settings_rev(),
                 "preplan_docs": self.preplan_docs.state(),  # #459: the site documents' write generation
                 "hydrants": self.hydrants.state(),        # #799: the overlay's write generation (the maps fetch the layer again)
-                # Settings > System > ATC talkers (#252): the switches, for the rows' chips and the map
+                # Settings > Platform > Alerts > ATC talkers (#252): the switches, for the rows' chips and the map
                 "atc": {"identify": self.atc_talkers.identify, "map": self.atc_talkers.on_map,
                         "channels": sorted(self.atc_talkers.channels)},
                 # Settings > Radios > Emergencies: whose emergencies (not ours) stand out on the Radio page

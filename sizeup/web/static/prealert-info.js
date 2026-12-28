@@ -197,7 +197,7 @@ window.PrealertInfo = (() => {
       ["Rules", rules.length ? rules : "", w.ruleset_hash ? `Rule set ${w.ruleset_hash}` : ""],
       ["Matched", (w.matched || []).length ? [...chips(w.matched, "chip pi-word"), ...(w.rules_changed ? [el("span", "warn small", "rules changed")] : [])]
         : (w.phrases_hidden ? "rule phrases: admins" : ""),
-        w.phrases_hidden ? "The rules' phrases are for admins (Settings > App > Console > Alerts)"
+        w.phrases_hidden ? "The rules' phrases are for admins"
           : w.matched_from ? `Phrases found again with the ${w.matched_from}` + (w.rules_changed ? `; the rules changed since it fired (rule set ${w.ruleset_hash})` : "")
           : "Words heard that the rules matched"],
       ["Score", score, d.event.kind === "intel" ? "WHAT: how sure it is this kind of call; WHERE: how sure the place is" : "The pre-alert's own confidence (not the aircraft match's)"],

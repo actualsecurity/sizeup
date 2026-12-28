@@ -66,7 +66,7 @@ itemised. An issue marked "open" is still open after the PR listed for it merged
 | The context-transcript hook (plan PR 0) | #483 | |
 | Replay / backtest over stored radio rows (`tools/intel_replay.py`), STT evaluation (`tools/stt_eval.py`), admin transcript corrections and their export (plan PR 7) | #491 | #487, #428 (open: the archive) |
 | The INTEL push kind | #486 | |
-| The core and the police pack: rules, window, events, policy, push, Settings > Intel, the console card, the events API (plan PR 1) | #492 | part of #411 |
+| The core and the police pack: rules, window, events, policy, push, Settings > Platform > Alerts > Intel, the console card, the events API (plan PR 1) | #492 | part of #411 |
 | Police STT profile, police AWS budget, PD audio budget (plan PR 3) | #495 | #490 |
 | Listen links on the push, radiogeo depth (spoken intersections, blocks, relative cues, exits and markers, cross streets) and the inference stage (Bedrock, off by default, capped; backs the rules, never pushes alone): the content of PR #499, #502, #504 | #517 | part of #411 |
 
@@ -197,7 +197,7 @@ Only arcs an issue or PR backs. Each row says what exists and what is planned.
 
 | Arc | Exists on main | Planned | Backing |
 |---|---|---|---|
-| Radio intelligence | The core, the police rule pack, Settings > Intel with 7-day counts per rule, the console card with Dismiss and feedback buttons, the events API, Listen links, radiogeo depth, the inference stage (off until Settings turn it on and AWS is set up) | a police activity map layer on the events API (plan PR 5, named in PR #492); a dry run on save in Settings > Intel (plan PR 6); scene-safety markers (#411); the learned PD roster (#412); tie and move tuning (#510); train and track locations (#413) | #408, #411, #412, #413, #510, #487; PR #492, #517, #491 |
+| Radio intelligence | The core, the police rule pack, Settings > Platform > Alerts > Intel with 7-day counts per rule, the console card with Dismiss and feedback buttons, the events API, Listen links, radiogeo depth, the inference stage (off until Settings turn it on and AWS is set up) | a police activity map layer on the events API (plan PR 5, named in PR #492); a dry run on save in Settings > Platform > Alerts > Intel (plan PR 6); scene-safety markers (#411); the learned PD roster (#412); tie and move tuning (#510); train and track locations (#413) | #408, #411, #412, #413, #510, #487; PR #492, #517, #491 |
 | Whisper hosting | whisper.cpp on the station; AWS on the main channels | Decide between hosted Whisper turbo, our own box, or AWS (#123); the station's backlog (#196) | #123, #196 |
 | Rig AVL | The map side: one fix per unit into `Cad.positions`, follow, routes, estimated motion | A provider. None is built until a source is chosen ([cad-plan.md](cad-plan.md)) | #358 (closed: the map side), #43 |
 | Audio archive | Audio in S3 with per-channel retention | Daily bundles in cold storage for training and evaluation sets | #428 |
@@ -212,7 +212,7 @@ Not listed, because no issue or PR of their own backs them yet:
 
 - raising any of the log-only intel packs (`county_police`, `ems`, `fire`) above `log`: tune them on replayed traffic
   first, then an always-alert list of single rules;
-- more Settings > Intel feedback and statistics than the above;
+- more Settings > Platform > Alerts > Intel feedback and statistics than the above;
 - marine VHF channel 16.
 
 File an issue before adding them here.

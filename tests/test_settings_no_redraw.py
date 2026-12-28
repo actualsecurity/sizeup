@@ -61,7 +61,7 @@ class Site:
     def __init__(self, tmp_path, monkeypatch):
         from sizeup.web.server import WebServer
         monkeypatch.setattr(dispatcher, "tts", lambda text, voice="", rate_wpm=0: np.full(8000, 0.1, np.float32))
-        # as on the hub, where everyone is signed in (Settings > System > Intel is read only then)
+        # as on the hub, where everyone is signed in (Settings > Platform > Alerts > Intel is read only then)
         monkeypatch.setattr(sourcekeys, "may_see_context", lambda broadcast_ok=False: True)
         self.cad = make_cad(tmp_path)
         self.push_error = ""

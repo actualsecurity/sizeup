@@ -157,7 +157,7 @@
   .s-eta-l { flex: 0 1 24rem; min-inline-size: 12rem; }
   .s-eta select { max-inline-size: 100%; }
 
-  /* System > Intel (intel.js IntelSettings). One grid for its lines: what the line is (a switch, a pack) in a first
+  /* Platform > Alerts > Intel (intel.js IntelSettings). One grid for its lines: what the line is (a switch, a pack) in a first
      column of one width, its fields (each under its terse label: .field) in the second, what it reports at the end
      of the third. Fields are as wide as what goes in them. A pack's categories: columns of one width, the name then
      its mode, the mode at the end of its cell. Narrow (an iPad upright, a phone): the report goes under the fields,

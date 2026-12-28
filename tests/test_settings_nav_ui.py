@@ -15,7 +15,7 @@ from sizeup.cloud.hubstore import MonitorDb
 from sizeup.cloud.stations import StationRegistry
 from sizeup.web.server import WebServer
 from tests.test_cad import make_cad
-from tests.test_roles import CASEY, JORDAN, people
+from tests.test_roles import AMY, CASEY, JORDAN, people
 from tests.test_settings_no_redraw import OUR_ALERTS, OUR_STATUS, READ_RING, READ_STATUS
 
 SHARED = "shared-station-token-0123456789"
@@ -53,8 +53,8 @@ CARDS = {
     "Records": "app/console/records", "Style guide": "platform/access", "Map display": "app/console/general",
     "Camera wall": "app/console/general", "Aircraft area": "app/console/general", "Site notes": "app/console/general", "Emergency alarms": "app/console/alerts",
     "Transcript corrections": "app/console/records", "Reception test": "platform/stations/receivers",
-    "Intel": "app/console/alerts",
-    "ATC talkers": "app/console/alerts", "Operators": "app/users/people", "Receivers": "platform/stations/receivers",
+    "Intel": "platform/alerts",
+    "ATC talkers": "platform/alerts", "Operators": "app/users/people", "Receivers": "platform/stations/receivers",
     "Channels": "app/radio/channels", "Vocabulary": "app/radio/vocabulary", "Speech-to-text": "platform/stt/engines",
     "Squelch": "platform/stations/squelch", "Radio IDs": "app/radio/ids", "Views": "app/radio/views",
     "Emergencies": "app/radio/emergencies",
@@ -190,6 +190,33 @@ def test_platform_is_hidden_from_a_dispatcher_and_its_hashes_fall_back(site, eng
     assert pg.errors == []
 
 
+def cards_shown(pg, path):
+    go(pg, f"#settings/{path}")
+    pg.wait_for_function("(p) => location.hash === '#settings/' + p && !S.loading", arg=path)
+    pg.wait_for_timeout(300)                                          # (the cards that read for themselves)
+    return pg.evaluate("""() => [...document.querySelectorAll('#settings .s-panel:not([hidden]) .s-card')]
+      .filter((c) => !c.hidden).map((c) => (c.querySelector('h2') || {}).textContent || '')""")
+
+
+@pytest.mark.parametrize("who", [CASEY, AMY, JORDAN])
+def test_the_intel_and_atc_cards_are_platform_alerts_and_the_old_link_keeps_the_alarms(site, engine, who):
+    pg = open_as(engine, site, who)
+    assert cards_shown(pg, "app/console/alerts") == ["Emergency alarms"]      # no empty card: just the one
+    if who == CASEY:
+        pg.goto(site.base + "/cad#settings/platform/alerts")
+        pg.wait_for_selector("#s-intel h2")
+        pg.wait_for_selector("#s-atc h2")
+        shown = cards_shown(pg, "platform/alerts")
+        assert "Intel" in shown and "ATC talkers" in shown and "Emergency alarms" not in shown
+        assert not pg.is_disabled("#s-intel input[aria-label='Pushes an hour']")
+    else:
+        assert nav(pg) == [["App", APP]]
+        go(pg, "#settings/platform/alerts")
+        pg.wait_for_function("location.hash === '#settings/app/lists'")
+        assert not pg.query_selector("#s-intel") and not pg.query_selector("#s-atc")
+    assert pg.errors == []
+
+
 def test_every_card_is_still_on_some_page(site, engine):
     pg = open_as(engine, site, CASEY)
     found = {}
@@ -200,6 +227,7 @@ def test_every_card_is_still_on_some_page(site, engine):
             pg.wait_for_timeout(300)
             if path == "platform/alerts":
                 pg.wait_for_selector("#s-pushes h2")
+                pg.wait_for_selector("#s-intel h2")
             found[path] = pg.evaluate("() => [...document.querySelectorAll('#settings .s-panel:not([hidden]) h2')]"
                                       ".map((h) => h.textContent.trim())")
         assert title in found[path], (title, path, found[path])

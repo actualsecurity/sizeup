@@ -4,7 +4,7 @@ User (#252): "ATC is AM voice, with no MDC/FleetSync-style IDs. Identify the tal
 
 Speech-derived, never a radio ID: the registry's MDC / FleetSync IDs (sizeup/cad/radios.py) are not touched, and nothing
 here is written onto radio_traffic's talker / rig / radio_id. Each airband transcript (sizeup/atc.py's channels) gets one
-record in atc_talkers, read back onto its Radio row as "atc" (with_atc), only while Settings > System > ATC talkers >
+record in atc_talkers, read back onto its Radio row as "atc" (with_atc), only while Settings > Platform > Alerts > ATC talkers >
 "Identify ATC talkers" is on (on by default; off: the raw transmissions, as before #252).
 
     the callsign    sizeup/atc.py's find_mentions (shortfinal core/callsign.py): airline telephony from HPN's operators
@@ -633,7 +633,7 @@ class AtcTalkers:
             self.store.db.execute("DELETE FROM atc_talkers WHERE at < ?", (self.clock() - KEEP_S,))
             self.store.db.execute("DELETE FROM atc_carrier WHERE at < ?", (self.clock() - KEEP_S,))
 
-    # -- the switches (Settings > System > ATC talkers; sizeup/cad/settings.py) --------------------------------------
+    # -- the switches (Settings > Platform > Alerts > ATC talkers; sizeup/cad/settings.py) --------------------------------------
 
     @property
     def identify(self) -> bool:

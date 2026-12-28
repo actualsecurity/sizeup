@@ -44,7 +44,7 @@ the plane when it came in ... and track the plane live when we know which plane 
 The trail (sizeup/intel/airtrail.py) follows the event's aircraft from when it was first seen in the radius to the
 event's end.
 
-The switch (#1070): [atc] prealerts ("legacy", the default) with Settings > System > Intel's "airport_prealerts" over it
+The switch (#1070): [atc] prealerts ("legacy", the default) with Settings > Platform > Alerts > Intel's "airport_prealerts" over it
 (engine.airport_mode()): "legacy" keeps the airport pack at log (the old ATC pre-alert pushes, sizeup/atc.py); "intel"
 lets it push on the intel topic and the old one raises its 60 Control pre-alert unpushed. 60 Control's alert levels
 (sizeup/airport_watch.py) are incident logic: the same in both.
