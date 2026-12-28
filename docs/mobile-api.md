@@ -1276,6 +1276,8 @@ encode each clip for each listener, and hold live audio behind it.
   time): one sound at a time. An alert goes first: a recording is paused for it and resumed.
 - **Fetching.** After a short random wait (under 1 s: many phones hear of one clip together); on 503 again after
   `Retry-After`, while it is still fresh.
+- **When.** As the clip is stored: the row just written is handed to the listens, which are woken. The read below
+  finds any that was not.
 - **Hub work.** The radio log is read at most every 2 s for all listens together, by its start index, the newest rows of
   the last few minutes (bounded), and only while a listen with `recordings` is open. Nothing per channel, nothing added
   to the station's posts, no write. Who may hear each is checked as for the listen's channels.

@@ -116,6 +116,20 @@ class Listens:
                 self._tree = (self.mono(), tree)
             return tree
 
+    def _watch(self, cad) -> None:
+        """From now each row written is handed to Fresh, and the listens' waits are woken: its recording is named at
+        once, not at the next read."""
+        comms = getattr(cad, "comms", None)
+        if comms is None:
+            return
+
+        def written(row: dict) -> None:
+            relay = cad.live_relay
+            if self.fresh.add(cad, row) and relay is not None:
+                with relay.cond:
+                    relay.cond.notify_all()
+        comms.on_row = written
+
     def _heard(self, cad, listen: Listen) -> dict:
         """The asked channels this person may hear now, as the channel list has them and the console's live rule."""
         relay = cad.live_relay
@@ -186,6 +200,8 @@ class Listens:
         listen.channels = self._heard(cad, listen)
         if not listen.channels:
             return error(404, "no_channel", "no such channel")
+        if listen.sent is not None:
+            self._watch(cad)
         listen.until = self.mono() + LEASE_S
         with self._lock:
             old = [x for x in self._open.values() if x.device == listen.device]
@@ -339,7 +355,8 @@ class Body:
                      "live_available": status[0], "channels": [v["key"] for v in listen.channels.values()],
                      "refused": self.refused, "waiting": status[1], "server_time": time.time()})
         told, opening, first = set(), True, True
-        named = -1e9                                          # when the fresh rows were last looked at
+        named, seen = -1e9, 0                                 # when the fresh rows were last looked at, and what of them
+        fresh = self.listens.fresh
         while True:
             why = self._closing(began)
             if not why and mono() - checked >= CHECK_S:
@@ -362,8 +379,9 @@ class Body:
                         out.append((None, _line({"type": "alert", "kind": kind, "id": ident, "at": at})))
             first = False
             rows = None                        # (#1394) read before the streams are followed: a row's stream is older
-            if listen.sent is not None and mono() - named >= listenclips.LOOK_S:
-                named = mono()
+            new = listen.sent is not None and fresh.news != seen      # a row just written
+            if listen.sent is not None and (new or mono() - named >= listenclips.LOOK_S):
+                named, seen = mono(), fresh.news
                 rows = self.listens.fresh.rows(self.cad, self.reads.log)
             if relay is None:
                 if rows:
@@ -375,7 +393,7 @@ class Body:
                 channels = listen.channels
                 with relay.cond:
                     events = self._follow(relay, channels, marks, told)
-                    if not events and not out and not opening:
+                    if not events and not out and not opening and not new and (listen.sent is None or fresh.news == seen):
                         # (rows to decide: what lands during a wait is followed first, else it would be named and sent)
                         relay.cond.wait(1.0)
                         if rows:
