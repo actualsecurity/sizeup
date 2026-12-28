@@ -287,13 +287,14 @@ class IncidentStore:
         Only two real addresses can tell two calls apart (pagepick.real_address: a scrap of a sentence never does):
         one clearly another is never a repeat (heard_apart); one that could be the first misheard joins only with the
         units not contradicting and the same units, nearly the same words, or SOON_S."""
-        from sizeup.pagepick import MAYBE, SAME, alike_other, heard_apart, real_address   # (it imports the CAD)
+        from sizeup.cad.sources import two_streets               # (both import the CAD, which imports this)
+        from sizeup.pagepick import MAYBE, SAME, alike_other, heard_apart, real_address
         new = bool(d.location) and real_address(d.location, geo)
 
         def unsaid(inc):                                         # an address the card has not got: kept beside (also)
             shown = [x for x, g in [(inc.location, inc.geo), *((a["location"], a.get("geo")) for a in inc.also)]
                      if x and real_address(x, g)]
-            return new and all(heard_apart(x, d.location) != SAME for x in shown)
+            return new and all(heard_apart(x, d.location) != SAME or two_streets(x, d.location) for x in shown)
 
         for inc in reversed(self.incidents):                     # (a page read again stays where it is)
             if page_id in inc.pages and inc.status == "active" and at - inc.opened < REPEAT_S:
@@ -314,11 +315,14 @@ class IncidentStore:
                 continue
             mapped = bool(geo and inc.geo) and all(g.get("confirmed", True) is not False for g in (geo, inc.geo))
             got = {heard_apart(x, y, mapped) for x, _ in said for y in [d.location, *addresses(d.text)]}
-            if SAME in got:
-                return inc, None, unsaid(inc)
-            offered = self._offered(inc, d.location, geo)
             mine, theirs = set(getattr(d, "units", [])), set(inc.units)
             contradict = bool(mine and theirs and not mine & theirs)
+            if SAME in got:
+                if contradict and unsaid(inc) and any(two_streets(x, d.location) for x, _ in said):
+                    maybe = maybe or inc                         # the other street of that name, and other rigs
+                    continue
+                return inc, None, unsaid(inc)
+            offered = self._offered(inc, d.location, geo)
             if offered or MAYBE in got:
                 words = SequenceMatcher(None, inc.page_text[-1].lower().split(), d.text.lower().split()).ratio()
                 if not contradict and (offered or (mine and mine == theirs) or words >= SAME_WORDS

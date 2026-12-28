@@ -1418,6 +1418,16 @@ def same_place(a: str, b: str) -> bool:
     return _same_street(ka[2:], kb[2:], towns)
 
 
+def two_streets(a: str, b: str) -> bool:
+    """Two addresses on streets that differ only by a direction ("12 Sample St" / "12 North Sample Street"), each
+    spelled as a street of its own on the map: same_place takes them for one, and whoever keeps what was heard must not."""
+    x, y = place_key(a), place_key(b)
+    if x is None or y is None or x[0] != "addr" or y[0] != "addr" or x[4] != y[4] or (x[2], x[5]) == (y[2], y[5]):
+        return False
+    listed = [st for _t, st, _w in _by_name(x[4])]
+    return x[2:] in listed and y[2:] in listed
+
+
 def street_of(s: str) -> tuple[bool, tuple] | None:
     """(has a house number, (pre, suffix, name, post)) for a street address with a suffix ('9 Example Ter', 'Example
     Terrace'); None for anything else (an intersection, a named place, a street with no suffix: too loose)."""

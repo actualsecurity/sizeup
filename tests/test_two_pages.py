@@ -9,6 +9,7 @@ import json
 import pytest
 
 from sizeup.cad import sources as src
+from sizeup.cad import streetnotices
 from sizeup.dispatch import parse
 from sizeup.incidents import IncidentStore
 from sizeup.pagepick import alike_other
@@ -195,7 +196,9 @@ def test_a_join_that_moves_the_maps_place_keeps_the_first_address(tmp_path, gaz,
 
 def test_the_note_is_made_when_the_first_call_is_already_closed(rig):
     one = page(rig, "12 Sample Road")
-    rig.cad.store.update_incident(one["id"], {"status": "closed"}, operator="JD")
+    rig.cad.store.accept(one["id"], operator="JD")
+    rig.cad.store.close(one["id"], "COMPLETE", operator="JD")
+    assert rig.cad.store.incident(one["id"])["status"] == "closed"
     two = page(rig, "14 Sample Road", "Engine 60")
     assert one["id"] != two["id"]
     for card in (one, two):
@@ -215,3 +218,57 @@ def test_clearly_another_but_alike_is_noted_never_joined(rig, first, second, not
 
     assert not alike_other("12 Sample Road, Port Chester", "12 Sample Road, Rye Brook")      # towns known to differ
     assert not alike_other("12 Sample Road", "12 Sample Road", ("Port Chester", "Rye Brook"))
+
+
+# -- streets that differ only by a direction -----------------------------------------------------------------------
+
+def direction_streets(monkeypatch, *names):
+    monkeypatch.setattr(src, "STREETS", src.STREETS)
+    monkeypatch.setattr(src, "TWINS", src.TWINS)
+    src.set_streets({"Port Chester": list(names)})
+
+
+@pytest.mark.parametrize("units, joined", [("Engine 62", True), ("Engine 60", False)])
+@pytest.mark.parametrize("first, second", [("12 Quill Street", "12 North Quill Street"),
+                                           ("12 North Quill Street", "12 Quill Street")])
+def test_two_streets_a_direction_apart_are_both_seen(rig, monkeypatch, first, second, units, joined):
+    direction_streets(monkeypatch, "Quill Street", "North Quill Street")
+    rig.cad.street_source = None                                  # (keep this street list)
+    one = page(rig, first)
+    two = page(rig, second, units, after=120)
+    assert (one["id"] == two["id"]) is joined
+    if joined:
+        row = rig.cad.store.incident(two["id"])
+        shown = [row["address"], *(x["label"] for x in json.loads(row["geo_alts"] or "[]"))]
+        assert {bool({"N", "North"} & set(x.split())) for x in shown} == {True, False}, shown     # both streets read
+    else:
+        for card in (one, two):
+            assert any(t.startswith("Possibly the same as") for t in timeline(rig, card["id"]))
+
+
+def test_one_street_said_with_and_without_its_direction_is_one(rig, monkeypatch):
+    direction_streets(monkeypatch, "North Quill Street")
+    rig.cad.street_source = None
+    one = page(rig, "12 Quill Street")
+    two = page(rig, "12 North Quill Street", "Engine 60", after=120)
+    assert one["id"] == two["id"] and not two["geo_alts"]
+
+
+# -- the card's second readings full --------------------------------------------------------------------------------
+
+def test_a_third_address_is_a_timeline_line_once(rig):
+    card = page(rig, "12 Sample Road")
+    for name in ("14 Sample Road", "16 Sample Road", "18 Sample Road", "18 Sample Road"):
+        alt = {"label": name, "lat": None, "lon": None, "town": "", "why": "the other reading"}
+        rig.cad.page_other_address(rig.cad.store.incident(card["id"]), alt, name)
+    assert len(json.loads(rig.cad.store.incident(card["id"])["geo_alts"])) == 2
+    assert timeline(rig, card["id"]).count("Also heard on a page: 18 Sample Road") == 1
+
+
+# -- a second reading a joined page left takes nothing from a confirmed address ---------------------------------------
+
+def test_a_joined_pages_other_address_leaves_the_place_sure(rig):
+    page(rig, "12 Sample Road")
+    card = page(rig, "14 Sample Road")
+    row = rig.cad.store.incident(card["id"])
+    assert all(a["kept"] for a in json.loads(row["geo_alts"])) and not streetnotices.doubted(row["geo_alts"])

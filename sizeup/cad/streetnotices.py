@@ -3,6 +3,7 @@ Pure, over the matching the CAD already has (sizeup/cad/sources.py): the same st
 both its streets. A town that isn't known matches nothing: a wrong "road closed" is worse than a missing one."""
 from __future__ import annotations
 
+import json
 import re
 
 from sizeup.cad import sources as src
@@ -58,6 +59,18 @@ def streets(row) -> set:
     return out
 
 
+def doubted(geo_alts) -> bool:
+    """A card's readings (its geo_alts column) put its place in doubt: any but the other addresses its joined pages
+    said (Cad._page_also: "kept"), which leave a place the map confirmed as sure as it was."""
+    if geo_alts in (None, "", "[]", []):
+        return False
+    try:
+        got = json.loads(geo_alts) if isinstance(geo_alts, str) else geo_alts
+        return any(not a.get("kept") for a in got)
+    except (ValueError, TypeError, AttributeError):
+        return True
+
+
 def town(row) -> str:
     """The town the place is in, as matching names it: the one its source's text says, else its map point's, else the
     one town whose street list has its street; '' when none of these says. Never a town the stored address only shows
@@ -66,7 +79,7 @@ def town(row) -> str:
         t = src._town(text)
         if t:
             return t
-    label = "" if row.get("geo_alts") not in (None, "", "[]") else row.get("geo_label") or ""   # unsure: no town
+    label = "" if doubted(row.get("geo_alts")) else row.get("geo_label") or ""   # unsure: no town
     for part in reversed(label.split(",")[1:]):
         t = src.TOWN_OF.get(tuple(re.findall(r"[a-z0-9]+", part.lower())))
         if t:

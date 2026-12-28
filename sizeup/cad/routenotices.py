@@ -72,7 +72,7 @@ def spot(g, streets: dict, row) -> list[tuple] | None:
     passes that near the point, along the bearing, and, with others, is at one of those points too. None when that isn't
     sure."""
     got = parts(row)
-    if got is None or row.get("lat") is None or row.get("lon") is None or row.get("geo_alts") not in (None, "", "[]"):
+    if got is None or row.get("lat") is None or row.get("lon") is None or streetnotices.doubted(row.get("geo_alts")):
         return None                      # no map point, or one the geocoder wasn't sure of
     label = [p.strip() for p in (row.get("geo_label") or "").split(",")]
     there = src.TOWN_OF.get(tuple(re.findall(r"[a-z0-9]+", label[-1].lower()))) if len(label) > 1 else None
