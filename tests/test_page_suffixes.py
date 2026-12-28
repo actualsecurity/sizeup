@@ -127,8 +127,8 @@ def test_a_typed_address_comes_before_a_name_with_no_type(words, first):
 def town_streets(monkeypatch):
     """The lists the gazetteer gives (names from it): with the direction, without it, both."""
     monkeypatch.setattr(dispatch, "_town_streets", {})
-    dispatch.set_town_streets({"Port Chester": ["Bowman Ave", "King St", "Greyrock Rd N"],
-                               "Rye Brook": ["Wyman St", "Wyman St N", "Bowman Ave"],
+    dispatch.set_town_streets({"Port Chester": ["Bowman Ave", "King St", "Greyrock Rd N", "Sample St N"],
+                               "Rye Brook": ["Wyman St", "Wyman St N", "Bowman Ave", "Sample St N"],
                                "Rye": ["Ridge St"]})
 
 
@@ -164,3 +164,21 @@ def test_people_in_a_place_are_no_address(words):
 def test_a_street_after_people_is_read_as_before():
     assert addresses("2 patients in 40 Sample Road") == ["40 sample road"]
     assert addresses("2 females stuck inside Sample Terrace") == ["2 females stuck inside sample terrace"]
+
+
+@pytest.mark.parametrize("said, street", [
+    ("12 Bowmans Avenue North in Port Chester", "12 bowmans avenue"),     # misheard: no list has it
+    ("12 Model Street East reporting smoke", "12 model street")])
+def test_a_street_the_list_has_not_keeps_no_direction(town_streets, said, street):
+    assert page(said).location == street
+
+
+@pytest.mark.parametrize("tail", ["north basement", "north stairwell", "north stairs", "north garage", "north rear",
+                                  "north front"])
+def test_more_parts_of_a_place_are_no_part_of_the_name(town_streets, tail):
+    assert page(f"12 Sample Street {tail}").location == "12 sample street"
+
+
+def test_with_no_list_the_direction_is_read_as_before(monkeypatch):
+    monkeypatch.setattr(dispatch, "_town_streets", {})
+    assert page("12 Sample Street North reporting smoke").location == "12 sample street"

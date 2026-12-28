@@ -899,7 +899,7 @@ _HEADING = "north|south|east|west"
 _DIRECTED = re.compile(rf"\b\d[a-z0-9-]*\s+((?:[a-z]+\s+){{1,5}}?)({_HEADING})(?= )")
 # never a name's end: "north side of", "north end", "north corner", "north bound", a part of the place
 _PART_AFTER = re.compile(r" (?:side|of|end|corner|bound|wing|entrance|exit|door|building|bldg|tower|lot|parking|section|"
-                         rf"part|face|{_HEADING})\b")
+                         rf"part|face|basement|stair\w*|garage|rear|front|{_HEADING})\b")
 # ... nor before another street's name ("12 sample road south main street"): words that aren't such a name's first
 _STREET_AFTER = re.compile(rf" (?!(?:in|and|at|with|on|for|to|from|there|reporting|report|reports|caller|a|an|the)\b)"
                            rf"(?:[a-z]+ ){{0,2}}?(?:{SUFFIX})\b")
@@ -915,9 +915,9 @@ def set_town_streets(by_town: dict) -> None:
 
 def direction_belongs(street: str, direction: str, after: str, page: str) -> bool:
     """Whether `direction` ends the name of `street` although `after` (the page's words from the space behind it) go on
-    with something else: never before a part of a place, another street or a town that opens with it; else where the
-    town's list (the town the page says it is "in", else ours) has the street with it, or has no such street without
-    it."""
+    with something else: never before a part of a place, another street or a town that opens with it; else only where
+    the town's list (the town the page says it is "in", else ours) has that street with it. A street the list has not
+    (misheard, or no list loaded) is read without it, as before."""
     # (a stop, or words parse() blanked: as _POST reads it)
     if not re.match(r" [a-z0-9]", after) or _PART_AFTER.match(after) or _STREET_AFTER.match(after):
         return False
@@ -928,7 +928,7 @@ def direction_belongs(street: str, direction: str, after: str, page: str) -> boo
     named = [t for t in _town_streets
              if re.search(rf"\bin (?:the (?:town|village|city) of )?{re.escape(t)}\b", page)]
     listed = set().union(*(_town_streets.get(t, ()) for t in named or OUR_TOWNS))
-    return street_key(f"{street} {direction}") in listed or street_key(street) not in listed
+    return street_key(f"{street} {direction}") in listed
 
 
 def _directions_kept(t: str) -> str:
