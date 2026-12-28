@@ -140,6 +140,19 @@ def test_duty_area_an_answer_and_an_arrival_reach_the_units_and_the_website(hub)
     assert "manning" not in hub.units(cy)["L31"] and "manning" not in hub.units(cy)["E60"]
 
 
+def test_duty_at_no_firehouse_mans_their_rig_only_while_the_area_has_them(hub):
+    ava = hub.member("Ava Sample", "E60")
+    hub.cad.unit_station(uid(hub.cad, "E60"), {"station": HQ})
+    hub.kept.counted = lambda store, companies, rows=None: {int(ava.id): "E60"}     # their primary unit
+    hub.r.set_duty(ava.id, ava.phone, {"on": True, "place": None, "seq": hub.next(), "age_s": 0})
+    hub.turn()
+    assert hub.units(ava)["E60"]["manning"]["state"] == "could_be"
+    hub.in_area(ava)
+    hub.turn()
+    got = hub.units(ava)["E60"]["manning"]
+    assert got["state"] == "manned" and [p["name"] for p in got["by"]] == ["Ava Sample"] and "area" not in got
+
+
 def test_an_unmanned_rig_shows_who_is_there_for_it_and_one_out_of_service_does_not(hub):
     ava = hub.member("Ava Sample", "E60")
     hub.duty(ava)

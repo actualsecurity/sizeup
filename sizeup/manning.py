@@ -132,14 +132,14 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
                 continue
             only = here[0] if len(here) == 1 else None
         here = at.get(pid, duty.get(pid))                 # where an answer put them, before where they are on duty
+        near_it = here is not None or pid in area         # on duty: at any firehouse, or at none and in the area
         for code in drives:
             u = by_name.get(code)
             if u is None:
                 continue
             if in_area:
                 near.setdefault(code, set()).add(pid)
-            elif code == only or (counts is not None and code == counts["name"] and
-                                  (counts["car"] or (here is not None and here in (u["house"], p["home"])))):
+            elif code == only or (counts is not None and code == counts["name"] and (counts["car"] or near_it)):
                 manned.setdefault(code, set()).add(pid)
                 at.setdefault(pid, duty[pid])
             else:
@@ -168,7 +168,9 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
         if cc:
             got["crew_coming"] = cc
         if not u["car"]:
-            houses = ({at.get(x, duty.get(x)) for x in by} or {u["house"]}) - {None}
+            # (a manned one's crew is at its own firehouse, wherever its driver is)
+            own = {u["house"]} - {None} if got["state"] == "manned" else set()
+            houses = own or ({at.get(x, duty.get(x)) for x in by} or {u["house"]}) - {None}
             crew = sum(1 for x, h in duty.items()
                        if at.get(x, h) in houses and x not in by and x not in gone and x not in on_way)
             if crew:

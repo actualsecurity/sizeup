@@ -46,4 +46,6 @@ properties:
   crew:
     type: integer
     minimum: 1
-    description: How many others are on duty at the firehouse beside those in `by`. Left out when none.
+    description: >
+      How many others are on duty at the firehouse beside those in `by`: with manned, at the rig's own firehouse,
+      wherever its driver is. Left out when none.
