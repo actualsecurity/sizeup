@@ -132,9 +132,12 @@ def test_an_alert_level_is_listed_with_what_it_is_about_and_how_it_ended(level):
     a = w.radio(20, DECLARE)
     [row] = listed(w.cad)
     assert row == {"id": f"aircraft:{a['id']}", "source": "airport", "kind": "alert_level", "source_name": "60 Control",
-                   "title": "HPN Alert 1 · standby", "about": "Citation · flaps · 5 mi final RWY 16", "at": a["at"],
-                   "status": "open", "incident_id": None, "rev": row["rev"]}
+                   "title": "HPN Alert 1 · standby", "about": "Citation · flaps · 5 mi final RWY 16 · Probable N123AB (C68A)",
+                   "at": a["at"], "status": "open", "incident_id": None, "rev": row["rev"]}
     assert row["rev"] == rev_of({k: v for k, v in row.items() if k != "rev"})
+    kept = w.alerts.get(a["id"])["data"]["aircraft"][0]                     # the only one that fits (#1463), and a pick
+    said = [prealerts._aircraft({**kept, **more})["match"] for more in ({}, {"found": "pick", "status": "identified"})]
+    assert said == ["Probable: no callsign heard", "Picked by a person"]
     w.radio(300, "Engine 99 to 60 Control, we are staged at the gate")
     d = one(w.cad, row["id"])
     assert [(t["text"][:12], t["evidence"], t["has_audio"]) for t in d["transmissions"]] \
