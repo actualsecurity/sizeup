@@ -500,3 +500,50 @@ def test_facts_added_while_the_call_is_open_show_on_it(browser, quiet):
     pg.wait_for_selector("#d-building >> text=Sample Hall")
     pg.wait_for_timeout(2500)
     assert len(asked) == before + 1, asked                  # once for the change, not for each push
+
+
+# the building's page --------------------------------------------------------------------------------------------------
+
+def test_no_part_of_a_building_page_stays_on_one_with_no_address(browser, next_door):
+    pg = open_page(browser, next_door, height=1500)
+    on_page(pg, next_door, ADDRESS)
+    pg.wait_for_selector(f"#si-haz-after >> text={THEIRS[2]}")
+    pg.wait_for_selector("#sv-pp-rows .pp-row")
+    for leave in ("SiteInfo.page(null, true)", "Preplan.closeSearch()"):
+        on_page(pg, next_door, "100 Example Ave")
+        pg.wait_for_selector(f"#si-haz-after >> text={THEIRS[2]}", state="detached")
+        on_page(pg, next_door, ADDRESS)
+        pg.wait_for_selector(f"#si-haz-after >> text={THEIRS[2]}")
+        pg.wait_for_selector("#sv-pp-rows .pp-row")
+        pg.evaluate(leave)
+        left = pg.eval_on_selector_all(
+            "#si-crit-points, #si-haz-rows, #si-haz-after, #sv-pp-rows", "(els) => els.map((e) => [e.id, e.childElementCount])")
+        assert [n for _, n in left] == [0, 0, 0, 0], (leave, left)
+        if leave.startswith("SiteInfo"):
+            assert pg.eval_on_selector_all("#si-more > section:not([hidden])", "(els) => els.map((e) => e.id)") in (
+                [], ["si-building-sec"])
+    assert pg.errors == []
+
+
+def test_a_tapped_photo_does_not_scroll_to_the_map(browser, full):
+    pg = open_page(browser, full, width=390, height=780)
+    on_page(pg, full, ADDRESS)
+    pg.wait_for_selector("#sv-photo-rows .pp-go")
+    pg.evaluate("""() => { window.toMap = 0;
+        document.querySelector("#sv-site .be-mapbox").scrollIntoView = () => { window.toMap++; }; }""")
+    pg.locator("#sv-photo-rows .pp-go").first.click()
+    assert pg.evaluate("window.toMap") == 0
+    pg.keyboard.press("Escape")
+    pg.locator("#sv-pp-rows .pp-go").first.click()
+    assert pg.evaluate("window.toMap") == 1
+
+
+def test_earlier_calls_that_cannot_be_read_are_not_none(browser, full, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("not read")
+
+    monkeypatch.setattr(full.cad.addrs, "past", broken)
+    pg = open_page(browser, full, height=1500)
+    on_page(pg, full, ADDRESS)
+    pg.wait_for_selector("#si-here-sec >> text=Not loaded")
+    assert pg.errors == []

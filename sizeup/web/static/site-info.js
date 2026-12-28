@@ -140,7 +140,8 @@ window.SiteInfo = (() => {
       return b;
     }));
     $("#si-county").replaceChildren(...AddrHistory.county(d.county));
-    $("#si-here").replaceChildren(...(d.history && d.history.total ? AddrHistory.hereNodes(d.history) : []));
+    const h = d.history;                                  // not read says so: nothing there reads as "none"
+    $("#si-here").replaceChildren(...(h && h.error ? [el("div", "empty", "Not loaded")] : h && h.total ? AddrHistory.hereNodes(h) : []));
     layout();
   }
   // A section with nothing in it is its heading and "+" for who may add, else not there; each count is what it lists
@@ -155,6 +156,15 @@ window.SiteInfo = (() => {
       show(sec, filled || !!(add && !$(add).hidden));
     }
   }
+  // every part of a building's page emptied, in one place: whatever carries data-part in #si-more (cad.html). Not
+  // #si-building: bldg-edit.js writes it just before page(), and empties it itself
+  function clear() {
+    for (const x of document.querySelectorAll("#si-more [data-part]")) {
+      x.replaceChildren();
+      delete x.dataset.sig;
+    }
+    layout();
+  }
   // the address whose page is on screen, or null; here: a building's page without one (its Building section alone)
   function page(place, here) {
     place = place || null;
@@ -164,9 +174,7 @@ window.SiteInfo = (() => {
     S.place = place;
     S.seq++;
     if (place && !same(place, S.bound)) { drop(); S.bound = place; }       // (asked before it came to this)
-    for (const id of ["#si-crit-notes", "#si-crit-points", "#si-notices", "#si-haz-rows", "#si-note-rows", "#sv-photo-rows", "#si-county", "#si-here"]) {
-      $(id).replaceChildren();
-    }
+    clear();
     if (!place) {
       for (const id of ["#sv-pp-add", "#sv-doc-add", "#sv-photo-add"]) show($(id), false);
       if (window.Preplan) Preplan.closeSearch();
@@ -317,7 +325,7 @@ window.SiteInfo = (() => {
       }).observe($(id), { childList: true });
     }
     $("#sv-site").addEventListener("click", (e) => {
-      if (e.target.closest("#sv-pp-rows .pp-go, ol.pp-list .pp-go") && !e.target.closest("#sv-pp-docs")) {
+      if (e.target.closest("#sv-pp-rows .pp-go, ol.pp-list .pp-go") && !e.target.closest("#sv-pp-docs, #sv-photo-rows")) {
         $("#sv-site .be-mapbox").scrollIntoView({ block: "nearest" });
       }
     });

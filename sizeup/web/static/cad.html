@@ -291,45 +291,45 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
             <aside id="be-side" class="be-side" aria-live="polite"></aside>
             <div id="si-more" class="si-more" hidden>
               <section id="si-notices-sec" class="si-sec" aria-label="Notices at this address" hidden>
-                <div id="si-notices" class="nf-places"></div>
+                <div id="si-notices" data-part class="nf-places"></div>
               </section>
               <section id="si-crit" class="si-sec" aria-label="Critical" hidden>
                 <div class="si-head"><h3>Critical</h3><span class="spacer"></span></div>
-                <ol id="si-crit-notes" class="si-list"></ol>
-                <ol id="si-crit-points" class="pp-list"></ol>
+                <ol id="si-crit-notes" data-part class="si-list"></ol>
+                <ol id="si-crit-points" data-part class="pp-list"></ol>
               </section>
               <section id="si-notes-sec" class="si-sec" aria-label="Notes" hidden>
                 <div class="si-head"><h3>Notes</h3><span id="si-note-n" class="dim small"></span><span class="spacer"></span>
                   <button id="si-note-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Note</button></div>
                 <div id="si-note-form" hidden></div>
-                <ol id="si-haz-rows" class="pp-list"></ol>
-                <ol id="si-note-rows" class="si-list"></ol>
-                <ol id="si-haz-after" class="pp-list"></ol>
+                <ol id="si-haz-rows" data-part class="pp-list"></ol>
+                <ol id="si-note-rows" data-part class="si-list"></ol>
+                <ol id="si-haz-after" data-part class="pp-list"></ol>
               </section>
               <section id="si-pp-sec" class="si-sec" aria-label="Pre-plan" hidden>
                 <div class="si-head"><h3>Pre-plan</h3><span id="si-pp-n" class="dim small"></span><span class="spacer"></span>
                   <button id="sv-pp-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Point</button></div>
                 <div id="sv-pp-form" class="pp-formhost" hidden></div>
-                <ol id="sv-pp-rows" class="pp-list"></ol>
+                <ol id="sv-pp-rows" data-part class="pp-list"></ol>
               </section>
               <section id="si-doc-sec" class="si-sec" aria-label="Documents" hidden>
                 <div class="si-head"><h3>Documents</h3><span id="si-doc-n" class="dim small"></span><span class="spacer"></span>
                   <button id="sv-doc-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Document</button></div>
-                <div id="sv-pp-docs" class="pp-box"></div>
+                <div id="sv-pp-docs" data-part class="pp-box"></div>
               </section>
                   <div id="sv-pp-docs-form" class="pp-formhost" hidden></div>
               <section id="si-photo-sec" class="si-sec" aria-label="Photos" hidden>
                 <div class="si-head"><h3>Photos</h3><span id="si-photo-n" class="dim small"></span><span class="spacer"></span>
                   <button id="sv-photo-add" type="button" class="sm" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Photo</button></div>
-                <ol id="sv-photo-rows" class="pp-list"></ol>
+                <ol id="sv-photo-rows" data-part class="pp-list"></ol>
               </section>
               <section id="si-building-sec" class="si-sec" aria-label="Building" hidden>
                 <div id="si-building"></div>
-                <div id="si-county"></div>
+                <div id="si-county" data-part></div>
               </section>
               <section id="si-here-sec" class="si-sec" aria-label="History here" hidden>
                 <div class="si-head"><h3>History here</h3><span class="spacer"></span></div>
-                <div id="si-here"></div>
+                <div id="si-here" data-part></div>
               </section>
             </div>
           </div>

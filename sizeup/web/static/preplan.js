@@ -734,10 +734,10 @@ window.Preplan = (() => {
     if (st.search) {
       st.search.seq++;
       st.search.data = null;
-      $("#sv-pp-rows").replaceChildren();
-      setText($("#si-pp-n"), "");
       st.search.where = "";
       if (st.search.pm && !st.search.pm.listed) { st.search.pm.fixed = []; st.search.pm.sync(); }
+      for (const id of ["#si-crit-points", "#si-haz-rows", "#si-haz-after", "#sv-pp-rows"]) $(id).replaceChildren();
+      if (window.SiteInfo) SiteInfo.layout();            // (a section with nothing left in it goes)
     }
     if (window.PreplanDocs) PreplanDocs.closeSearch();
   }
