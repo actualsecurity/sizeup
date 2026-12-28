@@ -136,7 +136,7 @@ def test_an_alert_level_is_listed_with_what_it_is_about_and_how_it_ended(level):
     assert d["following"] == {"channel": d["transmissions"][0]["channel"],
                               "channel_key": d["transmissions"][0]["channel_key"], "since": a["at"]}
     assert {f["label"] for f in d["facts"]} == {"Alert"}
-    w.radio(600, "60 Control, car 9901, the aircraft from the alert level one is safely on the ground")
+    w.radio(600, "60 Control, car 9901, the aircraft is safely on the ground")
     [row] = listed(w.cad)
     end = context_bundle.ended(w.alerts.get(a["id"]))
     assert (row["status"], row["end_code"], row["end_text"], row["ended_at"]) \
