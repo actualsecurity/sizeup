@@ -57,7 +57,8 @@ const S_NAV = [
       ["workers", "Workers", { p: "station", stab: "workers", need: "hub" }], ["engines", "Engines and re-run", { p: "radios", rtab: "stt" }],
       ["channels", "Channel engines", { p: "radios", rtab: "engines", rpart: "engines" }]]],
     ["storage", "Storage", { p: "system", cards: ["retention", "datafile"] }],
-    ["alerts", "Alerts", { p: "system", cards: ["pushes", "intel", "atc", "hub_errors"] }],
+    ["alerts", "Alerts", [["pushes", "Pushes", { p: "system", cards: ["pushes", "hub_errors"] }],
+      ["intel", "Intel", { p: "system", cards: ["intel", "atc"] }]]],
     ["data", "Data sources", { p: "data" }],
     ["access", "Access", { p: "system", cards: ["backup", "audit", "styleguide"] }]]],
 ];
@@ -66,7 +67,7 @@ const S_NAV = [
 const S_LEGACY = {
   lists: "app/lists", runcards: "app/runcards", units: "app/units", dispatch: "app/dispatch", hydrants: "app/hydrants",
   users: "app/users/people", data: "platform/data", "data/*": "platform/data/*",
-  system: "app/console/general", "system/pushes": "platform/alerts", "system/health": "platform/health/health",
+  system: "app/console/general", "system/pushes": "platform/alerts/pushes", "system/health": "platform/health/health",
   health: "platform/health/health", tones: "app/radio/tones",
   station: "platform/health/health", "station/health": "platform/health/health", "station/logs": "platform/health/logs",
   "station/stations": "platform/stations/stations", "station/link": "platform/stations/link",
@@ -104,7 +105,8 @@ function sFind(path) {
   if (!subs) return [g, sec, null, [sub, ...rest].filter(Boolean).join("/")];
   if (k === "users" && /^\d+$/.test(sub || "")) return [g, sec, subs[0], sub];       // a person's page (People's)
   const want = subs.find((x) => x[0] === sub && sSubOk(g, sec, x));
-  const kept = store(`sizeup.cad.settings.sub.${g}.${k}`);
+  // (Platform > Alerts bare is always Pushes, not the last sub-tab: the links to it are about where alerts are pushed)
+  const kept = g === "platform" && k === "alerts" ? null : store(`sizeup.cad.settings.sub.${g}.${k}`);
   return [g, sec, want || subs.find((x) => x[0] === kept && sSubOk(g, sec, x)) || subs.find((x) => sSubOk(g, sec, x)), ""];
 }
 const S_FIRST = "app/lists";

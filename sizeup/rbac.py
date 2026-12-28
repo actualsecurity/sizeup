@@ -99,8 +99,8 @@ SECTION_TIER = {
     "notify": "platform",              # push topics: a topic's name is its secret
     "alert_mutes": "platform",         # which health alerts are silenced
     "hub_errors": "platform",          # the hub's error-spike alerts
-    "intel": "platform",               # Platform > Alerts: radio pre-alert rules, pushes, caps and the models' spend
-    "atc": "platform",                 # Platform > Alerts: ATC talkers
+    "intel": "platform",               # Platform > Alerts > Intel: radio pre-alert rules, pushes, caps and the models' spend
+    "atc": "platform",                 # Platform > Alerts > Intel: ATC talkers
     "datasources": "platform",         # how often each outside pull runs (editing; reading stays for app admins)
     "audio_retention": "platform",     # how long clips are kept (storage, privacy)
     "transcript_retention": "platform",
@@ -163,7 +163,7 @@ READ_TIER = {
     "/api/cad/stations": "platform",           # the station link's tokens
     "/api/cad/stt-workers": "platform",        # the GPU workers' tokens
     "/api/cad/metrics": "platform",            # the receivers' signal metrics
-    "/api/cad/intel": "platform",              # the pre-alert rules (Platform > Alerts)
+    "/api/cad/intel": "platform",              # the pre-alert rules (Platform > Alerts > Intel)
     "/api/cad/intel/export.csv": "app",
     "/api/cad/intel/export.jsonl": "app",
 }

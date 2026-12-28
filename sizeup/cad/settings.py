@@ -48,7 +48,7 @@ Reset to default = drop the override (one item, or a whole section).
                                    kept through an import, a fingerprint in the audit log
     atc                            key "identify" -> true | false (default true): ATC talkers on the airband rows, "map" ->
                                    true | false (default true): the talker on the Aircraft map (#252, sizeup/atc_talkers.py;
-                                   Settings > Platform > Alerts > ATC talkers, platform admins)
+                                   Settings > Platform > Alerts > Intel > ATC talkers, platform admins)
     aircraft_area                  key "radius_nm" (3-40), "ceiling_ft" (1,000-18,000 MSL), "watch_ceiling_ft" (1,000-60,000;
                                    0: no limit) -> a number: the Aircraft layer's feed radius, the local / overhead split
                                    and the squawk push ceiling (sizeup/aircraft.py AREA_KEYS; not set: the config's
@@ -174,7 +174,7 @@ PAGE_SECTION[WALL_SECTION] = "system"
 # How often each data source is refreshed (#186, sizeup/datasources.py): Settings > Data sources, audited as System.
 DS_SECTION = "datasources"
 PAGE_SECTION[DS_SECTION] = "system"
-# Who is talking on HPN Tower (#252, sizeup/atc_talkers.py): Settings > Platform > Alerts > ATC talkers, audited as System.
+# Who is talking on HPN Tower (#252, sizeup/atc_talkers.py): Settings > Platform > Alerts > Intel > ATC talkers, audited as System.
 ATC_SECTION, ATC_KEYS = "atc", {"identify": "Identify ATC talkers", "map": "Show ATC talker on the map",
                                  # #257 (sizeup/atc_vocab.py): the sizeup-atc vocabulary refreshed from the operators seen
                                  "vocab": "Refresh the ATC vocabulary from the traffic"}
@@ -1636,7 +1636,7 @@ class Editor:
         return {**out, "aircraft_area": self.area_page()}
 
     def atc_page(self, ov: dict | None = None) -> dict:
-        """Settings > Platform > Alerts > ATC talkers (#252): each switch, its default (on) and whether it is edited."""
+        """Settings > Platform > Alerts > Intel > ATC talkers (#252): each switch, its default (on) and whether it is edited."""
         a = (self.section(ATC_SECTION) if ov is None else (ov.get(ATC_SECTION) or {}))
         return {k: {"label": lab, "value": bool(a.get(k, True)), "default": True, "edited": k in a} for k, lab in ATC_KEYS.items()} \
             | {"channels": sorted(getattr(getattr(self.cad, "atc_talkers", None), "channels", ()) or ())}

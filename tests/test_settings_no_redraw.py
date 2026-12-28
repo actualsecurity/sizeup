@@ -256,7 +256,7 @@ def page(site):
         pg.on("pageerror", lambda e: pg.errors.append(str(e)))
         pg.on("request", lambda r: pg.posts.append((r.url.rsplit("/", 1)[1], r.post_data_json))
               if r.method == "POST" and "/api/cad/settings/" in r.url else None)
-        pg.goto(site.base + ("/cad#settings/system" if REF else "/cad#settings/platform/alerts"))
+        pg.goto(site.base + ("/cad#settings/system" if REF else "/cad#settings/platform/alerts/pushes"))
         if not REF:
             show_all_system_cards(pg)
         if not REF:
@@ -455,6 +455,20 @@ def test_another_admins_changes_to_alarms_intel_and_topics_show_with_their_audit
     page.wait_for_function("() => document.querySelector('#s-pushes').innerText.includes('example-other-topic-cdef')")
     assert len(page.evaluate(audit)) == rows + 1 and "notify/status" in page.evaluate(audit)[0]
     assert page.evaluate(SAME)[1:4] == [True] * 3
+
+
+def test_the_intel_sub_tab_rereads_its_cards_in_place(site, page):
+    """Platform > Alerts > Intel as routed (not every card forced on): another admin's change lands in the same card."""
+    page.evaluate("() => { location.hash = '#settings/platform/alerts/intel'; }")
+    page.wait_for_function("document.querySelector('#s-intel .in-rows') && document.querySelector('#s-atc') && !S.loading")
+    assert not page.query_selector("#s-pushes")
+    page.evaluate("() => { window._intel = document.querySelector('#s-intel'); }")
+    n = site.j("GET", "/api/cad/intel")[1]["settings"]["per_hour"] + 7
+    code, out = site.j("POST", "/api/cad/settings/intel", {"action": "set", "key": "per_hour", "value": n, "operator": "KM"})
+    assert code == 200, out
+    caught_up(page, site.cad.store.rev)
+    page.wait_for_function("(n) => document.querySelector(\"#s-intel input[aria-label='Pushes an hour']\").value === String(n)", arg=n)
+    assert page.evaluate("() => window._intel === document.querySelector('#s-intel')")
 
 
 def test_a_push_elsewhere_updates_its_line_in_place(site, page):

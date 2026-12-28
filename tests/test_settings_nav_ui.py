@@ -29,13 +29,14 @@ SUBS = {
     "platform/health": ["Health", "Logs"],
     "platform/stations": ["Stations", "Adapter", "Receivers", "Squelch", "Signal"],      # (Hub link: not on the hub)
     "platform/stt": ["Workers", "Engines and re-run", "Channel engines"],
+    "platform/alerts": ["Pushes", "Intel"],
 }
 
 # every old hash and its new place (the PR's table)
 LEGACY = {
     "lists": "app/lists", "runcards": "app/runcards", "units": "app/units", "dispatch": "app/dispatch", "hydrants": "app/hydrants",
     "users": "app/users/people", "data": "platform/data", "data/transcribe": "platform/data/transcribe",
-    "system": "app/console/general", "system/pushes": "platform/alerts", "system/health": "platform/health/health",
+    "system": "app/console/general", "system/pushes": "platform/alerts/pushes", "system/health": "platform/health/health",
     "health": "platform/health/health", "tones": "app/radio/tones",
     "station": "platform/health/health", "station/health": "platform/health/health", "station/logs": "platform/health/logs",
     "station/stations": "platform/stations/stations", "station/adapter": "platform/stations/adapter",
@@ -48,13 +49,13 @@ LEGACY = {
 
 # a card title and where it is now (each existed on the old pages)
 CARDS = {
-    "Push notifications": "platform/alerts", "Hub error alerts": "platform/alerts", "Audio retention": "platform/storage",
+    "Push notifications": "platform/alerts/pushes", "Hub error alerts": "platform/alerts/pushes", "Audio retention": "platform/storage",
     "Data file": "platform/storage", "Backup": "platform/access", "Audit log": "app/console/records",
     "Records": "app/console/records", "Style guide": "platform/access", "Map display": "app/console/general",
     "Camera wall": "app/console/general", "Aircraft area": "app/console/general", "Site notes": "app/console/general", "Emergency alarms": "app/console/alerts",
     "Transcript corrections": "app/console/records", "Reception test": "platform/stations/receivers",
-    "Intel": "platform/alerts",
-    "ATC talkers": "platform/alerts", "Operators": "app/users/people", "Receivers": "platform/stations/receivers",
+    "Intel": "platform/alerts/intel",
+    "ATC talkers": "platform/alerts/intel", "Operators": "app/users/people", "Receivers": "platform/stations/receivers",
     "Channels": "app/radio/channels", "Vocabulary": "app/radio/vocabulary", "Speech-to-text": "platform/stt/engines",
     "Squelch": "platform/stations/squelch", "Radio IDs": "app/radio/ids", "Views": "app/radio/views",
     "Emergencies": "app/radio/emergencies",
@@ -180,7 +181,7 @@ def test_a_sub_tab_click_sets_the_hash_and_is_remembered(site, engine):
 def test_platform_is_hidden_from_a_dispatcher_and_its_hashes_fall_back(site, engine):
     pg = open_as(engine, site, JORDAN)
     assert nav(pg) == [["App", APP]]
-    for h in ("platform/alerts", "platform/stations/receivers", "platform/health/logs", "platform/data/transcribe",
+    for h in ("platform/alerts", "platform/alerts/intel", "platform/stations/receivers", "platform/health/logs", "platform/data/transcribe",
               "system/pushes", "station/health", "data", "radios/receivers", "radios/stt", "platform/nowhere"):
         go(pg, "#settings/app/units")
         pg.wait_for_function("location.hash === '#settings/app/units'")
@@ -203,15 +204,25 @@ def test_the_intel_and_atc_cards_are_platform_alerts_and_the_old_link_keeps_the_
     pg = open_as(engine, site, who)
     assert cards_shown(pg, "app/console/alerts") == ["Emergency alarms"]      # no empty card: just the one
     if who == CASEY:
-        pg.goto(site.base + "/cad#settings/platform/alerts")
+        pg.goto(site.base + "/cad#settings/platform/alerts")               # the bare link: Pushes
+        pg.wait_for_function("location.hash === '#settings/platform/alerts/pushes'")
+        pg.wait_for_selector("#s-pushes h2")
+        assert not pg.query_selector("#s-intel") and not pg.query_selector("#s-atc")
+        pg.click("#s-subtabs a:text-is('Intel')")
         pg.wait_for_selector("#s-intel h2")
         pg.wait_for_selector("#s-atc h2")
-        shown = cards_shown(pg, "platform/alerts")
-        assert "Intel" in shown and "ATC talkers" in shown and "Emergency alarms" not in shown
+        assert cards_shown(pg, "platform/alerts/intel") == ["Intel", "ATC talkers"]
         assert not pg.is_disabled("#s-intel input[aria-label='Pushes an hour']")
+        go(pg, "#settings/platform/alerts")                                # ... still Pushes, after Intel
+        pg.wait_for_function("location.hash === '#settings/platform/alerts/pushes'")
+        for width in (1280, 390):                                          # both sub-tabs on screen
+            pg.set_viewport_size({"width": width, "height": 800})
+            boxes = pg.eval_on_selector_all("#s-subtabs a", "(a) => a.map((n) => { const r = n.getBoundingClientRect(); "
+                                            "return [n.textContent, r.width > 0 && r.left >= 0 && r.right <= innerWidth]; })")
+            assert boxes == [["Pushes", True], ["Intel", True]], width
     else:
         assert nav(pg) == [["App", APP]]
-        go(pg, "#settings/platform/alerts")
+        go(pg, "#settings/platform/alerts/intel")
         pg.wait_for_function("location.hash === '#settings/app/lists'")
         assert not pg.query_selector("#s-intel") and not pg.query_selector("#s-atc")
     assert pg.errors == []
@@ -225,8 +236,9 @@ def test_every_card_is_still_on_some_page(site, engine):
             go(pg, f"#settings/{path}")
             pg.wait_for_function("(p) => location.hash.startsWith('#settings/' + p) && !S.loading", arg=path)
             pg.wait_for_timeout(300)
-            if path == "platform/alerts":
+            if path == "platform/alerts/pushes":
                 pg.wait_for_selector("#s-pushes h2")
+            if path == "platform/alerts/intel":
                 pg.wait_for_selector("#s-intel h2")
             found[path] = pg.evaluate("() => [...document.querySelectorAll('#settings .s-panel:not([hidden]) h2')]"
                                       ".map((h) => h.textContent.trim())")
