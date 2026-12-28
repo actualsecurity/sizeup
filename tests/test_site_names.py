@@ -1,15 +1,18 @@
 """Site information found by a place's name (#1448): every name the location box's place search finds a building by, what
 Search > Calls says about an address or place, and a photo added in the phone app on the website. Invented names."""
 
+import sqlite3
+
 import pytest
 
-from sizeup import docstore
+from sizeup import docfiles, docstore
+from sizeup.cad import lookup
 from sizeup.cad.api import CadApi
 from sizeup.geo.gazetteer import Gazetteer
 from sizeup.geo.places import PlaceIndex
 
 from tests.test_api_v1_reads import TICK, resolver
-from tests.test_api_v1_site import add_doc
+from tests.test_api_v1_site import add_doc, allow
 from tests.test_buildings_editor import VIEWER, Site, browser, mid, open_page, shot  # noqa: F401
 from tests.test_places import fixture_gazetteer
 from tests.test_preplan import LON, lat_of
@@ -27,11 +30,14 @@ class Named(Site):
 
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
-        gaz = Gazetteer(fixture_gazetteer(tmp_path / "gaz.sqlite"))
+        self.gaz_path = fixture_gazetteer(tmp_path / "gaz.sqlite")
+        gaz = Gazetteer(self.gaz_path)
         self.cad.place_source = lambda: PlaceIndex(gaz)
         self.cad.preplan_docs.store = docstore.FsDocStore(tmp_path / "docs")
         self.cad.site_info = True
         people(self.cad)
+        for email in ("jordan@example.org", CASEY):     # (adding from the app is a person's own permission)
+            allow(self.cad, email)
         self.act("edit", ref="buildings/7104", addresses=["104-106 Example Ave"])
         self.place(NAME, 104, aliases=["Company Nine"])
         self.api = CadApi(self.cad)
@@ -158,7 +164,7 @@ def test_the_calls_search_says_what_site_information_there_is(browser, named):
         pg.goto(named.url + f"/cad#search?where={where.replace(' ', '+')}&tab=calls")
         pg.wait_for_selector("#sv-site-line", state="visible")
         # (no sign-in here: the hub shows no admin-only document, so it isn't counted)
-        assert " ".join(pg.inner_text("#sv-site-line").split()) == "Site information: 2 notes · 1 pre-plan · 1 photo", where
+        assert " ".join(pg.inner_text("#sv-site-line").split()) == f"{'104-106' if where == NAME else '104'} Example Ave: 2 notes · 1 pre-plan · 1 photo", where
     pg.click("#sv-site-line a")
     pg.wait_for_selector("#si-more", state="visible")
     for where in ("100 Example Ave", "Example", ""):
@@ -269,3 +275,121 @@ def test_small_things(browser, named):
     pg.wait_for_selector("#sv-pp-add", state="visible")
     pg.click("#sv-pp-add")
     pg.wait_for_selector(".dialog[role=alertdialog] >> text=Discard point?")
+
+
+# -- previews: a long list of photos, and what one costs ----------------------------------------------------------------
+
+def preview(named, did):
+    return named.api.get(f"/api/cad/preplan/docs/{did}/thumb", "", _who(VAL))[0]
+
+
+def test_twelve_photos_all_show(browser, named):
+    for n in range(12):
+        named.cad.preplan_docs.upload({"kind": "photo", "title": f"Side {n}", "where": "104 Example Ave", "operator": "JD"},
+                                      png(300 + n, 300))
+    pg = open_page(browser, named, height=1400)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_function("() => { const i = [...document.querySelectorAll('#sv-site .pp-thumb')];"
+                         " return i.length === 12 && i.every((x) => x.naturalWidth > 0); }", timeout=30000)
+
+
+def test_a_preview_is_drawn_in_its_own_slot_and_a_broken_picture_once(named, monkeypatch):
+    did = app_photo(named)["id"]
+    docs, read = named.cad.preplan_docs, []
+    real = docs.original
+
+    def original(d):
+        read.append(docfiles.PREVIEW.acquire(blocking=False))       # (False: the slot was taken before the read)
+        return real(d)
+
+    monkeypatch.setattr(docs, "original", original)
+    assert docfiles._RENDER.acquire(timeout=5)                      # an upload or the app's page being drawn
+    try:
+        assert preview(named, did) == 200 and read == [False]
+    finally:
+        docfiles._RENDER.release()
+    docs._thumbs.clear()
+    drawn = []
+    def broken(*a, **k):
+        drawn.append(1)
+        raise docfiles.Refused("the file couldn't be read")
+    monkeypatch.setattr(docfiles, "page_image", broken)
+    assert [preview(named, did), preview(named, did)] == [404, 404] and len(drawn) == 1
+
+
+def test_a_store_that_cannot_be_read_is_busy_not_gone(named, monkeypatch):
+    did = app_photo(named)["id"]
+
+    def down(d):
+        raise OSError("store")
+
+    monkeypatch.setattr(named.cad.preplan_docs, "original", down)
+    assert preview(named, did) == 503
+
+
+# -- a street's name is no business's -------------------------------------------------------------------------------
+
+def deli(named):
+    db = sqlite3.connect(named.gaz_path)
+    with db:
+        db.execute("INSERT INTO streets VALUES (9, 'example ave', 'Example Ave')")
+        db.executemany("INSERT INTO addresses VALUES (9,?,'','Port Chester',?,?,1)", [(n, lat_of(n), LON) for n in range(100, 111, 2)])
+    db.close()
+    gaz = Gazetteer(named.gaz_path)
+    named.cad.place_source = lambda: PlaceIndex(gaz)
+    named.place("Example Ave Deli", 100)
+    named.cad.premise.create({"where": "100 Example Ave", "category": "other", "text": "Gas in the back", "operator": "JD"})
+    named.cad.preplan_docs.upload({"kind": "photo", "title": "Deli door", "where": "100 Example Ave", "operator": "JD"}, png())
+
+
+def test_a_streets_name_never_picks_one_place(named):
+    deli(named)
+    for where in ("Example Ave", "example ave, Port Chester"):
+        assert named.read("/api/cad/preplan/docs", where)[0] == 400, where
+        assert named.read("/api/cad/preplan", where)[0] == 400, where
+        assert named.read("/api/cad/buildings/at", where)[1].get("street") is True, where
+    assert named.titles("Example Ave Deli") == ["Deli door"]
+
+
+def test_a_streets_name_says_nothing_above_its_calls_and_opens_no_page(browser, named):
+    deli(named)
+    pg = open_page(browser, named)
+    pg.goto(named.url + "/cad#search?where=Example+Ave")
+    pg.click("#sv-tabs button[data-tab=calls]")
+    pg.wait_for_timeout(1200)
+    assert not pg.is_visible("#sv-site-line")
+    site_tab(pg, named, "Example Ave")
+    pg.press("#sv-where", "Enter")
+    pg.wait_for_selector("#be-side .be-row >> text=Example Ave Deli")
+    pg.wait_for_timeout(800)
+    assert not pg.is_visible("#si-more")
+
+
+def test_a_note_typed_stays_when_the_same_building_is_searched_by_name(browser, named):
+    pg = open_page(browser, named)
+    note_typed(pg, named, "104 Example Ave")
+    go(pg, NAME)
+    pg.wait_for_timeout(1500)
+    assert not pg.is_visible(".dialog[role=alertdialog]") and pg.is_visible("#si-note-form textarea")
+    assert pg.input_value("#si-note-form textarea") == "Side bell"
+
+
+def test_a_place_at_an_address_the_map_does_not_know_is_looked_up_once(named, monkeypatch):
+    code, out = call(CadApi(named.cad), "/api/cad/settings/places",
+                     {"action": "set", "name": "Sample Barn", "place": {"label": "999 Nowhere Rd", "lat": lat_of(100),
+                                                                        "lon": LON, "sub": "Port Chester"}}, None)
+    assert code == 200, out
+    own, calls = named.cad.own_buildings, []
+    real = own.places
+    monkeypatch.setattr(own, "places", lambda text: calls.append(text) or real(text))
+    own.find("Sample Barn")
+    assert calls == ["Sample Barn"]
+
+
+def test_a_typed_range_finds_the_same_building_as_the_apps_look_up(named):
+    deli(named)
+    typed = "104-106 Example Ave"
+    app = lookup.search(named.cad, typed)[0][0]
+    lit = named.cad.footprints.for_incident(lookup.subject(named.cad, app))
+    web = named.read("/api/cad/buildings/at", typed)[1]["buildings"]
+    assert [f["ref"] for f in lit["footprints"]] == [b["ref"] for b in web] and len(web) == 1

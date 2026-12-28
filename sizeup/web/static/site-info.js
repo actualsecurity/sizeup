@@ -57,10 +57,15 @@ window.SiteInfo = (() => {
   async function sameBuilding(a, b) {
     if (!a || !b) return false;
     if (same(a, b)) return true;
-    const keys = await Promise.all([a, b].map(async (x) => {
-      try { return (await api("GET", `/api/cad/buildings/at?where=${encodeURIComponent(x)}`)).key || ""; } catch (_) { return ""; }
+    // by the address's key, or by the building it lights (a place's name: the one place's)
+    const [x, y] = await Promise.all([a, b].map(async (w) => {
+      try {
+        const r = await api("GET", `/api/cad/buildings/at?where=${encodeURIComponent(w)}`);
+        const at = r.label ? r : !r.street && r.places && r.places.length === 1 ? r.places[0] : null;
+        return { key: r.key || "", refs: at ? [...at.buildings, ...at.county].map((v) => v.ref) : [] };
+      } catch (_) { return { key: "", refs: [] }; }
     }));
-    return !!keys[0] && keys[0] === keys[1];
+    return (!!x.key && x.key === y.key) || x.refs.some((v) => y.refs.includes(v));
   }
   // something typed anywhere here, the lists' own forms too (a reload for a new version waits for it)
   const dirty = () => !!typed() || LIST_FORMS.some((id) => $(`${id} form[data-typed]`));

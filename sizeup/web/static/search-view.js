@@ -119,7 +119,7 @@ window.SearchView = (() => {
     if (!q) return;
     try {
       const r = await api("GET", `/api/cad/buildings/at?where=${encodeURIComponent(q)}`);
-      const address = r.label ? q : r.places && r.places.length === 1 ? r.places[0].address : "";
+      const address = r.label ? q : !r.street && r.places && r.places.length === 1 ? r.places[0].address : "";
       if (!address || seq !== st.lseq) return;
       const w = encodeURIComponent(address);
       const read = async (path, key) => { try { return (await api("GET", `${path}?where=${w}`))[key]; } catch (_) { return []; } };
@@ -134,7 +134,7 @@ window.SearchView = (() => {
       if (!parts.length) return;
       const a = el("a", "", parts.join(" · "));
       a.href = `#search?where=${w}&tab=site`;
-      line.replaceChildren("Site information: ", a);
+      line.replaceChildren(`${address.split(",")[0]}: `, a);
       show(line, true);
     } catch (_) { /* the calls are what was asked for */ }
   }

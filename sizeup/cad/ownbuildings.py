@@ -883,14 +883,26 @@ class OwnBuildings:
         return {"building": None, "gen": self.gen,
                 "county": {**_outline(_base_of(f)), "addresses": [a["label"] for a in self._derived(f["geometry"])]}}
 
-    def find(self, where: str) -> dict:
+    def names_street(self, text: str) -> bool:
+        """The words are a street's name, with or without a town: they are about the street, never one place on it."""
+        ix = self.cad.place_index()
+        if ix is None:
+            return False
+        words = " ".join(re.findall(r"[a-z0-9/]+", (text or "").lower()))
+        towns = self.cad.lists.geo_town_aliases
+        return ix.names_street(words) or any(words.endswith(" " + t) and ix.names_street(words[:-len(t) - 1]) for t in towns)
+
+    def find(self, where: str, names: bool = True) -> dict:
         """?where=<address>: the buildings a call there would light ({buildings: ours, county: [...], how, point:
-        [lon, lat], label}; label "" for an address the map doesn't know, and then places: what the words name."""
+        [lon, lat], label}; label "" for an address the map doesn't know, and then places: what the words name, with street when
+        they are a street's name. names False: the address only (places() asks so: it never comes back here)."""
         out: dict = {"buildings": [], "county": [], "how": "", "label": "", "point": None, "gen": self.gen}
         try:
             w = self.cad.premise._where({"where": where})
         except CadError:
-            return out | {"places": self.places(where)}
+            if names:
+                out |= {"places": self.places(where), "street": self.names_street(where)}
+            return out
         out["label"], out["key"] = w["label"], w["bldg_key"]       # (key: two ways of writing one building)
         out["point"] = None if w["lat"] is None else [w["lon"], w["lat"]]
         self._standing({"address": where, "bldg_key": w["bldg_key"], "addr_key": w["addr_key"],
@@ -932,7 +944,7 @@ class OwnBuildings:
                  "point": [h["lon"], h["lat"]], "buildings": [], "county": []}
             if at := next((t for t in (h["detail"], h["label"]) if re.match(r"\d", t)), ""):
                 street = ", ".join(p for p in (at, h["town"]) if p)
-                found = self.find(street)                  # (a street address: never a name again)
+                found = self.find(street, names=False)     # (a street address: never a name again)
                 if found["label"]:
                     e.update(address=street, buildings=found["buildings"], county=found["county"])
             if not (e["buildings"] or e["county"]):
@@ -954,8 +966,8 @@ class OwnBuildings:
         return out[:PLACES_MAX]
 
     def site_address(self, text: str) -> str:
-        """text, or for a place's name (one place only) its address: what a read by ?where= is about."""
-        if self.cad.premise._key_text(text).bldg_key:
+        """text, or for a place's name (one place only; never a street's name) its address: what a read by ?where= is about."""
+        if self.cad.premise._key_text(text).bldg_key or self.names_street(text):
             return text
         found = self.places(text)
         return found[0]["address"] or text if len(found) == 1 else text

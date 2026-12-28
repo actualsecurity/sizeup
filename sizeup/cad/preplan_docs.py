@@ -225,6 +225,13 @@ class BadFile(CadError):
     """The file itself is refused (docfiles): sending it again won't help."""
 
 
+def _keep(cache: dict, key: str, value) -> None:
+    """Into a cache of THUMBS entries, the oldest out."""
+    while len(cache) >= THUMBS:
+        cache.pop(next(iter(cache)), None)
+    cache[key] = value
+
+
 class Busy(CadError):
     """Every download slot is taken (the API answers 503)."""
 
@@ -236,6 +243,7 @@ class PreplanDocs:
         self.cad, self.db = cad, cad.store
         self.store = None
         self._thumbs: dict[str, bytes] = {}
+        self._broken: dict[str, None] = {}
         self.gen = int(time.time() * 1000)
         self._lock = threading.Lock()
         self._viewed: dict[tuple, float] = {}
@@ -373,27 +381,35 @@ class PreplanDocs:
 
     def thumb(self, did: int, may: str) -> bytes:
         """GET /api/cad/preplan/docs/<id>/thumb: a picture as a small JPEG, drawn as the app's is (docfiles.page_image) and
-        kept in memory (THUMBS of them)."""
+        kept in memory (THUMBS of them), as is which pictures can't be drawn. Drawn one at a time in a slot of their own,
+        taken before the original is read. Busy: ask again (the slot, or the store)."""
         d = self._row(did, may)
-        if self.store is None or not d["mime"].startswith("image/"):
-            raise CadError(f"no preview of document {did}")
+        gone = CadError(f"no preview of document {did}")
+        if self.store is None or not d["mime"].startswith("image/") or d["sha256"] in self._broken:
+            raise gone
         if jpeg := self._thumbs.get(d["sha256"]):
             return jpeg
+        if not docfiles.PREVIEW.acquire(timeout=docfiles.VIEW_WAIT_S):
+            raise Busy("Busy drawing another preview: try again in a moment")
         try:
+            if jpeg := self._thumbs.get(d["sha256"]):        # (drawn while this one waited)
+                return jpeg
             opened = self.original(d)
             try:
                 data = b"".join(opened.pieces())
             finally:
                 opened.close()
-            jpeg = docfiles.page_image(data, d["mime"], 1, THUMB_PX)
-        except docfiles.Busy as e:
-            raise Busy(str(e)) from None
-        except (OSError, docfiles.Refused) as e:                       # DocStoreError too
+            jpeg = docfiles.page_image(data, d["mime"], 1, THUMB_PX, held=True)
+        except OSError as e:                                  # DocStoreError too: not the picture's fault
             self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
-            raise CadError(f"no preview of document {did}") from None
-        while len(self._thumbs) >= THUMBS:
-            self._thumbs.pop(next(iter(self._thumbs)), None)
-        self._thumbs[d["sha256"]] = jpeg
+            raise Busy("The picture couldn't be read just now: try again in a moment") from None
+        except docfiles.Refused as e:
+            self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
+            _keep(self._broken, d["sha256"], None)
+            raise gone from None
+        finally:
+            docfiles.PREVIEW.release()
+        _keep(self._thumbs, d["sha256"], jpeg)
         return jpeg
 
     def file(self, did: int, part: str, may: str, email: str = "", dl: bool = False) -> dict:
