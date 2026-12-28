@@ -173,7 +173,7 @@ def mid(n, dlon=0.0, dlat=0.0):
 
 
 def side(pg):
-    return pg.inner_text("#be-side")
+    return pg.inner_text(".be-col")
 
 
 FILTERS = {"Buildings": "ours", "Not on map": "provisional", "Retired": "retired", "County changed": "decision", "History": "history"}
@@ -194,14 +194,14 @@ def press(pg, name):
 def pick(pg, ll, expect, edit=True):
     """A building on the map: its page; edit: on into the editor (already in it: nothing to press)."""
     tap(pg, ll)
-    pg.wait_for_function("(t) => document.querySelector('#be-side').innerText.includes(t)"
+    pg.wait_for_function("(t) => document.querySelector('.be-col').innerText.includes(t)"
                          " && !!document.querySelector('#be-side .be-back')", arg=expect)
     if edit:
         open_editor(pg)
 
 
 def open_editor(pg):
-    button = pg.locator("#be-side [data-key='edit']")
+    button = pg.locator(".be-col [data-key='edit']")
     if button.count():
         button.click()
         pg.wait_for_selector("#be-side [data-key='f-name'], #be-side [data-key='Restore']")   # (retired: no fields)
@@ -236,7 +236,7 @@ def test_anyone_signed_in_looks_and_only_an_admin_edits(browser, site):
     pg.wait_for_function("BldgEdit.state.q === 'standpipe'")             # (searched as typed, a moment later)
     assert pg.inner_text("#sv-count") == "1 building"
     pg.click("#be-side .be-pick >> nth=0")
-    pg.wait_for_selector("#be-side .be-facts")
+    pg.wait_for_selector(".be-col .be-facts")
     text = side(pg)
     for want in ("Sample Hall", "102 Example Ave", "44 ft", "Floors", "Standpipe in the rear"):
         assert want in text, (want, text)
@@ -282,7 +282,7 @@ def test_an_address_of_none_of_ours_shows_the_countys_building(browser, site):
     assert "Sample Hall" not in side(pg) and pg.inner_text("#sv-count") == "1 building"
     pg.wait_for_function("location.hash === '#search?where=106+Example+Ave&tab=site'")
     pg.press("#sv-where", "Enter")                                       # searched: its page
-    pg.wait_for_selector("#be-side [data-key='edit']")
+    pg.wait_for_selector(".be-col [data-key='edit']")
     pg.wait_for_selector("#si-more", state="visible")
     pg.wait_for_timeout(500)
     shot(pg, "32-county-at-address")
@@ -623,7 +623,7 @@ def test_on_a_detailed_outline_the_nearest_corner_is_the_one_taken(browser, site
     pg = open_page(browser, site, **({"width": 820, "height": 1180, "has_touch": True} if touch else {}))
     enter(pg)
     tap(pg, mid(100), touch=touch)
-    pg.wait_for_selector("#be-side [data-key='edit']")
+    pg.wait_for_selector(".be-col [data-key='edit']")
     open_editor(pg)
     press(pg, "Outline")
     pg.wait_for_function("document.querySelectorAll('.be-corner').length === 40")
@@ -734,7 +734,7 @@ def test_the_tab_on_a_phone(browser, site):
     assert pg.evaluate("document.documentElement.scrollWidth") <= wide_as
     shot(pg, "34-phone")
     pg.click("#be-side .be-pick >> nth=0")
-    pg.wait_for_selector("#be-side [data-key='edit']")
+    pg.wait_for_selector(".be-col [data-key='edit']")
     open_editor(pg)
     pg.fill("[data-key='f-floors']", "2")
     call_comes_in(site)
@@ -929,7 +929,7 @@ def test_after_a_conflict_the_same_building_is_read_again(browser, site, shape):
     pg = open_page(browser, site)
     enter(pg)
     tap(pg, FOOT)
-    pg.wait_for_selector("#be-side [data-key='edit']")
+    pg.wait_for_selector(".be-col [data-key='edit']")
     open_editor(pg)
     pg.fill("[data-key='f-name']", "Sample Hall")
     site.act("edit", ref="buildings/7100", floors=2, operator="Capt. Sample")
@@ -979,7 +979,7 @@ def test_what_is_saved_is_what_was_last_previewed(browser, site):
     assert pg.is_disabled("#be-side [data-key='Save']") and pg.is_disabled("#be-side [data-key^='ma-100']")
     got[0].abort()
     pg.wait_for_selector("#be-side .error")
-    assert pg.is_checked("[data-key^='ma-102']") and "102 Example Ave" in pg.inner_text("#be-side .be-facts")
+    assert pg.is_checked("[data-key^='ma-102']") and "102 Example Ave" in pg.inner_text(".be-col .be-facts")
     press(pg, "Save")
     saved(pg)
     assert len(site.ours()[0]["addresses"]) == 2

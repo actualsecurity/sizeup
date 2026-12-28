@@ -907,7 +907,7 @@ window.BldgEdit = (() => {
     const page = onPage(), edits = editing();
     root.classList.toggle("be-editing", edits);
     const a = document.activeElement;
-    const inside = a && (side.contains(a) || tools.contains(a));
+    const inside = a && (side.contains(a) || tools.contains(a) || $("#si-building").contains(a));
     const key = inside ? a.dataset.key || "" : "";
     const caret = key && typeof a.selectionStart === "number" ? [a.selectionStart, a.selectionEnd] : null;
     const scroll = col.scrollTop;
@@ -927,10 +927,12 @@ window.BldgEdit = (() => {
     kids.push(...(!page ? listPanel() : edits ? buildingPanel() : sitePanel()));
     if (page) setText($("#sv-count"), "");
     side.replaceChildren(...kids);
-    SiteInfo.page(page && !edits ? S.place : null);
+    SiteInfo.page(page && !edits ? S.place : null, page && !edits);
+    if (page && !edits) SiteInfo.layout();              // (the Building section just written)
     SiteInfo.sync(true);
     tools.replaceChildren(...toolbar());
-    if (S.busy) for (const n of [...side.querySelectorAll("button, input, select, textarea"), ...tools.querySelectorAll("button")]) n.disabled = true;
+    if (!page || edits) $("#si-building").replaceChildren();
+    if (S.busy) for (const n of [...side.querySelectorAll("button, input, select, textarea"), ...$("#si-building").querySelectorAll("button"), ...tools.querySelectorAll("button")]) n.disabled = true;
     col.scrollTop = scroll;
     // where a finished request puts the focus (the button that comes next); else where it was
     const free = !a || a === document.body || root.contains(a);
@@ -1045,7 +1047,8 @@ window.BldgEdit = (() => {
 
   // the page's Building section: what anyone sees, and for an admin the way into the editor
   function sitePanel() {
-    const w = S.work;
+    const w = S.work, below = $("#si-building");         // (after Photos, the page's order: #1478)
+    below.replaceChildren();
     const head = h("div", "si-head");
     head.append(h("h3", "", "Building"), h("span", "spacer"));
     if (!w) {                                           // an address with no one building
@@ -1062,13 +1065,10 @@ window.BldgEdit = (() => {
     if (w.type === "empty") return [headRow(w), ...(admin() ? [button("Add building", "primary", addHere)] : [])];
     const b = w.info;
     if (admin()) head.append(button("Edit", "sm", edit, { key: "edit", title: "Name, height, floors, notes, addresses, outline" }));
-    const rows = [["Addresses", (b.addresses || []).join(" · ") || "none"]];
-    if (b.name) rows.unshift(["Name", b.name]);
-    if (b.height_ft != null) rows.push(["Height", `${b.height_ft} ft`]);
-    if (b.floors != null) rows.push(["Floors", String(b.floors)]);
-    if (b.notes) rows.push(["Notes", b.notes]);
+    const rows = [...AddrHistory.ownRows(b), ["Addresses", (b.addresses || []).join(" · ") || "none"]];
     if (!b.geometry) rows.push(["Outline", "none"]);
-    return [headRow(w), head, facts(rows)];
+    below.replaceChildren(head, facts(rows));
+    return [headRow(w)];
   }
   function buildingPanel() {
     const w = S.work;

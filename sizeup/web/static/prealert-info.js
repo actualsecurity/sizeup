@@ -259,11 +259,30 @@ window.PrealertInfo = (() => {
       ["Or", (p.alts || []).map((a) => a.label).join("; "), "Other readings of the words"],
     ]));
     const nb = p.nearby || {};
-    const pp = (nb.preplan || {}).items || [];
-    if (pp.length) kids.push(dl([["Pre-plan", pp.map((x) => `${x.kind}${x.label ? `: ${x.label}` : ""}${x.at_address ? ` (At ${x.at_address})` : ""}`).join(" · "), "Pre-plan points at this building"]]));
+    const pp = ((nb.preplan || {}).items || []).filter((x) => !among(x));      // (the others: among the site notes)
+    if (pp.length) kids.push(dl([["Pre-plan", pp.map(pointText).join(" · "), "Pre-plan points at this building"]]));
     const cams = (nb.cameras || {}).items || [];
     if (cams.length) kids.push(dl([["Cameras", cams.map((c) => `${c.name} (${c.km} km)`).join(" · ")]]));
     return kids;
+  }
+  // as a call has them (#1478): a point is called what it is there; High (the address's own) is red and first, then
+  // its hazard points, then the other notes, then another address's
+  const high = (x) => x.priority === 1 && !x.at_address;
+  const among = (x) => high(x) || x.kind === "hazard";          // listed with the notes, as on a call
+  const kindWord = (k) => (window.Preplan && Preplan.KINDS[k]) || k;
+  const pointText = (x) => [kindWord(x.kind), x.label, x.at_address ? `At ${x.at_address}` : ""].filter(Boolean).join(" · ");
+  const noteText = (n) => [n.at_address ? `At ${n.at_address}` : "",
+    `${window.AddrHistory ? AddrHistory.title(n.category) : n.category}: ${n.text}`].filter(Boolean).join(" · ");
+  function siteNotes(d) {
+    const notes = ((d.site_history.notes || {}).items || []);
+    const points = ((((d.place || {}).nearby || {}).preplan || {}).items || []).filter(among);
+    const row = (text, cls) => el("div", `pi-note small${cls}`, text);
+    const note = (n) => row(noteText(n), high(n) ? " p1" : "");
+    const point = (x) => row(pointText(x), high(x) ? " p1" : " plain");
+    const own = (x) => !x.at_address;
+    return [...notes.filter(high).map(note), ...points.filter(high).map(point),
+            ...points.filter((x) => own(x) && !high(x)).map(point), ...notes.filter((n) => own(n) && !high(n)).map(note),
+            ...notes.filter((n) => !own(n)).map(note), ...points.filter((x) => !own(x)).map(point)];
   }
   function site(d) {
     const s = d.site_history;
@@ -298,11 +317,8 @@ window.PrealertInfo = (() => {
       }
       kids.push(ol);
     }
-    const notes = s.notes || { items: [] };
-    if (notes.items.length) {
-      kids.push(el("h4", "pi-sub", "Site notes"));
-      for (const n of notes.items) kids.push(el("div", "pi-note small", `${n.at_address ? `At ${n.at_address} · ` : ""}${n.category ? `${n.category}: ` : ""}${n.text}`));
-    }
+    const rows = siteNotes(d);
+    if (rows.length) kids.push(el("h4", "pi-sub", "Site notes"), ...rows);
     return kids;
   }
   function now(d) {
@@ -433,7 +449,7 @@ window.PrealertInfo = (() => {
   const BUILD = { "pi-after": after, "pi-why": why, "pi-trigger": trigger, "pi-around": around, "pi-site": site, "pi-place": place,
                   "pi-now": now, "pi-outcome": outcome, "pi-aircraft": aircraftSec };
   const DATA = { "pi-after": (d) => d.radio && [d.radio.items, d.radio.following, d.radio.moved, d.radio.ended], "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => [d.before_after, d.siblings],
-                 "pi-site": (d) => d.site_history, "pi-place": (d) => d.place,
+                 "pi-site": (d) => [d.site_history, d.place && d.place.nearby && d.place.nearby.preplan], "pi-place": (d) => d.place,
                  "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome,
                  "pi-aircraft": (d) => [d.aircraft, st.air && st.air.state, st.air && st.air.note] };
 

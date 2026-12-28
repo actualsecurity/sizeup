@@ -559,6 +559,10 @@ sys.stdout.buffer.write(b.getvalue())
 """
 
 
+class TooSlow(Refused):
+    """Not read in time: perhaps the hub was loaded, so it says nothing about the file."""
+
+
 class Busy(Refused):
     """The render slot is taken: ask again."""
 
@@ -579,7 +583,7 @@ def page_image(data: bytes, mime: str, page: int, max_px: int, held: bool = Fals
                             str(RLIMIT_AS_MB)], input=data, capture_output=True, timeout=VIEW_S, check=False,
                            env=child_env())
     except subprocess.TimeoutExpired:
-        raise Refused("the file took too long to read") from None
+        raise TooSlow("the file took too long to read") from None
     finally:
         if not held:
             _RENDER.release()

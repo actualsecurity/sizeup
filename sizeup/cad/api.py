@@ -116,6 +116,8 @@ GET  /api/cad/preplan/docs?incident=<id> | where=<address> | all=1 (admins)
 GET  /api/cad/preplan/docs/<id>           {doc, footprint}: one, and its building's county footprint (the align tool)
 GET  /api/cad/preplan/docs/<id>/file | /plan (?dl=1)
 GET  /api/cad/preplan/docs/<id>/thumb     a picture, small (a JPEG), for the lists; who may see the document
+GET  /api/cad/site?incident=<id> | where= a building's own record, the county's, its notices and, by where, its earlier
+                                          calls (sizeup/cad/sitepage.py)
                                           the file, or a floor plan's picture, streamed by the hub from the store (no
                                           links to it): nosniff, Content-Disposition, no-store, a CSP; 503 when busy;
                                           in the person's activity ("Opened site doc 12")
@@ -531,10 +533,11 @@ from urllib.parse import parse_qs, unquote
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
-from sizeup.cad import airport, driverlists, profiles
+from sizeup.cad import airport, driverlists, profiles, sitepage
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
+from sizeup.cad.preplan import Conflict as NoteConflict
 from sizeup.cad.service import Cad
 from sizeup import rbac
 from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken, TierRefused
@@ -1834,6 +1837,8 @@ class CadApi:
                 return self._search(parse_qs(query), who, csv=path.endswith(".csv"))
             if m := BUILDING.fullmatch(path):
                 return self._buildings_get(m.group(1), parse_qs(query), who)
+            if path == "/api/cad/site":
+                return _json(200, sitepage.read(self.cad, parse_qs(query)))
             if path == "/api/cad/premise":
                 return _json(200, self.cad.premise.listing(parse_qs(query), self._may(who)))
             if path in ("/api/cad/preplan", "/api/cad/preplan/where", "/api/cad/preplan.csv"):
@@ -1952,6 +1957,9 @@ class CadApi:
             return _json(429, {"error": str(e)})
         except (BuildingAssign, BuildingHides) as e:     # the admin has to say more (the body says what)
             return _json(400, e.body())
+        except NoteConflict as e:              # an item changed since the editor read it; a note's answer says to what
+            note = getattr(e, "note", None)
+            return _json(400, {"error": str(e)} | ({"note": note} if note else {}))
         except BuildingConflict as e:          # a building changed under the editor (#1181): look again
             return _json(409, e.body())
         except CadError as e:

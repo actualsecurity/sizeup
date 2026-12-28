@@ -18,12 +18,6 @@ window.SiteInfo = (() => {
   const all = () => !!($("#sv-notes-all") && $("#sv-notes-all").checked);
   const day = (t) => (window.AddrHistory ? AddrHistory.day(t) : "");
 
-  async function restore(n) {
-    try {
-      await api("POST", `/api/cad/premise/${n.id}`, { action: "restore", operator: operator() });
-      refresh();
-    } catch (e) { UI.toast(e.message, "err"); }
-  }
   // one note: its kind first, then the words, priority, review date, who; the menu for those who may change it
   function noteRow(n, host, open) {
     const A = window.AddrHistory;
@@ -31,11 +25,6 @@ window.SiteInfo = (() => {
     const body = el("div", "si-body");
     const text = el("div", "si-text");
     text.append(el("span", `chip pn-cat ${n.category}`, A.title(n.category)), " ", n.text);
-    if (n.at_address) {                       // in this building, filed under another of its addresses
-      const at = el("span", "chip pn-near", `At ${n.at_address}`);
-      at.title = "In this building, filed under another address";
-      body.append(at);
-    }
     const meta = el("div", "dim small");
     meta.append([A.PRIO[n.priority] || "", n.review_at ? `Review by ${day(n.review_at)}` : "", n.active ? "" : "Expired",
                  `${n.author_name || ""} ${day(n.updated_at)}`.trim()].filter(Boolean).join(" · "));
@@ -48,11 +37,12 @@ window.SiteInfo = (() => {
       body.append(b);
     }
     body.append(meta);
+    if (window.AddrHistory) body.append(AddrHistory.atAddress(n));
     li.append(body);
     if (may("dispatch")) li.append(UI.menu.button(`${A.title(n.category)}: ${n.label}`, () => [
       { label: "Edit", run: () => A.noteForm(host, { note: n }, refresh) },
       n.active ? { label: "Expire", hint: "no longer shown", run: () => A.expire(n, refresh) }
-        : { label: "Restore", run: () => restore(n) },
+        : { label: "Restore", run: () => AddrHistory.restore(n, refresh) },
     ], { key: `svn:${n.id}` }));
     return li;
   }
@@ -122,25 +112,77 @@ window.SiteInfo = (() => {
     try {
       const d = await api("GET", notesUrl(place));
       if (seq !== S.seq) return;
-      $("#si-note-n").textContent = d.notes.length ? String(d.notes.length) : "";
-      $("#si-note-rows").replaceChildren(...(d.notes.length ? d.notes.map((n) => noteRow(n, $("#si-note-form"))) : [none("None")]));
+      const form = { host: $("#si-note-form"), done: refresh };
+      const rows = (critical) => d.notes.filter((n) => (n.priority === 1 && n.active && !n.at_address) === critical).map((n) => AddrHistory.noteRow(n, null, form));
+      $("#si-crit-notes").replaceChildren(...rows(true));
+      $("#si-note-rows").replaceChildren(...rows(false));
     } catch (e) {
       if (seq === S.seq) $("#si-note-rows").replaceChildren(none(`Not loaded: ${e.message}`));
     }
+    layout();
   }
-  // the address whose page is on screen, or null
-  function page(place) {
+  // the notices up there, the county's record and the earlier calls
+  async function loadSite() {
+    const place = S.place, seq = S.seq;
+    if (!place) return;
+    let d;
+    try { d = await api("GET", `/api/cad/site?where=${encodeURIComponent(place)}`); } catch (e) {
+      if (place === S.place) $("#si-here").replaceChildren(el("div", "empty", `Not loaded: ${e.message}`));
+      layout();
+      return;
+    }
+    if (place !== S.place || seq > S.seq) return;
+    $("#si-notices").replaceChildren(...d.notices.map((n) => {
+      const b = el("button", "nf-place", `${n.title} ›`);     // (as a call's page and a calls search draw it)
+      b.type = "button";
+      b.title = n.why === "street" ? "On this street: open the notice" : "At this address: open the notice";
+      b.addEventListener("click", () => openFromRecords(n.incident_id));
+      return b;
+    }));
+    $("#si-county").replaceChildren(...AddrHistory.county(d.county));
+    const h = d.history;                                  // not read says so: nothing there reads as "none"
+    $("#si-here").replaceChildren(...(h && h.error ? [el("div", "empty", "Not loaded")] : h && h.total ? AddrHistory.hereNodes(h) : []));
+    layout();
+  }
+  // A section with nothing in it is its heading and "+" for who may add, else not there; each count is what it lists
+  const SECTIONS = [["#si-notices-sec"], ["#si-crit"], ["#si-notes-sec", "#si-note-add", "#si-note-n"], ["#si-pp-sec", "#sv-pp-add", "#si-pp-n"],
+                    ["#si-doc-sec", "#sv-doc-add", "#si-doc-n"], ["#si-photo-sec", "#sv-photo-add", "#si-photo-n"], ["#si-building-sec"],
+                    ["#si-here-sec"]];
+  function layout() {
+    for (const [id, add, count] of SECTIONS) {
+      const sec = $(id), n = sec.querySelectorAll("li.si-row, li.pp-row").length;
+      if (count) $(count).textContent = n ? String(n) : "";
+      const filled = [...sec.querySelectorAll("ol, div:not(.si-head)")].some((x) => x.childElementCount > 0);
+      show(sec, filled || !!(add && !$(add).hidden));
+    }
+  }
+  // every part of a building's page emptied, in one place: whatever carries data-part in #si-more (cad.html). Not
+  // #si-building: bldg-edit.js writes it just before page(), and empties it itself
+  function clear() {
+    for (const x of document.querySelectorAll("#si-more [data-part]")) {
+      x.replaceChildren();
+      delete x.dataset.sig;
+    }
+    layout();
+  }
+  // the address whose page is on screen, or null; here: a building's page without one (its Building section alone)
+  function page(place, here) {
     place = place || null;
-    show($("#si-note-add"), may("dispatch"));
+    show($("#si-note-add"), !!place && may("dispatch"));
+    show($("#si-more"), !!(place || here));
     if (place === S.place) return;
     S.place = place;
     S.seq++;
     if (place && !same(place, S.bound)) { drop(); S.bound = place; }       // (asked before it came to this)
-    $("#si-note-rows").replaceChildren();
-    $("#si-note-n").textContent = "";
-    show($("#si-more"), !!place);
-    if (!place) { if (window.Preplan) Preplan.closeSearch(); return; }
+    clear();
+    if (!place) {
+      for (const id of ["#sv-pp-add", "#sv-doc-add", "#sv-photo-add"]) show($(id), false);
+      if (window.Preplan) Preplan.closeSearch();
+      return;
+    }
+    layout();
     loadNotes();
+    loadSite();
     if (window.Preplan) Preplan.search(place);
   }
 
@@ -245,6 +287,7 @@ window.SiteInfo = (() => {
   // after a write: what is on screen is read again (the old rows stay until it is)
   function refresh() {
     loadNotes();
+    loadSite();
     for (const kind of KINDS) S.asked[kind] = null;
     if (window.BldgEdit) BldgEdit.redraw();
   }
@@ -282,7 +325,7 @@ window.SiteInfo = (() => {
       }).observe($(id), { childList: true });
     }
     $("#sv-site").addEventListener("click", (e) => {
-      if (e.target.closest("#sv-pp-rows .pp-go, ol.pp-list .pp-go") && !e.target.closest("#sv-pp-docs")) {
+      if (e.target.closest("#sv-pp-rows .pp-go, ol.pp-list .pp-go") && !e.target.closest("#sv-pp-docs, #sv-photo-rows")) {
         $("#sv-site .be-mapbox").scrollIntoView({ block: "nearest" });
       }
     });
@@ -291,5 +334,5 @@ window.SiteInfo = (() => {
     $("#sv-note-add").addEventListener("click", () => AddrHistory.noteForm($("#sv-note-form"), { where: $("#sv-where").value.trim() }, refresh));
     $("#si-note-add").addEventListener("click", () => AddrHistory.noteForm($("#si-note-form"), { where: S.place }, refresh));
   }
-  return { KINDS, page, list, refresh, stale, remap, head, typed, dirty, has, leave, moved, sync };
+  return { KINDS, page, list, refresh, stale, remap, head, typed, dirty, has, leave, moved, sync, layout };
 })();

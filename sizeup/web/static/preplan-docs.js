@@ -239,16 +239,28 @@ window.PreplanDocs = (() => {
     show(box, docs.length > 0 || (!readonly && located));
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    const head = el("div", "pp-head");
-    head.append(el("span", "pp-title", docs.length ? countText(docs.length) : "Documents"), el("span", "spacer"));
-    if (!readonly && located) {
-      const add = el("button", "sm quiet", "+ Document");
-      add.type = "button";
-      add.title = ADD_TITLE;
-      add.addEventListener("click", () => form({ ctx, host }));
-      head.append(add);
+    // documents, then the photos under their own heading (#1478)
+    const photos = docs.filter(isPhoto), others = docs.filter((d) => !isPhoto(d));
+    const head = (title, word, title2, kind) => {
+      const h = el("div", "pp-head");
+      h.append(el("span", "pp-title", title), el("span", "spacer"));
+      if (!readonly && located) {
+        const add = el("button", "sm quiet", `+ ${word}`);
+        add.type = "button";
+        add.title = title2;
+        add.addEventListener("click", () => form({ ctx, host, kind }));
+        h.append(add);
+      }
+      return h;
+    };
+    const out = [];
+    if (others.length || !readonly) out.push(head(others.length ? countText(others.length) : "Documents", "Document", ADD_TITLE), ...parts(ctx, others, readonly, host, pick));
+    if (photos.length || !readonly) {
+      const list = el("ol", "pp-list");
+      for (const d of photos) list.append(docRow(d, ctx, readonly, host));
+      out.push(head(photos.length ? `Photos (${photos.length})` : "Photos", "Photo", "A photo of the building", "photo"), list);
     }
-    box.replaceChildren(head, ...parts(ctx, docs, readonly, host, pick));
+    box.replaceChildren(...out);
   }
   // the plan's floors and opacity, then a row per document
   function parts(ctx, docs, readonly, host, pick) {
@@ -289,43 +301,74 @@ window.PreplanDocs = (() => {
     const s = st.search, box = $("#sv-pp-docs"), ctx = { where: s.where }, readonly = !editor();
     const docs = s.docs || [], pick = chosen(ctx, docs);
     show($("#sv-doc-add"), !readonly);
-    setText($("#si-doc-n"), docs.length ? String(docs.length) : "");
+    show($("#sv-photo-add"), !readonly);
     const sig = JSON.stringify([ctxKey(ctx), s.docs, s.err, readonly, pick]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    if (docs.length) box.replaceChildren(...parts(ctx, docs, readonly, $("#sv-pp-docs-form"), pick));
-    else box.replaceChildren(el("div", "empty", s.err ? `Not loaded: ${s.err}` : s.docs ? "None" : "Loading"));
+    const host = $("#sv-pp-docs-form"), others = docs.filter((d) => !isPhoto(d));
+    if (s.err || !s.docs) box.replaceChildren(el("div", "empty", s.err ? `Not loaded: ${s.err}` : "Loading"));
+    else box.replaceChildren(...(others.length ? parts(ctx, others, readonly, host, pick) : []));
+    $("#sv-photo-rows").replaceChildren(...docs.filter(isPhoto).map((d) => docRow(d, ctx, readonly, host)));
+    if (window.SiteInfo) SiteInfo.layout();
   }
-  // a list's pictures, a few at a time (the hub draws them one by one). "Busy" is asked again; a picture leaves its row
-  // only on a final answer
-  const PREVIEWS = 3, PREVIEW_TRIES = 30;
-  const waiting = [];
+  // a list's pictures: loaded once their row is in view, a few at a time (the hub draws them one by one), and kept, so a
+  // list drawn again asks nothing. "Busy" is asked again while its row is still looked at; a picture leaves its row only
+  // on a final answer
+  const PREVIEWS = 3, PREVIEW_TRIES = 30, PREVIEWS_KEPT = 400;
+  const drawn = new Map(), going = new Map(), watched = new Set(), waiting = [];
   let loading = 0;
-  function preview(img, url, tries = 0) {
-    waiting.push({ img, url, tries });
-    queueMicrotask(pump);                       // (by then its row is in the list)
+  const inView = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      inView.unobserve(target);
+      watched.delete(target);
+      waiting.push(target);
+    }
+    pump();
+  }, { rootMargin: "100px" });
+  function preview(img, url) {
+    if (drawn.has(url)) { img.src = drawn.get(url); return; }
+    img.dataset.thumb = url;
+    for (const old of watched) if (!old.isConnected) { inView.unobserve(old); watched.delete(old); }
+    queueMicrotask(() => watch(img));           // (by then its row is in the list)
   }
-  async function pump() {
+  function watch(img) {
+    if (!img.isConnected) return;               // (the list was drawn again)
+    if (drawn.has(img.dataset.thumb)) { img.src = drawn.get(img.dataset.thumb); return; }
+    watched.add(img);
+    inView.observe(img);
+  }
+  function pump() {
     while (loading < PREVIEWS && waiting.length) {
-      const { img, url, tries } = waiting.shift();
-      if (!img.isConnected) continue;           // (the list was drawn again)
+      const img = waiting.shift(), url = img.dataset.thumb;
+      if (!img.isConnected) continue;
+      if (drawn.has(url)) { img.src = drawn.get(url); continue; }
+      if (!img.getClientRects().length) { watch(img); continue; }      // (left while it waited)
+      if (going.has(url)) { going.get(url).then(() => watch(img)); continue; }   // (asked for already: its answer)
       loading++;
-      fetchPreview(img, url, tries).finally(() => { loading--; pump(); });
+      going.set(url, fetchPreview(img, url).finally(() => { loading--; going.delete(url); pump(); }));
     }
   }
-  async function fetchPreview(img, url, tries) {
+  async function fetchPreview(img, url) {
     let r = null;
     try {
       r = await fetch(url);
       if (r.ok) {
         const blob = URL.createObjectURL(await r.blob());
-        img.onload = img.onerror = () => URL.revokeObjectURL(blob);
+        drawn.set(url, blob);
+        if (drawn.size > PREVIEWS_KEPT) {
+          const [oldest, was] = drawn.entries().next().value;
+          drawn.delete(oldest);
+          URL.revokeObjectURL(was);
+        }
         img.src = blob;
         return;
       }
     } catch (_) { /* no answer: asked again */ }
-    if (r && (r.status === 404 || r.status === 415)) img.remove();
-    else if (tries < PREVIEW_TRIES) setTimeout(preview, Math.min(5000, 500 * (tries + 1)), img, url, tries + 1);
+    if (r && (r.status === 404 || r.status === 415)) { img.remove(); return; }
+    const tries = Number(img.dataset.tries || 0) + 1;
+    img.dataset.tries = tries;
+    if (tries <= PREVIEW_TRIES) setTimeout(watch, Math.min(5000, 500 * tries), img);
   }
 
   function docRow(d, ctx, readonly, host, open) {       // open: what a click does (Site information's list)
@@ -342,11 +385,7 @@ window.PreplanDocs = (() => {
       li.append(img);
     }
     li.append(go);
-    if (d.at_address) {
-      const n = el("span", "chip pp-near", `at ${d.at_address}`);
-      n.title = "In this building, filed under another address";
-      li.append(n);
-    }
+    if (d.at_address && window.AddrHistory) li.append(AddrHistory.atAddress(d));
     if (d.floor) li.append(el("span", "dim small", levelOf(d.floor)));
     if (d.heading != null) li.append(el("span", "dim small", facing(d.heading)));
     if (OVERLAY.includes(d.kind) && !d.corners && !readonly) li.append(el("span", "chip warn", "Align"));
@@ -440,6 +479,7 @@ window.PreplanDocs = (() => {
 
   // ---- the upload / edit form -------------------------------------------------------------------------------------------
   // opts: {ctx: {inc} | {where}, host, doc?: edit it}
+  const isPhoto = (d) => d.kind === "photo";
   function form(opts) {
     cancelAlign();
     const d = opts.doc || null, host = opts.host;
@@ -458,7 +498,7 @@ window.PreplanDocs = (() => {
     const kind = el("select");
     kind.setAttribute("aria-label", "Type");
     for (const [k, v] of Object.entries(KINDS)) kind.append(new Option(v, k));
-    kind.value = d ? d.kind : "floor_plan";
+    kind.value = d ? d.kind : opts.kind || "floor_plan";
     const floor = Object.assign(el("input", "pp-level"), { type: "text", maxLength: 20, placeholder: "Floor", value: d ? d.floor || "" : "" });
     floor.setAttribute("aria-label", "Floor");
     floor.title = "1, 2, B1, Roof";
@@ -889,6 +929,7 @@ window.PreplanDocs = (() => {
   if ($("#sv-doc-add")) {
     $("#sv-doc-add").title = ADD_TITLE;
     $("#sv-doc-add").addEventListener("click", () => form({ ctx: { where: st.search.where }, host: $("#sv-pp-docs-form") }));
+    $("#sv-photo-add").addEventListener("click", () => form({ ctx: { where: st.search.where }, host: $("#sv-pp-docs-form"), kind: "photo" }));
   }
   if (window.cad && cad.hooks) cad.hooks.push(() => { if (st.inc) load(false); });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.align && !ev.defaultPrevented) { ev.preventDefault(); cancelAlign(); } });

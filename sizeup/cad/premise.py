@@ -356,6 +356,8 @@ class Premise:
                      "label": (inc["addr_label"] or inc["address"] or inc["geo_label"])[:200], "incident_id": inc["id"]}
         else:
             where = self._where(body)
+        if not where["label"] and where["lat"] is not None:        # a place with no address: its coordinates (#1486)
+            where["label"] = f"{where['lat']:.5f}, {where['lon']:.5f}"
         now = self.cad.clock()
         with self.store.tx() as db:
             if key and (had := db.execute("SELECT * FROM premise_notes WHERE app_author = ? AND client_key = ?",
@@ -419,7 +421,7 @@ class Premise:
 
     def edit(self, nid: int, body: dict) -> dict:
         """POST /api/cad/premise/<id> {text?, category?, priority?, review_at?, expires_at?, action?: expire | restore,
-        version?: refused (preplan.Conflict) when the note is no longer that one}.
+        version?: refused (preplan.Conflict, with the note as it is now) when the note is no longer that one}.
         A note of a category the person may not see is, for them, no note (body["_may"]: their standing, the API's)."""
         may = str(body.get("_may") or "admin")
         n = self.store.one("SELECT * FROM premise_notes WHERE id = ?", (nid,))
@@ -441,9 +443,11 @@ class Premise:
         from sizeup.cad.preplan import Conflict, version_of
         seen = version_of(body)
         with self.store.tx() as db:
-            cur = db.execute("SELECT version FROM premise_notes WHERE id = ?", (nid,)).fetchone()[0]
-            if cur != n["version"] or (seen is not None and seen != cur):      # (n was read before this transaction)
-                raise Conflict(cur)
+            row = dict(db.execute("SELECT * FROM premise_notes WHERE id = ?", (nid,)).fetchone())
+            if row["version"] != n["version"] or (seen is not None and seen != row["version"]):   # (n was read before this)
+                refused = Conflict(row["version"])
+                refused.note = self.shown(row, now) if self.can_see(row, may) else None      # who, and what it says now
+                raise refused
             db.execute(f"UPDATE premise_notes SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ?, "
                        f"version = version + 1 WHERE id = ?", (*changes.values(), now, op, nid))
             self._audit(db, op, n, {k: n[k] for k in changes}, changes)
