@@ -2528,6 +2528,15 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   Anyone signed in reads it, as on the website. Older apps ignore the new fields.
 - **An edit shows on the next ask** (the `rev` moves). No change event covers a size-up, for these or for the county's
   facts, so a phone is not told: it sees the edit when it asks again.
+- **What is in the building's outline is at every address in it** (`sizeup/cad/atbuilding.py`, the console's rule too):
+  premise notes, pre-plan points and documents, on a call, a look-up, a typed address and `/api/v1/site`. The outline
+  is one only: the one an address point of that very number is in, or that one of our buildings listing it has; every
+  number of a range with a point is in it; never the map point alone, never the nearest (a place with no house number:
+  the one its point is in). When it can't be said which, nothing is added. An item filed under another
+  of the building's addresses (or another shop under its roof) has `at_address` and `nearby: true`, comes after this
+  address's own, and is never critical for this place: a size-up and a call's detail send its `priority` as 2 (site
+  information, where it is edited, the recorded one).
+  One of our own buildings that lists both addresses makes them one. With no footprints loaded: by address, as before.
 - **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
   minutes before (the same call on two cards). The console's History here still lists them.
 - **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.

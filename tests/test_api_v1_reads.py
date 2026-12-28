@@ -834,7 +834,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     for key, row in (("events", det["events"][0]), ("dispatches", det["dispatches"][0]), ("premise", det["premise"][0]),
                      ("preplan", det["preplan"][0]), ("radio", det["radio"][0])):
         item = props[key]["items"]
-        assert set(row) == set(item["properties"]) == set(item["required"]), key
+        assert set(row) == set(item["properties"]) - {"at_address"} == set(item["required"]), key      # (only another address's)
 
 
 def test_the_404_and_403_bodies_are_the_specs_error(cad):

@@ -23,6 +23,7 @@ from sizeup.cad import addrkey
 from sizeup.cad import buildings
 from sizeup.cad import preplan as pp
 from sizeup.cad import preplan_docs as pd
+from sizeup.cad import atbuilding
 from sizeup.cad import premise as pm
 from sizeup.cad.store import CadError
 
@@ -296,7 +297,8 @@ class SiteInfo:
         return {"id": str(p["id"]), "kind": p["kind"], "label": p["label"], "note": p["note"], "lat": p["lat"],
                 "lon": p["lon"], "level": p["level"], "priority": p["priority"],
                 "review_due": p["review_by"] is not None and p["review_by"] <= self.cad.clock(), "nearby": nearby,
-                "version": p["version"], "can_change": self._mine(who, p), "updated_at": p["updated_at"]}
+                "version": p["version"], "can_change": self._mine(who, p), "updated_at": p["updated_at"],
+                **({"at_address": p["at_address"]} if p.get("at_address") else {})}
 
     def _note(self, who: dict, n: dict, nearby: bool = False) -> dict:
         now = self.cad.clock()
@@ -304,6 +306,8 @@ class SiteInfo:
                "text": n["text"], "priority": n["priority"],
                "review_due": n["review_at"] is not None and n["review_at"] <= now, "nearby": nearby,
                "version": n["version"], "can_change": self._mine(who, n), "updated_at": n["updated_at"]}
+        if n.get("at_address"):
+            out["at_address"] = n["at_address"]
         if n["expires_at"] is not None:
             out["expires_at"] = n["expires_at"]
         return out
@@ -318,7 +322,8 @@ class SiteInfo:
                 "bytes": d["bytes"], "pages": d["pages"] or 1, "page_images": drawable,
                 "plan_page": d["page"] if pdf else None, "admin_only": bool(d["admin_only"]),
                 "nearby": bool(d.get("nearby")), "updated_at": d["updated_at"], "lat": d["at_lat"], "lon": d["at_lon"],
-                "heading": d["heading"], "note": d["note"], "version": d["version"], "can_change": self._mine(who, d)}
+                "heading": d["heading"], "note": d["note"], "version": d["version"], "can_change": self._mine(who, d),
+                **({"at_address": d["at_address"]} if d.get("at_address") else {})}
 
     @_answered
     def get(self, principal, place: str, lat: str, lon: str) -> dict:
@@ -337,15 +342,16 @@ class SiteInfo:
         points = documents = notes = None
         try:
             premise = self.cad.premise
-            rows = pm.rank([n for n in premise._at(at["bldg_key"], at["lat"], at["lon"])
+            rows = pm.rank([n for n in premise._at(at["bldg_key"], at["lat"], at["lon"], atbuilding.pin_alone(at["label"]))
                             if self._in_force(n) and premise.can_see(n, who["may"])])
-            notes = [self._note(who, n, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], n["bldg_key"])))
+            notes = [self._note(who, n, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], n["bldg_key"]))
+                                and not n.get("here"))
                      for n in rows]
         except Exception as e:  # noqa: BLE001 - the other parts still answer
             self.log(f"api v1: site notes: {type(e).__name__}")
             failed.append("notes")
         try:
-            rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"]) if preplan.can_see(p, who["may"])])
+            rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"], atbuilding.pin_alone(at["label"])) if preplan.can_see(p, who["may"])])
             points = [self._point(who, p, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], p["bldg_key"]))
                                   and not p.get("here"))
                       for p in rows]
@@ -354,7 +360,7 @@ class SiteInfo:
             failed.append("points")
         if docs.store is not None:
             try:
-                rows = docs.order([d for d in docs._at(at["bldg_key"], at["lat"], at["lon"]) if docs.may_see(d, who["may"])])
+                rows = docs.order([d for d in docs._at(at["bldg_key"], at["lat"], at["lon"], atbuilding.pin_alone(at["label"])) if docs.may_see(d, who["may"])])
                 documents = [self._doc(who, d) for d in rows]
             except Exception as e:  # noqa: BLE001
                 self.log(f"api v1: site documents: {type(e).__name__}")

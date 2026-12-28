@@ -56,7 +56,7 @@ window.Preplan = (() => {
       seen.add(p.id);
       out.push({ type: "Feature", geometry: { type: "Point", coordinates: [p.lon, p.lat] },
                  properties: { id: p.id, kind: p.kind, icon: `pp-${p.kind}`, text: p.label || KINDS[p.kind] || "",
-                               nearby: !!p.nearby, own: mine, priority: p.priority || 2 } });
+                               nearby: !!p.nearby, own: mine, priority: p.at_address ? 2 : p.priority || 2 } });
     }
     return { type: "FeatureCollection", features: out };
   }
@@ -407,7 +407,11 @@ window.Preplan = (() => {
       if (m) m.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(m.map.getZoom(), 18), duration: 400 });
     });
     li.append(go);
-    if (p.nearby) {
+    if (p.at_address) {
+      const n = el("span", "chip pp-near", `at ${p.at_address}`);
+      n.title = "In this building, filed under another address";
+      li.append(n);
+    } else if (p.nearby) {
       const n = el("span", "chip pp-near", "nearby");
       n.title = `${p.addr_label || "No building"}: within 20 m (this call or that point has no exact address)`;
       li.append(n);
