@@ -932,8 +932,9 @@ class Cad:
         return self.alarms.all_clear(aid, body)
 
     def alarms_page(self) -> dict:
-        """GET /api/cad/alarms: the state, the settings, the last 200 (newest first)."""
-        return {**(self.alarms_state() or {}), "settings": self.alarms.settings_page(), "history": self.alarms.history()}
+        """GET /api/cad/alarms: the state, every unacknowledged one, the settings, the last 200 (newest first)."""
+        return {**(self.alarms_state() or {}), "all": self.alarms.unacknowledged(), "settings": self.alarms.settings_page(),
+                "history": self.alarms.history()}
 
     def _users_rev(self) -> str:
         """Settings > Users as a short hash: the page asks whoami again only when it moves (a role changed, #137)."""

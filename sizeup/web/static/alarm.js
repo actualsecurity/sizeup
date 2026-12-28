@@ -23,7 +23,7 @@
 "use strict";
 
 window.Alarm = (() => {
-  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
+  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], top: 0, more: 0, noticesMore: 0, all: null, allSig: "", gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
                busy: new Set(), playing: null, audio: null, overlay: null, strip: null, pill: null };
 
   function mk(tag, cls, text) {
@@ -323,6 +323,28 @@ window.Alarm = (() => {
     st.audio.play().catch((e) => { st.playing = null; b.textContent = "Replay"; UI.toast(`Can't play: ${e.message}`, "alert"); });
   }
 
+  // "N more": the state lists only so many; every unacknowledged one is asked for, and again as the list changes
+  async function showAll() {
+    try {
+      st.all = (await api("GET", "/api/cad/alarms")).all || null;
+      st.asked = true;
+      update();
+    } catch (e) {
+      UI.toast(`Not listed: ${e.message}`, "alert");
+    }
+  }
+  function moreButton(n, cls) {
+    const b = btn(`${n} more`, `${cls} alarm-more`, showAll);
+    b.title = "Show every unacknowledged one";
+    return b;
+  }
+  // the state's list and, once "N more" was pressed, the rest, in the order heard
+  function whole(listed, all, more) {
+    if (!all || !more) return listed || [];
+    const got = new Map([...all, ...(listed || [])].map((a) => [a.id, a]));
+    return [...got.values()].sort((x, y) => x.at - y.at || x.id - y.id);
+  }
+
   function card(a) {
     const c = mk("article", `alarm-card${a.drill ? " drill" : ""}`);
     c.setAttribute("aria-label", `${a.drill ? "Drill: " : ""}${a.what} ${a.who} on ${ch(a)}`);
@@ -427,10 +449,11 @@ window.Alarm = (() => {
     if (open.length) {
       const allDrill = open.every((a) => a.drill);
       sync(st.overlay, [
-        { key: "head", sig: JSON.stringify([open.length, allDrill, soundOk()]), make: () => {
+        { key: "head", sig: JSON.stringify([open.length, st.more, allDrill, soundOk()]), make: () => {
           const top = mk("div", "alarm-head");
           top.append(mk("h1", "alarm-title", allDrill ? "DRILL — EMERGENCY" : "EMERGENCY"));
-          if (open.length > 1) top.append(mk("span", "alarm-count", `${open.length} open`));
+          if (open.length > 1) top.append(mk("span", "alarm-count", `${open.length + st.more} open`));
+          if (st.more) top.append(moreButton(st.more, "lg"));
           if (allDrill) top.append(mk("span", "alarm-meta", "Training: not a real emergency"));
           if (!soundOk()) top.append(soundButton());
           return top;
@@ -516,6 +539,13 @@ window.Alarm = (() => {
         sig: JSON.stringify([a, ch(a), (windowOf(a) || {}).until, st.busy.has(a.id), dispatcher()]) })),
       ...ws.map((w) => ({ key: `w${w.talkgroup}`, make: () => windowRow(w),
         sig: JSON.stringify([w, ch(w), st.busy.has(w.alarm_id), dispatcher()]) }))];
+    if (st.noticesMore) {
+      rows.push({ key: "more", sig: String(st.noticesMore), make: () => {
+        const r = mk("div", "alarm-notice");
+        r.append(moreButton(st.noticesMore, "sm"));
+        return r;
+      } });
+    }
     if (held.length > 2) {                       // many waiting scroll among themselves: the count says how many
       rows.push({ key: "count", sig: String(held.length),
         make: () => mk("div", "alarm-notice alarm-held-count", `${held.length} not cleared`) });
@@ -549,13 +579,22 @@ window.Alarm = (() => {
   function update() {
     const s = typeof cad !== "undefined" && cad.state && cad.state.alarms;
     if (!s) return;
-    const open = (s.open || []).filter((a) => !st.acked.has(a.id));
+    const left = (s.more || 0) + (s.notices_more || 0);
+    const sig = JSON.stringify([left, (s.open || []).map((a) => a.id), (s.notices || []).map((a) => a.id)]);
+    if (!left) { st.all = null; st.asked = false; }
+    else if (st.asked && st.allSig && st.allSig !== sig) { st.allSig = sig; showAll(); }   // one came or went
+    st.allSig = sig;
+    const listed = whole(s.open, st.all && st.all.open, s.more);
+    const noted = whole(s.notices, st.all && st.all.notices, s.notices_more);
+    const open = listed.filter((a) => !st.acked.has(a.id));
+    st.more = Math.max(0, (s.more || 0) - (listed.length - (s.open || []).length));
+    st.noticesMore = Math.max(0, (s.notices_more || 0) - (noted.length - (s.notices || []).length));
     // a new alarm while being asked: the question goes, the new one is not left under it
     if (st.asking && st.seen && open.some((a) => !st.seen.has(a.id))) UI.dialog.close(st.asking.el);
     st.open = open;
     // quiet (the hub's word: someone else's, on a service Settings > Radios > Emergencies doesn't list): no strip, no
     // toast, on any page; its row in Radio has the muted EM, and Acknowledge / All clear in its menu
-    st.notices = (s.notices || []).filter((a) => !st.acked.has(a.id) && !a.quiet);
+    st.notices = noted.filter((a) => !st.acked.has(a.id) && !a.quiet);
     st.windows = (s.windows || []).filter((w) => !st.cleared.has(w.alarm_id) && !w.quiet);
     // (only briefly: a state from before the All clear; should the hub ever lose it, the row comes back)
     st.held = (s.held || []).filter((a) => Date.now() - (st.gone.get(a.id) || 0) > 15000);
@@ -567,10 +606,12 @@ window.Alarm = (() => {
       }
       st.acked.add(a.id);
     }
+    // new = later than any seen: "N more", or room made by an acknowledgement, lists older ones
     for (const a of st.notices) {
-      if (st.seen && !st.seen.has(a.id)) UI.toast(`Emergency button: ${a.who} on ${ch(a)}`, "alert", "Not ours · notice");
+      if (st.seen && a.id > st.top) UI.toast(`Emergency button: ${a.who} on ${ch(a)}`, "alert", "Not ours · notice");
     }
     st.seen = new Set([...open, ...st.notices, ...(s.recent || [])].map((a) => a.id));
+    st.top = Math.max(st.top, ...st.seen);
     draw();
     sound();
   }
