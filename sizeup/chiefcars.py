@@ -521,10 +521,7 @@ class ChiefCars:
             # not at the firehouse yet, or "Not in the rig" said, which always wins
             if not st.share or st.mark is None or "seen" not in st.mark:
                 return self._keep(eff, person, card, want, "waiting")
-        # a rig's newer pick, to the scene or (`rig_follow`, seen at the firehouse above) to the station, moves what the
-        # app put on for this person's older answer (#1584); a car is never moved
-        moves = scene or not car and self.follow.following and not oos
-        moving = self._movable(person, want, self._family(iid), self._ties(), eff["received_at"]) if moves else []
+        moving = self._movable(person, want, self._family(iid), self._ties(), eff["received_at"]) if scene else []
         self._write(person, eff, card, iid, unit, car, scene, moving)
 
     def _seq(self, eff: dict) -> int:
@@ -601,8 +598,13 @@ class ChiefCars:
         # the rig, and the call the phone is in it for, are this call's; else the newer answer moves it, as before
         if self.follow.following:
             pick = self.follow.picks().get(person)
-            if st.incident not in cards or pick is None or pick["rig"] != str(uid) or pick["incident"] not in cards:
+            if st.incident not in cards or pick is None or pick["rig"] != str(uid):
                 return
+            if pick["incident"] not in cards:          # (unless the hub would not put the rig on for the newer answer)
+                newer = self._effective(person, self._standing(pick["incident"]).get(person))
+                kept = self._record(newer, person) if newer else None
+                if kept is None or kept["state"] != "not_put" or kept["why"] == "no_location":   # (that one is retried)
+                    return
         name = self._name(person)
         seq = self._seq(eff)                               # (read before the CAD's lock)
         with self.store.lock:

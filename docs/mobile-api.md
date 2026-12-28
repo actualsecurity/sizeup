@@ -2872,12 +2872,10 @@ With `rig_follow`, that word confirms the rig only on the call of the person's *
 (cards joined into one call count as that call), and only while the phone is in the rig for that call (#1584). Somebody
 who answers one call "to the station", picks a rig and, before it leaves, answers another "with the rig" takes it to the
 second: what the app put on the first is not confirmed by their word, and moves as it does before anybody is in the rig.
-
-A second pick "to the station" moves it too, as **Dispatched**, once their phone has been seen at the firehouse for that
-pick; going back to the first call moves it back. Either way only what the app put on for **this** person's earlier
-answer moves, while nothing has confirmed it and nobody else's standing answer asks for the unit; else the second call
-says `busy`. A chief's own car is not moved by this. Another person's answer never moves it, and their own newest answer
-is what their word goes by.
+A second pick "to the station" moves nothing, so the rig stays Dispatched on the first, unconfirmed. Another person's
+answer never moves it, and their own newest answer is what their word goes by. Where the newer answer was not put on
+(`not_put`, other than `no_location`) and the phone is still in the rig for the first call, their word counts for the
+first again.
 
 **Allowed or taken away during a call.**
 
