@@ -3235,12 +3235,25 @@ unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-
 
 | The person | The rig they count for | Other rigs they drive |
 |---|---|---|
-| on duty at the rig's own firehouse, or at their company's home firehouse | `manned`, if they drive it | `could_be` |
-| on duty elsewhere, or at no firehouse | `could_be` | `could_be` |
+| on duty at a firehouse, any of ours | `manned`, if they drive it | `could_be` |
+| on duty at no firehouse, in the area (10.4) | `manned`, if they drive it | `could_be` |
+| on duty at no firehouse, not known to be in the area | `could_be` | `could_be` |
 | in the area, not on duty | `could_be` | `could_be` |
 | a chief on duty (their car), wherever or nowhere | `manned` | `could_be` |
-| a chief only in the area | `could_be` | `could_be` |
+| a chief only in the area (their own car) | `manned`, with no `by` and no `area` | `could_be` |
 | on a call, or their rig has left | nothing | nothing |
+
+**On duty and near** (decided 2026-12-27): the driver of a primary unit mans it from any of our firehouses, not only the
+rig's own, and from no firehouse ("Not at a firehouse") while the area (10.4) has them in. Only their phone says that:
+with sharing off or paused, gone quiet, or the `area` flag off, such a duty is `could_be`. An automatic duty is always at
+a firehouse, and stands there for its 30 minutes after leaving, so it mans the rig that long.
+
+**A chief's own car is `manned` whenever its chief is in the area** (10.4), on duty or not, and also while they are on
+their way to the station for it (decided 2026-12-27). It then has no `area`, and no `by` unless somebody mans it in
+another way too: the area gives no names. What takes them off the car stays as below: "Not in the rig", an answer to
+the scene, being in a rig, a pick of another rig, the rig their phone is tied to having left, and the car itself being
+on a call, returning or out of service. It is only their own car (the unit they count for): a car they merely drive,
+and every rig, goes by the table.
 
 **An answer to an open call counts too,** as the call's list shows it (the latest one, where there are several; "not
 coming" never takes the place of an answer to another call):
@@ -3286,8 +3299,9 @@ coming" never takes the place of an answer to another call):
   car, their picked rig, or with no pick the unit they count for, has left (above). Also when the rig their phone is
   tied to has left. With no unit to count for, when the only rig on their list at the firehouse they are on duty at
   has left, they count for none elsewhere. None of these is anybody's `crew`. A rig only dispatched has not left.
-- **`crew`:** others on duty at the firehouses where those in `by` are (with nobody in `by`, at the rig's own);
-  somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
+- **`crew`:** of a `manned` rig, others on duty at its own firehouse, wherever its driver is. Else others on duty at
+  the firehouses where those in `by` are (with nobody in `by`, at the rig's own), and so for a manned rig with no
+  firehouse on record. Somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
   those who drive it, in the area (10.4) and not on duty. Somebody shown as coming is in neither `area` nor
   `could_be`, and nor is somebody an answer has put at a firehouse in `area`.
 
@@ -3332,7 +3346,9 @@ shows who.
 **The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
 area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
 there; what can be read from the two together is that they drive the rig, and on the website, which shows nothing of the
-area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows.
+area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows. A chief's car is
+one person's: `manned` with no `by` says, on the website too, that its chief is near or there. Accepted (2026-12-27). The same goes for a rig
+`manned` by somebody on duty at no firehouse: with their name in `by`, it says they are in the area.
 
 **Flags.** `manning` needs `responders` (duty): the hub refuses to start without it. It reads, when they are on:
 

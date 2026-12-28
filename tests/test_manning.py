@@ -48,10 +48,45 @@ def test_on_duty_where_the_rig_or_the_company_is(house):
     assert got["E98"] == {"state": "could_be", "by": ["a"]}
 
 
-@pytest.mark.parametrize("house", [H3, None], ids=["elsewhere", "no firehouse"])
-def test_on_duty_elsewhere(house):
+@pytest.mark.parametrize("house", [H1, H3], ids=["the rig's own", "another"])
+def test_on_duty_at_any_firehouse_mans_the_primary_unit_only(house):
     got = run({"a": AVA}, duty={"a": house})
+    assert got["E99"] == {"state": "manned", "by": ["a"]}
+    assert got["E98"] == {"state": "could_be", "by": ["a"]}                   # drives it, not theirs
+
+
+def test_on_duty_at_no_firehouse_and_in_the_area_mans_the_primary_unit():
+    got = run({"a": AVA}, duty={"a": None}, area=["a"])
+    assert got["E99"] == {"state": "manned", "by": ["a"]}                     # named: it rests on their duty
+    assert got["E98"] == {"state": "could_be", "by": ["a"]}                   # and no area number
+
+
+def test_on_duty_at_no_firehouse_and_not_known_to_be_in_the_area():
+    got = run({"a": AVA}, duty={"a": None})
     assert got["E99"] == got["E98"] == {"state": "could_be", "by": ["a"]}
+
+
+def test_a_primary_unit_they_do_not_drive_is_not_manned_by_them():
+    got = run({"a": who("E99", ["E98"])}, duty={"a": H1})
+    assert "E99" not in got and got["E98"] == {"state": "could_be", "by": ["a"]}
+
+
+@pytest.mark.parametrize("why", ["another rig picked", "not in the rig", "to the scene", "it has left", "out of service"])
+def test_what_wins_over_a_driver_on_duty_and_near(why):
+    units = [unit("E99", left=why == "it has left", oos=why == "out of service"), unit("E98")]
+    ava = who("E99", ["E99", "E98"])
+    if why == "not in the rig":
+        ava["not_in"] = {"E99"}
+    answers = {"another rig picked": answer(rig="E98"), "to the scene": answer(to="scene")}
+    got = run({"a": ava}, units, duty={"a": None}, area=["a"], answers={"a": answers[why]} if why in answers else {})
+    assert got.get("E99", {}).get("state") != "manned"
+
+
+@pytest.mark.parametrize("house,crew", [(H1, 1), (None, 2)], ids=["the rig's own", "none on record"])
+def test_the_crew_of_a_rig_manned_from_another_firehouse(house, crew):
+    people = {"a": who("E99", ["E99"]), "x": who(), "y": who(), "z": who()}
+    got = run(people, [unit("E99", house)], duty={"a": H2, "x": H1, "y": H2, "z": H2})
+    assert got["E99"]["by"] == ["a"] and got["E99"]["crew"] == crew         # x at its house; else y and z, with a
 
 
 def test_in_the_area_not_on_duty():
@@ -65,9 +100,52 @@ def test_a_chief_on_duty_mans_their_car_wherever_they_are(house):
     assert got["99X"] == {"state": "manned", "by": ["c"]} and got["E98"]["state"] == "could_be"
 
 
-def test_a_chief_only_in_the_area():
-    got = run({"c": who("99X", ["99X"])}, area=["c"])
+CHIEF = who("99X", ["99X", "E98"])
+
+
+def test_a_chief_only_in_the_area_mans_their_car():
+    got = run({"c": CHIEF}, area=["c"])
+    assert got["99X"] == {"state": "manned"}                          # no name, no number
+    assert got["E98"] == {"state": "could_be", "area": 1}             # a rig: as before
+
+
+def test_a_chief_on_duty_and_in_the_area_is_named_as_before():
+    assert run({"c": CHIEF}, duty={"c": H3}, area=["c"])["99X"] == {"state": "manned", "by": ["c"]}
+
+
+@pytest.mark.parametrize("answered", [answer(rig="99X"), answer(place=H2)], ids=["the car picked", "a firehouse, no rig"])
+def test_a_chief_in_the_area_on_the_way_for_their_car_mans_it(answered):
+    chief = who("99X", ["99X"], home=H2)
+    assert run({"c": chief}, area=["c"], answers={"c": answered})["99X"] == {"state": "manned"}
+
+
+def test_a_chief_an_answer_put_at_a_firehouse_still_mans_their_car():
+    at = answer(place=H1, status="arrived")
+    assert run({"c": CHIEF}, area=["c"], answers={"c": at})["99X"] == {"state": "manned"}
+
+
+@pytest.mark.parametrize("why", ["not in the rig", "to the scene", "arrived at the scene", "in a rig", "another rig",
+                                 "their tied rig left", "the car left", "the car out of service"])
+def test_what_takes_a_chief_in_the_area_off_their_car(why):
+    units = [unit("E98"), unit("R99", left=why == "their tied rig left"),
+             car(left=why == "the car left", oos=why == "the car out of service")]
+    chief = who("99X", ["99X", "E98"], tie="R99")
+    if why == "not in the rig":
+        chief["not_in"] = {"99X"}
+    answers = {"to the scene": answer(to="scene"), "arrived at the scene": answer(to=None, status="arrived"),
+               "in a rig": {"in_rig": "E98"}, "another rig": answer(rig="E98")}
+    got = run({"c": chief}, units, area=["c"], answers={"c": answers[why]} if why in answers else {})
+    assert got.get("99X", {}).get("state") != "manned"
+
+
+def test_a_car_that_is_not_theirs_is_not_manned_from_the_area():
+    got = run({"a": who("E99", ["E99", "99X"])}, area=["a"])
     assert got["99X"] == {"state": "could_be", "area": 1}
+
+
+def test_the_cars_other_drivers_in_the_area_are_not_counted_on_it():
+    got = run({"c": CHIEF, "a": who("E99", ["99X"])}, area=["a", "c"])
+    assert got["99X"] == {"state": "manned"}
 
 
 @pytest.mark.parametrize("why", ["to the scene", "in a rig", "their rig has left"])
@@ -160,7 +238,7 @@ def test_manned_wins_and_names_only_those_who_man_it():
 
 
 def test_coming_wins_over_could_be():
-    got = run({"a": AVA, "b": who("E98", ["E99"])}, duty={"a": H3}, answers={"b": answer(rig="E99", place=H1)})
+    got = run({"a": who("E98", ["E99"]), "b": who("E98", ["E99"])}, duty={"a": H3}, answers={"b": answer(rig="E99", place=H1)})
     assert got["E99"]["state"] == "coming" and "by" not in got["E99"]
 
 
@@ -257,10 +335,10 @@ def test_not_in_a_unit_takes_them_off_it_and_gives_them_no_other():
     assert run({"a": said}, units=left, duty={"a": H1}) == {}               # a rig that left still takes its people
 
 
-def test_arrived_at_another_house_than_the_one_on_duty_at_is_not_manning_from_there():
+def test_on_duty_having_arrived_at_a_third_house_still_mans_the_primary_unit():
     got = run({"a": who("E99", ["E99"], home=H2)}, units=[unit("E99", H3)], duty={"a": H2},
               answers={"a": answer(place=H1, status="arrived")})
-    assert got["E99"]["state"] == "could_be"
+    assert got["E99"] == {"state": "manned", "by": ["a"]}
 
 
 # -- what the hub does with it -----------------------------------------------------------------------------------------
