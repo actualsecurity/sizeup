@@ -127,7 +127,12 @@ window.AddrHistory = (() => {
     box.replaceChildren(head, ...(own.length ? [facts(own)] : []), ...theirs);
   }
   // a note or a point filed under another of the building's addresses says which
-  const atAddress = (x) => (x && x.at_address ? el("span", "dim small", `At ${x.at_address}`) : "");
+  const atAddress = (x) => {                  // in this building, filed under another of its addresses
+    if (!x || !x.at_address) return "";
+    const n = el("span", "dim small", `At ${x.at_address}`);
+    n.title = "In this building, filed under another address";
+    return n;
+  };
 
   // ---- premise notes on the card ------------------------------------------------------------------------------------
   // An open call's notes come in the push (what everyone may see, live); History here's add any of a category kept to
@@ -148,7 +153,8 @@ window.AddrHistory = (() => {
     show(box, notes.length > 0 || !!pts);
     if (sig === st.notesSig) return;
     st.notesSig = sig;
-    const ranked = [...notes.filter((n) => n.priority === 1), ...notes.filter((n) => n.priority !== 1)];
+    const high = (n) => n.priority === 1 && !n.at_address;       // (another address's is never first nor red)
+    const ranked = [...notes.filter(high), ...notes.filter((n) => !high(n))];
     const shown = st.allNotes || notes.length <= FOLD_AT + 1 ? ranked : ranked.slice(0, FOLD_AT);
     const rows = shown.map((n) => noteRow(n, inc));
     if (notes.length > shown.length || (st.allNotes && notes.length > FOLD_AT + 1)) {
@@ -160,17 +166,23 @@ window.AddrHistory = (() => {
     if (pts) {                                   // High notes, then High points and hazards, then the other notes
       const list = el("ol", "pp-list");
       list.append(...pts.rows);
-      rows.splice(shown.filter((n) => n.priority === 1).length, 0, list);
+      rows.splice(shown.filter(high).length, 0, list);
+      if (pts.after.length) {                    // another address's hazards: after the address's own, and its notes
+        const after = el("ol", "pp-list");
+        after.append(...pts.after);
+        rows.splice(shown.length + 1, 0, after);
+      }
     }
     box.replaceChildren(...rows);
   }
-  function points(iid, rows, sig) {
-    st.points = { iid, rows, sig };
+  function points(iid, rows, after, sig) {
+    st.points = { iid, rows, after, sig };
     if (st.inc && st.inc.id === iid) renderNotes(st.inc);
   }
   // inc: the call it is shown on; page: Site information's building page instead ({host: its form's, done})
   function noteRow(n, inc, page) {
-    const row = el(page ? "li" : "div", `pn p${n.priority}` + (n.ack ? " seen" : "") + (page ? " si-row" : ""));
+    // another address of this building: its priority is said, but never marks it (no red row)
+    const row = el(page ? "li" : "div", `pn p${n.at_address ? 2 : n.priority}` + (n.ack ? " seen" : "") + (page ? " si-row" : ""));
     const cat = el("span", `chip pn-cat ${n.category}`, title(n.category));
     const text = el("span", "pn-text", n.text);
     const meta = [n.priority === 1 ? "High" : "", `${n.author_name || who(n.updated_by) || "?"} ${day(n.updated_at)}`].filter(Boolean).join(" · ");
@@ -178,7 +190,7 @@ window.AddrHistory = (() => {
     m.title = `Added ${day(n.created_at)}` + (n.updated_by ? `, last changed by ${who(n.updated_by)}` : "")
       + (n.review_at ? `; review by ${day(n.review_at)}` : "") + (n.expires_at ? `; expires ${day(n.expires_at)}` : "");
     row.append(cat);
-    if (n.nearby) {                           // shown by its point, not this building: whose it is, visibly
+    if (n.nearby && !n.at_address) {                    // shown by its point, not this building: whose it is, visibly
       const w = el("span", "chip pn-near", `Nearby · ${n.label || "?"}`);
       w.title = "A note on another address within 20 m (this call or that note has no exact address)";
       row.append(w);
@@ -304,7 +316,7 @@ window.AddrHistory = (() => {
   }
   // opts: {note} edit | {incident_id, text} from a call | {where} from the Search page (an address to type)
   function noteForm(host, opts, done) {
-    const n = opts.note || null;
+    let n = opts.note || null;                  // (after a refused save: as the hub has it now)
     const f = el("form", "pn-form card");
     f.autocomplete = "off";
     const head = el("div", "pn-form-head");
@@ -334,6 +346,8 @@ window.AddrHistory = (() => {
     Object.assign(text, { rows: 2, maxLength: 500, placeholder: "What crews should know", value: n ? n.text : opts.text || "" });
     text.setAttribute("aria-label", "Note");
     const err = el("span", "error");
+    const theirs = el("div", "pn-theirs small");
+    theirs.hidden = true;
     const save = el("button", "primary", "Save");
     save.type = "submit";
     const cancel = el("button", "", "Cancel");
@@ -341,18 +355,37 @@ window.AddrHistory = (() => {
     cancel.addEventListener("click", () => closeForm(host));
     const foot = el("div", "row");
     foot.append(err, el("span", "spacer"), cancel, save);
-    f.append(row, text, foot);
+    f.append(theirs, row, text, foot);
+    // someone else saved first: what was typed stays; what was not touched takes theirs; their words are shown above
+    function conflict(now) {
+      const taken = (input, was, is) => { if (input.value === was) input.value = is; };
+      taken(text, n.text, now.text);
+      taken(cat, n.category, now.category);
+      taken(prio, String(n.priority), String(now.priority));
+      taken(review, isoDay(n.review_at), isoDay(now.review_at));
+      taken(expires, isoDay(n.expires_at), isoDay(now.expires_at));
+      n = now;
+      const meta = [now.priority === 1 ? "High" : "", title(now.category), now.active ? "" : "Expired"].filter(Boolean).join(" · ");
+      theirs.replaceChildren(el("b", "", `Changed by ${who(now.updated_by) || "someone"}`), el("span", "dim", ` ${meta}`),
+                             el("div", "", now.text));
+      theirs.title = "Theirs, as saved. Save again to replace it with yours; Cancel keeps theirs";
+      theirs.hidden = false;
+    }
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
       const body = { text: text.value, category: cat.value, priority: Number(prio.value), review_at: review.value || null,
                      expires_at: expires.value || null, operator: operator() };
+      if (n) body.version = n.version;          // never over someone else's change made meanwhile
       try {
         if (n) await api("POST", `/api/cad/premise/${n.id}`, body);
         else await api("POST", "/api/cad/premise", { ...body, ...(where ? { where: where.value } : { incident_id: opts.incident_id }) });
         closeForm(host);
         UI.toast(n ? "Site note saved" : "Site note added");
         if (done) done();
-      } catch (ex) { setText(err, ex.message); }
+      } catch (ex) {
+        if (ex.note) conflict(ex.note);
+        setText(err, ex.note ? "Not saved" : ex.message);
+      }
     });
     host.replaceChildren(f);
     show(host, true);

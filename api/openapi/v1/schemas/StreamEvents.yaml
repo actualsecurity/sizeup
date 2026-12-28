@@ -12,12 +12,12 @@ properties:
       head: {type: integer, minimum: 0}
       server_time: {type: number}
   change:
-    type: object
-    required: [seq, epoch, kind, id, rev, at, server_time]
     allOf:
       - $ref: ./Change.yaml
-    properties:
-      server_time: {type: number}
+      - type: object
+        required: [seq, epoch, kind, id, rev, at, server_time]
+        properties:
+          server_time: {type: number}
   heartbeat:
     type: object
     required: [server_time]
@@ -26,6 +26,10 @@ properties:
   area:
     type: object
     description: Who is in the area changed (served with the `area` feature). Empty, and no id; refetch GET /api/v1/area.
+  manning:
+    type: object
+    description: >
+      Some unit's `manning` changed (the `manning` feature). Empty, and no id; refetch GET /api/v1/units or the snapshot.
   close:
     type: object
     required: [reason, server_time]

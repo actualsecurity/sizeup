@@ -18,6 +18,7 @@ from sizeup.api.v1.responding import ResponderService
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
+from sizeup.cad.airport_alerts import AirportAlert
 from sizeup.incoming import IncomingPages
 from sizeup.prealert import PreAlerts
 from sizeup.cloud.hubstore import MonitorDb
@@ -35,6 +36,8 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/me/push"): "a phone registers its own push address: its own row in push_phones, hub.sqlite (#563)",
     ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
     ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/alert-times"):
+        "how long alerts took to reach the caller's own phone, times only, in hub.sqlite (#1431)",
     ("PUT", "/api/v1/me/incidents/{id}/acknowledgement"): "a person has seen a notice: their row in hub.sqlite (#1349)",
     ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
     # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
@@ -59,11 +62,14 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "no phone of the person's stands in for their rig any more (#1392): nothing of a call or unit",
     ("PUT", "/api/v1/me/rig/phone"):
         "which of the person's phones stands in for their rig, or none of it (#1285): nothing of a call or unit",
-    # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points and site documents, by a
-    # dispatcher, an admin or a person given "Add site information" (#1327); never a call, a unit or a note
+    # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points, address notes and site
+    # documents, by a person given "Add site information" (#1327); never a call, a unit or a call's note
     ("PUT", "/api/v1/me/site-points/{key}"): "adding a pre-plan point, by a person who may (#1327)",
     ("PUT", "/api/v1/me/site/points/{id}"): "changing a pre-plan point, by a person who may (#1327)",
     ("DELETE", "/api/v1/me/site/points/{id}"): "removing a pre-plan point, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site-notes/{key}"): "adding an address note, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site/notes/{id}"): "changing an address note, by a person who may (#1327)",
+    ("DELETE", "/api/v1/me/site/notes/{id}"): "expiring an address note, by a person who may (#1327)",
     ("PUT", "/api/v1/me/site-documents/{key}"): "adding a site document, by a person who may (#1327)",
     ("PUT", "/api/v1/me/site/documents/{id}"): "changing a site document, by a person who may (#1327)",
     ("DELETE", "/api/v1/me/site/documents/{id}"): "removing a site document, by a person who may (#1327)",
@@ -175,6 +181,8 @@ def all_gets(cad, tmp_path, monkeypatch):
                                   png())["doc"]["id"]
     monkeypatch.setattr(docfiles, "page_image", lambda *a: b"\xff\xd8\xff" + bytes(16))
     monkeypatch.setattr(docfiles, "can_plan_images", lambda: True)
+    # and a pre-alert (#1461), one for everyone who may read
+    alert, _ = cad.airport_alerts.raise_alert(AirportAlert("atc", "emergency", "x", "HPN ATC: emergency", push=False))
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
@@ -192,6 +200,8 @@ def all_gets(cad, tmp_path, monkeypatch):
             out += [(r.path.replace("{key}", "999999"), "")]
         elif "{listen_id}" in r.path:
             out.append((r.path.replace("{listen_id}", "999999"), ""))
+        elif r.path == "/api/v1/prealerts/{id}":
+            out += [(r.path.replace("{id}", i), "") for i in (f"aircraft:{alert['id']}", "radio:999999")]
         elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:

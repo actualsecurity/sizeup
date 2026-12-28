@@ -16,6 +16,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from sizeup.api.v1.handler import V1
+from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.switches import Switches
 from sizeup.cad import siteinfo as site
@@ -40,6 +41,8 @@ def cad(tmp_path):
     c, c_ids = seed(tmp_path, calls=1)
     c.preplan_docs.store = FsDocStore(tmp_path / "docs")
     c.site_info = True
+    allow(c, CASEY)                      # the app asks for the box whatever the role; Val's is for a test to give
+    allow(c, JORDAN)
     return c
 
 
@@ -328,7 +331,7 @@ def test_me_says_what_may_be_added_and_a_permission_taken_away_is_refused_at_the
         assert status == 200, out
         return out
 
-    assert me("val")["site_info"] == {"add": False, "point_kinds": [], "document_kinds": []}
+    assert me("val")["site_info"] == {"add": False, "note_kinds": [], "point_kinds": [], "document_kinds": []}
     post(cad, "premise_visibility", action="set", key="knox_box", value="dispatcher")
     allow(cad, VAL)
     mine = me("val")["site_info"]
@@ -463,3 +466,39 @@ def test_a_body_that_comes_too_slowly_is_given_up(cad, monkeypatch):
     finally:
         srv.shutdown()
 
+
+
+def _web_point(cad, who):
+    body = {"kind": "stairs", "lat": AT["lat"], "lon": AT["lon"], "label": "From the website"}
+    return call(CadApi(cad), "/api/cad/preplan", body, who)
+
+
+@pytest.mark.parametrize("box", [True, False], ids=["box", "no-box"])
+@pytest.mark.parametrize("email,who,editor", [(VAL, "val", False), (JORDAN, "jordan", True), (CASEY, "casey", True)],
+                         ids=["viewer", "dispatcher", "admin"])
+def test_in_the_app_the_box_alone_decides_whatever_the_role(v1, cad, email, who, editor, box):
+    """The box off: nothing is offered and every write gets the one 403, a dispatcher's and an admin's too."""
+    other, other_email = ("jordan", JORDAN) if who != "jordan" else ("casey", CASEY)
+    theirs = add_point(v1, other)[1]["point"]
+    allow(cad, email)
+    mine = add_point(v1, who, label="Mine")[1]["point"]
+    doc = add_doc(v1, who)[1]["document"]
+    allow(cad, email, box)
+    offer = cad.siteinfo.offer(Principal("dev-x", email))
+    assert offer["add"] is box and bool(offer["point_kinds"]) is box and bool(offer["document_kinds"]) is box
+    got = get_site(v1, who)[1]
+    assert got["may"]["add"] is box and got["may"]["change_any"] is (box and editor)
+    assert {p["id"]: p["can_change"] for p in got["points"]} == {mine["id"]: box, theirs["id"]: box and editor}
+    assert [d["can_change"] for d in got["documents"]] == [box]
+    refused = {"error": {"code": "forbidden", "message": "you may not add site information"}}
+    for status, out in (add_point(v1, who), add_doc(v1, who), change(v1, "points", mine["id"], who, version=1, note="x"),
+                        change(v1, "documents", doc["id"], who, version=doc["version"], note="x")):
+        assert status == (200 if box else 403), out
+        assert box or out == refused
+    status, out = change(v1, "points", theirs["id"], who, version=1, note="y")
+    assert status == (200 if box and editor else 403), out
+    version = cad.store.one("SELECT version FROM preplan_points WHERE id = ?", (int(mine["id"]),))["version"]
+    status, out = remove(v1, "points", mine["id"], version, who)
+    assert status == (200 if box else 403), out
+    assert box or out == refused
+    assert _web_point(cad, email)[0] == (200 if editor else 403)           # the website: by role, box or not

@@ -100,6 +100,8 @@ POST /api/cad/hydrants/import             {action: preview | apply, csv}: by key
                                           All three: admins (WRITES), in the Settings audit log (section "hydrants")
 POST /api/cad/incident/<id>/notif         {kind}: a Notification's sub-type by hand ("" : the rules' again; sizeup/cad/
                                           notif.py): dispatchers and admins
+POST /api/cad/incident/<id>/still-offline {action: keep | close}: a notice with no end time, answered
+                                          (sizeup/cad/notices.py): dispatchers and admins
 POST /api/cad/incident/<id>/hydrants      {action: apply {items?: [{id, key?}]} | back {ids?} | link {key} | dismiss {id}}:
                                           the hydrants a notification names, marked out of service / linked / back in
                                           service (audited as hydrant edits): admins, as every hydrant edit
@@ -127,7 +129,8 @@ POST /api/cad/preplan/docs/<id>           {title?, kind?, floor?, page?, admin_o
                                           log (section "preplan_docs")
 GET  /api/cad/admin                       record counts and the next event number
 GET  /api/cad/whoami                      {email, name, callsign, source: "access" | "none", role, enforced}: who
-                                          signed in; with Access also {active, may, bootstrap, admins: [names]}
+                                          signed in; with Access also {active, may, bootstrap, admins: [names]}; with
+                                          profiles on, titles {company?, rank?, quals?, primary_unit?} (#1438)
 GET  /api/cad/activity?email=&kind=&since=&limit=
                                           per-person activity on the hub (sizeup/cad/activity.py), newest first:
                                           {rows, seen: [{email, name, last_seen, last_ip, last_ua}], all, email};
@@ -136,7 +139,7 @@ GET  /api/cad/activity?email=&kind=&since=&limit=
 GET  /api/cad/export/activity.csv?email=&kind=&since=   the same as a spreadsheet: admins only
 GET  /api/cad/settings                    the Settings page: lists, units, dispatch, operators, system (sizeup/cad/settings.py)
 GET  /api/cad/profile                     my profile (#1273, [mobile] features "profiles"; 404 else; signed in only):
-                                          {company, rank, quals, app_role, app_role_name, companies: [{id, name, home}]}
+                                          {primary_unit, company, rank, quals, app_role, app_role_name, companies: [{id, name, home}]}
 POST /api/cad/profile                     {company: id | ""}: the signed-in person's own company, nothing else
 GET  /api/cad/settings/export             every setting as one JSON file (edits, run cards, operators)
 GET  /api/cad/settings/audit?section=     every Settings change (who, section, key, old -> new), newest first
@@ -297,6 +300,9 @@ GET  /api/cad/export/prealerts.csv        every ring kept (90 days) with its out
 POST /api/cad/airport-alert/<id>/accept   {operator?}  an airport pre-alert (HPN ATC, #233; the state's airport_alerts;
                                           sizeup/cad/airport_alerts.py) made into a PENDING event: never a dispatch
 POST /api/cad/airport-alert/<id>/dismiss  {operator?, reason?}  ... that is nothing; dispatchers and admins
+POST /api/cad/airport-alert/<id>/aircraft {hex, reject?, operator?}  which aircraft a 60 Control alert is about (#1463,
+                                          sizeup/alert_aircraft.py): one of its candidates or one on ADS-B now;
+                                          reject: not this one, never taken again
 GET  /api/cad/export/airport-alerts.csv   every airport pre-alert kept (90 days), ATC and ADS-B, with its outcome
 POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status suggested from the radio (#37, the state's
                                           status_hints; sizeup/cad/statushints.py): set, with "Status from radio
@@ -482,6 +488,7 @@ GET  /api/cad/intel/list?from=&to=&level=&category=&source=&system=&decided=&hel
                                           ?map=1: the page's map, every placed event of the filters (at most 2,000)
                                           as {pins: [{id, lat, lon, precision, level, category, held ...}], placed,
                                           unplaced}
+                                          Airport pre-alerts are rows of it too (negative ids; upto_air pages them)
 GET  /api/cad/intel/search?where=&text=&from=&to=
                                           Search's opt-in Intel events (#937): the time, area and words over the events
                                           kept (the range's newest 5,000 read off the store's lock, the area and words
@@ -532,6 +539,7 @@ from sizeup.cad import airport, driverlists, profiles, sitepage
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as BuildingConflict, Hides as BuildingHides
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
+from sizeup.cad.preplan import Conflict as NoteConflict
 from sizeup.cad.service import Cad
 from sizeup import rbac
 from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken, TierRefused
@@ -559,6 +567,7 @@ DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                      
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
 DOC_THUMB = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/thumb")
 NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
+STILL_OFF = re.compile(r"/api/cad/incident/(\d{1,9})/still-offline")            # a notice with no end (notices.py)
 NOTIF_HYD = re.compile(r"/api/cad/incident/(\d{1,9})/hydrants")               # ... its hydrants out of service
 HYDRANT = re.compile(r"/api/cad/hydrants(?:/([ch][1-9]\d{0,9}(?:-[1-9]\d{0,3})?|import|search))?")   # hydrants (#799, #840)
 EXPORT = re.compile(r"/api/cad/export/([a-z-]{1,20}\.csv)")
@@ -569,6 +578,7 @@ PREVIEW_WAV = re.compile(r"/api/cad/audio/([0-9a-f]{20})\.wav")
 SETTINGS = re.compile(r"/api/cad/settings/([a-z_]{1,30})")
 PREALERT = re.compile(r"/api/cad/prealert/(\d{1,9})/dismiss")
 AIRPORT_ALERT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/(accept|dismiss)")
+AIRPORT_AIRCRAFT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/aircraft")          # which aircraft it is (#1463)
 HINT = re.compile(r"/api/cad/hint/(\d{1,9})/(accept|dismiss)")
 OOS_NOTICE = re.compile(r"/api/cad/oos-notice/(\d{1,9})/(service|dismiss)")      # automation refused (sizeup/cad/oos.py)
 INTEL_EVENT = re.compile(r"/api/cad/intel/(\d{1,9})/(dismiss|feedback)")        # radio pre-alerts (sizeup/intel)
@@ -628,10 +638,12 @@ WRITES = (
                 r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
+    (STILL_OFF, "dispatch"),                                                # "Still offline?" (notices.py)
     (NOTIF_HYD, "app"),                                                     # ... its hydrants: hydrant edits are the app admins'
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
     (PREALERT, "dispatch"),                                                 # a phone pre-alert that is nothing
+    (AIRPORT_AIRCRAFT, "dispatch"),
     (AIRPORT_ALERT, "dispatch"),                                            # an airport pre-alert: an event, or nothing
     (HINT, "dispatch"),                                                     # a status suggested from the radio (#37)
     (OOS_NOTICE, "dispatch"),                                               # an out-of-service unit back in service
@@ -972,6 +984,9 @@ DOES = (
     (DISPATCH_MODE, lambda m, b, o, c: (f"Dispatch mode: {o.get('label') or _clip(b.get('mode'), 20)}", "")),
     (PREALERT, lambda m, b, o, c: (f"Dismissed the phone pre-alert of {_prealert_at(o)}"
                                    + (f": {_clip(b.get('reason'))}" if b.get("reason") else ""), "")),
+    (AIRPORT_AIRCRAFT, lambda m, b, o, c: (
+        f"{'Ruled out an aircraft for' if b.get('reject') else 'Picked the aircraft of'} the airport pre-alert: "
+        f"{_clip(o.get('title'), 80)}", "")),
     (AIRPORT_ALERT, lambda m, b, o, c: (
         f"{'Accepted' if m.group(2) == 'accept' else 'Dismissed'} the airport pre-alert: {_clip(o.get('title'), 80)}"
         + (f" (event {(o.get('incident') or {}).get('number')})" if m.group(2) == "accept" and o.get("incident") else "")
@@ -1001,6 +1016,8 @@ DOES = (
     (HYDRANT, _hydrant),
     (NOTIF_KIND, lambda m, b, o, c: (f"Notification sub-type: {_clip(b.get('kind'), 24) or 'from the rules'}",
                                      _number(c, m.group(1)))),
+    (STILL_OFF, lambda m, b, o, c: (f"Still offline? {'Kept' if b.get('action') == 'keep' else 'Closed'}",
+                                    _number(c, m.group(1)))),
     (NOTIF_HYD, lambda m, b, o, c: (f"Notification hydrants: {_clip(b.get('action'), 12)}"
                                     + (f" ({len(o.get('done') or [])})" if b.get("action") == "apply" else ""),
                                     _number(c, m.group(1)))),
@@ -1222,6 +1239,8 @@ class CadApi:
         h = self.cad.addrs
         f = h.parse_query(q)
         out = h.search(f, csv=csv)
+        if not csv and (where := ((q.get("where") or [""])[0] or "").strip()[:120]):
+            out["notices"] = self.cad.notices.at_address(where)    # what is out at that building (notices.py)
         if who is not None and who.email and (csv or (f["page"] == 0 and h.filtered(f))):
             n = out["total"]
             self.cad.activity.record(who.email, "search", f"GET /api/cad/search{'.csv' if csv else ''}",
@@ -1723,6 +1742,7 @@ class CadApi:
                     out["rig_people"] = True
                 if self.cad.profiles and out["source"] == "access":
                     out["profile"] = True            # the profile menu's "My profile"
+                    out["titles"] = self.cad.settings.my_titles(who.email)        # ... and its line (#1438)
                 if getattr(getattr(self.cad, "responders", None), "consoled", False):   # responder status is on: the page asks for it
                     out["responders"] = True
                     if who is not None and who.email and (me := self.cad.settings.known_person(who.email)):
@@ -1952,6 +1972,9 @@ class CadApi:
             return _json(429, {"error": str(e)})
         except (BuildingAssign, BuildingHides) as e:     # the admin has to say more (the body says what)
             return _json(400, e.body())
+        except NoteConflict as e:              # an item changed since the editor read it; a note's answer says to what
+            note = getattr(e, "note", None)
+            return _json(400, {"error": str(e)} | ({"note": note} if note else {}))
         except BuildingConflict as e:          # a building changed under the editor (#1181): look again
             return _json(409, e.body())
         except CadError as e:
@@ -2042,6 +2065,8 @@ class CadApi:
             return c.incident_channel(int(m.group(1)), body)
         if m := NOTIF_KIND.fullmatch(path):
             return c.notif.set_kind(int(m.group(1)), body)
+        if m := STILL_OFF.fullmatch(path):
+            return c.notices.answer(int(m.group(1)), body)
         if m := NOTIF_HYD.fullmatch(path):
             return c.notif.hydrants_op(int(m.group(1)), body)
         if m := INCIDENT.fullmatch(path):
@@ -2061,6 +2086,8 @@ class CadApi:
             return c.streetview_open(body)
         if m := PREALERT.fullmatch(path):
             return c.prealert_dismiss(int(m.group(1)), body)
+        if m := AIRPORT_AIRCRAFT.fullmatch(path):
+            return c.alert_aircraft.pick(int(m.group(1)), body)
         if m := AIRPORT_ALERT.fullmatch(path):
             return c.airport_alert(int(m.group(1)), m.group(2), body)
         if m := HINT.fullmatch(path):

@@ -48,7 +48,8 @@ GET|POST /auth/v1/..., GET /.well-known/{apple-app-site-association,assetlinks.j
                                 (sizeup/api/v1/auth.py, #558)
 GET  /api/v1/...                the mobile app's versioned API (sizeup/api/v1, spec in api/openapi/v1/, #557): the hub only
                                (409 on the station), errors always {"error": {"code", "message", "retry_after_s"?}}
-PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/); its
+PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/), how
+                               long its alerts took to arrive (alert-times, #1431); its
                                adds to a building's points and documents, an upload read to a file (#1327)
 GET  /healthz                   {"ok": true, version, build, role}: cheap, for the container health check
 GET  /api/session               {"expires_at": unix s | null, "now": unix s}: when the console's Cloudflare Access sign-in
@@ -743,6 +744,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
     if cad is not None and role != "station" and getattr(getattr(cad.cad, "store", None), "path", ":memory:") != ":memory:":
         # the change log (#561): hub.sqlite beside the CAD's database, made on first use while the `stream` flag is on;
         # one line into the CAD (its commits poke the recorder, which does nothing with the flag off)
+        who = v1.reads.responders()
         v1.changes = Feed(ChangeLog(Path(cad.cad.store.path).parent / "hub.sqlite",
                                     gate.fence.ok if gate.fence is not None else None),
                           cad_follow(v1.reads), lambda: v1.switches.allows("stream"),
@@ -750,13 +752,18 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                           alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
                           lists_changed=v1.reads.lists_changed,
                           crew=crew_follow(v1.reads, v1.switches.allows, access_log),
-                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version,
+                          # (radio intel writes without a CAD commit: its rev says so, and on_listed below)
+                          crew_version=lambda: (who.responders.version() if who is not None else 0, v1.reads.prealerts.rev()),
                           # (an acknowledgement moves a call's rev with no CAD commit)
                           version=None if who is None else
                           lambda: (cad.cad.store.state_rev, who.responders.ack_rev))
         if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
             who.responders.on_change = v1.changes.poke
             who.responders.on_area = v1.changes.area_changed
+            if who.manning is not None:
+                who.manning.on_change = v1.changes.manning_changed
+        if (events := getattr(getattr(cad.cad, "intel", None), "events", None)) is not None:
+            events.on_listed = v1.changes.crew_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid

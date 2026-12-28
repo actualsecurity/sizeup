@@ -148,7 +148,7 @@ def candidates(cfg: dict, incs: list[dict], units: list[dict], lists) -> list[di
         if st == "pending" and not inc.get("notice") and R["pending"]["on"] \
                 and not any(not a.get("cleared_at") for a in inc.get("assignments") or ()):
             add("pending", pending_since(inc), iid, num)
-        if st == "queued" and R["queued"]["on"]:
+        if st == "queued" and R["queued"]["on"] and not inc.get("county_closed"):
             add("queued", inc["created_at"], iid, num)
         if st in ("pending", "active") and inc.get("until_at") and R["until"]["on"]:
             add("until", inc["until_at"], iid, num)
@@ -192,7 +192,11 @@ class Reminders:
         cfg = cfg or self.cfg()
         snz = self._snoozes()
         out = []
+        notices = getattr(self.cad, "notices", None)      # one kept up (notices.py) waits in the queue for hours: no nag
+        held = notices.up() if notices is not None else {}
         for c in candidates(cfg, incs, units, self.cad.lists):
+            if c["kind"] == "queued" and c["iid"] in held:
+                continue
             due = c["since"] + c["after"]
             s = snz.get(c["key"])
             it = {"key": c["key"], "kind": c["kind"], "iid": c["iid"], "unit": c["unit"], "status": c["status"],

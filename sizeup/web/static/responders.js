@@ -18,21 +18,9 @@ const Responding = (() => {
     return inc && !isOpen(inc) ? inc.id : null;
   }
   const callOf = (id) => (on() && data ? data.calls[String(id)] || null : null);
-  const nameOfPerson = (p) => p.name || p.callsign || "Unnamed";
   const statusText = (x) => x.status === "not_coming" ? "Not coming"
     : x.status === "arrived" ? (x.to === "station" ? "At station" : x.to === "scene" ? "On scene" : "Arrived")
       : x.to === "station" ? "To station" : "To scene";
-  // rank and qualifications (#1342), only where the hub sends them (profiles on): its order, the app's too
-  const titlesOf = (p) => [p.rank, ...(p.quals || [])].filter(Boolean);
-  const fullOf = (p) => [titlesOf(p).map((t) => t.name).join(" · "), p.company && p.company.name].filter(Boolean);
-  function titles(p) {                       // the short forms after the name; null: none
-    const list = titlesOf(p);
-    if (!list.length) return null;
-    const n = el("span", "who-titles dim");
-    list.forEach((t, i) => n.append(i ? " · " : "", el("span", "who-title", t.short)));   // wraps between titles
-    n.title = fullOf(p).join("\n");
-    return n;
-  }
   const countText = (c) => COUNTS.filter(([k]) => c[k]).map(([k, label]) => `${label} ${c[k]}`);
 
   // ---- the queue card ----
@@ -50,11 +38,8 @@ const Responding = (() => {
   function row(x) {
     const li = el("li", "resp-row" + (x.status === "not_coming" ? " no" : ""));
     const who = el("span", "resp-who");
-    who.append(el("b", "", nameOfPerson(x)));
-    if (x.name && x.callsign) who.append(el("span", "dim", ` ${x.callsign}`));
-    const t = titles(x);
-    if (t) who.append(" ", t);
-    if (fullOf(x).length) who.title = [nameOfPerson(x), ...fullOf(x)].join("\n");
+    who.append(...Who.spaced(Who.nodes(x, { tag: "b" })));       // (rank and quals only where the hub sends them)
+    if (Who.hover(x).length) who.title = [Who.text(x), ...Who.hover(x)].join("\n");
     const st = el("span", `chip resp-st ${x.status}`, statusText(x));
     st.title = `Answered ${fmtTime(x.at)}`;
     li.append(who, st);
@@ -71,7 +56,7 @@ const Responding = (() => {
     const none = !c && on() && !!data && !stale && !!inc && isOpen(inc) && !inc.notice;
     show(box, !!c || none);
     if (!c && !none) { box._sig = ""; return; }
-    const s = JSON.stringify([inc.id, c, stale, c && c.items.map((x) => [fmtTime(x.at), fmtTime(x.eta_at)])]);
+    const s = JSON.stringify([inc.id, c, stale, Who.sig(), c && c.items.map((x) => [fmtTime(x.at), fmtTime(x.eta_at)])]);
     if (box._sig === s) return;
     box._sig = s;
     setText($("#d-resp-counts"), c ? countText(c.counts).join(" · ") : "");
@@ -92,7 +77,7 @@ const Responding = (() => {
       : inc ? [inc].filter((x) => callOf(x.id) || (!stale && isOpen(x) && !x.notice))
         : cad.state.incidents.filter((x) => isOpen(x) && callOf(x.id));
     show(box, calls.length > 0);
-    const s = JSON.stringify([!!inc, stale, calls.map((x) => {
+    const s = JSON.stringify([!!inc, stale, Who.sig(), calls.map((x) => {
       const c = callOf(x.id);
       return [x.id, inc ? "" : [incTitle(x), locText(x)], c, c && c.items.map((i) => [fmtTime(i.at), fmtTime(i.eta_at)])];
     })]);
@@ -119,16 +104,17 @@ const Responding = (() => {
     show($("#duty-stale"), stale);
     const list = $("#duty-list");
     show(list, open);
-    const s = JSON.stringify([items.map((d) => [d, fmtTime(d.until)])]);
+    const s = JSON.stringify([Who.sig(), items.map((d) => [d, fmtTime(d.until)])]);
     if (list._sig === s) return;
     list._sig = s;
     if (!items.length) return void list.replaceChildren(el("li", "empty", "None"));
     list.replaceChildren(...items.map((d) => {
-      const t = titles(d);
+      const t = Who.titles(d), w = Who.parts(d);
       const li = el("li", "duty-row" + (t ? " titled" : ""));
-      const who = el("span", "duty-who", nameOfPerson(d));
-      who.title = [[nameOfPerson(d), d.name && d.callsign, `on since ${fmtTime(d.since)}`].filter(Boolean).join(" · "),
-        ...fullOf(d)].join("\n");
+      const who = el("span", "duty-who");
+      who.append(...Who.spaced(Who.nodes(d, { callsign: false, titled: false })));      // (the callsign: on hover)
+      who.title = [[w.name, w.unit, w.callsign, `on since ${fmtTime(d.since)}`].filter(Boolean).join(" · "),
+        ...Who.hover(d)].join("\n");
       const at = el("span", "duty-at dim", d.place || "");
       at.title = d.place || "";
       const end = el("span", "duty-end", d.until === null ? "" : `to ${fmtTime(d.until)}`);
@@ -143,8 +129,43 @@ const Responding = (() => {
     duty();
   }
 
+  // ---- which rigs are manned (#1441): the hub's `manning`, drawn and never worked out here ----
+  const MAN = { manned: "Manned", coming: "Driver coming", could_be: "Could be manned", crew_coming: "Crew coming" };
+  const manning = (id) => {                  // nothing when not known, off, or the answer is old
+    const m = on() && data && !stale && data.manning && data.manning[String(id)];
+    return m && MAN[m.state] ? m : null;
+  };
+  const manSig = (id) => {
+    const m = manning(id);
+    return m ? JSON.stringify([m, Who.sig(), (m.coming || []).map((c) => fmtTime(c.eta_at))]) : "";
+  };
+  // who and how many: [[words, what they are]]
+  function manWho(m) {
+    const driver = (p, eta) => [Who.text(p, { callsign: false }), eta ? `Driver · ETA ${fmtTime(eta)}` : "Driver"];
+    return [...(m.by || []).map((p) => driver(p)), ...(m.coming || []).map((c) => driver(c.person, c.eta_at)),
+      ...[[m.crew, m.crew === 1 ? "other on duty" : "others on duty"], [m.crew_coming, "crew coming"],
+        [m.area, m.area === 1 ? "driver in the area" : "drivers in the area"]]            // (the hub counts only drivers)
+        .filter(([n]) => n).map(([n, what]) => [`${n} ${what}`])];
+  }
+  // beside the unit's status (cad.css): a mark, a shape a state, then its words (where they fit); who on a click
+  function mark(u) {
+    const m = manning(u.id);
+    if (!m) return null;
+    const word = MAN[m.state];
+    const b = UI.menu.button(`${u.name}: ${word}`, () => [{ info: true, label: word },
+      ...manWho(m).map(([label, hint]) => ({ info: true, label, hint }))],
+      { key: `man:${u.id}`, cls: "u-man", face: el("span", "u-man-word", word) });
+    b.classList.remove("icon", "sm");
+    b.dataset.state = m.state;
+    b.title = [word, ...manWho(m).map((x) => x.filter(Boolean).join(" · "))].join("\n");
+    const slot = el("span", "u-man-slot");      // the room it has: the button stays as small as what it says
+    slot.dataset.state = m.state;
+    slot.append(b);
+    return slot;
+  }
+
   function draw() {
-    if (cad.state) renderQueue();
+    if (cad.state) { renderQueue(); renderUnits(); }
     card();
     coming();
     duty();
@@ -215,6 +236,6 @@ const Responding = (() => {
     document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   }
 
-  return { sig, line };
+  return { sig, line, mark, manSig };
 })();
 window.Responding = Responding;

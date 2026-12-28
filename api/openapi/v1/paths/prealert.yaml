@@ -1,0 +1,53 @@
+get:
+  operationId: getPrealert
+  summary: One pre-alert
+  description: >
+    A pre-alert of the snapshot's list, or an older one the hub still has, with what was heard and seen (#1461). A
+    screen that shows one reads it again with `If-None-Match` every 5 s while `radio_open` is true, and on a `prealert`
+    change: its radio is not announced on the stream. Needs a signed-in device, the `reads` feature and the least role (`read`); a radio
+    intel one, a person who may have the app's `radio` alerts.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: >
+        The pre-alert's id, which is its alert's. An ADS-B emergency's alert has its alarm's (aircraft:squawk-7): that is
+        answered too while the pre-alert is listed, with the pre-alert's own `id`. So is the id of one that is not listed
+        because the same event is, with the `id` of the one listed.
+      schema: {type: string, pattern: "^(aircraft:(squawk-)?|radio:)[0-9]{1,12}$"}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The pre-alert.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PrealertDetail.yaml
+          example:
+            $ref: ../examples/PrealertDetail.yaml
+    "304":
+      description: Not modified (the `If-None-Match` rev is current). No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "401":
+      description: Not signed in.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: No such pre-alert, or not one this person may see (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: An error.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

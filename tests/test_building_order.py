@@ -1,7 +1,5 @@
 """A building's information in one order, on its page in Search and on a call (#1478). Invented names. facts() (#1480) and
-at_place() (#1466) are stand-ins here, in their shapes."""
-
-from types import SimpleNamespace
+at_place() (#1466) answer fixed things here, in their shapes."""
 
 import pytest
 
@@ -31,9 +29,8 @@ def full(tmp_path, monkeypatch):
         cad.preplan_docs.upload({"kind": kind, "title": title, "where": ADDRESS, "operator": "JD"}, png())
     cad.create({"type": "STRU", "address": ADDRESS, "lat": lat_of(104), "lon": LON, "operator": "JD"})
     s.call = cad.create({"type": "STRU", "address": ADDRESS, "lat": lat_of(104), "lon": LON, "operator": "JD"})
-    monkeypatch.setattr(cad.own_buildings, "facts", lambda row: dict(OWN) if row["bldg_key"] else None, raising=False)
-    monkeypatch.setattr(cad, "notices", SimpleNamespace(at_place=lambda row: [dict(NOTICE)] if row["bldg_key"] else []),
-                        raising=False)
+    monkeypatch.setattr(cad.own_buildings, "facts", lambda row: dict(OWN) if row["bldg_key"] else None)
+    monkeypatch.setattr(cad.notices, "at_place", lambda row: [dict(NOTICE)] if row["bldg_key"] else [])
     # filed under another of the building's addresses ("sizeup mobile"'s field, put in by hand)
     for part, name in ((cad.preplan, "Front left"), (cad.preplan_docs, "Floor one"), (cad.premise, "Ring the side bell")):
         def shown(*args, _was=part.shown, _name=name):
@@ -68,6 +65,7 @@ def test_the_buildings_page_has_everything_in_one_order(browser, full):
         assert "At 106 Example Ave" in texts(pg, sec), sec
     assert "Sample Hall" in texts(pg, "#si-building") and "Standpipe in the rear" in texts(pg, "#si-building")
     assert "Alarm offline until 18:00" in texts(pg, "#si-notices")
+    assert pg.locator("#si-notices.nf-places button.nf-place").count() == 1      # (as a call and a calls search draw it)
     assert pg.errors == []
     shot(pg, "70-site-information")
 
@@ -91,9 +89,12 @@ def test_a_call_shows_the_same(browser, full):
     shot(pg, "71-call")
 
 
-def test_without_those_parts_the_page_still_answers(browser, full, monkeypatch):
-    monkeypatch.delattr(full.cad.own_buildings, "facts")
-    monkeypatch.delattr(full.cad, "notices")
+def test_when_those_parts_fail_the_page_still_answers(browser, full, monkeypatch):
+    def broken(row):
+        raise RuntimeError("not read")
+
+    monkeypatch.setattr(full.cad.own_buildings, "facts", broken)
+    monkeypatch.setattr(full.cad.notices, "at_place", broken)
     pg = open_page(browser, full, who=VIEWER | {"role": "viewer", "may": "viewer"})
     pg.goto(full.url + "/cad#search?where=100+Example+Ave&tab=site")
     pg.wait_for_selector("#si-building .be-facts")
@@ -149,3 +150,104 @@ def test_a_high_point_is_the_same_red_row_as_a_high_note(browser, full, width):
         assert looks(pg, "#d-premise" if where == "call" else "#si-haz-rows", "Roof tank")[0] == "none", where
         shot(pg, f"73-high-{where}-{width}")
     assert pg.errors == []
+
+
+# another address's (#1491): after the address's own, "At <address>", never red -----------------------------------------
+
+THERE = "At 106 Example Ave"
+THEIRS = ["Gas meter outside", "Side key box", "Old oil tank"]
+
+
+@pytest.fixture
+def next_door(full, monkeypatch):
+    cad = full.cad
+    cad.premise.create({"where": ADDRESS, "category": "hazard", "text": THEIRS[0], "priority": 1, "operator": "JD"})
+    for kind, label, priority in (("knox_box", THEIRS[1], 1), ("hazard", THEIRS[2], 1)):
+        cad.preplan.create({"where": ADDRESS, "kind": kind, "label": label, "priority": priority, "lat": lat_of(104), "lon": LON,
+                            "operator": "JD"})
+    for part in (cad.premise, cad.preplan):
+        def shown(*args, _was=part.shown):
+            out = _was(*args)
+            if out.get("label") in THEIRS or out.get("text") in THEIRS:
+                out["at_address"] = "106 Example Ave"
+            return out
+        monkeypatch.setattr(part, "shown", shown)
+    return full
+
+
+def red(pg, sel, text):
+    return pg.locator(f"{sel} >> text={text}").first.evaluate(
+        "(e) => e.closest('.pn, .pp-row').matches('.p1, .high')")
+
+
+@pytest.mark.parametrize("width", [1400, 390])
+def test_another_addresss_come_after_and_are_never_red(browser, next_door, width):
+    pg = open_page(browser, next_door, width=width, height=1500 if width > 600 else 780)
+    pg.goto(next_door.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").last.click()
+    for text in THEIRS[::2]:
+        pg.wait_for_selector(f"#d-card >> text={text}")
+    pg.wait_for_timeout(500)
+    more = pg.locator("#d-premise button >> text=/more note/")
+    if more.count():
+        more.click()
+    block = texts(pg, "#d-premise")
+    own = max(block.index(t) for t in ("Hole in the rear floor", "Rear key box", "Roof tank"))
+    assert own < block.index(THEIRS[0]) and own < block.index(THEIRS[2]), block
+    assert not red(pg, "#d-premise", THEIRS[0]) and not red(pg, "#d-premise", THEIRS[2]) and not red(pg, "#d-preplan", THEIRS[1])
+    points = texts(pg, "#d-preplan")
+    assert THEIRS[1] in points and THERE in points and "nearby" not in points
+    spilled = pg.eval_on_selector_all("#d-premise .pp-go, #d-preplan .pp-go",       # ("on the map" under "At ...")
+                                      "(els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.innerText)")
+    assert spilled == []
+    shot(pg, f"74-next-door-call-{width}")
+
+    pg.goto(next_door.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+    pg.wait_for_selector(f"#si-haz-after >> text={THEIRS[2]}")
+    pg.wait_for_selector(f"#si-note-rows >> text={THEIRS[0]}")
+    critical = texts(pg, "#si-crit")
+    assert not any(t in critical for t in THEIRS), critical
+    pg.wait_for_selector("#si-haz-rows >> text=Roof tank")
+    notes = texts(pg, "#si-notes-sec")
+    assert notes.index("Roof tank") < notes.index("Ring the side bell") and notes.index("Roof tank") < notes.index(THEIRS[0])
+    assert notes.index(THEIRS[0]) < notes.index(THEIRS[2])
+    assert not red(pg, "#si-note-rows", THEIRS[0]) and not red(pg, "#si-haz-after", THEIRS[2])
+    assert not red(pg, "#sv-pp-rows", THEIRS[1]) and pg.errors == []
+    shot(pg, f"75-next-door-page-{width}")
+
+
+# an edit of a note says which version it saw (#1486) -------------------------------------------------------------------
+
+def note_of(cad, text):
+    return dict(cad.store.one("SELECT * FROM premise_notes WHERE text = ?", (text,)))
+
+
+def test_a_note_changed_meanwhile_is_not_written_over(browser, full):
+    cad = full.cad
+    pg = open_page(browser, full)
+    pg.goto(full.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+    row = pg.locator("#si-note-rows .si-row", has_text="Ring the side bell")
+    row.locator("[aria-haspopup]").click()
+    pg.click("[role=menuitem] >> text=Edit")
+    pg.fill("#si-note-form textarea", "Ring the front bell")
+    nid = note_of(cad, "Ring the side bell")["id"]
+    cad.premise.edit(nid, {"text": "Bell is broken, knock", "priority": 3, "operator": "Sam Sample <sam@example.org>"})
+    pg.click("#si-note-form button[type=submit]")
+    pg.wait_for_selector("#si-note-form .pn-theirs", state="visible")
+    said = texts(pg, "#si-note-form .pn-theirs")
+    assert "Changed by Sam Sample" in said and "Bell is broken, knock" in said
+    assert pg.input_value("#si-note-form textarea") == "Ring the front bell"
+    assert pg.input_value("#si-note-form select[aria-label=Priority]") == "3"       # (not touched here: theirs)
+    assert note_of(cad, "Bell is broken, knock")["id"] == nid
+    shot(pg, "76-note-conflict")
+    pg.click("#si-note-form button[type=submit]")                                    # seen: saved over it
+    pg.wait_for_selector("#si-note-form form", state="detached")
+    saved = note_of(cad, "Ring the front bell")
+    assert saved["id"] == nid and saved["priority"] == 3 and pg.errors == []
+
+
+def test_a_note_at_a_place_with_no_address_is_labelled_by_its_coordinates(full):
+    cad = full.cad
+    got = cad.premise.create({"lat": lat_of(150), "lon": LON, "text": "Gate", "operator": "JD"})["note"]
+    assert got["label"] == f"{lat_of(150):.5f}, {LON:.5f}"

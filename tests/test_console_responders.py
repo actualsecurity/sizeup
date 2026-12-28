@@ -241,6 +241,7 @@ def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
     pg.wait_for_selector("#coming:visible .empty")                   # nobody yet
     pg.wait_for_selector("#duty:visible .empty")
     assert pg.locator(".resp-line").count() == 0
+    site.cad.sources._full_rigs()                                    # its one write for a new call, now and not within 5 s (#1496)
     rev = site.cad.store.rev
     site.answer(a, place="st1", rig=str(uid(site.cad, "E60")), eta_s=300)
     site.duty(place="st1")
@@ -281,7 +282,7 @@ def test_titles_after_the_name_which_stays_whole(browser, site, width):
     pg.wait_for_selector("#duty-list .who-titles")
     full = "Lieutenant · Engine Company Chauffeur · Rescue Company Chauffeur\nExample Engine Co."
     for where in (box, "#duty-list"):
-        assert pg.inner_text(f"{where} .who-titles") == "LT · ECC · RCC"       # Jordan has none
+        assert pg.inner_text(f"{where} .who-titles") == "LT ECC RCC"       # Jordan has none
         assert pg.get_attribute(f"{where} .who-titles", "title") == full
     who = pg.locator("#duty-list .titled .duty-who")
     assert who.inner_text() == LONG and full in who.get_attribute("title")

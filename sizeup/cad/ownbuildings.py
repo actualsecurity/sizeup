@@ -812,6 +812,52 @@ class OwnBuildings:
             out.append((r, refs, keys))
         return out
 
+    # -- what we say about the building at a place ----------------------------------------------------------------------
+
+    def facts(self, row) -> dict | None:
+        """What the department recorded about the building at a call or a looked-up place, for every screen that shows a
+        building (the app's two size-ups through sizeup/cad/surroundings.py; a console page may call it the same way).
+
+        row: a mapping with `bldg_key` (the address key, as stored or as sizeup/cad/lookup.py subject() makes it; "" or
+        None: none), `lat` and `lon` (None: none). Answers None, else
+            name, notes    str, "" when not set (as typed: scrub what goes to a person's screen as other free text is)
+            floors         int or None
+            height_ft      ours, None when we set none (the county's is then the one to show)
+            height_at      when we set it (epoch seconds), None with no height of ours
+            ref            "buildings/own-<id>"
+            outline        ours has an outline (False: provisional)
+            inside         the row's point is in it
+        None: no building of ours is this one, two could be, or nothing is recorded on it (no name, floors, notes or
+        height of ours).
+
+        Which building, as calls, notes and documents have it: the live or provisional one that lists the address (two
+        that do: the one the point is in); with none listing it, the one whose outline the point is in. Never the
+        nearest. Retired, merged, split and released ones never.
+
+        In memory: a look-up by address and one in the spatial grid. No network, no database read (but the snapshot's
+        very first build after a start)."""
+        if not self._any:
+            return None
+        s = self.snap()
+        lat, lon = row["lat"], row["lon"]
+        inside = set()
+        if lat is not None and lon is not None:
+            inside = {own_id(fp.ref) for fp in s.fps.query((lon, lat, lon, lat)) if contains(fp.geometry, lat, lon)}
+        got = [r for r in self._records_at(row["bldg_key"] or "", s) if r["state"] in ("live", "provisional")]
+        if len(got) > 1:
+            got = [r for r in got if r["id"] in inside]
+        elif not got:
+            got = [s.records[i] for i in inside]
+        if len(got) != 1:
+            return None
+        r = got[0]
+        ours = r["height_at"] is not None and r["height_ft"] is not None
+        if not (r["name"] or r["notes"] or r["floors"] is not None or ours):
+            return None
+        return {"name": r["name"], "notes": r["notes"], "floors": r["floors"],
+                "height_ft": r["height_ft"] if ours else None, "height_at": r["height_at"] if ours else None,
+                "ref": own_ref(r["id"]), "outline": r["geometry"] is not None, "inside": r["id"] in inside}
+
     # -- reading (the API) ----------------------------------------------------------------------------------------------
 
     def shown(self, r: dict, s: Snap) -> dict:

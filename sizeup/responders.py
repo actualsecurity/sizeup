@@ -108,6 +108,9 @@ SCHEMA = (
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "PRIMARY KEY (person, unit, incident))",
+    # who came to a rig's firehouse from away on a call, and when (#1482): times alone, never a place
+    "CREATE TABLE IF NOT EXISTS responder_follow_came (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
+    "gone INTEGER NOT NULL, at REAL, noted REAL NOT NULL, PRIMARY KEY (person, unit, incident))",
     # cards that have been one call (the made columns: each incident's created_at, so a reused id is not it)
     "CREATE TABLE IF NOT EXISTS responder_linked (card INTEGER NOT NULL, card_made REAL NOT NULL, call INTEGER NOT NULL, "
     "call_made REAL NOT NULL, PRIMARY KEY (card, card_made, call, call_made))",
@@ -118,6 +121,9 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS responder_sharing_seq (person TEXT NOT NULL, device TEXT NOT NULL, seq INTEGER NOT NULL, "
     "digest TEXT NOT NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
 )
+
+
+HUB = "hub"                       # the "device" of an answer the hub wrote itself (#1401)
 
 
 class ResponderError(Exception):
@@ -421,13 +427,16 @@ class CadPeople:
         self.store, self.cad = store, cad          # cad: for profiles (#1273), where they are on
 
     def active(self) -> dict[str, dict]:
-        """With profiles on, each also has their company, rank and quals, where there is something to say."""
+        """With profiles on, each also has their company, rank, quals and primary unit, where there is something to
+        say."""
         titled = self._titled()
-        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals' if titled else ''} FROM operators "
+        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals, primary_unit, rig_unit' if titled else ''} "
+                            "FROM operators "
                             "WHERE active = 1")
         have = self.cad.settings.profile_lists() if titled else None
+        units = profiles.primary_units(self.cad.store, have["companies"], rows) if titled else {}
         return {str(r["id"]): {"id": str(r["id"]), "name": "" if "@" in r["name"] else r["name"],
-                               "callsign": r["callsign"], **(profiles.person_fields(r, have) if titled else {})}
+                               "callsign": r["callsign"], **(profiles.person_fields(r, have, units.get(r["id"], "")) if titled else {})}
                 for r in rows}
 
     def quals(self) -> list[dict]:
@@ -483,6 +492,15 @@ class CadRigs:
 
     def find(self, rig: str) -> dict | None:
         return next(({"id": str(u["id"]), "name": u["name"]} for u in self.ours() if str(u["id"]) == rig), None)
+
+    def scene(self, cards: set[int]) -> list[dict]:
+        """Those "Responding with the rig" can name (#1401): available, in quarters, or on this call, out or not."""
+        ready = {self.store.lists.status_for("free"), self.store.quarters_status()}
+        out = [{"id": str(u["id"]), "name": u["name"], "title": u["title"] or "", "kind": u["kind"],
+                "spare": u["spare"], "due": bool(set(u["incident_ids"]) & cards), "station": u["station"]}
+               for u in self.ours() if not u["out_of_service"]
+               and (set(u["incident_ids"]) & cards or not u["incident_ids"] and u["status"] in ready)]
+        return sorted(out, key=lambda u: (not u["due"], u["spare"]))
 
     def available(self, cards: set[int]) -> list[dict]:
         """Those still there to be taken: available or in quarters and on no call, or dispatched to this one (cards: its
@@ -543,6 +561,7 @@ class Responders:
         self.on_change: Callable[[], None] | None = None               # an answer or a duty was written
         self.on_area: Callable[[], None] | None = None                 # who is listed as in the area may have changed
         self.auto = auto                # automatic duty (#1275): both `area` and `responders`, asked at every look
+        self.scene = False              # `rig_follow` (#1401): "Responding with the rig", and answers the hub writes
         self.district, self.department = district, department
         self._circles: tuple[list | None, list[dict]] = (None, [])     # (made from, the area circles)
         self._moves = 0                 # moves when automatic duty does (it has no row for version() to see)
@@ -709,6 +728,8 @@ class Responders:
             applied = applied and not (cur is not None and not cur["body"].get("auto")) and not withdrawn()
         elif cur is not None and cur["body"].get("auto"):
             applied = True
+        elif cur is not None and cur["body"].get("by_hub"):       # by hand always replaces what the hub wrote
+            applied = not (last is not None and last > seq and not restarted)
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
@@ -803,6 +824,7 @@ class Responders:
                 "updated_at": row["acted_at"],
                 **({"place": self._place(b["place"])} if b.get("place") else {}),
                 **({"rig": b["rig"]} if b.get("rig") else {}),
+                **({"by_hub": True} if self.scene and b.get("by_hub") else {}),
                 **({"auto": True} if own and b.get("auto") else {})}      # (the person is told, nobody else)
 
     def _getting(self, person: str, place, rig) -> dict:
@@ -828,12 +850,15 @@ class Responders:
             return None
         sites = [{"id": s["id"], "name": s["name"]} for s in self._sites()]
         at = {s["name"]: s["id"] for s in sites}
-        rigs = self.rigs.available({iid, *self.calls.family(iid)[1]})
-        if only is not None:
-            rigs = [r for r in rigs if r["name"] in only]
+        cards = {iid, *self.calls.family(iid)[1]}
+
+        def options(rigs):                                   # of their driver list only, where they have one (#1393)
+            return [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])} for r in rigs
+                    if only is None or r["name"] in only]
+
         return {**({} if only is None else {"from_list": True}), "places": sites,
-                "rigs": [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])}
-                         for r in rigs]}
+                "rigs": options(self.rigs.available(cards)),
+                **({"scene_rigs": options(self.rigs.scene(cards))} if self.scene else {})}
 
     def set_response(self, person: str, device: str, iid: int, body: dict, auto_answers: bool = False) -> dict:
         """PUT /api/v1/me/incidents/{id}/response -> {result, current}. auto_answers: that feature is on; without it
@@ -862,7 +887,8 @@ class Responders:
         getting = {k: body[k] for k in ("place", "rig") if body.get(k) not in (None, "")}
         if not all(isinstance(v, str) for v in getting.values()):
             raise Invalid("place, rig: an id")
-        if getting and (status, to) != ("responding", "station"):
+        with_rig = self.scene and to == "scene" and set(getting) == {"rig"}      # "Responding with the rig"
+        if getting and (status != "responding" or to != "station" and not with_rig):
             raise Invalid("place, rig: only while responding to the station")
         digest = _digest({"status": status, "to": to, "eta_s": eta, **getting, **({"auto": True} if auto else {})})
         who = self._person(person)[person]
@@ -882,8 +908,14 @@ class Responders:
                 goes = cur["body"]["to"]                      # where they were responding to
             if goes == "station" and status == "arrived" and cur is not None and cur["body"]["to"] == "station":
                 has = {k: cur["body"][k] for k in ("place", "rig") if cur["body"].get(k)}      # ... and for what
+            if self.scene and goes == "scene" and status == "arrived" and cur is not None \
+                    and cur["body"]["to"] == "scene" and cur["body"].get("rig"):
+                has = {"rig": cur["body"]["rig"]}                                              # ... and in what
             return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has,
                     **({"auto": True} if auto else {})}
+
+        # read ahead of the transaction: it takes the CAD's lock, and whoever holds that one may be waiting for this
+        no_auto = {aged: self.calls.no_automation(iid, now, aged=aged) for aged in (True, False)} if auto else {}
 
         with self._tx() as db:
             def current():
@@ -895,7 +927,7 @@ class Responders:
                     return
                 # (arriving, after an automation said they were coming: the age was for that first answer)
                 cur = current() if status == "arrived" else None
-                if why := self.calls.no_automation(iid, now, aged=not (cur and cur["body"].get("auto"))):
+                if why := no_auto[not (cur and cur["body"].get("auto"))]:
                     raise AutoRefused(f"no automatic answer for this call: {why}")
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
@@ -946,6 +978,56 @@ class Responders:
         self._changed()
         return {"result": result, "current": self._response(who, cur, call.closed_at or now, True),
                 "last_seq": self._last_seq(person, device)}
+
+    # -- answers the hub writes: the person was in a rig that went to another call (#1401) --------------------------
+
+    def _hub_row(self, db, person: str, iid: int, body: dict) -> None:
+        now = self.clock()
+        seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM responder_changes WHERE person = ? AND device = ?",
+                         (person, HUB)).fetchone()[0]
+        db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
+                   "body) VALUES (?, ?, ?, ?, '', ?, ?, 1, ?)",
+                   (person, HUB, f"call:{iid}", seq, now, now, json.dumps(body)))
+
+    def hub_answer(self, person: str, iid: int, rig: dict) -> None:
+        """Responding to the scene with this rig, unless they have answered this call by hand."""
+        self._leader()
+        self._link(iid)
+        scope = self._call(iid)
+        if not scope.call.open:
+            return
+        with self._tx() as db:
+            cur = self._current(db, person, scope.since, None, scope.cuts, scope.stood)
+            if cur is not None and not cur["body"].get("by_hub") and not cur["body"].get("auto"):
+                return
+            self._hub_row(db, person, iid, {"status": "responding", "to": "scene", "eta_at": None, "rig": rig,
+                                            "by_hub": True})
+        self._changed()
+
+    def hub_leave(self, person: str, iid: int, rig: str, arrived: bool, only_hub: bool = False) -> None:
+        """The answer with this rig on a call they are not going to any more: "arrived" where they got there, else
+        not listed. A closed call, another answer, and with only_hub one of their own, are left as they are."""
+        self._leader()
+        if self.calls.state(iid) is None:
+            return
+        scope = self._call(iid)
+        if not scope.call.open:
+            return
+        with self._tx() as db:
+            cur = self._current(db, person, scope.since, None, scope.cuts, scope.stood)
+            body = cur["body"] if cur else {}
+            if str((body.get("rig") or {}).get("id")) != rig or body["status"] == "arrived" \
+                    or only_hub and not body.get("by_hub"):
+                return
+            if arrived:
+                self._hub_row(db, person, iid, {**body, "status": "arrived", "eta_at": None, "by_hub": True})
+            else:
+                for thing in scope.since:
+                    db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ?",
+                               (person, thing))
+        if not arrived:
+            self._moves += 1                  # (no row is added: version() has to move all the same)
+        self._changed()
 
     def answered(self) -> bool:
         """Has anyone ever answered a call here."""
@@ -1133,6 +1215,15 @@ class Responders:
             return None
         now = next((s["name"] for s in self._sites() if s["id"] == stored["id"]), None)
         return {"id": stored["id"], "name": now or stored["name"]}
+
+    def house_of(self, person: str) -> str | None:
+        """The firehouse their phone's own report has them at now (never anything typed); None: not said. From the copy
+        in memory alone: this is asked under locks the CAD takes, so never a read of the store."""
+        kept = self._cache
+        if self.blob is None or kept is None:
+            return None
+        value = self._value(self._sharing(person), kept[0]["people"].get(person))
+        return value.get("house") if value else None
 
     def _auto_of(self, person: str) -> dict | None:
         """Their automatic duty as of now, from the copy in memory (no store call). It stands only while automatic duty

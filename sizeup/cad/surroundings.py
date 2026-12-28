@@ -155,6 +155,26 @@ class Surroundings:
     # -- the building -----------------------------------------------------------------------------------------------
 
     def building(self, inc: dict) -> dict | None:
+        """The county's records of the building at the map point, with the department's own (OwnBuildings.facts: name,
+        floors, notes, our height) over them. Ours stand alone where the county has nothing or is not loaded yet."""
+        ours = self._ours(inc)
+        try:
+            county = self._county(inc)
+        except Loading:
+            if ours is None:
+                raise
+            county = None
+        return county if ours is None else _with_ours(county, ours)
+
+    def _ours(self, inc: dict) -> dict | None:
+        """Read on every ask, never kept with the county's part: an edit shows at once."""
+        own, row = self._cad.own_buildings, inc
+        # a call just made or moved: its key as it will be stored, as history() reads it; nothing is written
+        if inc.get("id") is not None and self._cad.store.one("SELECT 1 FROM addr_queue WHERE id = ?", (inc["id"],)):
+            row = {**inc, **self._cad.addrs._key_now(inc)}
+        return own.facts({k: row.get(k) for k in ("bldg_key", "lat", "lon")})
+
+    def _county(self, inc: dict) -> dict | None:
         lat, lon, gis = inc.get("lat"), inc.get("lon"), self._cad.gis
         if lat is None or lon is None or not _loaded(gis, preplan.LAYER):
             return None
@@ -184,7 +204,7 @@ class Surroundings:
         year, area = said("YR_BLT", _number), said("SQFT_LIVING", _number)
         one_unit = len(lots) > 1 or any(_text(pr.get("LOC_UNIT")) or ONE_UNIT.search(_text(pr.get("PARCEL_ADDR"))) for pr in lots)
         # named one by one: the roll's owner fields are never read here
-        return {"at_point": inside, "height_ft": height,
+        return {"ref": fp["ref"], "at_point": inside, "height_ft": height,
                 "height_as_of": (_day(measured.get("PHOTO_DATE")) or gis.layers[preplan.LAYER].asof) if height else "",
                 "year_built": int(year) if year and YEARS[0] <= year <= YEARS[1] else None,
                 "living_area_sqft": round(area) if area and not one_unit else None,
@@ -198,6 +218,24 @@ class Surroundings:
         """AddressHistory.past: {total, recent, year, false_alarms}. A row with no created_at is a place looked up with
         no call (sizeup/cad/lookup.py): every call there."""
         return self._cad.addrs.past(inc, before=inc.get("created_at") is not None)
+
+
+# the county's part where it has nothing to say: every field not known
+NO_COUNTY = {"at_point": False, "height_ft": None, "height_as_of": "", "year_built": None, "living_area_sqft": None,
+             "style": "", "use_code": "", "heat": "", "fuel": "", "record_as_of": ""}
+
+
+def _with_ours(county: dict | None, ours: dict) -> dict:
+    """The county's part with our building's facts. The county's is left out when it is of another building than ours:
+    one that is only the nearest, or one beside ours that the point landed in (our outline says which is ours)."""
+    if county is not None and county["ref"] != ours["ref"] and (ours["outline"] or not county["at_point"]):
+        county = None
+    out = dict(county or NO_COUNTY, name=ours["name"], floors=ours["floors"], notes=ours["notes"])
+    if county is None:
+        out["at_point"] = ours["inside"]
+    if ours["height_ft"] is not None:
+        out.update(height_ft=ours["height_ft"], height_as_of=_day(ours["height_at"] * 1000))
+    return out
 
 
 def _number(v) -> float | None:

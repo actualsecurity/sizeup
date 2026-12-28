@@ -143,6 +143,10 @@ FULL_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS full_rigs_gone AFTER DELETE ON ass
 # rig firm (Store._firm) and by the person's own word that they are in it. The row stays after the unit is released.
 APP_SCHEMA = ("CREATE TABLE IF NOT EXISTS app_units (assignment_id INTEGER PRIMARY KEY, person TEXT NOT NULL, "
               "seq INTEGER NOT NULL, added_at REAL NOT NULL, confirmed_at REAL)")
+# (a full department rig one person's word made firm: assumed again if that word is taken back before anyone else's)
+FIRMED_SCHEMA = "CREATE TABLE IF NOT EXISTS app_firmed (assignment_id INTEGER PRIMARY KEY, prev TEXT NOT NULL)"
+FIRMED_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_firmed_gone AFTER DELETE ON assignments BEGIN "
+                  "DELETE FROM app_firmed WHERE assignment_id = old.id; END")
 APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assignments BEGIN "
                "DELETE FROM app_units WHERE assignment_id = old.id; END")
 
@@ -317,6 +321,9 @@ CREATE TABLE IF NOT EXISTS radio_traffic (
   dispatcher INTEGER NOT NULL DEFAULT 0,
   text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
   id_note TEXT NOT NULL DEFAULT '',     -- an analog key-up with no radio ID: none | undecoded | weak (#163)
+  id_says TEXT NOT NULL DEFAULT '',     -- 60 Control's words under a rig's ID (#1484): the rig the ID says
+  voice TEXT NOT NULL DEFAULT '',       -- console or unsure (consolevoice.py), '' the radio's own
+  id_talker TEXT NOT NULL DEFAULT '',   -- such a row's talker as sent
   emergency INTEGER NOT NULL DEFAULT 0, -- the radio's emergency button (P25 call JSON, MDC-1200, FleetSync: #128)
   evidence TEXT NOT NULL DEFAULT '',    -- an emergency's raw P25 call record (trunk-recorder's JSON, JSON), for audit
   kept TEXT NOT NULL DEFAULT '',        -- why it was kept on a talkgroup switched off: emergency (the window, #128)
@@ -381,7 +388,8 @@ CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   rank TEXT NOT NULL DEFAULT '',
   quals TEXT NOT NULL DEFAULT '',            -- comma-joined
   app_role TEXT NOT NULL DEFAULT '',         -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
-  rigs TEXT NOT NULL DEFAULT ''              -- the rigs they drive (#1393, driverlists.py): board codes, comma-joined
+  rigs TEXT NOT NULL DEFAULT '',             -- the rigs they drive (#1393, driverlists.py): board codes, comma-joined
+  primary_unit TEXT NOT NULL DEFAULT ''      -- the unit shown with their name (#1438, profiles.py): a board code
 );
 """
 
@@ -586,6 +594,8 @@ class Store:
         # what else keeps a non-emergency event open past its Until (sizeup/cad/notif.py: hydrants out of service linked
         # to a notification): fn(db, iid) -> "2 hydrants OOS" | '' (in the caller's transaction); None: nothing
         self.holds = None
+        self.county_held = None      # (iid) -> the county's close left this notice up until its time (automode)
+        self.clock_keeps = None      # (iid) -> this one's Until closes nothing: the county's words on a PCFD call (notices)
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
         # state_rev: what the console's state is built from (Cad.state): it moves with rev (and with every `rev += 1`
@@ -656,6 +666,8 @@ class Store:
         self.db.execute(FULL_TRIGGER)
         self.db.execute(APP_SCHEMA)                       # units only the app has put on (chiefcars.py)
         self.db.execute(APP_TRIGGER)
+        self.db.execute(FIRMED_SCHEMA)
+        self.db.execute(FIRMED_TRIGGER)
         self.db.execute(FULL_INDEX)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
@@ -722,6 +734,9 @@ class Store:
             self.db.execute("CREATE INDEX IF NOT EXISTS radio_traffic_channel_tg_start ON radio_traffic(channel, talkgroup, start)")
         if tcols and "id_note" not in tcols:              # why an FG1 key-up has no radio ID (#163), 2026-10-14
             self.db.execute("ALTER TABLE radio_traffic ADD COLUMN id_note TEXT NOT NULL DEFAULT ''")
+        for col in ("id_says", "voice", "id_talker"):     # 60 Control's words under a rig's ID (#1484), 2026-12-27
+            if tcols and col not in tcols:
+                self.db.execute(f"ALTER TABLE radio_traffic ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if tcols and "emergency" not in tcols:            # the emergency button on the row itself, 2026-10-14
             self.db.execute("ALTER TABLE radio_traffic ADD COLUMN emergency INTEGER NOT NULL DEFAULT 0")
             # rows logged before it was kept: from their alarms (not in self.migrated: that refills run cards)
@@ -808,7 +823,8 @@ class Store:
                           ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
-        for col in ("company", "rank", "quals", "app_role", "rigs"):   # profiles (#1273), driver lists (#1393): old rows ''
+        for col in ("company", "rank", "quals", "app_role", "rigs",
+                    "primary_unit"):  # profiles (#1273), driver lists (#1393), the unit shown (#1438): old rows ''
             if col not in cols:
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")
@@ -1362,6 +1378,42 @@ class Store:
         except sqlite3.Error as e:
             self.log(f"CAD: full department: {type(e).__name__}")
         self._app_confirm(db, aid, now)
+
+    def app_firm(self, aid: int, person: str, seq: int) -> bool:
+        """An assumed rig made firm on the word of one person in it: marked as only the app's word, as one it put on
+        (app_units). False: it is not assumed, nothing written."""
+        now = self.clock()
+        with self.tx() as db:
+            r = db.execute("SELECT u.status FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.id = ? AND "
+                           f"a.cleared_at IS NULL AND {assumed('a')}", (aid,)).fetchone()
+            if r is None:
+                return False
+            self._firm(db, aid, now)
+            db.execute("INSERT OR REPLACE INTO app_units (assignment_id, person, seq, added_at) VALUES (?, ?, ?, ?)",
+                       (aid, person, seq, now))
+            db.execute("INSERT OR REPLACE INTO app_firmed (assignment_id, prev) VALUES (?, ?)", (aid, r["status"]))
+        return True
+
+    def app_unfirm(self, aid: int, operator: str, why: str) -> bool | None:
+        """That word is taken back: assumed again, with the status it had. None: not one the app made firm; False:
+        something else has since said it is there, and it stays."""
+        now = self.clock()
+        if self.one("SELECT 1 AS x FROM app_firmed WHERE assignment_id = ?", (aid,)) is None:
+            return None
+        with self.tx() as db:
+            r = db.execute("SELECT a.incident_id AS iid, a.unit_id AS uid, u.name, u.status, f.prev FROM assignments a "
+                           "JOIN units u ON u.id = a.unit_id JOIN app_firmed f ON f.assignment_id = a.id WHERE a.id = ? "
+                           f"AND a.cleared_at IS NULL AND {app_only('a')}", (aid,)).fetchone()
+            if r is None:
+                return False
+            db.execute("UPDATE full_rigs SET firm_at = NULL WHERE assignment_id = ?", (aid,))
+            db.execute("DELETE FROM app_units WHERE assignment_id = ?", (aid,))
+            db.execute("DELETE FROM app_firmed WHERE assignment_id = ?", (aid,))
+            if r["status"] != r["prev"]:
+                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["prev"], now, r["uid"]))
+                self._history(db, r["uid"], r["status"], r["prev"], r["iid"], operator, now)
+            self._event(db, r["iid"], "status", f"{r['name']} not confirmed on this call. {why}", operator, r["uid"], now)
+        return True
 
     def _app_confirm(self, db, aid: int, now: float) -> None:
         """Something other than the app says this unit is on the call: no longer app-only (never cleared again)."""
@@ -2165,15 +2217,17 @@ class Store:
             self.close_in(db, iid, disposition, operator, now)
         return self.incident(iid)
 
-    def close_in(self, db, iid: int, disposition: str, operator: str, now: float, into: int | None = None) -> None:
+    def close_in(self, db, iid: int, disposition: str, operator: str, now: float, into: int | None = None,
+                 why: str = "", also: list | tuple = ()) -> None:
         """close() in the caller's transaction (sizeup/cad/sources.py _merge: a duplicate closed with the move of its
-        units, one transaction); the caller has checked the status and the disposition."""
-        names = ", ".join(self._release_all(db, iid, operator, now))
+        units, one transaction); the caller has checked the status and the disposition. why: the line's words in place
+        of "Event closed: <disposition>"; also: units that came off just before, named on it with the rest."""
+        names = ", ".join(dict.fromkeys([*also, *self._release_all(db, iid, operator, now)]))
         db.execute("UPDATE incidents SET status = 'closed', closed_at = ?, disposition = ? WHERE id = ?",
                    (now, disposition, iid))
         if into is not None:
             self._merged(db, iid, into, now)
-        self._event(db, iid, "closed", f"Event closed: {self.lists.name('dispositions', disposition)}"
+        self._event(db, iid, "closed", (why or f"Event closed: {self.lists.name('dispositions', disposition)}")
                     + (f"; cleared {names}" if names else ""), operator, at=now)
 
     def expire_until(self, now: float | None = None) -> list[dict]:
@@ -2184,8 +2238,8 @@ class Store:
         unit still on the event (anything attached: our rigs, agencies, keyholders) keeps it open (a clock never
         takes a unit off a call): one line "Until 13:37 passed: open while E60 is on it", and it closes on the sweep
         after the last one clears. A call (emergency or not: Until is only a reminder there), one ever worked as a call
-        (was_worked), or a queued page: never. The leader only (may_write): a
-        standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
+        (was_worked; unless the county's close left it up until then: county_held), or a queued page: never. The leader
+        only (may_write): a standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
         already said costs no commit, no rev). The lease lost part way (FencedWrite): what was committed before it
         is returned, the rest left to the next leader.
         -> [{id, number, until_at, closed, units (still on it)}] of what it acted on."""
@@ -2214,7 +2268,9 @@ class Store:
         def due(inc) -> bool:
             return (inc is not None and inc["status"] in ("pending", "active") and not inc["emergency"]
                     and inc["until_at"] is not None and inc["until_at"] <= now
-                    and self.notice(inc["id"]) and not self.was_worked(inc["id"]))      # never a call, or one that was
+                    and self.notice(inc["id"])          # never a call, or one that was, unless the county's close left it up
+                    and (not self.was_worked(inc["id"]) or (self.county_held is not None and self.county_held(inc["id"])))
+                    and not (self.clock_keeps is not None and self.clock_keeps(inc["id"])))
 
         def held_line(inc, on) -> str:
             if on and isinstance(on[-1], tuple):         # what else holds it (self.holds): "2 hydrants OOS"
@@ -2336,7 +2392,8 @@ class Store:
         rule (the full department's set, fulldept.py): {"at": {unit id: its dispatch time}}: assumed, in this same
         write; no line per unit (the caller writes one for the set), and one line on each
         call they are taken from. A rig it may no longer take (_full_may_take) is skipped: nothing written.
-        app (by=APP, with a status): {person, seq, why, ours: assignment ids the app itself took off}. Checked in this
+        app (by=APP, with a status): {person, seq, why, ours: assignment ids the app itself took off, moving?: app-only
+        ones the unit leaves for this call, in this same write}. Checked in this
         same write; refused -> app["said"] is "call_over" | "busy" (app["number"]) | "removed" | "on" (there already).
         Made -> app["aid"]. No time is stamped, and the assignment is marked app-only (app_units)."""
         now = self.clock()
@@ -2371,6 +2428,8 @@ class Store:
                     db.execute(f"UPDATE full_rigs SET off = 'moved' WHERE assignment_id IN (SELECT a.id FROM assignments a "
                                f"WHERE a.id = ? AND {assumed('a')})", (a["id"],))
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
+                    if app is not None:
+                        app.setdefault("cleared", []).append(a["id"])
                     if was is None:
                         self._event(db, a["incident_id"], "status", f"{u['name']} reassigned to another event", operator, uid, now)
                     else:
@@ -2457,7 +2516,9 @@ class Store:
             if u is not None and self.lists.role(u["status"]) == "onscene":
                 app["number"] = ""                               # on location somewhere, on no call: not moved
                 return "busy"
-        elif not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}", (a["id"],)).fetchone():
+        elif not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND ({assumed('a')} OR a.id IN "
+                            f"(SELECT value FROM json_each(?)) AND {app_only('a')})",
+                            (a["id"], json.dumps(app.get("moving") or []))).fetchone():
             app["number"] = a["number"] or f"#{a['incident_id']}"
             return "busy"
         for r in db.execute("SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "

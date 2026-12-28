@@ -315,7 +315,7 @@ window.PreplanDocs = (() => {
   // list drawn again asks nothing. "Busy" is asked again while its row is still looked at; a picture leaves its row only
   // on a final answer
   const PREVIEWS = 3, PREVIEW_TRIES = 30, PREVIEWS_KEPT = 400;
-  const drawn = new Map(), watched = new Set(), waiting = [];
+  const drawn = new Map(), going = new Map(), watched = new Set(), waiting = [];
   let loading = 0;
   const inView = new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
@@ -334,6 +334,7 @@ window.PreplanDocs = (() => {
   }
   function watch(img) {
     if (!img.isConnected) return;               // (the list was drawn again)
+    if (drawn.has(img.dataset.thumb)) { img.src = drawn.get(img.dataset.thumb); return; }
     watched.add(img);
     inView.observe(img);
   }
@@ -343,8 +344,9 @@ window.PreplanDocs = (() => {
       if (!img.isConnected) continue;
       if (drawn.has(url)) { img.src = drawn.get(url); continue; }
       if (!img.getClientRects().length) { watch(img); continue; }      // (left while it waited)
+      if (going.has(url)) { going.get(url).then(() => watch(img)); continue; }   // (asked for already: its answer)
       loading++;
-      fetchPreview(img, url).finally(() => { loading--; pump(); });
+      going.set(url, fetchPreview(img, url).finally(() => { loading--; going.delete(url); pump(); }));
     }
   }
   async function fetchPreview(img, url) {

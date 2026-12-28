@@ -656,8 +656,8 @@ def _mobile(data: dict, role: str) -> dict:
 MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice", "profiles",
                    # (known together, each off and without effect until its own change is in)
                    "around", "documents", "listen", "lookup", "site_info", "auto_answers", "area",
-                   "dispatching", "listen_clips", "response_location", "chief_cars",
-                   "driver_lists")
+                   "dispatching", "listen_clips", "response_location", "rig_follow", "chief_cars",
+                   "driver_lists", "manning", "alert_times", "rig_signs")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -731,6 +731,8 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
         features = set(mobile.get("mobile_features", ()))
         if "incoming_page" in features and not ({"auth", "push"} <= features and prealert_on):
             raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
+        if "alert_times" in features and not {"auth", "push"} <= features:
+            raise ConfigError('mobile.features "alert_times" needs "auth" and "push" there')
         if "area" in features and "auth" not in features:
             raise ConfigError('mobile.features "area" needs "auth" there')
         if "responders" in features and "auth" not in features:
@@ -745,8 +747,14 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             raise ConfigError('mobile.features "rig_choice" needs "responders" there')
         if "response_location" in features and not {"rigs", "rig_choice"} <= features:
             raise ConfigError('mobile.features "response_location" needs "rigs" and "rig_choice" there')
+        if "rig_follow" in features and "response_location" not in features:
+            raise ConfigError('mobile.features "rig_follow" needs "response_location" there')
+        if "rig_signs" in features and "rig_follow" not in features:
+            raise ConfigError('mobile.features "rig_signs" needs "rig_follow" there')
         if "chief_cars" in features and "response_location" not in features:
             raise ConfigError('mobile.features "chief_cars" needs "response_location" there')
+        if "manning" in features and "responders" not in features:
+            raise ConfigError('mobile.features "manning" needs "responders" there')
         if "driver_lists" in features and "rig_choice" not in features:
             raise ConfigError('mobile.features "driver_lists" needs "rig_choice" there')
         if "site_info" in features and "documents" not in features:

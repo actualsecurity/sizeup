@@ -133,8 +133,9 @@ def open_page(browser, site, width=1400, height=900, who=None, **ctx_args):
     pg.errors = []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
     pg.goto(site.url + "/cad")
-    pg.fill("#operator", "Lt. Example") if not who else None
     pg.wait_for_function("typeof cad !== 'undefined' && cad.state && cad.state.incidents")
+    if not who and pg.is_visible("#operator"):      # (with people in Settings > Users a picker takes its place, once the state is in)
+        pg.fill("#operator", "Lt. Example")
     return pg
 
 

@@ -126,7 +126,7 @@ window.SearchView = (() => {
       const [notes, points, docs] = await Promise.all([read("/api/cad/premise", "notes"), read("/api/cad/preplan", "points"),
                                                        read("/api/cad/preplan/docs", "docs")]);
       if (seq !== st.lseq) return;
-      const own = docs.filter((d) => !d.nearby);
+      const own = docs.filter((d) => !d.nearby || d.at_address);      // (in the building: listed on its page)
       const photos = own.filter((d) => d.kind === "photo").length;
       const n = (count, one, many = `${one}s`) => (count ? `${count} ${count === 1 ? one : many}` : "");
       const parts = [n(notes.length, "note"), n(points.length, "pre-plan", "pre-plan"), n(photos, "photo"),
@@ -176,6 +176,14 @@ window.SearchView = (() => {
       + (d.pending && d.pending.keys + d.pending.transcripts > 0 ? " · indexing" : "") : "None");
     $("#sv-count").title = d.pending && d.pending.keys + d.pending.transcripts > 0
       ? `Still indexing older records: ${d.pending.keys} addresses, ${d.pending.transcripts} transcripts` : "";
+    const notices = $("#sv-notices");              // what is out at the address searched (sizeup/cad/notices.py)
+    show(notices, (d.notices || []).length > 0);
+    notices.replaceChildren(...(d.notices || []).map((n) => {
+      const b = el("button", "nf-place", `${n.title} ›`);
+      b.type = "button";
+      b.addEventListener("click", () => openFromRecords(n.incident_id));
+      return b;
+    }));
     const body = $("#sv-rows");
     if (!d.rows.length) body.replaceChildren(row0("No calls", 6));
     else body.replaceChildren(...d.rows.map((r) => {

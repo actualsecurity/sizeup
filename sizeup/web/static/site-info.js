@@ -113,7 +113,7 @@ window.SiteInfo = (() => {
       const d = await api("GET", notesUrl(place));
       if (seq !== S.seq) return;
       const form = { host: $("#si-note-form"), done: refresh };
-      const rows = (critical) => d.notes.filter((n) => (n.priority === 1 && n.active) === critical).map((n) => AddrHistory.noteRow(n, null, form));
+      const rows = (critical) => d.notes.filter((n) => (n.priority === 1 && n.active && !n.at_address) === critical).map((n) => AddrHistory.noteRow(n, null, form));
       $("#si-crit-notes").replaceChildren(...rows(true));
       $("#si-note-rows").replaceChildren(...rows(false));
     } catch (e) {
@@ -133,9 +133,9 @@ window.SiteInfo = (() => {
     }
     if (place !== S.place || seq > S.seq) return;
     $("#si-notices").replaceChildren(...d.notices.map((n) => {
-      const b = el("button", "sm", `${n.title} ›`);
+      const b = el("button", "nf-place", `${n.title} ›`);     // (as a call's page and a calls search draw it)
       b.type = "button";
-      b.title = "Open the notice";
+      b.title = n.why === "street" ? "On this street: open the notice" : "At this address: open the notice";
       b.addEventListener("click", () => openFromRecords(n.incident_id));
       return b;
     }));

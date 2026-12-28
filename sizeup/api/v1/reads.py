@@ -29,14 +29,14 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, documents, listen, paging, rigs
+from . import audio, documents, listen, paging, prealerts, rigs
 from .errors import error
 from .limits import Lookups
 from .paging import BadRequest
 from .rev import rev_of
 from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
                         radio_row, radio_rows,
-                         site_document, size_up, unit, with_rev)
+                         sid, site_document, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
 QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
@@ -109,6 +109,8 @@ class Reads:
         self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
         self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
+        self.prealerts = prealerts.Prealerts(cad, self.clock, self.log)          # pre-alerts (#1461)
+        self._prealert_rows = _Cached(lambda: self.prealerts.build()[0], prealerts.LIST_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     def responders(self):
@@ -142,6 +144,7 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
+        self._cad.notices.decorate(rows)
         self._acknowledged(rows)
         pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
         lists = self._cad.store.lists
@@ -265,11 +268,27 @@ class Reads:
         before it."""
         self._alarms.invalidate()
 
+    def prealerts_changed(self) -> None:
+        """As alarms_changed, for the pre-alerts."""
+        self._prealert_rows.invalidate()
+
+    def _prealerts_all(self) -> prealerts.Listed:
+        return self._prealert_rows.get(self.prealerts.rev())
+
+    def prealert_rows(self, principal) -> list[dict]:
+        """The pre-alerts this person may see (prealerts.py)."""
+        return self.prealerts.rows_for(self._prealerts_all(), lambda: self.standing(principal))
+
     def incidents_all(self):
         return self._incidents.get((self._cad.store.rev, self._ack_rev()))
 
     def units_all(self):
         return self._units.get(self._cad.store.rev)
+
+    def manning(self) -> dict:
+        """unit id -> who there is for it (#1441), from memory; {} where it isn't built."""
+        kept = getattr(self._cad, "manning", None)
+        return {} if kept is None else kept.current()
 
     def alarms_all(self) -> list[dict]:
         return self._alarms.get(self._cad.store.rev)
@@ -312,17 +331,25 @@ class Reads:
 
     # -- the reads ------------------------------------------------------------------------------------------------
 
-    def snapshot(self, headers, mine=None) -> tuple:
-        """mine: the optional parts (`my_rig`, the person's own; `dispatching`), added to the body and to its rev."""
+    def snapshot(self, headers, mine=None, manning=None) -> tuple:
+        """mine: the optional parts (`my_rig` and `prealerts`, the person's own; `dispatching`), added to the body and to
+        its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
+        units, manned = _with_manning(units, manning)
         alarms = self.alarms_all()
         rev = rev_of({"incidents": [i["rev"] for i in incs], "units": [u["rev"] for u in units],
-                      "alarms": [a["rev"] for a in alarms], **(mine or {})})
+                      "alarms": [a["rev"] for a in alarms], **(mine or {}), **({"manning": manned} if manned else {})})
         # epoch: the change log's (#561, PR 5): null until there is one
         body = {"incidents": incs, "units": units, "alarms": alarms, "server_time": self.clock(), "epoch": None,
                 "rev": rev, **(mine or {})}
         return paging.answer(headers, body, rev)
+
+    def prealert(self, raw_id: str, principal, headers) -> tuple:
+        body = self.prealerts.one(raw_id, lambda: self.standing(principal), self._prealerts_all)
+        if body is None:
+            return error(404, "not_found", "no such pre-alert")
+        return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
     def incidents(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query)
@@ -349,6 +376,7 @@ class Reads:
             full = self._cad.store.full(iid)
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
+        self._cad.notices.decorate([full])
         self._acknowledged([full])
         may = self.may(principal)
         _, radio = self._radio_of(iid, principal)
@@ -464,6 +492,7 @@ class Reads:
             where = (building and inc.get("addr_label")) or ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
             self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
         premise = preplan = None
+        keyed = inc is not None
         if inc is None:
             failed += ["premise", "preplan", "history"]
             inc = {"lat": p["lat"], "lon": p["lon"], "address": p["label"], "place_address": p["detail"]}
@@ -474,6 +503,12 @@ class Reads:
             preplan = self._part("preplan", lambda i: self._cad.preplan.for_incident(i, may), inc, failed)
             parts = self._surroundings(self._cad.lookup.surroundings, inc, failed)
         more = {}
+        at_place = getattr(getattr(self._cad, "notices", None), "at_place", None)      # (none: no notices kept up)
+        if at_place is not None:
+            if not keyed:                                   # which building is not known: nor are its notices
+                failed.append("notices")
+            elif got := at_place(inc):                      # (as a call there has them; it never raises)
+                more["place_notices"] = [{**n, "incident_id": sid(n["incident_id"])} for n in got]
         if with_around:                        # the map point and the street are enough for it, keyed or not
             more["around"] = self._part("around", self._cad.lookup.around, inc, failed)
         if with_documents:                     # which building's: not known without its key
@@ -495,7 +530,7 @@ class Reads:
         except Exception as e:  # noqa: BLE001
             self.log(f"api v1: look-up not recorded ({type(e).__name__})")
 
-    def units(self, query: dict, headers) -> tuple:
+    def units(self, query: dict, headers, manning=None) -> tuple:
         limit = paging.limit_of(query, UNITS_DEFAULT, UNITS_MAX)
         after = paging.one(query, "after")
         key = paging.decode(after, "units", (int, int)) if after else None
@@ -503,7 +538,8 @@ class Reads:
         page, more = rows[:limit], len(rows) > limit
         nxt = paging.encode("units", list(page[-1][0])) if more else None
         items = [u for _, u in page]
-        rev = paging.list_rev([u["rev"] for u in items], nxt)
+        items, manned = _with_manning(items, manning)        # (not part of a unit's own rev: the log's stay as they are)
+        rev = paging.list_rev([u["rev"] for u in items] + ([rev_of(manned)] if manned else []), nxt)
         return paging.answer(headers, {"items": items, "next": nxt, "server_time": self.clock(), "rev": rev}, rev)
 
     def alarms(self, headers) -> tuple:
@@ -540,6 +576,22 @@ class Reads:
         except Exception as e:  # noqa: BLE001
             self.log(f"api v1: part of a call: {type(e).__name__}")
             return []
+
+
+def _with_manning(units: list[dict], manning: dict | None) -> tuple[list[dict], dict]:
+    """(the units with their `manning`, what was added by unit id)."""
+    added = {u["id"]: manning[u["id"]] for u in units if u["id"] in manning} if manning else {}
+    return ([{**u, "manning": added[u["id"]]} if u["id"] in added else u for u in units] if added else units), added
+
+
+def _manning(ctx, r) -> dict | None:
+    if not (ctx.features or {}).get("manning"):
+        return None
+    try:
+        return r.manning()
+    except Exception as e:  # noqa: BLE001 - it never costs the units
+        r.log(f"api v1: manning: {type(e).__name__}")
+        return None
 
 
 def _near(text: str, in_area):
@@ -587,8 +639,16 @@ def snapshot(ctx):
                     mine["dispatching"] = said
             except Exception as e:  # noqa: BLE001 - nor does this
                 r.log(f"api v1: dispatching: {type(e).__name__}")
-        return r.snapshot(ctx.headers, mine)
+        try:
+            mine["prealerts"] = r.prealert_rows(ctx.principal)
+        except Exception as e:  # noqa: BLE001 - left out, never an empty list the app would trust
+            r.log(f"api v1: pre-alerts: {type(e).__name__}")
+        return r.snapshot(ctx.headers, mine, _manning(ctx, r))
     return _serve(ctx, read)
+
+
+def prealert(ctx):
+    return _serve(ctx, lambda r: r.prealert(ctx.params["id"], ctx.principal, ctx.headers))
 
 
 def incidents(ctx):
@@ -616,7 +676,7 @@ def place_size_up_of(ctx):
 
 
 def units(ctx):
-    return _serve(ctx, lambda r: r.units(ctx.query, ctx.headers))
+    return _serve(ctx, lambda r: r.units(ctx.query, ctx.headers, _manning(ctx, r)))
 
 
 def alarms(ctx):

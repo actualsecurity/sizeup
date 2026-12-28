@@ -4113,6 +4113,9 @@ class App:
                 aw.tick(self._atc_aircraft(), now)
             except Exception as e:  # noqa: BLE001 - the aircraft layer goes on
                 log(f"airport watch: {type(e).__name__}: {e}")
+        finder = getattr(self.cad, "alert_aircraft", None)
+        if finder is not None:       # a 60 Control alert level's aircraft, found and followed (#1463; never raises)
+            finder.tick(self._atc_aircraft, now)
         r = getattr(self, "atc_refresh", None)
         if r is not None:
             try:

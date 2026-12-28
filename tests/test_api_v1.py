@@ -174,6 +174,26 @@ def test_path_templates_match_one_segment():
     assert v1.respond("GET", "/api/v1/incidents/", "", {})[0] == 404
 
 
+def beside_all_of(node, at=""):
+    """Every schema that adds its own fields beside an `allOf` that joins others (one of `if`s only joins nothing)."""
+    if isinstance(node, dict):
+        joins = [x for x in node.get("allOf") or [] if isinstance(x, dict) and "if" not in x]
+        if joins and "properties" in node:
+            yield at
+        for k, v in node.items():
+            yield from beside_all_of(v, f"{at}/{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from beside_all_of(v, f"{at}/{i}")
+
+
+def test_no_schema_has_fields_of_its_own_beside_an_all_of():
+    """The app's client generator drops them: they go in a part of the `allOf`, as IncidentDetail.yaml has them."""
+    assert list(beside_all_of({"x": {"allOf": [{"$ref": "a"}], "properties": {}}})) == ["/x"]
+    files = sorted(oas.SPEC_DIR.rglob("*.yaml"))
+    assert files and [f"{f.name}{at}" for f in files for at in beside_all_of(oas._load(f))] == []
+
+
 def test_the_package_never_touches_a_database():
     """No startup database writes: nothing in sizeup/api reads or writes a store."""
     for f in PKG.rglob("*.py"):

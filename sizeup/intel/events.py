@@ -69,6 +69,9 @@ BACKFILL_CHUNK = 5000              # intel_events.decided filled in at start: ro
 VOTE_PAIRS = {"useful": ("useful", "noise"), "noise": ("useful", "noise"), "should_push": ("should_push",)}
 AIR_PICK = "aircraft_pick"         # a person's pick of an airport event's aircraft (engine.pick_aircraft): a labelled
                                    # example, never a vote
+# the events people are told of: pushed, or meant to be and not queued (as the app's `radio` alerts, sizeup/push/sources.py).
+# Written as intel_events_told's WHERE is, or that index is not used
+TOLD = "(pushed_at IS NOT NULL OR suppressed = 'unsent')"
 VOTE_ROWS = f"traffic_id IS NULL AND note_id IS NULL AND verdict != '{AIR_PICK}'"   # (a vote is on the event: never one
                                    # transmission, never a note's tag, sizeup/intel/notes.py, never a pick)
 
@@ -262,6 +265,7 @@ class SqlEvents:
     def __init__(self, store):
         self.store = store
         self.rev = 0                       # bumped on every intel write: the console's intel card reads by it
+        self.on_listed = None              # called after a write that moves list_rev, the store's lock held: a poke only
         self.list_rev = 0                  # ... but a rule hit: what the Intel page lists (eventlog.py) changed
         # ... an event saved or dismissed: what its map shows (#937; never a vote). From the start time in ms, so a
         # page open across a hub restart never sees a value it already had
@@ -269,6 +273,9 @@ class SqlEvents:
         with store.lock:
             store.db.executescript(SCHEMA)
             cols = {r[1] for r in store.db.execute("PRAGMA table_info(intel_events)")}
+            if {"pushed_at", "suppressed"} <= cols:                                       # told(): the app's list
+                store.db.execute("CREATE INDEX IF NOT EXISTS intel_events_told ON intel_events(until) "
+                                 "WHERE pushed_at IS NOT NULL OR suppressed = 'unsent'")
             if "delivery" not in cols:              # a table from before the column
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN delivery TEXT NOT NULL DEFAULT ''")
             if "fd" not in cols:                    # a table from before the FD check (engine._fire)
@@ -330,6 +337,8 @@ class SqlEvents:
                 self.list_rev += 1
             if placed:
                 self.map_rev += 1
+            if listed and self.on_listed is not None:
+                self.on_listed()
 
     def recent_closed(self, pack: str, category: str, since: float) -> list[Event]:
         """The events of this pack and category ended or dismissed since then (the mute compares their places)."""
@@ -377,6 +386,17 @@ class SqlEvents:
             e["delivery"] = _delivery(r.get("delivery"))
             out.append(e)
         return out
+
+    def told(self, since: float, limit: int, eid: int | None = None) -> list[dict]:
+        """The events people are told of (TOLD) that are open or were until then, newest first (the app's list,
+        sizeup/api/v1/prealerts.py), or event eid alone when it is one of those. Through an index; no transcript, no
+        talker, no rule."""
+        cols = ("SELECT id, pack, category, first_at, until, updated_at, status, precision, label_full, town, basis, "
+                f"confirmed, note, near_incident, incident_id, fd, aircraft FROM intel_events WHERE {TOLD} AND ")
+        if eid is not None:
+            return self.store.q(cols + "id = ?", (int(eid),))
+        return self.store.q(cols + "until >= ? ORDER BY (status = 'open') DESC, first_at DESC, id DESC LIMIT ?",
+                            (since, limit))
 
     # -- an airport event's aircraft trail (airtrail.py) ---------------------------------------------------------------
 

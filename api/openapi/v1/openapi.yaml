@@ -34,6 +34,8 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
+  /api/v1/prealerts/{id}:
+    $ref: ./paths/prealert.yaml
   /api/v1/layers:
     $ref: ./paths/layers.yaml
   /api/v1/layers/{key}:
@@ -62,6 +64,8 @@ paths:
     $ref: ./paths/me-push-choices.yaml
   /api/v1/me/push-tests/{key}:
     $ref: ./paths/me-push-test.yaml
+  /api/v1/me/alert-times:
+    $ref: ./paths/me-alert-times.yaml
   /api/v1/me/profile:
     $ref: ./paths/me-profile.yaml
   /api/v1/incoming-page:
@@ -102,6 +106,10 @@ paths:
     $ref: ./paths/me-site-point.yaml
   /api/v1/me/site/points/{id}:
     $ref: ./paths/me-site-point-item.yaml
+  /api/v1/me/site-notes/{key}:
+    $ref: ./paths/me-site-note.yaml
+  /api/v1/me/site/notes/{id}:
+    $ref: ./paths/me-site-note-item.yaml
   /api/v1/me/site-documents/{key}:
     $ref: ./paths/me-site-document.yaml
   /api/v1/me/site/documents/{id}:

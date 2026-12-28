@@ -645,13 +645,92 @@ def test_the_countys_on_location_time_is_recorded(tmp_path):
     assert a["onscene_at"] is not None and status_of(hub.cad, CAR) == "OL" and not hub.only(a["id"])
 
 
-@pytest.mark.xfail(strict=True, reason="automode._unit_step (the close's owner's) skips an en route time for a unit "
-                                       "already Responding")
-def test_the_countys_en_route_time_is_recorded(tmp_path):
+def responding_without_a_time(tmp_path):
     rig, hub, inc = county_hub(tmp_path)
     hub.answer(inc)
-    rig.change_(units=("E9901", CAR), unit_times={CAR: {"enroute": hub.clock.t}})
-    assert hub.on(inc)["enroute_at"] is not None
+    assert status_of(hub.cad, CAR) == "RS" and hub.on(inc)["enroute_at"] is None
+    return rig, hub, inc
+
+
+def county_left(rig, hub, at, on_location=None):
+    hub.clock.t += 5
+    times = {"responding": at, **({"on_location": on_location} if on_location else {})}
+    rig.change_(units=("E9901", CAR), unit_times={CAR: times})
+
+
+def recorded(hub, inc):
+    return (hub.cad.store.q("SELECT * FROM auto_steps"), hub.cad.store.q("SELECT * FROM events"),
+            hub.cad.store.q("SELECT * FROM unit_history"), status_of(hub.cad, CAR))
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_the_countys_en_route_time_is_recorded(tmp_path, by_hand):
+    rig, hub, inc = responding_without_a_time(tmp_path)
+    if by_hand:
+        hub.cad.auto.mark_units(inc["id"], [CAR], "Casey")
+    went = hub.clock.t
+    steps, _, history, _ = recorded(hub, inc)
+    county_left(rig, hub, went)
+    assert hub.on(inc)["enroute_at"] == went and status_of(hub.cad, CAR) == "RS"
+    now = recorded(hub, inc)
+    assert not [s for s in now[0] if s["unit"] == CAR and s["col"] == "enroute_at"] and now[2] == history
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE assignments SET enroute_at = NULL")
+    county_left(rig, hub, went)                               # the same line, the next poll
+    assert hub.on(inc)["enroute_at"] is None
+
+
+def test_the_countys_en_route_time_from_while_the_rig_was_elsewhere_is_not_kept(tmp_path):
+    rig, hub, inc = responding_without_a_time(tmp_path)
+    made = hub.cad.store.incident(inc["id"])["created_at"]
+    other = a_call(hub)
+    with hub.cad.store.tx() as db:                            # on another call until well after this one was made
+        db.execute("INSERT INTO assignments (incident_id, unit_id, assigned_at, cleared_at) VALUES (?, ?, ?, ?)",
+                   (other["id"], uid(hub.cad, CAR), made, made + 1200))
+    county_left(rig, hub, made + 120)
+    assert hub.on(inc)["enroute_at"] is None
+
+
+@pytest.mark.parametrize("dispatched", [False, True])
+def test_the_countys_en_route_time_of_an_earlier_trip_is_not_kept(tmp_path, dispatched):
+    rig, hub, inc = responding_without_a_time(tmp_path)
+    since = hub.cad.store.incident(inc["id"])["created_at"]
+    if dispatched:
+        since = hub.clock.t
+        with hub.cad.store.tx() as db:
+            db.execute("UPDATE assignments SET dispatched_at = ?", (since,))
+    county_left(rig, hub, since - 100)
+    assert hub.on(inc)["enroute_at"] is None
+
+
+def test_an_en_route_time_undone_on_purpose_does_not_come_back(tmp_path):
+    rig, hub, inc = county_hub(tmp_path)
+    hub.answer(inc)
+    car = uid(hub.cad, CAR)
+    with hub.cad.store.tx() as db:
+        a = hub.on(inc)
+        db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, unit, unit_id, col, text, undone_at) "
+                   "VALUES (?, ?, ?, 'status', 'county', ?, ?, 'enroute_at', 'x', ?)",
+                   (inc["id"], hub.clock.t, hub.clock.t, CAR, car, hub.clock.t))
+    county_left(rig, hub, hub.clock.t)
+    assert a["enroute_at"] is None and hub.on(inc)["enroute_at"] is None
+
+
+def test_only_the_county_fills_it(tmp_path):
+    rig, hub, inc = responding_without_a_time(tmp_path)
+    hub.cad.auto._unit_step(inc["id"], hub.cad.store.unit(uid(hub.cad, CAR)), "enroute", hub.clock.t, "x", "rig", "1")
+    assert hub.on(inc)["enroute_at"] is None
+
+
+def test_undo_of_a_later_step_keeps_the_countys_en_route_time(tmp_path):
+    rig, hub, inc = responding_without_a_time(tmp_path)
+    went = hub.clock.t
+    county_left(rig, hub, went)
+    county_left(rig, hub, went, on_location=hub.clock.t + 60)
+    later = [s for s in hub.cad.store.q("SELECT * FROM auto_steps") if s["unit"] == CAR and s["col"] == "onscene_at"]
+    hub.cad.auto.undo(later[-1]["incident_id"], later[-1]["id"], "Casey")
+    a = hub.on(inc)
+    assert a["onscene_at"] is None and a["enroute_at"] == went
 
 
 def test_the_full_department_rule_neither_adds_nor_removes_it(tmp_path):
@@ -999,3 +1078,123 @@ def test_the_feature_needs_response_location(tmp_path):
     path.write_text(base % '"auth", "responders", "rigs", "rig_choice", "chief_cars"')
     with pytest.raises(ConfigError, match="response_location"):
         load(path)
+
+
+# -- the two databases' locks --------------------------------------------------------------------------------------
+
+
+class Watched:
+    """A lock that knows whether this thread holds it."""
+
+    def __init__(self, lock, before=None):
+        self.lock, self.before, self.mine = lock, before, threading.local()
+
+    def held(self) -> bool:
+        return getattr(self.mine, "n", 0) > 0
+
+    def acquire(self, *args, **kw):
+        if self.before and not self.held():
+            self.before()
+        got = self.lock.acquire(*args, **kw)
+        if got:
+            self.mine.n = getattr(self.mine, "n", 0) + 1
+        return got
+
+    def release(self):
+        # (taken before the swap, by a thread still at work: freed all the same, or it hangs the next)
+        self.mine.n = max(getattr(self.mine, "n", 0) - 1, 0)
+        self.lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def test_the_two_locks_are_never_taken_both_ways_round(hub, monkeypatch):
+    """A transaction of the hub's database is never begun under the CAD's lock, and the CAD's lock is never asked for
+    inside one: two threads doing one each stop dispatch for good."""
+    bad = []
+    mdb = Watched(hub.mdb._lock)
+    cad = Watched(hub.cad.store.lock, before=lambda: mdb.held() and bad.append("the CAD's lock inside the database's"))
+    monkeypatch.setattr(hub.mdb, "_lock", mdb)
+    monkeypatch.setattr(hub.cad.store, "lock", cad)
+    tx = hub.r._tx
+
+    def watched():
+        if cad.held():
+            bad.append("a transaction under the CAD's lock")
+        return tx()
+
+    monkeypatch.setattr(hub.r, "_tx", watched)
+    inc = going(hub)                                            # put on
+    hub.answer(inc, status="not_coming")                        # taken off
+    hub.answer(inc)
+    hub.answer(inc, status="arrived")
+    hub.answer(inc, to="station", unit=RIG)                     # a pick: waits, the firehouse, on, out
+    hub.house()
+    hub.answer(inc, status="arrived")
+    hub.leave()
+    hub.answer(inc, status="not_coming")
+    later = a_call(hub)
+    for status in ("responding", "arrived"):
+        hub.answer(later, who=hub.ben, phone=PB, status=status, auto=True)
+    hub.answer(later, who=hub.ben, phone=PB, status="withdrawn")
+    hub.r.set_duty(hub.ava, P1, {"on": True, "seq": 900, "age_s": 0})
+    assert not bad, sorted(set(bad))
+
+
+def test_a_take_off_that_a_confirmation_overtakes_is_not_counted_as_the_apps(hub, monkeypatch):
+    inc = going(hub)
+    aid = hub.on(inc)["id"]
+    took = hub.cars._took
+
+    def and_confirmed(r):
+        undo = took(r)
+        hub.cad.unit_status(uid(hub.cad, CAR), {"status": "RS", "operator": "x"})
+        return undo
+
+    monkeypatch.setattr(hub.cars, "_took", and_confirmed)
+    hub.answer(inc, status="not_coming")
+    assert hub.on(inc) and aid not in hub.cars._ours()
+
+
+def test_without_rig_follow_an_answer_that_put_nothing_on_holds_nothing(hub):
+    inc = picked(hub)
+    hub.house()
+    assert hub.on(inc, RIG)
+    hub.answer(inc, to="station", unit=RIG, who=hub.ben, phone=PB)     # no yes to sharing: never put on by it
+    hub.answer(inc, status="not_coming")
+    assert hub.on(inc, RIG) is None
+
+
+@pytest.mark.parametrize("fails", ["app_undo", "set_unit_status", "_give_back"])
+def test_a_take_off_that_fails_half_way_is_counted_only_if_the_unit_is_off(hub, monkeypatch, fails):
+    inc = going(hub)
+    aid = hub.on(inc)["id"]
+
+    def boom(*a, **kw):
+        raise RuntimeError("x")
+
+    with monkeypatch.context() as m:
+        if fails == "set_unit_status":
+            m.setattr(hub.cad.store, "app_undo", lambda *a: False)
+        m.setattr(hub.cars if fails == "_give_back" else hub.cad.store, fails, boom)
+        hub.answer(inc, status="not_coming", turn=False)
+        hub.service.turn()
+    if fails == "_give_back":                               # it is off: the take-off stands
+        assert hub.on(inc) is None and aid in hub.cars._ours()
+    else:
+        assert hub.on(inc) and aid not in hub.cars._ours()
+    hub.log.clear()
+
+
+def test_the_next_failed_look_repairs_a_take_off_left_written(hub):
+    inc = going(hub)
+    a = hub.on(inc)
+    r = {"aid": a["id"], "person": hub.ava, "added_at": 0.0, "iid": inc["id"], "uid": a["unit_id"]}
+    hub.cars._took(r)                                       # a task that stopped here
+    hub.cars._took(r)()
+    assert a["id"] not in hub.cars._ours()

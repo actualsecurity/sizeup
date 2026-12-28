@@ -27,6 +27,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
+from sizeup.cad import profiles as member_profiles
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
 from sizeup.cad.alarms import Alarms
@@ -41,8 +42,10 @@ from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
 from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
-from sizeup.cad.lookup import Lookup
+from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
+from sizeup.cad.notices import Notices
+from sizeup.cad.routenotices import RouteNotices
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
@@ -72,6 +75,7 @@ from sizeup.cad.transmit import Transmitter, TxResult, make_transmitter
 from sizeup.cad.voicequeue import VoiceQueue
 from sizeup.fence import FencedWrite
 from sizeup.dispatch import MilePlace, highway, highway_exit
+from sizeup.geo.places import typed_range
 from sizeup.radio.tones import base_name
 from sizeup.tts import VoiceCfg
 from sizeup.tts import voices as tts_voices
@@ -341,6 +345,7 @@ class Cad:
         # "In service?" for a person.
         self.oos = OosNotices(self)
         self.comms.on_text = self._on_text
+        self.comms.voice_units = self.hints.units_known  # 60 Control's words under a rig's ID (#1484)
         self.comms.fix = self.hints.decorate             # the Radio rows: misheard status words put back, heard on hover
         # Incident sources, ranked (#297, sizeup/cad/sources.py): external CAD feeds first, the paging decoder the backup;
         # which may make an incident, whose fields win, the possible-incoming notices. The app starts its ticker.
@@ -432,9 +437,11 @@ class Cad:
         # ... and the ones that build up over several transmissions (#369, sizeup/airport_watch.py): an abnormal go-around
         # on HPN ATC followed through its frequency changes, "alert level N" on 60 Control's fire radio (_on_text)
         from sizeup.airport_watch import AirportWatch
+        from sizeup.alert_aircraft import AlertAircraft
         self.airport_watch = AirportWatch(self.airport_alerts, s.airband,
                                           fire_talkgroups=(301, *s.incident_talkgroups, *s.airport_talkgroups),
                                           log=log, clock=clock)
+        self.alert_aircraft = AlertAircraft(self)          # ... and an alert level's aircraft on ADS-B (#1463)
         # Radio pre-alerts (sizeup/intel, #411): police / fire chatter rules -> events, pushed on the INTEL kind. Fed by
         # _on_text (our channels) and Comms.on_context_text (other systems' rows, #483); the app starts its thread on the
         # CAD of record and sets its leader check, locator and notifier. Never writes incidents, links, incoming or alarms.
@@ -527,6 +534,8 @@ class Cad:
         # A notification's sub-type and the hydrants out of service it names (sizeup/cad/notif.py): the admins' rules
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
+        self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
+        self.route_notices = RouteNotices(self)       # a road closed on a rig's way to a call (routenotices.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
         # whole on its maps; .gaz the gazetteer's address points (the app sets it)
         self.footprints = Footprints(self)
@@ -579,6 +588,7 @@ class Cad:
             self.preplan.decorate(incs)                   # its building's pre-plan points (#456)
             self.hydrants.decorate(incs)                  # its nearest hydrants, the out-of-service ones (#799)
             self.notif.decorate(incs)                     # a notification's sub-type and its hydrants OOS (notif.py)
+            self.notices.decorate(incs)                   # what is out until when, on it and at its building (notices.py)
             self.footprints.decorate(incs)                # its building's footprint(s), lit on its maps
             try:
                 self.sources.decorate(incs)               # a feed's jurisdiction and run numbers on the incident (#297)
@@ -712,9 +722,14 @@ class Cad:
             try:                                          # "alert level N" for the airport (#369)
                 t = self.store.one("SELECT id, channel, talkgroup, start, text, talker, dispatcher, system FROM radio_traffic WHERE id = ?", (tid,))
                 if t and not sourcekeys.is_context(t) and self.airport_watch.active():   # not on a forwarding station
-                    self.airport_watch.heard_radio(t)
+                    self._airport_radio(t)
             except Exception as e:  # noqa: BLE001 - a pre-alert never stops the transcript
                 self.log(f"CAD: airport alert level: {errkind(e)}")
+
+    def _airport_radio(self, t: dict) -> None:
+        """A fire-radio transcript for the airport: an alert level (#369), then that alert's aircraft on ADS-B (#1463)."""
+        row = self.airport_watch.heard_radio(t)
+        self.alert_aircraft.heard(t, row)
 
     def _on_late_text(self, tid: str) -> None:
         """A transcript on a P25 call written while sizeup was down (#747): the per-incident radio log (#311) only. It is
@@ -904,7 +919,11 @@ class Cad:
 
     def _users_rev(self) -> str:
         """Settings > Users as a short hash: the page asks whoami again only when it moves (a role changed, #137)."""
-        rows = self.store.q("SELECT id, name, role, active, email, callsign FROM operators ORDER BY id")
+        rows = self.store.q("SELECT id, name, role, active, email, callsign, company, rank, quals, primary_unit, rig_unit "
+                            "FROM operators ORDER BY id")
+        if self.profiles:          # (their company's rig moves with its status, #1438: the profile menu's line)
+            units = member_profiles.primary_units(self.store, self.settings.profile_lists()["companies"])
+            rows = [*rows, sorted(units.items())]
         return hashlib.sha1(json.dumps(rows, separators=(",", ":"), default=str).encode()).hexdigest()[:12]
 
     def prealert_state(self, now: float | None = None) -> dict | None:
@@ -1041,7 +1060,22 @@ class Cad:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
                 self.log(f"CAD: routes: {errkind(e)}")
+            self.route_notices.look()
         return out
+
+    def look_routes(self) -> None:
+        """The routes to the calls worked out with no console asking (notices.sweep: a street notice is up and a rig
+        is going somewhere), so that the app is told of one on the way."""
+        if self.routes is None or not (self.route_notices.shown or self.store.one(
+                "SELECT 1 AS x FROM assignments a JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
+                "AND i.status IN ('queued', 'pending', 'active') LIMIT 1")):
+            return
+        now = self.clock()
+        incs = self.store.q("SELECT * FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+        try:
+            self.map_slice(self.store.units(), incs, self._positions(now), now)
+        except Exception as e:  # noqa: BLE001 - never the sweep's other work
+            self.log(f"CAD: routes: {errkind(e)}")
 
     def _on_location(self, ids: list[int]) -> list[dict]:
         """Store.on_location with each rig's icon, re-read only when something changed."""
@@ -1303,7 +1337,13 @@ class Cad:
         self._place(f)
         airport.default_location(f)            # an Airport event with no location: the terminal (#87)
         self._auto_geo(f)
+        kind = _text(body, "kind", 24).upper()     # a Notification's sub-type, chosen with it (notif.py)
+        if kind and not (self.lists.is_notification(f["type"])
+                         and kind in {k["code"] for k in self.lists.notification_kinds if not k.get("retired")}):
+            raise CadError(f"kind: {kind} is not a notification sub-type of this event")
         iid = self.store.create_incident(**f, source="manual", status="pending", operator=_text(body, "operator", OPERATOR_MAX))
+        if kind:
+            self.notif.set_kind(iid, {"kind": kind, "operator": _text(body, "operator", OPERATOR_MAX)})
         self.notif.scan(iid)                       # a notification typed in by hand: its remarks (notif.py)
         inc = self.store.incident(iid)
         self._prealert_match(inc)
@@ -1423,6 +1463,7 @@ class Cad:
         """Notices whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its
         start and every TICK_S), each one a line in the hub log."""
         done = self.store.expire_until(now)
+        self.notices.sweep()                          # "back online" closed; an unaccepted one that is over (notices.py)
         for d in done:
             until = datetime.fromtimestamp(d["until_at"], TZ).strftime("%m/%d %H:%M")
             self.log(f"CAD: {d['number'] or d['id']}: until {until} passed: "
@@ -1435,6 +1476,7 @@ class Cad:
         it by itself (#311)."""
         op = _text(body, "operator", OPERATOR_MAX)
         out = self.store.reopen(iid, op)
+        self.notices.reopened(iid)
         self.sources.reopened(iid)                 # a page reopened by a person: its own full card
         self.sources.settle_nested()
         self.auto.mark(iid, ["close"], op)
@@ -1534,6 +1576,7 @@ class Cad:
     def full(self, iid: int) -> dict:
         inc = self._decorate_auto(self._with_radio([self.store.full(iid)], limit=1000))[0]
         self.footprints.decorate([inc])                   # a closed call's building too
+        self.notices.decorate([inc])
         return inc
 
     def history(self) -> dict:
@@ -2894,6 +2937,12 @@ class Cad:
             return cross
         ms = [m for m in self._ranked(q) if m["confidence"] >= 0.2]
         hits = self._place_hits(q, limit=8) if len(q) <= 120 else []
+        if any(m.get("kind") == "address" for m in ms):    # a range the gazetteer placed: the box's answer as it was
+            hits = [h for h in hits if not h.get("range")]
+        else:                                             # ... one it did not (the street still being typed)
+            ms = [dict(self._as_match(h), label=f"{h['label']}, {h['sub']}" if h["sub"] else h["label"],
+                       precision=h["precision"], house_number=h["house_number"], street=h["street"])
+                  for h in hits if h.get("range") and h["kind"] == "address"] + ms
         highway = [self._as_match(h) for h in hits if h["kind"] in ("milemarker", "exit")]
         known = {(m["label"].split(",")[0].strip().lower()) for m in ms}
         named = [self._as_match(h) for h in hits if h["kind"] == "place" and not h.get("at")
@@ -3067,7 +3116,8 @@ class Cad:
             return []
         L = self.lists
         hits = ix.search(q, near=near, limit=limit, extra=self.local_places(), priority=tuple(L.geo_town_order),
-                         **({"at_address": True, "town_of": L.town_of} if at_address else {}))
+                         **({"at_address": True, "town_of": L.town_of} if at_address else {}),
+                         **({"buildings": our_buildings(self)} if typed_range(q) else {}))
         for h in hits:
             h["sub"] = L.town_of(h["sub"])
         return hits

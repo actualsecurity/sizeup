@@ -11,6 +11,9 @@ at the top of the incident card as soon as its address is keyed (a new address, 
 everywhere (rank()): priority, then how much the category matters to this call type (RELEVANCE), then the newest.
 Every create, edit, expiry and restore is in the Settings audit log (section "premise"); the API adds the person's
 activity line.
+
+The iPhone app's site information adds and changes them too (sizeup/cad/siteinfo.py): `version` is up with every change,
+wherever it was made, and a change that names an older one is refused.
 """
 
 from __future__ import annotations
@@ -67,7 +70,10 @@ CREATE TABLE IF NOT EXISTS premise_notes (
   review_at REAL,                       -- review by: shown as due once passed
   expires_at REAL,                      -- not shown from then on
   active INTEGER NOT NULL DEFAULT 1,    -- 0: expired by a person
-  incident_id INTEGER                   -- saved from this incident
+  incident_id INTEGER,                  -- saved from this incident
+  version INTEGER NOT NULL DEFAULT 1,   -- up with every change, the website's and the app's
+  app_author TEXT,                      -- the sign-in email of who added it from the app; NULL: added on the website
+  client_key TEXT                       -- the app's key for that add: a repeat finds this row
 );
 CREATE INDEX IF NOT EXISTS premise_bldg ON premise_notes(bldg_key) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS premise_point ON premise_notes(lat, lon) WHERE active = 1 AND lat IS NOT NULL;
@@ -80,13 +86,17 @@ CREATE TABLE IF NOT EXISTS premise_acks (
 );
 CREATE INDEX IF NOT EXISTS premise_acks_incident ON premise_acks(incident_id);
 """
+# columns since the table was first made (ALTER TABLE ... ADD COLUMN, once: no row is rewritten), and the index on them
+ADDED_COLUMNS = (("version", "INTEGER NOT NULL DEFAULT 1"), ("app_author", "TEXT"), ("client_key", "TEXT"))
+KEY_INDEX = ("CREATE UNIQUE INDEX IF NOT EXISTS premise_key ON premise_notes(app_author, client_key) "
+             "WHERE client_key IS NOT NULL")
 
 
 def rank(notes: list[dict], call_type: str = "") -> list[dict]:
     """Priority, then the category's relevance to the call type, then the newest (then the id: deterministic)."""
     order = RELEVANCE.get(call_type) or tuple(CATEGORIES)
     pos = {c: i for i, c in enumerate(order)}
-    return sorted(notes, key=lambda n: (n["priority"], pos.get(n["category"], len(pos)), -n["updated_at"], -n["id"]))
+    return sorted(notes, key=lambda n: (bool(n.get("at_address")), n["priority"], pos.get(n["category"], len(pos)), -n["updated_at"], -n["id"]))
 
 
 def may_see(category: str, may: str, visible: dict | None = None) -> bool:
@@ -111,7 +121,10 @@ class Premise:
         self._lock = threading.Lock()
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
+                from sizeup.cad.preplan import add_columns      # (preplan imports this module)
                 self.store.db.executescript(SCHEMA)
+                add_columns(self.store.db, "premise_notes", ADDED_COLUMNS)
+                self.store.db.execute(KEY_INDEX)
 
     # -- reading ----------------------------------------------------------------------------------------------------
 
@@ -123,19 +136,21 @@ class Premise:
     def can_see(self, n: dict, may: str) -> bool:
         return may_see(n["category"], may, self.visible())
 
-    def _at(self, bldg_key: str, lat, lon) -> list[dict]:
-        """The active notes at a building (cached until the next write): its key's (a range's and each of its numbers':
-        addrkey.building_rows); and, when the call or the note has no building key (known only by its point, or a place), the notes whose point is within GROUP_M of the call's.
-        Two keyed buildings never share notes, however close."""
+    def _at(self, bldg_key: str, lat, lon, alone: bool = True) -> list[dict]:
+        """The active notes at a building (cached until the next write): its key's and its outline's under any address
+        (atbuilding.py); and, when the call or the note has no building key (known only by its point, or a place), the notes whose point is within GROUP_M of the call's.
+        Another outline's notes are never shared, however close."""
         if not bldg_key and lat is None:
             return []
-        ck = (bldg_key, round(lat, 5) if lat is not None else None, round(lon, 5) if lon is not None else None)
+        from sizeup.cad import atbuilding
+        ck = (bldg_key, round(lat, 5) if lat is not None else None, round(lon, 5) if lon is not None else None,
+              atbuilding.mark(self.cad), alone)
         with self._lock:
             hit = self._cache.get(ck)
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = addrkey.building_rows(self.store.q, "premise_notes", bldg_key, also=self.cad.own_buildings.keys(bldg_key))
+        rows = atbuilding.at_building(self.cad, "premise_notes", bldg_key, lat, lon, alone=alone)
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             seen = {r["id"] for r in rows}
@@ -151,9 +166,11 @@ class Premise:
 
     def shown(self, n: dict, now: float) -> dict:
         out = {k: n[k] for k in ("id", "label", "category", "priority", "text", "author", "created_at", "updated_at",
-                                 "updated_by", "review_at", "expires_at", "incident_id")}
+                                 "updated_by", "review_at", "expires_at", "incident_id", "version")}
         out["active"] = bool(n["active"]) and not (n["expires_at"] is not None and n["expires_at"] <= now)
         out["review_due"] = n["review_at"] is not None and n["review_at"] <= now
+        if n.get("at_address"):
+            out["at_address"] = n["at_address"]
         out["author_name"] = who(n["author"])
         out["restricted"] = n["category"] in self.visible()    # not in the state push: the card asks (History here)
         return out
@@ -162,7 +179,9 @@ class Premise:
         """An incident's notes the viewer may see (may: their standing; the state push: "viewer", what everyone may),
         ranked, each with its acknowledgement on this incident (ack: {at, by} | None; an edit after it: None again)."""
         now = self.cad.clock()
-        notes = [n for n in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"))
+        from sizeup.cad import atbuilding
+        notes = [n for n in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"),
+                                                  atbuilding.pin_alone(inc.get("address"), inc.get("place_address")))
                  if (n["expires_at"] is None or n["expires_at"] > now) and self.can_see(n, may)]
         if not notes:
             return []
@@ -174,7 +193,8 @@ class Premise:
             a = acks.get(n["id"])
             s["ack"] = {"at": a["at"], "by": who(a["operator"])} if a and a["at"] >= n["updated_at"] else None
             # shown by its point, not its building: the card says whose it is ("nearby" and the note's own address)
-            s["nearby"] = not (inc.get("bldg_key") and self.cad.own_buildings.same(inc["bldg_key"], n["bldg_key"]))
+            s["nearby"] = not (n.get("here") or inc.get("bldg_key")
+                               and self.cad.own_buildings.same(inc["bldg_key"], n["bldg_key"]))
             out.append(s)
         return out
 
@@ -196,18 +216,25 @@ class Premise:
         if one("all") != "1":
             conds.append("active = 1")
         where = one("where")
+        other: dict[int, str] = {}                       # id -> the address it is filed under, when not the one asked
         if where:
             words = where.lower().replace("%", "")
             like = f"% {words}%" if words[:1].isdigit() else f"%{words}%"     # ("6 Example" is not "106 Example")
-            k = self._key_text(self.cad.own_buildings.site_address(where))    # (a place's name: its address)
-            ids = ([r["id"] for r in addrkey.building_rows(self.store.q, "premise_notes", k.bldg_key, False,
-                                                           self.cad.own_buildings.keys(k.bldg_key))]
-                   if k.bldg_key else [])
+            at = self.cad.own_buildings.site_address(where)                   # (a place's name: its address)
+            k = self._key_text(at)
+            from sizeup.cad import atbuilding
+            found = atbuilding.at_building(self.cad, "premise_notes", k.bldg_key,
+                                           *(self.cad.preplan._point_of(at) or (None, None)), active=False,
+                                           alone=atbuilding.pin_alone(at)) \
+                if k.bldg_key else []
+            ids = [r["id"] for r in found]
+            other = {r["id"]: r["at_address"] for r in found if r.get("at_address")}
             conds.append("(' ' || lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
             args += [like] + ids                          # (the building's: a range and each of its numbers)
         rows = self.store.q("SELECT * FROM premise_notes" + (f" WHERE {' AND '.join(conds)}" if conds else "")
                             + " ORDER BY updated_at DESC, id DESC LIMIT 500", args)
         now = self.cad.clock()
+        rows = sorted((r | {"at_address": other.get(r["id"])} for r in rows), key=lambda r: bool(r["at_address"]))
         return {"notes": [self.shown(r, now) for r in rows if self.can_see(r, may)], "categories": CATEGORIES,
                 "priorities": {str(k): v for k, v in PRIORITIES.items()}}
 
@@ -298,8 +325,12 @@ class Premise:
         Editor._audit(db, self.cad.clock(), op, SECTION, f"{n['id']} {n['label']}"[:200], old, new)
 
     def _bump(self) -> None:
+        """After the write's commit: the gen moves, and the rev again, so a state built between the commit (its rev) and
+        here (the old gen) is built once more (as preplan's, #446)."""
         with self._lock:
             self.gen += 1
+        with self.store.lock:
+            self.store.rev += 1
 
     def create(self, body: dict) -> dict:
         """POST /api/cad/premise {incident_id | where, text, category?, priority?, review_at?, expires_at?, operator}:
@@ -307,7 +338,12 @@ class Premise:
         f = self._fields(body, partial=False)
         op = str(body.get("operator") or "")[:320]
         iid = body.get("incident_id")
-        if iid not in (None, ""):
+        # "_..." is the app's (siteinfo.py), never a page's body: the building it chose, who and under which key
+        ctx, author, key = body.get("_ctx"), body.get("_author") or None, body.get("_key") or None
+        if ctx is not None:
+            where = {"bldg_key": ctx["bldg_key"], "addr_key": ctx["addr_key"] or "", "lat": ctx["lat"], "lon": ctx["lon"],
+                     "label": (ctx["label"] or f"{ctx['lat']:.5f}, {ctx['lon']:.5f}")[:200], "incident_id": None}
+        elif iid not in (None, ""):
             try:
                 inc = self.store.incident(int(iid))
             except (TypeError, ValueError):
@@ -320,17 +356,37 @@ class Premise:
                      "label": (inc["addr_label"] or inc["address"] or inc["geo_label"])[:200], "incident_id": inc["id"]}
         else:
             where = self._where(body)
+        if not where["label"] and where["lat"] is not None:        # a place with no address: its coordinates (#1486)
+            where["label"] = f"{where['lat']:.5f}, {where['lon']:.5f}"
         now = self.cad.clock()
         with self.store.tx() as db:
+            if key and (had := db.execute("SELECT * FROM premise_notes WHERE app_author = ? AND client_key = ?",
+                                          (author, key)).fetchone()):
+                return {"ok": True, "note": self.shown(dict(had), now), "repeat": True}
+            if body.get("_limit") and self._held(db, where, now) >= body["_limit"]:
+                from sizeup.cad.preplan import Full
+                raise Full("This building has as many notes as it may")
             cur = db.execute("INSERT INTO premise_notes (bldg_key, addr_key, label, lat, lon, category, priority, text, author, "
-                             "created_at, updated_at, updated_by, review_at, expires_at, active, incident_id) "
-                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                             "created_at, updated_at, updated_by, review_at, expires_at, active, incident_id, app_author, "
+                             "client_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
                              (where["bldg_key"], where["addr_key"], where["label"], where["lat"], where["lon"], f["category"],
-                              f["priority"], f["text"], op, now, now, op, f["review_at"], f["expires_at"], where["incident_id"]))
+                              f["priority"], f["text"], op, now, now, op, f["review_at"], f["expires_at"], where["incident_id"],
+                              author, key))
             n = dict(db.execute("SELECT * FROM premise_notes WHERE id = ?", (cur.lastrowid,)).fetchone())
             self._audit(db, op, n, None, {k: n[k] for k in FIELDS})
         self._bump()
         return {"ok": True, "note": self.shown(n, now)}
+
+    @staticmethod
+    def _held(db, where: dict, now: float) -> int:
+        """The notes in force of this building; of a spot with no building, those within GROUP_M of it."""
+        sql = ("SELECT COUNT(*) FROM premise_notes WHERE active = 1 AND (expires_at IS NULL OR expires_at > ?) "
+               "AND bldg_key = ?")
+        args = [now, where["bldg_key"]]
+        if not where["bldg_key"]:
+            sql += " AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?"
+            args += addrkey.bbox(where["lat"], where["lon"])
+        return db.execute(sql, args).fetchone()[0]
 
     def _where(self, body: dict) -> dict:
         """A typed address (and, picked on a map, its lat / lon) for a new note: only a key the calls there will have.
@@ -364,7 +420,8 @@ class Premise:
                 "lon": point[1] if point else None, "label": (k.label or text)[:200], "incident_id": None}
 
     def edit(self, nid: int, body: dict) -> dict:
-        """POST /api/cad/premise/<id> {text?, category?, priority?, review_at?, expires_at?, action?: expire | restore}.
+        """POST /api/cad/premise/<id> {text?, category?, priority?, review_at?, expires_at?, action?: expire | restore,
+        version?: refused (preplan.Conflict, with the note as it is now) when the note is no longer that one}.
         A note of a category the person may not see is, for them, no note (body["_may"]: their standing, the API's)."""
         may = str(body.get("_may") or "admin")
         n = self.store.one("SELECT * FROM premise_notes WHERE id = ?", (nid,))
@@ -381,17 +438,24 @@ class Premise:
             raise CadError("action: expire or restore")
         changes = {k: v for k, v in f.items() if n[k] != v}
         now = self.cad.clock()
-        if not changes:
-            return {"ok": True, "note": self.shown(n, now)}
+        if not changes:                  # already so (a send repeated after a lost answer too): never a conflict
+            return {"ok": True, "note": self.shown(n, now), "changed": []}
+        from sizeup.cad.preplan import Conflict, version_of
+        seen = version_of(body)
         with self.store.tx() as db:
-            db.execute(f"UPDATE premise_notes SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ? "
-                       f"WHERE id = ?", (*changes.values(), now, op, nid))
+            row = dict(db.execute("SELECT * FROM premise_notes WHERE id = ?", (nid,)).fetchone())
+            if row["version"] != n["version"] or (seen is not None and seen != row["version"]):   # (n was read before this)
+                refused = Conflict(row["version"])
+                refused.note = self.shown(row, now) if self.can_see(row, may) else None      # who, and what it says now
+                raise refused
+            db.execute(f"UPDATE premise_notes SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ?, updated_by = ?, "
+                       f"version = version + 1 WHERE id = ?", (*changes.values(), now, op, nid))
             self._audit(db, op, n, {k: n[k] for k in changes}, changes)
             n = dict(db.execute("SELECT * FROM premise_notes WHERE id = ?", (nid,)).fetchone())
         self._bump()
         if not self.can_see(n, may):                   # moved into a category they may not see: not its text back
-            return {"ok": True, "note": {"id": nid, "category": n["category"], "restricted": True}}
-        return {"ok": True, "note": self.shown(n, now)}
+            return {"ok": True, "note": {"id": nid, "category": n["category"], "restricted": True}, "changed": sorted(changes)}
+        return {"ok": True, "note": self.shown(n, now), "changed": sorted(changes)}
 
     def ack(self, nid: int, body: dict) -> dict:
         """POST /api/cad/premise/<id>/ack {incident_id, operator}: seen on this call (only a note the person may see)."""

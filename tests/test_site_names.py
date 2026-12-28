@@ -8,7 +8,7 @@ import time
 import pytest
 
 from sizeup import docfiles, docstore
-from sizeup.cad import lookup, preplan_docs
+from sizeup.cad import atbuilding, lookup, preplan_docs
 from sizeup.cad.api import CadApi
 from sizeup.geo.gazetteer import Gazetteer
 from sizeup.geo.places import PlaceIndex
@@ -493,30 +493,51 @@ def test_a_picture_found_broken_while_waiting_is_not_read(named, monkeypatch):
         t = threading.Thread(target=lambda: got.append(preview(named, did)))
         t.start()
         time.sleep(0.5)
-        docs._broken[docs._row(did, "admin")["sha256"]] = None
+        docs._broken[docs._row(did, "admin")["sha256"]] = time.monotonic()
     finally:
         docfiles.PREVIEW.release()
     t.join(10)
     assert got == [404] and read == []
 
 
+def test_a_picture_found_broken_is_tried_again_after_a_while(named):
+    did = app_photo(named)["id"]
+    docs = named.cad.preplan_docs
+    sha = docs._row(did, "admin")["sha256"]
+    docs._broken[sha] = time.monotonic()
+    assert preview(named, did) == 404
+    docs._broken[sha] = time.monotonic() - preplan_docs.BROKEN_S - 1
+    assert preview(named, did) == 200
+
+
 # -- notices of a calls search ----------------------------------------------------------------------------------------
 
-def test_notices_of_a_calls_search_stay_with_the_calls(browser, named):
+def test_notices_of_a_calls_search_stay_with_the_calls(browser, named, monkeypatch):
+    monkeypatch.setattr(named.cad.notices, "at_place",
+                        lambda row: [{"incident_id": 999999, "title": "Alarm offline until 18:00", "why": "place"}])
     pg = open_page(browser, named)
-    pg.goto(named.url + "/cad#search?tab=calls")
-    pg.wait_for_selector("#sv-calls", state="visible")
-    pg.evaluate("""() => {                      // (the line a search shows there: sizeup/cad/notices.py, on main)
-        if (!document.querySelector('#sv-notices')) {
-            const d = document.createElement('div');
-            d.id = 'sv-notices';
-            document.querySelector('#sv-calls').before(d);
-        }
-        const n = document.querySelector('#sv-notices');
-        n.textContent = 'Alarm offline until 18:00';
-        n.hidden = false;
-    }""")
-    assert pg.is_visible("#sv-notices")
-    for tab, seen in (("site", False), ("hydrants", False), ("calls", True)):
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=calls")
+    pg.wait_for_selector("#sv-notices button", state="visible")
+    for tab in ("site", "hydrants"):
         pg.click(f"#sv-tabs button[data-tab={tab}]")
-        assert pg.is_visible("#sv-notices") == seen, tab
+        assert not pg.is_visible("#sv-notices"), tab
+    pg.click("#sv-tabs button[data-tab=calls]")
+    pg.wait_for_selector("#sv-notices button", state="visible")
+
+
+def test_a_note_of_another_address_says_it_on_the_buildings_page_and_is_counted(browser, named, monkeypatch):
+    named.cad.premise.create({"where": "104 Example Ave", "category": "hazard", "text": "Gas in the back", "priority": 1,
+                              "operator": "JD"})
+    real = atbuilding.at_building
+
+    def elsewhere(cad, table, *a, **k):
+        rows = real(cad, table, *a, **k)
+        return [dict(r, at_address="100 Example Ave", nearby=True) for r in rows] if table == "premise_notes" else rows
+
+    monkeypatch.setattr(atbuilding, "at_building", elsewhere)
+    pg = open_page(browser, named)
+    pg.goto(named.url + "/cad#search?where=104+Example+Ave&tab=site")
+    pg.wait_for_selector("#si-note-rows >> text=At 100 Example Ave")
+    pg.click("#sv-tabs button[data-tab=calls]")
+    pg.wait_for_selector("#sv-site-line", state="visible")
+    assert "1 note" in pg.inner_text("#sv-site-line")

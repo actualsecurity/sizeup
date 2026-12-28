@@ -35,13 +35,9 @@ def read(cad, q: dict) -> dict:
             cad.log(f"CAD site page {what}: {errkind(e)}")
             return none
 
-    # facts() (#1480) and at_place() (#1466): not on every branch yet
-    facts = getattr(cad.own_buildings, "facts", None)
-    at_place = getattr(getattr(cad, "notices", None), "at_place", None)
     history = part("history", lambda: cad.addrs.past(row, before=False)) if past else None
-    return {"own": part("our record", lambda: facts(row)) if facts else None,
+    return {"own": part("our record", lambda: cad.own_buildings.facts(row)),
             "county": part("county record", lambda: cad.around.building(row)),
-            "notices": [n for n in (part("notices", lambda: at_place(row), []) if at_place else [])
-                        if n["incident_id"] != row["id"]],
+            "notices": [n for n in part("notices", lambda: cad.notices.at_place(row), []) if n["incident_id"] != row["id"]],
             "history": history and history | {"key": {"bldg_key": row["bldg_key"], "addr_how": row.get("addr_how", ""),
                                                       "addr_label": row.get("addr_label", "")}}}

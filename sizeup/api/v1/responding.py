@@ -39,6 +39,7 @@ class ResponderService:
         self._reconciled = None          # (when, the CAD rev)
         self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
         self.cars = None                 # chiefcars.ChiefCars, with `chief_cars`
+        self.manning = None              # manning.Manning, with `manning`
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
         self._acks: tuple[list, int, dict] | None = None     # (the incidents and ack_rev it was made from, notice_acks)
@@ -56,7 +57,8 @@ class ResponderService:
         device id, no email, nothing of "in the area". Made
         once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
         r = self.responders
-        key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S))
+        key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S),
+               None if self.manning is None else self.manning.version)
         kept = self._console
         if kept is None or kept[0] != key:
             ids = [x["id"] for x in self.cad.store.q(
@@ -64,7 +66,8 @@ class ResponderService:
                 (CONSOLE_CALLS,))]
             duty = [{**_name(x["person"]), "place": x["place"]["name"] if x["place"] else None,
                      "since": x["since"], "until": x["until"]} for x in r.on_duty()[0]]
-            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids))})
+            manned = {} if self.manning is None else {"manning": self.manning.console()}
+            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids)), **manned})
         out = kept[1]
         if asked is not None and str(asked) not in out["calls"]:
             out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}
@@ -99,7 +102,7 @@ class ResponderService:
             return
         failed = ""
         for step in (self._settle, self._sweep, self._follow, self._cars, self.responders.work_out_circles,
-                     self._reconcile):
+                     self._reconcile, self._manning):
             try:
                 step()
             except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
@@ -122,6 +125,10 @@ class ResponderService:
     def _cars(self) -> None:
         if self.cars is not None:
             self.cars.turn()
+
+    def _manning(self) -> None:
+        if self.manning is not None:
+            self.manning.turn()
 
     def my_unit(self, person: str, iid: int) -> dict:
         """{my_unit} where there is one (#1422); {} otherwise, and on any fault: it never costs the answer."""
@@ -155,7 +162,7 @@ class ResponderService:
 def _name(person: dict) -> dict:
     """Who, for the console: the titles as CadPeople put them on /api/v1's Person (only with profiles on)."""
     return {"name": person["name"], "callsign": person["callsign"] or "",
-            **{k: person[k] for k in ("company", "rank", "quals") if k in person}}
+            **{k: person[k] for k in ("company", "rank", "quals", "primary_unit") if k in person}}
 
 
 def _shown(calls: dict) -> dict:
@@ -219,7 +226,7 @@ def put_response(ctx, service, person, device):
     follow = getattr(service.cad, "follow", None)
     if follow is not None:
         try:
-            mine = follow.my_rig(person, device)
+            mine = follow.my_rig(person, device) or follow.my_tied_rig(person, device)
             if mine and mine["share"] and mine["incident_id"] == str(iid):
                 out = {**out, "my_rig": mine}            # so the app starts while it is still open (#1380)
         except Exception as e:  # noqa: BLE001 - the rig's part never costs the answer

@@ -41,9 +41,9 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
-  - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
-    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
-    2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
+  - for a person an admin has given **Add site information** (a permission of the person, whatever their role),
+    a building's pre-plan points, address notes and site documents ([§5.4](#54-site-information-from-the-app-1327),
+    2026-12-25; address notes 2026-12-27). This is the one write to the CAD's database the app makes, and only to those three kinds of record.
 
   Its bookkeeping also takes how long an alert took to reach the phone
   ([§4.3](#how-fast-alerts-reach-the-phone-1431), #1431), and the times it keeps name no person, phone or call.
@@ -461,8 +461,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page` and `dispatching` (the radio
-  log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page`, `dispatching` and `prealert`
+  (section 4.5; the radio log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
   EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
@@ -746,7 +746,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 | `dispatch` | a new call: from the county feed, a 60 Control page, or a call typed in (emergency or not) | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
 | `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
-| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | newer words heard; how it ended |
 | `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
 - The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
@@ -803,10 +803,32 @@ wakes the app, which reads the call again for its lock screen card. iOS doesn't 
 Refresh off, and may hold it back. The push type stays `alert`.
 
 **What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
-notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio, except on an airport
+pre-alert (below). An address is only
 one that parsed as an address, a known place or a map result: never free text. None: the type alone. Titles are fixed
 words and the department's type names: an emergency is "MAYDAY", "Emergency button" or "Radio emergency"; an airport
-pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency near HPN".
+pre-alert is "Airport pre-alert", "Airport alert level 2 (full emergency)" (the level's meaning is the department's own
+list's) or "Aircraft emergency near HPN".
+
+**Airport pre-alerts say what was heard** (the admin's decision, 2026-12-27: the app never says less than ntfy). The body
+has ntfy's facts, in at most 200 characters: what it is about, the newest words heard on the radio, the aircraft, the
+place, "not dispatched" while nobody is sent, and how sure it is (not for a declared level). The aircraft's lesser details
+give way to the words. This is for airport pre-alerts only: still no county comments, callers or names from the CAD. An
+aircraft's emergency squawk carries ntfy's line about it. An ending says how and when ("Aircraft landed 17:22", "Alert
+canceled 17:22", "Dismissed 17:22"), never who dismissed it or the reason typed.
+
+An open one is sent again, silently, when it has something new: another level at once (a higher one sounds, as before);
+"not dispatched" gone, or new words matched on the radio, its aircraft or place, not before 5 minutes after the last sound,
+whose notification it would replace on a phone out of reach, and at most once in 60 s; words, 10 times after each sound.
+Its position, talk with nothing matched in it, and a level read back with no new fact send nothing; the next send has the
+newest of them. "Not dispatched" is not said while any call at the airport is being run. After its end only the end is
+sent. "Aircraft landed" is said only when a safe landing of the alert's own aircraft was heard (the airport watch's rule), or
+its ADS-B says so; else "Alert canceled". A pre-alert that cannot be read whole is told by its level, or
+as "Airport pre-alert" when that cannot be read either, and Health says so. One already told keeps its better words.
+
+A mayday or an emergency button whose details cannot be read is told as "Radio emergency", at its usual level and with its
+usual sound, and Health says so; one already told keeps its better words. The CAD's rule still decides whose it is, and when it cannot tell, the answer is yes. If its
+time, its level or its All clear cannot be read, only Health says so.
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 
@@ -919,7 +941,7 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 
 #### How fast alerts reach the phone (#1431)
 
-Spec only; no handler yet. The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
+The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
 and the phone can be told from our own. The hub adds `sizeup.sent_at` to the payload (unix seconds with milliseconds,
 taken just before each send). An alert without it is never reported.
 
@@ -931,32 +953,44 @@ and `items`, 1 to 20 of:
 | `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
 | `sent_at` | as the payload said, on the hub's clock |
 | `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
-| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, phone's clock |
+| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped, phone's clock |
 
 - **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
   and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
   not mean the alert did not arrive.
-- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. There is none for an alert
-  cleared or replaced (a later `rev`) before the app ran, so what is reported leans to alerts left unread. Null does not
-  mean the alert did not arrive.
+- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped
+  leaves Notification Center, and the app takes iOS's date from the tap. There is none for an alert cleared, or replaced
+  (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left unread. Null does not mean the
+  alert did not arrive.
 
 **Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
-an answer or duty. One item holds all the phone has for a `push_id` and `rev`. What could not be sent is tried again
-later, and dropped after a day.
+an answer or duty. An item is for one send (`push_id`, `rev`, `sent_at`). The app reports what it has at once, and a
+later report may add a time that is missing. What could not be sent is tried again later, and dropped after a day.
 
 **The hub** answers 204, whatever it did with the items. It finds an item by the phone, `push_id`, `rev` and `sent_at` in
-its own log of sends (one row per send, with the kind and the level as sent, kept 2 days), as a retry keeps the `rev`
-and has a new `sent_at`. It drops an item it doesn't find, one of a drill or a test, and one with neither time or a time
-that makes no sense once `clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time
-up to 2 s before counts as `sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each
-send counts once, also across a restart.
+its own log of sends (one row per send, with the kind and the level as sent, kept 2 days). A retry has a new `sent_at`;
+it keeps the `rev` after a refusal, but after a publish whose outcome isn't known it gets the next `rev`. The hub drops
+an item it doesn't find, one of a drill or a test, and one with neither time or a time that makes no sense once
+`clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time up to 2 s before counts as
+`sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each send counts once, also across
+a restart: a later report fills in a time that was missing and never overwrites one. A later item with a time that makes
+no sense is dropped whole, and what was kept stays.
 
-**Kept, 30 days:** the alert's kind, the times, its level and the app's version (of the sign-in). Not the person,
-the device, the title, the address or the incident. Admins read it on Health: median and slowest per kind, `received_at`
-and `delivered_at` apart, as they do not mean the same.
+**Kept, 30 days:** the alert's kind, the seconds taken, its level, the app's version (of the sign-in, at the first
+report) and the UTC day it was sent. While the send is in the 2-day log, the log ties the kept times to the phone and the
+alert; after that (or once the phone is unregistered) a kept row has only the kind, level, app version, the day and the
+seconds taken: not the person, the device, the title, the address or the incident. On a day with one alert of a kind, or
+when one person has that app version, who or which call it was can be inferred. Admins read it on Health: median and
+slowest per kind over the last 7 days, `received_at` and `delivered_at` apart, as they do not mean the same.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
 that does not see the flag in `GET /api/v1/meta` sends nothing.
+
+**As built.** The log is `push_sends` and the kept times `push_times`, both in hub.sqlite, written only with the flag on.
+A send is logged once its outcome is recorded and its slot freed, best effort (`push: send not logged` in the hub's
+log). A report that beats the log, after a publish that timed out, is dropped. A database that stays busy is a 503 with
+`Retry-After`. Both are pruned hourly by the leader, also with push switched off. On Health: one row per kind in Feeds,
+"Alert time: &lt;kind>", as median / slowest (count).
 
 ### 4.4 Device push: as built (#563)
 
@@ -1023,6 +1057,55 @@ Known limits:
   neither), and the wording of its "already exists" error for a token it knows.
 
 ---
+
+### 4.5 Pre-alerts in the app (#1461)
+
+An open pre-alert stands above the calls until a call comes in, it ends or it runs out; closing its screen doesn't take it
+away. Airport pre-alerts (60 Control's alert levels, HPN ATC, ADS-B) and radio intel are one kind of thing: one list, one
+detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts.py`.
+
+- **The list** is `prealerts` in `GET /api/v1/snapshot` (`Prealert.yaml`): the open ones and those ended in the last 24
+  hours, open first, 50 at most. 24 hours because the closed calls are listed that long, and so is the console's airport
+  list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
+  so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
+  `ended_at`, `end_code` with fixed `end_text` (`context_bundle.ended`'s, as the console's, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
+- **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
+  closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
+  top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
+  stands above the calls like any other.
+- **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to
+  the row by `alarm_id`; the detail answers that id too while the pre-alert is listed.
+- **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
+  facts, the place, the aircraft in words as last known, and its radio, oldest first: `evidence` (what raised it) or what
+  came after, `phase`, and the clip's id where there is audio (`/api/v1/clips/{id}/audio`). `following` is the channel to
+  open a live listen on, `moved` where its radio went, `radio_open` whether more may come.
+- **Made field by field** from `context_bundle.build`, never passed through. Not sent: comments, callers, who dismissed or
+  accepted it, reasons and notes as typed, rules and votes, radio IDs, an aircraft's operator, a site's history. The radio
+  is the bundle's `radio` (#1462); where that is missing, what raised it and the bundle's radio after it.
+- **An unconfirmed intel place** is no more exact than its push: the block or the street, and a point rounded to 3 decimals
+  with a circle of at least 150 m.
+- **Who sees which**: airport for everyone who may read calls. Intel for whom the app's `radio` alerts are allowed
+  (Settings, `notify` > `devices` > `radio` > `min_role`: admins unless changed): the row, the detail and the stream's
+  change. To anyone else it is a 404. An intel event nobody was told of (log only, shadow, held) is not here.
+- **One event kept as both** (the tower's own pre-alert and intel's airport event) is one row, by the console's rule
+  (`sizeup/intel/airrows.py` `twins`): the pre-alert's, or intel's when only intel pushed it, and then a person who may
+  not see intel has the pre-alert's. The other id opens the one shown, while it is listed: the answer's `id` is that one's.
+- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call or
+  ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not announced
+  and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
+  `prealert` change. The change with the id `access` says that who may see radio intel changed (the setting, or
+  somebody's role): the snapshot has the person's rows as they are now.
+- **Old apps** ignore the field, but not the kind: at a change of a kind they don't know they read the board and the
+  followed calls again. That is why the changes above are few. **Later**: an `aircraft` object with a position and its time can be added
+  to the detail; clients must ignore fields they don't know.
+- **No switch of its own**: on with `reads`.
+- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
+  queries without the JSON, one for the calls they are tied to, one for the rows that changed, and one for the twins when
+  an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
+  row is still the same. A detail is shared for up to 5 s. Measured
+  with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
+  time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
+  call, 2.3 ms and 16 queries.
 
 ## 5. Audio, video and maps
 
@@ -1382,7 +1465,7 @@ The slow-changing points the web map shows that the app does not ship with (`siz
 
 ### 5.4 Site information from the app (#1327)
 
-Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. Behind a
+Adding to a building's pre-plan (#456), address notes (#403) and site documents (#459) from a phone, at any address, with no call. Behind a
 feature of its own, `site_info` (off by default; it needs `documents`, which serves the files it lists:
 [§5.2](#52-site-documents-1256-spec-only)). `place` is an id of the place search (#1257, the `lookup` feature); any
 other value is 404, and the app can use `lat` and `lon`.
@@ -1390,9 +1473,11 @@ other value is 404, and the app can use `lat` and `lon`.
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/me` | gains `site_info`: whether this person may add, and the kinds they may use, with no place |
-| `GET /api/v1/site?place= \| lat=&lon=` | the building's points, documents and photos; what may be added, and by this person |
+| `GET /api/v1/site?place= \| lat=&lon=` | the building's points, address notes, documents and photos; what may be added, and by this person |
 | `PUT /api/v1/me/site-points/{key}` | add a point |
 | `PUT`, `DELETE /api/v1/me/site/points/{id}` | change or remove one |
+| `PUT /api/v1/me/site-notes/{key}` | add an address note |
+| `PUT`, `DELETE /api/v1/me/site/notes/{id}` | change or remove one (remove is the website's Expire) |
 | `PUT /api/v1/me/site-documents/{key}` | add a photo, plan or document: the file is the body, its details a header |
 | `PUT`, `DELETE /api/v1/me/site/documents/{id}` | change its details, place and direction, or remove it |
 
@@ -1406,14 +1491,20 @@ other value is 404, and the app can use `lat` and `lon`.
   merge into another or an undo. One whose building was split or retired, or that the hub cannot tie to one building, is
   409 `building_changed`. The
   outlines are read in one place (`sizeup/cad/buildings.py`), where our own buildings (#1181) go.
-- **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
-  lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
-  changes and removes only what they added. The permission gives nothing on the website. A kind or document a person may
-  not see is for them not there at all.
+- **Who may read:** every active member, as on the console. **Who may write from the app:** only a person given **Add
+  site information** (Settings > Users, the person's page, off by default), whatever their role. With it a dispatcher or
+  admin changes and removes anyone's items, anyone else only what they added; without it nobody adds, changes or removes.
+  The permission neither gives nor takes anything on the website, whose editing is by role. A kind or document a person
+  may not see is for them not there at all.
 - **A retry never adds twice:** a new item is a `PUT` under a UUID the app makes, per person.
 - **Nobody overwrites anybody:** every item has a `version`, raised by every change, the website's too. A change or
   removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
 - **Audit:** as the website's edits: the Settings audit log and the person's activity.
+- **Address notes** are the website's own (Search > Notes, the call card), not the pre-plan points: an app note has a
+  category, a priority and up to 500 characters, is filed like a point (`site`, `choice`; filed by its spot, it is
+  matched by distance and labelled with its coordinates) and is on open calls there at once. Review and end dates are set
+  on the website; the app is told them. A category kept to some roles (Settings > System > Address notes) is, for anyone
+  else, neither listed, offered nor changeable. A person adds at most 200 a day and a building holds 200 from the app.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
   outside v1's request slots and the store's lock: up to four at once, one a person; then checked and stored one at a
   time, apart from the console's own two, so a slow phone never makes a dispatcher or another phone wait. A body must
@@ -1790,6 +1881,8 @@ assumed by the full department rule does not count) while redirected, on scene, 
 - On the call they leave, if it is still open: where they had arrived, or the rig was on scene, their answer is
   `arrived`; otherwise it is withdrawn, so they are not listed. A closed call is left as it was.
 - The app raises one quiet notification, "Responding with <rig>", with **Not in the rig**. No push.
+- **How the phone learns of it:** each position answer says which call the rig is on (`incident_id`, null for none);
+  when that changes the app reads the board once.
 
 **How long, and the location between calls.** As long as the rig's share goes on, which is no longer than today: on the
 call, then back until the in-quarters status, two fixes at its station, the estimated drive home or 60 minutes after
@@ -1822,11 +1915,102 @@ rig's place.
 as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
 the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
 the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
-radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it; a
-rig out of service or on another open call is not moved, and the answer stands. "Not in the rig" or a changed answer by
-hand takes off what the app put on.
+radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it;
+one only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
+anyone else has said the rig is there. "Not in the rig" or a changed answer by hand takes off what the app put on.
+
+**From one call to the next it is one step.** With the same rig on another call, what the app put on leaves the first
+call in the same write that puts it on the second. If the second doesn't take it (closed, too late, out of service,
+taken off by a person), nothing changes. A rig out of service or confirmed on another call is not moved and the answer
+stands; its place is then not used until they answer "In <rig>?" (`ask`) with yes.
+
+**The put and the flags.** It needs `rig_follow` alone: it works with `chief_cars` off, when nobody has a car and a
+pick to the station writes nothing. With `driver_lists`, `scene_rigs` is of the person's list, with `from_list`, as
+`rigs` is. `my_unit` says what became of the put under either flag. **Somebody else's standing answer that asks for the
+unit keeps it on:** anybody's, so of two in one rig one may change their answer or say "Not in the rig" and the rig
+stays. A tied person's rig that is on no call yet shares for 2 minutes after their tap, so that their first place can
+put it on. A tied phone whose first place is too far gets `too_far` while the rig is on no call (on one, its tie
+shares as before); one found apart from its rig stops feeding it and is asked, as a picked phone is.
 
 ---
+
+#### Responding, worked out from the signs (#1482)
+
+Two questions, apart. **Behind `rig_signs`** (needs `rig_follow`), off by default.
+
+**Is the rig responding?** The app is never required: heard saying so, the county's time or a dispatcher, as today. None
+of those uses a phone's place without the person's part below.
+
+**Whose phone is the rig?** All three, for a unit already on the call (one only assumed doesn't count):
+
+1. the person's newest pick on the call (to the station with this rig), or their own tied rig and "to the station";
+2. their phone was at that firehouse, also if already there before the call, and then left it;
+3. the rig's radio: heard responding (today's `left_with_it` window stands), or **any transmission at about the moment
+   the phone left**, whatever was said.
+
+All three also make the rig responding, when nothing else has. A tap alone gives neither responding nor a place. A phone
+leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
+it replaces nothing: it only settles which phone gives the place and which stands by, as above.
+
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
+is the rig its place is used for this rule alone: not on any map, not as the rig's, and a tied person is never listed
+among people on the way. It is kept as every other place is (memory only, never written).
+
+**At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
+accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
+only, never served); or automatic duty already having them there (10.3, never anything typed).
+
+**About the moment.** The departure is the first fix away (more than 250 m, later than the wheels moving). A
+transmission counts when it starts from 90 s before the last fix near the firehouse (taken at most 2 minutes before the
+departure; else before the departure itself) to 30 s after the departure (first guesses). A departure counts at most 15
+minutes after the rig was put on the call, and not more than 3 minutes after its en route time. With no fix near the
+firehouse for 2 minutes before it, it counts only if the first fix away is within 1 km of the firehouse and the next is
+farther out: a phone found far off may be coming in. A transmission minutes later (on location) does not count.
+**Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
+transmission that would count, is not the rig by the radio. One there from its first fix is.
+
+**Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none; arriving is
+about the firehouse, so a rig picked afterwards that is kept there counts from the same arrival. "From away"
+is two fixes away in a row, or one over 500 m off.
+
+**A yes given before the rig is out** counts only if the rig goes out within 15 minutes of the phone leaving; later
+they are asked again.
+
+**Known limit:** with no en route time anywhere, a rig that keys up before a person reaches the firehouse and again from
+the road as they leave makes them look to be on it.
+
+**The transmission** is one logged to the unit (any radio the website gives it) on a county fire talkgroup or a
+fireground channel, not a dispatcher's and not a page, in a radio call **the rig opened** (`turn` 0, or none). The unit
+named only on a later part of another's call does not count: the log can put a rig's ID on another's voice.
+
+**The status** goes through automation: source `rig`, "App and radio HH:MM", forward only, never over a newer status a
+person set, out of service refused, only on a tracked call, one click to undo. The en route time, if the unit has none,
+is the departure. While **PCFD dispatching** it is a suggestion for the dispatcher. **Not in the rig** takes back the
+place and undoes that step.
+
+**"In <rig>?"** (`ask: true`, from 30 s after leaving, the time a transmission takes to reach the log), on the screen and as the app's own notification, when the pick (or own rig) stands, the
+rig isn't responding by any way, and either the phone left with no clean transmission, or it was never seen at the
+firehouse but is moving away from near it (first fix within 1 km, the next at least 100 m farther) after the rig keyed
+up. **A yes is kept and used only once the rig is responding**: it sets no status and gives no place before that. A phone
+coming from somewhere else is not asked and never becomes the rig. A phone away from the firehouse that isn't the rig is
+never told it will be shown once it leaves.
+
+**Apart from "Responding with the rig"** (#1401): that tap stays as it is, with its own rules above.
+
+**"Not in the rig"** takes back the responding their own phone gave (when the last rider says no, whoever's it was),
+not while another phone is in the rig, and not once the county's report has an en route time for the unit or the radio
+has heard it responding; it marks nothing a person's, so the county and the radio go on. A status that failed to write
+is tried again for 3 minutes, and not after their "no".
+
+**Records** which signs there were and the seconds between the departure and the transmission, never a place, so the
+limits can be set from real calls.
+
+**Cost.** One read of the radio log by time (16 minutes of rows) for a call, at most every 2 s, and only when a phone with
+a pick of a rig on it has left a firehouse or is moving near one. A phone at the firehouse, or nobody with a pick: none.
+
+**The app** (optional for older ones): sends its last known fix when sharing starts; says "Are you in <rig>?" where it
+now says "once you leave the firehouse"; raises the notification.
+
 
 ## 7. OpenAPI
 
@@ -1899,7 +2083,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -2335,8 +2519,9 @@ name), for every account with the `read` role, the person taken from the token.
   drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
   again.
 
-**A notice that stays up.** Some notices say how long something is out: a building's alarm offline until 18:00, on
-test, or offline with no end given. The county closes its event at once; the hub keeps the notice up.
+**A notice that stays up.** A notice of any kind that says until when (a building's alarm offline until 18:00, a road
+closed, gas work), written by the county or typed by a dispatcher; or one with no end that is offline or on test, or was
+made by hand. The county closes its event at once; the hub keeps the notice up.
 
 - **While it is up** the event keeps `notice: true` and stays in the open list, though the county has closed it. It can
   be acknowledged as any open notice can (a closed one still answers 409 `call_closed`).
@@ -2346,6 +2531,9 @@ test, or offline with no end given. The county closes its event at once; the hub
 - **`place_notices`** (`schemas/PlaceNotice.yaml`), on another open event at the same building: `incident_id`, `title`,
   `until_at`, `open_ended`. Left out when empty. A new call there has it from the start. One whose address is only a street
   or a crossing is a street notice (below); one about the department (another's rigs covering) is on no other event.
+  Nor is news of units. `what` is "Notice" when the words say no one kind; it is never the county's category.
+- **The title names the day** when the end is not today ("until Mon 08:00", "until 01/04 08:00" a week or more away). It
+  turns at midnight by itself and travels as any change.
 - **Changes** travel as any change to an event: a new time, a notice appearing, changing or ending moves the `rev` of the
   notice and of each event at that building, and the change stream announces them.
 - **The same in every answer** that carries an incident: the list, the snapshot, the detail.
@@ -2354,7 +2542,10 @@ test, or offline with no end given. The county closes its event at once; the hub
 **A street notice** (#1437): a road closed, a water main, work in the road; its address is a street or a crossing.
 
 - **On the same street**: in `place_notices` of each open event on that street, with `why: street` (`building`, or left
-  out, for one at the same building). A crossing counts for both its streets.
+  out, for one at the same building). A crossing counts for both its streets. The same street means the same town too: an
+  address whose town is not known matches nothing. Which kinds are about a street is their "About" in Settings >
+  Lists (road closure, water main and gas or utility work to begin with). `title` ends with where on the street when the
+  notice gives it ("Road closure until 18:00, Example St at Sample Rd"), and `place` has it alone.
 - **On the way**: `route_notices` (`schemas/RouteNotice.yaml`) of an open event has each street notice on the likely
   route of a rig going to it, with `units`, those rigs. One already in `place_notices` is not repeated.
 - **Who sees which.** Everyone sees `place_notices`. One in `route_notices` is shown only when the rig the person picked,
@@ -2366,6 +2557,9 @@ test, or offline with no end given. The county closes its event at once; the hub
   out when it is not known. A notice that can't be put on the map is on no route.
 - **Changes.** A rig's notice goes when it has passed it, is on location or is off the call, and does not come back by
   itself on the same trip. Only a changed list moves the event's `rev`, never a rig's movement alone.
+- **A sure place only.** A notice is on a route when its crossing, its block between two streets or its house number
+  is found on the road map by its own map point, in its town. A street with none of these, a notice with no map point
+  or one the geocoder was unsure of is on no route (it still shows on calls on its street).
 - **It informs only**: no route, recommendation or alert changes by it.
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
@@ -2408,6 +2602,22 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
 - **Hydrants with no known lay come after all that have one:** a short straight line may be a long way round.
 - **The tax record is the lot's the call's point is in**, when the building stands on it. One roof may cover a row of
   houses, and a neighbour's record is worse than none. The living area is the lot's, and null when the record is a unit's.
+- **The department's own building record** (the buildings editor, [docs/buildings-api.md](buildings-api.md)) is in
+  `building`: optional `name`, `floors` and `notes`, left out when empty, and its height in place of the county's when it
+  set one. One read for both size-ups and for any other screen (`OwnBuildings.facts`): the building that lists the
+  address, else the one the point is in, never the nearest. It is there though the county has no outline or is not loaded.
+  Anyone signed in reads it, as on the website. Older apps ignore the new fields.
+- **An edit shows on the next ask** (the `rev` moves). No change event covers a size-up, for these or for the county's
+  facts, so a phone is not told: it sees the edit when it asks again.
+- **What is in the building's outline is at every address in it** (`sizeup/cad/atbuilding.py`, the console's rule too):
+  premise notes, pre-plan points and documents, on a call, a look-up, a typed address and `/api/v1/site`. The outline
+  is one only: the one an address point of that very number is in, or that one of our buildings listing it has; every
+  number of a range with a point is in it; never the map point alone, never the nearest (a place with no house number:
+  the one its point is in). When it can't be said which, nothing is added. An item filed under another
+  of the building's addresses (or another shop under its roof) has `at_address` and `nearby: true`, comes after this
+  address's own, and is never critical for this place: a size-up and a call's detail send its `priority` as 2 (site
+  information, where it is edited, the recorded one).
+  One of our own buildings that lists both addresses makes them one. With no footprints loaded: by address, as before.
 - **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
   minutes before (the same call on two cards). The console's History here still lists them.
 - **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.
@@ -2449,6 +2659,9 @@ For a call that comes in by phone or radio before it is in the system, for a wro
 building and earlier calls, in the shapes of the incident's detail and size-up. A device, the `lookup` flag (off by
 default), the `read` role.
 
+- **`place_notices`** (`schemas/PlaceNotice.yaml`): the notices up at the place's building, by the rule and in the
+  shape an event there has them ([§10.1](#101-types-statuses-and-kinds-are-named-by-the-hub)); left out when there are
+  none. A hub that keeps no notices up sends none.
 - **`around` (#1262) and `documents` (#1256) too**, each behind its own flag and in the shapes of the incident's
   size-up: a call not yet in the system gets the weather, the roads in and the building's plans.
 - **The same sources as the console:** the place search behind `/api/cad/places` (the gazetteer in memory, the
@@ -2874,6 +3087,27 @@ title, and only the admin changes the role.
 `GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
 treats an id it does not know as a role with no powers beyond a member's, and shows the name.
 
+**Primary unit (#1438).** The unit shown with a person's name. An admin gives each company its rigs in order in
+Settings > Users: the first, then the one used while the first is out of service, and so on (our own units on the boards,
+not chiefs' cars or placeholders; empty until filled in; two companies may share one). A person's unit is the first of
+these that gives one:
+
+1. a chief officer's car: one set for them, else the car their phone is tied to (6.1);
+2. their company's rig: the first on its list that is not out of service (an unmanned one is not: its members are the
+   ones who would man it), the first on the list if all are;
+3. one set for them (any of our units);
+4. any other unit their phone is tied to.
+
+It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
+The app's cached `/api/v1/area` list and `/me/profile` keep the old unit after a rig changes status until the next change.
+One chief's car is set for one active person: setting it for a second is refused with the first one's name; a tie to it
+doesn't block.
+`Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
+write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
+officer's unit as name and number only. #1441 (which rigs are manned) will use it. It gives no permission, location,
+recommendation or status. A unit retired or off the boards is passed over, and is
+used again if restored; a deleted one is taken off every company and everyone.
+
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
 `ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
@@ -2895,12 +3129,159 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
   every list. A new code is a new unit: an admin adds it. A list with nothing left to offer offers nothing and is not
   "no list"; Settings says so.
 - **Who sets it:** admins, with the other titles' rules, audited under Users. It goes to no one else: the app sees only
-  what it is offered. A deactivated person's list is kept with their profile.
+  what it is offered; [`manning`](#106-which-rigs-are-manned-1441) does show who is on duty for a rig, so that much of a list
+  is seen there. A deactivated person's list is kept with their profile.
 - An answer naming a rig not on the list is taken and the rig left out, as for an unknown id; one picked before the list
   changed stands.
 
 The web console's On duty and Responding lists show the same (`GET /api/cad/responders`, #1342): the short forms after
 the name, rank first, the full names and the company on hover. The wall board has neither list.
+
+### 10.6 Which rigs are manned (#1441)
+
+The Units list, in the app and on the website, says which rigs have somebody at the firehouse for them and which could.
+**It only informs.** Feature `manning`, off by default.
+
+**Never read by** recommendations and run cards, dispatch, paging, alarms or pushes, any automation (the automatic
+mode and release, automatic answers, a chief's car, the rig choice and what it offers), any status write, or the full
+department rule. A test holds that, over what imports it and what reads what it keeps.
+
+**The object.** `Unit.manning`: `{state, by, coming, area, crew, crew_coming}`. `state` is an open string: `manned`
+("Manned"), `coming` ("Driver coming"), `could_be` ("Could be manned") or `crew_coming` ("1 coming, no driver yet").
+Where several apply to a rig, the first in this order wins, and only its people are named. No object means nothing is
+known, never "unmanned": people may just not have said.
+
+**Which units.** The department's apparatus on the boards (what driver lists take) and a chief's car that is tied to
+somebody or that somebody counts for. Never a placeholder, another agency's or mutual aid unit. A rig has it only
+while it **has not left**: in quarters, free, or dispatched and not yet out (acknowledged too, and assigned by the
+full department rule too), and also while it is **unmanned**: its members on duty are exactly those who would man it,
+and this is where who is there for it shows. It never changes the status. From Responding on it shows its status only,
+as in every other status and out of service. A rig somebody is in (`in_rig`, or "Responding with the rig", #1401) has
+left with them, whatever its status says yet. A **returning** one has none until it is back: in a free status other
+than the in-quarters one, cleared off a call less than an hour before (as long as
+[6.1](#61-rig-location-from-a-phone-1285) follows a way back), one dispatched again meanwhile included.
+
+**The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
+backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
+(all out: the first); else the one set for them; else the one their phone is tied to. An unmanned rig stays its
+members' unit. The function here takes its answer and works nothing out itself. With profiles off only the tie counts.
+
+**Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
+a driving qualification counts for the unit they count for and for no other. A person with neither counts for nothing.
+**One person mans one rig.**
+
+| The person | The rig they count for | Other rigs they drive |
+|---|---|---|
+| on duty at the rig's own firehouse, or at their company's home firehouse | `manned`, if they drive it | `could_be` |
+| on duty elsewhere, or at no firehouse | `could_be` | `could_be` |
+| in the area, not on duty | `could_be` | `could_be` |
+| a chief on duty (their car), wherever or nowhere | `manned` | `could_be` |
+| a chief only in the area | `could_be` | `could_be` |
+| on a call, or their rig has left | nothing | nothing |
+
+**An answer to an open call counts too,** as the call's list shows it (the latest one, where there are several; "not
+coming" never takes the place of an answer to another call):
+
+| The answer | Counts for | State until there | Once there |
+|---|---|---|---|
+| to the station with a rig picked | that rig only, no longer their company's or any other | `coming` | `manned` |
+| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | `coming` | `manned` |
+| to the scene | nothing: they are on a call | | |
+
+- **There:** they said they arrived, their phone was seen at the firehouse (6.2's finding, which a chief's car already
+  goes by), or they are on duty at that firehouse (the one answered for; else where the rig is kept or, for the unit
+  they count for, their company's home). Then `manned`.
+- **A pick wins** over duty and the primary unit while that call is open. An answer with no rig changes nothing duty
+  already says: on duty at the rig's firehouse stays `manned`.
+- **`coming` ends with nobody there** when they cancel ("not coming", withdrawn) or change to "to the scene", when the
+  call closes, or when the answer itself runs out, as answers do (2 h after the later of the tap and the ETA). Then
+  the rig is back to what duty says. "Not in the rig" (6.1 or 6.2) cancels the pick, and whoever said it does not
+  count for that unit in any way until their next answer or change of duty (an automatic one's too; an answer an
+  automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
+  they said. A station answer is left out a day after the tap; "to the scene" stands as long as the call is open.
+  Location that stops arriving ends nothing by itself: that person is then like one who never shared it.
+- **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or
+  by duty at that firehouse. **Never by time:** an ETA passing changes nothing. "Arrived" that follows neither "to the
+  station" nor a firehouse counts for nothing until they say more: they may be at the scene.
+- **A pick by someone who does not drive that rig** (an officer) still counts for that rig, and for nothing else
+  meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
+  state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
+  (as above) they leave that number, and are in none unless on duty, when `crew` counts them as anyone; a rig with
+  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig they
+  are offered.
+- **A rig they count for and do not drive** (the company's rig is out of service and its backup is not on their list):
+  they man none, and the rigs they do drive are `could_be`.
+- **No unit to count for:** on duty at a firehouse where exactly one rig on their list is kept (not counting one out
+  of service), that rig is `manned`; with several there, all are `could_be`.
+- **One backup for several companies** (one spare is every engine company's): with the first rigs of Example Engine
+  Co. 1 and 2 both out of service, both count E98. It has one object, with the drivers of both, each at E98's own
+  firehouse or at their own company's home. E98's firehouse on record need not be either company's. Still one person,
+  one rig.
+- **Two drivers for one rig:** one object, both in `by`. A rig is `manned` if anyone mans it; `by` then names only
+  those.
+- **On a call, or left:** they answered an open call as going to the scene; or they are in a rig; or their chief's
+  car, their picked rig, or with no pick the unit they count for, has left (above). Also when the rig their phone is
+  tied to has left. With no unit to count for, when the only rig on their list at the firehouse they are on duty at
+  has left, they count for none elsewhere. None of these is anybody's `crew`. A rig only dispatched has not left.
+- **`crew`:** others on duty at the firehouses where those in `by` are (with nobody in `by`, at the rig's own);
+  somebody whose answer put them at a firehouse is there, wherever their duty says. None on a chief's car. **`area`:**
+  those who drive it, in the area (10.4) and not on duty. Somebody shown as coming is in neither `area` nor
+  `could_be`, and nor is somebody an answer has put at a firehouse in `area`.
+
+**Names.** Everyone signed in already sees who is coming to a call, with the time and ETA, and who is on duty, so those
+names stand here too.
+
+**One pure function** decides it for every rig at once: `manning(units, people, duty, area, answers, now)` to `{unit:
+Manning}`, where `people` carries each person's counted unit, the rigs they drive and their company's home. `GET
+/api/v1/units`, the snapshot and the website all take its result.
+
+**Cost.** Worked out on the responders' thread when something it reads has changed (units and calls, duty, answers,
+what 6.2 has found of a picked rig's phone, the area, people and company rigs) or the next duty, area value or
+returning hour runs out: at once on the first change, then at most once a second. The number of reads does not grow
+with the number of units (it does with open calls and the people who answered them), and every `GET` answers from
+memory.
+
+**How it changes.** An answer, an arrival and a call closing change it as duty does. A stream event `manning`, with no
+data and no `id`, **never in the change log** (as `area`: a log of it would be a history of who came and went). It is
+sent only when the result differs. The first change goes out at once; what follows within 10 s of a sent event is held
+back and sent as one at the end of those 10 s. An app showing Units refetches `GET /api/v1/units` with `If-None-Match`
+at once. One that is not showing them waits a random 0 to 5 s, or refetches when it next shows them; and every app on
+coming to the foreground. `Unit.rev` does not cover `manning`, so no `unit` change is logged and apps without it are
+not woken; the list's `ETag` and the snapshot's `rev` do. Duty that runs out, or an area left or expired, takes it off
+by the hub's timer, with no action. An app with no live stream hides `manning` from a list fetched more than 5 minutes
+ago. Duty is read as the duty list has it, so an automatic one still counts for the time it stays listed after the
+person leaves (10.3): taking it off sooner would tell when they left. While the area can't be read the rest is worked
+out without it; when nothing can be worked out for 30 s, no unit has `manning` and the event says so.
+
+**How many requests.** An event costs each phone with a live stream at most one `GET` of the units (more only if the
+list runs to more pages), so with 60 phones at most 60, those showing Units all at once and each answered from memory
+(a 304 where nothing differs). A burst of changes is two events, so at most 120; changes that never stop are one event
+every 10 s, at most 360 a minute. A phone with no live stream adds none.
+
+**Who sees it:** whoever sees the units and the duty list today, which is everyone signed in. The website has it as
+`manning` (unit id to the same object, names as that list shows them) in `GET /api/cad/responders`, where its duty list
+comes from, so the board's own state and its speed are untouched. The wall board has no duty list and shows none.
+The website draws it in the Units column beside the unit's status: a mark (filled: manned; half: driver coming; ring:
+could be manned; square: crew coming) and the words, in the room the company's name gives up (on the Incident view's
+tiles, the room before the timer). "Could be manned" and "Crew coming" are the mark alone where they don't fit. A click
+shows who.
+
+**The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
+area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
+there; what can be read from the two together is that they drive the rig, and on the website, which shows nothing of the
+area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows.
+
+**Flags.** `manning` needs `responders` (duty): the hub refuses to start without it. It reads, when they are on:
+
+| Flag | When off |
+|---|---|
+| `profiles` | no company, qualification or primary unit: only driver lists and ties count, and `by` has no titles |
+| `driver_lists` | no lists: qualifications and ties count |
+| `area` | nobody counts as in the area; no `area` number |
+| `rig_choice` | no rig is picked: answers count only by the no-rig row |
+| `response_location` | no phone is seen at a firehouse and nobody is `in_rig`: only "arrived" or duty makes a comer `manned` |
+
+With `manning` off no unit has the field and no `manning` event is sent.
 
 ---
 
