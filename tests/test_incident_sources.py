@@ -1347,7 +1347,7 @@ FORMATS_3 = [
     ("12 Example Ave", "12 Example Ave Ext", DIFFERENT),
     ("12 PARK AVE EXT", "12 PARK AVE", DIFFERENT),
     ("12 Example Ave Extension", "12 EXAMPLE AVE EXT", SAME),
-    ("12 Main St", "12 Main St W", DIFFERENT),
+    ("12 Main St", "12 Main St W", SAME),           # as "W Main St" is "Main St"
     ("12 Main St N", "12 Main St S", DIFFERENT),
     ("12 HIGH ST W", "12 HIGH ST E", DIFFERENT),
     ("12 Main St N", "12 MAIN STREET N", SAME),

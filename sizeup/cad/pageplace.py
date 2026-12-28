@@ -28,9 +28,14 @@ def said_town(inc, known=()) -> str:
 
 
 def _street_key(street: str) -> str:
-    from sizeup.cad.sources import place_key
+    from sizeup.cad.sources import _either_end, place_key
     k = place_key(f"1 {street}")
-    return repr(k[2:]) if k else ""
+    if not k:
+        return ""
+    pre, suffix, name, post = st = k[2:]
+    if post and _either_end(st, st):                      # "Sample Dr North" is "North Sample Dr"
+        st = (post, suffix, name, frozenset())
+    return repr(st)
 
 
 def _numbers(text: str, key: str) -> set[str]:
