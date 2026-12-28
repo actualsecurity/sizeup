@@ -59,11 +59,14 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "no phone of the person's stands in for their rig any more (#1392): nothing of a call or unit",
     ("PUT", "/api/v1/me/rig/phone"):
         "which of the person's phones stands in for their rig, or none of it (#1285): nothing of a call or unit",
-    # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points and site documents, by a
-    # dispatcher, an admin or a person given "Add site information" (#1327); never a call, a unit or a note
+    # (decided 2026-12-25): the app's one write to cad.sqlite: a building's pre-plan points, address notes and site
+    # documents, by a person given "Add site information" (#1327); never a call, a unit or a call's note
     ("PUT", "/api/v1/me/site-points/{key}"): "adding a pre-plan point, by a person who may (#1327)",
     ("PUT", "/api/v1/me/site/points/{id}"): "changing a pre-plan point, by a person who may (#1327)",
     ("DELETE", "/api/v1/me/site/points/{id}"): "removing a pre-plan point, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site-notes/{key}"): "adding an address note, by a person who may (#1327)",
+    ("PUT", "/api/v1/me/site/notes/{id}"): "changing an address note, by a person who may (#1327)",
+    ("DELETE", "/api/v1/me/site/notes/{id}"): "expiring an address note, by a person who may (#1327)",
     ("PUT", "/api/v1/me/site-documents/{key}"): "adding a site document, by a person who may (#1327)",
     ("PUT", "/api/v1/me/site/documents/{id}"): "changing a site document, by a person who may (#1327)",
     ("DELETE", "/api/v1/me/site/documents/{id}"): "removing a site document, by a person who may (#1327)",
