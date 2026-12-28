@@ -718,6 +718,50 @@ class AirportAlerts:
             out[r["id"]] = _data(r["data"])
         return out
 
+    def airport_calls(self, now: float) -> list[dict]:
+        """The calls of the last day at the airport, open or closed: of the type, placed there, or of no type and no place
+        yet. `sent`: somebody may have been sent, whatever its status is here: a feed or a page has it, or it has or had a unit
+        (one whose units have cleared is pending again)."""
+        from sizeup.cad import airport
+        rows = self.store.q("SELECT i.id, i.type, i.subtype, i.status, i.created_at, i.lat, i.lon, i.acft_type, EXISTS (SELECT 1 "
+                            "FROM source_reports r WHERE r.incident_id = i.id) OR EXISTS (SELECT 1 FROM assignments u WHERE "
+                            "u.incident_id = i.id) AS sent FROM incidents i INDEXED BY "
+                            "incidents_created WHERE i.created_at >= ? AND i.status != 'dismissed'", (now - 86400,))
+        return [r for r in rows if r["type"] == airport.TYPE
+                or (airport.near(r["lat"], r["lon"]) if r["lat"] is not None else not r["type"])]
+
+    def nobody_sent(self, at: float, own: int | None, calls: list[dict]) -> bool:
+        """None of these calls (airport_calls) can be one somebody was sent to for a pre-alert raised at `at`: none is
+        open, whosever it is, nor was made around it or since and closed. Except its own (own), while it waits here and has
+        no `sent`: an alert level's is made queued, never dispatched."""
+        from sizeup.cad.sources import ALERT_WINDOW_S
+        from sizeup.cad.store import OPEN
+        return not any((c["status"] in OPEN or c["created_at"] >= at - ALERT_WINDOW_S)
+                       and not (c["id"] == own and c["status"] in ("queued", "pending") and not c["sent"]) for c in calls)
+
+    def near_call(self, at: float, until: float, planes: list[list[str]], calls: list[dict]) -> int | None:
+        """The one of these calls (airport_calls) that is an airport call being run and came in around a pre-alert raised at `at`, last added to at `until`, tied to
+        it or not. For the app to say so: nothing is linked, and match() is as it was. The hub's own times for one call
+        (sources.py): made up to 20 minutes after the pre-alert's last word, or 5 minutes before it was raised, 20 for one
+        that is an alert already. Never one placed off the airport, nor one for another aircraft (planes: what each of
+        the pre-alert's is called). None as well when more than one fits: which is not known."""
+        from sizeup.airport_watch import other_aircraft
+        from sizeup.cad import airport
+        from sizeup.cad.sources import ALERT_WINDOW_S, MATCH_WINDOW_S, SAME_CALL_S
+        fit = []
+        for c in calls:
+            if c["type"] != airport.TYPE or c["status"] != "active":
+                continue
+            before = ALERT_WINDOW_S if c["subtype"] in airport.ALERTS.values() else SAME_CALL_S
+            if not at - before <= c["created_at"] <= until + MATCH_WINDOW_S or \
+                    (c["lat"] is not None and not airport.near(c["lat"], c["lon"])):
+                continue
+            named = self.cad.sources.aircraft_named(c) if planes else []
+            if named and all(any(all(other_aircraft(n, said) for n in named) for said in p) for p in planes):
+                continue
+            fit.append(c["id"])
+        return fit[0] if len(fit) == 1 else None
+
     def state(self, now: float | None = None) -> dict:
         """{items: the last 24 h and every open one, open, expire_s}."""
         now = self.clock() if now is None else now

@@ -17,7 +17,8 @@ properties:
   end_code: {type: string, description: "How it ended: event (a call was made of it), landed, left, lost, cleared, canceled, called_off, misheard, dismissed, expired or ended. Left out while open. Clients must tolerate a value they do not know."}
   end_text: {type: string, description: "The same in fixed words, to show: Aircraft landed. Left out while open."}
   incident_id: {type: [string, "null"], description: "The call made from it. It has taken the pre-alert over, also once that call is closed (after a merge, the one it went into). null: none, or only one that was dismissed; while open it then stands above the calls."}
-  near_incident_id: {type: string, description: "A call of ours at its place, to say so. It takes nothing over: the pre-alert stands above the calls as any other. Left out when there is none."}
+  near_incident_id: {type: string, description: "A call of ours at its place, to say so. It takes nothing over: the pre-alert stands above the calls as any other. For an airport one: an active airport call that came in around it by any way. Left out when there is none, or when which one is not known."}
+  dispatched: {type: boolean, description: "false: it is known that nobody has been sent for it. true: the call made from it is active. Left out whenever it is not known (the county's calls can't be read now, the hub has just started, another airport call may be the one), once it is over, and for radio intel. Never read a missing one as false."}
   alarm_id: {type: string, description: "The emergency alarm about the same aircraft, so a screen can show the two as one. Left out when there is none."}
   drill: {type: boolean, description: "true: a drill. Left out otherwise."}
   rev:
