@@ -143,7 +143,8 @@ const Responding = (() => {
   function manWho(m) {
     const driver = (p, eta) => [Who.text(p, { callsign: false }), eta ? `Driver · ETA ${fmtTime(eta)}` : "Driver"];
     return [...(m.by || []).map((p) => driver(p)), ...(m.coming || []).map((c) => driver(c.person, c.eta_at)),
-      ...[[m.crew, m.crew === 1 ? "other on duty" : "others on duty"], [m.crew_coming, "crew coming"], [m.area, "in the area"]]
+      ...[[m.crew, m.crew === 1 ? "other on duty" : "others on duty"], [m.crew_coming, "crew coming"],
+        [m.area, m.area === 1 ? "driver in the area" : "drivers in the area"]]            // (the hub counts only drivers)
         .filter(([n]) => n).map(([n, what]) => [`${n} ${what}`])];
   }
   // beside the unit's status (cad.css): a mark, a shape a state, then its words (where they fit); who on a click
