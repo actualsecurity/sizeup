@@ -551,3 +551,13 @@ def test_many_listens_with_recordings_get_each_once_and_leave_nothing(tmp_path, 
         for s in socks:
             s.close()
         srv.shutdown()
+
+
+def test_a_recording_names_who_talked_when_its_row_does(cad):
+    rig = Rig(cad)
+    it = rig.open()
+    said(cad, FM, "named", ago=4.2)
+    assert [g["unit"] for g in rig.recordings(it)] == ["E99"]
+    said(cad, FM, "nobody", ago=2.0, unit="")
+    got = rig.recordings(it)
+    assert [g["id"] for g in got] == ["nobody"] and "unit" not in got[0]
