@@ -140,6 +140,8 @@ ROUTES: list[Route] = [
     Route("DELETE", "/api/v1/me/push", push.delete_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push-choices", push.put_choices, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push-tests/{key}", push.put_test, "device", "push", "app"),
+    # how long alerts took to reach the token's own phone (#1431)
+    Route("PUT", "/api/v1/me/alert-times", push.put_alert_times, "device", "alert_times", "read"),
     # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),

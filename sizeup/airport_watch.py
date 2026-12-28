@@ -74,7 +74,9 @@ mostly without a callsign. This watch keeps a short memory per aircraft instead.
     canceled        "alert (level 1) canceled", "landed without incident", "down safely", "on the ground safely", with the
                     open alert's level or the aircraft / airport in it ("the alarm company's alert was canceled", "the
                     patient is down safely": never); a declaration in it is read first ("cancel the alert 1, upgrading
-                    to an alert level 2"). After a cancel, a new declaration is a new alert
+                    to an alert level 2"). Not when it says the opposite, asks, or is still to come ("has not landed
+                    safely", "should be down safely in two minutes", "don't cancel the alert"): it stays open. After a
+                    cancel, a new declaration is a new alert
     per level       the department: Alert 1 PCFD doesn't respond to but stands by for: a STANDBY pre-alert, never an
                     incident ("HPN Alert 1 · standby · ..."). Alert 2 and 3 PCFD responds to: the pre-alert and a QUEUED
                     Airport incident at the airport (never dispatched), which the county's event or the 60 Control page
@@ -619,13 +621,184 @@ LEVEL_CONTEXT = re.compile(r"\b(?:hpn|airport|westchester|runway|rwy|final|aircr
 # a level change said of the open alert ("upgrade to an alert level 2", "downgraded to an alert 1", "now an alert 2")
 CHANGE = re.compile(r"\b(?:upgrad\w*|downgrad\w*|escalat\w*|go(?:ing)? to|now|bump\w*(?: it)?(?: up)? to|rais\w*|"
                     r"lower\w*|reduc\w*)\b(?:\s+\w+){0,3}?\s+alert\s+(?:level\s+)?(?:[123]|one|won|two|three|i{1,3})\b")
-CANCEL = re.compile(r"\balert\b(?:\s+\w+){0,3}?\s+(?:is\s+|has been\s+|been\s+|was\s+)?(?:cancel+ed|canceling|cancel+ing|"
-                    r"terminated|called off)\b|\bcancel+(?:ing|ed)?\s+(?:the\s+)?alert\b|\blanded without (?:incident|"
-                    r"issue|problems?)\b|\b(?:is|are|now)?\s*down safe(?:ly)?\b|\b(?:on the ground|landed) safe(?:ly)?\b|"
-                    r"\bsafely on the ground\b")
+CANCEL = re.compile(r"\balert\b(?:\s+\w+){0,3}?(?:\s+(?:at|for)\s+(?:the\s+)?(?:airport|hpn|aircraft|airplane|plane))?\s+(?:is\s+|has been\s+|been\s+|was\s+)?(?:cancel+ed|canceling|cancel+ing|"
+                    r"terminated|called off|discontinued|no longer in effect)\b|\bcancel+(?:ing|ed)?\s+(?:the\s+)?(?:airport\s+)?alert\b|"
+                    r"\bstand(?:ing)? down (?:from )?(?:the )?alert\b|\blanded with(?:out| no) (?:any |a )?(?:incident|issue|problem)s?\b|"
+                    r"\bmade a safe landing\b|\b(?:is|are|now)?\s*down safe(?:ly)?\b|\b(?:on the ground|landed) safe(?:ly)?\b|"
+                    r"\bsafe(?:ly)? on the (?:ground|deck|runway)\b")
 # a cancel is the airport's only with the aircraft or the airport in it (or the open alert's own level)
 CANCEL_CONTEXT = re.compile(r"\b(?:aircraft|airplane|plane|jet|helicopter|pilot|flight|hpn|airport|westchester|runway|"
                             r"tower|arff)\b")
+# ... and only when it is meant (canceled()); in any doubt the alert stays open, as ending one in trouble is the worse
+# mistake. A cancel: no "not", question or "hold off" just before it, and no "once he's down" just after it.
+_NO_CANCEL = re.compile(
+    r"\b(?:not(?! need\w*| required| necessary)|\w+n t(?! need\w*)|never|cannot|unable|until|unless|once(?! again| more)|when|if|before|"
+    r"as soon as|whether|hold(?:ing)? off|wait(?:ing)?|stand(?:ing)? by|negative|no one|nobody|who|ask(?:ed|ing)?|consider\w*|"
+    r"prior to|rather than|instead of|part of|(?:should|could|can|may) we|(?:do|does|did) (?:\w+ ){0,3}?want|did)\b")
+# right before it: a question ("is the alert canceled"; "that was the alert" is none), or another kind of alert
+_NOT_THIS = re.compile(r"(?<!that )(?<!it )(?<!this )\b(?:is|was|has|does)(?: (?:the|that|this|your))?(?: airport)?$|"
+                       r"\b(?:alarm|medical|medic|amber|silver|weather|storm|heat|county)(?: company)?(?: s)?(?: the)?$")
+_CANCEL_LATER = re.compile(r"^ (?:\w+ ){0,3}?(?:once|unless|if|as soon as|yet|until(?! further)|up to the)\b")
+_CANCELING_LATER = re.compile(r"^ (?:\w+ ){0,3}?(?:when|after)\b")
+_COPY = re.compile(r"\b(?:do|did) you (?:copy|hear|get|read)(?: that)?\b|\bdidn t (?:hear|copy|get)\b")
+_LEVEL_WORD = re.compile(r"level|number|[123]|one|won|two|too?|tree|three|i{1,3}|the|is|has|been|was|now|that|s|just|at|for|"
+                         r"airport|aircraft|airplane|plane|jet|hpn|westchester")
+# A landing: said of the alert's own aircraft (_SUBJECT, or its type), with only _BETWEEN between the two, and nothing
+# just before it that asks, hopes or negates (_NO_LANDING), or makes it another aircraft (_ANOTHER).
+_SUBJECT = re.compile(r"\b(?:aircraft|airplane|plane|jet|it|he|she|they|pilot|flight)$")
+_BETWEEN = re.compile(r"(?:^| )(?:has|have|had|ve|is|s|are|re|was|were|just|now|also|since|already|then|finally|safely|reported(?:ly)?|"
+                      r"been|(?:was |were )?able to (?:get|land|be)|managed to (?:get|land)(?: it| the plane| the aircraft)?|"
+                      r"went around(?: once| twice)? and|went around and)$")
+_NO_LANDING = re.compile(r"\b(?:is|has|was|did|does|if|once(?! again| more)|when|until|unless|before|after|whether|no|not|on|"
+                         r"hop\w+|pray\w*|assum\w+|expect\w*|th(?:ink|inks|ought)|believe|(?:sounds|looks|seems) like|minutes?|miles?|seconds?|question|nobody|who|"
+                         r"(?:us|me) know|(?:do|don t) (?:we |you )?know|any word|(?<!we can )(?<!i can )(?<!we )(?<!i )confirm\w*|"
+                         r"negative)(?: (?:that|the|our|this|if))*$")
+_ANOTHER = re.compile(r"\b(?:other|another|different|first|second|previous|last|next|traffic|preceding|earlier|no)(?: \w+)?$|"
+                      r"\b(?:medevac|police|news|small|both)$|\bone of(?: \w+){0,2}$|(?:^|\b(?:that|have|just|and) )one$")
+_UNFINISHED = re.compile(r"\b(?:not|\w+n t|never|be|will|ll|should|would|could|no|negative|hold off)$")
+_ELSEWHERE = re.compile(r"^ (?:(?:on|in|into|near|off) (?:the |a |runway |rwy )?(?!(?:the|a|runway|rwy|airport|field|hpn|westchester|ramp|taxiway|"
+                        r"ground|deck|one|three|[13]|16|34|11|29)\b)\w|at (?:the |a )?(?!(?:the|a|airport|field|hpn|westchester|this|\d{3,4}\w?)\b)\w)")
+# down, but not all well; or not over at all, whoever says canceled
+_TROUBLE = re.compile(r"\b(?:fire(?! (?:units?|dep\w+|control|engines?|trucks?|apparatus|companies|chief))|smok\w+|flames?|evacuat\w+|"
+                      r"collaps\w+|leak\w*|crash\w*|trees?|woods|water|reservoir|river|pond|injur\w+|skidd\w+|off the runway|"
+                      r"brakes?|blown|disabled|pains?|patients?|belly|fold\w*|gear up|odou?r|fumes|in a field|short of|divert\w*|"
+                      r"request\w*|continu\w*|keep (?:\w+ )?(?:\w+ )?coming|stays? in place)\b")
+_NO_TROUBLE = re.compile(r"\b(?:no|without|not on|negative|any)(?: (?!incident|issue|problem)\w+(?: or| and)?)? $")
+_NOT_OVER = re.compile(r"\b(?:still|back|is|remains?) (?:\w+ ){0,2}?(?:inbound|circling|airborne|in the air|in the pattern|in effect|"
+                       r"flying|on (?:a |the )?(?:\w+ ){0,2}?final)\b|\bstill (?:up|out|active|open)\b|\bback on$|\bback on (?!the\b|scene)|"
+                       r"\bmiles? out\b|\bquestion$|\bstill on(?! the\b)|"
+                       r"(?<!after )\bgoing around\b|\b(?:correction|ignore the last|too early|not the one|coming back|one more coming)\b|"
+                       r"\b(?:were|was) going to cancel|^if |\b(?:by mistake|in error)\b")
+_PLAIN = re.compile(r"\b(?:landed|on the ground)\b")       # said with a real cancel: enough for "Aircraft landed" (landed())
+_CLAUSE = re.compile(r"((?:[^,;:.!?]|\.(?=\d))+)([,;:.!?]*)")
+_CANCEL_WORDS = re.compile(r"\bcancel|\bterminated\b|\bcalled off\b|\bstand(?:ing)? down\b|\bdiscontinued\b|\bno longer\b")
+# A level said in a part of the sentence that takes it back, asks or only thinks of it: not declared there (_declared_levels)
+_LEVEL_GONE = re.compile(r"\bcancel(?:ed|ing)? (?:the )?(?:airport )?alert\b|"
+                         r"\balert(?: level)? \w+(?: (?:at|for|on) (?:the |a )?\w+(?: \w+)?)??"
+                         r"(?: (?:has|is|was|been|being|not|never|yet|they|s|t|isn|hasn|wasn))* (?:canceled|terminated|called off)\b")
+_JUST_CANCELED = re.compile(r"(?:(?:is|has|been|was|now|that|s|it|also) ){0,4}(?:canceled|cancelled|terminated|called off)(?: at \w+| now)?")
+_LEVEL_UNSURE = re.compile(r"\b(?:if|when|once|unless|is this|is that|is it|was that|stand(?:ing)? by|possible|possibly|asked|"
+                           r"asking|should we|or go|did|not an?)\b")        # before the level; after it, it is about something else
+_LEVEL_NEVER = re.compile(r"\b(?:never|no alert)\b")
+
+
+def _clauses(text: str) -> list[tuple[str, bool]]:
+    """The parts of a sentence, as _norm words, and whether each ends as a question."""
+    return [(n, "?" in end) for n, end in ((airport._norm(c), end) for c, end in _CLAUSE.findall(text)) if n]
+
+
+def _declared_levels(text: str, loose: bool) -> list[int]:
+    """The levels said to be so, each part of the sentence for itself: "alert one is canceled, alert level three, plane
+    crashed" -> [3]; "did they cancel alert level two" -> []."""
+    parts, out = _clauses(text), []
+    for (c, asked), (after, _q) in zip(parts, [*parts[1:], ("", False)]):
+        c = re.sub(r"\bonce (?:again|more)\b", " ", c)
+        if asked or _LEVEL_GONE.search(c) or _LEVEL_NEVER.search(c) or _JUST_CANCELED.fullmatch(after):
+            continue
+        said = [*ALERT_LEVEL.finditer(c), *(ALERT_LOOSE.finditer(c) if loose else ())]
+        out += [LEVEL_WORDS[m.group("n")] for m in sorted(said, key=lambda m: m.start()) if not _LEVEL_UNSURE.search(c[:m.end()])]
+    return out
+
+
+def _spelled(words: list[str]) -> str:
+    """"november one echo x-ray" and "n1ex" -> "n1ex"."""
+    words = " ".join(words).replace("x ray", "xray").split()
+    return "".join(str(airport._NUM[w]) if w in airport._NUM else atc.LETTERS[w].lower() if w in atc.LETTERS else w for w in words)
+
+
+def _callsign(head: str, ours: Iterable[str]) -> str:
+    """The alert's own callsign that ends these words, as they say it, or ''."""
+    words = head.split()
+    for x in ours:
+        x = airport._norm(x).replace(" ", "")
+        if len(x) >= 4 and any(c.isdigit() for c in x):
+            for k in range(1, min(len(words), 8) + 1):
+                if _spelled(words[-k:]) == x:
+                    return " ".join(words[-k:])
+    return ""
+
+
+def _cancel_meant(before: str, said: str, after: str) -> bool:
+    """before / after: the words of its part of the sentence round the cancel phrase (said)."""
+    if _NO_CANCEL.search(" ".join(_COPY.sub(" ", before).split()[-6:])) or (_NOT_THIS.search(before) and not (said.startswith("canceling") and re.search(r"\w \w+ is$", before))):
+        return False
+    inside = re.sub(r"^alert | ?(?:cancel\w*|terminated|called off|discontinued|no longer in effect)$", "", said).split()
+    if said.startswith("alert") and not all(_LEVEL_WORD.fullmatch(w) or airport._TYPES.search(w) for w in inside):
+        return False                                       # "alert one, ambulance canceled", "alert is not canceled"
+    whom = re.match(r"^ for (?:the |a )?(\w+)", after)
+    if whom and not (_LEVEL_WORD.fullmatch(whom.group(1)) or airport._TYPES.search(whom.group(1)) or whom.group(1) in ("now", "all", "units")):
+        return False                                       # "alert canceled for the drone"
+    return not (_CANCEL_LATER.search(after) or ("canceled" not in said and _CANCELING_LATER.search(after)))
+
+
+def _landing_meant(before: str, previous: str, after: str, text: str, ours: Iterable[str]) -> bool:
+    """The alert's own aircraft is down at the airport, and all is well (previous: the part of the sentence before)."""
+    for m in _TROUBLE.finditer(text):
+        if not _NO_TROUBLE.search(text[:m.start()]):
+            return False
+    if _ELSEWHERE.search(after) or re.match(r"^ (?:yet|or not|question)\b", after) or previous.split()[-1:] == ["negative"]:
+        return False
+    head = before
+    while (cut := _BETWEEN.sub("", head).strip()) != head:
+        head = cut
+    if not head:                                           # "alert one is over, landed without incident"
+        if _UNFINISHED.search(previous) or re.match(r"(?:has|is|was|did)\b", before):
+            return False
+        head = previous if _SUBJECT.search(previous) or any(m.end() == len(previous) for m in airport._TYPES.finditer(previous)) else ""
+        if not head:
+            return True
+    kind = next((m for m in airport._TYPES.finditer(head) if m.end() == len(head)), None)
+    m, own = _SUBJECT.search(head), _callsign(head, ours)
+    if m is None and kind is None and not own:             # "the crew", "Airline 1234", "will be", "is minutes from"
+        return False
+    lead = head[:-len(own)].strip() if own else head[:(kind or m).start()].strip()
+    if kind is not None and not own and kind.group(0) in ("helicopter", "airliner") and any(ours) and kind.group(0) not in " ".join(ours).lower():
+        return False
+    if kind is not None and not own and any(x and other_aircraft(x, kind.group(0)) for x in ours):
+        return False
+    return not (_ANOTHER.search(lead) or _NO_LANDING.search(lead))
+
+
+def _over(text: str, ours: Iterable[str], phrase: re.Pattern = CANCEL) -> Iterable[str]:
+    """Each such phrase of a transmission that is meant, read in its own part of the sentence: "canceled" | "landed"."""
+    ours, parts = tuple(x for x in ours if x), _clauses(text)
+    norm, starts, at = " ".join(c for c, _asked in parts), [], 0
+    for c, _asked in parts:
+        starts.append(at)
+        at += len(c) + 1
+    if _NOT_OVER.search(norm):
+        return
+    for m in phrase.finditer(norm):
+        a = m.start() + len(m.group(0)) - len(m.group(0).lstrip())
+        k = max(i for i, x in enumerate(starts) if x <= a)
+        end = min((x - 1 for x in starts if x >= m.end()), default=len(norm))
+        if any(asked for (_c, asked), x in zip(parts, starts) if starts[k] <= x < m.end()):
+            continue                                       # "the aircraft landed safely?"
+        previous = parts[k - 1][0] if k else ""
+        before, said, after = norm[starts[k]:a].strip(), m.group(0).strip(), norm[m.end():end]
+        if _CANCEL_WORDS.search(said):
+            if re.fullmatch(r"(?:.* )?(?:hold off|negative|no|not|never|\w+n t)", previous):
+                before = f"{previous} {before}"
+            if _cancel_meant(before, said, after):
+                yield "canceled"
+        elif _landing_meant(before, previous, after, norm, ours):
+            yield "landed"
+
+
+def canceled(text: str, ours: Iterable[str] = ()) -> bool:
+    """60 Control says the airport's alert is over: canceled, or its aircraft safely down. ours: the types and callsigns
+    heard of the alert's aircraft."""
+    return any(_over(text, ours))
+
+
+def landed(text: str, ours: Iterable[str] = ()) -> bool:
+    """It says that the alert's own aircraft is safely down at the airport (how an ended one is worded: the pushes, the
+    page, the app). With a real cancel a plain "landed" or "on the ground" is enough."""
+    ours = tuple(ours)
+    said = set(_over(text, ours))
+    return "landed" in said or ("canceled" in said and "landed" in _over(text, ours, _PLAIN))
+
+
 CAR = re.compile(r"\bcar (\d{2,5})\b")                 # the airport car that declares it ("car 9901")
 DRILL = re.compile(r"\b(?:drill|exercise|tabletop|simulated|this is a test)\b")
 OTHER_AIRPORTS = re.compile(r"\b(?:danbury|teterboro|laguardia|la guardia|kennedy|jfk|newark|stewart|bradley|islip|macarthur|"
@@ -1264,7 +1437,16 @@ class AirportWatch:
             lv = levels(norm, loose=ctx)
             n = None
             car = CAR.search(norm)
-            if lv and (change or not CANCEL.search(norm)):
+            was = (cur or {}).get("data") or {}
+            over = canceled(text, [(was.get("alert_level") or {}).get("type") or "",
+                                   *((x or {}).get("callsign") or "" for x in was.get("aircraft") or [])])
+            # "alert one is canceled, alert level three": raised, whatever else is canceled. "did they cancel alert level
+            # two?", "alert level two has not been canceled": talk of a cancel, never a level
+            up = _declared_levels(text, ctx)
+            if up and max(up) > prev and not change and _CANCEL_WORDS.search(norm):
+                change, lv, over = True, [max(up)], False
+            talk = not change and not up and bool(_CANCEL_WORDS.search(norm)) and any(levels(c, loose=ctx) for c, _q in _clauses(text))
+            if lv and not talk and (change or not CANCEL.search(norm) or (cur is not None and up and not over)):
                 n = lv[-1] if change else lv[0]
                 # with nothing about the airport in it: only a change of the open alert or its readback, said by the
                 # car that declared it or by 60 Control ("alert level 2 heat advisory", "county alert two": never)
@@ -1281,8 +1463,8 @@ class AirportWatch:
                 out = self._declared(t, text, at, d, change)
                 self._remember(tid, out, n, change, at)
                 return out
-            if CANCEL.search(norm) and ((cur is not None and lv and lv[0] == prev)
-                                        or CANCEL_CONTEXT.search(norm) or airport._TYPES.search(norm)):
+            if over and ((cur is not None and lv and lv[0] == prev)
+                         or CANCEL_CONTEXT.search(norm) or airport._TYPES.search(norm)):
                 return self._cancel(t, text, at)
             return None
 

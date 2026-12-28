@@ -746,7 +746,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 | `dispatch` | a new call: from the county feed, a 60 Control page, or a call typed in (emergency or not) | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
 | `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
-| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | newer words heard; how it ended |
 | `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
 - The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
@@ -803,10 +803,32 @@ wakes the app, which reads the call again for its lock screen card. iOS doesn't 
 Refresh off, and may hold it back. The push type stays `alert`.
 
 **What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
-notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio, except on an airport
+pre-alert (below). An address is only
 one that parsed as an address, a known place or a map result: never free text. None: the type alone. Titles are fixed
 words and the department's type names: an emergency is "MAYDAY", "Emergency button" or "Radio emergency"; an airport
-pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency near HPN".
+pre-alert is "Airport pre-alert", "Airport alert level 2 (full emergency)" (the level's meaning is the department's own
+list's) or "Aircraft emergency near HPN".
+
+**Airport pre-alerts say what was heard** (the admin's decision, 2026-12-27: the app never says less than ntfy). The body
+has ntfy's facts, in at most 200 characters: what it is about, the newest words heard on the radio, the aircraft, the
+place, "not dispatched" while nobody is sent, and how sure it is (not for a declared level). The aircraft's lesser details
+give way to the words. This is for airport pre-alerts only: still no county comments, callers or names from the CAD. An
+aircraft's emergency squawk carries ntfy's line about it. An ending says how and when ("Aircraft landed 17:22", "Alert
+canceled 17:22", "Dismissed 17:22"), never who dismissed it or the reason typed.
+
+An open one is sent again, silently, when it has something new: another level at once (a higher one sounds, as before);
+"not dispatched" gone, or new words matched on the radio, its aircraft or place, not before 5 minutes after the last sound,
+whose notification it would replace on a phone out of reach, and at most once in 60 s; words, 10 times after each sound.
+Its position, talk with nothing matched in it, and a level read back with no new fact send nothing; the next send has the
+newest of them. "Not dispatched" is not said while any call at the airport is being run. After its end only the end is
+sent. "Aircraft landed" is said only when a safe landing of the alert's own aircraft was heard (the airport watch's rule), or
+its ADS-B says so; else "Alert canceled". A pre-alert that cannot be read whole is told by its level, or
+as "Airport pre-alert" when that cannot be read either, and Health says so. One already told keeps its better words.
+
+A mayday or an emergency button whose details cannot be read is told as "Radio emergency", at its usual level and with its
+usual sound, and Health says so; one already told keeps its better words. The CAD's rule still decides whose it is, and when it cannot tell, the answer is yes. If its
+time, its level or its All clear cannot be read, only Health says so.
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 
@@ -919,7 +941,7 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 
 #### How fast alerts reach the phone (#1431)
 
-Spec only; no handler yet. The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
+The app tells the hub how long an alert took from the hub to the phone, so the delay of Apple
 and the phone can be told from our own. The hub adds `sizeup.sent_at` to the payload (unix seconds with milliseconds,
 taken just before each send). An alert without it is never reported.
 
@@ -931,32 +953,44 @@ and `items`, 1 to 20 of:
 | `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
 | `sent_at` | as the payload said, on the hub's clock |
 | `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
-| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, phone's clock |
+| `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped, phone's clock |
 
 - **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
   and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
   not mean the alert did not arrive.
-- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. There is none for an alert
-  cleared or replaced (a later `rev`) before the app ran, so what is reported leans to alerts left unread. Null does not
-  mean the alert did not arrive.
+- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped
+  leaves Notification Center, and the app takes iOS's date from the tap. There is none for an alert cleared, or replaced
+  (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left unread. Null does not mean the
+  alert did not arrive.
 
 **Best effort.** The app sends after the call has loaded, in the background, and never before or in the way of a read,
-an answer or duty. One item holds all the phone has for a `push_id` and `rev`. What could not be sent is tried again
-later, and dropped after a day.
+an answer or duty. An item is for one send (`push_id`, `rev`, `sent_at`). The app reports what it has at once, and a
+later report may add a time that is missing. What could not be sent is tried again later, and dropped after a day.
 
 **The hub** answers 204, whatever it did with the items. It finds an item by the phone, `push_id`, `rev` and `sent_at` in
-its own log of sends (one row per send, with the kind and the level as sent, kept 2 days), as a retry keeps the `rev`
-and has a new `sent_at`. It drops an item it doesn't find, one of a drill or a test, and one with neither time or a time
-that makes no sense once `clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time
-up to 2 s before counts as `sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each
-send counts once, also across a restart.
+its own log of sends (one row per send, with the kind and the level as sent, kept 2 days). A retry has a new `sent_at`;
+it keeps the `rev` after a refusal, but after a publish whose outcome isn't known it gets the next `rev`. The hub drops
+an item it doesn't find, one of a drill or a test, and one with neither time or a time that makes no sense once
+`clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time up to 2 s before counts as
+`sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each send counts once, also across
+a restart: a later report fills in a time that was missing and never overwrites one. A later item with a time that makes
+no sense is dropped whole, and what was kept stays.
 
-**Kept, 30 days:** the alert's kind, the times, its level and the app's version (of the sign-in). Not the person,
-the device, the title, the address or the incident. Admins read it on Health: median and slowest per kind, `received_at`
-and `delivered_at` apart, as they do not mean the same.
+**Kept, 30 days:** the alert's kind, the seconds taken, its level, the app's version (of the sign-in, at the first
+report) and the UTC day it was sent. While the send is in the 2-day log, the log ties the kept times to the phone and the
+alert; after that (or once the phone is unregistered) a kept row has only the kind, level, app version, the day and the
+seconds taken: not the person, the device, the title, the address or the incident. On a day with one alert of a kind, or
+when one person has that app version, who or which call it was can be inferred. Admins read it on Health: median and
+slowest per kind over the last 7 days, `received_at` and `delivered_at` apart, as they do not mean the same.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
 that does not see the flag in `GET /api/v1/meta` sends nothing.
+
+**As built.** The log is `push_sends` and the kept times `push_times`, both in hub.sqlite, written only with the flag on.
+A send is logged once its outcome is recorded and its slot freed, best effort (`push: send not logged` in the hub's
+log). A report that beats the log, after a publish that timed out, is dropped. A database that stays busy is a 503 with
+`Retry-After`. Both are pruned hourly by the leader, also with push switched off. On Health: one row per kind in Feeds,
+"Alert time: &lt;kind>", as median / slowest (count).
 
 ### 4.4 Device push: as built (#563)
 
@@ -1915,7 +1949,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -2889,6 +2923,27 @@ title, and only the admin changes the role.
 
 `GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
 treats an id it does not know as a role with no powers beyond a member's, and shows the name.
+
+**Primary unit (#1438).** The unit shown with a person's name. An admin gives each company its rigs in order in
+Settings > Users: the first, then the one used while the first is out of service, and so on (our own units on the boards,
+not chiefs' cars or placeholders; empty until filled in; two companies may share one). A person's unit is the first of
+these that gives one:
+
+1. a chief officer's car: one set for them, else the car their phone is tied to (6.1);
+2. their company's rig: the first on its list that is not out of service (an unmanned one is not: its members are the
+   ones who would man it), the first on the list if all are;
+3. one set for them (any of our units);
+4. any other unit their phone is tied to.
+
+It is worked out at each read, so a rig going in or out of service changes it with nothing written for the person.
+The app's cached `/api/v1/area` list and `/me/profile` keep the old unit after a rig changes status until the next change.
+One chief's car is set for one active person: setting it for a second is refused with the first one's name; a tie to it
+doesn't block.
+`Person` and `MyProfile` carry it as `primary_unit` (the board code), left out when there is none; the person cannot
+write it, and older apps ignore it. A client shows name, unit, rank, qualifications ("Casey E99 LT ECC"), and a chief
+officer's unit as name and number only. #1441 (which rigs are manned) will use it. It gives no permission, location,
+recommendation or status. A unit retired or off the boards is passed over, and is
+used again if restored; a deleted one is taken off every company and everyone.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's

@@ -424,13 +424,16 @@ class CadPeople:
         self.store, self.cad = store, cad          # cad: for profiles (#1273), where they are on
 
     def active(self) -> dict[str, dict]:
-        """With profiles on, each also has their company, rank and quals, where there is something to say."""
+        """With profiles on, each also has their company, rank, quals and primary unit, where there is something to
+        say."""
         titled = self._titled()
-        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals' if titled else ''} FROM operators "
+        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals, primary_unit, rig_unit' if titled else ''} "
+                            "FROM operators "
                             "WHERE active = 1")
         have = self.cad.settings.profile_lists() if titled else None
+        units = profiles.primary_units(self.cad.store, have["companies"], rows) if titled else {}
         return {str(r["id"]): {"id": str(r["id"]), "name": "" if "@" in r["name"] else r["name"],
-                               "callsign": r["callsign"], **(profiles.person_fields(r, have) if titled else {})}
+                               "callsign": r["callsign"], **(profiles.person_fields(r, have, units.get(r["id"], "")) if titled else {})}
                 for r in rows}
 
     def quals(self) -> list[dict]:

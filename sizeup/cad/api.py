@@ -124,7 +124,8 @@ POST /api/cad/preplan/docs/<id>           {title?, kind?, floor?, page?, admin_o
                                           log (section "preplan_docs")
 GET  /api/cad/admin                       record counts and the next event number
 GET  /api/cad/whoami                      {email, name, callsign, source: "access" | "none", role, enforced}: who
-                                          signed in; with Access also {active, may, bootstrap, admins: [names]}
+                                          signed in; with Access also {active, may, bootstrap, admins: [names]}; with
+                                          profiles on, titles {company?, rank?, quals?, primary_unit?} (#1438)
 GET  /api/cad/activity?email=&kind=&since=&limit=
                                           per-person activity on the hub (sizeup/cad/activity.py), newest first:
                                           {rows, seen: [{email, name, last_seen, last_ip, last_ua}], all, email};
@@ -133,7 +134,7 @@ GET  /api/cad/activity?email=&kind=&since=&limit=
 GET  /api/cad/export/activity.csv?email=&kind=&since=   the same as a spreadsheet: admins only
 GET  /api/cad/settings                    the Settings page: lists, units, dispatch, operators, system (sizeup/cad/settings.py)
 GET  /api/cad/profile                     my profile (#1273, [mobile] features "profiles"; 404 else; signed in only):
-                                          {company, rank, quals, app_role, app_role_name, companies: [{id, name, home}]}
+                                          {primary_unit, company, rank, quals, app_role, app_role_name, companies: [{id, name, home}]}
 POST /api/cad/profile                     {company: id | ""}: the signed-in person's own company, nothing else
 GET  /api/cad/settings/export             every setting as one JSON file (edits, run cards, operators)
 GET  /api/cad/settings/audit?section=     every Settings change (who, section, key, old -> new), newest first
@@ -479,6 +480,7 @@ GET  /api/cad/intel/list?from=&to=&level=&category=&source=&system=&decided=&hel
                                           ?map=1: the page's map, every placed event of the filters (at most 2,000)
                                           as {pins: [{id, lat, lon, precision, level, category, held ...}], placed,
                                           unplaced}
+                                          Airport pre-alerts are rows of it too (negative ids; upto_air pages them)
 GET  /api/cad/intel/search?where=&text=&from=&to=
                                           Search's opt-in Intel events (#937): the time, area and words over the events
                                           kept (the range's newest 5,000 read off the store's lock, the area and words
@@ -1712,6 +1714,7 @@ class CadApi:
                     out["rig_people"] = True
                 if self.cad.profiles and out["source"] == "access":
                     out["profile"] = True            # the profile menu's "My profile"
+                    out["titles"] = self.cad.settings.my_titles(who.email)        # ... and its line (#1438)
                 if getattr(getattr(self.cad, "responders", None), "consoled", False):   # responder status is on: the page asks for it
                     out["responders"] = True
                     if who is not None and who.email and (me := self.cad.settings.known_person(who.email)):
