@@ -136,7 +136,7 @@ class Premise:
     def can_see(self, n: dict, may: str) -> bool:
         return may_see(n["category"], may, self.visible())
 
-    def _at(self, bldg_key: str, lat, lon) -> list[dict]:
+    def _at(self, bldg_key: str, lat, lon, alone: bool = True) -> list[dict]:
         """The active notes at a building (cached until the next write): its key's and its outline's under any address
         (atbuilding.py); and, when the call or the note has no building key (known only by its point, or a place), the notes whose point is within GROUP_M of the call's.
         Another outline's notes are never shared, however close."""
@@ -144,13 +144,13 @@ class Premise:
             return []
         from sizeup.cad import atbuilding
         ck = (bldg_key, round(lat, 5) if lat is not None else None, round(lon, 5) if lon is not None else None,
-              atbuilding.mark(self.cad))
+              atbuilding.mark(self.cad), alone)
         with self._lock:
             hit = self._cache.get(ck)
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = atbuilding.at_building(self.cad, "premise_notes", bldg_key, lat, lon)
+        rows = atbuilding.at_building(self.cad, "premise_notes", bldg_key, lat, lon, alone=alone)
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             seen = {r["id"] for r in rows}
@@ -179,7 +179,9 @@ class Premise:
         """An incident's notes the viewer may see (may: their standing; the state push: "viewer", what everyone may),
         ranked, each with its acknowledgement on this incident (ack: {at, by} | None; an edit after it: None again)."""
         now = self.cad.clock()
-        notes = [n for n in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"))
+        from sizeup.cad import atbuilding
+        notes = [n for n in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"),
+                                                  atbuilding.pin_alone(inc.get("address"), inc.get("place_address")))
                  if (n["expires_at"] is None or n["expires_at"] > now) and self.can_see(n, may)]
         if not notes:
             return []
@@ -220,7 +222,8 @@ class Premise:
             like = "%" + where.lower().replace("%", "") + "%"
             from sizeup.cad import atbuilding
             found = atbuilding.at_building(self.cad, "premise_notes", k.bldg_key,
-                                           *(self.cad.preplan._point_of(where) or (None, None)), active=False) \
+                                           *(self.cad.preplan._point_of(where) or (None, None)), active=False,
+                                           alone=atbuilding.pin_alone(where)) \
                 if k.bldg_key else []
             ids = [r["id"] for r in found]
             other = {r["id"]: r["at_address"] for r in found if r.get("at_address")}

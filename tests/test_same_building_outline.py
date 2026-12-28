@@ -80,7 +80,7 @@ def cad(tmp_path):
     g = Gis(layers=tuple(l for l in DEFAULT_LAYERS if l.key in ("buildings", "parcels")), load=False)
     g.cache_loaded = True
     c.gis = g
-    put(g, "buildings", [outline(1, 99.6, 108.4), outline(2, 109.6, 110.4)])
+    put(g, "buildings", [outline(1, 99.6, 108.4), outline(2, 109.6, 114.4)])
     put(g, "parcels", [])
     c.preplan_docs.store = FsDocStore(tmp_path / "docs")
     c.site_info = True
@@ -221,9 +221,9 @@ def test_a_row_of_shops_reads_as_the_other_shops_and_this_one_comes_first(cad):
     iid = call(cad, "104")
     body = api(cad, f"/api/v1/incidents/{iid}", template="/api/v1/incidents/{id}")
     assert [(n["text"], n.get("at_address"), n["priority"]) for n in body["premise"]] == [
-        ("Dog in this one", None, 3), ("Cylinders at the welder's", "100 Example Ave", 1)]
+        ("Dog in this one", None, 3), ("Cylinders at the welder's", "100 Example Ave", 2)]
     assert [(p["kind"], p.get("at_address"), p["priority"]) for p in body["preplan"]] == [
-        ("gas_shutoff", None, 3), ("fdc", "100 Example Ave", 1)]
+        ("gas_shutoff", None, 3), ("fdc", "100 Example Ave", 2)]
     assert body["premise"][1]["label"] == "100 Example Ave" and body["premise"][1]["nearby"] is True
 
 
@@ -302,3 +302,106 @@ def test_outlines_loaded_later_and_new_points_are_seen_at_once(cad):
     assert [p["label"] for p in cad.preplan.for_incident(cad.store.incident(iid))] == ["fdc of 100"]
     point(cad, "102", kind="knox_box")
     assert len(cad.preplan.for_incident(cad.store.incident(iid))) == 2
+
+
+def test_a_row_of_attached_houses_labels_the_neighbours_after_its_own_and_never_critical(cad):
+    for n in ("100", "102", "104"):
+        note(cad, n, priority=1 if n != "102" else 3)
+        point(cad, n)
+    looked = api(cad, "/api/v1/places/size-up", urlencode({"id": place_id(cad, "102")}))
+    called = api(cad, f"/api/v1/incidents/{call(cad, '102')}", template="/api/v1/incidents/{id}")
+    for body in (looked, called):
+        for rows in (body["premise"], body["preplan"]):
+            assert "at_address" not in rows[0]
+            assert sorted(r["at_address"] for r in rows[1:]) == ["100 Example Ave", "104 Example Ave"]
+            assert all(r["priority"] == 2 and r["nearby"] for r in rows[1:])
+    assert looked["premise"][0]["priority"] == 3                    # its own, as recorded
+    site = get_site(cad.v1, "val", {"lat": lat_of(108), "lon": LON})[1]
+    assert {n["priority"] for n in site["notes"]} == {1, 3}         # where it is edited: the recorded one
+
+
+@pytest.mark.parametrize("number", ["100", "150", "100 1/2"])
+def test_the_map_point_alone_never_attaches_another_buildings(filled, number):
+    body = api(filled, "/api/v1/places/size-up", urlencode({"id": place_id(filled, number, 114)}))
+    iid = call(filled, number, 114)
+    inc = filled.store.incident(iid)
+    for notes, points in ((body["premise"], body["preplan"]),
+                          (filled.premise.for_incident(inc), filled.preplan.for_incident(inc))):
+        assert "Hazard of 110" not in [n["text"] for n in notes]
+        assert "knox_box of 110" not in [p["label"] for p in points]
+
+
+def test_a_range_over_two_buildings_adds_nothing(filled):
+    inc = filled.store.incident(call(filled, "108-110", 108))
+    assert "fdc of 100" not in [p["label"] for p in filled.preplan.for_incident(inc)]
+    assert "Hazard of 104" not in [n["text"] for n in filled.premise.for_incident(inc)]
+
+
+def test_two_of_our_buildings_listing_one_address_join_nothing(cad):
+    point(cad, "100")
+    for ref in ("buildings/1", "buildings/2"):
+        cad.own_buildings.act("edit", {"ref": ref, "addresses": ["104 Example Ave, Port Chester"],
+                                       "unlink": ["100 Example Ave, Port Chester"]})
+    note(cad, "100")
+    from sizeup.cad import atbuilding
+    assert atbuilding.outlines(cad, key(cad, "104"), lat_of(104), LON) == {}
+    assert cad.premise.for_incident(cad.store.incident(call(cad, "104"))) == []
+
+
+@pytest.mark.parametrize("broken", ["outlines", "_grid"])
+def test_a_fault_in_the_outlines_never_costs_the_addresss_own(cad, monkeypatch, broken):
+    from sizeup.cad import atbuilding
+    point(cad, "100")
+    note(cad, "100")
+    said = []
+    monkeypatch.setattr(cad, "log", said.append)
+    monkeypatch.setattr(atbuilding, broken, lambda *a: 1 / 0)
+    cad.premise._bump()
+    cad.preplan._bump()
+    inc = cad.store.incident(call(cad, "100"))
+    for _ in range(2):
+        assert [p["label"] for p in cad.preplan.for_incident(inc)] == ["fdc of 100"]
+        assert [n["text"] for n in cad.premise.for_incident(inc)] == ["Hazard of 100"]
+    assert [s for s in said if "outlines" in s] == ["CAD outlines: Error: ZeroDivisionError"]
+
+
+def test_the_pre_alert_page_is_told_and_shows_the_other_address(cad):
+    from pathlib import Path
+    from sizeup import context_bundle
+    note(cad, "100")
+    got = context_bundle._notes(cad, {"bldg_key": key(cad, "104")}, lat_of(104), LON, "viewer", "104 Example Ave")
+    assert [n["at_address"] for n in got["items"]] == ["100 Example Ave"]
+    page = (Path(context_bundle.__file__).parent / "web" / "static" / "prealert-info.js").read_text()
+    assert "At ${n.at_address}" in page and "At ${x.at_address}" in page
+
+
+def test_a_call_with_no_building_key_keeps_a_note_beside_it_as_before(cad):
+    note(cad, "100")
+    point(cad, "100")
+    inc = {"id": 0, "type": "", "bldg_key": "", "lat": lat_of(101), "lon": LON}
+    for row in cad.premise.for_incident(inc) + cad.preplan.for_incident(inc):
+        assert row["nearby"] and "at_address" not in row and row["priority"] == (1 if "text" in row else 2)
+
+
+def test_the_etag_of_an_addresss_points_moves_when_the_gazetteer_loads(cad, tmp_path):
+    query = urlencode({"where": "104 Example Ave, Port Chester"})
+    gaz, cad.footprints.gaz = cad.footprints.gaz, None
+    before = cad.preplan.etag(query, "viewer")
+    cad.footprints.gaz = gaz
+    assert cad.preplan.etag(query, "viewer") != before
+
+
+def test_a_call_not_yet_keyed_is_not_read_by_its_map_point(filled):
+    iid = filled.create({"type": "STRU", "address": "150 Example Ave", "lat": lat_of(114), "lon": LON,
+                         "operator": "Casey"})["id"]
+    filled.store.db.execute("UPDATE incidents SET bldg_key = '' WHERE id = ?", (iid,))
+    filled.store.db.execute("INSERT OR IGNORE INTO addr_queue (id) VALUES (?)", (iid,))
+    inc = filled.store.incident(iid)
+    assert "Hazard of 110" not in [n["text"] for n in filled.premise.for_incident(inc)]
+    assert "knox_box of 110" not in [p["label"] for p in filled.preplan.for_incident(inc)]
+
+
+def test_a_pre_alerts_unkeyed_numbered_place_is_not_read_by_its_point(filled):
+    from sizeup import context_bundle
+    got = context_bundle._notes(filled, {}, lat_of(114), LON, "viewer", "150 Example Ave")
+    assert "Hazard of 110" not in [n["text"] for n in got["items"]]

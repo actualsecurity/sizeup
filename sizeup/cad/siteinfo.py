@@ -23,6 +23,7 @@ from sizeup.cad import addrkey
 from sizeup.cad import buildings
 from sizeup.cad import preplan as pp
 from sizeup.cad import preplan_docs as pd
+from sizeup.cad import atbuilding
 from sizeup.cad import premise as pm
 from sizeup.cad.store import CadError
 
@@ -341,7 +342,7 @@ class SiteInfo:
         points = documents = notes = None
         try:
             premise = self.cad.premise
-            rows = pm.rank([n for n in premise._at(at["bldg_key"], at["lat"], at["lon"])
+            rows = pm.rank([n for n in premise._at(at["bldg_key"], at["lat"], at["lon"], atbuilding.pin_alone(at["label"]))
                             if self._in_force(n) and premise.can_see(n, who["may"])])
             notes = [self._note(who, n, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], n["bldg_key"]))
                                 and not n.get("here"))
@@ -350,7 +351,7 @@ class SiteInfo:
             self.log(f"api v1: site notes: {type(e).__name__}")
             failed.append("notes")
         try:
-            rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"]) if preplan.can_see(p, who["may"])])
+            rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"], atbuilding.pin_alone(at["label"])) if preplan.can_see(p, who["may"])])
             points = [self._point(who, p, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], p["bldg_key"]))
                                   and not p.get("here"))
                       for p in rows]
@@ -359,7 +360,7 @@ class SiteInfo:
             failed.append("points")
         if docs.store is not None:
             try:
-                rows = docs.order([d for d in docs._at(at["bldg_key"], at["lat"], at["lon"]) if docs.may_see(d, who["may"])])
+                rows = docs.order([d for d in docs._at(at["bldg_key"], at["lat"], at["lon"], atbuilding.pin_alone(at["label"])) if docs.may_see(d, who["may"])])
                 documents = [self._doc(who, d) for d in rows]
             except Exception as e:  # noqa: BLE001
                 self.log(f"api v1: site documents: {type(e).__name__}")

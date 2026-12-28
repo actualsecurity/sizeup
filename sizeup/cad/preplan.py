@@ -286,20 +286,20 @@ class Preplan:
         out["restricted"] = p["kind"] in self.visible()
         return out
 
-    def _at(self, bldg_key: str, lat, lon) -> list[dict]:
+    def _at(self, bldg_key: str, lat, lon, alone: bool = True) -> list[dict]:
         """The active points at a building (atbuilding.py: its key's, and its outline's under any address), and (the call
         or the point with no building key) within GROUP_M of the call's point. Cached until the next write."""
         if not bldg_key and lat is None:
             return []
         from sizeup.cad import atbuilding
         ck = (bldg_key, round(lat, 5) if lat is not None else None, round(lon, 5) if lon is not None else None,
-              atbuilding.mark(self.cad))
+              atbuilding.mark(self.cad), alone)
         with self._lock:
             hit = self._cache.get(ck)
             if hit is not None and hit[0] == self.gen:
                 return hit[1]
             gen = self.gen
-        rows = atbuilding.at_building(self.cad, "preplan_points", bldg_key, lat, lon)
+        rows = atbuilding.at_building(self.cad, "preplan_points", bldg_key, lat, lon, alone=alone)
         if lat is not None and lon is not None:
             a, b, c, d = addrkey.bbox(lat, lon)
             cs = cells(c, a, d, b)
@@ -321,9 +321,11 @@ class Preplan:
     def for_incident(self, inc: dict, may: str = "admin") -> list[dict]:
         """An incident's points the viewer may see (may: their standing; the push: "viewer"), the building's first, each
         with nearby (shown by its point, not this building)."""
+        from sizeup.cad import atbuilding
         now = self.cad.clock()
         out = []
-        for p in self.order([p for p in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon")) if self.can_see(p, may)]):
+        for p in self.order([p for p in self._at(inc.get("bldg_key") or "", inc.get("lat"), inc.get("lon"),
+                                                  atbuilding.pin_alone(inc.get("address"), inc.get("place_address"))) if self.can_see(p, may)]):
             s = self.shown(p, now)
             s["nearby"] = not (p.get("here") or inc.get("bldg_key")
                                and self.cad.own_buildings.same(inc["bldg_key"], p["bldg_key"]))
@@ -359,7 +361,7 @@ class Preplan:
             return None
         from sizeup.cad import atbuilding
         vis = json.dumps(self.visible(), sort_keys=True)
-        county = atbuilding.mark(self.cad)[:2] if q.get("where") else ""     # (a building's: its outline counts)
+        county = atbuilding.mark(self.cad) if q.get("where") else ""     # (a building's: its outline counts)
         h = hashlib.sha1(f"{query}|{may}|{vis}|{county}".encode()).hexdigest()[:12]
         return f'W/"pp-{self.gen}-{h}"'
 
@@ -388,7 +390,8 @@ class Preplan:
                 raise CadError("Not an address the map knows")
             from sizeup.cad import atbuilding
             pt = self._point_of(one("where"))
-            rows = atbuilding.at_building(self.cad, "preplan_points", k.bldg_key, *(pt or (None, None)))
+            rows = atbuilding.at_building(self.cad, "preplan_points", k.bldg_key, *(pt or (None, None)),
+                                          alone=atbuilding.pin_alone(one("where")))
             return {"points": [self.shown(r, now) for r in self.order(rows) if self.can_see(r, may)], "gen": self.gen,
                     "key": {"bldg_key": k.bldg_key, "label": k.label}, "point": pt}
         if may != "admin":

@@ -37,6 +37,5 @@ properties:
   at_address:
     type: string
     description: >
-      Present only when this is in the building but filed under another of its addresses (or another shop under its roof):
-      that address, to show with it. `nearby` is then true. Its `priority` is as recorded, but it never counts as critical
-      for the place or call shown: an app leaves it out of the critical facts.
+      Present only when this is in the building but filed under another of its addresses: that address, to show with it.
+      `nearby` is then true.
