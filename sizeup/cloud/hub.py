@@ -151,6 +151,7 @@ MAX_STT_JSON = 16 * 1024 * 1024       # ... and unpacked (base64)
 STT_WAIT_MAX_S = 30.0                 # read_stt_audio's wait_s at most this
 KEPT_KEY = "talkgroups"                # hub.sqlite: the last talkgroup rows the station sent (#1248)
 KEPT_NOT = ("count", "last", "dropped")   # ... without what changes with every transmission
+TALKERS_KEPT_S, TALKERS_KEPT = 120.0, 300    # who has talked, for the phones' listens (RemoteLive.heard)
 LIVE_STALE_S = 8.0       # a "talking now" snapshot older than this is dropped (the station resends every 2 s)
 TTS_WAIT_S = 20.0        # the dispatch voice: the station renders it; longer than this = text only
 CALL_WAIT_S = 12.0       # an SDR / talkgroup switch (the monitor's switch gives up at 15 s)
@@ -290,6 +291,7 @@ class RemoteLive:
         self._entries: list[dict] = []
         self._paging: list[dict] = []
         self._at = 0.0
+        self._heard: dict[tuple, tuple[float, dict]] = {}     # one talker's turn -> (when posted, its entry)
 
     def update(self, entries: list, at: float | None = None, paging: list | None = None) -> None:
         """A snapshot: who is talking, and (paging) the pages going out now; a station before #63 sends
@@ -299,8 +301,26 @@ class RemoteLive:
         with self._lock:
             changed = clean != self._entries or pages != self._paging
             self._entries, self._paging, self._at = clean, pages, self.clock() if at is None else at
+            self._keep(clean, self._at)
         if changed:
             self.on_change()
+
+    def _keep(self, entries: list, at: float) -> None:
+        """(lock held) Each turn as first posted. An `ended` one is only a flash of who had not been shown: its time
+        is not when they talked."""
+        for e in entries:
+            if not e.get("ended"):
+                self._heard.setdefault((str(e.get("key")), str(e.get("radio_id")), str(e.get("talk_since"))), (at, e))
+        while self._heard:
+            oldest = next(iter(self._heard))
+            if len(self._heard) <= TALKERS_KEPT and at - self._heard[oldest][0] <= TALKERS_KEPT_S:
+                break
+            del self._heard[oldest]
+
+    def heard(self) -> list[dict]:
+        """Who has talked lately, oldest first (the entries as posted: not to be changed)."""
+        with self._lock:
+            return [e for _, e in self._heard.values()]
 
     def paging_state(self) -> list[dict]:
         """The station's pages going out now (a just-finished one until its `until`); [] once the
@@ -1542,6 +1562,7 @@ class HubApp(SecondReading, App):
             log("health: no push for station alerts (no status or alerts topic in effect): Settings > Station > Health and log only")
         self.live = self.hub.live                      # main() sets on_change to push the display
         self.cad.live = self.live.state
+        self.cad.live_talkers = self.live.heard
         if self.hub.relay is not None:                 # live audio from the key-up (#986): the push's live_audio
             self.hub.relay.service_of = self._live_service
             self.hub.relay.ours_of = self.cad.row_ours

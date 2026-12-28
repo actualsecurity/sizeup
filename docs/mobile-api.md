@@ -1221,6 +1221,23 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
   gap, or `lost`, play the clip from where live stopped.
 - **Station away.** `live_available` is false and nothing streams. Recordings still work.
 
+#### Who is talking
+
+A `talker` line `{type, sid, unit, at}` names who is on a `stream`: sent once known, and again when another is. `unit`
+is the words the radio rows use (the rig, else the name known for that radio; never a bare radio ID), `at` when they
+began, on the stream's clock: the app shows the name when what it plays reaches `at`. No line: not known. A finished
+transmission's `recording` line may carry `unit` too, from its row: the final word.
+
+The station says who is talking at the grant, a second or more before the sound arrives (about 1.2 s on the county
+system, up to 4 to 6 s on MRRS), so the line comes with the transmission's first sound. An analog radio's ID is decoded
+0.3 to 0.8 s into its key-up, and some send none (or only as the key is let go). Airband has no IDs.
+
+A talker is matched by channel (a talkgroup with its P25 system) and time, not as "the newest on the channel", which can
+be the next transmission. P25: the one who began nearest the stream's `at` (1.5 s before to 0.5 s after it); a later
+one only once the stream has sent 2 s of sound past them. Analog: the newest to begin inside the stream. A name the
+matching can't give stays as the last one said, also when a second radio nothing names speaks in the same stream. The
+hub keeps who has talked for 2 minutes, in memory, from what the station already posts.
+
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
 Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it

@@ -56,7 +56,8 @@ class Fresh:
             start, stop = float(row["start"]), float(row["end"])
             if now - (stop + skew) <= FRESH_S and cad.has_clip(row["id"]):
                 out.append({"id": row["id"], "source": audio.source_of(row), "start": start, "stop": max(start, stop),
-                            "ended": stop + skew, "emergency": bool(row["emergency"])})
+                            "ended": stop + skew, "emergency": bool(row["emergency"]),
+                            **{k: row.get(k) or "" for k in ("system", "talkgroup", "talker", "radio_id", "rig")}})
         out.reverse()
         return out
 
