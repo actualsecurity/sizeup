@@ -2949,11 +2949,10 @@ left with them, whatever its status says yet. A **returning** one has none until
 than the in-quarters one, cleared off a call less than an hour before (as long as
 [6.1](#61-rig-location-from-a-phone-1285) follows a way back).
 
-**The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438, built in #1457), the
+**The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
 (all out: the first); else the one set for them; else the one their phone is tied to. An unmanned rig stays its
-members' unit. The function here takes its answer and works nothing out itself. Before #1457 is in there is only the
-tie.
+members' unit. The function here takes its answer and works nothing out itself. With profiles off only the tie counts.
 
 **Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
 a driving qualification counts for the unit they count for and for no other. A person with neither counts for nothing.

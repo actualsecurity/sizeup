@@ -15,7 +15,6 @@ from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.api.v1.wire import make_responders
 from sizeup import responders as R
-from sizeup.cad import profiles
 from sizeup.cloud.hubstore import MonitorDb
 from sizeup.manning import FAIL_S, Manning
 from tests.test_api_v1_rigs import fits
@@ -361,10 +360,9 @@ def test_not_in_the_rig_is_noticed_at_once_and_is_for_its_own_call_only(rode):
     assert rode.mine()["share"] and states(rode)["E61"] == "coming"
 
 
-# -- real company rigs (#1457) --------------------------------------------------------------------------------------
+# -- real company rigs (#1438) --------------------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not hasattr(profiles, "primary_units"), reason="until #1457 is in")
 def test_with_real_company_rigs(hub):
     hub.cad.profiles = True
     ava, ben = hub.member("Ava Sample", "E60", "E61"), hub.member("Ben Sample", "E60", "E61")
@@ -377,6 +375,11 @@ def test_with_real_company_rigs(hub):
     for who in (ava, ben):
         post("profiles", action="assign", id=int(who.id), company=company, rank="", quals=[])
     hub.duty(ava)
+    assert states(hub) == {"E60": "manned", "E61": "could_be"}
+    post("rig_location", action="tie", id=int(ava.id), unit="E61")     # her phone's rig leaves: she may be on it
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": "RS"})
+    assert states(hub) == {}
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": hub.cad.eta.quarters_status})
     assert states(hub) == {"E60": "manned", "E61": "could_be"}
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OS", "note": "x", "operator": "x"})
     assert states(hub) == {"E61": "manned"}

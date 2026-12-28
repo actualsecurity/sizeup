@@ -4,8 +4,7 @@ nothing that recommends, dispatches, alarms, automates or writes a status reads 
     manning(units, people, duty, area, answers, now)   the whole decision, for every rig at once; pure
     Manning                                             gathers what that reads, keeps the result, says when it changed
 
-The unit a person counts for is handed in (`counted`): profiles.primary_units() (#1457), and until that is in, only the
-tie (operators.rig_unit)."""
+The unit a person counts for comes from profiles.primary_units() (`counted`)."""
 from __future__ import annotations
 
 import json
@@ -157,21 +156,14 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     return out
 
 
-def _tie_only(store, companies: list[dict], rows: list[dict] | None = None) -> dict:
-    """profiles.primary_units()'s shape, {operator id: unit code}, with the tie alone: for a hub from before it."""
-    if rows is None:
-        rows = store.q("SELECT id, rig_unit FROM operators WHERE active = 1")
-    return {r["id"]: r["rig_unit"] for r in rows if r["rig_unit"]}
-
-
 class Manning:
     """One per hub. turn() on the responders' thread; current() and get() answer from memory."""
 
     def __init__(self, responders, cad, follow=None, counted=None, area: bool = True, log=print):
-        """counted(store, companies, rows) -> {operator id: the unit code they count for}: profiles.primary_units
-        (#1457) where the CAD has it. area: the feature is on."""
+        """counted(store, companies, rows) -> {operator id: the unit code they count for}: profiles.primary_units.
+        area: the feature is on."""
         self.responders, self.cad, self.store, self.follow = responders, cad, cad.store, follow
-        self.counted = counted or getattr(profiles, "primary_units", _tie_only)
+        self.counted = counted or profiles.primary_units
         self.area, self.log = area, log
         self.on_change = None                            # () -> None: tell the apps' open streams
         self.mono = responders.clock
@@ -319,14 +311,14 @@ class Manning:
     def _work(self, now: float) -> tuple[dict, dict]:
         r = self.responders
         profiles_on, lists_on = self.cad.profiles, getattr(self.cad, "driver_lists", False)
-        cols = ["id", "rig_unit", *(("company", "quals") if profiles_on else ()), *(("rigs",) if lists_on else ())]
+        cols = ["id", "rig_unit", *(("company", "quals", "primary_unit") if profiles_on else ()), *(("rigs",) if lists_on else ())]
         rows = self.store.q(f"SELECT {', '.join(cols)} FROM operators WHERE active = 1")
         have = self.cad.settings.profile_lists() if profiles_on else {"companies": [], "quals": []}
         sites = {f["name"]: f["id"] for f in self.cad.firehouses if f.get("id")}
         homes = {c["id"]: c.get("firehouse") or None for c in have["companies"]}
         drivers = {q["id"] for q in have["quals"] if q.get("driver") is True}
-        # (with profiles off no company or set unit counts: only the tie, from the rows read here)
-        counted = self.counted(self.store, have["companies"], None if profiles_on else rows)
+        # (with profiles off no company or set unit is read: only the tie counts)
+        counted = self.counted(self.store, have["companies"], rows)
         units = self._units(sites, rows, set(counted.values()), now)
         cars = {u["name"] for u in units if u["car"]}
         people = {}
