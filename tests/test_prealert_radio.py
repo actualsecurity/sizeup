@@ -3,9 +3,12 @@ the channel it moved to, its event's radio; bounded, newest last. Invented aircr
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from sizeup import context_bundle as cb
+from sizeup.push import sources as push_sources
 from tests.test_cad import make_cad
 from tests.test_intel import Clock
 from tests.test_intel_page import save
@@ -109,12 +112,39 @@ def test_a_fault_leaves_the_bundle_without_it(site, monkeypatch):
 
 
 @pytest.mark.parametrize("status,note,code", [
-    ("ended", "ADS-B: landed at HPN", "landed"), ("ended", "60 Control: the aircraft is down safely", "canceled"),
+    ("ended", "ADS-B: landed at HPN", "landed"), ("ended", "60 Control: the aircraft is down safely", "landed"),
     ("ended", "60 Control: cancel the alert", "canceled"), ("ended", "ADS-B: squawk ended (now 1200)", "cleared"),
     ("ended", "ADS-B: left the area (no longer received)", "left"), ("dismissed", "Sample words", "dismissed"),
     ("expired", "", "expired"), ("accepted", "", "event")])
 def test_how_it_ended_is_fixed_words(status, note, code):
     assert cb.ended({"status": status, "note": note, "outcome_at": T0}) == {"code": code, "words": cb.ENDED[code], "at": T0}
+
+
+LONG = "alert level one is canceled, alert level one is canceled, " * 2
+
+
+@pytest.mark.parametrize("data,note,code", [
+    # the note keeps only the start of what was said: the transmission is read
+    ({"snippets": [{"text": "Alert 1"}, {"text": LONG + "the plane landed"}]}, LONG[:120], "landed"),
+    ({"snippets": [{"text": LONG + "the plane has not landed"}]}, LONG[:120], "canceled"),
+    # by the alert's own type and callsign, never another aircraft's
+    ({"alert_level": {"type": "Citation"}}, "the Citation landed without incident", "landed"),
+    ({"alert_level": {"type": "Citation"}}, "the King Air landed without incident", "canceled"),
+    ({"aircraft": [{"callsign": "N123SA"}]}, "alert canceled, N123SA has landed", "landed"),
+    ({"aircraft": [{"callsign": "N123SA"}]}, "alert canceled, N456CD has landed", "canceled"),
+    # a row that can't be read whole: by the note
+    ({"aircraft": [None], "snippets": None}, "alert canceled, the aircraft landed", "landed"),
+    ({"snippets": [None]}, "alert canceled", "canceled"), (None, "alert canceled, the aircraft landed", "landed")])
+def test_a_landing_said_by_60_control_is_a_landing_everywhere(data, note, code):
+    for raw in (data, json.dumps(data)):                       # (the app's list has the row as stored)
+        got = cb.ended({"status": "ended", "note": f"60 Control: {note}", "outcome_at": T0, "title": "HPN Alert 1", "data": raw})
+        assert got == {"code": code, "words": cb.ENDED[code], "at": T0}
+        assert push_sources.how_ended({"status": "ended", "note": f"60 Control: {note}", "outcome_at": T0, "data": raw}
+                                      ).startswith(cb.ENDED[code])
+
+
+def test_the_push_has_no_table_of_its_own():
+    assert not hasattr(push_sources, "ENDED") and push_sources.ended_as is cb.ended
 
 
 def test_an_intel_prealert_has_the_same_shape(site):

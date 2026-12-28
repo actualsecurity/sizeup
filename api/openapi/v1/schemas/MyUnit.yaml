@@ -1,7 +1,8 @@
 type: object
 description: >
-  Only with the `chief_cars` feature, and only about the signed-in person's own answer: the unit that answer puts on the
-  call, their own car (to the scene) or the rig they picked (to the station), and what became of it. Written by the hub
+  Only with the `chief_cars` or `rig_follow` feature, and only about the signed-in person's own answer: the unit that
+  answer puts on the call, and what became of it. With `rig_follow`, the rig of "Responding with the rig" (to the
+  scene), for anyone; with `chief_cars`, a chief's own car (to the scene) or the rig they picked (to the station). Written by the hub
   after the answer is saved, so it follows the answer by a moment (docs/mobile-api.md section 10.3).
 required: [id, name, state]
 properties:

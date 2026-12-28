@@ -28,5 +28,11 @@ properties:
     description: "Only for a choice (#1380): as MyRig's."
   ask:
     type: boolean
-    description: "Only for a choice: as MyRig's."
+    description: "As MyRig's."
+  incident_id:
+    type: [string, "null"]
+    description: >
+      Only with the `rig_follow` feature (#1401): the call the unit is on now, null for none. A position answer is
+      what a phone in a rig hears most, so a move to another call is seen here; the app then reads the board. Left out:
+      the app reads the board now and then instead.
   server_time: {type: number}

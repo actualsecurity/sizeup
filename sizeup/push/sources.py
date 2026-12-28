@@ -33,6 +33,7 @@ from sizeup.cad.airport_alerts import told as airport_told
 from sizeup.cad.alarms import held_until_clear
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING, alert_location
 from sizeup.cad.store import TZ
+from sizeup.context_bundle import alert_aircraft, ended as ended_as
 from sizeup.incoming import words as page_words
 
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
@@ -375,7 +376,7 @@ def _squawk(r: dict, out: Read) -> Alert:
     at, ended = float(r["created_at"]), bool(r["ack_at"]) and str(r["ack_by"]).startswith("ADS-B")
     title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
     try:
-        how = how_ended("ended", r["ack_by"], r["ack_at"]) if ended else ""
+        how = how_ended({"status": "ended", "note": r["ack_by"], "outcome_at": r["ack_at"]}) if ended else ""
         body = _cut(" · ".join(x for x in (how, _line(r["text"], 600) or str(r["subject"]).capitalize()) if x), BODY_MAX)
     except Exception as e:  # noqa: BLE001 - told in fewer words, and in Health
         out.faults.append(f"squawk {r['id']}: {type(e).__name__}")
@@ -438,28 +439,9 @@ def _alarm_words(cad, r: dict, at: float) -> tuple[str, str, bool]:
     return what, _line(body, BODY_MAX - len(said)) + said, mayday
 
 
-# How one ended, code -> words. Goes once the same table, ENDED in sizeup/context_bundle.py (#1462), is on main.
-ENDED = {"event": "Now a call", "dismissed": "Dismissed", "expired": "Expired", "landed": "Aircraft landed",
-         "canceled": "Alert canceled", "misheard": "Not an alert", "left": "Left the area",
-         "cleared": "Emergency cleared", "lost": "Signal lost", "ended": "Ended"}
-def ended_code(status: str, note: str, heard: str = "", ours: list[str] | None = None) -> str:
-    """A key of ENDED, from the status and the note end() / end_id() / aircraft_cleared keep, whose own words never get
-    out. heard: the last transmission on it (a note keeps only the start of one)."""
-    if status != "ended":                       # (a dismissal's note is what a person typed)
-        return {"accepted": "event", "dismissed": "dismissed", "expired": "expired"}.get(status, "ended")
-    note = str(note or "")
-    if note.startswith("60 Control:"):
-        said = note.removeprefix("60 Control:").strip()
-        return "landed" if airport_watch.landed(heard if heard.startswith(said) else said, ours or []) else "canceled"
-    note = note.lower()
-    return next((code for start, code in (
-        ("re-heard", "misheard"), ("ads-b: landed", "landed"), ("ads-b: left the area", "left"), ("ads-b: squawk ended", "cleared"),
-        ("ads-b: emergency ended", "cleared"), ("ads-b: no longer reported", "lost")) if note.startswith(start)), "ended")
-
-
-def how_ended(status: str, note: str, at, heard: str = "", ours: list[str] | None = None) -> str:
-    """"Aircraft landed 17:22"."""
-    return f"{ENDED[ended_code(status, note, heard, ours)]} {_hm(at)}".strip()
+def how_ended(r: dict) -> str:
+    """"Aircraft landed 17:22": how an airport_alerts row ended, as the page and the app say it (context_bundle.ended)."""
+    return f"{ended_as(r)['words']} {_hm(r['outcome_at'])}".strip()
 
 
 def _matter(head: str, rest: str = "", news: str = "") -> str:
@@ -499,18 +481,6 @@ def _news(snips: list[dict], level: dict) -> str:
     return news
 
 
-def _aircraft_of(r: dict, level: dict) -> list[dict]:
-    """The aircraft the pre-alert's title is about: the only one, or the one it names (a level's title: by its type). Two
-    tower alerts made one may hold several: none rather than another's position."""
-    all_ = r["data"].get("aircraft") or []
-    if len(all_) < 2:
-        return all_
-    title, typ = f" {_airport_norm(r['title'])} ", str(level.get("type") or "")
-    named = [x for x in all_ if any(n and f" {n} " in title for n in (_airport_norm(x.get("callsign")), _airport_norm(x.get("spoken"))))]
-    named = named or [x for x in all_ if typ and (typ == x.get("type") or airport_watch.type_fits(typ, x.get("type") or ""))]
-    return named if len(named) == 1 else []
-
-
 # a pre-alert's own title (atc.py, airport_watch.py level_title) without what the phone's title says already
 _TITLE_HEAD = re.compile(r"^(?:HPN ATC: |AIRCRAFT EMERGENCY · |HPN Alert \d(?: · standby)?(?: · |$))")
 HEARD_MIN = 60                          # room kept for what was heard: the aircraft's lesser details give way
@@ -527,7 +497,7 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
     # declares another level than the alert has now (an earlier one, or one misheard and corrected since)
     snips = [s for s in data.get("snippets") or [] if not str(s.get("text")).startswith(f"{s.get('channel')}: ")
              and all(m.group(1) == str(level.get("level")) for h in s.get("hits") or [] if (m := _LEVEL_HIT.fullmatch(str(h))))]
-    mine = _aircraft_of(r, level)
+    mine = alert_aircraft(r, level)
     say = airport_told({**r, "data": {**data, "snippets": snips, "aircraft": mine}})
     heard = [x for x in reversed(say["heard"]) if x.strip()]
     acft = [x for x in _line(say["aircraft"], 300).split(" · ") if x]
@@ -536,10 +506,7 @@ def _airport_words(cad, r: dict, busy: bool) -> tuple[str, str, str]:
         what = what.removesuffix(f" · {who}").removesuffix(f": {who}")
     what, acft[:1] = _cut(what, 70), [_cut(x, 25) for x in acft[:1]]
     if over:
-        # (its types and callsigns, heard or on ADS-B)
-        ours = [str(v) for x in (level, *mine) for v in dict.fromkeys(x.get(k) for k in ("type", "callsign", "spoken"))
-                if str(v or "").strip()]
-        how = how_ended(r["status"], r["note"], r["outcome_at"], heard[0] if heard else "", ours)
+        how = how_ended(r)
         # (how a cancel on the radio was said, as ntfy's words were: the first look at whether it was read right)
         words = [how, what, *acft[:1]]
         said = heard[:1] if str(r["note"]).startswith("60 Control:") else []
