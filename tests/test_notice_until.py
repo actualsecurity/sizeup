@@ -1048,3 +1048,18 @@ def test_automation_opening_it_again_does_too(rig, monkeypatch):
     monkeypatch.setattr(rel, "_put", lambda *a: None)
     rel._again(n, "CAD", {}, [(rig.cad.store.unit(unit(rig)), "E60")], rig.clock.t)
     assert_on_again(rig, n)
+
+
+def test_at_place_says_what_a_call_at_the_building_is_told(rig):
+    until, words = later(rig, 3)
+    n = put(rig, comments=(f"ALARM OFFLINE UNTIL {words}",))
+    county_close(rig)
+    call = put(rig, "C1", ADDR, typ="ALARM/COMM")
+    away = put(rig, "C2", NEXT_DOOR, typ="ALARM/COMM")
+    row = lambda i: {"bldg_key": rig.cad.store.one("SELECT bldg_key FROM incidents WHERE id = ?", (i,))["bldg_key"]}
+    told = inc(rig, call)["place_notices"]                  # (its building is keyed by now)
+    got = rig.cad.notices.at_place(row(call))
+    assert got == told and [x["incident_id"] for x in got] == [n]
+    assert rig.cad.notices.at_place(row(away)) == []
+    assert rig.cad.notices.at_place({}) == [] == rig.cad.notices.at_place({"bldg_key": None})
+    assert rig.cad.notices.at_address(ADDR) == [{"incident_id": n, "title": got[0]["title"]}]
