@@ -62,7 +62,8 @@ anything weaker is only a button for a person.
                 event's requirement codes and units): REQUESTS_MIN at least of a rig's kind ("full response" is on
                 nearly every page of our own, and never counts), every request listed, no place stated or one that agrees in part with the
                 call's (a street like it, with no other house number or suffix: Sources._same_place; or a street's
-                name misheard as none: Sources._misheard_street, then within MISHEARD_S), the only open
+                name misheard as none: Sources._misheard_street, then within MISHEARD_S, and by LIKE_* when the name
+                is like a street of another suffix), the only open
                 county call dispatched within STRONG_S of the page, itself within REQUESTS_S (heard about as the county
                 dispatches; a later page may be the next call, whose event is not listed yet), no page on it, the feed
                 fresh, and nothing that says another call (Sources._asked: another address on the map, another town or
@@ -92,6 +93,9 @@ UNITS_MIN = 2                 # apparatus a page and the feed's incident share f
 UNITS_OTHER = 3               # ... with another house number (or none): and every one the page names
 REQUESTS_S = 90.0             # "asked": the page heard at most this long before or after the feed's dispatch
 MISHEARD_S = 120.0            # ... or this long, where the address agrees in all but a street's name on no list
+# ... and where that name is like a street listed under another suffix, only with all of this: requests of a rig's kind,
+# the departments they are of, and this long about the dispatch
+LIKE_REQUESTS_MIN, LIKE_DEPARTMENTS_MIN, LIKE_S = 3, 3, 30.0
 REQUESTS_MIN = 2              # ... and this many requests of a rig's kind on the event at least ("full response" never)
 FITS = ("exact", "doubled", "range", "misread", "near")   # a house number close enough beside the units (a digit
                                                          # garbled)

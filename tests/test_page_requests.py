@@ -420,18 +420,18 @@ HEARD = "58 Wattlewick Court."                           # a street on no list, 
 LISTS = {**MAP, "port chester": ["Sampleford Ave", "Patternwood Ct", "Nowhere Ct"], "rye brook": ["Specimen Pl"]}
 
 
-def on_court(n, where=HEARD, asked=ASKED, fed=COURT, dt=4.0, lag=0.0, lists=LISTS, first="call"):
+def on_court(n, where=HEARD, asked=ASKED, fed=COURT, dt=4.0, lag=0.0, lists=LISTS, first="call", units=CODES):
     """(the county's card, the page's card), the call at dt and the page lag later; or the page first."""
     src.set_streets(lists)
     if first == "call":
-        a = county(n.rig, location=fed, dt=dt)
+        a = county(n.rig, units, location=fed, dt=dt)
         n.look()
         p = paged(n.rig, say(asked, where), dt=dt + lag)
     else:
         p = paged(n.rig, say(asked, where))
         n.look()
         n.rig.at(dt)
-        a = county(n.rig, location=fed, dt=dt)
+        a = county(n.rig, units, location=fed, dt=dt)
     n.look()
     return a, p
 
@@ -501,5 +501,60 @@ def test_another_suffix_is_no_street_tie(tmp_path, where, lists):
     a = county(n.rig)
     n.look()
     p = paged(n.rig, say("", where), dt=60)
+    n.look()
+    n.own_alert(a, p)
+
+
+# -- ... but a name like a listed street's is that street, unless the evidence is strong ----------------------------------
+
+
+NEAR = {**LISTS, "port chester": ["Sampleford Ave", "Patternwood Ct", "Nowhere Ct", "Modelton St"],
+        "othertown": ["Farfield Pl"]}
+OTHER_SUFFIX = ["58 Modelton Court.", "58 Sampleford Court.", "58 Farfield Court."]
+TWO_DEPARTMENTS = dict(asked="Sampletin, one engine, your rescue. Modelville, one engine.", units=(*CODES, "901_Res"))
+
+
+def apart(n, a, p):
+    assert p != a and not joined(n.rig, a) and paging_on(n.rig) == p
+
+
+@pytest.mark.parametrize("first", ["call", "page"])
+@pytest.mark.parametrize("where", ["58 Nowere Court.", "58 Nowhear Court.", "58 Nowheres Court."])
+def test_like_a_listed_street_of_the_same_suffix_never_joins(tmp_path, where, first):
+    n = Phones(tmp_path)
+    apart(n, *on_court(n, where=where, lists=NEAR, dt=4 if first == "call" else 10, first=first))
+
+
+@pytest.mark.parametrize("first", ["call", "page"])
+@pytest.mark.parametrize("where", OTHER_SUFFIX)
+def test_like_a_listed_street_of_another_suffix_joins_on_strong_evidence(tmp_path, where, first):
+    n = Phones(tmp_path)
+    a, p = on_court(n, where=where, lists=NEAR, dt=4 if first == "call" else 10, first=first)
+    assert paging_on(n.rig) == a and any(" matched by: asked for " in x for x in feed_lines(n.rig, a))
+    assert sounds(n.hub).count(True) == 1, titles(n.hub)
+
+
+@pytest.mark.parametrize("weak", [dict(asked="Sampletin, one engine. Modelville, one engine."), TWO_DEPARTMENTS,
+                                  dict(lag=40.0)])
+@pytest.mark.parametrize("where", OTHER_SUFFIX)
+def test_like_a_listed_street_of_another_suffix_needs_all_of_it(tmp_path, where, weak):
+    n = Phones(tmp_path)
+    apart(n, *on_court(n, where=where, lists=NEAR, **weak))
+
+
+@pytest.mark.parametrize("weak", [dict(asked="Sampletin, one engine. Modelville, one engine."), TWO_DEPARTMENTS,
+                                  dict(lag=40.0)])
+def test_like_no_listed_street_needs_no_more(tmp_path, weak):
+    n = Phones(tmp_path)
+    a, p = on_court(n, lists=NEAR, **weak)
+    assert p == a and paging_on(n.rig) == a
+
+
+@pytest.mark.parametrize("where", ["At the Alarm Company.", "At 22.", "Activated alarm at the Alarm Company."])
+def test_an_at_clause_is_a_stated_place(tmp_path, where):
+    n = Phones(tmp_path)
+    a = county(n.rig)
+    n.look()
+    p = paged(n.rig, say(ASKED, where), dt=60)
     n.look()
     n.own_alert(a, p)

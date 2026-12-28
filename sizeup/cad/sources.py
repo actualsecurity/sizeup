@@ -359,7 +359,6 @@ ABBR = {"street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr
         "north": "n", "south": "s", "east": "e", "west": "w", "saint": "st", "mount": "mt", "circle": "cir"}
 SUFFIXES = {"st", "ave", "rd", "dr", "ln", "pl", "ct", "blvd", "ter", "pkwy", "hwy", "cir", "way", "sq", "plz", "lndg"}
 LANDING = ("landing", "ldg")        # "lndg", a street's suffix only as its last word ("Sample Landing Rd" is a Road)
-OWN_HOUSE_AT = re.compile(r"\bat\b[^.,;:!?]*\b(?:headquarters|firehouse|fire house|station)\b")
 DIRECTIONS = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
 NOISE = {"the", "of"}
 INTERSECTION = re.compile(r"\s(?:&|and|/|at)\s|&|/", re.I)
@@ -3961,16 +3960,18 @@ class Sources:
         if placed and not self._same_place(inc, d, location, lines, departments):
             rigs = [x for x in got if not x.endswith("full response")]
             if lag is None or unlisted or len(rigs) < pagematch.REQUESTS_MIN or abs(lag) > pagematch.MISHEARD_S \
-                    or not self._misheard_street(inc, d, location, data, asked, numbers, units, exclude):
+                    or not self._misheard_street(inc, d, location, asked, numbers, units, lag, exclude):
                 return None
             window = pagematch.MISHEARD_S
         return pagematch.Evidence(inc=inc, taken=e.taken, asked=got, unlisted=unlisted, window=window)
 
-    def _misheard_street(self, inc: dict, d: dict, location: str, data: dict, asked, numbers: dict, units: dict,
-                         exclude: int | None) -> bool:
+    def _misheard_street(self, inc: dict, d: dict, location: str, asked, numbers: dict, units: dict,
+                         lag: float, exclude: int | None) -> bool:
         """The page's address is the county call's in all but the street's name, and that name is no street: the same
-        house number and suffix, the street on no list of the page's towns or the call's (the call's town has a list,
-        so that is known), and no other open incident with that number and suffix or with all the units asked for."""
+        house number and suffix, the call's town with a street list (so that is known), no listed street of any town
+        like it under that suffix, and no other open incident with that number and suffix or with all the units asked
+        for. A name like a listed street's under another suffix may be that street: only with three departments' rigs
+        (pagematch LIKE_*), heard right at the dispatch."""
         kp = place_key(location)
         if kp is None or kp[0] != "addr" or not kp[1] or not kp[3]:
             return False
@@ -3984,9 +3985,15 @@ class Sources:
         town = TOWN_OF.get(tuple(re.findall(r"[a-z0-9]+", town)), town)
         if not theirs or any((k[1], k[3]) != (kp[1], kp[3]) for k in theirs) or not STREETS.get(town):
             return False
-        names = pagematch.spellings(kp[4])
-        for t in {town, *(str(x).lower() for x in data.get("towns") or ())}:
-            if any(st[1] == kp[3] and st[2] in names for _, st, _ in STREETS.get(t, ())):
+        calls = {n for k in theirs for n in pagematch.spellings(k[4])}
+        like = {st[1] for rows in STREETS.values() for _, st, _ in rows
+                if st[2] not in calls and self._like_street(kp[4], st[2])}
+        if kp[3] in like:
+            return False
+        if like:
+            rigs = [names for names, kind in asked if kind != pagerequests.FULL]
+            if len(rigs) < pagematch.LIKE_REQUESTS_MIN or len(set(rigs)) < pagematch.LIKE_DEPARTMENTS_MIN \
+                    or abs(lag) > pagematch.LIKE_S:
                 return False
         aliases, L = self.feed_unit_aliases(), self.cad.lists
         for other in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))})", OPEN):
@@ -4017,7 +4024,7 @@ class Sources:
             return any(self._like_street(a, b) for a in said for b in streets)
         known = {w for st in streets for w in st}
         for line in lines:
-            if OWN_HOUSE_AT.search(_norm(line)):              # a call at a firehouse: a place, in words all plain
+            if re.search(r"\bat\b", _norm(line)):              # "at ..." no address was read from: a place all the same
                 return False
             rest = pagerequests.read(line, departments)[1]
             left = pagenest.explained(_after_opening(rest), inc["type"], inc["subtype"], self._is_unit,
