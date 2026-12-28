@@ -421,13 +421,16 @@ class CadPeople:
         self.store, self.cad = store, cad          # cad: for profiles (#1273), where they are on
 
     def active(self) -> dict[str, dict]:
-        """With profiles on, each also has their company, rank and quals, where there is something to say."""
+        """With profiles on, each also has their company, rank, quals and primary unit, where there is something to
+        say."""
         titled = self._titled()
-        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals' if titled else ''} FROM operators "
+        rows = self.store.q(f"SELECT id, name, callsign{', company, rank, quals, primary_unit, rig_unit' if titled else ''} "
+                            "FROM operators "
                             "WHERE active = 1")
         have = self.cad.settings.profile_lists() if titled else None
+        units = profiles.primary_units(self.cad.store, have["companies"], rows) if titled else {}
         return {str(r["id"]): {"id": str(r["id"]), "name": "" if "@" in r["name"] else r["name"],
-                               "callsign": r["callsign"], **(profiles.person_fields(r, have) if titled else {})}
+                               "callsign": r["callsign"], **(profiles.person_fields(r, have, units.get(r["id"], "")) if titled else {})}
                 for r in rows}
 
     def quals(self) -> list[dict]:
@@ -885,6 +888,9 @@ class Responders:
             return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has,
                     **({"auto": True} if auto else {})}
 
+        # read ahead of the transaction: it takes the CAD's lock, and whoever holds that one may be waiting for this
+        no_auto = {aged: self.calls.no_automation(iid, now, aged=aged) for aged in (True, False)} if auto else {}
+
         with self._tx() as db:
             def current():
                 return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
@@ -895,7 +901,7 @@ class Responders:
                     return
                 # (arriving, after an automation said they were coming: the age was for that first answer)
                 cur = current() if status == "arrived" else None
-                if why := self.calls.no_automation(iid, now, aged=not (cur and cur["body"].get("auto"))):
+                if why := no_auto[not (cur and cur["body"].get("auto"))]:
                     raise AutoRefused(f"no automatic answer for this call: {why}")
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
