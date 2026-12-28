@@ -12,7 +12,8 @@ get:
       required: true
       description: >
         The pre-alert's id, which is its alert's. An ADS-B emergency's alert has its alarm's (aircraft:squawk-7): that is
-        answered too while the pre-alert is listed, with the pre-alert's own `id`.
+        answered too while the pre-alert is listed, with the pre-alert's own `id`. So is the id of one that is not listed
+        because the same event is, with the `id` of the one listed.
       schema: {type: string, pattern: "^(aircraft:(squawk-)?|radio:)[0-9]{1,12}$"}
     - $ref: ../parameters/IfNoneMatch.yaml
   responses:

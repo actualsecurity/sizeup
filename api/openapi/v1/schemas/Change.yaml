@@ -18,7 +18,7 @@ properties:
     description: >
       An unknown kind is read as other and ignored. `dispatching` (id `current`, with the `dispatching` feature): who
       is dispatching changed; read the snapshot again. `prealert` (its id, #1461): one was
-      raised, changed or ended; read the snapshot again.
+      raised, changed or ended; read the snapshot again. With the id `access`: who may see radio intel changed; the same.
   id:
     type: string
   rev:

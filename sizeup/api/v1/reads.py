@@ -271,7 +271,7 @@ class Reads:
         """As alarms_changed, for the pre-alerts."""
         self._prealert_rows.invalidate()
 
-    def _prealerts_all(self) -> list[dict]:
+    def _prealerts_all(self) -> prealerts.Listed:
         return self._prealert_rows.get(self.prealerts.rev())
 
     def prealert_rows(self, principal) -> list[dict]:

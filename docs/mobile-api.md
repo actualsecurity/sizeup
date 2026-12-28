@@ -1087,13 +1087,22 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
 - **Who sees which**: airport for everyone who may read calls. Intel for whom the app's `radio` alerts are allowed
   (Settings, `notify` > `devices` > `radio` > `min_role`: admins unless changed): the row, the detail and the stream's
   change. To anyone else it is a 404. An intel event nobody was told of (log only, shadow, held) is not here.
-- **Live**: a `prealert` change says a row changed; read the snapshot again. Its radio is not announced: the open screen
-  reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a `prealert` change.
-- **Old apps** ignore the field and the kind. **Later**: an `aircraft` object with a position and its time can be added
+- **One event kept as both** (the tower's own pre-alert and intel's airport event) is one row, by the console's rule
+  (`sizeup/intel/airrows.py` `twins`): the pre-alert's, or intel's when only intel pushed it, and then a person who may
+  not see intel has the pre-alert's. The other id opens the one shown, while it is listed: the answer's `id` is that one's.
+- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call or
+  ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not announced
+  and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
+  `prealert` change. The change with the id `access` says that who may see radio intel changed (the setting, or
+  somebody's role): the snapshot has the person's rows as they are now.
+- **Old apps** ignore the field, but not the kind: at a change of a kind they don't know they read the board and the
+  followed calls again. That is why the changes above are few. **Later**: an `aircraft` object with a position and its time can be added
   to the detail; clients must ignore fields they don't know.
 - **No switch of its own**: on with `reads`.
 - **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
-  queries without the JSON, one for the calls they are tied to, and one for the rows that changed. A detail is shared for up to 5 s. Measured
+  queries without the JSON, one for the calls they are tied to, one for the rows that changed, and one for the twins when
+  an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
+  row is still the same. A detail is shared for up to 5 s. Measured
   with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
   time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
   call, 2.3 ms and 16 queries.

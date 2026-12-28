@@ -14,7 +14,10 @@ The detail is made field by field from context_bundle.build, asked for as a view
 history, comments, people and other calls are never read out of it, so what the bundle gains later is not sent until it
 is mapped here. Not sent: who dismissed or accepted it, any reason or note as typed, a radio ID, an aircraft's operator.
 
-Reads only. The rows are read again when the CAD or intel wrote something, through an index, and a row is made (its JSON
+One event kept in both tables is one thing: the console's rule (sizeup/intel/airrows.py twins) says which of the two is
+shown, and the other's id opens it. A person who may not see intel always has the airport one.
+
+Reads only. One row that can't be read is left out and logged, never the list. The rows are read again when the CAD or intel wrote something, through an index, and a row is made (its JSON
 read, its rev hashed) only when it changed itself. A detail is shared by everyone who may see it."""
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ import json
 import re
 import threading
 from types import SimpleNamespace
+from typing import NamedTuple
 from urllib.parse import unquote
 
 from sizeup import context_bundle, radionames, rbac, sourcekeys
@@ -36,6 +40,8 @@ LIST_AGE_S = 5.0                   # the list is made again this often at least 
 DETAIL_FLOOR_S = 1.0               # a detail is served this long without a look, however much is written
 DETAIL_AGE_S = 5.0                 # ... and at most this long when nothing was (a clip's arrival is no write)
 DETAILS_KEPT = 8
+SKIPPED_MAX = 200                  # rows that can't be read, remembered so that each is logged once
+TWINS_BEFORE_S = 3600.0            # twins are matched from this long before the oldest listed (as context_bundle's)
 COARSE_DECIMALS, COARSE_M = 3, 150.0   # an unconfirmed intel place: its point to about 100 m, its circle at least this wide
 AIRPORT, INTEL = "aircraft", "radio"          # the id's first part, as the push's
 ID = re.compile(rf"({AIRPORT}|{INTEL}):([0-9]{{1,12}})")
@@ -74,7 +80,7 @@ def _row(key: str, source: str, kind: str, source_name: str, title: str, about: 
     end = context_bundle.ended({**r, "status": status})
     ended = {"ended_at": ended_at, "end_code": end["code"], "end_text": end["words"]} if end else {}
     return with_rev({"id": key, "source": source, "kind": kind, "source_name": source_name, "title": scrub(title),
-                     "about": scrub(about), "at": at, "status": status, "incident_id": sid(call), **ended, **more})
+                     "about": scrub(about), "at": float(at), "status": status, "incident_id": sid(call), **ended, **more})
 
 
 def _call(iid, status: str, calls: dict) -> int | None:
@@ -104,7 +110,7 @@ def airport_row(r: dict, d: dict, status: str, ended_at, call) -> dict:
         about = _join(*(p for p in (*(_plane(x) for x in planes[:1]), where) if p and p not in title))
     more = {**({"drill": True} if d.get("drill") else {}),
             **({"alarm_id": sid(d["alarm_id"])} if d.get("alarm_id") is not None else {})}
-    return _row(f"{AIRPORT}:{r['id']}", "airport", r["kind"], r["source_name"], title, about, r, r["at"],
+    return _row(f"{AIRPORT}:{r['id']}", "airport", r["kind"], r["source_name"], title, about, {**r, "data": d}, r["at"],
                 status, ended_at, call, more)
 
 
@@ -225,6 +231,13 @@ def detail(row: dict, b: dict, planes: list[dict], heard, where: str = "", coars
             "transmissions": said, **_followed(b, row, said, heard)}
 
 
+class Listed(NamedTuple):
+    """Every row, the open ones first, and the twins: {the id of a row not shown: the one shown for it}. An intel row not
+    shown is left out here; an airport one only for a person who has the intel row instead (rows_for)."""
+    rows: list
+    covers: dict
+
+
 class Prealerts:
     """One per Reads."""
 
@@ -232,6 +245,8 @@ class Prealerts:
         self._cad, self.clock, self.log = cad, clock, log
         self._made: dict[str, tuple] = {}                 # id -> (what it was made from, its row)
         self._details: dict[str, tuple] = {}              # id -> (when, the counters, the body)
+        self._twin_memo: tuple | None = None              # (what it was read from, airrows.twins)
+        self._skipped: set = set()                        # the rows that can't be read, each logged once
         self._mu = threading.Lock()                       # one build of the rows at a time
         self._building = threading.Lock()                 # ... and one of a detail
 
@@ -243,6 +258,12 @@ class Prealerts:
             return False
         kept = (self._cad.settings.section("notify") or {}).get("devices") or {}
         return rbac.reaches(standing["may"], push_service.RADIO_ROLES[push_service.policy(kept)["radio"]["min_role"]])
+
+    def access(self) -> list:
+        """What allowed() goes by, for everybody: it differs when somebody may see intel who might not, or no more."""
+        kept = (self._cad.settings.section("notify") or {}).get("devices") or {}
+        people = self._cad.store.q("SELECT email, role, active FROM operators ORDER BY email")
+        return [push_service.policy(kept)["radio"]["min_role"], [[p["email"], p["role"], p["active"]] for p in people]]
 
     # -- the rows ---------------------------------------------------------------------------------------------------------
 
@@ -256,38 +277,49 @@ class Prealerts:
         return self._cad.store.state_rev, getattr(self._events(), "list_rev", 0)
 
     def _calls(self, rows: list[dict], *names: str) -> dict:
-        return self._cad.airport_alerts.calls(sorted({r[n] for r in rows for n in names if r[n]}))
+        return self._cad.airport_alerts.calls(sorted({r[n] for r in rows for n in names if isinstance(r[n], int) and r[n]}))
+
+    def _each(self, kind: str, rows: list[dict], make) -> list:
+        """make(row) of each; one that can't be read is left out and logged once."""
+        out = []
+        for r in rows:
+            try:
+                out.append(make(r))
+            except Exception as e:  # noqa: BLE001 - this one's fault, never the list's
+                said = (kind, r.get("id"), type(e).__name__)
+                if said not in self._skipped:
+                    if len(self._skipped) >= SKIPPED_MAX:
+                        self._skipped.clear()
+                    self._skipped.add(said)
+                    self.log(f"api v1: pre-alert {kind}:{r.get('id')} left out: {type(e).__name__}")
+        return out
 
     def _airport(self, rows: list[dict], now: float) -> list[tuple[dict, float | None]]:
-        alerts, out, todo = self._cad.airport_alerts, [], []
-        for r in rows:
+        alerts, made = self._cad.airport_alerts, self._made
+        key = lambda r: f"{AIRPORT}:{r['id']}"  # noqa: E731
+        data = alerts.details([r["id"] for r in rows if (hit := made.get(key(r))) is None or hit[0][0] != r])
+        calls = self._calls(rows, "incident_id")
+
+        def make(r: dict) -> tuple[dict, float | None]:
+            hit, status, ended_at = made.get(key(r)), r["status"], r["outcome_at"]
             quiet = r["updated_at"] + alerts.expire_s       # nobody answered by then (AirportAlerts.tick, which a GET never runs)
-            status, ended_at = r["status"], r["outcome_at"]
-            if status == "expired":
-                ended_at = min(quiet, ended_at or quiet)    # (the same before and after a tick writes it down)
-            key = f"{AIRPORT}:{r['id']}"
-            hit = self._made.get(key)
-            if hit is None or hit[0][0] != r:
-                todo.append(r["id"])
-            out.append([key, r, status, ended_at, quiet])
-        data, calls = alerts.details(todo), self._calls(rows, "incident_id")
-        rows_out = []
-        for key, r, status, ended_at, quiet in out:
-            hit = self._made.get(key)
-            level = hit[2] if r["id"] not in data and hit else bool((data.get(r["id"]) or {}).get("alert_level"))
-            stays = level and r["event"] in LIVE_EVENT      # (an alert level stays while its event is open)
-            if status == "open" and quiet <= now and not stays:
+            level = bool(data[r["id"]].get("alert_level")) if r["id"] in data else bool(hit and hit[2])
+            held = level and r["event"] is not None         # (an alert level stays while its event is open: tick ends it)
+            if status == "open" and quiet <= now and not held:
                 status, ended_at = "expired", quiet
+            elif status == "expired" and not held:
+                ended_at = min(quiet, ended_at or quiet)    # (the same before and after a tick writes it down)
             made_of = (r, status, call := _call(r["incident_id"], status, calls))
             if hit is None or hit[0] != made_of:
-                d = data.get(r["id"]) or alerts.details([r["id"]]).get(r["id"]) or {}
-                hit = self._made[key] = (made_of, airport_row(r, d, status, ended_at, call), level)
-            rows_out.append((hit[1], quiet if status == "open" and not stays else None))
-        return rows_out
+                d = data[r["id"]] if r["id"] in data else alerts.details([r["id"]]).get(r["id"], {})
+                hit = made[key(r)] = (made_of, airport_row(r, d, status, ended_at, call), level)
+            return hit[1], quiet if status == "open" and not held else None
+        return self._each(AIRPORT, rows, make)
 
     def _intel(self, rows: list[dict], now: float) -> list[tuple[dict, float | None]]:
-        out, calls = [], self._calls(rows, "incident_id", "near_incident")
-        for r in rows:
+        calls = self._calls(rows, "incident_id", "near_incident")
+
+        def make(r: dict) -> tuple[dict, float | None]:
             status = "expired" if r["status"] == "open" and r["until"] <= now else r["status"]
             ended_at = min(r["updated_at"], r["until"]) if status != "expired" else r["until"]
             name, what = intel_words(self._cad.intel.pack(r["pack"]), r)
@@ -297,72 +329,114 @@ class Prealerts:
             hit = self._made.get(key)
             if hit is None or hit[0] != made_of:
                 hit = self._made[key] = (made_of, intel_row(r, name, what, status, ended_at, call, near))
-            out.append((hit[1], r["until"] if status == "open" else None))
-        return out
+            return hit[1], r["until"] if status == "open" else None
+        return self._each(INTEL, rows, make)
 
-    def build(self) -> tuple[list[dict], float | None]:
-        """(every row, intel included: rows_for filters; when the next open one runs out), the newest first."""
+    def _twins(self, airport: list[dict], intel: list[dict]) -> list[tuple[int, int, bool]]:
+        """airrows.twins for these rows, read again only when one of them changed. None while no airport event is in
+        both lists, and none when it can't be read: two rows, never too few."""
+        if not airport or not any(r["pack"] == "airport" for r in intel):
+            return []
+        key = (getattr(self._events(), "list_rev", 0), tuple((r["id"], r["updated_at"], r["size"]) for r in airport))
+        if self._twin_memo is None or self._twin_memo[0] != key:
+            from sizeup.intel import airrows
+            try:
+                got = airrows.twins(self._cad.store.q, min(r["at"] for r in airport) - TWINS_BEFORE_S)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"api v1: pre-alerts: twins not read: {type(e).__name__}")
+                got = []
+            self._twin_memo = (key, got)
+        return self._twin_memo[1]
+
+    def build(self) -> tuple[Listed, float | None]:
+        """(the rows, the newest first, and their twins; when the next open one runs out)."""
         with self._mu:
             now = self.clock()
             events = self._events()
-            got = self._airport(self._cad.airport_alerts.recent(now - RECENT_S, LIST_MAX), now)
+            airport, intel = self._cad.airport_alerts.recent(now - RECENT_S, LIST_MAX), []
+            got = self._airport(airport, now)
             if events is not None:
-                got += self._intel(events.told(now - RECENT_S, LIST_MAX), now)
+                intel = events.told(now - RECENT_S, LIST_MAX)
+                got += self._intel(intel, now)
             keep = {row["id"] for row, _ in got}
             for key in [k for k in self._made if k not in keep]:
                 del self._made[key]
-        rows = sorted((row for row, _ in got if row["status"] == "open" or row["ended_at"] >= now - RECENT_S),
+            twins = self._twins(airport, intel)
+        rows = [row for row, _ in got if row["status"] == "open" or (row["ended_at"] or 0.0) >= now - RECENT_S]
+        there, covers = {row["id"] for row in rows}, {}
+        for a, e, own in twins:                       # (hidden only behind one that is there, as on the console's page)
+            a, e = f"{AIRPORT}:{a}", f"{INTEL}:{e}"
+            if a in there and e in there:
+                covers.update({e: a} if own else {a: e})
+        rows = sorted((r for r in rows if r["source"] == "airport" or r["id"] not in covers),
                       key=lambda x: (x["status"] == "open", x["at"], x["id"]), reverse=True)
-        return rows, min((t for _, t in got if t is not None), default=None)
+        return Listed(rows, covers), min((t for _, t in got if t is not None), default=None)
 
-    def rows_for(self, rows: list[dict], standing) -> list[dict]:
+    def rows_for(self, listed: Listed, standing) -> list[dict]:
         """This person's rows: the open ones first, LIST_MAX at most."""
-        if any(r["source"] == "intel" for r in rows) and not self.allowed(standing()):
-            rows = [r for r in rows if r["source"] != "intel"]
+        rows = listed.rows
+        if any(r["source"] == "intel" for r in rows):
+            if self.allowed(standing()):
+                rows = [r for r in rows if r["id"] not in listed.covers]
+            else:
+                rows = [r for r in rows if r["source"] != "intel"]
         return rows[:LIST_MAX]
 
     # -- one ----------------------------------------------------------------------------------------------------------------
 
     def one(self, raw_id: str, standing, listed) -> dict | None:
-        """The detail with its rev; None: no such pre-alert, or not this person's. An ADS-B emergency's push names its
-        alarm: that id is answered too, with the pre-alert it is, while that one is in listed(), every row as kept."""
+        """The detail with its rev; None: no such pre-alert, or not this person's. listed(): the list as kept. While they
+        are in it, two other ids are answered with the pre-alert they are: an ADS-B emergency's push, which names its
+        alarm, and one that is not shown because its twin is."""
         raw_id = unquote(raw_id)
+        try:
+            kept = listed()
+        except Exception as e:  # noqa: BLE001 - this one can still be read
+            self.log(f"api v1: pre-alerts: {type(e).__name__}")
+            kept = Listed([], {})
         if (alarm := SQUAWK_ID.fullmatch(raw_id)) is not None:
-            raw_id = next((r["id"] for r in listed() if r.get("alarm_id") == alarm[1]), "")
+            raw_id = next((r["id"] for r in kept.rows if r.get("alarm_id") == alarm[1]), "")
         m = ID.fullmatch(raw_id)
-        if m is None or (m[1] == INTEL and not self.allowed(standing())):
+        if m is None or m[2] != str(int(m[2])) or (m[1] == INTEL and not self.allowed(standing())):
             return None
-        key = m[0] if m[2] == str(int(m[2])) else ""
-        if not key:
-            return None
+        if (shown := kept.covers.get(m[0])) is not None and (m[1] == INTEL or self.allowed(standing())):
+            m = ID.fullmatch(shown)
+        key, kind, n = m[0], m[1], int(m[2])
         with self._building:
             now, rev = self.clock(), (self._cad.store.rev, self.rev())
-            hit = self._details.get(key)
-            if hit is not None and 0 <= now - hit[0] < (DETAIL_AGE_S if hit[1] == rev else DETAIL_FLOOR_S):
+            raw, got = self._stored(kind, n, now)
+            if not got:
+                self._details.pop(key, None)
+                return None
+            row, hit = got[0][0], self._details.get(key)
+            # (kept, but never past a change of its row: one just dismissed is not said to be open)
+            if (hit is not None and hit[3] == row["rev"]
+                    and 0 <= now - hit[0] < (DETAIL_AGE_S if hit[1] == rev else DETAIL_FLOOR_S)):
                 return hit[2]
-            body = self._read(m[1], int(m[2]), now)
+            body = self._read(kind, n, raw, row)
             self._details.pop(key, None)
             if body is not None:
-                self._details[key] = (now, rev, body)
+                self._details[key] = (now, rev, body, row["rev"])
                 while len(self._details) > DETAILS_KEPT:
                     del self._details[next(iter(self._details))]
             return body
 
-    def _read(self, kind: str, n: int, now: float) -> dict | None:
+    def _stored(self, kind: str, n: int, now: float) -> tuple[list[dict], list]:
+        """(the stored row, its row as listed), each in a list, empty when there is none."""
         with self._mu:
             if kind == AIRPORT:
-                got = self._airport(self._cad.airport_alerts.recent(0.0, 1, pid=n), now)
-            else:
-                events = self._events()
-                raw = events.told(0.0, 1, eid=n) if events is not None else []
-                got = self._intel(raw, now)
-        if not got:
-            return None
+                raw = self._cad.airport_alerts.recent(0.0, 1, pid=n)
+                return raw, self._airport(raw, now)
+            events = self._events()
+            raw = events.told(0.0, 1, eid=n) if events is not None else []
+            return raw, self._intel(raw, now)
+
+    def _read(self, kind: str, n: int, raw: list[dict], row: dict) -> dict | None:
         with sourcekeys.request_context(True):       # (a signed-in person, as the console's gate asks; who may: one())
             try:
                 b = context_bundle.build(self._cad, "airport" if kind == AIRPORT else "intel", n)
             except context_bundle.NotFound:
                 return None
             planes = (b["now"]["aircraft"]["items"] if kind == AIRPORT else [p for p in [_json(raw[0]["aircraft"], {})] if p])
-            return with_rev(detail(got[0][0], b, planes, audio.Heard(self._cad),
+            return with_rev(detail(row, b, planes, audio.Heard(self._cad),
                                    *((intel_where(raw[0]), not raw[0]["confirmed"]) if kind == INTEL else ())))

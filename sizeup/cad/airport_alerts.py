@@ -626,10 +626,7 @@ class AirportAlerts:
                             f"LEFT JOIN incidents i ON i.id = a.incident_id WHERE {where} "
                             "ORDER BY a.at DESC, a.id DESC LIMIT ?", (*args, limit))
         for r in rows:
-            try:
-                r["data"] = json.loads(r["data"] or "{}")
-            except ValueError:
-                r["data"] = {}
+            r["data"] = _data(r["data"])
             r["level"] = level(float(r["confidence"]))
             r["source_name"] = SOURCES.get(r["source"], r["source"])
             r["group"] = r.pop("grp", "")
@@ -638,9 +635,9 @@ class AirportAlerts:
     def recent(self, since: float, limit: int, pid: int | None = None) -> list[dict]:
         """The open pre-alerts and those ended since then, newest first (the app's list, sizeup/api/v1/prealerts.py), or
         pre-alert pid alone. Reads only, through an index, and leaves `data` out: details() reads that. `event`: the
-        status of the incident it is tied to; `source_name`: SOURCES'."""
+        status of the incident it is tied to; `source_name`: SOURCES'; `size`: data's length, so a change of it shows."""
         cols = ("SELECT a.id, a.source, a.kind, a.at, a.updated_at, a.title, a.count, a.status, a.outcome_at, "
-                "a.incident_id, a.note, i.status AS event FROM airport_alerts a LEFT JOIN incidents i ON i.id = a.incident_id ")
+                "a.incident_id, a.note, LENGTH(a.data) AS size, i.status AS event FROM airport_alerts a LEFT JOIN incidents i ON i.id = a.incident_id ")
         if pid is not None:
             rows = self.store.q(cols + "WHERE a.id = ?", (int(pid),))
         else:
@@ -665,10 +662,7 @@ class AirportAlerts:
         """{id: its data} (the module doc) of these pre-alerts."""
         out = {}
         for r in self.store.q(f"SELECT id, data FROM airport_alerts WHERE id IN ({','.join('?' * len(ids))})", ids) if ids else []:
-            try:
-                out[r["id"]] = json.loads(r["data"] or "{}")
-            except ValueError:
-                out[r["id"]] = {}
+            out[r["id"]] = _data(r["data"])
         return out
 
     def state(self, now: float | None = None) -> dict:
@@ -695,6 +689,15 @@ def _reason(body: dict) -> str:
     if not isinstance(r, str):
         raise CadError("reason: text")
     return r.strip()[:200]
+
+
+def _data(raw) -> dict:
+    """A row's stored `data`; {} for one that can't be read or is no object."""
+    try:
+        got = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def told(r: dict) -> dict:

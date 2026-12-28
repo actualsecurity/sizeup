@@ -12,15 +12,20 @@ from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
 
 from sizeup import context_bundle
+from sizeup.api.v1.changelog import ACCESS, PREALERT_GAP_S, PrealertsFollow, reads_visible
 from sizeup.api.v1 import prealerts
 from sizeup.api.v1.rev import rev_of
+from sizeup.atc import AtcWatch
 from sizeup.cad.airport_alerts import AirportAlert
+from sizeup.intel import airrows
+from sizeup.intel.airport import AirportContext
 from tests import openapi_spec as oas
 from tests.test_airport_watch import DECLARE, World
 from tests.test_api_v1_auth import RIVA
 from tests.test_api_v1_change_kinds import Phone, Real
 from tests.test_api_v1_reads import DOC, conforms, get, v1_for
 from tests.test_api_v1_responders_spec import errors, load
+from tests.test_intel import FakeNotifier
 from tests.test_prealert_info import airport, intel  # noqa: F401 - fixtures
 from tests.test_roles import people
 
@@ -29,7 +34,9 @@ SMOKE = "Westchester tower, JetBlue 1234, we see what looks like a brush fire of
 
 @pytest.fixture
 def tower(airport):  # noqa: F811
-    airport[0].channel_record = lambda label: True
+    cad, say, _clock, _kept = airport
+    cad.channel_record = lambda label: True
+    say.watch = next(c.cell_contents for c in say.__closure__ if isinstance(c.cell_contents, AtcWatch))
     return airport
 
 
@@ -210,6 +217,31 @@ def test_an_ads_b_emergencys_push_id_opens_it(level, monkeypatch):
     assert len(built) == 1                                            # (the kept list, not one made for each)
 
 
+def test_a_level_its_call_held_open_ends_when_it_did_and_not_when_it_was_last_heard(level):
+    w = level
+    a = w.radio(20, "60 Control, car 9901, declaring an alert level 2 for a Citation, runway 34")
+    iid = w.incidents()[0]["id"]
+    w.at(prealerts.RECENT_S + 7200)                                    # its call goes on for more than a day
+    w.alerts.tick()
+    assert listed(w.cad)[0]["status"] == "open"
+    with w.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'closed', closed_at = ? WHERE id = ?", (w.clock(), iid))
+    assert [r["status"] for r in listed(w.cad)] == ["open"]            # (until the hub has written its end down)
+    w.alerts.tick()
+    [row] = listed(w.cad)
+    assert (row["status"], row["ended_at"]) == ("expired", w.clock()) and w.alerts.get(a["id"])["outcome_at"] == w.clock()
+
+
+def test_one_just_dismissed_is_never_said_to_be_open(level):
+    w = level
+    a = w.radio(20, DECLARE)
+    v1, path = v1_for(w.cad), f"/api/v1/prealerts/aircraft:{a['id']}"
+    assert get(v1, path)[1]["status"] == "open"
+    w.alerts.dismiss(a["id"], {"operator": "Lt. Example"})             # (the clock stands: within the second)
+    d = get(v1, path)[1]
+    assert (d["status"], d["end_text"]) == ("dismissed", "Dismissed")
+
+
 def test_one_nobody_answers_runs_out_by_itself_and_a_read_writes_nothing(tower):
     cad, say, clock, kept = tower
     a = say(3, SMOKE, 5)
@@ -355,6 +387,59 @@ def test_an_intel_one_is_taken_over_by_the_call_made_from_it_and_not_by_one_near
     assert row["status"] == "open" and row["incident_id"] == str(call["id"]) and "near_incident_id" not in row
 
 
+# -- one event in both tables ----------------------------------------------------------------------------------------------
+
+MAYDAY = "November one two three alfa bravo, mayday mayday mayday"
+
+
+def both(tower, mode):
+    """The tower's mayday through the old watch and through intel's airport pack, wired as the hub's app has them; `mode`
+    says which of the two pushes. (cad, say, the pre-alert, the intel event)"""
+    cad, say, clock, _kept = tower
+    if mode == "intel":
+        cad.settings._commit([("intel", "airport_prealerts", "intel")], "test", [("system", "intel/test", None, "test")])
+    cad.intel.notifier = FakeNotifier()
+    cad.intel.notifier.enabled = cad.airport_alerts.notifier.enabled = True
+    cad.intel.airport = AirportContext(aircraft=lambda: [], clock=clock)
+    cad.intel.reload()
+    assert cad.intel.airport_mode() == mode
+    w = say.watch
+    w.prealerts, w.on_pushed = cad.intel.airport_pushing, cad.intel.legacy_pushed
+    a = say(1, MAYDAY, 0)
+    cad.intel.consider("HPNTower-1")
+    cad.intel.drain()
+    [e] = [x for x in cad.intel.events.open_events() if x.pack == "airport"]
+    return cad, say, a, e
+
+
+def test_the_watch_pushed_it_its_pre_alert_stands_for_both(tower):
+    cad, say, a, e = both(tower, "legacy")
+    assert "pushed" in cad.airport_alerts.get(a["id"])["data"]
+    assert e.pushed_at is not None and e.mode == "log"                             # (marked by the watch's push)
+    mine, twin = f"aircraft:{a['id']}", f"radio:{e.id}"
+    for who in ("val", "casey"):
+        assert [r["id"] for r in listed(cad, who)] == [mine], who
+    assert one(cad, twin, "casey")["id"] == mine and one(cad, twin, "val") is None
+    cad.airport_alerts.dismiss(a["id"], {"operator": "Lt. Example"})
+    assert cad.intel.events.get(e.id).status == "open"
+    assert [(r["id"], r["status"]) for r in listed(cad, "casey")] == [(mine, "dismissed")]        # nothing left on top
+
+
+def test_the_airport_pack_pushed_it_its_event_stands_for_whom_may_see_it(tower):
+    cad, say, a, e = both(tower, "intel")
+    assert cad.intel.notifier.sent and e.mode == "push" and "pushed" not in cad.airport_alerts.get(a["id"])["data"]
+    mine, twin = f"aircraft:{a['id']}", f"radio:{e.id}"
+    assert [r["id"] for r in listed(cad, "casey")] == [twin] and [r["id"] for r in listed(cad, "val")] == [mine]
+    assert one(cad, mine, "casey")["id"] == twin and one(cad, mine, "val")["id"] == mine
+    assert one(cad, twin, "casey")["id"] == twin and one(cad, twin, "val") is None
+
+
+def test_twins_that_cannot_be_read_are_two_rows(tower, monkeypatch):
+    cad, say, a, e = both(tower, "legacy")
+    monkeypatch.setattr(airrows, "twins", lambda *x: 1 / 0)
+    assert len(listed(cad, "casey")) == 2
+
+
 def test_the_place_is_no_more_exact_than_its_push(intel):  # noqa: F811
     cad, ev, old = intel
     with cad.store.tx() as db:
@@ -435,6 +520,32 @@ def test_an_etag_answers_304_until_it_changes(level):
     assert status == 200 and len(body["transmissions"]) == 2
 
 
+@pytest.mark.parametrize("data", ("[1]", "null", "7", "{", '"x"', ""))
+def test_a_row_whose_data_is_no_object_is_still_listed_and_opens(level, data):
+    w = level
+    a, b = w.radio(20, DECLARE), w.alerts.raise_alert(AirportAlert("atc", "bird", "y", "HPN ATC: bird", push=False))[0]
+    with w.cad.store.tx() as db:
+        db.execute("UPDATE airport_alerts SET data = ? WHERE id = ?", (data, a["id"]))
+    assert {r["id"] for r in listed(w.cad)} == {f"aircraft:{a['id']}", f"aircraft:{b['id']}"}
+    assert one(w.cad, f"aircraft:{a['id']}")["title"] and w.alerts.state()["open"]
+
+
+def test_a_row_that_cannot_be_made_is_left_out_alone_and_logged_once(level, intel):  # noqa: F811
+    w, (cad, ev, _old) = level, intel
+    a, b = w.radio(20, DECLARE), w.alerts.raise_alert(AirportAlert("atc", "bird", "y", "HPN ATC: bird", push=False))[0]
+    with w.cad.store.tx() as db:
+        db.execute("UPDATE airport_alerts SET data = '{\"aircraft\": 7, \"alert_level\": [1]}' WHERE id = ?", (a["id"],))
+    said = []
+    read = prealerts.Prealerts(w.cad, w.clock, said.append)
+    for _ in range(3):
+        assert [r["id"] for r in read.build()[0].rows] == [f"aircraft:{b['id']}"]
+    assert len(said) == 1 and f"aircraft:{a['id']}" in said[0]
+    assert one(w.cad, f"aircraft:{a['id']}") is None
+    with cad.store.tx() as db:
+        db.execute("UPDATE intel_events SET until = 'x', status = 'open'")
+    assert prealerts.Prealerts(cad, cad.clock, said.append).build()[0].rows == []
+
+
 def test_a_list_that_cannot_be_read_is_left_out_and_costs_nothing_else(level, monkeypatch):
     w = level
     monkeypatch.setattr(w.alerts, "recent", lambda *a, **k: 1 / 0)
@@ -482,6 +593,92 @@ def test_a_phone_hears_of_an_airport_one_and_only_an_admin_of_intel(tmp_path, mo
         hub.stop()
 
 
+def follower(cad):
+    """The recorder's follower of the pre-alerts, with the heads it left: look() gives what a flush would log."""
+    reads, said = v1_for(cad).reads, []
+    f, heads = PrealertsFollow(reads, lambda flag: True, said.append, cad.clock), {}
+
+    def look() -> dict:
+        got = {i: r for i, r in f(dict(heads)).items() if heads.get(i, "") != r}
+        f.written()
+        for i, r in got.items():
+            heads[i] = r
+            if not r:
+                del heads[i]
+        return {i: r for i, r in got.items() if r is not None}
+    return f, look, said
+
+
+def test_the_radio_of_an_open_alert_sends_no_change_and_its_words_one_in_five_seconds(level):
+    w = level
+    w.radio(20, DECLARE)
+    f, look, _said = follower(w.cad)
+    look()
+    for i in range(30):
+        w.radio(21 + i, f"Engine 99 to 60 Control, staged at gate {i}")
+        assert look() == {}
+    pid, sent = w.alerts.state()["open"][0]["id"], []
+    for i in range(20):                                                 # a new title every second
+        w.at(60 + i)
+        w.alerts.update_id(pid, data={"alert_level": {"level": 1, "type": f"Example {i}"}})
+        if look():
+            sent.append(w.clock())
+    assert len(sent) == 4 and min(b - a for a, b in zip(sent, sent[1:])) >= PREALERT_GAP_S
+    w.at(80.5)
+    due = f.due
+    assert due is not None and due <= sent[-1] + PREALERT_GAP_S          # the last one is not lost
+    w.at(80.6)
+    w.alerts.dismiss(pid, {"operator": "Lt. Example"})
+    assert list(look()) == [f"aircraft:{pid}"]                          # its end waits for nothing
+
+
+def test_a_list_that_cannot_be_read_never_fails_the_other_followers(level, monkeypatch):
+    w = level
+    a = w.radio(20, DECLARE)
+    f, look, said = follower(w.cad)
+    look()
+    was = w.alerts.recent
+    monkeypatch.setattr(w.alerts, "recent", lambda *x, **k: 1 / 0)
+    assert [look(), look()] == [{}, {}] and f.failed is False and len(said) == 1 and f.due > w.clock()
+    monkeypatch.setattr(w.alerts, "recent", was)
+    w.alerts.dismiss(a["id"], {"operator": "Lt. Example"})
+    assert list(look()) == [f"aircraft:{a['id']}"]
+
+
+def test_an_intel_event_whose_twin_is_raised_is_gone_for_the_stream(tower):
+    cad, say, clock, _kept = tower
+    cad.airport_alerts.notifier.enabled = True                          # (the watch pushes it: its pre-alert stands)
+    ev = _event(clock())
+    ev.pack = ev.domain = "airport"
+    ev.category, ev.traffic_ids = "emergency", ["HPNTower-1"]
+    cad.intel.events.save(ev)
+    _f, look, _said = follower(cad)
+    assert f"radio:{ev.id}" in look()
+    a = say(1, MAYDAY, 1)
+    got = look()
+    assert got[f"radio:{ev.id}"] == "" and got[f"aircraft:{a['id']}"]
+
+
+def test_who_may_see_radio_intel_changes_and_every_phone_is_told(intel):  # noqa: F811
+    cad, ev, _old = intel
+    _f, look, _said = follower(cad)
+    look()
+    cad.pushes = SimpleNamespace()
+    cad.settings.post("notify", {"key": "devices", "action": "set", "policy": {"radio": {"min_role": "viewer"}},
+                                 "operator": "Casey"})
+    assert list(look()) == [ACCESS] and look() == {}
+    with cad.store.tx() as db:
+        db.execute("UPDATE operators SET role = 'admin' WHERE email = 'val@example.org'")
+    changed = look()
+    assert list(changed) == [ACCESS] and "example.org" not in changed[ACCESS]
+    visible = reads_visible(v1_for(cad).reads)
+    phone = SimpleNamespace(device_id="d", email="jordan@example.org")
+    cad.settings.post("notify", {"key": "devices", "action": "set", "policy": {"radio": {"min_role": "admin"}},
+                                 "operator": "Casey"})
+    assert visible(phone, SimpleNamespace(kind="prealert", id=ACCESS))                # (who may no more is told as well)
+    assert not visible(phone, SimpleNamespace(kind="prealert", id=f"radio:{ev.id}"))
+
+
 def _event(now, n=0):
     from sizeup.intel.model import Event
     return Event(domain="police", pack="police", category="shots", subject=f"s{n}", source_key="p25:other:1", first_at=now - n,
@@ -512,7 +709,7 @@ def test_a_read_uses_the_indexes_and_reads_no_json_again(tmp_path, monkeypatch):
     asked, q = [], w.cad.store.q
     monkeypatch.setattr(w.cad.store, "q", lambda sql, args=(): (asked.append((sql, args)), q(sql, args))[1])
     read = w.cad and prealerts.Prealerts(w.cad, w.clock, print)
-    rows, _ = read.build()
+    rows = read.build()[0].rows
     assert len(rows) == 53 and [r["status"] for r in rows[:6]] == ["open"] * 6
     first = len(asked)
     for sql, args in asked:
@@ -522,8 +719,8 @@ def test_a_read_uses_the_indexes_and_reads_no_json_again(tmp_path, monkeypatch):
     assert "intel_events_told" in str([q("EXPLAIN QUERY PLAN " + s, a) for s, a in asked])
     del asked[:]
     monkeypatch.setattr(prealerts, "airport_row", lambda *a: 1 / 0)          # nothing changed: nothing is made again
-    assert read.build()[0] == rows
-    assert first == 3 and len(asked) == 2 and not any("data" in s for s, _ in asked)
+    assert read.build()[0].rows == rows
+    assert first == 3 and len(asked) == 2 and not any("SELECT id, data" in s for s, _ in asked)
 
 
 def test_many_phones_share_one_read(level, monkeypatch):
