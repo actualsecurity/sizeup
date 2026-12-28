@@ -123,3 +123,29 @@ def test_the_call_lists_high_first_then_hazards_then_notes(browser, full, width)
     assert "Rear key box" not in texts(pg, "#d-preplan") and "Pre-plan 1" in texts(pg, "#d-preplan")
     assert pg.errors == []
     shot(pg, f"72-call-order-{width}")
+
+
+def looks(pg, sel, text):
+    """A row's box as it is drawn: its frame and its fill."""
+    return pg.locator(f"{sel} >> text={text}").first.evaluate(
+        """(e) => { const s = getComputedStyle(e.closest('.pn, .pp-row'));
+                    return [s.borderTopStyle, s.borderTopColor, s.borderLeftWidth, s.backgroundColor]; }""")
+
+
+@pytest.mark.parametrize("width", [1400, 390])
+def test_a_high_point_is_the_same_red_row_as_a_high_note(browser, full, width):
+    pg = open_page(browser, full, width=width, height=1500 if width > 600 else 780)
+    pg.goto(full.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").last.click()
+    pg.wait_for_selector("#d-premise .pp-row >> text=Rear key box")
+    for where in ("call", "page"):
+        if where == "page":
+            pg.goto(full.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+            pg.wait_for_selector("#si-crit-points >> text=Rear key box")
+        box = "#d-premise" if where == "call" else "#si-crit"
+        high = looks(pg, box, "Hole in the rear floor")
+        assert high[0] == "solid" and looks(pg, box, "Rear key box") == high, where
+        assert looks(pg, "#d-premise" if where == "call" else "#si-haz-rows", "Roof tank")[0] == "none", where
+        shot(pg, f"73-high-{where}-{width}")
+    assert pg.errors == []

@@ -408,7 +408,7 @@ window.Preplan = (() => {
     }
   }
   function row(p, mapOf, host, readonly, open) {       // open: a click does this too (Site information's list)
-    const li = el("li", "pp-row" + (p.nearby ? " near" : ""));
+    const li = el("li", "pp-row" + (p.nearby ? " near" : "") + (p.priority === 1 ? " high" : ""));
     const go = el("button", "pp-go", line(p));
     go.type = "button";
     go.prepend(iconImg(p.kind));
