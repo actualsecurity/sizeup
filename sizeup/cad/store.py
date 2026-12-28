@@ -143,6 +143,10 @@ FULL_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS full_rigs_gone AFTER DELETE ON ass
 # rig firm (Store._firm) and by the person's own word that they are in it. The row stays after the unit is released.
 APP_SCHEMA = ("CREATE TABLE IF NOT EXISTS app_units (assignment_id INTEGER PRIMARY KEY, person TEXT NOT NULL, "
               "seq INTEGER NOT NULL, added_at REAL NOT NULL, confirmed_at REAL)")
+# (a full department rig one person's word made firm: assumed again if that word is taken back before anyone else's)
+FIRMED_SCHEMA = "CREATE TABLE IF NOT EXISTS app_firmed (assignment_id INTEGER PRIMARY KEY, prev TEXT NOT NULL)"
+FIRMED_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_firmed_gone AFTER DELETE ON assignments BEGIN "
+                  "DELETE FROM app_firmed WHERE assignment_id = old.id; END")
 APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assignments BEGIN "
                "DELETE FROM app_units WHERE assignment_id = old.id; END")
 
@@ -659,6 +663,8 @@ class Store:
         self.db.execute(FULL_TRIGGER)
         self.db.execute(APP_SCHEMA)                       # units only the app has put on (chiefcars.py)
         self.db.execute(APP_TRIGGER)
+        self.db.execute(FIRMED_SCHEMA)
+        self.db.execute(FIRMED_TRIGGER)
         self.db.execute(FULL_INDEX)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
@@ -1366,6 +1372,42 @@ class Store:
         except sqlite3.Error as e:
             self.log(f"CAD: full department: {type(e).__name__}")
         self._app_confirm(db, aid, now)
+
+    def app_firm(self, aid: int, person: str, seq: int) -> bool:
+        """An assumed rig made firm on the word of one person in it: marked as only the app's word, as one it put on
+        (app_units). False: it is not assumed, nothing written."""
+        now = self.clock()
+        with self.tx() as db:
+            r = db.execute("SELECT u.status FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.id = ? AND "
+                           f"a.cleared_at IS NULL AND {assumed('a')}", (aid,)).fetchone()
+            if r is None:
+                return False
+            self._firm(db, aid, now)
+            db.execute("INSERT OR REPLACE INTO app_units (assignment_id, person, seq, added_at) VALUES (?, ?, ?, ?)",
+                       (aid, person, seq, now))
+            db.execute("INSERT OR REPLACE INTO app_firmed (assignment_id, prev) VALUES (?, ?)", (aid, r["status"]))
+        return True
+
+    def app_unfirm(self, aid: int, operator: str, why: str) -> bool | None:
+        """That word is taken back: assumed again, with the status it had. None: not one the app made firm; False:
+        something else has since said it is there, and it stays."""
+        now = self.clock()
+        if self.one("SELECT 1 AS x FROM app_firmed WHERE assignment_id = ?", (aid,)) is None:
+            return None
+        with self.tx() as db:
+            r = db.execute("SELECT a.incident_id AS iid, a.unit_id AS uid, u.name, u.status, f.prev FROM assignments a "
+                           "JOIN units u ON u.id = a.unit_id JOIN app_firmed f ON f.assignment_id = a.id WHERE a.id = ? "
+                           f"AND a.cleared_at IS NULL AND {app_only('a')}", (aid,)).fetchone()
+            if r is None:
+                return False
+            db.execute("UPDATE full_rigs SET firm_at = NULL WHERE assignment_id = ?", (aid,))
+            db.execute("DELETE FROM app_units WHERE assignment_id = ?", (aid,))
+            db.execute("DELETE FROM app_firmed WHERE assignment_id = ?", (aid,))
+            if r["status"] != r["prev"]:
+                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (r["prev"], now, r["uid"]))
+                self._history(db, r["uid"], r["status"], r["prev"], r["iid"], operator, now)
+            self._event(db, r["iid"], "status", f"{r['name']} not confirmed on this call. {why}", operator, r["uid"], now)
+        return True
 
     def _app_confirm(self, db, aid: int, now: float) -> None:
         """Something other than the app says this unit is on the call: no longer app-only (never cleared again)."""
@@ -2344,7 +2386,8 @@ class Store:
         rule (the full department's set, fulldept.py): {"at": {unit id: its dispatch time}}: assumed, in this same
         write; no line per unit (the caller writes one for the set), and one line on each
         call they are taken from. A rig it may no longer take (_full_may_take) is skipped: nothing written.
-        app (by=APP, with a status): {person, seq, why, ours: assignment ids the app itself took off}. Checked in this
+        app (by=APP, with a status): {person, seq, why, ours: assignment ids the app itself took off, moving?: app-only
+        ones the unit leaves for this call, in this same write}. Checked in this
         same write; refused -> app["said"] is "call_over" | "busy" (app["number"]) | "removed" | "on" (there already).
         Made -> app["aid"]. No time is stamped, and the assignment is marked app-only (app_units)."""
         now = self.clock()
@@ -2379,6 +2422,8 @@ class Store:
                     db.execute(f"UPDATE full_rigs SET off = 'moved' WHERE assignment_id IN (SELECT a.id FROM assignments a "
                                f"WHERE a.id = ? AND {assumed('a')})", (a["id"],))
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
+                    if app is not None:
+                        app.setdefault("cleared", []).append(a["id"])
                     if was is None:
                         self._event(db, a["incident_id"], "status", f"{u['name']} reassigned to another event", operator, uid, now)
                     else:
@@ -2465,7 +2510,9 @@ class Store:
             if u is not None and self.lists.role(u["status"]) == "onscene":
                 app["number"] = ""                               # on location somewhere, on no call: not moved
                 return "busy"
-        elif not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND {assumed('a')}", (a["id"],)).fetchone():
+        elif not db.execute(f"SELECT 1 FROM assignments a WHERE a.id = ? AND ({assumed('a')} OR a.id IN "
+                            f"(SELECT value FROM json_each(?)) AND {app_only('a')})",
+                            (a["id"], json.dumps(app.get("moving") or []))).fetchone():
             app["number"] = a["number"] or f"#{a['incident_id']}"
             return "busy"
         for r in db.execute("SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "
