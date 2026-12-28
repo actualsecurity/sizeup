@@ -650,6 +650,39 @@
     .urow:not(:hover, :focus-within, .open) .u-follow:not(.nomap), .ou:not(:hover, :focus-within) .u-follow:not(.nomap) { visibility: hidden; }
   }
   .un { font-weight: 700; }
+  /* which rig is manned (#1441, responders.js): a mark and its words before the status. The company's name gives way
+     (it takes what is left), so the status, its time and the row's height stay as they are. "Could be manned" and
+     "Crew coming" give up their words, not the mark, where they don't fit (they wrap out of the one line shown).
+     A shape a state (not colour alone), calm colours; a click says who. */
+  .u-man-slot { display: flex; justify-content: flex-end; flex: 0 1 auto; min-inline-size: calc(var(--s-2) + var(--s-0)); }
+  .uh:has(> .u-man-slot) > .utitle { flex: 1 1 0; }
+  .uh:has(> .u-man-slot):has(> .utitle) > .spacer { flex: none; }
+  .uh:has(> .u-man-slot:is([data-state="could_be"], [data-state="crew_coming"])) > .utitle { flex-basis: 3rem; }
+  .u-man-slot > button.menu-btn.u-man {
+    display: flex; flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; gap: var(--lh-sm) var(--s-0);
+    min-inline-size: 0; max-inline-size: 100%; block-size: var(--lh-sm); min-block-size: 0; margin: 0; padding: 0;
+    overflow: hidden; border: 0; background: none; color: var(--man, var(--text-2));
+    font-size: var(--fs-2xs); font-weight: 600; line-height: var(--lh-sm);
+  }
+  .u-man::before {
+    content: ""; flex: none; box-sizing: border-box; inline-size: calc(var(--s-2) + var(--s-0)); block-size: calc(var(--s-2) + var(--s-0));
+    margin-block: calc((var(--lh-sm) - var(--s-2) - var(--s-0)) / 2); border-radius: 50%;
+    border: var(--focus-w) solid var(--man, var(--text-2));
+  }
+  .u-man-word { flex: none; white-space: nowrap; }
+  .u-man-slot:is([data-state="manned"], [data-state="coming"]) > button.menu-btn.u-man { flex-wrap: nowrap; }
+  .u-man-slot:is([data-state="manned"], [data-state="coming"]) .u-man-word { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+  .u-man:focus-visible { outline: var(--focus-w) solid var(--focus); outline-offset: var(--focus-off); }
+  .u-man[data-state="manned"] { --man: var(--ok-text); }
+  .u-man[data-state="coming"] { --man: var(--info); }
+  .u-man[data-state="coming"]::before { box-shadow: inset calc(var(--focus-w)) 0 0 var(--man); }      /* half */
+  .u-man[data-state="manned"]::before { background: var(--man); }
+  .u-man[data-state="crew_coming"]::before { border-radius: 1px; }
+  /* Dispatch's tiles: after the status, in the room before its time (which stays at the end; no line is added) */
+  body[data-view="dispatch"] .units .uh > .u-man-slot { order: 1; flex: 1 1 0; justify-content: flex-start; }
+  body[data-view="dispatch"] .units .uh > .u-man-slot { margin-inline: calc(-1 * var(--s-0)); }       /* 6 px each side */
+  body[data-view="dispatch"] .units .uh > .u-man-slot > button.menu-btn.u-man { justify-content: flex-start; font-weight: 400; }
+  body[data-view="dispatch"] .units .uh:has(> .u-man-slot) > .ust > .ut { order: 2; }
   .utitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-inline-size: 0; }
   .ust { display: inline-flex; align-items: center; gap: var(--s-2); flex: none; min-inline-size: 0; }
   .ut { min-inline-size: 3.25rem; text-align: end; color: var(--dim); font-size: var(--fs-xs); line-height: var(--lh-xs); }
