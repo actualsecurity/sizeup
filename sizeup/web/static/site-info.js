@@ -144,7 +144,7 @@ window.SiteInfo = (() => {
     layout();
   }
   // A section with nothing in it is its heading and "+" for who may add, else not there; each count is what it lists
-  const SECTIONS = [["#si-crit"], ["#si-notices-sec"], ["#si-notes-sec", "#si-note-add", "#si-note-n"], ["#si-pp-sec", "#sv-pp-add", "#si-pp-n"],
+  const SECTIONS = [["#si-notices-sec"], ["#si-crit"], ["#si-notes-sec", "#si-note-add", "#si-note-n"], ["#si-pp-sec", "#sv-pp-add", "#si-pp-n"],
                     ["#si-doc-sec", "#sv-doc-add", "#si-doc-n"], ["#si-photo-sec", "#sv-photo-add", "#si-photo-n"], ["#si-building-sec"],
                     ["#si-here-sec"]];
   function layout() {

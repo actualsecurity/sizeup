@@ -39,6 +39,14 @@ def full(tmp_path, monkeypatch):
                 out["at_address"] = "106 Example Ave"
             return out
         monkeypatch.setattr(part, "shown", shown)
+    was = cad.notices.decorate
+
+    def decorate(incs):                              # the same notice on the calls' pages
+        was(incs)
+        for i in incs:
+            i["place_notices"] = [{"incident_id": NOTICE["incident_id"], "title": NOTICE["title"], "why": "place"}]
+
+    monkeypatch.setattr(cad.notices, "decorate", decorate)
     yield s
     s.ws.shutdown()
 
@@ -54,7 +62,7 @@ def test_the_buildings_page_has_everything_in_one_order(browser, full):
                 "#sv-pp-docs .pp-row", "#sv-photo-rows .pp-row img", "#si-building .be-facts", "#si-here .here-list li"):
         pg.wait_for_selector(sel)
     order = pg.eval_on_selector_all("#si-more > section:not([hidden])", "(els) => els.map((e) => e.id)")
-    assert order == ["si-crit", "si-notices-sec", "si-notes-sec", "si-pp-sec", "si-doc-sec", "si-photo-sec", "si-building-sec",
+    assert order == ["si-notices-sec", "si-crit", "si-notes-sec", "si-pp-sec", "si-doc-sec", "si-photo-sec", "si-building-sec",
                      "si-here-sec"]
     assert "Hole in the rear floor" in texts(pg, "#si-crit") and "Hole in the rear" not in texts(pg, "#si-notes-sec")
     assert "Roof tank" in texts(pg, "#si-haz-rows") and "on the map" in texts(pg, "#si-haz-rows")
@@ -251,3 +259,29 @@ def test_a_note_at_a_place_with_no_address_is_labelled_by_its_coordinates(full):
     cad = full.cad
     got = cad.premise.create({"lat": lat_of(150), "lon": LON, "text": "Gate", "operator": "JD"})["note"]
     assert got["label"] == f"{lat_of(150):.5f}, {LON:.5f}"
+
+
+# the call is the model: its page and the building's list the same things in the same order ------------------------------
+
+SHARED = [NOTICE["title"], *TOP, "Front left", "Floor one", "Front of the house"]
+
+
+def down_the_page(pg, root):
+    """SHARED as it reads from top to bottom under root."""
+    for text in SHARED:
+        pg.wait_for_selector(f"{root} >> text={text}")
+    pg.wait_for_timeout(500)
+    tops = {t: pg.locator(f"{root} >> text={t}").first.bounding_box()["y"] for t in SHARED}
+    return sorted(SHARED, key=tops.get)
+
+
+@pytest.mark.parametrize("width", [1400, 390])
+def test_the_building_page_reads_in_the_calls_order(browser, full, width):
+    pg = open_page(browser, full, width=width, height=1500 if width > 600 else 780)
+    pg.goto(full.url + "/cad")
+    pg.wait_for_selector(f"#q-pending li >> text={ADDRESS}")
+    pg.locator(f"#q-pending li >> text={ADDRESS}").last.click()
+    call = down_the_page(pg, "#d-card")
+    pg.goto(full.url + f"/cad#search?where={ADDRESS.replace(' ', '+')}&tab=site")
+    page = down_the_page(pg, "#si-more")
+    assert call == page == SHARED and pg.errors == []

@@ -290,13 +290,13 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <div class="be-col">
             <aside id="be-side" class="be-side" aria-live="polite"></aside>
             <div id="si-more" class="si-more" hidden>
+              <section id="si-notices-sec" class="si-sec" aria-label="Notices at this address" hidden>
+                <div id="si-notices" class="nf-places"></div>
+              </section>
               <section id="si-crit" class="si-sec" aria-label="Critical" hidden>
                 <div class="si-head"><h3>Critical</h3><span class="spacer"></span></div>
                 <ol id="si-crit-notes" class="si-list"></ol>
                 <ol id="si-crit-points" class="pp-list"></ol>
-              </section>
-              <section id="si-notices-sec" class="si-sec" aria-label="Notices at this address" hidden>
-                <div id="si-notices" class="nf-places"></div>
               </section>
               <section id="si-notes-sec" class="si-sec" aria-label="Notes" hidden>
                 <div class="si-head"><h3>Notes</h3><span id="si-note-n" class="dim small"></span><span class="spacer"></span>
