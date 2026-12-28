@@ -200,7 +200,7 @@ window.AddrHistory = (() => {
   // inc: the call it is shown on; page: Site information's building page instead ({host: its form's, done})
   function noteRow(n, inc, page) {
     // another address of this building: its priority is said, but never marks it (no red row)
-    const row = el(page ? "li" : "div", `pn p${n.at_address ? 2 : n.priority}` + (n.ack ? " seen" : "") + (page ? " si-row" : ""));
+    const row = el(page ? "li" : "div", `pn p${n.at_address || !n.active ? 2 : n.priority}` + (n.active ? "" : " retired") + (n.ack ? " seen" : "") + (page ? " si-row" : ""));
     const cat = el("span", `chip pn-cat ${n.category}`, title(n.category));
     const text = el("span", "pn-text", n.text);
     const meta = [n.priority === 1 ? "High" : "", `${n.author_name || who(n.updated_by) || "?"} ${day(n.updated_at)}`].filter(Boolean).join(" · ");

@@ -999,6 +999,7 @@
   .sv-table td.loc { overflow-wrap: anywhere; }
   .sv-table tr.ev { cursor: pointer; }
   .sv-table tr.retired { color: var(--dim); }
+  .pn.retired { color: var(--dim); }
   .sv-hit b { color: var(--text); }
   .sv-pager { justify-content: center; gap: var(--s-3); }
   .sv-site-line { padding-inline: var(--s-2); }

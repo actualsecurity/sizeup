@@ -547,3 +547,17 @@ def test_earlier_calls_that_cannot_be_read_are_not_none(browser, full, monkeypat
     on_page(pg, full, ADDRESS)
     pg.wait_for_selector("#si-here-sec >> text=Not loaded")
     assert pg.errors == []
+
+
+def test_an_expired_high_note_does_not_look_live(browser, full):
+    cad = full.cad
+    cad.premise.edit(note_of(cad, "Hole in the rear floor")["id"], {"action": "expire", "operator": "JD"})
+    pg = open_page(browser, full, height=1500)
+    on_page(pg, full, ADDRESS)
+    pg.wait_for_selector("#si-note-rows >> text=Ring the side bell")
+    pg.evaluate("""() => { const c = document.querySelector("#sv-notes-all");        // (ticked on the Notes list)
+        c.checked = true; c.dispatchEvent(new Event("change")); }""")
+    row = pg.locator("#si-more .pn", has_text="Hole in the rear floor")
+    row.wait_for()
+    assert row.evaluate("(e) => [e.matches('.p1'), e.matches('.retired'), e.closest('section').id]") == [
+        False, True, "si-notes-sec"]
