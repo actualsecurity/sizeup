@@ -2210,8 +2210,8 @@ async function deleteAudio(inc) {
   const ref = inc.number || `event ${inc.id}`;
   if (!await UI.confirm(`Delete the radio audio of ${ref} for good? Transcripts stay.`, { ok: "Delete audio" })) return;
   try {
-    await api("POST", `/api/cad/incident/${inc.id}/audio/delete`, { operator: operator() });
-    UI.toast(`Radio audio of ${ref} deleted`, "info");
+    const r = await api("POST", `/api/cad/incident/${inc.id}/audio/delete`, { operator: operator() });
+    UI.toast(`${ref}: ${r.said}`, "info");
   } catch (e) {
     UI.toast(e.message, "err");
   }

@@ -314,8 +314,9 @@ class Attachments:
         self.dvr: Callable[[], object] = lambda: None
         self.camera: Callable[[str], dict | None] = lambda cid: None
         self.audio: Callable[[str], bytes | None] = lambda tid: None
-        # the live recordings of these transmissions deleted (delete_audio): (how many went, how many are still there)
-        self.drop_audio: Callable[[list[str]], tuple[int, int]] = lambda tids: (0, 0)
+        # the live recordings of these transmissions deleted (delete_audio): (those that had one and now have none, how
+        # many are still there)
+        self.drop_audio: Callable[[list[str]], tuple[list[str], int]] = lambda tids: ([], 0)
         self._pool = ThreadPoolExecutor(max_workers=SAVERS, thread_name_prefix="attach")
         self._seen: dict[tuple[str, str], float] = {}     # (who, id) -> when a view was last audited
         self._mu = threading.Lock()
@@ -675,9 +676,11 @@ class Attachments:
         return None
 
     def delete_audio(self, iid: int, operator: str) -> dict:
-        """A platform admin's (sizeup/cad/api.py): the radio audio of one incident, its copies and the live clips,
-        for good, audited. A transmission that is also on another incident keeps its live clip and that one's copy.
-        Transcripts and camera clips stay. It fails part way: asked again, it deletes what is left."""
+        """A platform admin's (sizeup/cad/api.py): the radio audio of one incident, its copies (and those of the
+        incidents merged into it) and the live clips, for good, audited. A transmission another incident still has
+        keeps its live clip and that one's copy: an incident has it while it keeps a copy that isn't deleted, or it is
+        on it and its audio wasn't deleted there. Another P25 system's clip, transcripts and camera clips stay.
+        "said": what happened, for the person. It fails part way: asked again, it deletes what is left."""
         self._need()
         inc = self._incident(iid)
         iid, now = inc["id"], self.clock()
@@ -685,18 +688,26 @@ class Attachments:
             db = self.store.db
             linked = {r[0]: r for r in db.execute(
                 "SELECT t.id, t.channel, t.talkgroup, t.start, t.end FROM radio_links l JOIN radio_traffic t "
-                "ON t.id = l.traffic_id WHERE l.incident_id = ?", (iid,)).fetchall()}
+                f"ON t.id = l.traffic_id WHERE l.incident_id = ? AND t.system IN {OURS_SQL}", (iid,)).fetchall()}
             own = {r[0] for r in db.execute("SELECT ref FROM attachments WHERE kind = 'radio' AND incident_id = ?",
                                             (iid,)).fetchall()}
+            merged = self._merged_into(db, iid)
             tids = sorted(own | set(linked))
-            shared = {t for t in tids if db.execute("SELECT 1 FROM radio_links WHERE traffic_id = ? AND incident_id != ?",
-                                                    (t, iid)).fetchone()}
-            copies = []
+            copies, spoke, also = [], set(), {}           # (spoke: a copy with audio; also: kept on another)
             for t in tids:
-                for r in db.execute("SELECT id, incident_id, status FROM attachments WHERE kind = 'radio' AND ref = ? "
-                                    "AND status != 'deleted'", (t,)).fetchall():
-                    if r[1] == iid or (t in linked and t not in shared):
-                        copies.append((r[0], r[2]))
+                rows = db.execute("SELECT id, incident_id, status, objects FROM attachments WHERE kind = 'radio' AND "
+                                  "ref = ?", (t,)).fetchall()
+                gone = {r[1] for r in rows if r[2] == "deleted"}
+                keeps = {r[1] for r in rows if r[2] != "deleted"}
+                keeps |= {r[0] for r in db.execute("SELECT incident_id FROM radio_links WHERE traffic_id = ?",
+                                                   (t,)).fetchall()} - gone
+                if keeps - merged - {iid}:
+                    also[t] = keeps - merged - {iid}
+                for aid, on, status, objects in rows:
+                    if status != "deleted" and (on == iid or on in merged):
+                        copies.append((aid, status))
+                        if '"audio.wav"' in objects:
+                            spoke.add(t)
             if any(status == "saving" for _, status in copies):
                 raise AttachError("audio is still being saved: try again in a moment")
             for t in set(linked) - own:           # never copied yet, and now never
@@ -706,13 +717,33 @@ class Attachments:
                            "'deleted', ?, 0, ?, ?)", (self._new_id(), iid, x[1], x[2], t, x[3], x[4], now, now, operator))
         for aid, _ in copies:
             self.delete(aid, operator, expired=True)
-        live = sorted(set(linked) - shared)        # (one a person took off keeps its live clip)
-        clips, left = self.drop_audio(live)
+        live = sorted(set(linked) - set(also))     # (one a person took off keeps its live clip)
+        recorded, left = self.drop_audio(live)
         if left:
             raise AttachError(f"{left} recordings not deleted yet: try again in a moment")
-        self.audit("delete", "", iid, operator, f"radio audio of the incident: {len(copies)} saved copies, {clips} live "
-                                                f"recordings; {len(shared)} transmissions also on another incident kept")
-        return {"copies": len(copies), "recordings": clips, "shared": len(shared)}
+        n = len((spoke | set(recorded)) - set(also))
+        said = f"Radio audio of {n} transmission{'' if n == 1 else 's'} deleted" if n else "No radio audio deleted"
+        if also:
+            on = sorted({i for x in also.values() for i in x})
+            names = ", ".join(self._incident(i).get("number") or f"#{i}" for i in on)
+            said += f"; {len(also)} still on {names}, kept there"
+        self.audit("delete", "", iid, operator, f"radio audio of the incident: {len(copies)} saved copies, "
+                                                f"{len(recorded)} live recordings. {said}")
+        return {"copies": len(copies), "recordings": len(recorded), "shared": len(also), "said": said}
+
+    @staticmethod
+    def _merged_into(db, iid: int) -> set[int]:
+        """The incidents merged into this one, and into those (a merge undone is no longer recorded)."""
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incident_merges'").fetchone():
+            return set()
+        out: set[int] = set()
+        todo = [iid]
+        while todo:
+            for r in db.execute("SELECT incident_id FROM incident_merges WHERE into_id = ?", (todo.pop(),)).fetchall():
+                if r[0] != iid and r[0] not in out:
+                    out.add(r[0])
+                    todo.append(r[0])
+        return out
 
     # -- housekeeping -----------------------------------------------------------------------------------------------
 

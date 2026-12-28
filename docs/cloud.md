@@ -4464,8 +4464,10 @@ is gone. A person taking a transmission off an incident deletes nothing: the cop
 saved and 30 days from the unlink at least; linked again, it is kept for good again. Links dropped by the app itself
 (a merge, re-linking, an operating channel taken off) leave the copy kept. Copies from before #440 are set the same
 way by the first sweep. **Delete audio** on the incident (platform admins, asked first;
-`POST /api/cad/incident/<id>/audio/delete`): that incident's radio copies and live clips, for good, audited; a
-transmission also on another incident keeps its live clip and that one's copy; transcripts and camera clips stay.
+`POST /api/cad/incident/<id>/audio/delete`): that incident's radio copies (and those of the incidents merged into it)
+and live clips, for good, audited; a transmission another incident still has (a copy there that isn't deleted, or on it
+and not deleted there) keeps its live clip and that copy, and the answer says which; transcripts, camera clips and
+another system's audio stay.
 Another P25 system's audio is never copied and follows its own retention.
 
 Every PUT has SSE, Content-MD5 and the SHA-256 checksum. The CAD store has the record (`attachments`: kind, source,

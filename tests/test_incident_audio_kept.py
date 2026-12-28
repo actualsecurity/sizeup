@@ -113,7 +113,7 @@ def test_taken_off_soon_it_keeps_its_year(tmp_path):
 def test_the_delete_takes_this_incidents_audio_only_and_never_copies_it_again(tmp_path):
     c, clock, att, s3, live = setup_(tmp_path)
     dropped = []
-    att.drop_audio = lambda tids: (dropped.extend(tids) or len(tids), 0)
+    att.drop_audio = lambda tids: (dropped.extend(tids) or list(tids), 0)
     iid = link_one(c, clock, att, live, "mine")
     link_one(c, clock, att, live, "both", iid)
     other = _event_with(c, ["E60"], clock)["id"]
@@ -123,7 +123,9 @@ def test_the_delete_takes_this_incidents_audio_only_and_never_copies_it_again(tm
     c.comms.link("fresh", iid, "Val Example")
     kept = {r["id"] for r in rows(att) if r["incident_id"] == other}
     got = att.delete_audio(iid, "Val Example")
-    assert got == {"copies": 2, "recordings": 2, "shared": 1}
+    number = c.store.incident(other)["number"]
+    assert got == {"copies": 2, "recordings": 2, "shared": 1,
+                   "said": f"Radio audio of 2 transmissions deleted; 1 still on {number}, kept there"}
     assert dropped == ["fresh", "mine"]
     assert {r["status"] for r in rows(att) if r["incident_id"] == iid} == {"deleted"}
     assert {r["status"] for r in rows(att) if r["id"] in kept} == {"stored"}
@@ -178,3 +180,97 @@ def test_the_hub_plays_the_incidents_copy_once_the_live_clip_is_gone(tmp_path):
     assert HubApp.clip(hub, "t-1") is None                  # S3 in trouble: no clip just now, never an error page
     assert not HubApp.has_clip(hub, "nothing") and HubApp.clip(hub, "nothing") is None
     a.close()
+
+
+# -- what another incident has is its own -----------------------------------------------------------------------------
+
+
+def two_calls(tmp_path):
+    """One transmission on calls A and B, with a live clip."""
+    c, clock, att, s3, live = setup_(tmp_path)
+
+    def drop(tids):
+        return [t for t in tids if live.pop(t, None) is not None], 0
+    att.drop_audio = drop
+    a = link_one(c, clock, att, live, "t-1")
+    b = _event_with(c, ["E60"], clock)["id"]
+    c.comms.link("t-1", b, "Val Example")
+    att.sync_radio()
+    return c, clock, att, live, a, b
+
+
+def statuses(att):
+    return {r["incident_id"]: r["status"] for r in rows(att)}
+
+
+def test_deleted_on_a_then_b_it_is_gone_and_a_again_says_so(tmp_path):
+    c, clock, att, live, a, b = two_calls(tmp_path)
+    got = att.delete_audio(a, "Val Example")
+    assert got["shared"] == 1 and c.store.incident(b)["number"] in got["said"] and "t-1" in live
+    assert statuses(att) == {a: "deleted", b: "stored"} and att.has("t-1")
+    got = att.delete_audio(b, "Val Example")
+    assert got == {"copies": 1, "recordings": 1, "shared": 0, "said": "Radio audio of 1 transmission deleted"}
+    assert not live and not att.has("t-1") and att.fake.objects == {}
+    assert att.delete_audio(a, "Val Example")["said"] == "No radio audio deleted"
+    clock.t += att_mod.SETTLE_S
+    assert att.sync_radio() == 0
+
+
+def test_a_link_moved_from_a_to_b_leaves_as_copy_and_the_live_clip(tmp_path):
+    c, clock, att, s3, live = setup_(tmp_path)
+    att.drop_audio = lambda tids: ([t for t in tids if live.pop(t, None) is not None], 0)
+    a = link_one(c, clock, att, live, "t-1")
+    b = _event_with(c, ["E60"], clock)["id"]
+    with c.store.tx() as db:                       # (the app's own move: no person took it off)
+        db.execute("UPDATE radio_links SET incident_id = ? WHERE traffic_id = 't-1'", (b,))
+    att.sync_radio()
+    got = att.delete_audio(b, "Val Example")
+    assert statuses(att) == {a: "stored", b: "deleted"} and "t-1" in live and att.has("t-1")
+    assert got["said"] == f"No radio audio deleted; 1 still on {c.store.incident(a)['number']}, kept there"
+
+
+def merge(c, db, a, b):
+    c.store.close_in(db, a, c.store.lists.disposition_codes[0], "Val Example", c.store.clock(), into=b)
+
+
+def test_a_merged_incidents_copy_goes_with_the_one_it_was_merged_into(tmp_path):
+    c, clock, att, s3, live = setup_(tmp_path)
+    att.drop_audio = lambda tids: ([t for t in tids if live.pop(t, None) is not None], 0)
+    a = link_one(c, clock, att, live, "t-1")
+    b = _event_with(c, ["E60"], clock)["id"]
+    with c.store.tx() as db:
+        db.execute("UPDATE radio_links SET incident_id = ? WHERE traffic_id = 't-1'", (b,))
+        merge(c, db, a, b)
+    att.sync_radio()
+    got = att.delete_audio(b, "Val Example")
+    assert statuses(att) == {a: "deleted", b: "deleted"} and not live and att.fake.objects == {}
+    assert got["said"] == "Radio audio of 1 transmission deleted"
+
+
+def test_a_merge_undone_afterwards_no_longer_takes_the_other_copy(tmp_path):
+    """A card merged into a call, then taken back out: the call's delete leaves the card's copy."""
+    c, clock, att, s3, live = setup_(tmp_path)
+    att.drop_audio = lambda tids: ([t for t in tids if live.pop(t, None) is not None], 0)
+    a = link_one(c, clock, att, live, "t-1")
+    b = _event_with(c, ["E60"], clock)["id"]
+    c.comms.link("t-1", b, "Val Example")
+    with c.store.tx() as db:
+        merge(c, db, a, b)
+    c.reopen(a, {"operator": "Val Example"})
+    att.sync_radio()
+    att.delete_audio(b, "Val Example")
+    assert statuses(att) == {a: "stored", b: "deleted"} and "t-1" in live
+
+
+def test_another_systems_clip_on_the_incident_is_left_alone(tmp_path):
+    c, clock, att, s3, live = setup_(tmp_path)
+    dropped = []
+    att.drop_audio = lambda tids: (dropped.extend(tids) or [], 0)
+    iid = _event_with(c, ["E63"], clock)["id"]
+    c.record_traffic(tx("theirs", clock.t))
+    with c.store.tx() as db:
+        db.execute("UPDATE radio_traffic SET system = 'mrrs' WHERE id = 'theirs'")
+    live["theirs"] = b"RIFF"
+    c.comms.link("theirs", iid, "Val Example")
+    got = att.delete_audio(iid, "Val Example")
+    assert dropped == [] and rows(att) == [] and got["said"] == "No radio audio deleted"

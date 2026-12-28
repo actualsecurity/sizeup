@@ -1613,8 +1613,10 @@ class HubApp(SecondReading, App):
             # never taken for "no audio kept" (sizeup/attachments.py _copy_radio, #414)
             self.attachments.audio = lambda tid: self.audio.get(tid, strict=True) if CLIP_ID.fullmatch(tid) else None
 
-            def drop(tids: list[str]) -> tuple[int, int]:      # (with each clip's speech-to-text input beside it)
-                return self.audio.delete_clips([x for t in tids for x in (t, t + STT_SRC)])
+            def drop(tids: list[str]) -> tuple[list[str], int]:    # (with each clip's speech-to-text input beside it)
+                had = [t for t in tids if self.audio.has(t)]
+                left = self.audio.delete_clips([x for t in tids for x in (t, t + STT_SRC)])[1]
+                return [t for t in had if not self.audio.has(t)], left
             self.attachments.drop_audio = drop
         if store is not None and cfg.audio_keep_event_days == 0:
             log("audio: [storage] audio_keep_event_days = 0 (forever): in S3 the bucket's lifecycle still deletes clips "
