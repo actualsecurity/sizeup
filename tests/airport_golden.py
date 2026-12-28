@@ -396,6 +396,8 @@ class Rig:
             data = json.loads(r["data"] or "{}")
         except ValueError:
             data = r["data"]
+        if isinstance(data, dict):
+            data.pop("said", None)     # the aircraft finder's own notes (#1463): no outcome; what it finds is in "aircraft"
         return {"id": ids.alert(r["id"]), "source": r["source"], "kind": r["kind"], "subject": r["subject"],
                 "group": r["grp"], "at": self.rel(r["at"]), "updated_at": self.rel(r["updated_at"]), "title": r["title"],
                 "detail": r["detail"], "confidence": r["confidence"], "channel": r["channel"], "count": r["count"],

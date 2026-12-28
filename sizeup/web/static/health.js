@@ -229,7 +229,8 @@ const StationHealth = (() => {
       const feedCls = (s) => (s === "ok" ? "hl-ok" : s === "fallback" || s === "error" || s === "down" ? "hl-bad" : s === "resting" ? "hl-warn" : "dim");
       kids.push(el("h3", "hl-sub", "Feeds"), table(["Feed", "State", "Reason", "Last read", "Fallback"],
         d.feeds.map((f) => [f.label, [f.state, feedCls(f.state), f.title || ""], f.why || "",
-          f.at ? `${when(f.at)} (${longDur(serverNow() - f.at)} ago)` : "never", f.fallback || ""]), ""));
+          f.untimed ? [""] : f.at ? `${when(f.at)} (${longDur(serverNow() - f.at)} ago)` : "never",     // (untimed: no read to date)
+          f.fallback || ""]), ""));
     }
     const dv = d.dvr;
     if (dv && !dv.error) {          // the camera DVR (#550, sizeup/dvr.py panel()): its slots, and the cameras parked

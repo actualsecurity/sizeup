@@ -837,3 +837,37 @@ def test_a_cancel_alone_stops_the_search_and_downs_nothing(world):
     pid = accepted_cirrus(world)
     say(world, 60, "Cancel the alert")
     assert stored(world, pid)["hex"] == "a00001" and "down_at" not in stored(world, pid)
+
+
+# -- the pushes: a found aircraft never adds, repeats or ends one
+
+
+def app_alert(world):
+    from sizeup.push import sources
+    [a] = sources.airport(world.cad, world.clock.t, 0)
+    return a
+
+
+def test_one_found_after_the_push_sends_nothing_by_itself(world):
+    say(world, 0, AT + "a Cirrus with a rough running engine")
+    before = app_alert(world)
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    tick(world, 5)
+    after = app_alert(world)
+    assert found(world) and "Probable" in after.body and after.matter == before.matter
+    assert len(world.push.sent) == 1
+
+
+def test_a_lost_ones_position_is_never_told_as_now(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    world.planes.clear()
+    tick(world, 300)
+    assert "last fix 5 min ago" in app_alert(world).body
+
+
+def test_a_guess_never_ends_the_alert(world):
+    world.planes[:] = [plane("a00001", "N123SA", "SR22")]
+    say(world, 0, AT + "a Cirrus")
+    say(world, 60, "November one two three sierra alpha is down safe")
+    assert len(world.open()) == 1

@@ -1440,7 +1440,8 @@ class AirportWatch:
             car = CAR.search(norm)
             was = (cur or {}).get("data") or {}
             over = canceled(text, [(was.get("alert_level") or {}).get("type") or "",
-                                   *((x or {}).get("callsign") or "" for x in was.get("aircraft") or [])])
+                                   *((x or {}).get("callsign") or "" for x in was.get("aircraft") or []
+                                     if (x or {}).get("found") in (None, "pick"))])     # (never a guess's, #1463)
             # "alert one is canceled, alert level three": raised, whatever else is canceled. "did they cancel alert level
             # two?", "alert level two has not been canceled": talk of a cancel, never a level
             up = _declared_levels(text, ctx)

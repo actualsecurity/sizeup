@@ -1,5 +1,5 @@
-"""The spec for how fast alerts reach the phone (#1431), ahead of its handler: the path is added to a copy of
-openapi.yaml here, and moves into openapi.yaml with the handler. A body can carry times and nothing that names anyone."""
+"""The spec for how fast alerts reach the phone (#1431). A body can carry times and nothing that names anyone. (What
+the hub does with one: tests/test_alert_times.py.)"""
 from __future__ import annotations
 
 from openapi_spec_validator import validate
@@ -12,7 +12,6 @@ PATH = "/api/v1/me/alert-times"
 
 def test_the_spec_is_valid_and_its_example_fits():
     doc = oas.spec()
-    doc["paths"][PATH] = load("paths/me-alert-times.yaml")
     validate(doc)
     op = doc["paths"][PATH]["put"]
     assert "security" not in op                                      # a device's token

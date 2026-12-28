@@ -344,19 +344,9 @@ class AirportAlerts:
         if n is None or not getattr(n, "enabled", False):
             return False
         d = r["data"]
-        body = []
-        for s in (d.get("snippets") or [])[-2:]:
-            body.append(f"“{s.get('text', '')[:160]}”")
-        for x in (d.get("aircraft") or [])[:1]:
-            x = self._where(r["id"], x)
-            body.append(aircraft_line(x))
-            old = self.clock() - float(x.get("pos_at") or self.clock())
-            if x.get("found") and old > 60:              # (#1463: lost: where it was, said so)
-                body.append(f"last fix {int(old // 60)} min ago")
-        loc = d.get("location") or {}
-        if loc.get("basis"):
-            body.append(("approx. location: " if loc.get("lat") is not None else "location: ") + loc["basis"])
-        body.append(f"alert {conf_text(r['confidence'])} · not dispatched · accept or dismiss in the CAD")
+        say = told(dict(r, data=dict(d, aircraft=[self._where(r["id"], x) for x in d.get("aircraft") or []])), self.clock())
+        body = [f"“{t[:160]}”" for t in say["heard"]] + [say["aircraft"], say["location"]]
+        body.append(f"{say['confidence']} · not dispatched · accept or dismiss in the CAD")
         prio = 5 if d.get("alert_level") else 4          # an alert level declared (#369): the top priority
         try:
             return bool(n.send(r["title"], " · ".join(b for b in body if b), prio, ("airplane", "warning"),
@@ -736,6 +726,29 @@ def _reason(body: dict) -> str:
     if not isinstance(r, str):
         raise CadError("reason: text")
     return r.strip()[:200]
+
+
+def told(r: dict, now: float | None = None) -> dict:
+    """What a push says of a pre-alert, for ntfy (_push) and the app (sizeup/push/sources.py airport), each in its own
+    order and length: {heard: the last two transmissions' words, oldest first; aircraft; location; confidence}."""
+    d = r["data"]
+    loc = d.get("location") or {}
+    return {"heard": [str(s.get("text") or "") for s in (d.get("snippets") or [])[-2:]],
+            "aircraft": next((_fix_line(x, now) for x in (d.get("aircraft") or [])[:1]), ""),
+            "location": ("approx. location: " if loc.get("lat") is not None else "location: ") + loc["basis"]
+            if loc.get("basis") else "",
+            "confidence": f"alert {conf_text(r['confidence'])}"}
+
+
+def _fix_line(x: dict, now: float | None) -> str:
+    """aircraft_line, and for a found one not heard for a minute how old its position is (#1463: said right after the
+    name, so it is never read as where it is now)."""
+    line = aircraft_line(x)
+    old = (now or 0) - float(x.get("pos_at") or now or 0)
+    if x.get("found") and old > 60:
+        name, _sep, rest = line.partition(" · ")
+        line = " · ".join(p for p in (name, f"last fix {int(old // 60)} min ago", rest) if p)
+    return line
 
 
 def aircraft_line(x: dict) -> str:
