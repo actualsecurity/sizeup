@@ -490,7 +490,8 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         assert_ports(m)
         m.run("systemctl is-active sizeup-station.service")
         print(m.run("sizeup-station status", timeout=180, check=False))
-        print(m.run("tail -n 200 /var/log/sizeup-install.log", check=False))
+        # (its steps only: the whole log takes minutes over the serial port)
+        print(m.run("grep -E '  (== |done|warning)' /var/log/sizeup-install.log | tail -n 40", check=False))
         m.run("sync; systemctl poweroff", check=False)
         try:
             m.proc.wait(180)
