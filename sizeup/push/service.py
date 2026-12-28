@@ -673,6 +673,8 @@ class PushService:
             # never composed: a notice that is an alarm now, a button that is ours now, or something to hear that there
             # was not before
             # (or: a button cleared before its words were read as a mayday)
+            if a.poor and rec["skipped"] in ("not_ours", "over"):
+                return                                 # (what can't be read any more is no reason to tell it now)
             if rec["skipped"] in WAITING or (rec["skipped"] == "over" and a.tell):
                 if not a.skip:
                     self._forget(a.id)

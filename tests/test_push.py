@@ -1132,6 +1132,53 @@ def test_a_level_that_can_be_read_is_said_when_the_rest_cannot(hub, data):
     assert alert_of(hub) == ("Airport alert level 2 (full emergency)", "HPN · not dispatched")
 
 
+def test_a_level_is_told_when_the_departments_list_cannot_be_read(hub, monkeypatch):
+    hub.phone()
+    watch(hub)(DECLARED)
+
+    def broken(*a, **kw):
+        raise KeyError("x")
+    monkeypatch.setattr(hub.cad.lists, "name_if_any", broken)
+    hub.tick()
+    assert alert_of(hub) == ("Airport alert level 1", "HPN · not dispatched") and sounds(hub) == [True]
+    assert "not read: airport" in hub.svc.health_row()["why"]
+
+
+@pytest.mark.parametrize("why", ["not_ours", "over"])
+def test_one_that_turns_bad_after_it_was_held_back_is_not_told(hub, monkeypatch, why):
+    if why == "not_ours":
+        decides(hub, monkeypatch, lambda alarm: False)
+    hub.phone()
+    button(hub)
+    if why == "over":
+        raw(hub, "UPDATE alarms SET clear_at = ?", (hub.clock.t,))
+    hub.tick()
+    assert hub.svc.store.one("SELECT skipped FROM push_alerts")["skipped"] == why
+    monkeypatch.undo()
+    raw(hub, "UPDATE alarms SET keywords = 'zz'")
+    hub.tick()
+    hub.tick()
+    assert hub.sns.sent == []
+
+
+def test_a_mayday_seen_while_the_database_is_busy_is_told_once_in_full(hub, monkeypatch):
+    hub.phone()
+    mayday(hub)
+    real, tries = sources._units, []
+
+    def busy(cad, a):
+        tries.append(1)
+        if len(tries) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(cad, a)
+    monkeypatch.setattr(sources, "_units", busy)
+    hub.tick()
+    assert hub.sns.sent == []
+    for _ in range(5):
+        hub.tick()
+    assert titles(hub) == ["MAYDAY · Emergency button"] and sounds(hub) == [True]
+
+
 @pytest.mark.parametrize("data", ['{"alert_level": {"level": 1}, "aircraft": [null]}', "{"])
 def test_one_that_turns_bad_leaves_the_better_words_but_for_another_level_or_its_end(hub, data):
     hub.phone()

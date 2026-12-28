@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
@@ -388,6 +389,8 @@ def _alarm(cad, r: dict, out: Read) -> Alert:
     def read(fn: Callable, instead):
         try:
             return fn()
+        except sqlite3.Error:                    # (a busy database, not a bad row: the next look tells it in full)
+            raise
         except Exception as e:  # noqa: BLE001 - told without it, and in Health
             if (why := f"alarm {r['id']}: {type(e).__name__}") not in out.faults:
                 out.faults.append(why)
@@ -586,7 +589,10 @@ def _airport_level(cad, r: dict) -> str:
     said = re.match(r"HPN Alert ([123])\b", str(r["title"]))
     for n in (of.get("level") if isinstance(of, dict) else None, said and said.group(1)):
         if str(n) in airport_codes:
-            return _airport_title(cad, r, {"level": n})
+            try:
+                return _airport_title(cad, r, {"level": n})
+            except Exception:  # noqa: BLE001 - its meaning is what can't be read (the fault is told by who asks)
+                return _drill(r, f"Airport alert level {n}")
     return _drill(r, "Airport pre-alert")
 
 
