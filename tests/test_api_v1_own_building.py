@@ -2,6 +2,7 @@
 notes and height in the size-up's `building`, and the notices up there in a look-up. Everything is invented: Example Ave
 runs north along LON, its house numbers 10 m apart (test_api_v1_reads.seed), a county footprint at 100 to 110."""
 
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -82,6 +83,21 @@ def looked(c, number, north=None, **h):
     assert code == 200, body
     conforms(body, "GET", PLACE)
     return body
+
+
+NOTICE = {"incident_id": 77, "title": "Alarm offline, no end time given", "until_at": None, "open_ended": True}
+SENT = [{**NOTICE, "incident_id": "77"}]
+
+
+def stand_in(c, monkeypatch, at_place):
+    """cad.notices.at_place(row) (#1466): the notices up at the row's building, as a call there has them."""
+    if getattr(c, "notices", None) is None:
+        monkeypatch.setattr(c, "notices", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(c.notices, "at_place", at_place, raising=False)
+
+
+def at_104(row):
+    return [dict(NOTICE)] if row["bldg_key"].startswith("104|") else []
 
 
 def both(c, number, north=None):
@@ -202,7 +218,7 @@ def test_an_edit_is_seen_at_once_and_moves_the_rev(cad):
         assert now["building"]["notes"] == "Changed" and now["rev"] != was["rev"]
 
 
-def test_one_of_every_kind_is_found_by_a_call_and_by_a_look_up_by_range_and_by_number(cad):
+def test_one_of_every_kind_is_found_by_a_call_and_by_a_look_up_by_range_and_by_number(cad, monkeypatch):
     ours(cad, height_ft=44, addresses=["104-106 Example Ave, Port Chester"])
     cad.premise.create({"where": "104 Example Ave", "text": "Invented hazard", "category": "hazard", "operator": "Casey"})
     at = {"lat": lat_of(104), "lon": LON}
@@ -210,12 +226,13 @@ def test_one_of_every_kind_is_found_by_a_call_and_by_a_look_up_by_range_and_by_n
     for data, kind, title in ((pdf(), "floor_plan", "Invented plan"), (png(), "photo", "Rear door")):
         status, out = add_doc(cad.v1, data=data, kind=kind, title=title, site=at, **at)
         assert status == 200, out
-    notices = getattr(cad, "notices", None)
-    if notices is not None:
-        nid = cad.create({"type": "NOTIF", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
-                          "remarks": "Fire alarm offline until further notice", "operator": "Casey"})["id"]
+    real = hasattr(getattr(cad, "notices", None), "at_place")
+    if real:
+        cad.create({"type": "NOTIF", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
+                    "remarks": "Fire alarm offline until further notice", "operator": "Casey"})
         cad.addrs.catch_up()
-        assert nid in notices.up()
+    else:
+        stand_in(cad, monkeypatch, lambda row: [dict(NOTICE)] if row["bldg_key"].startswith(("104|", "104-106|")) else [])
 
     def found(body, premise, preplan):
         assert [n["text"] for n in premise] == ["Invented hazard"]
@@ -232,21 +249,25 @@ def test_one_of_every_kind_is_found_by_a_call_and_by_a_look_up_by_range_and_by_n
         size, place = on_call(cad, iid), looked(cad, number, north=104)
         found(size, detail["premise"], detail["preplan"])
         found(place, place["premise"], place["preplan"])
-        if notices is not None:
+        if real:
             assert detail["place_notices"] == place["place_notices"] and place["place_notices"]
         else:
-            assert "place_notices" not in place
+            assert place["place_notices"] == SENT
 
 
-def test_the_notices_of_a_place_are_those_a_call_there_is_given(cad):
-    pytest.importorskip("sizeup.cad.notices")
-    assert "place_notices" not in looked(cad, 104)
-    cad.create({"type": "NOTIF", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
-                "remarks": "Fire alarm offline until further notice", "operator": "Casey"})
-    iid = call(cad, 104)
-    got = looked(cad, 104)["place_notices"]
-    assert got == get(cad.v1, f"/api/v1/incidents/{iid}")[1]["place_notices"] and len(got) == 1
-    assert "place_notices" not in looked(cad, 106)
-    cad.notices.up = lambda *a: 1 / 0
+def test_a_places_notices_are_those_at_its_building_and_a_hub_with_none_sends_none(cad, monkeypatch):
+    if not hasattr(getattr(cad, "notices", None), "at_place"):
+        assert "place_notices" not in looked(cad, 104) and "notices" not in looked(cad, 104)["failed"]
+    stand_in(cad, monkeypatch, at_104)
     body = looked(cad, 104)
-    assert "notices" in body["failed"] and "place_notices" not in body and body["building"]
+    assert body["place_notices"] == SENT and body["failed"] == []
+    other = looked(cad, 106)
+    assert "place_notices" not in other and "notices" not in other["failed"]
+    assert body["rev"] != other["rev"]
+
+
+def test_with_no_key_read_the_notices_of_a_place_are_not_known(cad, monkeypatch):
+    stand_in(cad, monkeypatch, at_104)
+    monkeypatch.setattr(cad.addrs, "key_of", lambda *a, **k: 1 / 0)
+    body = looked(cad, 104)
+    assert "notices" in body["failed"] and "place_notices" not in body
