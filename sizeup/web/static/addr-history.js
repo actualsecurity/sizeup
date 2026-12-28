@@ -102,7 +102,8 @@ window.AddrHistory = (() => {
     box.replaceChildren(...rows);
   }
   function noteRow(n, inc) {
-    const row = el("div", `pn p${n.priority}` + (n.ack ? " seen" : ""));
+    // another address of this building: its priority is said, but never marks this call (no red row)
+    const row = el("div", `pn p${n.at_address ? 2 : n.priority}` + (n.ack ? " seen" : ""));
     const cat = el("span", `chip pn-cat ${n.category}`, CATS[n.category] || n.category);
     const text = el("span", "pn-text", n.text);
     const meta = [n.priority === 1 ? "High" : "", `${n.author_name || who(n.updated_by) || "?"} ${day(n.updated_at)}`].filter(Boolean).join(" · ");
@@ -110,7 +111,11 @@ window.AddrHistory = (() => {
     m.title = `Added ${day(n.created_at)}` + (n.updated_by ? `, last changed by ${who(n.updated_by)}` : "")
       + (n.review_at ? `; review by ${day(n.review_at)}` : "") + (n.expires_at ? `; expires ${day(n.expires_at)}` : "");
     row.append(cat);
-    if (n.nearby) {                           // shown by its point, not this building: whose it is, visibly
+    if (n.at_address) {
+      const w = el("span", "chip pn-near", `At ${n.at_address}`);
+      w.title = "In this building, filed under another address";
+      row.append(w);
+    } else if (n.nearby) {                    // shown by its point, not this building: whose it is, visibly
       const w = el("span", "chip pn-near", `Nearby · ${n.label || "?"}`);
       w.title = "A note on another address within 20 m (this call or that note has no exact address)";
       row.append(w);

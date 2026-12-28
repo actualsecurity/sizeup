@@ -10,6 +10,9 @@
                     FleetSync emergency packet: #128), kept on the row so the log shows it whatever became of
                     its alarm; evidence: for an emergency P25 call, trunk-recorder's own call record (its JSON:
                     srcList, freqList, the flags), kept for audit after the recorder's files are gone.
+                    id_says, voice, id_talker (#1484, consolevoice.py): 60 Control's words under a rig's ID. voice
+                    console: the row is 60 Control's (talker, dispatcher, no rig); unsure: no rig, no talker;
+                    id_says: the rig the ID says; id_talker: its talker as sent; radio_id stays as received.
                     Read back, each row also carries its alarm when it raised one (with_alarms: alarm_id,
                     alarm_level alarm | notice, keywords, alarm_via, ack_by, ack_at, drill), so rows
                     logged before the flag was kept light up too.
@@ -76,7 +79,8 @@ from typing import Callable
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys as sources
-from sizeup.cad import airport
+from sizeup import stt_correct
+from sizeup.cad import airport, consolevoice
 from sizeup.cad.radios import Registry, audit as audit_row, is_dispatcher
 from sizeup.cad.store import TZ, assumed
 
@@ -269,6 +273,9 @@ class Comms:
         # (radio IDs, talker) -> the talker with its bare county IDs named (Registry.named_talker); set by the CAD
         self.named = None
         self.names_ours = None  # text -> [our unit codes] (the feed's matcher, #115): a page not ours naming them
+        # () -> statushints.Phrases, the units the board knows: set by the CAD; None: no row is judged 60 Control's
+        # (#1484, consolevoice.py)
+        self.voice_units = None
         self.on_text = None     # traffic id -> None: a transcript arrived or changed (status suggestions, #37)
         # {talkgroup, channel, system} -> whether the console's state shows such a row whatever its links (the 60 Control
         # feed's: Feed.shows), set by the CAD. None: every transmission is taken as shown (record() rebuilds the state)
@@ -365,8 +372,10 @@ class Comms:
                 chan = self.channel_links(t, rigs)
             except Exception as e:  # noqa: BLE001 - the transmission is logged whatever this does
                 self.log(f"CAD: operating channel: {type(e).__name__}")
+        redo = ""                               # (#1484) the next turn, when this row changed what it is
+        marked = False                          # (#1484) judged 60 Control's before this write
         with self.store.tx() as db:
-            have = db.execute("SELECT talkgroup, channel, system, text, status, "
+            have = db.execute("SELECT talkgroup, channel, system, text, status, voice, "
                               "EXISTS (SELECT 1 FROM radio_links WHERE traffic_id = ?) AS linked "
                               "FROM radio_traffic WHERE id = ?", (tid, tid)).fetchone()
             if have and not replace:
@@ -404,6 +413,7 @@ class Comms:
                     t.get("model") or "", tones, t.get("voice_at"), seq, note, int(bool(t.get("emergency"))),
                     str(t.get("kept") or "")[:40], ev, mhz, now)
             if have:
+                marked = bool(have["voice"]) and self._voice_undo(db, tid)    # (#1484) as sent, judged again below
                 db.execute("UPDATE radio_traffic SET call_id = ?, turn = ?, start = ?, end = ?, channel = ?, talkgroup = ?, "
                            "talker = ?, radio_id = ?, rig = ?, dispatcher = ?, text = ?, status = ?, model = ?, tones = ?, "
                            "voice_at = ?, tone_seq = ?, id_note = ?, emergency = MAX(emergency, ?), "
@@ -445,12 +455,23 @@ class Comms:
             if (t.get("status") or "") in LANDED:     # its first transcript landed now (#639)
                 db.execute("UPDATE radio_traffic SET text_at = ? WHERE id = ? AND text_at IS NULL", (now, tid))
             self.touch(tid)
+            as_id = ""                                      # (#1484) the rig its ID says, when it is not the rig's
+            if not other and len(rigs) == 1 and self._voice_may(t.get("talkgroup"), turn, rigs[0],
+                                                                t.get("corr_text") or t.get("text")):
+                as_id = self._voice_apply(db, tid)
+            if marked and not as_id:
+                self._voice_given_back(db, tid)
+            disp = self._is_control(db, tid) if as_id else disp
             linked = db.total_changes
             if not other:
                 # Another system's units never put traffic on our incidents by a rule (#415): no unit, airport or
                 # dispatcher link. Only a person's own link does (link()).
-                self._rule_links(db, tid, call_id, turn, p25, known, start, rigs, t.get("talkgroup"), bool(disp))
+                self._rule_links(db, tid, call_id, turn, p25, known, start, [] if as_id else rigs, t.get("talkgroup"),
+                                 bool(disp), as_id)
                 self._channel_apply(db, tid, *chan)
+                # logged after the turn it came before (only our fire talkgroups' rows are ever judged)
+                if disp and not as_id and t.get("talkgroup") in (self.incident_tgs | self.airport_tgs):
+                    redo = self._voice_next(db, tid, call_id)
             self.rev += 1
             out = sorted(r[0] for r in db.execute("SELECT incident_id FROM radio_links WHERE traffic_id = ?", (tid,)))
             # On no incident, before or after (no link made, to it or to another turn of its call), and no row of the
@@ -462,6 +483,8 @@ class Comms:
                     and not (have and shown(dict(have))):
                 self.store.quiet_for_state()
         late = bool(t.get("late"))
+        if redo and not late:                       # (#1484) what the hooks took from it is looked at again
+            self._heard(redo)
         if other:
             if ((t.get("text") or "").strip() or t.get("status") == "unclear") and not late:
                 self._heard_context(tid)            # committed: the intel pre-alerts, never our consumers (on_text);
@@ -517,7 +540,7 @@ class Comms:
             self.store.quiet_for_state()
 
     def _rule_links(self, db, tid: str, call_id: str, turn, p25: bool, known: bool, start: float, rigs: list[str],
-                    tg, disp: bool) -> None:
+                    tg, disp: bool, as_id: str = "") -> None:
         """record()'s automatic links for one of our rows: a unit on the event, the airport talkgroup, dispatch."""
         off = {r[0] for r in db.execute("SELECT incident_id FROM radio_link_exclusions WHERE traffic_id = ?", (tid,))}
         links: dict[int, tuple[str, str]] = {}
@@ -532,6 +555,13 @@ class Comms:
         for iid, (why, unit) in links.items():
             if iid not in off:              # a person took it off that event: not again
                 self._auto(db, tid, iid, why, unit)
+        if as_id:           # (#1484) on the call it would be on by that unit, but as the dispatcher's
+            unit = {}
+            for r in db.execute(self.ON_EVENT_BY_UNIT, (as_id, start, start)).fetchall():
+                unit[r["incident_id"]] = ("unit", as_id)
+                if r["incident_id"] not in off:
+                    self._auto(db, tid, r["incident_id"], "dispatcher", as_id)
+            links, disp = {**links, **unit}, False      # (the turns beside it: linked as beside that unit's)
         if p25 and turn is not None and tg in self.incident_tgs:
             self._dispatcher_links(db, tid, call_id, turn, disp, links)
 
@@ -735,7 +765,7 @@ class Comms:
         unknown radio (no talker, no ID) in between is looked past; one not logged yet stops the look
         (it may be the unit that was really answered), and when it comes in unknown it bridges the two."""
         order = call_order(db.execute(
-            "SELECT id, turn, start, dispatcher, talker, radio_id, rig FROM radio_traffic WHERE call_id = ?",
+            "SELECT id, turn, start, dispatcher, talker, radio_id, rig, id_says FROM radio_traffic WHERE call_id = ?",
             (call_id,)).fetchall())
         i = next((n for n, r in enumerate(order) if r["id"] == tid), None)   # (by id: a cut's pieces share a turn)
         if i is None:
@@ -755,9 +785,10 @@ class Comms:
                     self._auto(db, d["id"], r["incident_id"], "dispatcher", r["unit"])
             return
         for s in sib:
-            if disp and not s["dispatcher"]:            # me: dispatcher; neighbour: a unit linked by unit
-                for r in db.execute("SELECT incident_id, unit FROM radio_links WHERE traffic_id = ? AND why = 'unit'",
-                                    (s["id"],)).fetchall():
+            if disp and (not s["dispatcher"] or s["id_says"]):   # me: dispatcher; neighbour: a unit linked by unit
+                for r in db.execute("SELECT incident_id, unit FROM radio_links WHERE traffic_id = ? AND "
+                                    "(why = 'unit' OR (why = 'dispatcher' AND unit = ?))",
+                                    (s["id"], s["id_says"] or None)).fetchall():
                     self._auto(db, tid, r["incident_id"], "dispatcher", r["unit"])
             elif not disp and s["dispatcher"]:          # me: a unit; neighbour: the dispatcher
                 for iid, (why, unit) in mine.items():
@@ -770,6 +801,91 @@ class Comms:
                    "WHERE NOT EXISTS (SELECT 1 FROM radio_link_exclusions WHERE traffic_id = ? AND incident_id = ?)",
                    (tid, iid, why, unit, tid, iid))
         self.touch(tid)
+
+    # -- 60 Control's words under a rig's ID (#1484, consolevoice.py) ---------------------------
+
+    def _voice_may(self, talkgroup, turn, rig, words: str) -> bool:
+        """What can be told without a read: a row this cannot be true of is never looked at."""
+        return bool(self.voice_units is not None and talkgroup in (self.incident_tgs | self.airport_tgs)
+                    and (turn or 0) >= 1 and rig and "," not in rig and consolevoice.ASK.search(words or ""))
+
+    def _voice_case(self, db, r) -> tuple[str, str]:
+        """(case, 60 Control's talker) for a row as sent: a county row on our fire talkgroups, a rig's, not its call's
+        first turn, the turn right before it 60 Control's own, and words that are an ask to other units. The emergency
+        button is the radio's own: such a row is always the rig's."""
+        if not self._voice_may(r["talkgroup"], r["turn"], r["rig"], stt_correct.shown_text(dict(r))) \
+                or (r["system"] or sources.COUNTY) != sources.COUNTY or r["emergency"]:
+            return "", ""
+        order = call_order(db.execute("SELECT id, turn, start, dispatcher, talker, id_says FROM radio_traffic "
+                                      "WHERE call_id = ?", (r["call_id"],)).fetchall())
+        i = next((n for n, x in enumerate(order) if x["id"] == r["id"]), 0)
+        before = order[i - 1] if i else None
+        if before is None or r["turn"] - before["turn"] > 1 or not before["dispatcher"] or before["id_says"]:
+            return "", ""
+        try:
+            case = consolevoice.judge(stt_correct.shown_text(dict(r)), r["rig"], self.voice_units(), r["start"])
+        except Exception as e:  # noqa: BLE001 - the transmission is logged as sent
+            self.log(f"CAD: console voice: {type(e).__name__}")
+            return "", ""
+        return case, before["talker"]
+
+    def _voice_apply(self, db, tid: str) -> str:
+        """A row as sent, judged: when it is not the rig's, rewritten (so no reader of its rig need know), its unit
+        links made the dispatcher's. Returns the rig its ID says then, else ""."""
+        r = db.execute("SELECT * FROM radio_traffic WHERE id = ?", (tid,)).fetchone()
+        if r is None:
+            return ""
+        case, control = self._voice_case(db, r)
+        if not case:
+            return ""
+        console = case == consolevoice.CONSOLE
+        db.execute("UPDATE radio_traffic SET id_says = rig, id_talker = talker, voice = ?, rig = '', talker = ?, "
+                   "dispatcher = ? WHERE id = ?", (case, control if console else "", int(console), tid))
+        db.execute("UPDATE radio_links SET why = 'dispatcher' WHERE traffic_id = ? AND why = 'unit' AND unit = ?",
+                   (tid, r["rig"]))
+        self.touch(tid)
+        return r["rig"]
+
+    def _voice_undo(self, db, tid: str) -> bool:
+        """A row judged not the rig's, as sent again. False: it was not one."""
+        r = db.execute("SELECT id_says FROM radio_traffic WHERE id = ? AND voice != ''", (tid,)).fetchone()
+        if r is None:
+            return False
+        db.execute("UPDATE radio_traffic SET rig = id_says, talker = id_talker, dispatcher = 0, id_says = '', "
+                   "id_talker = '', voice = '' WHERE id = ?", (tid,))
+        db.execute("UPDATE radio_links SET why = 'unit' WHERE traffic_id = ? AND why = 'dispatcher' AND unit = ?",
+                   (tid, r["id_says"]))
+        self.touch(tid)
+        return True
+
+    def _voice_given_back(self, db, tid: str) -> None:
+        """A row that is the rig's after all: the dispatcher's links only its mark brought it (another unit's turn beside
+        it, taking it for 60 Control's) go. One a person kept stays; theirs (manual) and the ones taken off are untouched."""
+        db.execute("DELETE FROM radio_links WHERE traffic_id = ? AND why = 'dispatcher' AND NOT EXISTS (SELECT 1 FROM "
+                   "radio_link_kept k WHERE k.traffic_id = radio_links.traffic_id AND "
+                   "k.incident_id = radio_links.incident_id)", (tid,))
+
+    def _voice(self, db, tid: str, marked: bool = False) -> None:
+        """Judged again from what the row says now (a new text, a radio renamed). marked: it was, and is undone."""
+        marked = self._voice_undo(db, tid) or marked
+        if not self._voice_apply(db, tid) and marked:
+            self._voice_given_back(db, tid)
+
+    def _is_control(self, db, tid: str) -> int:
+        return db.execute("SELECT dispatcher FROM radio_traffic WHERE id = ?", (tid,)).fetchone()[0]
+
+    def _voice_next(self, db, tid: str, call_id: str) -> str:
+        """60 Control's row logged: the turn after it, if already logged, judged again. Its id when that changed."""
+        if not call_id:
+            return ""
+        order = call_order(db.execute("SELECT id, turn, start, rig, voice FROM radio_traffic WHERE call_id = ?",
+                                      (call_id,)).fetchall())
+        i = next((n for n, x in enumerate(order) if x["id"] == tid), len(order))
+        if i + 1 >= len(order) or not (order[i + 1]["rig"] or order[i + 1]["voice"]):
+            return ""
+        nxt, was = order[i + 1]["id"], order[i + 1]["voice"]
+        self._voice(db, nxt)
+        return nxt if db.execute("SELECT voice FROM radio_traffic WHERE id = ?", (nxt,)).fetchone()[0] != was else ""
 
     def relink(self, system: str, radio_id: str, unit: str) -> list[int]:
         """A radio ID just named (the new-ID prompt, sizeup/cad/newids.py, or Settings > Radios): each of its
@@ -786,6 +902,7 @@ class Comms:
         got: set[int] = set()
         with self.store.tx() as db:
             rows = db.execute("SELECT id, call_id, turn, start, talkgroup, dispatcher FROM radio_traffic WHERE rig = '' AND "
+                              "id_says = '' AND "
                               + ("talkgroup IS NULL" if fm else "talkgroup IS NOT NULL AND system IN ('', ?)")
                               + " AND (', ' || radio_id || ', ') LIKE ? ORDER BY start DESC LIMIT ?",
                               (*([] if fm else [sources.COUNTY]), f"%, {rid}, %", RELINK_MAX)).fetchall()
@@ -809,6 +926,7 @@ class Comms:
                            f"({','.join('?' * len(mine)) or '-1'}) AND NOT EXISTS (SELECT 1 FROM radio_link_kept k WHERE "
                            f"k.traffic_id = radio_links.traffic_id AND k.incident_id = radio_links.incident_id)",
                            (r["id"], OPCHANNEL, *mine))
+                self._voice(db, r["id"])
             if rows:
                 self.rev += 1
         return sorted(got)
@@ -829,12 +947,13 @@ class Comms:
         now = self.clock()
         got: set[int] = set()
         with self.store.tx() as db:
-            rows = db.execute("SELECT id, start FROM radio_traffic WHERE rig = ? AND start >= ? AND "
+            rows = db.execute("SELECT id, start FROM radio_traffic WHERE ? IN (rig, id_says) AND start >= ? AND "
                               + ("talkgroup IS NULL" if fm else "talkgroup IS NOT NULL AND system IN ('', ?)")
                               + " AND (', ' || radio_id || ', ') LIKE ? ORDER BY start DESC LIMIT ?",
                               (old_unit, now - RERIG_DAYS * 86400.0, *([] if fm else [sources.COUNTY]), f"%, {rid}, %",
                                RERIG_MAX)).fetchall()
             for r in rows:
+                marked = self._voice_undo(db, r["id"])
                 db.execute("UPDATE radio_traffic SET rig = ?, updated_at = ? WHERE id = ?", (new_unit, now, r["id"]))
                 db.execute("DELETE FROM radio_links WHERE traffic_id = ? AND why = 'unit' AND unit = ? AND NOT EXISTS "
                            "(SELECT 1 FROM radio_link_kept k WHERE k.traffic_id = radio_links.traffic_id AND "
@@ -846,6 +965,7 @@ class Comms:
                         self._auto(db, r["id"], e["incident_id"], "unit", new_unit)
                         if db.total_changes != before:
                             got.add(e["incident_id"])
+                self._voice(db, r["id"], marked)
             if rows:
                 audit_row(db, now, operator, "radios", f"{system}:{rid}/past", old_unit,
                           f"{new_unit or 'no unit'}: {len(rows)} transmission{'s' if len(rows) != 1 else ''} "
@@ -988,7 +1108,12 @@ class Comms:
                            "WHERE id = ?", (text, status, model, str(vocab_v or "")[:80], self.clock(),
                                             str(quality or "")[:20], str(unclear_text or "")[:UNCLEAR_MAX],
                                             *corr_values(corr or {}), status, self.clock(), tid)).rowcount
-            row = db.execute("SELECT system, talkgroup FROM radio_traffic WHERE id = ?", (tid,)).fetchone() if n else None
+            row = db.execute("SELECT system, talkgroup, turn, rig, voice FROM radio_traffic WHERE id = ?",
+                             (tid,)).fetchone() if n else None
+            # (#1484) from the new text, before any hook reads the row
+            if row is not None and (row["voice"] or self._voice_may(row["talkgroup"], row["turn"], row["rig"],
+                                                                    (corr or {}).get("corr_text") or text)):
+                self._voice(db, tid)
             if n:
                 self.rev += 1
                 self._quiet_unless_shown(db, tid)

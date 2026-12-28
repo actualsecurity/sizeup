@@ -178,6 +178,9 @@ def _notices(i: dict) -> dict:
     if i.get("place_notices"):
         out["place_notices"] = [{**{k: n[k] for k in ("title", "until_at", "open_ended", "why", "place") if k in n},
                                  "incident_id": sid(n["incident_id"])} for n in i["place_notices"]]
+    if i.get("route_notices"):
+        out["route_notices"] = [{**{k: n[k] for k in ("title", "until_at", "open_ended", "place", "units") if k in n},
+                                 "incident_id": sid(n["incident_id"])} for n in i["route_notices"]]
     return out
 
 
@@ -270,16 +273,31 @@ def _dispatch(d: dict) -> dict:
             "operator": name_of(d.get("operator")), "unit_ids": [sid(u) for u in d.get("unit_ids") or []]}
 
 
+def _at_address(row: dict) -> dict:
+    """The other address of this building an item is filed under (sizeup/cad/atbuilding.py); no key for this one's."""
+    if not row.get("at_address"):
+        return {}
+    return {"at_address": scrub(row["at_address"])}
+
+
+def _priority(row: dict):
+    """As recorded; another address's is sent as 2, since an installed app takes 1 as critical and puts the first hazard
+    on the lock screen. Site information, where it is edited, keeps the recorded one."""
+    return 2 if row.get("at_address") else row.get("priority")
+
+
 def _premise(n: dict) -> dict:
-    return {"id": sid(n.get("id")), "category": n.get("category") or "", "priority": n.get("priority"),
+    return {"id": sid(n.get("id")), "category": n.get("category") or "", "priority": _priority(n),
             "text": scrub(n.get("text")), "label": scrub(n.get("label")), "review_due": bool(n.get("review_due")),
-            "expires_at": n.get("expires_at"), "updated_at": n.get("updated_at"), "nearby": bool(n.get("nearby"))}
+            "expires_at": n.get("expires_at"), "updated_at": n.get("updated_at"), "nearby": bool(n.get("nearby")),
+            **_at_address(n)}
 
 
 def _preplan(p: dict) -> dict:
     return {"id": sid(p.get("id")), "kind": p.get("kind") or "", "label": p.get("label") or "",
             "note": scrub(p.get("note")), "lat": p.get("lat"), "lon": p.get("lon"), "level": p.get("level"),
-            "priority": p.get("priority"), "review_due": bool(p.get("review_due")), "nearby": bool(p.get("nearby"))}
+            "priority": _priority(p), "review_due": bool(p.get("review_due")), "nearby": bool(p.get("nearby")),
+            **_at_address(p)}
 
 
 def radio_row(r: dict) -> dict:
@@ -344,7 +362,7 @@ def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
             "page_images": page_images, "plan_page": d.get("page") if pdf else None,
             "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at"),
             **({"lat": d.get("at_lat"), "lon": d.get("at_lon"), "heading": d.get("heading"), "note": d.get("note") or ""}
-               if placed else {})}
+               if placed else {}), **_at_address(d)}
 
 
 def _own_building(building: dict) -> dict:

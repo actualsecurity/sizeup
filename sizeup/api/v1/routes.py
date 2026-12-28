@@ -121,6 +121,7 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/places/size-up", reads.place_size_up_of, "device", "lookup", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
+    Route("GET", "/api/v1/prealerts/{id}", reads.prealert, "device", "reads", "read"),      # (#1461) who sees which: there
     Route("GET", "/api/v1/layers", layers.get_layers, "device", "reads", "read"),       # map layers (#565)
     Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),

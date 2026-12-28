@@ -1,0 +1,21 @@
+id: aircraft:12
+source: airport
+kind: alert_level
+source_name: 60 Control
+title: HPN Alert 1 · standby
+about: Citation · flaps · 5 mi final RWY 16
+at: 1767225000.0
+status: open
+incident_id: null
+facts:
+  - {label: Alert, text: "Alert 1 18:50 · 60 Control"}
+place: null
+aircraft_words:
+  - {callsign: N100EX, type: C560, distance: 4.2 NM from HPN, altitude: "1,400 ft", match: ADS-B match 92%, as_of: 1767225030.0}
+transmissions:
+  - {id: example-1, at: 1767225000.0, channel: 60 Control, text: "Alert level 1 at the airport, a Citation with a flaps problem, five mile final runway 16.", unit: "", emergency: false, has_audio: true, duration_s: 9.4, channel_key: "p25:county:301", voice_at_s: null, evidence: true, phase: heard}
+  - {id: example-2, at: 1767225090.0, channel: 60 Control, text: "Car 1 has the message.", unit: Car 1, emergency: false, has_audio: true, duration_s: 2.1, channel_key: "p25:county:301", voice_at_s: null, evidence: false, phase: heard}
+following: {channel: 60 Control, channel_key: "p25:county:301", since: 1767225000.0}
+radio_open: true
+server_time: 1767225120.0
+rev: 0f1e2d3c4b5a6978

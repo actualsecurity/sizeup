@@ -122,7 +122,7 @@ def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     mine = [r for r in ROUTES if r.flag == "reads"]      # (other pull requests' routes carry their own flag)
     assert {r.path for r in mine} == {"/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}",
                                       "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms",
-                                      "/api/v1/layers", "/api/v1/layers/{key}"}
+                                      "/api/v1/prealerts/{id}", "/api/v1/layers", "/api/v1/layers/{key}"}
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
 
 
@@ -777,7 +777,8 @@ def test_every_read_answers_in_the_specs_shape_over_http_and_a_304_has_no_body(c
 
 EXAMPLES = {"Incident": "Incident", "Unit": "Unit", "Alarm": "Alarm", "IncidentDetail": "IncidentDetail",
             "SizeUp": "SizeUp",
-            "ChannelList": "ChannelList", "RecordingList": "RecordingList"}
+            "ChannelList": "ChannelList", "RecordingList": "RecordingList", "Prealert": "Prealert",
+            "PrealertDetail": "PrealertDetail"}
 
 
 def test_every_example_file_validates_against_its_schema():
@@ -833,7 +834,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     for key, row in (("events", det["events"][0]), ("dispatches", det["dispatches"][0]), ("premise", det["premise"][0]),
                      ("preplan", det["preplan"][0]), ("radio", det["radio"][0])):
         item = props[key]["items"]
-        assert set(row) == set(item["properties"]) == set(item["required"]), key
+        assert set(row) == set(item["properties"]) - {"at_address"} == set(item["required"]), key      # (only another address's)
 
 
 def test_the_404_and_403_bodies_are_the_specs_error(cad):

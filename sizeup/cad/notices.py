@@ -101,6 +101,7 @@ class Notices:
         self.cad, self.store = cad, cad.store
         self._lock = threading.Lock()
         self._said_up = None              # the notices up and their titles at the last look (_turn)
+        self._route_failed = False        # sweep(): the routes' look failed, and said so
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incidents'").fetchone():
                 self.store.db.executescript(SCHEMA)
@@ -252,7 +253,8 @@ class Notices:
         rows = self.store.q(
             "SELECT i.id AS incident_id, i.type, i.subtype, i.emergency, i.until_at, i.bldg_key, i.source, i.created_at, "
             "r.what AS said_what, r.code, r.tied, r.until AS said_until, r.open_ended, r.ended, r.since, r.set_until, "
-            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street, i.geo_alts "
+            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street, "
+            "i.geo_alts, i.lat, i.lon "
             "FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
             "notif_incidents k ON k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND "
             "(i.until_at IS NULL OR i.until_at > ?)" + (" AND i.id = ?" if iid is not None else ""),
@@ -334,6 +336,7 @@ class Notices:
                 inc["notice_info"] = self._ended_info(over[inc["id"]], now)
         if not up:
             return
+        going = self.cad.route_notices.shown
         self.cad.addrs.key_open()                          # a call just made: its building now
         up = self.up()
         opened = [i for i in incs if i.get("status") in OPEN]
@@ -351,15 +354,39 @@ class Notices:
             row = rows.get(inc["id"])
             if row is None:
                 continue
-            others = self._there({n: r for n, r in up.items() if n != inc["id"]}, row, now, ways)
+            here: set = {inc["id"]}                        # itself, and what is on its street or building already
+            others = self._there({n: r for n, r in up.items() if n != inc["id"]}, row, now, ways, here)
             if others:
                 inc["place_notices"] = others
+            if ahead := self._ahead(up, going.get(inc["id"]) or {},
+                                    here | {x["incident_id"] for x in others}, now):
+                inc["route_notices"] = ahead
+
+    def _ahead(self, up: dict[int, dict], on: dict, said: set, now: float) -> list[dict]:
+        """route_notices: the notices on the way there (routenotices.py) not said already, each with its rigs."""
+        best: dict = {}                                    # two that say the same of one spot: the later end
+        for n, units in sorted(on.items()):
+            r = up.get(n)
+            if r is None or n in said or not r["street"]:
+                continue
+            info = {k: v for k, v in self._info(r, now).items() if k != "what"}
+            if place := streetnotices.where(r):
+                info = dict(info, title=f"{info['title']}, {place}", place=place)
+            what = r["code"] or r["what"]
+            key = (n if what == "Notice" else what, info.get("place", n))
+            line = {"incident_id": n, **info, "units": list(units)}
+            if (was := best.get(key)) is not None:
+                line, other = (line, was) if _end(line) > _end(was) else (was, line)
+                line["units"] = sorted({*line["units"], *other["units"]})
+            best[key] = line
+        return sorted(best.values(), key=lambda x: x["incident_id"])
 
     def _streets(self, up: dict[int, dict]) -> dict[int, tuple]:
         """{id: (town, streets)} of the notices up that are about a street."""
         return {n: streetnotices.of(r) for n, r in up.items() if r["street"]}
 
-    def _there(self, up: dict[int, dict], row, now: float, ways: dict[int, tuple] | None = None) -> list[dict]:
+    def _there(self, up: dict[int, dict], row, now: float, ways: dict[int, tuple] | None = None,
+               matched: set | None = None) -> list[dict]:
         """The notices of `up` a call at `row` is told of (place_notices): at its building, and on its street those
         about a street (why "street", with where on it)."""
         here = row.get("bldg_key")
@@ -381,6 +408,8 @@ class Notices:
             place = "" if same else streetnotices.where(r)
             if place:
                 info = dict(info, title=f"{info['title']}, {place}", place=place)
+            if matched is not None:
+                matched.add(n)
             what = r["code"] or r["what"]
             key = (n if what == "Notice" else what, place)
             line = {"incident_id": n, **info, "why": "building" if same else "street"}
@@ -494,6 +523,16 @@ class Notices:
             return
         now = self.cad.clock()
         self._turn(now)
+        try:                                               # (never in the way of the closing below)
+            if self.cad.route_notices.ways() or self.cad.route_notices.shown:
+                self.cad.look_routes()
+            self._route_failed = False
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if not self._route_failed:                     # once, until it works again
+                self.cad.log(f"CAD: route notices: {errkind(e)}")
+            self._route_failed = True
         for r in self.store.q("SELECT i.id, i.status, i.source, i.until_at, r.ended, r.closing, r.set_until, r.end_county, "
                               "r.what FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') "
                               "AND (r.incident_id IS NOT NULL OR i.until_at IS NOT NULL)"):

@@ -461,8 +461,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page` and `dispatching` (the radio
-  log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page`, `dispatching` and `prealert`
+  (section 4.5; the radio log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
   EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
@@ -1057,6 +1057,55 @@ Known limits:
   neither), and the wording of its "already exists" error for a token it knows.
 
 ---
+
+### 4.5 Pre-alerts in the app (#1461)
+
+An open pre-alert stands above the calls until a call comes in, it ends or it runs out; closing its screen doesn't take it
+away. Airport pre-alerts (60 Control's alert levels, HPN ATC, ADS-B) and radio intel are one kind of thing: one list, one
+detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts.py`.
+
+- **The list** is `prealerts` in `GET /api/v1/snapshot` (`Prealert.yaml`): the open ones and those ended in the last 24
+  hours, open first, 50 at most. 24 hours because the closed calls are listed that long, and so is the console's airport
+  list: "what was that last night" is answered for both. A row: `id` (the push's alert id, `aircraft:<n>` or `radio:<n>`,
+  so an alert opens it), `kind`, `source_name`, `title`, `about` (one line), `at`, `status` (`open`, or how it ended),
+  `ended_at`, `end_code` with fixed `end_text` (`context_bundle.ended`'s, as the console's, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
+- **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
+  closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
+  top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
+  stands above the calls like any other.
+- **An ADS-B emergency's push** has its alarm's id, `aircraft:squawk-<alarm id>`, not the pre-alert's. The app matches it to
+  the row by `alarm_id`; the detail answers that id too while the pre-alert is listed.
+- **The detail** is `GET /api/v1/prealerts/{id}` (`PrealertDetail.yaml`), also for one past the list's 24 hours: the row,
+  facts, the place, the aircraft in words as last known, and its radio, oldest first: `evidence` (what raised it) or what
+  came after, `phase`, and the clip's id where there is audio (`/api/v1/clips/{id}/audio`). `following` is the channel to
+  open a live listen on, `moved` where its radio went, `radio_open` whether more may come.
+- **Made field by field** from `context_bundle.build`, never passed through. Not sent: comments, callers, who dismissed or
+  accepted it, reasons and notes as typed, rules and votes, radio IDs, an aircraft's operator, a site's history. The radio
+  is the bundle's `radio` (#1462); where that is missing, what raised it and the bundle's radio after it.
+- **An unconfirmed intel place** is no more exact than its push: the block or the street, and a point rounded to 3 decimals
+  with a circle of at least 150 m.
+- **Who sees which**: airport for everyone who may read calls. Intel for whom the app's `radio` alerts are allowed
+  (Settings, `notify` > `devices` > `radio` > `min_role`: admins unless changed): the row, the detail and the stream's
+  change. To anyone else it is a 404. An intel event nobody was told of (log only, shadow, held) is not here.
+- **One event kept as both** (the tower's own pre-alert and intel's airport event) is one row, by the console's rule
+  (`sizeup/intel/airrows.py` `twins`): the pre-alert's, or intel's when only intel pushed it, and then a person who may
+  not see intel has the pre-alert's. The other id opens the one shown, while it is listed: the answer's `id` is that one's.
+- **Live**: a `prealert` change says a row changed; read the snapshot again. Sent when one is raised, tied to a call or
+  ends, at once; and when an open one's title or line changes, at most once in 5 s for each. Its radio is not announced
+  and sends none: the open screen reads the detail again every 5 s with `If-None-Match` while `radio_open`, and on a
+  `prealert` change. The change with the id `access` says that who may see radio intel changed (the setting, or
+  somebody's role): the snapshot has the person's rows as they are now.
+- **Old apps** ignore the field, but not the kind: at a change of a kind they don't know they read the board and the
+  followed calls again. That is why the changes above are few. **Later**: an `aircraft` object with a position and its time can be added
+  to the detail; clients must ignore fields they don't know.
+- **No switch of its own**: on with `reads`.
+- **Cost**: the list is shared by everyone and read again only when the CAD or intel wrote, 5 s at the latest: two indexed
+  queries without the JSON, one for the calls they are tied to, one for the rows that changed, and one for the twins when
+  an airport event of intel's is listed and one of them changed. A kept detail costs one or two small queries: whether its
+  row is still the same. A detail is shared for up to 5 s. Measured
+  with 50 rows, each tied to a call, on a busy Mac with a small database in memory: the list 3.7 ms and 4 queries the first
+  time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
+  call, 2.3 ms and 16 queries.
 
 ## 5. Audio, video and maps
 
@@ -2508,6 +2557,9 @@ made by hand. The county closes its event at once; the hub keeps the notice up.
   out when it is not known. A notice that can't be put on the map is on no route.
 - **Changes.** A rig's notice goes when it has passed it, is on location or is off the call, and does not come back by
   itself on the same trip. Only a changed list moves the event's `rev`, never a rig's movement alone.
+- **A sure place only.** A notice is on a route when its crossing, its block between two streets or its house number
+  is found on the road map by its own map point, in its town. A street with none of these, a notice with no map point
+  or one the geocoder was unsure of is on no route (it still shows on calls on its street).
 - **It informs only**: no route, recommendation or alert changes by it.
   It is read only where comments already are.
 - **An older app** ignores both fields and shows the notice as before, open until the hub closes it.
@@ -2557,6 +2609,15 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   Anyone signed in reads it, as on the website. Older apps ignore the new fields.
 - **An edit shows on the next ask** (the `rev` moves). No change event covers a size-up, for these or for the county's
   facts, so a phone is not told: it sees the edit when it asks again.
+- **What is in the building's outline is at every address in it** (`sizeup/cad/atbuilding.py`, the console's rule too):
+  premise notes, pre-plan points and documents, on a call, a look-up, a typed address and `/api/v1/site`. The outline
+  is one only: the one an address point of that very number is in, or that one of our buildings listing it has; every
+  number of a range with a point is in it; never the map point alone, never the nearest (a place with no house number:
+  the one its point is in). When it can't be said which, nothing is added. An item filed under another
+  of the building's addresses (or another shop under its roof) has `at_address` and `nearby: true`, comes after this
+  address's own, and is never critical for this place: a size-up and a call's detail send its `priority` as 2 (site
+  information, where it is edited, the recorded one).
+  One of our own buildings that lists both addresses makes them one. With no footprints loaded: by address, as before.
 - **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
   minutes before (the same call on two cards). The console's History here still lists them.
 - **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.
@@ -3233,6 +3294,10 @@ every 10 s, at most 360 a minute. A phone with no live stream adds none.
 **Who sees it:** whoever sees the units and the duty list today, which is everyone signed in. The website has it as
 `manning` (unit id to the same object, names as that list shows them) in `GET /api/cad/responders`, where its duty list
 comes from, so the board's own state and its speed are untouched. The wall board has no duty list and shows none.
+The website draws it in the Units column beside the unit's status: a mark (filled: manned; half: driver coming; ring:
+could be manned; square: crew coming) and the words, in the room the company's name gives up (on the Incident view's
+tiles, the room before the timer). "Could be manned" and "Crew coming" are the mark alone where they don't fit. A click
+shows who.
 
 **The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
 area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
