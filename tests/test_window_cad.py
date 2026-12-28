@@ -668,3 +668,16 @@ def test_a_hub_that_stays_broken_is_asked_every_64_s_while_the_list_is_on_screen
                                     timeout=30).stdout)
     assert out["shown"] == [0, 2, 6, 14, 30, 62, 126, 190, 254, 318, 382]
     assert out["away"] == 0 and out["back"] == 1
+
+
+def test_a_browser_in_another_zone_keeps_the_consoles_days_and_hours(browser, hub):
+    pg = signed(browser, hub, JORDAN, timezone_id="Asia/Tokyo")
+    assert pg.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone") == "Asia/Tokyo"
+    out = pg.evaluate("""() => { const at = (t) => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit",
+        minute: "2-digit", hourCycle: "h23" }).format(new Date(t * 1000));
+        const fall = 1793509200;                                     // the clocks go back on 2026-11-01
+        return { week: SignalChart.timeTicks(fall - 4 * 86400, fall + 3 * 86400, 7).map(at),
+                 day: SignalChart.timeTicks(fall - 12 * 3600, fall + 12 * 3600, 8).map(at), when: fmtRecv(fall - 3600) }; }""")
+    assert len(out["week"]) == 7 and set(out["week"]) == {"00:00"}, out
+    assert all(x.endswith(":00") and int(x[:2]) % 3 == 0 for x in out["day"]), out
+    assert out["when"].startswith("11/01 00:00") and pg.errors == []
