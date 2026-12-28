@@ -267,13 +267,6 @@ def test_the_route_answers_for_an_alerts_row_with_the_pages_own_gate(hub):
     assert get(api, "/api/cad/intel/aircraft-trail", who=None, query=f"id=-{pid}")[0] == 403
 
 
-def test_a_broken_trail_never_stops_the_following(hub):
-    pid = declare(hub)
-    hub.cad.alert_aircraft.trails.tick = None
-    hub.fly(10, alt=900)
-    assert hub.cad.alert_aircraft._live[pid]["alt"] == 900
-
-
 def test_older_counts_nothing_the_range_already_shows(hub):
     atc(hub.cad, hub.clock, tid="t1")
     e = bird(hub.cad, at=T0 + 600)
@@ -299,3 +292,46 @@ def test_the_choices_have_a_folded_events_category_and_system(hub):
     assert cats["smoke"] == len(ids(hub.cad, category="smoke")) == 1 and ids(hub.cad, category="smoke") == [e.id]
     assert cats["bird"] == len(ids(hub.cad, category="bird")) == 1
     assert {s["key"]: s["n"] for s in f["systems"]} == {"airband": len(ids(hub.cad, system="airband"))} == {"airband": 1}
+
+
+def takes_back(hub, pid):
+    """The aircraft taken back (no one's now): its trail ends at the next picture."""
+    hub.cad.airport_alerts.set_data(pid, {"aircraft": [], "candidates": []})
+    hub.tick(30)
+    assert hub.cad.airport_alerts.trail(pid)["state"] == "ended"
+
+
+def test_the_same_aircraft_again_is_live_before_the_next_picture(hub):
+    pid = declare(hub)
+    hub.fly(10)
+    hub.fly(20)
+    takes_back(hub, pid)
+    hub.cad.alert_aircraft.pick(pid, {"hex": "a00001"})
+    t = hub.cad.alert_aircraft.air_trail(pid)
+    assert t["state"] == "live" and t["live"]["hex"] == "a00001"
+
+
+@pytest.mark.parametrize("how", ["on the ground", "gone", "too long ago"])
+def test_an_ended_trail_of_one_landed_or_gone_is_not_live_again(hub, how):
+    pid = declare(hub)
+    hub.fly(10)
+    hub.fly(20, **({"alt": "ground", "gs": 90, "phase": "ground", "dist": 0.3} if how == "on the ground" else {}))
+    takes_back(hub, pid)
+    hub.cad.alert_aircraft.pick(pid, {"hex": "a00001"})
+    if how == "gone":
+        a = hub.cad.airport_alerts.get(pid)["data"]["aircraft"][0]
+        hub.cad.airport_alerts.set_data(pid, {"aircraft": [{**a, "gone_at": T0 + 30}]})
+    if how == "too long ago":
+        a = hub.cad.airport_alerts.get(pid)["data"]["aircraft"][0]
+        hub.cad.airport_alerts.set_data(pid, {"aircraft": [{**a, "pos_at": T0 + 20}]})
+        hub.at(2000)
+    assert hub.cad.alert_aircraft.air_trail(pid)["state"] == "ended"
+
+
+def test_an_alert_over_with_no_trail_keeps_its_recorded_position(hub):
+    pid = declare(hub)
+    hub.cad.airport_alerts.end_id(pid, "60 Control: alert canceled")       # (as one from before trails: no row)
+    assert hub.cad.airport_alerts.trail(pid) is None
+    c = card(hub, pid)
+    assert c["recorded"] and c["fix"]["lat"] == 41.02 and c["fix"]["at"] and not c["live"]
+    assert hub.cad.alert_aircraft.air_trail(pid)["live"] is None

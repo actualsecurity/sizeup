@@ -39,7 +39,7 @@ from sizeup import atc
 from sizeup.cad import airport
 from sizeup.cad.airport_alerts import FOLLOW_KEEP_S
 from sizeup.cad.store import CadError
-from sizeup.intel import airtrail
+from sizeup.intel import airrows, airtrail
 from sizeup.logerr import kind as errkind
 
 CANDIDATES = 3
@@ -311,8 +311,12 @@ class AlertAircraft:
                 out["note"] = "gone" if planes else "ADS-B stale"
             cands.append(out)
         trail = self.air_trail(row["id"], now)
+        fix, recorded = trail.get("fix"), False
+        if a and not trail.get("trails") and not followed:     # (from before trails were kept: where it was written)
+            fix = airrows.aircraft_of(row).get("fix")
+            recorded = bool(fix)
         return {"on": True, "follow": True, "line": self._words(row, a, followed, now), "hex": a["hex"] if a else "",
-                "fix": trail.get("fix"), "status": (a or {}).get("status") or "",
+                "fix": fix, "recorded": recorded, "status": (a or {}).get("status") or "",
                 "why": FOUND_WHY.get((a or {}).get("found"), ""), "unid": not a, "candidates": cands, "picked": None,
                 "none": "" if a or cands else "Nothing on ADS-B to pick from", "pick": followed,
                 "live": bool(a) and trail.get("state") == "live", "squawk": False,
@@ -340,7 +344,11 @@ class AlertAircraft:
             t = self.trails.get(pid)
         if t is not None and t["hex"] != hx:
             t = None
-        if t is None and pid in self.followed():       # (not ticked yet: from the layer's history now)
+        followed = pid in self.followed()
+        # (ended with the aircraft taken back, and it is the alert's again before the next picture: still live)
+        if t is not None and t["state"] == "ended" and followed and self._flying(a, t, now):
+            t = {**t, "state": "live"}
+        if t is None and followed:                     # (not ticked yet: from the layer's history now)
             t = {"hex": hx, "pts": airtrail.seed(None, airtrail._history(layer, hx, row["at"])), "state": "live"}
         if t is None:
             return {**out, "hex": hx}
@@ -362,6 +370,15 @@ class AlertAircraft:
         return {**out, "hex": hx, "state": t["state"], "fix": _first(t), "note": note,
                 "trails": airtrail.shown(t, str(a.get("callsign") or hx), live),
                 "live": ac if ac and ac.get("lat") is not None else None}
+
+    @staticmethod
+    def _flying(a: dict, t: dict, now: float) -> bool:
+        """Not landed, not gone: by the alert's aircraft and by where its trail stops."""
+        if a.get("landed_at") or a.get("down_at") or a.get("gone_at"):
+            return False
+        last = t["pts"][-1] if t["pts"] else None
+        seen = max(float(a.get("pos_at") or 0), float(last[0]) if last else 0.0)
+        return (not last or last[3] != "ground") and now - seen <= GONE_S
 
     def overlay(self, pid: int, x: dict) -> dict:
         """x (a pre-alert's stored aircraft) with where it is now, when this follows it (a push, an event's remarks)."""

@@ -49,7 +49,14 @@ window.PrealertInfo = (() => {
       if (st.data) follow(st.data);               // a failed re-read is tried again
     }
   }
-  function close() { st.seq++; stopPoll(); stopFollow(); }
+  // left: nothing of it is kept, so on return all is read again and nothing says "Live" before a fresh answer
+  function close() {
+    st.seq++; st.visit = (st.visit || 0) + 1; stopPoll(); stopFollow();
+    st.key = ""; st.data = null;
+    if (st.spot) st.spot.set(null);
+    show($("#pi-mapbox"), false);
+    clear();
+  }
   // the radio after an airport pre-alert: read again while more may come and the page is on screen
   const FOLLOW_MS = 15000, HEAD = 20;
   function stopFollow() { if (st.follow) { clearTimeout(st.follow); st.follow = 0; } }
@@ -386,7 +393,7 @@ window.PrealertInfo = (() => {
     }
     kids.push(dl([
       ["Aircraft", a.line, a.status === "probable" ? a.why : ""],
-      ["Then", fixLine(a.fix), "Where it was when the call came in (ADS-B)"],
+      ["Then", fixLine(a.fix), a.recorded ? "Its recorded position, at the time shown (ADS-B)" : "Where it was when the call came in (ADS-B)"],
       ["Picked", a.picked ? [a.picked.by, tm(a.picked.at)].filter(Boolean).join(" · ") : "", "Picked by a person from the aircraft near HPN then"],
     ]));
     if ((a.status === "probable" || a.picked) && others.length) {
@@ -515,7 +522,7 @@ window.PrealertInfo = (() => {
       if (st.trailKey) { st.trailKey = ""; st.air = null; st.trails = []; stopPoll(); }     // (its aircraft taken back)
       return;
     }
-    const want = `${st.key}:${hex}:${a.hex ? "" : "unconfirmed"}`;
+    const want = `${st.visit || 0}:${st.key}:${hex}:${a.hex ? "" : "unconfirmed"}`;
     if (st.trailKey === want) return;
     st.trailKey = want;
     stopPoll();
