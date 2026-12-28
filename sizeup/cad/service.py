@@ -2813,15 +2813,6 @@ class Cad:
         except Exception:  # noqa: BLE001 - a heading's name, never in the way of the tree
             return []
 
-    def feed_query(self, q: dict) -> dict:
-        """GET /api/cad/feed?limit=&tg=307,333: the 60 Control feed (default: the data file's talkgroups)."""
-        try:
-            limit = int((q.get("limit") or ["0"])[0] or 0) or None
-            tgs = tuple(int(x) for x in (q.get("tg") or [""])[0].split(",") if x.strip()) or None
-        except ValueError:
-            raise CadError("limit, tg: numbers (tg: comma-separated talkgroups)") from None
-        return dict(self.feed.state(), rows=self.feed.rows(limit, tgs))
-
     def link_traffic(self, iid: int, body: dict) -> dict:
         """POST /api/cad/incident/<id>/link {traffic_id, operator}: "Add to event" in a transmission's menu."""
         inc = self.store.incident(iid)

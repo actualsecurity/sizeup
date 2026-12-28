@@ -1335,8 +1335,8 @@ an app admin and a platform admin the same content (premise and pre-plan levels 
 Existing `admin` users became `platform_admin` in the store (`operators.role`, on open: idempotent); an
 import of a file from before (role `admin`) maps to platform_admin, an export writes the new names. A few reads are
 limited (`READ_TIER`: the push topics, health, perf, stations, STT workers, the adapter password, metrics, reception
-and the activity of others are platform; the intel rules and export, the hydrant list, the search and pre-plan CSVs,
-the transcript corrections and the radio activity are app). The rest are not: everyone
+and the activity of others are platform; the intel rules and export, the hydrant list, the search and pre-plan CSVs
+and the transcript corrections are app). The rest are not: everyone
 signed in sees the console, Settings (read-only), the records and the settings
 export (the same users and emails Settings already shows them).
 
@@ -3808,7 +3808,7 @@ Another system's transcripts and audio are served only to a verified, signed-in 
 Access. One predicate decides (`sourcekeys.may_see_context`), by the row's system, not its service word.
 
 - The station's own page, an all-in-one install and a hub without Access serve none of it: no rows, text, ids or
-  audio in `/api/state`, `/api/stream`, `/api/cad/state`, `/api/cad/comms`, `/api/cad/feed`,
+  audio in `/api/state`, `/api/stream`, `/api/cad/state`, `/api/cad/comms`,
   `/api/cad/incident/<id>` (a row a person linked is left out) or `/api/audio/<id>.wav` (404).
 - The station still records it and forwards it to the hub.
 - Its words are never written to a log.
@@ -3870,7 +3870,6 @@ an "Unknown — TG 9211 · MAIN" card, and PD Dispatch stayed as it was. Tests: 
 |---|---|
 | `GET /api/cad/comms/sources?rev=` | the page's tree: `{live, sources: [{key, system, group, name, service, tier, ours, last, counts, emergency}]}` |
 | `GET /api/cad/comms?view=ours\|police\|ems\|transit\|air\|all` (also `system`, `group`, `source`, `service`, `tier`, `dept`, `safety=1`, `mute`) | one page of one filter: `{rows, older, newer, next, cursor, reload}`. `before=` pages back by a keyset; `changed=<cursor>` returns only what changed since |
-| `GET /api/cad/comms/activity?source=&hours=` | per-minute activity of a source (an encrypted talkgroup's key-ups), a week at most; admins |
 
 - **The change log** is the table `radio_changes` in `cad.sqlite`: one entry per transmission written, re-texted,
   linked or removed. It is written after the write's transaction has committed, as its own statement
