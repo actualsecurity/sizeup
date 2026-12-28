@@ -372,7 +372,7 @@ window.PrealertInfo = (() => {
   function aircraftSec(d) {
     const a = d.aircraft;
     if (!a || !a.on) return [];
-    const tr = st.air && st.air.hex === a.hex ? st.air.note || TRAIL_STATE[st.air.state] || "" : "";
+    const tr = st.air && st.air.hex === (a.hex || a.trail_hex) ? st.air.note || TRAIL_STATE[st.air.state] || "" : "";
     const kids = [head("Aircraft", tr, "Where it was when the call came in; its path while it was in the area")];
     const others = (a.candidates || []).filter((c) => c.hex !== a.hex);
     if (a.unid) {
@@ -510,8 +510,12 @@ window.PrealertInfo = (() => {
   function trailRead(d) {
     const a = d.aircraft;
     const id = d.event.kind === "intel" ? d.event.id : a && a.follow ? -d.event.id : 0;     // (< 0: an alert's trail)
-    if (!id || !a || !a.on || !a.hex) return;
-    const want = `${st.key}:${a.hex}`;
+    const hex = a && a.on && (a.hex || a.trail_hex);       // (trail_hex: an alert's, not confirmed)
+    if (!id || !hex) {
+      if (st.trailKey) { st.trailKey = ""; st.air = null; st.trails = []; stopPoll(); }     // (its aircraft taken back)
+      return;
+    }
+    const want = `${st.key}:${hex}:${a.hex ? "" : "unconfirmed"}`;
     if (st.trailKey === want) return;
     st.trailKey = want;
     stopPoll();

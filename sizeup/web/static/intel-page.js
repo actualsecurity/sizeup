@@ -594,7 +594,7 @@ window.IntelPage = (() => {
     const seq = ++mp.tseq;
     clearTimeout(mp.tpoll);
     const pin = id != null && mp.data && mp.data.pins.find((p) => p.id === id);     // (< 0: an airport alert's row)
-    if (!pin || !(pin.air || (id > 0 && pin.category === "squawk"))) { if (mp.pins) mp.pins.trail([]); return; }
+    if (!pin || !(id < 0 || pin.air || pin.category === "squawk")) { if (mp.pins) mp.pins.trail([]); return; }
     try {
       const t = await api("GET", `/api/cad/intel/aircraft-trail?id=${id}`);
       if (seq !== mp.tseq || !mp.pins) return;

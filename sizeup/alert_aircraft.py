@@ -19,7 +19,9 @@ once with the last fix when it is lost.
 
 Its trail (the Intel page, More info): intel events' own (intel/airtrail.py AirTrails), from the declaration until it
 lands or leaves, also after the pre-alert is over (never after a dismissal), in airport_trails with the pre-alert's own
-retention. row() and card() word it for the Intel page: never an old position as if live.
+retention. row() and card() word it for the Intel page: never an old position as if live. A probable one that is a
+candidate again (it landed, or two fit) is recorded on while it is one, and once it has landed or gone its trail is shown
+as not confirmed; nothing else takes it for the alert's aircraft.
 
 It only writes data.aircraft / candidates / said / rejected (AirportAlerts.set_data, which leaves updated_at alone):
 nothing about raising, pushing, expiring or ending a pre-alert depends on it, and a landing seen on ADS-B ends nothing.
@@ -93,6 +95,12 @@ def fresh_nm(said: dict, now: float):
 FOUND_WHY = {"tail": "Its tail or callsign was heard", "type": "The only arriving aircraft of the type heard",
              "fits": "The only arriving aircraft that fits the runway or distance heard", "pick": "Picked by a person",
              "tower": "Heard on HPN tower"}
+
+
+def _first(t: dict) -> dict | None:
+    """A trail's first point as a fix: where it was at the declaration."""
+    p = t["pts"][0] if t["pts"] else None
+    return {"lat": p[2], "lon": p[1], "alt": p[3], "at": p[0]} if p else None
 
 
 def fits_facts(said: dict, planes: list[dict], now: float) -> list[dict]:
@@ -211,19 +219,52 @@ class AlertAircraft:
                 a = self._current(r)
                 if a:
                     fx = {"lat": a.get("lat"), "lon": a.get("lon"), "alt": a.get("alt"), "at": a.get("pos_at")}
-                    evs.append(SimpleNamespace(id=pid, aircraft={"hex": a["hex"], "fix": fx}, first_at=r["at"],
-                                               since=r["at"]))
+                    air = {"hex": a["hex"], "fix": fx}
+                else:                       # one that is a candidate again: its trail goes on to the landing
+                    t = self.trails.live().get(pid)
+                    if not t or not self._candidate(r, t["hex"]):
+                        continue
+                    air = {"hex": t["hex"]}
+                evs.append(SimpleNamespace(id=pid, aircraft=air, first_at=r["at"], since=r["at"]))
             self.trails.tick(evs, getattr(self.cad, "aircraft_layer", None), now)
         except Exception as e:  # noqa: BLE001 - the trail alone
             self.cad.log(f"CAD: alert aircraft: trail: {errkind(e)}")
 
     # -- the Intel page and More info (#1463) ---------------------------------------------------------------------------
 
+    @staticmethod
+    def _candidate(row: dict, hx: str) -> dict | None:
+        data = row["data"]
+        if hx in (data.get("rejected") or []):
+            return None
+        return next((c for c in data.get("candidates") or [] if c.get("hex") == hx), None)
+
+    def _unconfirmed(self, row: dict) -> tuple[dict, dict, str] | None:
+        """(the trail, its candidate, "landed" | "gone from ADS-B") of an alert with no aircraft now whose trail is one
+        of its candidates' and is over: the trail to show, not confirmed."""
+        if self._current(row):
+            return None
+        with self._lock:
+            t = self.trails.get(row["id"])
+        c = self._candidate(row, t["hex"]) if t else None
+        if c is None:
+            return None
+        if c.get("landed_at") or t["state"] == "landed":
+            return t, c, "landed"
+        return (t, c, "gone from ADS-B") if t["state"] == "left" else None
+
     def followed(self) -> set[int]:
         return {r["id"] for r in self.cad.airport_alerts.levels()}
 
     def _words(self, row: dict, a: dict | None, followed: bool, now: float) -> str:
         if not a:
+            u = self._unconfirmed(row)
+            if u:
+                c = u[1]
+                name = str(c.get("callsign") or c.get("spoken") or c["hex"])
+                if c.get("type") or c.get("model"):
+                    name += f" ({c.get('type') or c.get('model')})"
+                return f"Probable aircraft {name} · {u[2]} · not confirmed"
             n = len(row["data"].get("candidates") or [])
             if n:
                 return f"{n} aircraft {'fits' if n == 1 else 'fit'}: pick one"
@@ -269,12 +310,13 @@ class AlertAircraft:
             elif followed:
                 out["note"] = "gone" if planes else "ADS-B stale"
             cands.append(out)
-        trail = self.air_trail(row["id"], now) if a else {}
+        trail = self.air_trail(row["id"], now)
         return {"on": True, "follow": True, "line": self._words(row, a, followed, now), "hex": a["hex"] if a else "",
                 "fix": trail.get("fix"), "status": (a or {}).get("status") or "",
                 "why": FOUND_WHY.get((a or {}).get("found"), ""), "unid": not a, "candidates": cands, "picked": None,
                 "none": "" if a or cands else "Nothing on ADS-B to pick from", "pick": followed,
-                "live": trail.get("state") == "live", "squawk": False}
+                "live": bool(a) and trail.get("state") == "live", "squawk": False,
+                "trail_hex": "" if a else trail.get("hex", "")}       # (not confirmed: never "hex", the aircraft's)
 
     def air_trail(self, pid: int, now: float | None = None) -> dict:
         """GET /api/cad/intel/aircraft-trail?id=-<pid>: engine.air_trail's shape, and "note" (what the state word can't
@@ -286,7 +328,12 @@ class AlertAircraft:
             return out
         a = self._current(row)
         if not a:
-            return out
+            u = self._unconfirmed(row)
+            if not u:
+                return out
+            t, c = u[0], u[1]
+            return {**out, "hex": t["hex"], "state": t["state"], "note": "Not confirmed", "fix": _first(t),
+                    "trails": airtrail.shown(t, str(c.get("callsign") or t["hex"]))}
         hx, now = a["hex"], self.cad.clock() if now is None else now
         layer = getattr(self.cad, "aircraft_layer", None)
         with self._lock:
@@ -312,9 +359,7 @@ class AlertAircraft:
             elif ac is None:
                 seen = t["pts"][-1][0] if t["pts"] else a.get("pos_at")
                 note = f"Last fix {max(1, int((now - float(seen)) // 60))} min" if seen else "No ADS-B"
-        first = t["pts"][0] if t["pts"] else None
-        fix = {"lat": first[2], "lon": first[1], "alt": first[3], "at": first[0]} if first else None
-        return {**out, "hex": hx, "state": t["state"], "fix": fix, "note": note,
+        return {**out, "hex": hx, "state": t["state"], "fix": _first(t), "note": note,
                 "trails": airtrail.shown(t, str(a.get("callsign") or hx), live),
                 "live": ac if ac and ac.get("lat") is not None else None}
 

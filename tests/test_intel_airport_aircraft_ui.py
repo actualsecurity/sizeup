@@ -170,3 +170,41 @@ def test_an_alerts_row_has_its_aircraft_on_the_intel_page(site, browser):  # noq
     pg.wait_for_timeout(800)
     shot(pg, "alert-trail-intel-page")
     assert not pg.errors, pg.errors
+
+
+def test_a_landed_probable_ones_trail_is_there_and_says_not_confirmed(site, browser):  # noqa: F811
+    now = time.time()
+    cad = site.cad
+    cad.comms.context_broadcast = True
+    planes = [pic(HX1, "N123SA", "arriving", -3.0, pos_at=now, type="SR22")]
+    ly = FakeLayer()
+    cad.aircraft_layer, cad.airport_watch.aircraft = ly, lambda: list(planes)
+    text = "Alert level one at Westchester County Airport, a Cirrus with a gear problem"
+    tx = {"id": "a1", "channel": "Fire/EMS 15", "talkgroup": 307, "start": now - 20, "end": now - 16, "text": text}
+    cad.comms.record(dict(tx, source="Fire/EMS 15", status="done"))
+    cad._airport_radio(tx)
+    pid = cad.airport_alerts.state()["open"][0]["id"]
+    flying(ly, HX1, now - 15, now, lat0=ARP[0] - 3 * NM_LAT - 0.006, dlat=0.002)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cad.alert_aircraft.tick(planes, cad.clock())
+    planes[0] = pic(HX1, "N123SA", "ground", -0.3, pos_at=now, type="SR22", alt="ground", gs=15)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cad.alert_aircraft.tick(planes, cad.clock())
+    pg = page(browser, site)
+    pg.evaluate("location.hash = '#intel'")
+    row = pg.locator("#intel-view tbody tr").filter(has_text="Probable aircraft N123SA (SR22) · landed · not confirmed")
+    row.first.wait_for()
+    pg.wait_for_selector("#il-map canvas")
+    pg.wait_for_timeout(1000)
+    with pg.expect_response(lambda r: f"aircraft-trail?id=-{pid}" in r.url) as got:
+        row.first.locator("td").first.click()
+    t = got.value.json()
+    assert t["note"] == "Not confirmed" and t["live"] is None and len(t["trails"][0]["pts"]) >= 2
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Not confirmed')")
+    sec = pg.locator("#pi-aircraft")
+    assert "landed · not confirmed" in sec.inner_text() and sec.locator(".pi-cand button").count() == 1
+    pg.wait_for_selector("#pi-mapbox:not([hidden])")
+    pg.wait_for_timeout(800)
+    shot(pg, "alert-trail-not-confirmed", ".pi-view")
+    assert not pg.errors, pg.errors

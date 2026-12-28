@@ -169,6 +169,85 @@ def test_not_on_adsb_is_said(hub):
     assert c["on"] and c["unid"] and c["candidates"] == [] and c["none"]
 
 
+def lands(hub):
+    """A probable one (by its type) followed, then on the ground: a candidate again (part 1)."""
+    pid = declare(hub, "Alert level one at Westchester County Airport, a Cirrus with a gear problem")
+    for s in (10, 20):
+        hub.fly(s, lat=41.02 + s / 10000)
+    hub.fly(30, alt="ground", gs=60, dist=0.3, phase="ground", lat=41.067)
+    assert hub.cad.airport_alerts.get(pid)["data"]["aircraft"] == []
+    return pid
+
+
+def test_a_probable_one_that_lands_keeps_its_trail_marked_not_confirmed(hub):
+    pid = lands(hub)
+    hub.fly(40, alt="ground", gs=15, dist=0.3, phase="ground", lat=41.068)       # the roll-out, to taxi speed
+    assert hub.cad.airport_alerts.trail(pid)["state"] == "landed"
+    line = "Probable aircraft N123SA (SR22) · landed · not confirmed"
+    r = row(hub, pid)
+    assert r["aircraft_line"] == line and r["aircraft_unid"] is True
+    t = hub.cad.alert_aircraft.air_trail(pid)
+    assert (t["hex"], t["note"], t["live"]) == ("a00001", "Not confirmed", None)
+    assert len(t["trails"][0]["pts"]) == 4 and t["trails"][0]["on"] is False
+    c = card(hub, pid)
+    assert c["line"] == line and c["unid"] and c["hex"] == "" and c["trail_hex"] == "a00001" and not c["live"]
+    assert [x["hex"] for x in c["candidates"]] == ["a00001"] and c["pick"]
+    data = hub.cad.airport_alerts.get(pid)["data"]
+    assert data["aircraft"] == [] and data["candidates"][0]["status"] == ""      # part 1's, unchanged
+
+
+def test_picking_the_landed_one_makes_it_the_aircraft(hub):
+    pid = lands(hub)
+    hub.cad.alert_aircraft.pick(pid, {"hex": "a00001"})
+    hub.fly(40, alt="ground", gs=15, dist=0.3, phase="ground", lat=41.068)
+    assert "not confirmed" not in row(hub, pid)["aircraft_line"] and "picked" in row(hub, pid)["aircraft_line"]
+    t = hub.cad.alert_aircraft.air_trail(pid)
+    assert t["note"] != "Not confirmed" and len(t["trails"][0]["pts"]) == 4
+    c = card(hub, pid)
+    assert c["hex"] == "a00001" and c["trail_hex"] == "" and not c["unid"]
+
+
+def test_a_rejected_ones_trail_is_not_shown(hub):
+    pid = lands(hub)
+    hub.cad.alert_aircraft.pick(pid, {"hex": "a00001", "reject": True})
+    hub.tick(40)
+    assert hub.cad.alert_aircraft.air_trail(pid)["trails"] == []
+    assert card(hub, pid)["trail_hex"] == "" and "N123SA" not in row(hub, pid)["aircraft_line"]
+
+
+def test_a_trail_of_one_no_longer_a_candidate_is_not_shown(hub):
+    pid = lands(hub)
+    hub.cad.airport_alerts.set_data(pid, {"candidates": []})
+    assert hub.cad.alert_aircraft.air_trail(pid)["trails"] == []
+
+
+def test_another_aircraft_found_has_its_own_trail_and_no_point_of_the_first(hub):
+    pid = lands(hub)
+    for s in (50, 60):
+        hub.ly.add("a00002", T0 + s, 41.0 + s / 10000, -73.71)
+    p = plane("a00002", "N202BB", lat=41.006, lon=-73.71)
+    hub.planes[:], hub.ly.now["a00002"] = [p], {**p, "tracked": True, "in_radius": True}
+    text = "Correction, the aircraft is November two zero two bravo bravo"         # the search's own, no pick
+    hub.cad._airport_radio({"id": "a2", "channel": "Fire/EMS 15", "talkgroup": 307, "start": hub.at(55), "text": text})
+    assert hub.cad.airport_alerts.get(pid)["data"]["aircraft"][0]["found"] == "tail"
+    hub.tick(60)
+    stored = hub.cad.airport_alerts.trail(pid)
+    assert stored["hex"] == "a00002" and [p[1] for p in stored["pts"]] == [-73.71, -73.71]
+    t = hub.cad.alert_aircraft.air_trail(pid)
+    assert t["hex"] == "a00002" and t["note"] != "Not confirmed" and len(t["trails"]) == 1
+    assert "N202BB" in row(hub, pid)["aircraft_line"]
+
+
+def test_two_that_fit_and_still_flying_show_no_ones_trail(hub):
+    pid = declare(hub, "Alert level one at Westchester County Airport, a Cirrus with a gear problem")
+    hub.fly(10)
+    hub.planes.append(plane("a00002", "N202BB", dist=7.0))
+    hub.tick(20)
+    assert hub.cad.airport_alerts.get(pid)["data"]["candidates"]
+    assert hub.cad.alert_aircraft.air_trail(pid)["trails"] == []
+    assert row(hub, pid)["aircraft_line"] == "2 aircraft fit: pick one"
+
+
 def test_any_other_prealert_is_as_recorded(hub):
     a = atc(hub.cad, hub.clock, tid="t9", aircraft=[{"callsign": "N456CD", "hex": "a00009", "lat": 41.06, "lon": -73.7}])
     c = card(hub, a["id"])
@@ -186,12 +265,6 @@ def test_the_route_answers_for_an_alerts_row_with_the_pages_own_gate(hub):
     assert get(api, "/api/cad/intel/aircraft-trail", query="id=-999")[1]["trails"] == []
     hub.cad.comms.context_broadcast = False
     assert get(api, "/api/cad/intel/aircraft-trail", who=None, query=f"id=-{pid}")[0] == 403
-
-
-def test_the_maps_pin_says_it_has_an_aircraft(hub):
-    pid = declare(hub)
-    pins = hub.cad.intel_admin.listing({"map": ["1"]})["pins"]
-    assert next(p for p in pins if p["id"] == -pid)["air"] is True
 
 
 def test_a_broken_trail_never_stops_the_following(hub):

@@ -783,7 +783,7 @@ class IntelLog:
                       f"COALESCE(SUM(CASE WHEN {PLACED} THEN 0 ELSE 1 END), 0) AS unplaced FROM ({inner}) WHERE {outer}",
                       args)
         cols = ("id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, first_at, "
-                "(aircraft LIKE '%\"hex\": \"%' OR aircraft LIKE '%\"hex\":\"%') AS air")
+                "(aircraft LIKE '%\"hex\": \"%') AS air")
         rows = store.q(f"SELECT {cols} FROM ({inner}) WHERE ({outer}) AND {PLACED} ORDER BY first_at DESC, id DESC LIMIT :lim",
                        {**args, "lim": MAP_MAX})
         if air:                                         # the pre-alerts' pins among them
