@@ -92,6 +92,8 @@ def _outline(cad, grid, bldg_key: str, lat, lon, alone: bool) -> dict[str, dict]
         points = [p for p in cad.footprints._points(loc, [(num, suf)]) if (p.num, p.suf) == (num, suf)]
         if points:
             numbers.append({ref: g for p in points for ref, g in under(p.lat, p.lon).items()})
+    if got:                  # one of ours lists the address: a point of it that is in no outline says nothing (#1493)
+        numbers = [found for found in numbers if found]
     for found in numbers:
         got.update(found)
     if len(got) != 1 or any(next(iter(got)) not in found for found in numbers):

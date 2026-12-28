@@ -405,3 +405,11 @@ def test_a_pre_alerts_unkeyed_numbered_place_is_not_read_by_its_point(filled):
     from sizeup import context_bundle
     got = context_bundle._notes(filled, {}, lat_of(114), LON, "viewer", "150 Example Ave")
     assert "Hazard of 110" not in [n["text"] for n in got["items"]]
+
+
+def test_our_buildings_list_counts_when_the_address_point_is_in_no_outline(cad):
+    point(cad, "102")
+    put(cad.gis, "buildings", [outline(1, 99.6, 106.4), outline(2, 109.6, 114.4)])    # 108's point: in no outline
+    cad.own_buildings.act("edit", {"ref": "buildings/1", "addresses": ["108 Example Ave, Port Chester",
+                                                                       "102 Example Ave, Port Chester"]})
+    assert [p["label"] for p in cad.preplan.for_incident(cad.store.incident(call(cad, "108")))] == ["fdc of 102"]
