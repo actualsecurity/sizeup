@@ -6,7 +6,10 @@ the sound of it arrives, so "the newest talker on the channel" may be the next t
 stream by channel (a talkgroup with its system) and by time. Times are the station's clock on both."""
 from __future__ import annotations
 
+from bisect import bisect_right
+
 from sizeup.cad.radios import fm_system
+from sizeup.cloud.statusshape import talker_channel
 from sizeup.sourcekeys import COUNTY
 
 from .serialize import UNIDENTIFIED, radio_row
@@ -18,14 +21,6 @@ FM_EARLY_S = 0.2
 FM_END_S = 0.5        # (an analog ID sent as the key is let go)
 
 
-def _channel(e: dict) -> str:
-    """The station's channel key of a talker: p25:<system>:<tg> | fm:<label> ("" unknown)."""
-    if e.get("system") == "fm":
-        return f"fm:{e.get('channel') or ''}"
-    parts, tg = str(e.get("key") or "").split(":"), e.get("tg")
-    return f"p25:{parts[1]}:{tg}" if len(parts) > 2 and parts[0] == "p25" and isinstance(tg, int) else ""
-
-
 def _time(e: dict) -> float:
     t = e.get("talk_since")
     return float(t) if isinstance(t, (int, float)) else 0.0
@@ -33,8 +28,9 @@ def _time(e: dict) -> float:
 
 def pick(heard: list[dict], channel: str, start: float, until: float, ended: bool, streams: list) -> dict | None:
     """The talker to name on the stream that began at `start` on `channel` and has sent sound up to `until`: an entry of
-    `heard` (radio_id "" when that one can't be named), else None. streams: (start, until) of the other streams there."""
-    mine = [e for e in heard if _channel(e) == channel and _time(e)]
+    `heard`, that channel's (radio_id "" when that one can't be named), else None. streams: (start, until) of the other
+    streams there."""
+    mine = [e for e in heard if _time(e)]
     if channel.startswith("fm:"):                                     # several key-ups in one stream: the newest
         last = until + (FM_END_S if ended else 0.0)
         return max((e for e in mine if start - FM_EARLY_S <= _time(e) <= last), key=_time, default=None)
@@ -51,6 +47,12 @@ def pick(heard: list[dict], channel: str, start: float, until: float, ended: boo
     if later:
         return max(later, key=_time)
     return min((e for e in mine if _time(e) <= start + AFTER_S), key=lambda e: abs(_time(e) - start), default=None)
+
+
+def mark(times: tuple, channel: str, until: float) -> int:
+    """How many of a channel's talker times (sorted) a stream's sound has got to: pick() answers the same while this,
+    the talkers and the stream's end stay as they are."""
+    return bisect_right(times, until if channel.startswith("fm:") else until - PAST_S)
 
 
 def words(radios, system: str, radio_id: str, alias: str = "", rig: str = "") -> str:

@@ -9,6 +9,7 @@ from jsonschema import Draft202012Validator
 
 from sizeup.api.v1 import talkers
 from sizeup.cloud.hub import RemoteLive, TALKERS_KEPT
+from sizeup.cloud.statusshape import talker_channel
 from tests import openapi_spec as oas
 from tests.test_api_v1_reads import seed
 from tests.test_api_v1_listen import Rig, lines
@@ -26,7 +27,7 @@ def fm(t, rid):
 
 
 def who(heard, start, until, channel=CH, ended=False, streams=()):
-    e = talkers.pick(heard, channel, start, until, ended, list(streams))
+    e = talkers.pick([h for h in heard if talker_channel(h) == channel], channel, start, until, ended, list(streams))
     return None if e is None else e["radio_id"]
 
 
@@ -94,13 +95,16 @@ def test_the_hub_keeps_who_has_talked_and_no_flash_of_one_over():
     t[0] += 1
     live.update([p25(999.0, "1"), p25(1000.0, "2", ended=True)])
     live.update([])
-    assert [e["radio_id"] for e in live.heard()] == ["1"]
+    got = live.heard(CH)
+    assert [e["radio_id"] for e in got[0]] == ["1"] and got[1] == (999.0,)
+    live.update([p25(999.0, "1"), p25(1001.0, "4", system="mrrs")])
+    assert live.heard(CH) is got and live.heard("p25:westchester:101") is None        # its own channel's only
     for i in range(TALKERS_KEPT + 20):
         live.update([p25(2000.0 + i, "3", call=str(i))])
-    assert len(live.heard()) == TALKERS_KEPT
+    assert len(live.heard(CH)[0]) == TALKERS_KEPT and live.heard("p25:mrrs:100") is None
     t[0] += 500
     live.update([])
-    assert live.heard() == []
+    assert live.heard(CH) is None
 
 
 def ingest(rig, seq):
@@ -113,15 +117,17 @@ def ingest(rig, seq):
 
 def test_the_line_comes_with_the_stream_and_again_only_when_it_changes(monkeypatch):
     rig = Rig(monkeypatch)
-    heard: list = []
-    rig.cad.live_talkers, rig.cad.radios = lambda: list(heard), Radios()
+    live = RemoteLive(lambda *a: None)
+    rig.cad.live_talkers, rig.cad.radios = live.heard, Radios()
+    picked, pick = [], talkers.pick
+    monkeypatch.setattr(talkers, "pick", lambda *a: picked.append(1) or pick(*a))
     it = iter(rig.open()[1])
     next(it)
     ingest(rig, 0)
     start = rig.relay.streams["s1"].start
     got = lines(next(it))
     assert "talker" not in [g["type"] for g in got]
-    heard.append({**fm(start + 0.1, "1")})
+    live.update([fm(start + 0.1, "1")])
     ingest(rig, 1)
     got = lines(next(it))
     line = next(g for g in got if g["type"] == "talker")
@@ -129,4 +135,6 @@ def test_the_line_comes_with_the_stream_and_again_only_when_it_changes(monkeypat
     schema = oas.bundle({"$ref": "schemas/ListenLine.yaml"}, oas.SPEC_DIR / "openapi.yaml")
     assert not list(Draft202012Validator(schema).iter_errors(line))
     ingest(rig, 2)
+    before = len(picked)
     assert "talker" not in [g["type"] for g in lines(next(it))]
+    assert len(picked) == before                  # nothing new on its channel: not picked again

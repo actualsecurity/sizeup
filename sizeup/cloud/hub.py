@@ -291,7 +291,8 @@ class RemoteLive:
         self._entries: list[dict] = []
         self._paging: list[dict] = []
         self._at = 0.0
-        self._heard: dict[tuple, tuple[float, dict]] = {}     # one talker's turn -> (when posted, its entry)
+        self._heard: dict[tuple, tuple[float, str, dict]] = {}  # a talker's turn -> (when posted, channel, entry)
+        self._by_channel: dict[str, tuple] = {}              # ... channel -> (its entries, their times sorted)
 
     def update(self, entries: list, at: float | None = None, paging: list | None = None) -> None:
         """A snapshot: who is talking, and (paging) the pages going out now; a station before #63 sends
@@ -306,21 +307,37 @@ class RemoteLive:
             self.on_change()
 
     def _keep(self, entries: list, at: float) -> None:
-        """(lock held) Each turn as first posted. An `ended` one is only a flash of who had not been shown: its time
-        is not when they talked."""
+        """(lock held) Each turn as first posted, by channel. An `ended` one is only a flash of who had not been shown:
+        its time is not when they talked."""
+        changed = set()
         for e in entries:
-            if not e.get("ended"):
-                self._heard.setdefault((str(e.get("key")), str(e.get("radio_id")), str(e.get("talk_since"))), (at, e))
+            turn = (str(e.get("key")), str(e.get("radio_id")), str(e.get("talk_since")))
+            if not e.get("ended") and turn not in self._heard and (channel := statusshape.talker_channel(e)):
+                self._heard[turn] = (at, channel, e)
+                changed.add(channel)
         while self._heard:
             oldest = next(iter(self._heard))
             if len(self._heard) <= TALKERS_KEPT and at - self._heard[oldest][0] <= TALKERS_KEPT_S:
                 break
-            del self._heard[oldest]
+            changed.add(self._heard.pop(oldest)[1])
+        if not changed:
+            return
+        mine: dict[str, list] = {c: [] for c in changed}
+        for _, channel, e in self._heard.values():
+            if channel in mine:
+                mine[channel].append(e)
+        for channel, got in mine.items():
+            if got:
+                times = sorted(float(e["talk_since"]) for e in got if isinstance(e.get("talk_since"), (int, float)))
+                self._by_channel[channel] = (tuple(got), tuple(times))
+            else:
+                self._by_channel.pop(channel, None)
 
-    def heard(self) -> list[dict]:
-        """Who has talked lately, oldest first (the entries as posted: not to be changed)."""
+    def heard(self, channel: str) -> tuple | None:
+        """(who has talked on a channel lately, oldest first; their times, sorted), else None. The same object until
+        that changes; not to be changed."""
         with self._lock:
-            return [e for _, e in self._heard.values()]
+            return self._by_channel.get(channel)
 
     def paging_state(self) -> list[dict]:
         """The station's pages going out now (a just-finished one until its `until`); [] once the
