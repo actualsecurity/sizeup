@@ -404,6 +404,8 @@ out(clean, png)
 
 # One render at a time: the hub task has 3 GB and 1 vCPU, and its dispatch comes first.
 _RENDER = threading.BoundedSemaphore(1)
+# A list's previews have a slot of their own: many photos never make an upload or the app's pages "busy".
+PREVIEW = threading.BoundedSemaphore(1)
 RENDER_WAIT_S = 20.0
 
 
@@ -561,16 +563,16 @@ class Busy(Refused):
     """The render slot is taken: ask again."""
 
 
-def page_image(data: bytes, mime: str, page: int, max_px: int) -> bytes:
+def page_image(data: bytes, mime: str, page: int, max_px: int, held: bool = False) -> bytes:
     """One page (1-based; a picture is page 1) as a JPEG at most max_px on its longer side, never scaled up beyond a
     PDF's 288 dpi. Busy when another file is being read; Refused when this one can't be drawn (a picture with more
-    pixels than VIEW_MAX_PIXELS before anything decodes it)."""
+    pixels than VIEW_MAX_PIXELS before anything decodes it). held: the caller holds the slot it is drawn in (PREVIEW)."""
     mode = "pdf" if mime == "application/pdf" else "image"
     if mode == "image":
         w, h = png_size(data) if mime == "image/png" else clean_jpeg(data)[1:]
         if w * h > VIEW_MAX_PIXELS[mime]:
             raise Refused("the picture has too many pixels to draw")
-    if not _RENDER.acquire(timeout=VIEW_WAIT_S):
+    if not held and not _RENDER.acquire(timeout=VIEW_WAIT_S):
         raise Busy("Busy reading another file: try again in a moment")
     try:
         r = subprocess.run([sys.executable, "-I", "-c", VIEW_SRC, mode, str(int(page)), str(int(max_px)),
@@ -579,7 +581,8 @@ def page_image(data: bytes, mime: str, page: int, max_px: int) -> bytes:
     except subprocess.TimeoutExpired:
         raise Refused("the file took too long to read") from None
     finally:
-        _RENDER.release()
+        if not held:
+            _RENDER.release()
     if r.returncode != 0 or not r.stdout.startswith(b"\xff\xd8\xff"):
         raise Refused("the file couldn't be read")
     return r.stdout

@@ -54,6 +54,7 @@ OVERLAY = ("floor_plan", "site_plan")       # the kinds drawn on the map
 MAX_BYTES = 25 * 1024 * 1024
 PLAN_MAX_SIDE = docfiles.MAX_PX             # a plan picture's side: bigger ones are scaled down (one iPad texture)
 TITLE_MAX, FLOOR_MAX, NOTE_MAX = 80, 20, 300
+THUMB_PX, THUMBS = 160, 200                    # a photo's preview in a list: its longer side; how many are kept
 CORNER_M = 1000.0                           # every corner this close to the building's point
 SIDE_M = (1.0, 1000.0)                      # a plan's side, metres
 SECTION = "preplan_docs"
@@ -224,6 +225,13 @@ class BadFile(CadError):
     """The file itself is refused (docfiles): sending it again won't help."""
 
 
+def _keep(cache: dict, key: str, value) -> None:
+    """Into a cache of THUMBS entries, the oldest out."""
+    while len(cache) >= THUMBS:
+        cache.pop(next(iter(cache)), None)
+    cache[key] = value
+
+
 class Busy(CadError):
     """Every download slot is taken (the API answers 503)."""
 
@@ -234,6 +242,8 @@ class PreplanDocs:
     def __init__(self, cad):
         self.cad, self.db = cad, cad.store
         self.store = None
+        self._thumbs: dict[str, bytes] = {}
+        self._broken: dict[str, None] = {}
         self.gen = int(time.time() * 1000)
         self._lock = threading.Lock()
         self._viewed: dict[tuple, float] = {}
@@ -318,10 +328,17 @@ class PreplanDocs:
             out.append(s)
         return out
 
-    def get(self, q: dict, may: str) -> dict:
-        """GET /api/cad/preplan/docs?incident=<id> | where=<address> (one building)."""
+    def get(self, q: dict, may: str, every: bool = False) -> dict:
+        """GET /api/cad/preplan/docs?incident=<id> | where=<address> (one building) | all=1 (every one: admins; every=True: a hub
+        with no sign-in, where the person is the admin but is still shown no admin-only document)."""
         def one(k: str, n: int = 200) -> str:
             return ((q.get(k) or [""])[0] or "").strip()[:n]
+        if one("all") == "1":
+            if not (every or may == "admin"):
+                raise PermissionError("every document at once is for admins")
+            hide = "" if may == "admin" else " AND admin_only = 0"
+            rows = self.db.q(f"SELECT * FROM preplan_docs WHERE active = 1{hide} ORDER BY addr_label, id LIMIT 1000")
+            return {"docs": [self.shown(d) for d in rows], "gen": self.gen}
         if one("incident"):
             try:
                 inc = self.db.incident(int(one("incident")))
@@ -330,11 +347,12 @@ class PreplanDocs:
             return {"docs": self.for_incident(inc, may), "gen": self.gen, "configured": self.store is not None}
         if one("where"):
             from sizeup.cad import atbuilding
-            k = self.cad.premise._key_text(one("where"))
+            where = self.cad.own_buildings.site_address(one("where"))     # (a place's name: its address)
+            k = self.cad.premise._key_text(where)
             if not k.bldg_key:
                 raise CadError("Not an address the map knows")
-            pt = self.cad.preplan._point_of(one("where"))
-            docs = self._at(k.bldg_key, *(pt or (None, None)), alone=atbuilding.pin_alone(one("where")))
+            pt = self.cad.preplan._point_of(where)
+            docs = self._at(k.bldg_key, *(pt or (None, None)), alone=atbuilding.pin_alone(where))
             return {"docs": [self.shown(d) | {"nearby": d.get("nearby", False)} for d in self.order(docs)
                              if self.may_see(d, may)], "gen": self.gen, "configured": self.store is not None}
         raise CadError("incident or where: the building")
@@ -361,6 +379,39 @@ class PreplanDocs:
         d = self._row(did, may)
         fp = footprint(getattr(self.cad, "gis", None), d["lat"], d["lon"]) if d["lat"] is not None else None
         return {"doc": self.shown(d), "footprint": fp["geometry"] if fp else None, "gen": self.gen}
+
+    def thumb(self, did: int, may: str) -> bytes:
+        """GET /api/cad/preplan/docs/<id>/thumb: a picture as a small JPEG, drawn as the app's is (docfiles.page_image) and
+        kept in memory (THUMBS of them), as is which pictures can't be drawn. Drawn one at a time in a slot of their own,
+        taken before the original is read. Busy: ask again (the slot, or the store)."""
+        d = self._row(did, may)
+        gone = CadError(f"no preview of document {did}")
+        if self.store is None or not d["mime"].startswith("image/") or d["sha256"] in self._broken:
+            raise gone
+        if jpeg := self._thumbs.get(d["sha256"]):
+            return jpeg
+        if not docfiles.PREVIEW.acquire(timeout=docfiles.VIEW_WAIT_S):
+            raise Busy("Busy drawing another preview: try again in a moment")
+        try:
+            if jpeg := self._thumbs.get(d["sha256"]):        # (drawn while this one waited)
+                return jpeg
+            opened = self.original(d)
+            try:
+                data = b"".join(opened.pieces())
+            finally:
+                opened.close()
+            jpeg = docfiles.page_image(data, d["mime"], 1, THUMB_PX, held=True)
+        except OSError as e:                                  # DocStoreError too: not the picture's fault
+            self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
+            raise Busy("The picture couldn't be read just now: try again in a moment") from None
+        except docfiles.Refused as e:
+            self.cad.log(f"CAD site doc preview {did}: {errkind(e)}")
+            _keep(self._broken, d["sha256"], None)
+            raise gone from None
+        finally:
+            docfiles.PREVIEW.release()
+        _keep(self._thumbs, d["sha256"], jpeg)
+        return jpeg
 
     def file(self, did: int, part: str, may: str, email: str = "", dl: bool = False) -> dict:
         """GET /api/cad/preplan/docs/<id>/file | plan: {stream (sizeup/attachments.py Stream: the store's pieces as they

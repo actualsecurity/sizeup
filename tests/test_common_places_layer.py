@@ -110,7 +110,7 @@ def test_the_version_is_read_without_copying_the_names(cad, monkeypatch):
 
 def test_preplan_says_while_a_point_is_being_placed():
     src = (STATIC / "preplan.js").read_text()
-    assert "const editing = () => !!st.edit;" in src and "cancelEdit, editing };" in src
+    assert "const editing = () => !!st.edit;" in src and "cancelEdit, editing, " in src
 
 
 def test_read_only_viewers_too_like_the_place_search(cad):

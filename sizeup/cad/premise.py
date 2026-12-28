@@ -218,16 +218,18 @@ class Premise:
         where = one("where")
         other: dict[int, str] = {}                       # id -> the address it is filed under, when not the one asked
         if where:
-            k = self._key_text(where)
-            like = "%" + where.lower().replace("%", "") + "%"
+            words = where.lower().replace("%", "")
+            like = f"% {words}%" if words[:1].isdigit() else f"%{words}%"     # ("6 Example" is not "106 Example")
+            at = self.cad.own_buildings.site_address(where)                   # (a place's name: its address)
+            k = self._key_text(at)
             from sizeup.cad import atbuilding
             found = atbuilding.at_building(self.cad, "premise_notes", k.bldg_key,
-                                           *(self.cad.preplan._point_of(where) or (None, None)), active=False,
-                                           alone=atbuilding.pin_alone(where)) \
+                                           *(self.cad.preplan._point_of(at) or (None, None)), active=False,
+                                           alone=atbuilding.pin_alone(at)) \
                 if k.bldg_key else []
             ids = [r["id"] for r in found]
             other = {r["id"]: r["at_address"] for r in found if r.get("at_address")}
-            conds.append("(lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
+            conds.append("(' ' || lower(label) LIKE ?" + (f" OR id IN ({','.join('?' * len(ids))})" if ids else "") + ")")
             args += [like] + ids                          # (the building's: a range and each of its numbers)
         rows = self.store.q("SELECT * FROM premise_notes" + (f" WHERE {' AND '.join(conds)}" if conds else "")
                             + " ORDER BY updated_at DESC, id DESC LIMIT 500", args)

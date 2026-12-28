@@ -261,7 +261,7 @@ window.PrealertInfo = (() => {
   function site(d) {
     const s = d.site_history;
     const kids = [head("Site history", s.site ? `${s.site}${s.unconfirmed ? " · unconfirmed place" : ""}` : "",
-      "Earlier calls at this address or site (5 years), its earlier pre-alerts and its address notes"
+      "Earlier calls at this address or site (5 years), its earlier pre-alerts and its site notes"
       + (s.unconfirmed ? "\nUnconfirmed place: the words didn't confirm it, but it was the only reading and a sure one" : ""))];
     const calls = s.calls || { items: [] };
     if (calls.items.length) {
@@ -293,7 +293,7 @@ window.PrealertInfo = (() => {
     }
     const notes = s.notes || { items: [] };
     if (notes.items.length) {
-      kids.push(el("h4", "pi-sub", "Address notes"));
+      kids.push(el("h4", "pi-sub", "Site notes"));
       for (const n of notes.items) kids.push(el("div", "pi-note small", `${n.at_address ? `At ${n.at_address} · ` : ""}${n.category ? `${n.category}: ` : ""}${n.text}`));
     }
     return kids;

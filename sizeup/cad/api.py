@@ -110,11 +110,12 @@ GET  /api/cad/streetview                  {provider: "google", key} with a key s
 POST /api/cad/streetview/open             the page asks before it makes a panorama: {ok, used, limit, why?}. Counts one
                                           (anyone signed in); {ok: false, why: "limit" | "unavailable" | "off"} makes
                                           none. Fails closed
-GET  /api/cad/preplan/docs?incident=<id> | where=<address>
+GET  /api/cad/preplan/docs?incident=<id> | where=<address> | all=1 (admins)
                                           a building's site documents (#459, sizeup/cad/preplan_docs.py): {docs, gen,
                                           configured}; anyone signed in and active; admin-only ones: admins only
 GET  /api/cad/preplan/docs/<id>           {doc, footprint}: one, and its building's county footprint (the align tool)
 GET  /api/cad/preplan/docs/<id>/file | /plan (?dl=1)
+GET  /api/cad/preplan/docs/<id>/thumb     a picture, small (a JPEG), for the lists; who may see the document
                                           the file, or a floor plan's picture, streamed by the hub from the store (no
                                           links to it): nosniff, Content-Disposition, no-store, a CSP; 503 when busy;
                                           in the person's activity ("Opened site doc 12")
@@ -561,6 +562,7 @@ BUILDINGS = re.compile(r"/api/cad/buildings/(add|edit|retire|restore|merge|split
 BUILDING = re.compile(r"/api/cad/buildings(?:/(\d{1,9}|at|history))?")
 DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                       # site documents (#459)
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
+DOC_THUMB = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/thumb")
 NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
 STILL_OFF = re.compile(r"/api/cad/incident/(\d{1,9})/still-offline")            # a notice with no end (notices.py)
 NOTIF_HYD = re.compile(r"/api/cad/incident/(\d{1,9})/hydrants")               # ... its hydrants out of service
@@ -1347,9 +1349,16 @@ class CadApi:
         docs, q = self.cad.preplan_docs, parse_qs(query)
         try:
             if path == "/api/cad/preplan/docs":
-                return 200, json.dumps(docs.get(q, may), separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
+                try:
+                    out = docs.get(q, may, every=self._may(who) == "admin")
+                except PermissionError as e:
+                    return _json(403, {"error": f"Admins only: {e}"})
+                return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
             if m := DOCS.fullmatch(path):
                 return _json(200, docs.one(int(m.group(1)), may))
+            if m := DOC_THUMB.fullmatch(path):
+                return 200, docs.thumb(int(m.group(1)), may), "image/jpeg", {
+                    "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
             if m := DOC_FILE.fullmatch(path):
                 f = docs.file(int(m.group(1)), m.group(2), may, who.email if who is not None else "",
                               dl=(q.get("dl") or [""])[0] == "1")

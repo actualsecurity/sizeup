@@ -10,6 +10,7 @@ import pytest
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.switches import Switches
+from sizeup.cad.api import CadApi
 from sizeup.docstore import FsDocStore
 from sizeup.geo.gazetteer import Gazetteer
 from sizeup.gis import DEFAULT_LAYERS, Gis
@@ -17,8 +18,8 @@ from tests.test_api_v1_places import with_places
 from tests.test_api_v1_reads import LAT, LON, TICK, conforms, get, resolver, seed
 from tests.test_api_v1_site import add_doc, add_point, allow, get_site
 from tests.test_api_v1_size_up import put
-from tests.test_preplan_docs import pdf, png
-from tests.test_roles import CASEY, JORDAN
+from tests.test_preplan_docs import get as web_get, pdf, png
+from tests.test_roles import CASEY, JORDAN, VAL, call as web_call
 
 SHOWN = ("100", "102", "104", "108", "102-104")
 
@@ -413,3 +414,59 @@ def test_our_buildings_list_counts_when_the_address_point_is_in_no_outline(cad):
     cad.own_buildings.act("edit", {"ref": "buildings/1", "addresses": ["108 Example Ave, Port Chester",
                                                                        "102 Example Ave, Port Chester"]})
     assert [p["label"] for p in cad.preplan.for_incident(cad.store.incident(call(cad, "108")))] == ["fdc of 102"]
+
+
+# -- on the website: once, and each on its own record (#1448) -------------------------------------------------------------
+
+def website(c, number, who=JORDAN):
+    """Site information's three reads of an address: {kind: {id: at_address}}; a row listed twice fails."""
+    out = {}
+    for path, name in (("/api/cad/premise", "notes"), ("/api/cad/preplan", "points"), ("/api/cad/preplan/docs", "docs")):
+        code, body = web_get(CadApi(c), path, f"where={number}+Example+Ave", who)[:2]
+        assert code == 200, body
+        ids = [r["id"] for r in body[name]]
+        assert len(ids) == len(set(ids)), (number, name)
+        out[name] = {r["id"]: r.get("at_address") for r in body[name]}
+    return out
+
+
+def test_an_item_found_both_ways_is_listed_once_as_the_addresss_own(cad):
+    pid, nid = point(cad, "104"), note(cad, "104")
+    document(cad, "104")
+    mine = website(cad, "104")                   # (by its address, and by standing in the outline)
+    assert mine["points"] == {pid: None} and mine["notes"] == {nid: None} and list(mine["docs"].values()) == [None]
+    there = website(cad, "100")
+    assert there["points"] == {pid: "104 Example Ave"} and there["notes"] == {nid: "104 Example Ave"}
+
+
+def test_changing_an_item_of_another_address_changes_its_own_record_only(cad):
+    pid, nid = point(cad, "100"), note(cad, "100")
+    document(cad, "100")
+    did = next(iter(website(cad, "104")["docs"]))
+    keys = lambda: [cad.store.one(f"SELECT bldg_key FROM {t} WHERE id = ?", (i,))["bldg_key"]
+                    for t, i in (("premise_notes", nid), ("preplan_points", pid), ("preplan_docs", did))]
+    before = keys()
+    api = CadApi(cad)
+    for path, body in ((f"/api/cad/premise/{nid}", {"text": "Changed", "category": "hazard", "priority": 2}),
+                       (f"/api/cad/preplan/{pid}", {"label": "Changed"}),
+                       (f"/api/cad/preplan/docs/{did}", {"title": "Changed"})):
+        code, out = web_call(api, path, body | {"operator": "JD"}, JORDAN)
+        assert code == 200, (path, out)
+    assert keys() == before and website(cad, "100")["notes"] == {nid: None}
+    for path, action in ((f"/api/cad/premise/{nid}", "expire"), (f"/api/cad/preplan/{pid}", "delete"),
+                         (f"/api/cad/preplan/docs/{did}", "delete")):
+        code, out = web_call(api, path, {"action": action, "operator": "JD"}, JORDAN)
+        assert code == 200, (path, out)
+    for number in ("100", "104"):
+        assert website(cad, number) == {"notes": {}, "points": {}, "docs": {}}, number
+
+
+def test_another_address_shows_nobody_what_its_own_would_not(cad):
+    document(cad, "100", admin_only=True)
+    did = next(iter(website(cad, "104", CASEY)["docs"]))
+    for who in (VAL, JORDAN):
+        for number in ("100", "104"):
+            assert website(cad, number, who)["docs"] == {}, number
+        for part in ("", "/file", "/thumb"):
+            assert web_get(CadApi(cad), f"/api/cad/preplan/docs/{did}{part}", "", who)[0] == 404, part
+    assert website(cad, "104", CASEY)["docs"] == {did: "100 Example Ave"}

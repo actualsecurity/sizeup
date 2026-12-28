@@ -124,7 +124,7 @@ def test_every_admin_only_get_the_scripts_make_is_in_the_read_map():
     for path, literal, script in (("/api/cad/notify", '"/api/cad/notify"', "settings.js"),
                                   ("/api/cad/health", '"/api/cad/health"', "health.js"),
                                   ("/api/cad/search.csv", "`/api/cad/search.csv?", "search-view.js"),
-                                  ("/api/cad/preplan.csv", '"/api/cad/preplan.csv"', "preplan.js"),      # (#456)
+                                  ("/api/cad/preplan.csv", '"/api/cad/preplan.csv"', "site-info.js"),   # (#456; #1448: Site information's)
                                   ("/api/cad/stt/corrections", '"/api/cad/stt/corrections"', "stt-fix.js"),   # the STT
                                   ("/api/cad/stt/corrections.jsonl", '"/api/cad/stt/corrections.jsonl"', "stt-fix.js"),
                                   ("/api/cad/intel", '"/api/cad/intel"', "intel.js"),      # the pre-alert rules (#411)
