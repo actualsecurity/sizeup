@@ -86,6 +86,10 @@ def _sprinkler(r: dict) -> bool:
     return r["code"] == "SPRINKLER" or r["what"].startswith("Sprinkler")
 
 
+def _end(x: dict) -> float:
+    return 0.0 if x["until_at"] is None else x["until_at"]     # of two that say the same: a given time over none
+
+
 def _still(r: dict) -> str:
     return "Still offline" if _offline(r) else "Still on"
 
@@ -148,7 +152,10 @@ class Notices:
         now = self.cad.clock()
         others = self.up() if r.ended else {}
         up = self.up(iid).get(iid)                         # up now, by anything: a later "back online" closes it
-        if r.alarm and up is not None and up["what"] not in ("Notice", "Coverage") and not _offline(up):
+        if r.alarm == "Road":
+            if up is not None and up["code"] not in ("", "ROAD"):
+                return                                     # "road open" ends a road closure alone
+        elif r.alarm and up is not None and up["what"] not in ("Notice", "Coverage") and not _offline(up):
             return                                         # "alarm back online" ends no road closure or the like
         with self._lock:
             with self.store.tx() as db:
@@ -200,9 +207,12 @@ class Notices:
     def _end_others(self, db, inc: dict, r, own: dict | None, src: str, now: float, up: dict) -> None:
         """"Back online" in another notice for the same place ends what is offline or on test there, only when the words
         name the alarm, system or sprinkler, or that notice is itself an offline one of the kind (own)."""
+        said = r.said
+        if r.alarm == "Road":
+            self._open_road(db, inc, said, src, now, up)
+            return
         if not r.alarm and own is None:
             return
-        said = r.said
         # the sprinkler's words end no alarm notice, nor the alarm's a sprinkler one ("system": either)
         sprinkler = {"Sprinkler": True, "Alarm": False}.get(r.alarm) if r.alarm else _sprinkler(own)
         here = db.execute("SELECT bldg_key FROM incidents WHERE id = ?", (inc["id"],)).fetchone()[0]
@@ -214,10 +224,23 @@ class Notices:
                     or sprinkler not in (None, _sprinkler(n)) or max(n["kept_at"] or 0, n["reopened"] or 0) >= said \
                     or not self.cad.own_buildings.same(here, n["bldg_key"]):
                 continue
-            db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
-            db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ?, end_county = ? WHERE incident_id = ?",
-                       (said, int(src.endswith(" comment")), iid))
-            self.store._event(db, iid, "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}", AUTO, at=now)
+            self._ended_by(db, iid, inc, said, src, now)
+
+    def _open_road(self, db, inc: dict, said: float, src: str, now: float, up: dict) -> None:
+        """"Road reopened" in another notice for the street ends the road closures there (streetnotices.opens), by
+        _end_others' rules: never one said or kept since, nor over a person's Until."""
+        for iid, n in up.items():
+            if iid == inc["id"] or n["code"] != "ROAD" or n["until_at"] not in (None, n["set_until"]) \
+                    or (n["since"] or 0) > said or max(n["kept_at"] or 0, n["reopened"] or 0) >= said \
+                    or not streetnotices.opens(inc, n):
+                continue
+            self._ended_by(db, iid, inc, said, src, now)
+
+    def _ended_by(self, db, iid: int, inc: dict, said: float, src: str, now: float) -> None:
+        db.execute("INSERT OR IGNORE INTO notice_reads (incident_id) VALUES (?)", (iid,))
+        db.execute("UPDATE notice_reads SET ended = 1, closing = 1, told = ?, end_county = ? WHERE incident_id = ?",
+                   (said, int(src.endswith(" comment")), iid))
+        self.store._event(db, iid, "system", f"Ended: from {src} on {inc['number'] or '#' + str(inc['id'])}", AUTO, at=now)
 
     # -- what is up ----------------------------------------------------------------------------------------------------
 
@@ -229,7 +252,7 @@ class Notices:
         rows = self.store.q(
             "SELECT i.id AS incident_id, i.type, i.subtype, i.emergency, i.until_at, i.bldg_key, i.source, i.created_at, "
             "r.what AS said_what, r.code, r.tied, r.until AS said_until, r.open_ended, r.ended, r.since, r.set_until, "
-            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street "
+            "r.kept_at, r.reopened, k.kind, k.kind_by, i.address, i.address_raw, i.place_address, i.geo_label, i.cross_street, i.geo_alts "
             "FROM incidents i LEFT JOIN notice_reads r ON r.incident_id = i.id LEFT JOIN "
             "notif_incidents k ON k.incident_id = i.id WHERE i.status IN ('queued', 'pending', 'active') AND "
             "(i.until_at IS NULL OR i.until_at > ?)" + (" AND i.id = ?" if iid is not None else ""),
@@ -358,15 +381,17 @@ class Notices:
             place = "" if same else streetnotices.where(r)
             if place:
                 info = dict(info, title=f"{info['title']}, {place}", place=place)
-            said[(r["code"] or r["what"], place or n)] = {"incident_id": n, **info, "why": "building" if same else "street"}
+            what = r["code"] or r["what"]
+            key = (n if what == "Notice" else what, place)
+            line = {"incident_id": n, **info, "why": "building" if same else "street"}
+            if key not in said or _end(line) > _end(said[key]):
+                said[key] = line
         return sorted(out + list(said.values()), key=lambda x: x["incident_id"])
 
     def at_place(self, row) -> list[dict]:
         """The notices up at row["bldg_key"] (an address looked up: the app's API), and on its street those about one,
-        in the shape of a call's place_notices; [] without a key. Never raises."""
+        in the shape of a call's place_notices. A street needs no building key. Never raises."""
         try:
-            if not row.get("bldg_key"):
-                return []
             self.cad.addrs.key_open()                      # as decorate: one just made has its building now
             return self._there(self.up(), row, self.cad.clock())
         except Exception as e:  # noqa: BLE001 - never the caller's answer
@@ -388,8 +413,7 @@ class Notices:
             what = r["what"]
             same = (n if what == "Notice" else "sprinkler" if r["code"] == "SPRINKLER" or what.startswith("Sprinkler")
                     else "alarm" if _offline(r) else r["code"] or what)
-            end = lambda x: 0.0 if x["until_at"] is None else x["until_at"]     # a given time over none
-            if same not in best or end(r) > end(best[same][1]):
+            if same not in best or _end(r) > _end(best[same][1]):
                 best[same] = (n, r)
         return sorted(best.values())
 

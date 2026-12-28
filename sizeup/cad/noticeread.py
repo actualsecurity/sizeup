@@ -53,6 +53,10 @@ FURTHER = re.compile(r"\bUFN\b|\bFURTHER NOTICE\b|\bINDEFINITELY\b")
 BACK_AT = re.compile(r"\b(?:WILL|SHOULD|EXPECTED TO|TO)\b[^.;,]{0,20}?\bBACK (?:ONLINE|IN SERVICE)\s+(?:AT|BY)\b")
 END = re.compile(r"\b(?:NOT|NO LONGER) OFFLINE\b|\bBACK ONLINE\b|\bBACK IN SERVICE\b|\bALL CLEAR\b|\bOFF TEST(?:ING)?\b|"
                  r"\b(?:RESTORED|RETURNED) TO (?:NORMAL|SERVICE)\b")
+# a road open again: "ROAD REOPENED", "SAMPLE ST IS NOW OPEN", "ROAD BACK OPEN"; never in part
+ROAD_OPEN = re.compile(r"\b(?:ROADS?|ROADWAY|STREETS?|BRIDGE|RAMP|RD|ST|AVE)(?: (?:IS|ARE|NOW|HAS BEEN|HAVE BEEN|ALL))*"
+                       r" (?:RE-?OPEN(?:ED)?|BACK OPEN(?:ED)?|OPEN(?:ED)?)\b(?!\s+(?:TO|FOR|ONE|IN ONE|PARTIAL|UNTIL|TIL)\b)")
+ONE_WAY = re.compile(r"\bLANES?\b|\bONE (?:SIDE|DIRECTION|WAY)\b|\b(?:NORTH|SOUTH|EAST|WEST)BOUND\b")
 UNIT_IS = re.compile(r"\b[A-Z]{1,3}\d{1,3}\b[^.;,]{0,10}\bI/S\b")
 # whose "back in service" it is (_ends)
 ALARM_WORDS = re.compile(r"\b(?:ALARMS?|SYSTEMS?|PANEL|SPRINKLERS?)\b")
@@ -282,6 +286,7 @@ def read(comments, tz) -> Read | None:
     by = -1
     topics: set[str] = set()
     units = False                                            # the "until" is some rig's
+    opened = None                                            # (said, place in the list): the road is open again
     for said, i, text in sorted(rows, key=lambda r: r[:2]):
         try:
             ends, kind, name, (time, t) = _one(text, said, tz)
@@ -291,7 +296,14 @@ def read(comments, tz) -> Read | None:
             name = next((n for n, rx in SUBJECTS if rx.search(s)), "")
         s = normal(text)
         if not s.startswith("**"):
-            topics |= {name_ for name_, rx in TOPICS if rx.search(s)}
+            found = {name_ for name_, rx in TOPICS if rx.search(s)}
+            m = ROAD_OPEN.search(s)
+            if m and _done(s, m) and not any(ONE_WAY.search(c) for c in CLAUSE.split(s)):
+                opened = said, i
+                found -= {"Road closure"}                    # ("CLOSURE LIFTED, ROAD OPEN")
+            elif "Road closure" in found:
+                opened = None                                # shut again
+            topics |= found
         if ends == "yes" or ends == "units" and state == "coverage":
             ended, until, open_ended, since, changed, by = True, None, False, None, said, i
             alarm = name
@@ -311,6 +323,8 @@ def read(comments, tz) -> Read | None:
             units = bool(UNIT_WORDS.search(f"{normal(text)} "))
         elif time == "open" or (kind and kind != "coverage" and until is None and not open_ended):
             until, open_ended, changed, by = None, True, said, i      # no time, or one that can't be settled
+    if opened and not state and topics <= {"Road closure"}:     # it ends a road closure, nothing else that is said
+        return Read("Road closure" if topics else "", None, False, True, True, None, opened[0], opened[1], "Road")
     if not state and not ended and until is None and not topics:
         return None
     what = _name(state, subject, topics)
