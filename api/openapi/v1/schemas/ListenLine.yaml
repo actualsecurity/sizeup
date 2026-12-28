@@ -91,7 +91,7 @@ oneOf:
     required: [type, ref, channel, at, hold_s]
     properties:
       type: {const: coming}
-      ref: {type: string, description: "Names this one within this listen."}
+      ref: {type: string, description: "Names this one; no other listen's `coming` has it."}
       channel: {type: string, description: "The channel's key."}
       at: {type: number, description: "Unix seconds the missing one was keyed."}
       hold_s: {type: number, exclusiveMinimum: 0, description: "Seconds, counted from the later one's `at`."}

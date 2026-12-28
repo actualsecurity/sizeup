@@ -7,6 +7,8 @@ Nothing is delayed here: the lines go out with the later transmission's. Times a
 (the hub's). All in the listen's memory, on its own thread."""
 from __future__ import annotations
 
+import secrets
+
 from sizeup.sourcekeys import COUNTY
 
 from .talkers import AFTER_S, BEFORE_S
@@ -38,6 +40,7 @@ class Holds:
         self.held: list[Hold] = []
         self.named: list[tuple] = []                   # (channel, keyed) of the recording lines sent
         self._n = 0
+        self._of = secrets.token_hex(6)                # so no two listens share a ref (the phone keeps them over one)
 
     def open(self) -> list[Hold]:
         return [h for h in self.held if h.open]
@@ -74,7 +77,7 @@ class Holds:
                     or any(c == st.channel and abs(t - at) <= ROW_S for c, t in self.named):
                 continue
             self._n += 1
-            out.append(Hold(f"m{self._n}", st.channel, at, rid, sid, st.start + skew + hold))
+            out.append(Hold(f"{self._of}-{self._n}", st.channel, at, rid, sid, st.start + skew + hold))
         self.held = (self.held + out)[-KEPT:]
         return out
 

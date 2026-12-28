@@ -136,3 +136,14 @@ def test_a_row_handed_in_with_no_sound_takes_it_back_without_a_read(cad):
     said(cad, COUNTY_TG, "c1", start=air.now - 4.0, end=air.now - 3.5)
     del cad.audio["c1"]
     assert types(air.got()) == ["not_coming"]
+
+
+def test_two_listens_of_one_device_never_share_a_ref(cad):
+    refs = []
+    for n in range(2):
+        cad.live_relay.streams.clear()
+        air = Air(cad)                                          # the same device: it supersedes the one before
+        air.keyed(4.0, 1.2)
+        air.stream(f"s{n}", 1.2)
+        refs += [x["ref"] for x in air.got() if x["type"] == "coming"]
+    assert len(refs) == 2 == len(set(refs))
