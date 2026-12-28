@@ -216,7 +216,7 @@ from sizeup.cad import worse as worse_mod
 from sizeup.cad import feedtypes, pagematch, pagenest, pagerequests, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
-from sizeup.cad.store import OPEN, TZ, CadError, assumed
+from sizeup.cad.store import APP_OPS, OPEN, TZ, CadError, assumed
 from sizeup.dispatch import SUFFIX, _after_opening, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup.incidents import SPLIT_PAGE_S
@@ -3112,7 +3112,7 @@ class Sources:
             if not op:
                 if e["kind"] not in self.AUTO_UNSIGNED:
                     return True
-            elif op not in bots and not op.endswith("· auto"):
+            elif op not in bots and not op.endswith(("· auto", *APP_OPS)):
                 return True
         return False
 

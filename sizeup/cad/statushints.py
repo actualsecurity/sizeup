@@ -784,15 +784,20 @@ class StatusHints:
             if old["outcome"] != "pending" or (old["status"] == status):
                 return None                        # dismissed / accepted / ended stays so; the same: nothing new
             self._end(old["id"], "withdrawn")      # a re-run that says something else: the new one replaces it
-        u = self.store.one("SELECT u.id, u.name, u.status, u.status_at, a.incident_id FROM units u LEFT JOIN assignments a "
+        u = self.store.one("SELECT u.id, u.name, u.status, u.status_at, a.incident_id, a.enroute_at, a.onscene_at "
+                           "FROM units u LEFT JOIN assignments a "
                            "ON a.unit_id = u.id AND a.cleared_at IS NULL WHERE u.name = ?", (code,))
         if u is None:
             return None
         L = self._lists()
         cur, cur_role = u["status"], L.role(u["status"])
-        if cur == status or (f.intent == "free" and cur_role == "free"):
+        since = self.store.said_at(u["id"], u["status_at"])      # (an app write never outranks the radio)
+        # shown already only on the app's word, with no time on the assignment: the radio's is still news
+        col = {"enroute": "enroute_at", "onscene": "onscene_at"}.get(L.role(status))
+        untimed = since != u["status_at"] and u["incident_id"] is not None and col is not None and u[col] is None
+        if (cur == status and not untimed) or (f.intent == "free" and cur_role == "free"):
             return None                            # already so
-        if u["status_at"] >= t["start"]:
+        if since >= t["start"]:
             return None                            # set since the transmission was made: the desk already has it
         new_rank, cur_rank = self._rank(status), self._rank(cur)
         if new_rank is not None and cur_rank is not None and new_rank < cur_rank and not f.explicit:
@@ -811,7 +816,7 @@ class StatusHints:
         if iid is None and f.intent in NEEDS_CALL:
             return None
         if self.store.one("SELECT 1 FROM status_hints WHERE unit = ? AND status = ? AND outcome = 'pending' "
-                          "AND expires_at > ? AND created_at >= ?", (code, status, now, u["status_at"])):
+                          "AND expires_at > ? AND created_at >= ?", (code, status, now, since)):
             return None                            # already suggested (60 Control repeating it back)
         with self.store.tx() as db:
             db.execute("UPDATE status_hints SET outcome = 'superseded', decided_at = ? WHERE unit = ? AND outcome = 'pending'",
@@ -834,10 +839,11 @@ class StatusHints:
     def sweep(self, now: float | None = None) -> None:
         """Pending suggestions past their time (expired) or whose unit's status changed since (stale): ended."""
         now = self.store.clock() if now is None else now
-        rows = self.store.q("SELECT h.id, h.expires_at, h.created_at, u.status_at FROM status_hints h JOIN units u ON u.id = h.unit_id "
+        rows = self.store.q("SELECT h.id, h.expires_at, h.created_at, h.unit_id, u.status_at FROM status_hints h JOIN units u ON u.id = h.unit_id "
                             "WHERE h.outcome = 'pending'")
         gone = [(("expired" if r["expires_at"] <= now else "stale"), r["id"]) for r in rows
-                if r["expires_at"] <= now or r["status_at"] > r["created_at"]]
+                if r["expires_at"] <= now or (r["status_at"] > r["created_at"]
+                                             and self.store.said_at(r["unit_id"], r["status_at"]) > r["created_at"])]
         if gone:
             with self.store.tx() as db:
                 db.executemany("UPDATE status_hints SET outcome = ?, decided_at = ? WHERE id = ? AND outcome = 'pending'",
