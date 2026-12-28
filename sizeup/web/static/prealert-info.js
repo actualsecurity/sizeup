@@ -161,7 +161,7 @@ window.PrealertInfo = (() => {
       kids.push(m);
     }
     if (r.capped && items.length > HEAD) {                      // the cut, where it is (context_bundle RADIO_HEAD)
-      const cut = el("div", "dim small pi-cut", "… earlier ones left out …");
+      const cut = el("div", "dim small", "… earlier ones left out …");
       cut.title = `The first ${HEAD} after it and the newest are shown`;
       kids.push(txList(items.slice(HEAD), "pi-after"), cut, txList(items.slice(0, HEAD), "pi-after-first"));
     } else kids.push(items.length ? txList(items, "pi-after") : none("Nothing since"));

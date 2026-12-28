@@ -403,7 +403,7 @@ window.IntelPage = (() => {
     const out = [];
     const x = e.ended;
     if (x && x.code !== "event") {
-      const d = el("div", "dim small il-ended", `${x.words}${x.at ? ` ${when(x.at).split(" ")[1] || ""}` : ""}`.trim());
+      const d = el("div", "dim small", `${x.words}${x.at ? ` ${when(x.at).split(" ")[1] || ""}` : ""}`.trim());
       d.title = x.note || "";
       out.push(d);
     }
