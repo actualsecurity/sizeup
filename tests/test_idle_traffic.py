@@ -30,7 +30,7 @@ from tests import test_gis, test_roads
 from tests.test_settings import post
 
 STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
-NODE = shutil.which("node")
+NODE = shutil.which("node") or shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
 
 
 # ---- the state push: sections, deltas, ids ---------------------------------------------------------------------
@@ -541,7 +541,7 @@ const settle = async () => { while (resolveNext.length) resolveNext.shift()(); f
   await settle(); await Promise.all(fresh); out.fresh = fetches;
   out.idle = retries.length;                         // answered: nothing waits to ask again
   global.fetch = () => { fetches++; return Promise.reject(new Error("no")); };
-  const failed = [loadWho(true), loadWho(true)];
+  const failed = [loadWho(true), loadWho(true), loadWho(), loadWho(true)];   // four callers, one failed request: one wait
   await settle(); await Promise.all(failed); out.failed = fetches; out.waits = retries.map((t) => t.ms);
   retries.shift().fn(); await settle(); out.retried = fetches; out.next = retries.map((t) => t.ms);
   document.hidden = true; retries.shift().fn(); await settle(); out.hidden = fetches; out.left = retries.length;

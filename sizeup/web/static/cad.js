@@ -4983,16 +4983,19 @@ function whoami(fresh) {
   return whoFetch.p;
 }
 async function loadWho(fresh) {
-  const w = await whoami(fresh);
+  const asked = whoami(fresh), w = await asked;
   cad.whoFailed = !w && !cad.who;                    // never learnt who this is (notices: nothing folded unseen)
-  clearTimeout(whoFetch.retry);
-  if (!w && cad.who) {                  // asked because it may have changed, and not answered: again, ever further apart
-    const wait = Math.min(64000, 2000 * 2 ** (whoFetch.tries = whoFetch.tries || 0));
-    whoFetch.tries = Math.min(whoFetch.tries + 1, 5);
-    whoFetch.retry = setTimeout(() => { if (!document.hidden) loadWho(true); }, wait);
+  if (whoFetch.counted !== asked) {                  // once for a request, however many callers shared it
+    whoFetch.counted = asked;
+    clearTimeout(whoFetch.retry);
+    if (w) whoFetch.tries = 0;
+    else if (cad.who) {                 // asked because it may have changed, and not answered: again, ever further apart
+      const wait = Math.min(64000, 2000 * 2 ** (whoFetch.tries = whoFetch.tries || 0));
+      whoFetch.tries = Math.min(whoFetch.tries + 1, 5);
+      whoFetch.retry = setTimeout(() => { if (!document.hidden) loadWho(true); }, wait);
+    }
   }
   if (!w || w.source !== "access") return;
-  whoFetch.tries = 0;
   cad.who = w;
   if (accessMoved()) render();
   const input = $("#operator"), tip = w.email + (w.name === w.email ? " (no name yet: Settings, Users)" : "");
