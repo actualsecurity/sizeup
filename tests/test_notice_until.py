@@ -779,7 +779,7 @@ def test_a_rename_reaches_the_titles_the_comments_name_too(rig):
     assert title_of(rig, n) == f"Street shut until {hm(rig, until)}"
 
 
-@pytest.mark.parametrize("about, lines_", [("building", 1), ("street", 0), ("department", 0)])
+@pytest.mark.parametrize("about, lines_", [("building", 1), ("street", 1), ("department", 0)])
 def test_about_changed_while_one_is_up(rig, about, lines_):
     n, _ = by_hand(rig, "pcfd", kind="ROAD")
     call = fire(rig)
@@ -824,9 +824,9 @@ def test_a_list_saved_before_the_update_gets_the_defaults(rig):
 def test_the_choices_are_checked_and_shown(rig):
     with pytest.raises(CadError):
         choose(rig, "kind:ROAD", about="moon")
-    choose(rig, "kind:ROAD", about="street")
+    choose(rig, "kind:ROAD", about="department")
     got = rig.cad.settings.page()["notice_choices"]
-    assert got["set"]["kind:ROAD"] == {"stays": False, "about": "street"}
+    assert got["set"]["kind:ROAD"] == {"stays": False, "about": "department"}
     assert got["defaults"]["kind:COVERAGE"]["about"] == "department"
 
 

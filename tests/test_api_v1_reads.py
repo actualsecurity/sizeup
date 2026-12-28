@@ -122,7 +122,7 @@ def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     mine = [r for r in ROUTES if r.flag == "reads"]      # (other pull requests' routes carry their own flag)
     assert {r.path for r in mine} == {"/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}",
                                       "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms",
-                                      "/api/v1/layers", "/api/v1/layers/{key}"}
+                                      "/api/v1/prealerts/{id}", "/api/v1/layers", "/api/v1/layers/{key}"}
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
 
 
@@ -777,7 +777,8 @@ def test_every_read_answers_in_the_specs_shape_over_http_and_a_304_has_no_body(c
 
 EXAMPLES = {"Incident": "Incident", "Unit": "Unit", "Alarm": "Alarm", "IncidentDetail": "IncidentDetail",
             "SizeUp": "SizeUp",
-            "ChannelList": "ChannelList", "RecordingList": "RecordingList"}
+            "ChannelList": "ChannelList", "RecordingList": "RecordingList", "Prealert": "Prealert",
+            "PrealertDetail": "PrealertDetail"}
 
 
 def test_every_example_file_validates_against_its_schema():

@@ -34,6 +34,8 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
+  /api/v1/prealerts/{id}:
+    $ref: ./paths/prealert.yaml
   /api/v1/layers:
     $ref: ./paths/layers.yaml
   /api/v1/layers/{key}:

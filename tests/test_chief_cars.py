@@ -1022,7 +1022,8 @@ class Watched:
         return got
 
     def release(self):
-        self.mine.n -= 1
+        # (taken before the swap, by a thread still at work: freed all the same, or it hangs the next)
+        self.mine.n = max(getattr(self.mine, "n", 0) - 1, 0)
         self.lock.release()
 
     def __enter__(self):
@@ -1079,3 +1080,42 @@ def test_a_take_off_that_a_confirmation_overtakes_is_not_counted_as_the_apps(hub
     monkeypatch.setattr(hub.cars, "_took", and_confirmed)
     hub.answer(inc, status="not_coming")
     assert hub.on(inc) and aid not in hub.cars._ours()
+
+
+def test_without_rig_follow_an_answer_that_put_nothing_on_holds_nothing(hub):
+    inc = picked(hub)
+    hub.house()
+    assert hub.on(inc, RIG)
+    hub.answer(inc, to="station", unit=RIG, who=hub.ben, phone=PB)     # no yes to sharing: never put on by it
+    hub.answer(inc, status="not_coming")
+    assert hub.on(inc, RIG) is None
+
+
+@pytest.mark.parametrize("fails", ["app_undo", "set_unit_status", "_give_back"])
+def test_a_take_off_that_fails_half_way_is_counted_only_if_the_unit_is_off(hub, monkeypatch, fails):
+    inc = going(hub)
+    aid = hub.on(inc)["id"]
+
+    def boom(*a, **kw):
+        raise RuntimeError("x")
+
+    with monkeypatch.context() as m:
+        if fails == "set_unit_status":
+            m.setattr(hub.cad.store, "app_undo", lambda *a: False)
+        m.setattr(hub.cars if fails == "_give_back" else hub.cad.store, fails, boom)
+        hub.answer(inc, status="not_coming", turn=False)
+        hub.service.turn()
+    if fails == "_give_back":                               # it is off: the take-off stands
+        assert hub.on(inc) is None and aid in hub.cars._ours()
+    else:
+        assert hub.on(inc) and aid not in hub.cars._ours()
+    hub.log.clear()
+
+
+def test_the_next_failed_look_repairs_a_take_off_left_written(hub):
+    inc = going(hub)
+    a = hub.on(inc)
+    r = {"aid": a["id"], "person": hub.ava, "added_at": 0.0, "iid": inc["id"], "uid": a["unit_id"]}
+    hub.cars._took(r)                                       # a task that stopped here
+    hub.cars._took(r)()
+    assert a["id"] not in hub.cars._ours()

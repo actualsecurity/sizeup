@@ -99,8 +99,14 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
     cad.responders = service
     if answers and switches.allows("response_location"):        # location from the rig choice (#1380)
         follow = cad.follow = cad.rigs.choice = Follow(responders, cad)
-        if switches.allows("chief_cars"):                       # a chief's answer puts a unit on the call (#1422)
-            service.cars = follow.cars = cad.rigs.car = ChiefCars(responders, cad, follow, log)
+        follow.following = responders.scene = switches.allows("rig_follow")      # in a rig until you aren't (#1401)
+        follow.district = district
+        # an answer puts a unit on the call: a chief's (`chief_cars`, #1422), "Responding with the rig" (`rig_follow`)
+        chiefs = switches.allows("chief_cars")
+        if chiefs or follow.following:
+            service.cars = follow.cars = cad.rigs.car = ChiefCars(responders, cad, follow, log, chiefs=chiefs)
+        if follow.following:
+            follow.put_on = service.cars.put
         if auth is not None:
             auth.add_revoke_hook(lambda d: follow.device_revoked(d["id"]))
     if answers and switches.allows("manning"):                  # which rigs are manned (#1441): it only informs

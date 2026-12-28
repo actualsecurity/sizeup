@@ -96,7 +96,9 @@ CLASSES = ("emergency", "non-emergency")
 NOTICE_ABOUT = ("building", "street", "department")
 NOTICE_CHOICE = {"stays": False, "about": "building"}      # a new kind
 NOTICE_DEFAULTS = {"kind:ALARM-OFF": {"stays": True}, "kind:ALARM-TEST": {"stays": True}, "kind:SPRINKLER": {"stays": True},
-                   "kind:COVERAGE": {"about": "department"}}       # the built-in ones: a list saved before has them too
+                   "kind:ROAD": {"about": "street"}, "kind:WATER-MAIN": {"about": "street"},
+                   "kind:UTILITY": {"about": "street"}, "kind:COVERAGE": {"about": "department"}}
+# (the built-in ones: a list saved before has them too)
 NOTICE_CLASSES = ("notice", "call")          # event_notice: shown apart as a Notice, or among the calls (#1349)
 CODE = re.compile(r"[A-Z0-9][A-Z0-9_\-]{0,23}")                  # types, subtypes, new unit codes
 UNIT_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,23}")        # unit codes as the department wrote them
