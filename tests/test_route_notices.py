@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from sizeup.cad import routenotices
+from sizeup.cad import routenotices, streetnotices
 from sizeup.cad.routes import Routes
 from tests.test_dispatch_modes import AutoRig
 from tests.test_notice_until import answers, by_hand, county_close, inc, later, put, tick
@@ -313,3 +313,17 @@ def test_the_route_notices_never_stop_the_sweep(rig, monkeypatch):
     assert rig.cad.store.incident(road)["status"] not in ("queued", "pending", "active")
     got = [s for s in said if "route notices" in s]
     assert len(got) == 1 and got[0].endswith("RuntimeError")
+
+
+@pytest.mark.parametrize("alts, sure", [
+    ("", True), ('[{"label": "14 Sample Rd", "second": true, "kept": true}]', True),
+    ('[{"label": "14 Sample Rd", "second": true}]', False), ('[{"label": "14 Sample Rd"}]', False)])
+def test_what_a_joined_page_also_said_leaves_a_confirmed_spot_on_the_route(alts, sure):
+    """A corrected read-back leaves the first hearing on the card (#1528): the map's place is as sure as it was."""
+    g = grid()
+    lon, lat = at(2, 0)
+    row = {"address": "Sample Rd & Bravo Ave" + PC, "lat": lat, "lon": lon, "geo_label": "Sample Road, Port Chester",
+           "geo_alts": alts}
+    assert (routenotices.spot(g, routenotices.streets_of(g), row) is not None) is sure
+    assert streetnotices.town(dict(row, address="Nowhere Ln", address_raw="Nowhere Ln", geo_label="Nowhere Ln, Rye Brook",
+                                   place_address="", cross_street="")) == ("rye brook" if sure else "")
