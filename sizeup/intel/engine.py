@@ -353,7 +353,7 @@ def talker_row(flags) -> dict | None:
     ids = "; ".join(f"{f['id']} ({', '.join(f['towns']) or '?'}{', off talkgroup' if f['kind'] == 'talker_off_tg' else ''})"
                     for f in flags)
     title = ("Radio IDs (24 h) heard in two towns (their label's and the answering dispatch's, or two dispatches'), or "
-             "labelled for a town their talkgroup doesn't serve: fix the label or range in Settings > Radios > Radio IDs."
+             "labelled for a town their talkgroup doesn't serve: fix the label or range in Settings > App > Radio > Radio IDs."
              + (f" {ids}" if ids else ""))
     return {"pack": "talkers", "label": "Radio ID towns", "on": True, "level": "warn", "text": f"24 h: {text}",
             "title": title, "split": split, "off_tg": off}

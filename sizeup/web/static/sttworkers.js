@@ -4,7 +4,7 @@
 // and rotate answer the new token, shown here ONCE (this page's memory until Done, never stored) with a copy button.
 // The speech models (sizeup/sttmodels.py, GET's models): each worker's loaded ones and those not ready on its row; the
 // catalog and each channel's context and call signs in a section under them (POST channel_model, audited as Radios).
-// SttWorkersCard.models: the same panel for Settings > Radios > Channels' Speech model (radio-controls.js, via settings.js).
+// SttWorkersCard.models: the same panel for Settings > Platform > Speech-to-text > Channel engines' Speech model (radio-controls.js, via settings.js).
 "use strict";
 const SttWorkersCard = (() => {
   const POLL_MS = 10000;
@@ -115,7 +115,7 @@ const SttWorkersCard = (() => {
     cb.addEventListener("change", () => act({ action: "pool", on: cb.checked }, cb.checked ? "Pool on" : "Pool off"));
     on.append(cb, " Pool on");
     on.title = "Off: no clip goes to a worker (each channel's engine falls back: AWS, the station's whisper). "
-      + "Where a channel's clips go: its engine (Settings > Radios > Channels)";
+      + "Where a channel's clips go: its engine (Settings > Platform > Speech-to-text > Channel engines)";
     wrap.append(on);
     return wrap;
   }
@@ -300,7 +300,7 @@ const SttWorkersCard = (() => {
     for (const [key, v] of Object.entries(m.channels || {}).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))) {
       const tr = el("tr");
       const mod = el("td", v.model ? "mono" : "dim", v.model || "default");
-      mod.title = "Settings > Radios > Channels: Speech model";
+      mod.title = "Settings > Platform > Speech-to-text > Channel engines: Speech model";
       const cs = contextSelect(v.context, ctxTitle);
       cs.addEventListener("change", () => setChannel(key, { context: cs.value }, `${key}: context ${cs.value}`));
       const ci = signsInput(v.callsigns);
@@ -317,7 +317,7 @@ const SttWorkersCard = (() => {
     k.maxLength = 40;
     k.spellcheck = false;
     k.placeholder = "Add channel";
-    k.title = "Its key, as Settings > Radios > Channels has it: FG1, South 2, tg:307, p25:mrrs:9211";
+    k.title = "Its key, as Settings > Platform > Speech-to-text > Channel engines has it: FG1, South 2, tg:307, p25:mrrs:9211";
     k.setAttribute("aria-label", "Channel key");
     const cs = contextSelect("default", ctxTitle), ci = signsInput([]);
     const add = btn("Add", "sm", () => {
@@ -360,8 +360,8 @@ const SttWorkersCard = (() => {
     const head = el("div", "card-head");
     head.append(el("h3", "", "Speech models"), el("span", "spacer"));
     if (window.Help && Help.info) {
-      head.append(Help.info("The GPU workers' models (deploy/stt-worker/models.json). A channel's model: Settings > Radios > "
-        + "Channels, else its service's default (Default for). Context: who keyed up by name, the channel's call signs, "
+      head.append(Help.info("The GPU workers' models (deploy/stt-worker/models.json). A channel's model: Settings > Platform > Speech-to-text > "
+        + "Channel engines, else its service's default (Default for). Context: who keyed up by name, the channel's call signs, "
         + "aircraft near the field, its terms; never a radio ID", "About"));
     }
     mbody = el("div");
@@ -401,7 +401,7 @@ const SttWorkersCard = (() => {
     poll();
   }
 
-  // Settings > Radios > Channels' Speech model (radio-controls.js): the panel; null when it isn't this person's or this
+  // Settings > Platform > Speech-to-text > Channel engines' Speech model (radio-controls.js): the panel; null when it isn't this person's or this
   // place's (403 / 404: not an admin, a station); throws when the hub can't be reached (asked again next time)
   const models = {
     load: async () => {

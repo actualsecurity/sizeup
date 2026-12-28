@@ -6,7 +6,7 @@
 //   (further alarms stack): what (the button, the words), who (talker alias, rig, radio ID), the channel, the
 //   time, the transcript with the words marked, the units it names, the event it is on, Replay (the clip), and
 //   Acknowledge (dispatchers and admins: who and when go on record and into the event's chronology; a viewer
-//   sees it and can't). It stays until acknowledged. A drill (Settings > System > Alarms) says DRILL, in amber.
+//   sees it and can't). It stays until acknowledged. A drill (Settings > App > Console > Alerts > Emergency alarms) says DRILL, in amber.
 //   A distinct repeating two-tone sound plays while one is open, whatever the talk alerts' chime is set to.
 //   Browsers play sound only after a click or key on the page: any one unlocks it, and until then the header
 //   and the overlay say "Tap to enable alarm sound".
@@ -19,7 +19,7 @@
 //   A mayday heard in the words has All clear too ("held"): after the acknowledgement it stays on the strip,
 //   through reloads and restarts, until someone gives it.
 //
-//   Alarm.mountSettings(card)   Settings > System: the keywords, the fire channels, other talkgroups, drill
+//   Alarm.mountSettings(card)   Settings > App > Console > Alerts: the keywords, the fire channels, other talkgroups, drill
 "use strict";
 
 window.Alarm = (() => {
@@ -577,7 +577,7 @@ window.Alarm = (() => {
 
   if (typeof cad !== "undefined" && Array.isArray(cad.hooks)) cad.hooks.push(update);
 
-  // ---- Settings > System > Alarms -------------------------------------------------------------------------
+  // ---- Settings > App > Console > Alerts > Emergency alarms -------------------------------------------------------------------------
 
   async function mountSettings(card) {
     if (!card) return;

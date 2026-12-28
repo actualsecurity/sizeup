@@ -261,7 +261,8 @@ AT_MI = 0.05                     # closer than this along the road: "at the loca
 NEARBY_KM = 0.3                  # off the highway (or besides the two): cameras this close, as the crow flies
 # The camera wall (#125): every camera in our area. The area is our fire districts (the county GIS layer, ours by
 # [cad] monitor_departments; the county's 2011 polygons put Rye Brook inside "PORT CHESTER FD"), else our municipal
-# boundaries, else AREA_BBOX, plus a margin so the I-95 / I-287 / Hutch cameras at our edges count; Settings > System
+# boundaries, else AREA_BBOX, plus a margin so the I-95 / I-287 / Hutch cameras at our edges count; Settings > App > Console >
+# General > Camera wall
 # (section "camera_wall": margin_m, include, exclude) adjusts it.
 AREA_MARGIN_M = 1000
 AREA_MARGIN_MAX_M = 5000
@@ -2806,7 +2807,7 @@ class Roads:
         return area, rows
 
     def settings_rows(self) -> dict:
-        """Settings > System's camera wall: the area, its settings, and every camera we have with where it falls."""
+        """Settings > App > Console > General > Camera wall: the area, its settings, and every camera we have with where it falls."""
         area, rows = self.area_rows()
         rows.sort(key=lambda r: (0, self._road_order(r["camera"])) if r["in"]           # the wall's first, in its order
                   else (1, (r["dist_m"] if r["dist_m"] is not None else math.inf, r["camera"].get("name", ""))))   # then the nearest

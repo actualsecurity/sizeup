@@ -19,7 +19,7 @@ incoming call").
                             or the stale window (PreAlerts.fault). Header order: no heartbeat, ring feed
                             offline, device fault.
 
-The topics' names are not in the repo: they come from Settings > System > Push notifications (the CAD settings, the
+The topics' names are not in the repo: they come from Settings > Platform > Alerts > Pushes (the CAD settings, the
 DB), overridden by SIZEUP_PREALERT_RING_TOPIC / _STATUS_TOPIC, else [prealert] ring_topic / status_topic
 (sizeup/notify.py Pushes.prealert_topics). A topic not set = that feed is off (NoFeed), and Health says "not configured";
 a change in Settings is picked up within seconds (sync_topics). They are also protected: notify.py never publishes to them.
@@ -507,7 +507,7 @@ class PreAlerts:
             return self
         self.log(f"prealert: subscribed (read-only) to {self.server}: " + (" and ".join(on) if on else "nothing")
                  + (f"; pre-alerts expire after {self.expire_s / 60:g} min" if on
-                    else " (no topic set: Settings > System > Push notifications)"))
+                    else " (no topic set: Settings > Platform > Alerts > Pushes)"))
         return self
 
     def stop(self) -> None:
@@ -772,12 +772,12 @@ class PreAlerts:
         feed = self.status_stream
         if not self.ring_stream.topic and not feed.topic:
             return {"state": "unconfigured", "word": "not configured", "at": None,
-                    "detail": "No pre-alert topic is set: Settings > System > Push notifications (admins)"}
+                    "detail": "No pre-alert topic is set: Settings > Platform > Alerts > Pushes (admins)"}
         if feed.topic and not feed.connected and feed.down_since is not None:
             parts.append(f"status feed not connected since {_ts(feed.down_since)}"
                          + (f": {feed.last_error}" if feed.last_error else ""))
         if not self.ring_stream.topic:
-            parts.append("ring topic not set: no pre-alerts (Settings > System > Push notifications)")
+            parts.append("ring topic not set: no pre-alerts (Settings > Platform > Alerts > Pushes)")
         elif not self.ring_stream.connected and self.ring_stream.down_since is not None:
             parts.append(f"ring feed not connected since {_ts(self.ring_stream.down_since)}"
                          + (f": {self.ring_stream.last_error}" if self.ring_stream.last_error else ""))
@@ -823,7 +823,7 @@ class PreAlerts:
         ring = self.ring_stream
         if not ring.topic:
             return {"key": "prealert", "label": "Phone pre-alert (Tapout)", "state": "not configured",
-                    "why": "Set the ring topic in Settings > System > Push notifications", "at": None}
+                    "why": "Set the ring topic in Settings > Platform > Alerts > Pushes", "at": None}
         state = "ok" if ring.connected else ("error" if ring.down_since is not None else "starting")
         return {"key": "prealert", "label": "Phone pre-alert (Tapout)", "state": state,
                 "why": ring.last_error if state == "error" else "", "at": ring.last_event_at}

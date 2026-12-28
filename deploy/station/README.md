@@ -1369,9 +1369,9 @@ Each secret is looked up in this order: the environment (`SIZEUP_STATION_TOKEN`,
 `SIZEUP_ACCESS_CLIENT_ID`, `SIZEUP_ACCESS_CLIENT_SECRET`: what Linux uses), then `[cloud]` in
 `config.toml` (`token`, `access_client_id`, `access_client_secret`), then the Keychain
 (`[cloud] keychain_prefix` or `keychain_*` rename the services). The values are never logged or
-shown: the page says only "set (env)" / "set (Keychain)" / "missing". With an Access *bypass* policy
-on `/api/station/*` instead of a service token, leave the Access id and secret out: the bearer token
-is then the only gate. The service token is the station, never a person: on the hub it is never
+shown: the page says only "set (env)" / "set (Keychain)" / "missing". A station needs both: Cloudflare
+Access lets `/api/station/*` through only with a service token (no Bypass policy), and the hub then
+checks the bearer token. The service token is the station, never a person: on the hub it is never
 taken for an operator.
 
 ## The station page

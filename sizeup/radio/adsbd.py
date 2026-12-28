@@ -725,7 +725,7 @@ class Decoder:
             self.wedges = []
         if not s["sdr"]:
             self.stop("no dongle named for ADS-B")
-            self._set(now, "off", "no dongle named for ADS-B ([aircraft.receiver] sdr, or Settings > Radios)", **base)
+            self._set(now, "off", "no dongle named for ADS-B ([aircraft.receiver] sdr, or Settings > Platform > Stations > Receivers)", **base)
         elif s["problem"]:
             self.stop(s["problem"])
             self._set(now, "refused", s["problem"], **base)

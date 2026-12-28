@@ -2285,15 +2285,15 @@ window.LivePlayer = (() => {
   }
   function setLabel(n, text) { if (n.textContent !== text) n.textContent = text; }
   // A view's hover: what it holds; with Our calls in its filter, which channels those are (Main on) and where to change
-  // either (the view: ✎ on the Radio rail or Settings › Radios › Views; Main: Settings › Radios › Channels)
+  // either (the view: ✎ on the Radio rail or Settings › Radios › Views; Main: Settings › App › Radio › Channels)
   function viewTitle(v, head) {
     const f = v.filter || {}, parts = [];
     if (f.ours) parts.push(`Main: ${oursNames().join(", ") || "none"}`);
     for (const [k, w] of [["services", ""], ["systems", ""], ["units", "Units "]]) if ((f[k] || []).length) parts.push(w + f[k].join(", "));
     if ((f.sources || []).length) parts.push(`${f.sources.length} channel${f.sources.length === 1 ? "" : "s"}`);
     if (f.linked) parts.push("On an incident");
-    return [`${head}: ${parts.join(" · ") || "everything"}`, "Edit: ✎ on the Radio rail, or Settings › Radios › Views",
-            ...(f.ours ? ["Main: Settings › Radios › Channels"] : [])].join("\n");
+    return [`${head}: ${parts.join(" · ") || "everything"}`, "Edit: ✎ on the Radio rail, or Settings › App › Radio › Views",
+            ...(f.ours ? ["Main: Settings › App › Radio › Channels"] : [])].join("\n");
   }
   // Our calls as they are now: the sources with Main on, by their one name (radio-names.js when the page has it)
   function oursNames() {
@@ -2371,14 +2371,14 @@ window.LivePlayer = (() => {
       const edit = el("a", "btn sm quiet", "Edit");
       edit.href = "#settings/app/radio/views";
       edit.dataset.act = "edit-views";
-      edit.title = "Edit views (✎ on the Radio rail, or Settings › Radios › Views)";
+      edit.title = "Edit views (✎ on the Radio rail, or Settings › App › Radio › Views)";
       edit.setAttribute("aria-label", `Edit views (${v.name})`);
       links.push(edit);
       if ((v.filter || {}).ours) {
         const main = el("a", "btn sm quiet", "Main");
         main.href = "#settings/app/radio/channels";
         main.dataset.act = "edit-main";
-        main.title = "Which channels are Main: Settings › Radios › Channels";
+        main.title = "Which channels are Main: Settings › App › Radio › Channels";
         main.setAttribute("aria-label", "Which channels are Main");
         links.push(main);
       }

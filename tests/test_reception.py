@@ -545,7 +545,7 @@ def test_switching_the_lent_dongle_in_settings_ends_the_test_and_restores_its_jo
         assert app.assign["air"] == "HPN Tower" and app.set_by["air"] == "person" and app.reception.active is None, picked
         assert rt.recorder.source_on(0) is None and rt.probe is None and app.assign["v4"] == "FG1"
         h = app.reception.history[0]
-        assert (h["status"], h["why"], h["restored"]) == ("stopped", "SDR air was switched in Settings > Radios",
+        assert (h["status"], h["why"], h["restored"]) == ("stopped", "SDR air was switched in Settings > Platform > Stations > Receivers",
                                                           "HPN Tower restored")
         assert json.loads((claims.DIR / "air.json").read_text())["mode"] == "HPN Tower"
     # the test's system can't be given another dongle meanwhile (its calls are the test's), nor the lent dongle to ADS-B
@@ -1408,11 +1408,11 @@ def test_the_hub_logs_refused_attempts_and_how_each_test_ended(keys, access_hub)
     # ... a Stop from here answers before the dongle is back: its outcome arrives the same way, late or not restored
     late = json.loads(json.dumps(RX_REPORT))
     late["history"].insert(0, dict(late["history"][0], id="bbbbbbbbbbbb", status="stopped", restored_ok=False,
-                                   why="SDR 104 was switched in Settings > Radios",
+                                   why="SDR 104 was switched in Settings > Platform > Stations > Receivers",
                                    restored="HPN Tower NOT restored yet (in use by shortfinal (AM 118.575)): retrying"))
     st["reception"] = late
     assert call(h.url + "/api/station/state", "POST", {"at": 2, "status": st})[0] == 200
-    assert activity(h)[3] == (CASEY, "action", "Reception test stopped (SDR 104 was switched in Settings > Radios): MRRS 770 "
+    assert activity(h)[3] == (CASEY, "action", "Reception test stopped (SDR 104 was switched in Settings > Platform > Stations > Receivers): MRRS 770 "
                               "on SDR 104 · marginal · HPN Tower NOT restored yet (in use by shortfinal (AM 118.575)): "
                               "retrying", 0)
     late["history"][0].update(restored="HPN Tower restored (after 3 tries)", restored_ok=True)

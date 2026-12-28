@@ -749,7 +749,7 @@ class Alarms:
         with self.store.lock:
             self.store.db.execute("DELETE FROM alarms WHERE created_at < ?", (self.clock() - KEEP_S,))
 
-    # -- settings (Settings > System > Alarms; POST /api/cad/settings/alarms) -------------------------------
+    # -- settings (Settings > App > Console > Alerts > Emergency alarms; POST /api/cad/settings/alarms) -------------------------------
 
     def default_channels(self) -> list[str]:
         s = self.cad.s

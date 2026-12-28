@@ -20,7 +20,7 @@ copy (sizeup/attachments.py) all take that WAV.
                       presigned URLs: the hub reads the bytes and serves them itself, behind Cloudflare Access.
     FsAudioStore      the same on a local folder (tests, a dev hub; SIZEUP_AUDIO_DIR)
     DiskCache         a small LRU of recent clips on the task's disk, so live listening and replays don't go to S3
-    Retention         the days kept per channel / talkgroup (Settings > System > Audio retention), and the same as one
+    Retention         the days kept per channel / talkgroup (Settings > Platform > Storage > Audio retention), and the same as one
                       SQL expression for the prune
 
 from_env(): SIZEUP_AUDIO_BUCKET (S3), else SIZEUP_AUDIO_DIR (a folder), else None: the bytes stay in audio.sqlite as
@@ -64,7 +64,7 @@ class StoreError(OSError):
         self.missing, self.config = missing, config
 
 
-# -- the retention per channel / talkgroup (Settings > System > Audio retention; sizeup/cad/settings.py) --------------
+# -- the retention per channel / talkgroup (Settings > Platform > Storage > Audio retention; sizeup/cad/settings.py) --------------
 # The settings section's keys: "_default" (every clip without its own), a channel's label ("FG1", "South 2", "HPN
 # Tower") or "tg:<n>" (a P25 talkgroup, as in Settings > Radios; no leading zeros), each -> days. A talkgroup's own
 # beats its channel's name, which beats the default. Read at every prune, so a change applies to the clips already

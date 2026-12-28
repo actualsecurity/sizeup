@@ -1495,7 +1495,7 @@ class Supervisor:
         base = {"on": w["on"], "sdr": w["sdr"], "name": w["name"], "seq": w["seq"], "pid": self.pid,
                 "restarts": self.restarts, "workdir": r["workdir"]}
         if not w["on"]:
-            self._set(now, "off", "no dongle on Fire/EMS 15 (sizeup: Settings > Radios)", **base)
+            self._set(now, "off", "no dongle on Fire/EMS 15 (sizeup: Settings > Platform > Stations > Receivers)", **base)
         elif w["problem"]:
             self._set(now, "down", w["problem"], **base)
         elif r["problem"]:
@@ -2180,7 +2180,7 @@ class SystemSupervisor(Supervisor):
             self._set(now, "off", f"{label}: its reception test's time is up: stopped, its dongle let go", expired=True,
                       **base)
         elif not w["on"]:
-            self._set(now, "off", f"no dongle on {label} (sizeup: Settings > Radios)", **base)
+            self._set(now, "off", f"no dongle on {label} (sizeup: Settings > Platform > Stations > Receivers)", **base)
         elif w["problem"]:
             self._set(now, "down", w["problem"], **base)
         elif r["problem"]:
