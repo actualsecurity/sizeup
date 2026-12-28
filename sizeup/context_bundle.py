@@ -237,15 +237,15 @@ def _site(cad, label: str, lat, lon) -> dict:
         return {"addr_key": "", "bldg_key": "", "addr_street": "", "addr_how": "", "addr_label": ""}
 
 
-def _nearby(cad, key: dict, lat, lon, may: str) -> dict:
+def _nearby(cad, key: dict, lat, lon, may: str, address: str = "") -> dict:
     out = {}
-    pseudo = {"id": 0, "type": "", "bldg_key": key.get("bldg_key") or "", "lat": lat, "lon": lon}
+    pseudo = {"id": 0, "type": "", "bldg_key": key.get("bldg_key") or "", "address": address, "lat": lat, "lon": lon}
     pp = getattr(cad, "preplan", None)
     if pp is None:
         out["preplan"] = _empty([], "no pre-plan points here")
     else:
         pts = pp.for_incident(pseudo, may)[:CAP["preplan"]]
-        out["preplan"] = _empty([{k: p.get(k) for k in ("id", "kind", "label", "note", "lat", "lon", "addr_label", "nearby")}
+        out["preplan"] = _empty([{k: p.get(k) for k in ("id", "kind", "label", "note", "lat", "lon", "addr_label", "nearby", "at_address")}
                                  for p in pts], "no pre-plan points at this address")
     cams = getattr(cad, "cameras_near", None)
     if cams is None or lat is None:
@@ -335,15 +335,16 @@ def site_lines(cad, label: str, lat, lon, at: float, precision: str = "address",
     return out
 
 
-def _notes(cad, key: dict, lat, lon, may: str) -> dict:
+def _notes(cad, key: dict, lat, lon, may: str, address: str = "") -> dict:
     pm = getattr(cad, "premise", None)
     if pm is None:
         return _empty([], "no address notes here")
     if not key.get("bldg_key") and lat is None:
         return _empty([], "no address or point to match on")
-    notes = pm.for_incident({"id": 0, "type": "", "bldg_key": key.get("bldg_key") or "", "lat": lat, "lon": lon}, may)
+    notes = pm.for_incident({"id": 0, "type": "", "bldg_key": key.get("bldg_key") or "",
+                            "address": address, "lat": lat, "lon": lon}, may)
     return _empty([{k: n.get(k) for k in ("id", "label", "category", "priority", "text", "author_name", "updated_at",
-                                          "review_at", "expires_at", "nearby")} for n in notes[:CAP["notes"]]],
+                                          "review_at", "expires_at", "nearby", "at_address")} for n in notes[:CAP["notes"]]],
                   "no address notes here")
 
 
@@ -869,7 +870,7 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
         "place": {"point": ({"lat": lat, "lon": lon, "radius_m": e["radius_m"], "approx": not e["confirmed"],
                              "precision": e["precision"]} if placed else None),
                   "label": e["place"], "town": e["town"], "basis": e["basis"], "phrases": [], "alts": e["alts"] or [],
-                  "key": key, "nearby": _nearby(cad, key, lat, lon, may) if exact else {}, "site_unconfirmed": unsure,
+                  "key": key, "nearby": _nearby(cad, key, lat, lon, may, e["place"]) if exact else {}, "site_unconfirmed": unsure,
                   "corrected": _corrected(cad, e["id"]),
                   "empty": "" if placed else "town only" if e["precision"] == "town" else "location not heard"},
         "site_history": {
@@ -878,7 +879,7 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
                       if exact else _empty([], f"place too coarse or unsure ({e['precision']}) for a site")),
             "prealerts": _empty([dict(p) for p in prior[:CAP["site_prealerts"]]],
                                 "no earlier radio pre-alerts there (kept 90 days)" if exact else "no site"),
-            "notes": _notes(cad, key, lat, lon, may) if exact else _empty([], "no site"),
+            "notes": _notes(cad, key, lat, lon, may, e["place"]) if exact else _empty([], "no site"),
         },
         "now": {**_now(cad, lat if placed else None, lon if placed else None, False, now),
                 "aircraft": {"items": [], "empty": "not an airport pre-alert"}},

@@ -34,3 +34,8 @@ properties:
   lon: {type: [number, "null"]}
   heading: {type: [number, "null"], description: "The way a photo faces, degrees clockwise from true north."}
   note: {type: string}
+  at_address:
+    type: string
+    description: >
+      Present only when this is in the building but filed under another of its addresses: that address, to show with it.
+      `nearby` is then true.
