@@ -2206,6 +2206,7 @@ function noteText(e) {
   return m && tags.some((u) => u.toLowerCase() === m[1].toLowerCase()) ? m[2] : e.text;
 }
 async function deleteAudio(inc) {
+  if (!inc) return;
   const ref = inc.number || `event ${inc.id}`;
   if (!await UI.confirm(`Delete the radio audio of ${ref} for good? Transcripts stay.`, { ok: "Delete audio" })) return;
   try {
@@ -2236,7 +2237,6 @@ function renderRadio(inc) {
   const nr = items.filter((x) => x.kind === "radio").length, nn = items.length - nr;
   setText($("#d-radio-sum"), [nr ? `${nr} TX` : "", nn ? `${nn} note${nn === 1 ? "" : "s"}` : ""].filter(Boolean).join(" / "));
   show($("#d-radio-del"), !BOARD && canDo("platform") && rows.some((t) => t.has_audio));
-  $("#d-radio-del").onclick = () => deleteAudio(inc);
   $("#d-radio-all").href = `#radio?event=${encodeURIComponent(inc.number || inc.id)}` + (u ? `&unit=${encodeURIComponent(u)}` : "");
   const bar = $("#d-radio-units"), sig = JSON.stringify([all, u, all.map(talkSig)]);
   if (bar._sig !== sig) {
@@ -4765,6 +4765,7 @@ $("#d-close").addEventListener("click", () => {
   flash($("#c-error"));
   if (!f.hidden) $("#c-disp").focus();
 });
+$("#d-radio-del").addEventListener("click", () => deleteAudio(selected()));
 $("#d-reopen").addEventListener("click", () => { const inc = selected(); if (inc) reopenIncident(inc.id); });
 $("#q-closed-toggle").addEventListener("click", () => closedFold(!cad.closedOpen));
 $("#q-notice-toggle").addEventListener("click", () => noticeFold(!cad.noticesOpen));
