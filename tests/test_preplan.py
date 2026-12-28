@@ -100,6 +100,8 @@ def test_the_migration_is_idempotent_and_an_older_release_still_opens_the_databa
     from sizeup.cad import service
 
     class Before:
+        gen = 0                                  # (the state key's)
+
         def __init__(self, cad):
             pass
 
