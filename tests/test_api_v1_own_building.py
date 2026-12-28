@@ -212,7 +212,7 @@ def test_one_of_every_kind_is_found_by_a_call_and_by_a_look_up_by_range_and_by_n
         assert status == 200, out
     notices = getattr(cad, "notices", None)
     if notices is not None:
-        nid = cad.create({"type": "ALARM", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
+        nid = cad.create({"type": "NOTIF", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
                           "remarks": "Fire alarm offline until further notice", "operator": "Casey"})["id"]
         cad.addrs.catch_up()
         assert nid in notices.up()
@@ -241,7 +241,7 @@ def test_one_of_every_kind_is_found_by_a_call_and_by_a_look_up_by_range_and_by_n
 def test_the_notices_of_a_place_are_those_a_call_there_is_given(cad):
     pytest.importorskip("sizeup.cad.notices")
     assert "place_notices" not in looked(cad, 104)
-    cad.create({"type": "ALARM", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
+    cad.create({"type": "NOTIF", "address": "104 Example Ave", "lat": lat_of(104), "lon": LON,
                 "remarks": "Fire alarm offline until further notice", "operator": "Casey"})
     iid = call(cad, 104)
     got = looked(cad, 104)["place_notices"]
