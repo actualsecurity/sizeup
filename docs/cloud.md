@@ -1554,7 +1554,13 @@ wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"
   N streams announced, N never announced (silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
   `p25 live: a stream started N s late: <reason> (N s); wanted for N s`, a line per reason a minute at most: a quiet start; a
   faint one (speech under the announce level); the tap gave it late; the lane refused it first; its audio came late; its
-  first POST was slow or failed. trunk-recorder logs
+  first POST was slow or failed. One the lane refused and never took: `p25 live: a transmission of N s never went live:
+  <reason>; a phones' key; N up; over N s later` (how long the lane went on refusing after it; FM and airband: `<label>: live
+  wanted, no stream: ...` with the same). The lane itself: `live lane: slow uplink: a POST took N s (N KB of audio), N streams
+  up; phones' streams held off for N s`, `live lane: slow uplink over after N s: ...`, `live lane: a stream let in never went
+  live: ...`. The hourly line has the live delay (`first sound N s after the key-up, slowest N s`: the first chunk with the
+  lane, typical and slowest) and ends with the lane's refusals by reason, chunks dropped late, slow POSTs and the longest.
+  trunk-recorder logs
   `sizeup live: last hour: ...` (sent, dropped, ended encrypted). **Health:** Settings > Station > Stations, Live column
   (streams now; sent, failed, refused on hover). The station state `live_audio` carries the P25 counts.
 - **A quiet start** (#1494). At most 1 s is held before a stream is announced. When the station had the transmission from its

@@ -798,13 +798,23 @@ class LiveAudio:
         if p is not None and p[0] == start:
             del self._pend[label]
             self._say(label, "late", f"live started {max(0.0, at - start):.1f} s late: {MISS_WHY[p[1]]}"
-                      + (f" ({p[2]})" if p[2] else ""))
+                      + (f" ({d})" if (d := self._detail(p[2])) else ""))
 
     def _flush_miss(self, label: str) -> None:
         p = self._pend.pop(label, None)
         if p is not None:
             _start, key, detail = p
+            detail = self._detail(detail)
             self._say(label, key, f"live wanted, no stream: {MISS_WHY[key]}" + (f" ({detail})" if detail else ""))
+
+    def _detail(self, d) -> str:
+        """A miss's detail; the lane's refusal (LiveLane.last_refused) as it tells it now (#1494)."""
+        if not isinstance(d, tuple):
+            return d
+        try:
+            return self.sink.refusal_text(d)
+        except Exception:  # noqa: BLE001 - (no lane any more)
+            return str(d[0])
 
     def _say(self, label: str, key: str, text: str) -> None:
         """Counted under key; one line per channel and key every MISS_LOG_S, the rest counted into the next."""
@@ -954,7 +964,7 @@ class LiveAudio:
                     return
                 self._announce(st)
                 if st.refused:
-                    self._missed(label, st.start, "refused", st.why or "?")
+                    self._missed(label, st.start, "refused", getattr(self.sink, "last_refused", None) or st.why or "?")
                     c.was_open = True
                     return
                 if self._pend:

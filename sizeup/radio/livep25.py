@@ -108,7 +108,10 @@ audio) is said with the reason that has the most of it (LATE_WHY) and how long i
     p25 live: a stream started 3.4 s late: the tap gave it late (3.2 s); wanted for 0 s
 
 one line per reason every LATE_LOG_S (seconds and reasons only); all are in the hourly line. The first POST's part is the
-lane's to tell (LiveLane.on_first_post).
+lane's to tell (LiveLane.on_first_post). One the lane refused and never took is said when it is over, the same way (FM's and
+airband's: LiveAudio's "live wanted, no stream"), and the hourly line ends with the lane's own numbers (LiveLane.hour):
+
+    p25 live: a transmission of 4.2 s never went live: a slow uplink: new streams paused; a phones' key; 0 up; over 0.6 s later
 
 The level (#1495): each part's clip (App._keep_p25; never a whole call's: its WAV has been through ffmpeg's loudnorm, the tap's
 audio has not) teaches its talkgroup's gain (learn, in LiveAudio's GainBook under "p25:<system>:<tg>"), and a sample of the
@@ -127,6 +130,7 @@ import socket
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -180,6 +184,7 @@ LEARN_S = 0.5                   # a clip with less speech than this teaches noth
 # far under the speech that followed (the clip has one gain: a talker too faint for VOICE_DBFS is speech in it)
 QUIET_UNDER_DB = 20.0
 LATE_S = 1.5                    # a stream whose first audio goes this late is said, with why (LATE_WHY)
+DELAYS_MAX = 2000               # the hourly line's live delay: at most this many streams of the hour (the newest)
 LATE_LOG_S = 60.0               # ... at most a line this often per reason, the rest counted into the next
 LATE_WHY = {"quiet": "a quiet start", "faint": "a faint start, under the announce level", "tap": "the tap gave it late",
             "refused": "the lane refused it first", "arrived": "its audio came late", "post": "its first POST was slow or failed"}
@@ -264,8 +269,8 @@ class P25Voice(Voice):
         measured      what the clip would set for the speech so far (speech(), the clip's measure, and the talkgroup's
                       offset_db), worth more with every block of it: off by about sqrt(LEVEL_VAR / n) dB after n
 
-    prime() measures the audio held before the stream was announced, so its first sample has a measured gain. From
-    there the gain follows the mix: for the first EARLY_S of speech up at EARLY_DB_S and down at DOWN_DB_S at most (too loud
+    prime() measures the audio held anyway until the stream was announced (nothing waits for it), so its first sample
+    has a measured gain. From there the gain follows the mix: for the first EARLY_S of speech up at EARLY_DB_S and down at DOWN_DB_S at most (too loud
     is what clips), then DRIFT_DB_S (1 dB/s)."""
 
     def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
@@ -280,8 +285,12 @@ class P25Voice(Voice):
     def prime(self, x: np.ndarray) -> None:
         """The stream's first samples (float), measured before any of them is played."""
         self._ahead = n = len(x) // BLOCK
-        for e in np.sqrt((x[:n * BLOCK].reshape(n, BLOCK) ** 2).mean(axis=1)):
-            self._count(float(e))
+        if n:                                   # (_count, all at once: the first chunk waits for this)
+            e2 = (x[:n * BLOCK].reshape(n, BLOCK) ** 2).mean(axis=1)
+            i = np.clip(((20 * np.log10(np.sqrt(e2) + 1e-12) - LEVEL_LO) * 2).astype(int), 0, LEVEL_BINS - 1)
+            self._n += np.bincount(i, minlength=LEVEL_BINS)
+            self._e2 += np.bincount(i, e2, LEVEL_BINS)
+            self._blocks += n
         self._aim = self.gain_db = self._mix()
         self._g0 = self._g1 = 10 ** (self.gain_db / 20)
 
@@ -372,6 +381,8 @@ class _St:
     first: int | None = None        # (a late start's reasons) its first datagram's offset
     no_at: int | None = None        # ... where the lane first refused or cut it, and the lane's reason
     no_why: str = ""
+    no: tuple | None = None         # ... as the lane keeps it (LiveLane.last_refused)
+    live: bool = False              # the lane took audio of it
 
 
 class LiveP25:
@@ -420,6 +431,8 @@ class LiveP25:
                      "replaced": 0, "stopped": 0}
         self.outcomes = {"clip": 0, "lost": 0, "dropped": 0, "cut": 0}    # (cut: the lane's own end, not ours)
         self.late = dict.fromkeys(LATE_WHY, 0)
+        self._delays: deque = deque(maxlen=DELAYS_MAX)     # this hour's streams: first audio with the lane, s after key-up
+        self.never_live = 0                     # wanted, with voice, and never taken by the lane
         self.encode_s = 0.0
 
     # -- the wanted file ---------------------------------------------------------------------------------------------
@@ -751,7 +764,8 @@ class LiveP25:
         st.phones = self._is_phones(st.key)
         if self.sink is None or not self.sink.admit(meta):
             st.refused, st.tried = True, self.mono()
-            self._refused(st, str(getattr(self.sink, "last_refusal", "") or "no hub link"))
+            self._refused(st, str(getattr(self.sink, "last_refusal", "") or "no hub link"),
+                          getattr(self.sink, "last_refused", None))
             st.again = st.again or st.phones or bool(getattr(self.sink, "blames_phones", lambda: False)())
             self.counts["refused"] += 1
             return
@@ -776,11 +790,22 @@ class LiveP25:
 
     # -- why a stream starts late (#1494) --------------------------------------------------------------------------------
 
-    @staticmethod
-    def _refused(st: _St, why: str) -> None:
+    def _refused(self, st: _St, why: str, no: tuple | None = None) -> None:
         st.whole = False
         if st.no_at is None:
             st.no_at, st.no_why = st.next, why
+            st.no = no
+
+    def _never_live(self, st: _St, samples: int = 0) -> None:
+        """Over, wanted and with voice, and the lane never took any of it: said with the lane's reason (as _say_late)."""
+        if st.no_at is None or st.live:
+            return
+        try:
+            why = self.sink.refusal_text(st.no) if st.no is not None else st.no_why
+        except Exception:  # noqa: BLE001 - (no lane any more)
+            why = st.no_why
+        self.never_live += 1
+        self._say_once("never", f"a transmission of {max(samples, st.next) / st.start.rate:.1f} s never went live: {why}")
 
     def _started(self, st: _St, offset: int, quiet: bool) -> None:
         """Its first audio (from `offset`) is with the lane: how late in its own audio or by the clock, and what each
@@ -790,6 +815,7 @@ class LiveP25:
         said = st.next if st.no_at is None else st.no_at
         parts = {"tap": (st.first or 0) / rate, "quiet" if quiet else "faint": (said - (st.first or 0)) / rate,
                  "refused": (st.next - said) / rate, "arrived": lag}
+        self._delays.append(now - st.t_start)
         late = max(offset / rate, now - st.t_start)
         since = self._since.get((st.start.system, st.start.tg))
         wanted = None if since is None else self.mono() - since
@@ -815,15 +841,17 @@ class LiveP25:
         """Seconds and the reason only (no talkgroup, no radio ID): one line per reason every LATE_LOG_S."""
         why = max(parts, key=parts.get)
         self.late[why] += 1
-        now, m = self.mono(), self._late_log.get(why)
+        self._say_once(why, f"a stream started {late:.1f} s late: {LATE_WHY[why]} ({parts[why]:.1f} s"
+                       + (f": {detail}" if detail and why in ("refused", "post") else "") + ")"
+                       + ("" if wanted is None else f"; wanted for {wanted:.0f} s"))
+
+    def _say_once(self, key: str, text: str) -> None:
+        now, m = self.mono(), self._late_log.get(key)
         if m is not None and now - m[0] < LATE_LOG_S:
             m[1] += 1
             return
-        more, self._late_log[why] = m[1] if m is not None else 0, [now, 0]
-        self.log(f"p25 live: a stream started {late:.1f} s late: {LATE_WHY[why]} ({parts[why]:.1f} s"
-                 + (f": {detail}" if detail and why in ("refused", "post") else "") + ")"
-                 + ("" if wanted is None else f"; wanted for {wanted:.0f} s")
-                 + (f" (+{more} more since the last line)" if more else ""))
+        more, self._late_log[key] = m[1] if m is not None else 0, [now, 0]
+        self.log(f"p25 live: {text}" + (f" (+{more} more since the last line)" if more else ""))
 
     def _send(self, st: _St, offset: int, pcm: np.ndarray) -> None:
         rate = st.start.rate
@@ -849,11 +877,12 @@ class LiveP25:
                 return
             if st.sid in self._ab:
                 self.ab.add(st.sid, doc["t0"], data, st.codec)
-            st.phones = phones
+            st.phones, st.live = phones, True
             self.counts["chunks"] += 1
 
     def _end(self, st: _St, e: trlive.End) -> None:
         del self._streams[e.id]
+        self._never_live(st, e.samples)
         if st.skip or st.done:
             return
         if not st.announced:
@@ -913,6 +942,7 @@ class LiveP25:
 
     def _let_go(self, st: _St, reason: str) -> None:
         """A stream no datagram will finish: ended lost if it was streaming, else counted."""
+        self._never_live(st)
         if st.announced and not st.refused and not st.done:
             self._lane_end(st, "lost", reason)
         elif not st.announced and not st.skip and not st.refused:
@@ -983,27 +1013,32 @@ class LiveP25:
 
     def _totals(self) -> dict:
         return {**self.counts, **{f"end_{k}": v for k, v in self.ends.items()},
-                **{f"late_{k}": v for k, v in self.late.items()}}
+                **{f"late_{k}": v for k, v in self.late.items()}, "never_live": self.never_live}
 
     def report(self) -> None:
         """The hourly line: counts only (no talkgroup, no radio ID); nothing in an hour with no datagram."""
         now, was = self._totals(), self._reported
         self._reported = now
         d = {k: now[k] - was.get(k, 0) for k in now}
-        if not d["datagrams"]:
+        lane = getattr(self.sink, "hour", lambda: "")()          # (every kind's, FM's and airband's too)
+        if not d["datagrams"] and not lane:
             return
+        with self._lock:
+            delays, self._delays = sorted(self._delays), deque(maxlen=DELAYS_MAX)
         ends = ", ".join(f"{d[f'end_{k}']} {k}" for k in self.ends if d[f"end_{k}"]) or "none"
         late = ", ".join(f"{d[f'late_{k}']} {v}" for k, v in LATE_WHY.items() if d[f"late_{k}"])
         self.log(f"p25 live: last hour: {d['datagrams']} datagrams ({d['bad']} bad), {d['announced']} streams "
                  f"announced, {d['never_announced']} never announced (silent), {d['refused']} refused; ended: {ends}"
-                 + (f"; started over {LATE_S:g} s late: {late}" if late else ""))
+                 + (f"; started over {LATE_S:g} s late: {late}" if late else "")
+                 + (f"; first sound {delays[len(delays) // 2]:.2f} s after the key-up, slowest {delays[-1]:.2f} s" if delays else "")
+                 + (f"; {d['never_live']} never live" if d["never_live"] else "") + (f"; the lane: {lane}" if lane else ""))
 
     def stats(self) -> dict:
         with self._lock:
             open_ = sum(1 for s in self._streams.values() if s.announced and not s.refused and not s.done)
             held = len(self._closed)
         return {**self.counts, "ends": dict(self.ends), "outcomes": dict(self.outcomes), "streams": open_,
-                "late": dict(self.late),
+                "late": dict(self.late), "never_live": self.never_live,
                 "closed_held": held, "encode_ms": round(self.encode_s * 1000, 1),
                 "systems": sorted(self.by_key), "want": self._written[0] if self._written else {}}
 

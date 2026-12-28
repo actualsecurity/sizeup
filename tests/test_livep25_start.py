@@ -327,6 +327,147 @@ def test_a_first_post_that_hangs_loses_the_streams_start_and_says_so(run_dir):  
     assert first["seq"] == head["first"] > 2 and first["t0"] - head["start"] > 1.0 and "quiet_s" not in head
 
 
+# -- what the lane refused or dropped -------------------------------------------------------------------------------------
+
+class Uplink:
+    """The hub's side of a POST: each takes the next of `took` s (0.1 after them); over 2 s it hangs and fails."""
+
+    def __init__(self, mono, took=()):
+        self.mono, self.took = mono, list(took)
+
+    def request(self, *a, **kw):
+        t = self.took.pop(0) if self.took else 0.1
+        self.mono.t += min(t, 2.0)
+        if t > 2.0:
+            raise TimeoutError
+        return {"ok": True}
+
+
+def lane_rig(run_dir, phone=(), console=()):
+    rx, ln, w, mono, wall = rig(run_dir)
+    w.set([*phone, *console], 60.0, phone=phone)
+    said = []
+    rx.log = ln.log = said.append
+    wall.t = T0_MS / 1000 + 0.4
+    return rx, ln, w, mono, said
+
+
+K102 = sourcekeys.p25(COUNTY, 102)
+
+
+@pytest.mark.parametrize("phone", [True, False], ids=["phones", "console"])
+def test_a_stream_refused_for_a_moment_is_off_for_all_of_it_and_says_so(run_dir, phone):  # noqa: F811
+    """As it is now: one POST over 1 s, a key-up in that moment refused, the pause over 0.6 s later, and nothing more of the
+    transmission asked for (a phones' key; a console's too). The log says the reason and how short the pause was."""
+    rx, ln, w, mono, said = lane_rig(run_dir, **{"phone" if phone else "console": [KEY, K102]})
+    up = Uplink(mono, [1.2])
+    feed(rx, [d_start(sid=A_HI | 5, k=5, tg=102), *blocks(A_HI | 5, talk(0.6))])
+    ln.send_once(up)
+    assert len(said) == 1 and said[0].startswith("live lane: slow uplink: a POST took 1.2 s (")
+    assert said[0].endswith(" KB of audio), 1 stream up")
+    x = blocks(S, talk(4.0))
+    feed(rx, [d_start(), *x[:4]])                                       # refused, with voice
+    feed(rx, [d_audio(A_HI | 5, 4800, talk(0.2))])
+    mono.t += 0.5
+    ln.send_once(up)                                                    # quick again: the pause is over
+    for d in x[4:]:
+        mono.t += 0.18
+        feed(rx, [d])
+    assert SID not in ln._streams and rx.counts["refused"] == 1         # ... and it was never offered again
+    feed(rx, [d_end(S, 32000)])
+    key = "a phones' key" if phone else "a console's key"
+    assert said[1:] == ["live lane: slow uplink over after 1.8 s: 1 slow or failed POSTs, the longest 1.2 s; 1 refused, 0 cut",
+                        "p25 live: a transmission of 4.0 s never went live: a slow uplink: new streams paused; "
+                        f"{key}; 1 up; over 0.6 s later"]
+    for m in said:
+        assert STEM not in m and "101" not in m and "Fire" not in m
+    rx.report()
+    assert said[-1].endswith("; first sound 0.40 s after the key-up, slowest 0.40 s; 1 never live; the lane: refused 1 "
+                             "(1 a slow uplink), 0 chunks dropped late, 0 let in and never live, 1 POSTs over 1 s, the longest 1.2 s")
+    said.clear()
+    rx.report()
+    assert said == []                                                   # (an hour of nothing)
+
+
+def test_a_spell_that_holds_the_phones_off_says_for_how_long_and_is_rate_limited(run_dir):  # noqa: F811
+    from sizeup.cloud import livelane
+    rx, ln, w, mono, said = lane_rig(run_dir, phone=[KEY], console=[K102])
+    up = Uplink(mono, [3.0])
+    feed(rx, [d_start(sid=A_HI | 5, k=5, tg=102), *blocks(A_HI | 5, talk(0.6))])
+    ln.send_once(up)
+    assert "a POST failed after 2.0 s" in said[0] and said[0].endswith("; phones' streams held off for 10 s")
+    feed(rx, [d_audio(A_HI | 5, 4800, talk(0.2))])
+    ln.send_once(up)
+    feed(rx, [d_start(), *blocks(S, talk(1.0)), d_end(S, 8000)])
+    assert said[1].endswith("phones' streams held off; a phones' key; 1 up; still so 0.0 s later") and len(said) == 2
+    mono.t += 10.5
+    ln.send_once(up)
+    assert len(said) == 3 and "slow uplink over after 12." in said[2] and "1 refused, 0 cut" in said[2]
+    at = 6400
+    for _ in range(20):                                                 # a bad evening: SAY_BURST of a kind, the rest counted
+        w.set([K102], 60.0)
+        up.took = [1.5]
+        for quick in range(2):
+            feed(rx, [d_audio(A_HI | 5, at, talk(0.1))])
+            at += 800
+            ln.send_once(up)
+            mono.t += 2.5
+    assert sum("slow uplink: a POST" in m for m in said) == livelane.SAY_BURST
+    assert ln._said["slow"][2] == 21 - livelane.SAY_BURST == 17
+    mono.t += livelane.SAY_WINDOW_S
+    ln._notes.append(("slow", "x"))
+    ln._flush()
+    assert said[-1] == f"live lane: x (+{21 - livelane.SAY_BURST} not said)"
+
+
+def test_a_stream_let_in_whose_chunks_all_went_too_old_is_said(run_dir):  # noqa: F811
+    rx, ln, w, mono, said = lane_rig(run_dir, phone=[KEY])
+    ln.events_wait = lambda: 5.0                                        # an event waits in the outbox: live holds
+    feed(rx, [d_start(), *blocks(S, talk(0.7)), d_end(S, 5600)])
+    mono.t += 2.5
+    assert not ln.send_once(Uplink(mono))
+    ln.events_wait = lambda: 0.0
+    assert ln.send_once(Uplink(mono))                                   # its end alone goes
+    [m] = said
+    assert m == "live lane: a stream let in never went live: its chunks were all dropped (4 too old); a phones' key; 0 streams up"
+    assert "4 chunks dropped late, 1 let in and never live" in ln.hour() and ln.hour() == ""
+
+
+def test_an_fm_streams_refusal_is_said_with_how_long_it_held(run_dir):  # noqa: F811
+    from sizeup.radio.liveaudio import LiveAudio
+    rx, ln, w, mono, said = lane_rig(run_dir, phone=["fm:FG1"])
+    fm = LiveAudio(lambda _l: "traffic", lambda _l: True, clock=mono, log=said.append)
+    fm.sink, fm.wanted = ln, w.wants
+    ln._slow, ln._inflight = True, mono.t
+    assert not ln.admit({"sid": "FG1-1", "kind": "fm", "key": "fm:FG1"})
+    fm._missed("FG1", 1.0, "refused", ln.last_refused)
+    mono.t += 0.7
+    ln._slow, ln._inflight = False, None
+    ln._look_slow()
+    mono.t += 3.0
+    fm._flush_miss("FG1")
+    assert said == ["FG1: live wanted, no stream: the lane refused it (a slow uplink: new streams paused; a phones' key; 0 up; "
+                    "over 0.7 s later)"]
+
+
+def test_the_first_sound_goes_with_the_datagram_that_makes_016_s_of_voice(run_dir):  # noqa: F811
+    """Nothing waits for the gain, a level or a reason: the first chunk is with the lane in the very datagram that brings the
+    voice to ANNOUNCE_S, as before, and all that was held goes with it."""
+    for lead in (0.0, 0.5, 2.0):
+        x = np.concatenate([quiet(lead), talk(1.5)])
+        rx, ln, *_ = rig(run_dir, want=[KEY])
+        feed(rx, [d_start()])
+        voice = 0
+        for i, d in enumerate(blocks(S, x)):
+            voice += livep25.voiced(x[i * 1440:(i + 1) * 1440])
+            feed(rx, [d])
+            got = sent(ln, SID)
+            assert bool(got) == (voice >= livep25.ANNOUNCE_S * 8000), (lead, i)
+            if got:
+                break
+        assert got[-1]["t0"] == round(T0_MS / 1000 + i * 0.18, 3)       # (up to this datagram's own audio)
+
+
 # -- the level ------------------------------------------------------------------------------------------------------------
 
 def level(rx, ln, n: int, x: np.ndarray) -> tuple[float, float]:
@@ -387,6 +528,12 @@ def test_the_gain_is_the_streams_however_it_is_cut_and_slow_after_the_first_seco
 
 
 def test_steady_sound_with_no_floor_is_measured_and_silence_keeps_the_seed():
+    x = talk(1.0) / 32768.0
+    a, b = P25Voice(10.0), P25Voice(10.0)
+    a.prime(x)                                                          # (all at once: as block by block)
+    for i in range(0, 8000, 160):
+        b._count(float(np.sqrt(np.mean(x[i:i + 160] ** 2))))
+    assert np.array_equal(a._n, b._n) and np.allclose(a._e2, b._e2, rtol=1e-12) and a._blocks == b._blocks
     v = P25Voice(10.0, 0.0, 5.0)                                        # (seed: 20 dB)
     v.prime(0.1 * np.sin(2 * np.pi * 700 * np.arange(8000) / 8000))     # an alert tone at -23 dBFS
     assert 6.0 < v.gain_db < 9.0

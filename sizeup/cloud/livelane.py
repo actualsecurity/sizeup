@@ -46,6 +46,11 @@ every PHONE_RAMP_S, so an uplink that carries few of them loses little finding o
 the phones' streams only meet the pause, as any stream. A console's stream that finds new streams paused takes the
 lowest phones' one's place.
 
+What a refusal or a drop cost is only logged (#1494), the rules above unchanged by it: a wanted transmission that never went
+live (the capture's line, with refusal_text: the reason, a console's or a phones' key, how long the lane went on refusing,
+streams up), a stream whose chunks were all gone before a POST took one, each slow spell as it starts and ends (_look_slow),
+and the hour's numbers (hour(), in the P25 receiver's hourly line). At most SAY_BURST lines of a kind per SAY_WINDOW_S.
+
 The uplink at the cap (measured, tests/test_livelane_tiers.py): 8 streams of 16-bit PCM are ~180 KB/s (~1.45 Mbit/s)
 in the POSTs' JSON with base64, ~45 KB a POST; the worst POST (every queue full after a 2 s stall) ~350 KB, built in
 ~2 ms. Mu-law, for a hub without live_pcm16, is half that. SLOW_POST_S and POST_TIMEOUT_S hold at 8:
@@ -93,6 +98,7 @@ PHONE_HOLD_S, PHONE_RAMP_S = 10.0, 3.0      # phones' streams all off this long;
 STRICT_POST_S, SLOW_AGAIN_S = 3.0, 10.0     # a POST over the one, or a second slow one within the other: all of them
 DRAINED_POST_S = 2 * POST_EVERY_S           # after one slow POST: one under this, the backlog is gone
 WANT_LOG_WINDOW_S, WANT_LOG_BURST = 60.0, 6    # LiveWant's log lines: at most this many of a kind a minute
+SAY_WINDOW_S, SAY_BURST = 600.0, 4      # the lane's own lines, of a kind; the rest counted into the next
 WANT_LOG_KEYS = 12              # ... and the first this many channels of a change
 
 
@@ -239,6 +245,8 @@ class _S:
     silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
     closed_at: float | None = None  # (#1036) when a POST the hub answered carried its closed: true (None: not yet)
     posted: bool = False            # a POST that carried its first chunks is over (on_first_post)
+    took: bool = False              # ... and one with chunks of it was answered
+    gone: dict = field(default_factory=dict)     # its chunks dropped before a POST took them, by why
     gap: bool = False               # a queued chunk was discarded (cut, late, overflow): it is never marked closed
 
 
@@ -273,6 +281,15 @@ class LiveLane:
         # chunks are gone (never sent again), so the hub has it from the next POST on
         self.on_first_post: Callable[[str, float, float, float | None, bool], None] | None = None
         self._post_end: float | None = None
+        # what admit() last refused, for refusal_text(): (the reason, a phones' key (None: not wanted), streams up, when)
+        self.last_refused: tuple[str, bool | None, int, float] | None = None
+        self._shut: dict[bool, list] = {False: [False, 0.0], True: [False, 0.0]}    # a phones' key -> [new streams refused
+        #                                                               for a slow uplink now, since when it is so]
+        self._spell: dict | None = None           # the slow spell now: {at, posts, longest, refused, cut}
+        self._tally: dict = {"refused": {}, "slow": 0, "longest": 0.0, "never": 0}      # since hour() was last asked
+        self._late_said = 0
+        self._notes: list[tuple[str, str]] = []   # lines made under the lock, said outside it (_flush)
+        self._said: dict[str, list] = {}          # kind -> [window start, lines, not said]
         self.last_refusal = ""          # why admit() last said no (the capture's "live wanted, no stream" line)
 
     # -- the capture side (reader threads) -----------------------------------------------------------------------------
@@ -328,9 +345,11 @@ class LiveLane:
         """(lock held) The lane takes this stream's place: it ends `lost`, its queued chunks go."""
         self._note_cut(s.meta.get("sid"), s)
         s.cut, s.end, s.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
-        self._discard(s, len(s.q))
+        self._drop(s, "cut", len(s.q))
         s.q.clear()
         self.counts["cut"] += 1
+        if self._spell is not None:
+            self._spell["cut"] += 1
 
     def _easing(self) -> bool:
         """After one slow POST: no new phones' stream. It runs out SLOW_AGAIN_S after the last slow POST (a link whose
@@ -394,7 +413,7 @@ class LiveLane:
             if self._holds_slot(s):
                 self._cut(s)
             elif s.q or (s.end is None and s.closed_at is None):    # (ended or closed, its audio not all gone yet)
-                self._discard(s, len(s.q))
+                self._drop(s, "cut", len(s.q))
                 s.q.clear()
                 s.end, s.end_at = {"outcome": "lost", "clips": []}, self.clock()
 
@@ -424,6 +443,7 @@ class LiveLane:
         self.last_refusal = ""
         if not self.on():
             self.last_refusal = self.why_off() or "off"
+            self._refuse(meta, "the lane off")
             return False
         tier = TIERS.get(meta.get("kind"), 0)
         with self._lock:
@@ -431,6 +451,7 @@ class LiveLane:
             if not mine[0]:
                 self.counts["refused_unwanted"] += 1
                 self.last_refusal = "its key is not wanted now"
+                self._refuse(meta, "not wanted")
                 return False
             if (self._slow or self._mild) and self._inflight is None and not self._will_post():
                 self._slow = self._mild = False     # (nothing left to post: no quick POST would ever come to lift them)
@@ -440,16 +461,19 @@ class LiveLane:
                 if mine[0] < NORMAL or not self._cut_lowest_phones():
                     self.counts["refused_paused"] += 1
                     self.last_refusal = "a slow uplink: new streams paused"
+                    self._refuse(meta, "a slow uplink")
                     return False
             active = [s for s in self._streams.values() if self._holds_slot(s)]
             if mine[0] < NORMAL and self._easing():
                 self.counts["refused_paused"] += 1
                 self.last_refusal = "a slow uplink: phones' streams held off"
+                self._refuse(meta, "phones held off")
                 return False
             if mine[0] < NORMAL and sum(self._is_phones(s.meta) for s in active) >= self._phones_slots():
                 if self._phones_slots() < MAX_STREAMS:
                     self.counts["refused_paused"] += 1
                     self.last_refusal = "a slow uplink: phones' streams held off"
+                    self._refuse(meta, "phones held off")
                     return False
             if len(active) >= MAX_STREAMS:
                 ranked = [(self._rank(s.meta, s.tier), -s.since, s) for s in active]
@@ -457,6 +481,7 @@ class LiveLane:
                 if not lower:
                     self.counts["refused_cap"] += 1
                     self.last_refusal = f"the stream cap: {len(active)} streams up"
+                    self._refuse(meta, "the cap")
                     return False
                 self._cut(min(lower, key=lambda x: x[:2])[2])            # the lowest rank, its newest
             self._streams[meta["sid"]] = _S(dict(meta), tier, self.clock())
@@ -473,6 +498,12 @@ class LiveLane:
         if s.meta.pop("closed", None) is not None and s.end is None:
             s.end, s.end_at = {"outcome": "lost", "clips": []}, self.clock()
 
+    def _drop(self, s: _S, why: str, n: int) -> None:
+        """(lock held) _discard, and why, for a stream none of whose audio ever goes (_never_took)."""
+        if n > 0:
+            s.gone[why] = s.gone.get(why, 0) + n
+        self._discard(s, n)
+
     def chunk(self, sid: str, doc: dict) -> bool:
         """One chunk. False: the stream isn't the lane's (cut, ended, never admitted): stop encoding it."""
         with self._lock:
@@ -481,7 +512,7 @@ class LiveLane:
                 return False
             if len(s.q) == s.q.maxlen:
                 self.counts["overflow"] += 1
-                self._discard(s, 1)
+                self._drop(s, "over the queue", 1)
             s.q.append((self.clock(), doc))
         self._wake.set()
         return True
@@ -537,6 +568,7 @@ class LiveLane:
             with self._lock:
                 work = bool(self._streams)
             if not work:
+                self._look_slow()
                 self._wake.wait(1.0)
                 self._wake.clear()
                 continue
@@ -555,8 +587,9 @@ class LiveLane:
                 while s.q and now - s.q[0][0] > CHUNK_MAX_AGE_S:
                     s.q.popleft()
                     self.counts["late"] += 1
-                    self._discard(s, 1)
+                    self._drop(s, "too old", 1)
                 if s.end is not None and now - s.end_at > END_KEEP_S:
+                    self._never_took(s)
                     del self._streams[sid]
             self._look_for_console()
             if self._phones_from is not None and now < self._phones_from:
@@ -609,6 +642,12 @@ class LiveLane:
             with self._lock:
                 self._streams.clear()
             return False
+        try:
+            return self._send_once(client, now)
+        finally:
+            self._look_slow()
+
+    def _send_once(self, client, now: float) -> bool:
         body, ends = self._body(now)
         if body is None:
             return False
@@ -622,7 +661,7 @@ class LiveLane:
             self._inflight = None
             self._idle.set()
             self._slow = took > SLOW_POST_S
-            self._first_posts(body, began, False)
+            self._after_post(body, began, False)
             if getattr(e, "status", None) != 404:
                 with self._lock:
                     self._posted(took, True)
@@ -636,7 +675,7 @@ class LiveLane:
         self._inflight = None
         self._idle.set()
         self._slow = took > SLOW_POST_S
-        self._first_posts(body, began, True)
+        self._after_post(body, began, True)
         with self._lock:
             self._posted(took, False)
         self.last_post_s = took
@@ -647,6 +686,7 @@ class LiveLane:
             for sid in ends:
                 s = self._streams.get(sid)
                 if s is not None and s.end is not None:
+                    self._never_took(s)
                     del self._streams[sid]
             for doc in body["streams"]:
                 s = self._streams.get(doc["sid"])
@@ -658,13 +698,30 @@ class LiveLane:
             self.on_answer(r)
         return True
 
-    def _first_posts(self, body: dict, began: float, answered: bool) -> None:
-        """A POST is over: on_first_post for each stream whose first chunks it carried (outside the lock)."""
+    def _after_post(self, body: dict, began: float, answered: bool) -> None:
+        """A POST is over: what it says of the uplink (a slow spell), what each stream had of it, and on_first_post for each
+        stream whose first chunks it carried (outside the lock)."""
         now, before, first = self.clock(), self._post_end, []
-        self._post_end = now
+        self._post_end, took = now, now - began
         with self._lock:
+            self._tally["longest"] = max(self._tally["longest"], took)
+            if not answered or took > SLOW_POST_S:
+                self._tally["slow"] += took > SLOW_POST_S
+                sp = self._spell
+                if sp is None:
+                    kb = sum(len(c["data"]) for s in body["streams"] for c in s["chunks"]) / 1024
+                    self._spell = sp = {"at": began, "posts": 0, "longest": 0.0, "refused": 0, "cut": 0, "say":
+                                        f"a POST {'took' if answered else 'failed after'} {took:.1f} s ({kb:.0f} KB of audio), "
+                                        f"{self._up()} up"}
+                sp["posts"] += 1
+                sp["longest"] = max(sp["longest"], took)
             for doc in body["streams"]:
                 s = self._streams.get(doc["sid"])
+                if s is not None and doc["chunks"]:
+                    if answered:
+                        s.took = True
+                    else:
+                        s.gone["in a failed POST"] = s.gone.get("in a failed POST", 0) + len(doc["chunks"])
                 if s is not None and doc["chunks"] and not s.posted:
                     s.posted = True
                     first.append((doc["sid"], now - s.since))
@@ -674,6 +731,105 @@ class LiveLane:
                 hook(sid, waited, now - began, None if before is None else began - before, answered)
             except Exception:  # noqa: BLE001 - a log line is never in the way
                 pass
+
+    # -- what it cost, for the log only (#1494) ---------------------------------------------------------------------------
+
+    def _up(self) -> str:
+        n = sum(1 for s in self._streams.values() if self._holds_slot(s))
+        return f"{n} stream{'' if n == 1 else 's'}"
+
+    def _refuse(self, meta: dict, why: str) -> None:
+        """admit() said no (last_refusal): counted, and kept for refusal_text()."""
+        self._tally["refused"][why] = self._tally["refused"].get(why, 0) + 1
+        if self._spell is not None and why in ("a slow uplink", "phones held off"):
+            self._spell["refused"] += 1
+        up = sum(1 for s in list(self._streams.values()) if self._holds_slot(s))
+        phones = self._is_phones(meta) if self.want.level(meta.get("key")) else None
+        if why in ("a slow uplink", "phones held off"):
+            self._note_shut()
+        self.last_refused = (self.last_refusal, phones, up, self.clock())
+
+    def refusal_text(self, r: tuple[str, bool | None, int, float]) -> str:
+        """A refusal (last_refused) as told once its transmission is over: how long the lane went on refusing after it."""
+        why, phones, up, at = r
+        text = why + ("" if phones is None else "; a phones' key" if phones else "; a console's key") + f"; {up} up"
+        if not why.startswith("a slow uplink"):
+            return text
+        with self._lock:
+            self._note_shut()
+            shut, since = self._shut[bool(phones)]
+        return text + (f"; still so {self.clock() - at:.1f} s later" if shut else f"; over {max(0.0, since - at):.1f} s later")
+
+    def _note_shut(self) -> None:
+        """(lock held) Whether a new stream would be refused now for a slow uplink, a console's and a phones': admit()'s own
+        tests, changing nothing."""
+        now = self.clock()
+        idle = self._inflight is None and not self._will_post()          # (admit() lifts both then)
+        paused = self.paused() and not idle
+        easing = self._mild and not idle and self._slow_at is not None and now - self._slow_at < SLOW_AGAIN_S
+        slots = self._phones_slots()
+        up = sum(1 for s in self._streams.values() if self._holds_slot(s) and self._is_phones(s.meta))
+        for phones, shut in ((False, paused), (True, paused or easing or (slots < MAX_STREAMS and up >= slots))):
+            if self._shut[phones][0] != shut:
+                self._shut[phones] = [shut, now]
+
+    def _look_slow(self) -> None:
+        """A slow spell said as it starts, and as it ends: once nothing of it holds a new stream off any more."""
+        with self._lock:
+            self._note_shut()
+            sp, now, phones = self._spell, self.clock(), self.want.has_phones()
+            if sp is not None:
+                hold = 0.0 if self._phones_from is None else max(0.0, self._phones_from - now)
+                if sp.get("say"):
+                    self._notes.append(("slow", "slow uplink: " + sp.pop("say")
+                                        + ("" if not phones else f"; phones' streams held off for {hold:.0f} s" if hold else
+                                           "; no new phones' stream" if self._mild else "")))
+                elif not self._shut[False][0] and not (phones and self._shut[True][0]):
+                    self._spell = None
+                    self._notes.append(("over", f"slow uplink over after {now - sp['at']:.1f} s: {sp['posts']} slow or failed "
+                                        f"POSTs, the longest {sp['longest']:.1f} s; {sp['refused']} refused, {sp['cut']} cut"))
+        self._flush()
+
+    def _never_took(self, s: _S) -> None:
+        """(lock held) A stream is let go: said if it had audio and no POST ever took any."""
+        if s.took or s.silent or not s.gone:
+            return
+        self._tally["never"] += 1
+        gone = ", ".join(f"{n} {why}" for why, n in s.gone.items())
+        phones = "a phones' key" if self._is_phones(s.meta) else "a console's key"
+        self._notes.append(("never", f"a stream let in never went live: its chunks were all dropped ({gone}); {phones}; "
+                                     f"{self._up()} up"))
+
+    def _flush(self) -> None:
+        """The lines made under the lock."""
+        with self._lock:
+            notes, self._notes = self._notes, []
+        t = self.clock()
+        for kind, text in notes:
+            w = self._said.get(kind)
+            more = 0
+            if w is None or t - w[0] >= SAY_WINDOW_S:
+                more, self._said[kind] = w[2] if w else 0, [t, 1, 0]
+            elif w[1] < SAY_BURST:
+                w[1] += 1
+            else:
+                w[2] += 1
+                continue
+            try:
+                self.log(f"live lane: {text}" + (f" (+{more} not said)" if more else ""))
+            except Exception:  # noqa: BLE001 - a log line is never in the way
+                pass
+
+    def hour(self) -> str:
+        """What the lane refused and dropped (every kind) since this was last asked: "" for nothing."""
+        with self._lock:
+            t, self._tally = self._tally, {"refused": {}, "slow": 0, "longest": 0.0, "never": 0}
+            late, self._late_said = self.counts["late"] - self._late_said, self.counts["late"]
+        refused = ", ".join(f"{n} {why}" for why, n in t["refused"].items())
+        if not (refused or late or t["slow"] or t["never"]):
+            return ""
+        return (f"refused {sum(t['refused'].values())}" + (f" ({refused})" if refused else "") + f", {late} chunks dropped late, "
+                f"{t['never']} let in and never live, {t['slow']} POSTs over {SLOW_POST_S:g} s, the longest {t['longest']:.1f} s")
 
     def stats(self) -> dict:
         with self._lock:
