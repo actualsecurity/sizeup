@@ -296,6 +296,38 @@ window.PreplanDocs = (() => {
     if (docs.length) box.replaceChildren(...parts(ctx, docs, readonly, $("#sv-pp-docs-form"), pick));
     else box.replaceChildren(el("div", "empty", s.err ? `Not loaded: ${s.err}` : s.docs ? "None" : "Loading"));
   }
+  // a list's pictures, a few at a time (the hub draws them one by one). "Busy" is asked again; a picture leaves its row
+  // only on a final answer
+  const PREVIEWS = 3, PREVIEW_TRIES = 30;
+  const waiting = [];
+  let loading = 0;
+  function preview(img, url, tries = 0) {
+    waiting.push({ img, url, tries });
+    queueMicrotask(pump);                       // (by then its row is in the list)
+  }
+  async function pump() {
+    while (loading < PREVIEWS && waiting.length) {
+      const { img, url, tries } = waiting.shift();
+      if (!img.isConnected) continue;           // (the list was drawn again)
+      loading++;
+      fetchPreview(img, url, tries).finally(() => { loading--; pump(); });
+    }
+  }
+  async function fetchPreview(img, url, tries) {
+    let r = null;
+    try {
+      r = await fetch(url);
+      if (r.ok) {
+        const blob = URL.createObjectURL(await r.blob());
+        img.onload = img.onerror = () => URL.revokeObjectURL(blob);
+        img.src = blob;
+        return;
+      }
+    } catch (_) { /* no answer: asked again */ }
+    if (r && (r.status === 404 || r.status === 415)) img.remove();
+    else if (tries < PREVIEW_TRIES) setTimeout(preview, Math.min(5000, 500 * (tries + 1)), img, url, tries + 1);
+  }
+
   function docRow(d, ctx, readonly, host, open) {       // open: what a click does (Site information's list)
     const li = el("li", "pp-row" + (d.nearby ? " near" : ""));
     const go = el("button", "pp-go", d.title);
@@ -304,11 +336,9 @@ window.PreplanDocs = (() => {
     go.addEventListener("click", () => (open ? open() : view(d)));
     if (String(d.mime).startsWith("image/")) {       // a picture: seen small before it is opened
       const img = el("img", "pp-thumb");
-      img.src = `/api/cad/preplan/docs/${d.id}/thumb`;
       img.alt = "";
-      img.loading = "lazy";
       img.addEventListener("click", () => go.click());
-      img.addEventListener("error", () => img.remove());
+      preview(img, `/api/cad/preplan/docs/${d.id}/thumb`);
       li.append(img);
     }
     li.append(go);

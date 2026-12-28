@@ -1341,7 +1341,7 @@ window.BldgEdit = (() => {
       // one place, and no other building of ours under those words: its page. Else the short list to pick from
       const another = () => ((S.lists.ours && S.lists.ours.buildings) || []).some((b) => b.state !== "retired"
         && matches(textOf(b)) && !hits[0].buildings.some((x) => x.id === b.id));
-      if (wants && hits.length === 1 && (asked || !unsaved()) && !another()) await openHit(hits[0]);
+      if (wants && hits.length === 1 && !S.found.street && (asked || !unsaved()) && !another()) await openHit(hits[0]);
       else if (!onPage()) render();
     }
   }
