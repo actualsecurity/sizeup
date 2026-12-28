@@ -476,6 +476,8 @@ GET  /api/cad/intel/squawk-trail?id=   a squawk event's aircraft: its whole trai
 GET  /api/cad/intel/aircraft-trail?id= an airport event's aircraft (sizeup/intel/airtrail.py): {hex, state (live | landed |
                                           left | ended | lost), trails: [{hex, cs, on, pts}], fix (where it was at the
                                           event's time), live (the map's aircraft while live), sos}; signed in
+                                          (id < 0: an airport alert's row, -its pre-alert id, the same gate; and
+                                          "note": sizeup/alert_aircraft.py air_trail)
 POST /api/cad/intel/<id>/aircraft      {hex}: one of a not-identified airport event's candidates is its aircraft
                                           (engine.pick_aircraft; a labelled example in intel_feedback); as a note: anyone
                                           signed in and active; in their activity
@@ -1819,7 +1821,9 @@ class CadApi:
                 if path == "/api/cad/intel/search":     # Search's opt-in Intel events (#937)
                     return _json(200, ia.search(parse_qs(query)))
                 if path == "/api/cad/intel/aircraft-trail":     # an airport event's aircraft: trail, live (airtrail.py)
-                    eid = (parse_qs(query).get("id") or [""])[0][:9]
+                    eid = (parse_qs(query).get("id") or [""])[0][:10]
+                    if eid[:1] == "-" and eid[1:].isascii() and eid[1:].isdigit():     # an airport alert's row (#1463)
+                        return _json(200, self.cad.alert_aircraft.air_trail(int(eid[1:])))
                     return _json(200, self.cad.intel.air_trail(int(eid)) if eid.isascii() and eid.isdigit() else {"trails": []})
                 if path == "/api/cad/intel/squawk-trail":   # a squawk event's aircraft trail, by its hex (aircraft.py)
                     ly = getattr(self.cad, "aircraft_layer", None)

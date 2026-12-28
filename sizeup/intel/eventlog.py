@@ -560,7 +560,9 @@ class IntelLog:
             if twins is not None:          # (folded as the longer list would: the other half anywhere in it)
                 hide_e, hide_a = self._fold(twins, base, snap, "e.first_at >= :floor AND e.first_at < :until",
                                             "a.at >= :floor AND a.at < :until", outer, args)
-                args.update(hide_e_old=json.dumps(hide_e), hide_a_old=json.dumps(hide_a))
+                # ... and a half whose twin is in this list already adds no row
+                cur_e, cur_a = self._fold([(a, e, not own) for a, e, own in twins], base, snap, when_e, when_a, outer, args)
+                args.update(hide_e_old=json.dumps(hide_e + cur_e), hide_a_old=json.dumps(hide_a + cur_a))
                 older = older.replace(":hide_e)", ":hide_e_old)")
                 older_air = self._alerts("a.at >= :floor AND a.at < :since AND a.id NOT IN (SELECT value FROM "
                                          "json_each(:hide_a_old))")
@@ -586,6 +588,26 @@ class IntelLog:
             got_e = {r["id"] for r in self.cad.store.q(f"SELECT id FROM ({sql}) WHERE {outer}", args)}
         return ([e for a, e, own in twins if own and a in got_a],
                 [a for a, e, own in twins if not own and e in got_e])
+
+    def _folded_choices(self, twins: list, hide_e: list, hide_a: list, args: dict) -> list[dict]:
+        """A folded half's category, source and system where its standing twin's differ: a filter on one of them lists
+        it (the standing one doesn't pass), so it is a choice, counted."""
+        pairs = [(e, -a, own) for a, e, own in twins if (e in hide_e if own else a in hide_a)]
+        if not pairs:
+            return []
+        ids = {"te": json.dumps([p[0] for p in pairs]), "ta": json.dumps([-p[1] for p in pairs]),
+               "upto_air": args["upto_air"]}
+        half = {r["id"]: r for r in self._rq("SELECT id, category, source_key, system FROM intel_events WHERE id IN "
+                                             "(SELECT value FROM json_each(:te))", ids)}
+        alerts = self._alerts("a.id IN (SELECT value FROM json_each(:ta))")
+        half.update({r["id"]: r for r in self._rq(f"SELECT id, category, source_key, system FROM ({alerts})", ids)})
+        out = []
+        for e, a, own in pairs:
+            gone, kept = (half.get(e), half.get(a)) if own else (half.get(a), half.get(e))
+            if gone is not None and kept is not None:
+                out.append({**{k: gone[k] if gone[k] != kept[k] else "" for k in ("category", "source_key", "system")},
+                            "n": 1})
+        return out
 
     # -- the airport pre-alerts (airrows.py): never in the way of the events --------------------------------------------
 
@@ -686,8 +708,8 @@ class IntelLog:
             row = {**self.row(r, names, votes.get(v, {}), mine.get(v, [])),
                    "notes": notes.get(v, {"n": 0, "tags": [], "review": 0}), **nb.get(r["id"], {"siblings": [], "calls": []})}
             if r["id"] < 0:
+                row.pop("aircraft_unid", None)          # (only an alert level's has candidates to pick from: below)
                 row.update(extra.get(-r["id"]) or {"kind": "airport", "pid": -r["id"], "intel_id": None})
-                row.pop("aircraft_unid", None)          # (no candidates to pick from on a pre-alert)
             out.append(row)
         from sizeup.intel.notes import REVIEW_TAGS, TAGS
         return {"events": out, "total": total, "page": page, "size": size, "since": f["since"], "until": f["until"],
@@ -711,16 +733,22 @@ class IntelLog:
             from sizeup import context_bundle
             from sizeup.intel.airport import shown as aircraft_shown
             out = {}
+            finder, followed = getattr(self.cad, "alert_aircraft", None), None
             for pid, a in airrows.rows(self.cad.store.q, pids).items():
                 level = (a["data"].get("alert_level") or {}).get("level")
                 end = context_bundle.ended(a)
+                air = aircraft_shown({"aircraft": airrows.aircraft_of(a)})
+                air.pop("aircraft_unid", None)
                 x = {"kind": "airport", "pid": pid, "intel_id": twin.get(-pid), "n": len(a["data"].get("snippets") or []),
-                     "title": a["title"], **aircraft_shown({"aircraft": airrows.aircraft_of(a)}),
+                     "title": a["title"], **air,
                      "event": {"id": a["incident_id"], "number": a["incident_number"] or f"#{a['incident_id']}"}
                      if a["incident_id"] else None,
                      "ended": {**end, "note": a["note"] or ""} if end else None}
                 if level:
                     x["label"] = f"Airport alert {int(level)}"
+                    if finder is not None:      # its aircraft as followed (#1463): words, never an old position
+                        followed = finder.followed() if followed is None else followed
+                        x.update(finder.row(a, followed, self.cad.clock()))
                 out[pid] = x
             return out
         except Exception as e:  # noqa: BLE001 - the row without them
@@ -755,7 +783,7 @@ class IntelLog:
                       f"COALESCE(SUM(CASE WHEN {PLACED} THEN 0 ELSE 1 END), 0) AS unplaced FROM ({inner}) WHERE {outer}",
                       args)
         cols = ("id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, first_at, "
-                "(aircraft LIKE '%\"hex\": \"%') AS air")
+                "(aircraft LIKE '%\"hex\": \"%' OR aircraft LIKE '%\"hex\":\"%') AS air")
         rows = store.q(f"SELECT {cols} FROM ({inner}) WHERE ({outer}) AND {PLACED} ORDER BY first_at DESC, id DESC LIMIT :lim",
                        {**args, "lim": MAP_MAX})
         if air:                                         # the pre-alerts' pins among them
@@ -1144,10 +1172,12 @@ class IntelLog:
                        + self.cad.store.q(f"SELECT pack, category, source_key, system, COUNT(*) AS n FROM ({alerts}) "
                                           "GROUP BY pack, category, source_key, system", args))
                 names = {**names, "adsb": "ADS-B"}
+                got += self._folded_choices(f["twins"], hide_e, hide_a, args)
             except sqlite3.Error as e:
                 self.cad.log(f"CAD: Intel page: airport pre-alerts not counted ({type(e).__name__})")
         for g in got if got is not None else self.cad.store.q(sql.format(hide=""), args):
-            cats[g["category"]] = cats.get(g["category"], 0) + g["n"]
+            if g["category"]:
+                cats[g["category"]] = cats.get(g["category"], 0) + g["n"]
             if g["source_key"]:
                 s = srcs.setdefault(g["source_key"], {"key": g["source_key"], "name": source_name(names, g["source_key"]),
                                                       "system": g["system"], "n": 0})

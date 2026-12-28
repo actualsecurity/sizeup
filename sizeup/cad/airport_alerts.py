@@ -84,6 +84,8 @@ LEVELS = ((0.8, "high"), (0.6, "medium"), (0.0, "low"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS airport_due (alert_id INTEGER PRIMARY KEY, n INTEGER NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS airport_trails (alert_id INTEGER PRIMARY KEY, hex TEXT NOT NULL, pts TEXT NOT NULL,
+  state TEXT NOT NULL, updated_at REAL NOT NULL);   -- an alert level's aircraft trail (sizeup/alert_aircraft.py)
 CREATE TABLE IF NOT EXISTS airport_alerts (
   id INTEGER PRIMARY KEY,
   source TEXT NOT NULL,                 -- atc | adsb
@@ -666,7 +668,25 @@ class AirportAlerts:
 
     def prune(self) -> int:
         with self.store.lock:
-            return self.store.db.execute("DELETE FROM airport_alerts WHERE at < ?", (self.clock() - KEEP_S,)).rowcount
+            n = self.store.db.execute("DELETE FROM airport_alerts WHERE at < ?", (self.clock() - KEEP_S,)).rowcount
+            self.store.db.execute("DELETE FROM airport_trails WHERE alert_id NOT IN (SELECT id FROM airport_alerts)")
+            return n
+
+    # -- an alert level's aircraft trail, kept as long as its pre-alert (intel/airtrail.py AirTrails' three calls) ------
+
+    def trail(self, pid: int) -> dict | None:
+        r = self.store.one("SELECT hex, pts, state, updated_at FROM airport_trails WHERE alert_id = ?", (int(pid),))
+        return {**r, "pts": json.loads(r["pts"])} if r is not None else None
+
+    def trail_put(self, pid: int, hex_: str, pts: list, state: str, now: float) -> None:
+        with self.store.lock:
+            self.store.db.execute("INSERT OR REPLACE INTO airport_trails (alert_id, hex, pts, state, updated_at) "
+                                  "VALUES (?, ?, ?, ?, ?)", (int(pid), hex_, json.dumps(pts), state, now))
+
+    def live_trails(self) -> dict[int, dict]:
+        return {r["alert_id"]: {"hex": r["hex"], "pts": json.loads(r["pts"]), "state": r["state"],
+                                "updated_at": r["updated_at"]}
+                for r in self.store.q("SELECT * FROM airport_trails WHERE state = 'live'")}
 
     def get(self, pid: int) -> dict:
         rows = self._rows("a.id = ?", (pid,))

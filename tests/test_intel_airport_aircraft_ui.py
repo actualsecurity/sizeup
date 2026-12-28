@@ -45,7 +45,7 @@ def browser():
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright; playwright install chromium)")
     with sync_api.sync_playwright() as pw:
         try:
-            b = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+            b = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader", "--disable-audio-output"])
         except Exception as e:  # noqa: BLE001
             pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
         yield b
@@ -120,4 +120,53 @@ def test_a_live_events_map_follows_its_aircraft(site, browser):  # noqa: F811
     drawn = pg.evaluate("(() => { const c = document.querySelector('#pi-map canvas'); return !!c && c.width > 0; })()")
     assert drawn                                                      # its map, with the trail and the aircraft
     shot(pg, "airport-live", ".pi-view")
+    assert not pg.errors, pg.errors
+
+
+def test_an_alerts_row_has_its_aircraft_on_the_intel_page(site, browser):  # noqa: F811
+    """An alert level's row (#1463): which one to pick (More info), then its words, its trail on the page's map and on
+    More info's, live."""
+    now = time.time()
+    cad = site.cad
+    cad.comms.context_broadcast = True
+    planes = [pic(HX1, "N123SA", "arriving", -3.0, pos_at=now, type="SR22"),
+              pic(HX2, "N202BB", "arriving", -6.0, pos_at=now, type="SR22")]
+    ly = FakeLayer()
+    cad.aircraft_layer, cad.airport_watch.aircraft = ly, lambda: list(planes)
+    text = "Alert level one at Westchester County Airport, a Cirrus with a gear problem"
+    tx = {"id": "a1", "channel": "Fire/EMS 15", "talkgroup": 307, "start": now - 20, "end": now - 16, "text": text}
+    cad.comms.record(dict(tx, source="Fire/EMS 15", status="done"))
+    cad._airport_radio(tx)
+    pid = cad.airport_alerts.state()["open"][0]["id"]
+    cad.alert_aircraft.tick(planes, cad.clock())
+    pg = page(browser, site)
+    pg.evaluate("location.hash = '#intel'")
+    row = pg.locator("#il-rows tr, #intel-view tbody tr").filter(has_text="2 aircraft fit: pick one")
+    row.first.wait_for()
+    assert "Aircraft not identified" in row.first.inner_text()
+    pg.evaluate(f"location.hash = '#prealert/airport/{pid}'")
+    pg.wait_for_selector("#pi-aircraft:not([hidden])")
+    cands = pg.locator("#pi-aircraft .pi-cand")
+    assert cands.count() == 2 and cands.first.inner_text().startswith("N123SA")
+    flying(ly, HX1, now - 15, now, lat0=ARP[0] - 3 * NM_LAT - 0.0012, dlat=0.0004)
+    ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
+    cands.first.locator("button").click()                            # the same pick route as the card's
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('picked')")
+    cad.alert_aircraft.tick(planes, cad.clock())
+    pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('Live')")
+    pg.wait_for_selector("#pi-mapbox:not([hidden])")
+    pg.wait_for_timeout(800)
+    shot(pg, "alert-trail-more-info", ".pi-view")
+    pg.evaluate("location.hash = '#intel'")
+    row = pg.locator("#intel-view tbody tr").filter(has_text="N123SA")
+    row.first.wait_for()
+    assert "picked" in row.first.inner_text() and "Aircraft not identified" not in row.first.inner_text()
+    pg.wait_for_selector("#il-map canvas")
+    pg.wait_for_timeout(1000)
+    with pg.expect_response(lambda r: f"aircraft-trail?id=-{pid}" in r.url) as got:
+        row.first.locator("td").first.click()
+    t = got.value.json()
+    assert t["state"] == "live" and t["hex"] == HX1 and len(t["trails"][0]["pts"]) >= 2
+    pg.wait_for_timeout(800)
+    shot(pg, "alert-trail-intel-page")
     assert not pg.errors, pg.errors

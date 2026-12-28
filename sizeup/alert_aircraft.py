@@ -17,6 +17,10 @@ ground near HPN and slow, or there DOWN_S) or gone (not heard for GONE_S). Its p
 the Aircraft layer's own): the database is written only when the aircraft, its status, landed / down / gone changes, and
 once with the last fix when it is lost.
 
+Its trail (the Intel page, More info): intel events' own (intel/airtrail.py AirTrails), from the declaration until it
+lands or leaves, also after the pre-alert is over (never after a dismissal), in airport_trails with the pre-alert's own
+retention. row() and card() word it for the Intel page: never an old position as if live.
+
 It only writes data.aircraft / candidates / said / rejected (AirportAlerts.set_data, which leaves updated_at alone):
 nothing about raising, pushing, expiring or ending a pre-alert depends on it, and a landing seen on ADS-B ends nothing.
 Every entry point swallows its own errors."""
@@ -26,12 +30,14 @@ from __future__ import annotations
 import json
 import re
 import threading
+from types import SimpleNamespace
 
 from sizeup import airport_watch as W
 from sizeup import atc
 from sizeup.cad import airport
 from sizeup.cad.airport_alerts import FOLLOW_KEEP_S
 from sizeup.cad.store import CadError
+from sizeup.intel import airtrail
 from sizeup.logerr import kind as errkind
 
 CANDIDATES = 3
@@ -82,6 +88,11 @@ def of_type(said: str, planes: list[dict]) -> list[dict] | None:
 
 def fresh_nm(said: dict, now: float):
     return said.get("final_nm") if now - float(said.get("final_at") or 0) <= FINAL_FRESH_S else None
+
+
+FOUND_WHY = {"tail": "Its tail or callsign was heard", "type": "The only arriving aircraft of the type heard",
+             "fits": "The only arriving aircraft that fits the runway or distance heard", "pick": "Picked by a person",
+             "tower": "Heard on HPN tower"}
 
 
 def fits_facts(said: dict, planes: list[dict], now: float) -> list[dict]:
@@ -160,6 +171,7 @@ class AlertAircraft:
         self._unseen: dict[tuple, float] = {}         # (pre-alert id, candidate hex) -> first missing from the picture
         self._first: float | None = None              # this process's first picture (after a restart: time to be heard)
         cad.airport_alerts.overlay = self.overlay
+        self.trails = airtrail.AirTrails(cad.airport_alerts, cad.log, missing_s=GONE_S)
 
     def heard(self, t: dict, row: dict | None = None) -> None:
         try:
@@ -173,13 +185,138 @@ class AlertAircraft:
             with self._lock:
                 self._first = now if self._first is None else self._first
                 rows = self._rows()
-                if not rows:
-                    return
-                planes = planes() if callable(planes) else planes        # (the App's: read only when needed)
-                for row in rows:
-                    self._follow(row, [p for p in planes or [] if isinstance(p, dict)], now)
+                if rows:
+                    planes = planes() if callable(planes) else planes    # (the App's: read only when needed)
+                    for row in rows:
+                        self._follow(row, [p for p in planes or [] if isinstance(p, dict)], now)
+                self._record(rows, now)
         except Exception as e:  # noqa: BLE001
             self.cad.log(f"CAD: alert aircraft: {errkind(e)}")
+
+    def _record(self, rows: list[dict], now: float) -> None:
+        """The trails grown and frozen: the followed alerts', and one still growing of an alert now over."""
+        try:
+            if not rows and self.trails.idle():
+                return
+            every = {r["id"]: r for r in rows}
+            for pid in [p for p in self.trails.live() if p not in every]:
+                try:
+                    r = self.cad.airport_alerts.get(pid)
+                except CadError:
+                    continue
+                if r["status"] != "dismissed" and r["at"] >= now - FOLLOW_KEEP_S:
+                    every[pid] = r
+            evs = []
+            for pid, r in every.items():
+                a = self._current(r)
+                if a:
+                    fx = {"lat": a.get("lat"), "lon": a.get("lon"), "alt": a.get("alt"), "at": a.get("pos_at")}
+                    evs.append(SimpleNamespace(id=pid, aircraft={"hex": a["hex"], "fix": fx}, first_at=r["at"],
+                                               since=r["at"]))
+            self.trails.tick(evs, getattr(self.cad, "aircraft_layer", None), now)
+        except Exception as e:  # noqa: BLE001 - the trail alone
+            self.cad.log(f"CAD: alert aircraft: trail: {errkind(e)}")
+
+    # -- the Intel page and More info (#1463) ---------------------------------------------------------------------------
+
+    def followed(self) -> set[int]:
+        return {r["id"] for r in self.cad.airport_alerts.levels()}
+
+    def _words(self, row: dict, a: dict | None, followed: bool, now: float) -> str:
+        if not a:
+            n = len(row["data"].get("candidates") or [])
+            if n:
+                return f"{n} aircraft {'fits' if n == 1 else 'fit'}: pick one"
+            x = next((x for x in row["data"].get("aircraft") or [] if x), None)
+            name = str((x or {}).get("callsign") or (x or {}).get("spoken") or "")
+            return f"{name} · no ADS-B" if name else "Aircraft not found on ADS-B"
+        name = str(a.get("callsign") or a.get("spoken") or a["hex"])
+        if a.get("type") or a.get("model"):
+            name += f" ({a.get('type') or a.get('model')})"
+        sure = float(a.get("match") or 0) >= TAIL_SURE
+        how = "picked" if a.get("found") == "pick" else a.get("status") or ("identified" if sure else "probable")
+        out = [f"Probable aircraft {name}" if how == "probable" else name, how]
+        if a.get("landed_at") or a.get("down_at"):
+            out.append("landed")
+        elif a.get("gone_at"):
+            out.append("gone from ADS-B")
+        elif followed and a.get("pos_at") and now - float(a["pos_at"]) > LOST_S:
+            out.append(f"last fix {int((now - float(a['pos_at'])) // 60)} min")
+        return " · ".join(out)
+
+    def row(self, row: dict, followed: set[int], now: float) -> dict:
+        """An alert level's Intel page row: its aircraft's words (no position: the maps have it), not identified."""
+        a = self._current(row)
+        out = {"aircraft_line": self._words(row, a, row["id"] in followed, now)}
+        if not a and row["data"].get("candidates"):
+            out["aircraft_unid"] = True
+        return out
+
+    def card(self, row: dict, now: float) -> dict:
+        """An alert level's aircraft for More info, in an intel event's shape (context_bundle._air), and "pick": it may
+        still be picked, "follow": its trail is kept here."""
+        a = self._current(row)
+        followed = row["id"] in self.followed()
+        planes = {p.get("hex"): p for p in self._planes()} if followed else {}
+        cands = []
+        for c in [] if a else row["data"].get("candidates") or []:
+            out = {k: c.get(k) for k in ("callsign", "hex", "type")}
+            p = planes.get(c.get("hex"))
+            if c.get("landed_at") or (p is not None and on_ground(p)):
+                out["note"] = "landed"
+            elif p is not None:
+                out.update({k: p.get(k) for k in ("phase", "rwy", "dist", "alt")})
+            elif followed:
+                out["note"] = "gone" if planes else "ADS-B stale"
+            cands.append(out)
+        trail = self.air_trail(row["id"], now) if a else {}
+        return {"on": True, "follow": True, "line": self._words(row, a, followed, now), "hex": a["hex"] if a else "",
+                "fix": trail.get("fix"), "status": (a or {}).get("status") or "",
+                "why": FOUND_WHY.get((a or {}).get("found"), ""), "unid": not a, "candidates": cands, "picked": None,
+                "none": "" if a or cands else "Nothing on ADS-B to pick from", "pick": followed,
+                "live": trail.get("state") == "live", "squawk": False}
+
+    def air_trail(self, pid: int, now: float | None = None) -> dict:
+        """GET /api/cad/intel/aircraft-trail?id=-<pid>: engine.air_trail's shape, and "note" (what the state word can't
+        say: landed, a last fix, a stale picture). A position only while the picture is fresh."""
+        out = {"hex": "", "state": "", "trails": [], "fix": None, "live": None, "sos": False, "note": ""}
+        try:
+            row = self.cad.airport_alerts.get(pid)
+        except CadError:
+            return out
+        a = self._current(row)
+        if not a:
+            return out
+        hx, now = a["hex"], self.cad.clock() if now is None else now
+        layer = getattr(self.cad, "aircraft_layer", None)
+        with self._lock:
+            t = self.trails.get(pid)
+        if t is not None and t["hex"] != hx:
+            t = None
+        if t is None and pid in self.followed():       # (not ticked yet: from the layer's history now)
+            t = {"hex": hx, "pts": airtrail.seed(None, airtrail._history(layer, hx, row["at"])), "state": "live"}
+        if t is None:
+            return {**out, "hex": hx}
+        live, ac, note = t["state"] == "live", None, ""
+        if live:
+            airtrail.grow(t["pts"], airtrail._history(layer, hx, row["at"]))
+            fetched = (getattr(layer, "st", None) or {}).get("fetched", True)
+            stale = fetched is not True and (not fetched or getattr(layer, "clock", self.cad.clock)() - fetched > LOST_S)
+            ac = None if stale else airtrail._now(layer, hx)
+            if ac is not None and float(ac.get("age") or 0) > LOST_S:
+                ac = None
+            if a.get("landed_at") or a.get("down_at"):
+                note = "Landed"
+            elif stale:
+                note = "ADS-B stale"
+            elif ac is None:
+                seen = t["pts"][-1][0] if t["pts"] else a.get("pos_at")
+                note = f"Last fix {max(1, int((now - float(seen)) // 60))} min" if seen else "No ADS-B"
+        first = t["pts"][0] if t["pts"] else None
+        fix = {"lat": first[2], "lon": first[1], "alt": first[3], "at": first[0]} if first else None
+        return {**out, "hex": hx, "state": t["state"], "fix": fix, "note": note,
+                "trails": airtrail.shown(t, str(a.get("callsign") or hx), live),
+                "live": ac if ac and ac.get("lat") is not None else None}
 
     def overlay(self, pid: int, x: dict) -> dict:
         """x (a pre-alert's stored aircraft) with where it is now, when this follows it (a push, an event's remarks)."""
