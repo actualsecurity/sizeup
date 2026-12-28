@@ -241,6 +241,7 @@ def test_an_answer_and_a_duty_made_after_the_page_loaded_appear(browser, site):
     pg.wait_for_selector("#coming:visible .empty")                   # nobody yet
     pg.wait_for_selector("#duty:visible .empty")
     assert pg.locator(".resp-line").count() == 0
+    site.cad.sources._full_rigs()                                    # its one write for a new call, now and not within 5 s (#1496)
     rev = site.cad.store.rev
     site.answer(a, place="st1", rig=str(uid(site.cad, "E60")), eta_s=300)
     site.duty(place="st1")
