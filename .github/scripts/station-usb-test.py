@@ -394,6 +394,8 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
     def boot(name: str, link: bool = True) -> Machine:
         m = Machine(a.work, a.firmware, None, disks, name, link=link)
         m.shell()
+        if not link:                                      # (the card's reset at boot shows a cable again)
+            m.link(False)
         return m
 
     # first boot with no network: it comes up anyway and says so
