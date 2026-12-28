@@ -1124,11 +1124,33 @@ class Alarms:
                        "ORDER BY i.created_at DESC LIMIT 1", (rig, at, at))
             if r:
                 return r["id"]
+        if a["emergency"]:                      # a button just after the county closed the call: still which call it was
+            for rig in [x.strip() for x in (a["rig"] or "").split(",") if x.strip()]:
+                iid = self._just_closed(rig, at)
+                if iid is not None:
+                    return iid
         if not a["rig"] and a["channel"] in set(self.cad.comms.tactical):
             rows = Comms.active_calls(st, at, open_only=True)
             if len(rows) == 1:                  # FG1 with one call on it: the alarm is that call's (a mayday can't
                 return rows[0]["id"]            # wait for an ID; the transmission itself isn't put on it, #163)
         return None
+
+    JUST_CLOSED_S = 600.0
+
+    def _just_closed(self, rig: str, at: float) -> int | None:
+        """The unit's latest call, when the county closed it (automode "close") within JUST_CLOSED_S before at and
+        the unit was on it until within JUST_CLOSED_S of the close (a rig only assumed there never was)."""
+        if not self.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'auto_steps'"):
+            return None
+        r = self.store.one("SELECT s.incident_id AS id, s.cleared_at AS off FROM assignments s JOIN units u ON "
+                           f"u.id = s.unit_id WHERE u.name = ? AND NOT {assumed('s')} ORDER BY s.assigned_at DESC, s.id DESC "
+                           "LIMIT 1", (rig,))
+        if r is None or r["off"] is None:
+            return None
+        r = self.store.one("SELECT i.id FROM incidents i JOIN auto_steps c ON c.incident_id = i.id AND c.kind = 'close' "
+                           "AND c.source = 'county' AND c.undone_at IS NULL WHERE i.id = ? AND i.status = 'closed' AND "
+                           "i.closed_at >= ? AND i.closed_at - ? <= ?", (r["id"], at - self.JUST_CLOSED_S, r["off"], self.JUST_CLOSED_S))
+        return r["id"] if r else None
 
     def _link(self, a: dict, acked: bool = False) -> dict:
         iid = self._incident_for(a)
@@ -2017,13 +2039,16 @@ class Alarms:
         """Every alarm that is not over, the newest UNRESOLVED_MAX: for the app (sizeup/api/v1), which shows one until it
         is; the console keeps its own rules (state). Not acknowledged; or a heard mayday held until its All clear
         (held_until_clear, the newest HELD_MAX as on the console, and these first); or acknowledged with no all clear,
-        while its call is open (LINKED_S at most) or, on no call, for UNLINKED_S. Of these last, a drill's and an
+        while its call is open (LINKED_S at most) or, on no call, for UNLINKED_S. A call the county's close closed counts
+        as open here (it is no person's word on the emergency: sizeup/cad/automode.py). Of these last, a drill's and an
         aircraft's end with the acknowledgement, as a notice does. It only reads: nobody is alerted."""
         now = self.clock() if now is None else now
         held = f"SELECT h.id FROM alarms h WHERE h.ack_at IS NOT NULL AND {held_until_clear('h')} ORDER BY h.at DESC, h.id DESC LIMIT ?"
         return self._rows("a.id IN (SELECT x.id FROM alarms x LEFT JOIN incidents o ON o.id = x.incident_id "
                           f"WHERE x.id IN ({held}) OR (x.level = 'alarm' AND x.clear_at IS NULL AND (x.ack_at IS NULL OR (x.drill = 0 AND x.source != 'adsb' "
-                          "AND ((o.status IN ('queued', 'pending', 'active') AND x.ack_at >= ?) OR (o.id IS NULL AND x.ack_at >= ?))))) "
+                          "AND (((o.status IN ('queued', 'pending', 'active') OR (o.status = 'closed' AND EXISTS (SELECT 1 FROM "
+                          "auto_steps s WHERE s.incident_id = o.id AND s.kind = 'close' AND s.source = 'county' AND "
+                          "s.undone_at IS NULL))) AND x.ack_at >= ?) OR (o.id IS NULL AND x.ack_at >= ?))))) "
                           f"ORDER BY x.id IN ({held}) DESC, x.at DESC, x.id DESC LIMIT ?)",
                           (HELD_MAX, now - LINKED_S, now - UNLINKED_S, HELD_MAX, UNRESOLVED_MAX), UNRESOLVED_MAX)
 

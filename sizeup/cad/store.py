@@ -586,6 +586,7 @@ class Store:
         # what else keeps a non-emergency event open past its Until (sizeup/cad/notif.py: hydrants out of service linked
         # to a notification): fn(db, iid) -> "2 hydrants OOS" | '' (in the caller's transaction); None: nothing
         self.holds = None
+        self.county_held = None      # (iid) -> the county's close left this notice up until its time (automode)
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
         # state_rev: what the console's state is built from (Cad.state): it moves with rev (and with every `rev += 1`
@@ -2165,15 +2166,17 @@ class Store:
             self.close_in(db, iid, disposition, operator, now)
         return self.incident(iid)
 
-    def close_in(self, db, iid: int, disposition: str, operator: str, now: float, into: int | None = None) -> None:
+    def close_in(self, db, iid: int, disposition: str, operator: str, now: float, into: int | None = None,
+                 why: str = "", also: list | tuple = ()) -> None:
         """close() in the caller's transaction (sizeup/cad/sources.py _merge: a duplicate closed with the move of its
-        units, one transaction); the caller has checked the status and the disposition."""
-        names = ", ".join(self._release_all(db, iid, operator, now))
+        units, one transaction); the caller has checked the status and the disposition. why: the line's words in place
+        of "Event closed: <disposition>"; also: units that came off just before, named on it with the rest."""
+        names = ", ".join(dict.fromkeys([*also, *self._release_all(db, iid, operator, now)]))
         db.execute("UPDATE incidents SET status = 'closed', closed_at = ?, disposition = ? WHERE id = ?",
                    (now, disposition, iid))
         if into is not None:
             self._merged(db, iid, into, now)
-        self._event(db, iid, "closed", f"Event closed: {self.lists.name('dispositions', disposition)}"
+        self._event(db, iid, "closed", (why or f"Event closed: {self.lists.name('dispositions', disposition)}")
                     + (f"; cleared {names}" if names else ""), operator, at=now)
 
     def expire_until(self, now: float | None = None) -> list[dict]:
@@ -2184,8 +2187,8 @@ class Store:
         unit still on the event (anything attached: our rigs, agencies, keyholders) keeps it open (a clock never
         takes a unit off a call): one line "Until 13:37 passed: open while E60 is on it", and it closes on the sweep
         after the last one clears. A call (emergency or not: Until is only a reminder there), one ever worked as a call
-        (was_worked), or a queued page: never. The leader only (may_write): a
-        standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
+        (was_worked; unless the county's close left it up until then: county_held), or a queued page: never. The leader
+        only (may_write): a standby neither looks nor writes. Reads decide; a transaction only for a write (a held event that was
         already said costs no commit, no rev). The lease lost part way (FencedWrite): what was committed before it
         is returned, the rest left to the next leader.
         -> [{id, number, until_at, closed, units (still on it)}] of what it acted on."""
@@ -2214,7 +2217,8 @@ class Store:
         def due(inc) -> bool:
             return (inc is not None and inc["status"] in ("pending", "active") and not inc["emergency"]
                     and inc["until_at"] is not None and inc["until_at"] <= now
-                    and self.notice(inc["id"]) and not self.was_worked(inc["id"]))      # never a call, or one that was
+                    and self.notice(inc["id"])          # never a call, or one that was, unless the county's close left it up
+                    and (not self.was_worked(inc["id"]) or (self.county_held is not None and self.county_held(inc["id"]))))
 
         def held_line(inc, on) -> str:
             if on and isinstance(on[-1], tuple):         # what else holds it (self.holds): "2 hydrants OOS"

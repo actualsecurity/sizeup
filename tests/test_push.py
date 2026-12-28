@@ -1623,6 +1623,72 @@ def test_a_merge_moves_the_card_to_a_phone_the_other_call_never_reached(hub, sta
     assert sounds(hub) == [True]
 
 
+LANDING = {"sample village": ["Sample Lndg", "Example St"]}      # (its ending is no street's without the list)
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_restart_says_nothing_again_before_the_street_list_is_there(tmp_path, closed):
+    sent = FakeSns()
+    clock = Clock()
+    first = Hub(tmp_path, clock=clock, sns=sent)
+    first.cad.street_source = lambda: LANDING
+    first.phone()
+    iid = first.call(address="1 Sample Lndg")
+    first.tick()
+    if closed:
+        first.cad.store.close(iid, first.cad.store.lists.disposition_codes[0], operator="x")
+        first.tick(5)                                 # (past the hold after a sound: QUIET_AFTER_LOUD_S)
+    before = [p["aps"]["alert"]["body"] for _, p, _ in sent.sent]
+    assert len(before) == 1 + closed and all("1 Sample Lndg" in b for b in before)
+    first.svc.store.close()
+    cad_sources.set_streets({})                       # a new process: the list is not there yet
+    again = Hub(tmp_path, clock=clock, sns=sent)
+    again.cad.street_source = lambda: LANDING         # (given after the CAD is made, as the app does)
+    again.tick(5)
+    again.tick(5)
+    assert len(sent.sent) == len(before)
+    again.svc.store.close()
+
+
+def test_a_closed_call_is_not_sent_again_for_other_words(hub):
+    hub.phone()
+    iid = hub.call()
+    hub.tick()
+    hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
+    hub.tick()
+    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x", quiet=True)
+    hub.tick()
+    hub.tick()
+    assert titles(hub)[1:] == ["Call closed"]
+    hub.cad.store.reopen(iid, operator="x")           # open again: the phones hear where it is now
+    hub.tick()
+    assert hub.sns.sent[-1][1]["aps"]["alert"]["body"] == "14 Example St"
+
+
+def test_a_phone_still_to_be_sent_the_closing_gets_it_once_with_the_newest_words(hub):
+    hub.phone()
+    iid = hub.call()
+    hub.tick()
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
+    hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
+    hub.tick()                                        # this send fails
+    assert len(hub.sns.sent) == 1
+    hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x", quiet=True)
+    for _ in range(4):
+        hub.tick(10)
+    assert titles(hub)[1:] == ["Call closed"] and "14 Example St" in hub.sns.sent[-1][1]["aps"]["alert"]["body"]
+
+
+def test_alerts_go_on_without_a_street_list(hub):
+    def broken():
+        raise RuntimeError("no list")
+    hub.cad.sources.load_streets = broken
+    hub.phone()
+    hub.call()
+    hub.tick()
+    assert len(hub.sns.sent) == 1
+
+
 def unheard(hub, alert, state):
     """As if no send of this alert had reached the phone."""
     hub.svc.store.run("DELETE FROM push_given WHERE call = ?", (alert,))

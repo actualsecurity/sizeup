@@ -263,16 +263,13 @@ def test_one_click_undo_and_the_feed_does_not_redo_it(rig):
     rig.put_on(rig.iid(), "E60", "OL")                                             # put back on by a person, after that
     rig.at(900)
     rig.change(times={"in_service": T0 + 890})
-    assert rig.inc()["status"] == "active" and rig.step("close?")                  # a person's unit on it: asked, not closed
-    rig.cad.unit_status(rig.uid("E60"), {"status": "AV", "operator": "Lt. Test"})  # they clear it
-    rig.change(comments=((T0 + 895, "all clear"),))
-    assert rig.inc()["status"] == "closed"
+    assert rig.inc()["status"] == "closed" and rig.status("E60") == "AV"           # a person's unit too: the close
     c = rig.step("close")
     rig.cad.auto_undo(rig.iid(), {"step": c["id"], "operator": "Lt. Test"})
-    assert rig.inc()["status"] == "pending"                                        # reopened, no unit back on it
+    assert rig.inc()["status"] == "active" and rig.status("E60") == "OL"           # reopened, E60 back as it was
     rig.feed.comment("A1", T0 + 905, "units clearing")
     rig.change(closed=True)
-    assert rig.inc()["status"] == "pending"                                        # a person reopened it: theirs
+    assert rig.inc()["status"] == "active"                                         # a person reopened it: theirs
     assert sum(1 for e in rig.inc()["events"] if e["text"].startswith("Undone: ")) == 3
     with pytest.raises(Exception, match="already undone"):
         rig.cad.auto_undo(rig.iid(), {"step": c["id"], "operator": "Lt. Test"})

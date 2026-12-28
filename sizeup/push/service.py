@@ -699,6 +699,11 @@ class PushService:
             if rec["born"] < 0:
                 self.store.run("UPDATE push_alerts SET born = ? WHERE id = ?", (a.born, a.id))
             return
+        # over and told so: other words for it are no news. Kept for a phone still to be sent the closing, not sent again
+        if (a.kind == "dispatch" and a.ended and rec["ended"] and not (first or news)
+                and (level, step, a.title) == (rec["level"], rec["step"], rec["title"])):
+            self.store.run("UPDATE push_alerts SET body = ?, incident = ? WHERE id = ?", (a.body, a.incident, a.id))
+            return
         # past the limit a change is still recorded, and sent only to phones that have heard less than the call now is
         # (an airport alert's words have a limit of their own, so another level or a call for it always goes)
         capped = rec["rev"] >= MAX_REVS and not (news or opened or a.ended or first or a.matter)
