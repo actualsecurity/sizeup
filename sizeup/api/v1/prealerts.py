@@ -60,9 +60,11 @@ def _join(*parts) -> str:
 
 
 def _plane(ac: dict) -> str:
-    """'N100EX (C172)': never where it is, which would change the row every few seconds."""
+    """'N100EX (C172)', 'Probable N100EX (C172)' for one nobody named: never where it is, which would change the row every
+    few seconds."""
     who, kind = ac.get("callsign") or ac.get("spoken") or "", ac.get("type") or ac.get("model") or ""
-    return f"{who} ({kind})" if who and kind else str(who or kind)
+    said = f"{who} ({kind})" if who and kind else str(who or kind)
+    return f"Probable {said}" if said and ac.get("status") == "probable" and not ac.get("picked") else said
 
 
 def _json(raw, empty):

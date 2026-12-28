@@ -737,3 +737,13 @@ def test_many_phones_share_one_read(level, monkeypatch):
 def test_the_schemas_refuse_a_row_without_its_status():
     bad = {k: v for k, v in load("examples/Prealert.yaml").items() if k != "status"}
     assert list(Draft202012Validator(load("schemas/Prealert.yaml")).iter_errors(bad)) and DOC
+
+
+@pytest.mark.parametrize("ac,said", [
+    ({"callsign": "N100EX", "type": "C172"}, "N100EX (C172)"),
+    ({"callsign": "N100EX", "type": "C172", "status": "confirmed"}, "N100EX (C172)"),
+    ({"callsign": "N100EX", "type": "C172", "status": "probable"}, "Probable N100EX (C172)"),
+    ({"callsign": "N100EX", "status": "probable", "picked": True}, "N100EX"),
+    ({"status": "probable"}, "")])
+def test_an_aircraft_nobody_named_is_called_probable_in_the_row(ac, said):
+    assert prealerts._plane(ac) == said
