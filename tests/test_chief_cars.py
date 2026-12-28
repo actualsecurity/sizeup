@@ -680,6 +680,17 @@ def test_the_countys_en_route_time_is_recorded(tmp_path, by_hand):
     assert hub.on(inc)["enroute_at"] is None
 
 
+def test_the_countys_en_route_time_from_while_the_rig_was_elsewhere_is_not_kept(tmp_path):
+    rig, hub, inc = responding_without_a_time(tmp_path)
+    made = hub.cad.store.incident(inc["id"])["created_at"]
+    other = a_call(hub)
+    with hub.cad.store.tx() as db:                            # on another call until well after this one was made
+        db.execute("INSERT INTO assignments (incident_id, unit_id, assigned_at, cleared_at) VALUES (?, ?, ?, ?)",
+                   (other["id"], uid(hub.cad, CAR), made, made + 1200))
+    county_left(rig, hub, made + 120)
+    assert hub.on(inc)["enroute_at"] is None
+
+
 @pytest.mark.parametrize("dispatched", [False, True])
 def test_the_countys_en_route_time_of_an_earlier_trip_is_not_kept(tmp_path, dispatched):
     rig, hub, inc = responding_without_a_time(tmp_path)

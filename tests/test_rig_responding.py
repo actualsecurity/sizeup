@@ -826,3 +826,55 @@ def test_an_earlier_calls_mark_is_not_another_phone_in_the_rig(hub):
     later = a_call(hub)
     county(hub, later, "E60")
     assert later["id"] != inc["id"] and not hub.f._another_in("me", e60)
+
+
+def picked_e59_coming_from_away(tmp_path, first="E59"):
+    """Two rigs of one firehouse; Cy drives in for one of them, after E60 has keyed up and gone."""
+    hub = signs(All(tmp_path))
+    hub.yes(hub.cy, "phone-cy")
+    hub.cad.unit_station(uid(hub.cad, "E59"), {"station": "PCFD Headquarters"})
+    inc = a_call(hub)
+    county(hub, inc, "E59", "E60")
+    pick(hub, inc, first, hub.cy, "phone-cy")
+    hub.near_call(hub.cy, "phone-cy", 900)
+    key_up(hub, "E60", after=5)
+    hub.near_call(hub.cy, "phone-cy", 20)
+    return hub, inc
+
+
+def on_to(hub, inc, *units):
+    for unit in units:
+        hub.clock.t += 5
+        pick(hub, inc, unit, hub.cy, "phone-cy")
+    for north in (20, 20):
+        hub.near_call(hub.cy, "phone-cy", north)
+
+
+def drive_off(hub, unit=None):
+    if unit:
+        key_up(hub, unit)
+    for north in (400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    hub.turn()
+
+
+@pytest.mark.parametrize("picks", [("E60",), ("E59", "E60")])
+def test_coming_in_for_one_rig_does_not_make_them_one_that_had_left(tmp_path, picks):
+    hub, inc = picked_e59_coming_from_away(tmp_path)
+    on_to(hub, inc, *picks)
+    drive_off(hub)
+    assert not responding(hub, "E60") and "E60" not in hub.cad.positions()
+
+
+def test_back_to_the_rig_they_missed_is_still_refused(tmp_path):
+    hub, inc = picked_e59_coming_from_away(tmp_path, first="E60")
+    on_to(hub, inc, "E59", "E60")
+    drive_off(hub)
+    assert not responding(hub, "E60") and "E60" not in hub.cad.positions()
+
+
+def test_missed_one_rig_and_went_with_the_next(tmp_path):
+    hub, inc = picked_e59_coming_from_away(tmp_path, first="E60")
+    on_to(hub, inc, "E59")
+    drive_off(hub, "E59")
+    assert responding(hub, "E59") and "E59" in hub.cad.positions()

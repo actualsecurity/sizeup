@@ -1259,9 +1259,9 @@ class AutoDispatch:
                 or a["onscene_at"] is not None:
             return
         since = a["dispatched_at"]
-        if since is None:                                # (put on with none: after its last trip here, else the call)
-            since = self.store.one("SELECT MAX(cleared_at) AS at FROM assignments WHERE incident_id = ? AND unit_id = ?",
-                                   (iid, uid))["at"] or self.store.incident(iid)["created_at"]
+        if since is None:                                # (put on with none: after its last trip, and the call)
+            last = self.store.one("SELECT MAX(cleared_at) AS at FROM assignments WHERE unit_id = ?", (uid,))["at"]
+            since = max(self.store.incident(iid)["created_at"], last or 0)
         if t < since:
             return
         if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND col = 'enroute_at' "

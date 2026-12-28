@@ -574,12 +574,18 @@ class Follow:
                      "VALUES (?, ?, ?, ?, ?, ?)", (*key, min(cards), gone, at, now)))
 
     def _came_row(self, person: str, unit: int, incident: int) -> tuple:
+        """(the call's cards, away since the last arrival, when they last came): arriving is about the firehouse, so
+        what was noted for another rig kept there counts too."""
         cards = self._family(incident)
         marks = ",".join("?" * len(cards))
-        row = self._one(f"SELECT gone, at FROM responder_follow_came WHERE person = ? AND unit = ? AND incident IN "
-                        f"({marks}) AND noted >= ? ORDER BY noted DESC LIMIT 1",
-                        (person, str(unit), *cards, self.cad.clock() - rig.FOLLOW_PICK_S))
-        return (cards, row[0], row[1]) if row else (cards, 0, None)
+        rows = self.responders._rows(f"SELECT unit, gone, at FROM responder_follow_came WHERE person = ? AND incident "
+                                     f"IN ({marks}) AND noted >= ? ORDER BY noted DESC",
+                                     (person, *cards, self.cad.clock() - rig.FOLLOW_PICK_S))
+        house = lambda u: ((self._unit(u) or {}).get("station") or None)  # noqa: E731
+        mine = house(str(unit))
+        here = [r for r in rows if r[0] == str(unit) or mine is None or house(r[0]) in (None, mine)]
+        return (cards, here[0][1] if here else 0,
+                max((r[2] for r in here if r[2] is not None), default=None))
 
     def signs_of(self, key, mark: dict, who: tuple, runs, pos: dict, houses: list, unit: str, a: dict,
                  whose: tuple) -> tuple:

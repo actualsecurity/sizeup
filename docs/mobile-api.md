@@ -1920,7 +1920,8 @@ farther out: a phone found far off may be coming in. A transmission minutes late
 **Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
 transmission that would count, is not the rig by the radio. One there from its first fix is.
 
-**Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none. "From away"
+**Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none; arriving is
+about the firehouse, so a rig picked afterwards that is kept there counts from the same arrival. "From away"
 is two fixes away in a row, or one over 500 m off.
 
 **A yes given before the rig is out** counts only if the rig goes out within 15 minutes of the phone leaving; later
