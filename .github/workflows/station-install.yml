@@ -92,7 +92,7 @@ jobs:
         run: sudo deploy/station/install-linux.sh --ci --from-dir "$GITHUB_WORKSPACE"
       - name: a new station (no id of its own, dongles Off, the code over HTTPS with no key)
         run: |
-          grep -qxF "SIZEUP_REPO=https://github.com/actualsecurity/sizeup.git" /etc/sizeup/install.conf
+          sudo grep -qxF "SIZEUP_REPO=https://github.com/actualsecurity/sizeup.git" /etc/sizeup/install.conf
           sudo test ! -e /etc/sizeup/deploy_key
           ls /opt/sizeup/builds | grep -Eqx "trunk-recorder-.*-p$(sha256sum deploy/station/trunk-recorder.patch | cut -c1-8)"
           # the id: a placeholder without a token, the token's with one (an invented token)
@@ -116,7 +116,7 @@ jobs:
           before=$(sudo sha256sum /etc/sizeup/config.toml)
           sudo deploy/station/install-linux.sh --ci --from-dir "$GITHUB_WORKSPACE" | tee /tmp/repair.log
           test "$(sudo sha256sum /etc/sizeup/config.toml)" = "$before"
-          grep -qxF "SIZEUP_REPO=git@github.com:actualsecurity/sizeup.git" /etc/sizeup/install.conf
+          sudo grep -qxF "SIZEUP_REPO=git@github.com:actualsecurity/sizeup.git" /etc/sizeup/install.conf
           grep -q "trunk-recorder: up to date" /tmp/repair.log
           sudo cp -p /tmp/config.new /etc/sizeup/config.toml
           sudo cp -p /tmp/install.new /etc/sizeup/install.conf
