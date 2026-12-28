@@ -6,6 +6,7 @@ import base64
 
 from jsonschema import Draft202012Validator
 
+from sizeup.api.v1 import listen as listen_mod
 from sizeup.cloud.hub import RemoteLive
 from tests import openapi_spec as oas
 from tests.test_api_v1_listen_clips import COUNTY_TG, FM, Rig, cad, said  # noqa: F401 - cad: the fixture
@@ -147,3 +148,80 @@ def test_two_listens_of_one_device_never_share_a_ref(cad):
         air.stream(f"s{n}", 1.2)
         refs += [x["ref"] for x in air.got() if x["type"] == "coming"]
     assert len(refs) == 2 == len(set(refs))
+
+
+def counted(listens) -> str:
+    """The line the hub would log once everything said so far has settled."""
+    said_ = []
+    listens.tally.tick(0.0, said_.append)
+    listens.tally.tick(1000.0, said_.append)
+    listens.tally.tick(2000.0, said_.append)
+    return "\n".join(said_)
+
+
+def held(cad, **kw):
+    air = Air(cad, **kw)
+    air.keyed(4.0, 1.2)
+    air.stream("s2", 1.2)
+    assert "coming" in types(air.got())
+    return air
+
+
+def test_counted_once_however_many_listen(cad):
+    air = Air(cad)
+    other = air.rig.open(keys=(COUNTY_TG,), device="d2")
+    cad.clock.t += 6
+    air.now = cad.clock()
+    air.keyed(4.0, 1.2)
+    air.stream("s2", 1.2)
+    assert "coming" in types(air.got()) and "coming" in types(air.rig.next(other))
+    said(cad, COUNTY_TG, "c1", start=air.now - 4.0, end=air.now - 2.0)
+    air.got(), air.rig.next(other)
+    line = counted(air.rig.listens)
+    assert line.count("county: 1 streams, 1 with a hold: recording 1 (") == 2, line     # the window and since start
+    assert COUNTY_TG not in line and "c1" not in line
+
+
+def test_each_way_of_ending_is_counted(cad, monkeypatch):
+    def ends(how, then):
+        cad.live_relay.streams.clear()
+        cad.clock.t += 100
+        air = held(cad)
+        then(air)
+        line = counted(air.rig.listens)
+        assert f"with a hold: {how} 1" in line, (how, line)
+        return line
+
+    def silent(air):
+        said(cad, COUNTY_TG, "quiet", start=air.now - 4.0, end=air.now - 3.5)
+        del cad.audio["quiet"]
+        air.got()
+
+    def out_then_recorded(air):
+        cad.clock.t += 3
+        air.got()
+        said(cad, COUNTY_TG, "slow", start=air.now - 3.9, end=air.now - 3.0)
+        air.got()
+
+    ends("its stream came", lambda air: (air.stream("s1", 4.0), air.got()))
+    ends("no audio", silent)
+    assert "recording after time ran out" not in ends("out of time", lambda air: (setattr(cad.clock, "t", cad.clock.t + 3),
+                                                                                  air.got()))
+    assert "out of time 1 (" in (line := ends("out of time", out_then_recorded)) and \
+        "recording after time ran out 1 (" in line, line
+    def switched_off(air):
+        monkeypatch.setattr(listen_mod.Body, "_recorded", lambda self, channel: False)
+        said(cad, COUNTY_TG, "off", start=air.now - 3.9, end=air.now - 2.0)
+        assert [x["type"] for x in air.got() if x["type"] in ("recording", "not_coming")] == ["not_coming"]
+        monkeypatch.undo()
+
+    ends("channel off", switched_off)
+    ends("listen left", lambda air: None)
+
+
+def test_a_count_that_fails_never_touches_the_listen(cad, monkeypatch):
+    air = Air(cad)
+    monkeypatch.setattr(air.rig.listens.tally, "tick", lambda *a: 1 / 0)
+    air.keyed(4.0, 1.2)
+    air.stream("s2", 1.2)
+    assert types(air.got()) == ["stream", "coming", "audio"]

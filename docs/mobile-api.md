@@ -1337,6 +1337,12 @@ Nothing is delayed on the hub, and nothing is held where nothing follows. None f
 airband (not every key-up there is posted), for a key-up over 30 s before the later one, or for a stream cut part way
 (its recording comes with `from_s`). It rests on the recording being named as soon as its row is written (#1514).
 
+**Counted** (`sizeup/api/v1/holdstats.py`), to see on real traffic whether a channel is held for nothing, whether or not
+the app reads the lines: once per transmission however many listen, the hub log gets at most one line per 15 minutes,
+`api v1: listen holds, ...`, per system: streams first sent and how many had a hold; how the holds ended (the best of the
+listens') with the median, 95 % and longest seconds from the later one's key-up; and recordings that came after time ran
+out. No radio IDs, names or refs. It counts only while somebody listens, and a restart starts over.
+
 #### Cost and limits
 
 Measured on 2026-12-24 on a development Mac over loopback (no TLS, no tunnel), with the real relay and ring, one

@@ -21,7 +21,7 @@ import time
 from sizeup import sourcekeys
 from sizeup.cloud import liveaudio
 
-from . import audio, listenclips, missed, paging, talkers
+from . import audio, holdstats, listenclips, missed, paging, talkers
 from .errors import error
 from .paging import BadRequest
 
@@ -93,8 +93,9 @@ class Listens:
         self._tree: tuple[float, dict] = (-1e9, {})
         self._building = threading.Lock()      # held while the channel tree is built
         self._swept = -1e9
+        self.tally = holdstats.Tally()         # how the holds end, once per transmission for all the listens (#1509)
 
-    def sweep(self, relay) -> None:
+    def sweep(self, relay, log=lambda m: None) -> None:
         """The relay's housekeeping (streams that went quiet end), at most once a second for all the listens together."""
         with self._lock:
             now = self.mono()
@@ -102,6 +103,10 @@ class Listens:
                 return
             self._swept = now
         relay.sweep()
+        try:
+            self.tally.tick(now, log)
+        except Exception as e:  # noqa: BLE001 - a count, never in a listen's way
+            log(f"api v1: listen holds not counted: {type(e).__name__}")
 
     def count(self) -> int:
         with self._lock:
@@ -399,7 +404,7 @@ class Body:
                 if not out:
                     time.sleep(1.0)
             else:
-                self.listens.sweep(relay)
+                self.listens.sweep(relay, self.reads.log)
                 channels = listen.channels
                 with relay.cond:
                     events = self._follow(relay, channels, marks, told)
@@ -417,7 +422,9 @@ class Body:
                                                  self.listens.clock()) if listen.holds.open() else []
                 opening, look = False, bool(coming)
                 out += self._lines(events, channels, on_air, coming) + recorded
-                out += [_not_coming(h) for h in lapsed]
+                for h in lapsed:
+                    self._ended(h, h.how)
+                    out.append(_not_coming(h))
             if out:
                 wrote = mono()
                 if (yield from self._send(out, began)):
@@ -435,6 +442,11 @@ class Body:
                     self.listen.sent.follow(st, len(chunks), self.listen.have.get(sid, 0) if due else 0)
         return events
 
+    def _ended(self, hold, how: str) -> None:
+        """For the count (holdstats.py): this listen's hold is over, `how`."""
+        hold.how = how
+        self.listens.tally.put("end", hold.channel, hold.at, how, max(0.0, self.listens.clock() - hold.keyed))
+
     def _wait(self) -> float:
         """A second, or less when something said to be coming runs out of time sooner."""
         due = self.listen.holds.next_deadline()
@@ -448,12 +460,19 @@ class Body:
             return out
         skew = getattr(self.cad, "station_skew", None)
         for sid, st, due, _, _ in events:
-            heard = history(st.channel) if due and st is not None else None
+            if not due or st is None:
+                continue
+            heard = history(st.channel)
             if heard:
                 known = on_air + [(s, v.channel, v.start, v.until) for s, v in sent.spans.items()]
                 if got := self.listen.holds.judge(sid, st, heard[0], known, self.listens.clock(), sent.after,
                                                   float(skew()) if skew is not None else 0.0):
                     out[sid] = got
+                    for h in got:
+                        self.listens.tally.put("held", h.channel, h.at)
+            parts = st.channel.split(":")
+            if parts[0] == "p25" and parts[1] in missed.HOLD_S:
+                self.listens.tally.put("stream", parts[1], sid, sid in out)
         return out
 
     def _talker(self, sid: str, st, ended: bool, heard: tuple, on_air: list) -> bytes | None:
@@ -525,6 +544,7 @@ class Body:
         for row in self.listens.fresh.bare if listen.holds.open() else ():   # recorded with no audio: none is coming
             if row["source"] in channels and (h := listen.holds.of_row(channels[row["source"]][0], row)) and h.open:
                 h.open = False
+                self._ended(h, "no audio")
                 out.append(_not_coming(h))
         for row in rows:
             if row["source"] not in channels:
@@ -534,10 +554,21 @@ class Body:
             if start is not None:
                 h = listen.holds.of_row(channel, row)
                 listen.holds.recorded(channel, row["start"])
-                if h is not None and self._recorded(channel):      # (switched off: the hold is taken back, not left)
-                    h.open = False
-                else:
-                    h = None
+                if h is not None:
+                    if not self._recorded(channel):               # (switched off: taken back, the line isn't sent)
+                        if h.open:
+                            h.open = False
+                            self._ended(h, "channel off")
+                            out.append(_not_coming(h))
+                        h = None
+                    elif h.open:
+                        h.open = False
+                        late = self.listens.clock() >= h.deadline         # (the phone had let go already)
+                        self._ended(h, "out of time" if late else "recording")
+                        if late:
+                            self.listens.tally.put("late", h.channel, h.at, self.listens.clock() - h.keyed)
+                    elif h.how == "out of time":
+                        self.listens.tally.put("late", h.channel, h.at, self.listens.clock() - h.keyed)
                 radios = getattr(cad, "radios", None)
                 unit = "" if radios is None else talkers.words(radios, radios.row_system(row), row.get("radio_id") or "",
                                                                row.get("talker") or "", row.get("rig") or "")

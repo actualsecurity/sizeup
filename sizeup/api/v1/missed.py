@@ -25,11 +25,12 @@ def _covers(start: float, until: float, at: float) -> bool:
 
 
 class Hold:
-    __slots__ = ("ref", "channel", "at", "radio_id", "later", "deadline", "open")
+    __slots__ = ("ref", "channel", "at", "radio_id", "later", "deadline", "open", "keyed", "how")
 
     def __init__(self, ref: str, channel: str, at: float, radio_id: str, later: str, deadline: float):
         self.ref, self.channel, self.at, self.radio_id, self.later = ref, channel, at, radio_id, later
         self.deadline, self.open = deadline, True
+        self.keyed, self.how = 0.0, ""           # the later one's key-up (the hub's clock), how this ended (holdstats.py)
 
 
 class Holds:
@@ -78,6 +79,7 @@ class Holds:
                 continue
             self._n += 1
             out.append(Hold(f"{self._of}-{self._n}", st.channel, at, rid, sid, st.start + skew + hold))
+            out[-1].keyed = st.start + skew
         self.held = (self.held + out)[-KEPT:]
         return out
 
@@ -92,14 +94,20 @@ class Holds:
         self.named = (self.named + [(channel, start)])[-KEPT:]
 
     def lapsed(self, channels, streams: list, now: float) -> list[Hold]:
-        """The open ones to take back now, closed: out of time, the channel off the listen, or its stream came."""
+        """The open ones to take back now, closed: the channel off the listen, out of time, or its stream came."""
         out = []
         for h in self.open():
-            if now >= h.deadline or h.channel not in channels \
-                    or any(sid != h.later and channel == h.channel and _covers(start, until, h.at)
-                           for sid, channel, start, until in streams):
-                h.open = False
-                out.append(h)
+            if h.channel not in channels:
+                h.how = "channel off"
+            elif now >= h.deadline:
+                h.how = "out of time"
+            elif any(sid != h.later and channel == h.channel and _covers(start, until, h.at)
+                     for sid, channel, start, until in streams):
+                h.how = "its stream came"
+            else:
+                continue
+            h.open = False
+            out.append(h)
         return out
 
     def next_deadline(self) -> float | None:
