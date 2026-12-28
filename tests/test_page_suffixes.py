@@ -104,3 +104,19 @@ def test_one_direction_at_two_ends_the_map_has_both(monkeypatch, listed, same):
     src.set_streets({"Port Chester": list(listed)})
     assert src.same_place("12 North Sample Drive", "12 SAMPLE DR N") is same
 
+
+@pytest.mark.parametrize("words", ["2 patients Broadway", "1 patient Sleepy Hollow", "17:30 hours Broadway",
+                                   "2 males Broadway", "3 cars Broadway", "2 engines Crossway"])
+def test_a_counted_noun_is_no_part_of_a_name_with_no_type(words):
+    assert addresses(f"Rye Brook Fire Department, respond to a fire alarm, {words}.") == []
+
+
+@pytest.mark.parametrize("words, first", [
+    ("3 cars Broadway and then 40 Sample Road", "40 sample road"),
+    ("40 Broadway and then 12 Sample Road", "12 sample road"),
+    ("12 Broadway Terrace", "12 broadway terrace"), ("12 Broadway Circle", "12 broadway circle"),
+    ("40 Broadway", "40 broadway")])
+def test_a_typed_address_comes_before_a_name_with_no_type(words, first):
+    text = f"Rye Brook Fire Department, respond to a fire alarm, {words}."
+    assert addresses(text)[0] == first and parse(text).location == first
+

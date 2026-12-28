@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from sizeup.cad.fuzzy import STREET_SIM, fold, name_sim
 from sizeup.cad.pagematch import number_fit, one_letter_name, spellings
 from sizeup.cad import sources
-from sizeup.cad.sources import (_same_street, _town, dirs_agree, halved, place_key, same_dirs, same_place,
-                                same_place_halved, street_part)
+from sizeup.cad.sources import (_mapped_apart, _same_street, _town, dirs_agree, halved, place_key, same_dirs,
+                                same_place, same_place_halved, street_part)
 from sizeup.dispatch import highway, near_marker
 from sizeup.geo.houserange import same_number
 
@@ -139,10 +139,11 @@ def heard_apart(a: str, b: str, both_mapped: bool = False) -> str:
     if x[0] == y[0] == "addr":
         if not _alike(x[2:], y[2:]):
             return OTHER
-        same_street = _same_street(x[2:], y[2:])
+        same_street = _same_street(x[2:], y[2:], (ta or tb,))
         run_together = bool(spellings(x[4]) & spellings(y[4]))      # "Quill Haven" / "Quillhaven": one name
         numbers = [{k[1], (place_key(halved(t) or "") or ("", ""))[1]} - {""} for k, t in ((x, a), (y, b))]
-        if same_street and not (x[1] and y[1]) or run_together and numbers[0] & numbers[1]:
+        apart = _mapped_apart(x[2:], y[2:], (ta or tb,))                # "Sample St" / "Sample St N", both mapped
+        if same_street and not (x[1] and y[1]) or run_together and numbers[0] & numbers[1] and not apart:
             return SAME                             # one name, one number (either side's may be said twice)
         half = halved(a) or halved(b)
         fit = number_fit(x[1], y[1], (place_key(half) or ("", ""))[1] if half else "")

@@ -153,9 +153,13 @@ LANDING = rf"(?:(?!{_NOT_NAME}\b)[a-z]+\s+){{1,2}}?landing(?!\s+(?:gear|zone|str
 # Streets whose names end in no type word: after a house number only, like a landing
 _ALONE = "broadway|crossway"                                   # a name by itself ("40 Broadway", "The Crossway")
 _NAMED_ONLY = "hollow|bluff|roost|manor|pointe|oval|byway|driftway"
-_UNTYPED = (rf"(?:the\s+)?(?:(?!{_NOT_NAME}\b)[a-z]+\s+)?(?:{_ALONE})|"
-            rf"(?:(?!{_NOT_NAME}\b)[a-z]+\s+){{1,2}}?(?:{_NAMED_ONLY})|the\s+pointe")
-_A_WORD = rf"(?:(?!(?:{_ALONE})\b(?!\s+(?:{_LAST})\b))[a-z]+\s+)"      # a typed street's words never run over one
+# what a number counts ("2 patients Broadway", "3 cars ..."): never a word of such a name
+_COUNTED_NOUN = (r"(?:patients?|males?|females?|cars?|vehicles?|hours?|minutes?|years?|engines?|ladders?|units?|"
+                 r"victims?|persons?|people|feet|foot|floors?)")
+_NAME_WORD = rf"(?:(?!(?:{_NOT_NAME}|{_COUNTED_NOUN})\b)[a-z]+\s+)"
+_UNTYPED = (rf"(?:the\s+)?{_NAME_WORD}?(?:{_ALONE})|{_NAME_WORD}{{1,2}}?(?:{_NAMED_ONLY})|the\s+pointe")
+# (a typed street's words never run over one, unless a type follows: "Broadway Terrace")
+_A_WORD = rf"(?:(?!(?:{_ALONE})\b(?!\s+{SUFFIX}\b))[a-z]+\s+)"
 ADDRESS = re.compile(rf"\b(\d{{1,5}}(?:-\d{{1,5}})?[a-z]?)\s+({_A_WORD}{{0,4}}?{_ENDS}{_POST}|{LANDING}|{_UNTYPED})\b")
 # "One Sample Landing": a house number said as one word (two or more in a row are _spoken_digits')
 STREET = re.compile(rf"\b((?:[a-z]+\s+){{1,4}}?{_ENDS})\b")
@@ -882,11 +886,12 @@ def _said_before(text: str, at: int, quals: list[tuple[str, str]]) -> str:
 
 
 # "... Landing" is read only where the words have no address of another suffix, and never after 16 or 34 (the county
-# airport's runway)
+# airport's runway). A name with no type ("40 Broadway") comes after every other address said
 def _addresses_in(t: str) -> list:
     found = [m for m in ADDRESS.finditer(t)
              if not (m.group(2).endswith("landing") and m.group(1) in ("16", "34"))]
-    return [m for m in found if not m.group(2).endswith("landing")] or found
+    found = [m for m in found if not m.group(2).endswith("landing")] or found
+    return sorted(found, key=lambda m: re.fullmatch(_UNTYPED, m.group(2)) is not None)
 
 
 # A page opens with the dispatcher's own call sign, however garbled, and often "<town> full response" (garbled too):

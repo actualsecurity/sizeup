@@ -1407,16 +1407,23 @@ def _listed(street: tuple, known: list) -> tuple | None:
 
 
 def _mapped_apart(a: tuple, b: tuple, towns=()) -> bool:
-    """One direction, before the name on one and after the suffix on the other, and a town's street list (these towns';
-    with none said, any) has both as written: two streets."""
-    if not (a[0] | a[3]) or not (b[0] | b[3]) or bool(a[3]) == bool(b[3]):
+    """Directions said differently (one missing counts), and a town's street list (these towns'; with none said, any)
+    has each as a street of its own ("Sample St" and "Sample St N"): two streets, never the same place. A direction at
+    the other end of the one the list has is still that street (_listed)."""
+    if (a[0], a[3]) == (b[0], b[3]):
         return False
     said = [str(t).lower() for t in towns or () if t]
-    by: dict[str, set] = {}
-    for t, st, _ in (*_by_name(a[2]), *_by_name(b[2])):
-        if not said or t in said:
-            by.setdefault(t, set()).add((st[0], st[3]))
-    return any({(a[0], a[3]), (b[0], b[3])} <= ends for ends in by.values())
+    suffix = a[1] or b[1]
+    by: dict[tuple, list] = {}                       # (town, suffix) -> the streets of these names
+    for name in {a[2], b[2]}:
+        for t, st, _ in _by_name(name):
+            if (not said or t in said) and (not suffix or st[1] == suffix):
+                by.setdefault((t, st[1]), []).append((st[0], st[1], a[2], st[3]))
+    for (_, kind), known in by.items():
+        one, other = _listed((a[0], kind, a[2], a[3]), known), _listed((b[0], kind, a[2], b[3]), known)
+        if one is not None and other is not None and one != other:
+            return True
+    return False
 
 
 def twin_names(a: tuple, b: tuple, towns=()) -> bool:
@@ -1442,7 +1449,7 @@ def twin_names(a: tuple, b: tuple, towns=()) -> bool:
 
 def _same_street(a, b, towns=()) -> bool:
     """(pre, suffix, name, post) twice: the same name (or one street's two spellings in towns: twin_names); no two
-    directions against each other (dirs_agree), and not one at each end where the map has both (_mapped_apart); a
+    directions against each other (dirs_agree), and none said differently where the map has both (_mapped_apart); a
     missing suffix is fine, two different ones are not."""
     (_, sa, na, _), (_, sb, nb, _) = a, b
     return (dirs_agree(a, b) and (not sa or not sb or sa == sb) and (na == nb or twin_names(a, b, towns))
@@ -1453,7 +1460,8 @@ def same_place(a: str, b: str) -> bool:
     """Strict: the same house number and street ('12 Example Ave' = '12 EXAMPLE AVENUE APT 3'), the same intersection,
     or the same named place; never '14 Example Ave', 'S Example Ave' for 'N Example Ave' or for 'Example Ave N', '12
     Park Ave Ext' for '12 Park Ave', 'Example Ave' for '12 Example Ave', an intersection or a named place for a
-    numbered address. 'N Example Ave' is 'Example Ave N' (unless the map has both) and 'Example Ave' (dirs_agree).
+    numbered address. 'N Example Ave' is 'Example Ave N' and 'Example Ave' (dirs_agree), unless a town's map has the two
+    as streets of their own (_mapped_apart).
     Two highway locations by mile marker (sizeup/dispatch.py highway: 'I-999 SB MM 5.7' and 'I999 SB 5.7'): the same
     route and marker, and direction when both say one (same_marker), whatever the town."""
     ha, hb = highway(a), highway(b)
@@ -1703,8 +1711,10 @@ def snap_street(location: str, town: str | tuple = "") -> tuple[str, tuple | Non
         return "none", None
     towns = ([str(t).lower() for t in town] if isinstance(town, (tuple, list)) else [town.lower()] if town else
              sorted(t for t in STREETS if not TOWN_OF or t in TOWN_OF.values()) or sorted(STREETS))
+    fits = [(t, n, st) for t in towns for n, st, _ in STREETS.get(t, ()) if _fits(k[2:], st)]
+    exact = {(t, st[1], st[2]) for t, _, st in fits if same_dirs(k[2:], st)}    # (else "Sample St" is near two)
     known = [(n, (st[0], st[1], TWINS.get(t, {}).get((st[0], st[1], st[3], st[2]), st[2]), st[3]))   # twins: one street
-             for t in towns for n, st, _ in STREETS.get(t, ()) if _fits(k[2:], st)]
+             for t, n, st in fits if same_dirs(k[2:], st) or (t, st[1], st[2]) not in exact]
     if not any(t in STREETS for t in towns):
         return "unknown", None
     return snap(" ".join(sorted(k[4])), known)
@@ -1788,7 +1798,7 @@ def one_letter_street(heard: tuple, typed: tuple, towns) -> bool:
     if not towns or any(t not in STREETS for t in towns):
         return False                                       # a town with no street list: unsure
     known = [st for t in towns for _, st, _ in STREETS[t]]
-    if not any(st[2] == tn and _same_street(st, typed[2:]) for st in known):
+    if not any(st[2] == tn and _same_street(st, typed[2:], towns) for st in known):
         return False                                       # the feed's street not on the map there: unsure
     said = pagematch.spellings(hn)
     near = max(name_sim(a, b) for a in said for b in pagematch.spellings(tn))
@@ -1828,7 +1838,7 @@ def _town_near(towns, street: tuple, ours=()) -> bool:
         return False
     if ours and towns <= ours:
         return True
-    return all(t in STREETS and any(_same_street(st, street) for _, st, _ in STREETS[t]) for t in towns)
+    return all(t in STREETS and any(_same_street(st, street, (t,)) for _, st, _ in STREETS[t]) for t in towns)
 
 
 def _towns_agree(a: str, b: str) -> bool:
