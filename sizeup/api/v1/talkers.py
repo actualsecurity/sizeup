@@ -8,9 +8,8 @@ from __future__ import annotations
 
 from bisect import bisect_right
 
-from sizeup.cad.radios import fm_system
 from sizeup.cloud.statusshape import talker_channel
-from sizeup.sourcekeys import COUNTY
+from sizeup.sourcekeys import COUNTY, fm_system
 
 from .serialize import UNIDENTIFIED, radio_row
 
