@@ -137,7 +137,7 @@ from sizeup.cad.fulldept import FullDept
 from sizeup.cad.mareturn import MaReturn
 from sizeup.cad.sources import FEED_SOURCE, PAGING, county_ended, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
-from sizeup.cad.statushints import CALLED
+from sizeup.cad.statushints import CALLED, UNSURE
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
 from sizeup.cad import worse as worse_mod
 
@@ -1578,8 +1578,8 @@ class AutoDispatch:
         if on is None and not self.store.full_dropped(iid, u["id"]) and self.store.one(
                 "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
             return                                       # it was on this one and cleared: a person puts it back
-        if h["who"] == CALLED:
-            return                                       # only called before another unit's status: a person decides
+        if h["who"] in (CALLED, UNSURE):
+            return                                       # only called, or words unsure: a person decides
 
         def person():                                    # a person's, but for its release heard after what they did
             return not self.rel.after_person(iid, u["name"], h["heard_at"]) if h["intent"] in ("free", "quarters") \

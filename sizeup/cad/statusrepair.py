@@ -19,6 +19,13 @@ no status, so neither the suggestion nor the rig automation happens.
               Command / IC; cancel, return, disregard, hold, not needed, "you can")
     route     "on route" / "and route" (a misheard "en route") never before a road ("on Route 120", "on route to
               King Street"): clause-final from the unit's own radio (talker), or before a readback time
+    going     "is running" / "running" / "responded" (en route): only for a unit dispatched on an open call and not
+              yet responding (going_ok(code): a full department rig nothing says went counts too), on its own radio,
+              and only when the transmission is nothing but that unit and the words, a time at most ("<unit> is running
+              hot", "the pump is running", "who responded", "<unit> responded to a call earlier": as heard). "Sixty's
+              responding, <street>" the same way on E60's own radio: the callsign put back
+    unsure    "was lost" (en route), "unloading" (on location): as going, but only for a suggestion a person takes
+              (repair(unsure=True), statushints.UNSURE): the automation never takes it and the Radio row stays as heard
     callsign  "Engine" misheard before one of our engine numbers ("and she's 63", "imagine 63"; Ladder as "letter"):
               put back only when a status (as said, or repaired) follows the number, never on its own ("and she's
               63 years old" stays)
@@ -26,7 +33,8 @@ no status, so neither the suggestion nor the rig automation happens.
               what the Radio rows show, with the heard words on hover (fixed_text / fixes on a row, comms.py)
 
 repair(text, named, codes, talker, fine_ok) -> (the repaired text, [{heard, to, at}]): named(text) is Phrases.named
-(the callsigns of ours in a text); at is where the status as written starts in the repaired text.
+(the callsigns of ours in a text); at is where the status as written starts in the repaired text ("unsure": True on an
+unsure one).
 """
 
 from __future__ import annotations
@@ -43,6 +51,8 @@ END = r"(?=\s*(?:$|[.,;!?]))"
 
 FINE = "fine"            # the patterns that need fine_ok
 ROUTE = "route"          # the patterns that need the talker clause-final, or a readback time
+GOING = "going"          # the patterns that need going_ok, and the transmission alone (ALONE_LEAD, ALONE_TAIL)
+UNSURE = "unsure"        # as GOING, and only asked for (a suggestion a person takes)
 
 # (status as written, kind, the heard words: matched at the start of the slot, after a callsign and an optional comma)
 MISHEARD: list[tuple[str, str, re.Pattern]] = [(to, kind, re.compile(p, re.I)) for to, kind, p in (
@@ -59,7 +69,19 @@ MISHEARD: list[tuple[str, str, re.Pattern]] = [(to, kind, re.compile(p, re.I)) f
     ("on location", "", r"(?:on\s*line|un|in|at|an|and)[\s-]*(?:the\s+)?lo[\s-]?cations?\b(?!\s+of\b)"),
     ("on location", "", r"on[\s-]*lo[\s-]+cations?\b|on[\s-]*locations\b|onlocation\b"),
     ("on scene", "", r"on\s+(?:the\s+)?(?:seen|sean|scenes)\b"),
+    # a unit just dispatched, alone in its transmission
+    ("en route", GOING, r"(?:(?:is|['’]s)\s+)?running\b"),
+    ("responding", GOING, r"responded\b"),
+    ("en route", UNSURE, r"was\s+lost\b"),
+    ("on location", UNSURE, r"(?:(?:is|['’]s)\s+)?unloading\b"),
 )]
+# nothing but the unit and its words: before the callsign at most "60 Control", after the words at most a time
+ALONE_LEAD = re.compile(r"[\s.,;!-]*(?:(?:60|sixty)[\s-]*control\b[\s.,]*)?", re.I)
+ALONE_TAIL = re.compile(rf"[\s.,;!-]*(?:(?:at\s+)?{CLOCK}[\s.,;!-]*)?", re.I)
+# "Engine 60" heard as "Sixty's": on E60's own radio, "responding" and at most a street or a time after
+SIXTY = re.compile(rf"(?P<lead>{ALONE_LEAD.pattern})(?P<heard>(?P<who>sixty(?:['’]s)?|60['’]s)\s+(?:is\s+)?responding)"
+                   rf"(?P<tail>(?:\s*,\s*(?:[a-z'’-]+\s*){{1,4}}|[\s,]+(?:at\s+)?{CLOCK})?[\s.!]*)", re.I)
+UNSURE_WORDS = {rx for _, kind, rx in MISHEARD if kind == UNSURE}
 ROUTE_OK = re.compile(rf"\s*,?\s*(?:at\s+)?{CLOCK}")             # "on route 1412": a readback time, not a road
 WELFARE = re.compile(r"(?<![\w'])(?:PAR|accounted|cancel\w*|return\w*|disregard|hold\w*|not\s+needed|you\s+can|injur\w*|hurt|ok|okay|all\s+good|everyone|everybody|all\s+members|"
                      r"command|IC|welfare|condition|patient|she|he|they)(?![\w'])", re.I)
@@ -77,8 +99,9 @@ APPARATUS_MISHEARD = {
 }
 
 
-def _slot(text: str, end: int, code: str, talker: str, fine_ok, welfare: bool, dispatcher: bool = False):
-    """The heard words in the status slot after a callsign of code ending at end: (where they start, the match, the
+def _slot(text: str, start: int, end: int, code: str, talker: str, fine_ok, welfare: bool, dispatcher: bool = False,
+          going_ok=None, unsure: bool = False):
+    """The heard words in the status slot after a callsign of code at start:end: (where they start, the match, the
     status as written); (at, None, "") when there is nothing to put back."""
     m0 = re.match(r"\s*,?\s*", text[end:])
     at = end + m0.end()
@@ -86,6 +109,10 @@ def _slot(text: str, end: int, code: str, talker: str, fine_ok, welfare: bool, d
         m = rx.match(text, at)
         if not m or not m.group(0).strip():
             continue
+        if kind in (GOING, UNSURE) and not (
+                not dispatcher and not welfare and code == talker and (unsure or kind == GOING) and going_ok is not None
+                and ALONE_LEAD.fullmatch(text[:start]) and ALONE_TAIL.fullmatch(text, m.end()) and going_ok(code)):
+            return at, None, ""                           # said in a sentence, by another, or not just dispatched
         if " ".join(m.group(0).lower().split()) == to:
             return at, None, ""                           # said right already
         if kind == FINE and (welfare or fine_ok is None or not fine_ok(code) or not (dispatcher or code == talker)):
@@ -110,7 +137,7 @@ def callsigns(text: str, codes: dict[str, str]) -> tuple[str, list[dict]]:
             after = text[m.end():]
             rest = re.match(r"\s*,?\s*", after)
             slot = after[rest.end():]
-            if not (STATUS_SAID.match(slot) or any(r.match(slot) for _, _, r in MISHEARD)):
+            if not (STATUS_SAID.match(slot) or any(r.match(slot) for _, k, r in MISHEARD if k not in (GOING, UNSURE))):
                 continue
             out += [text[pos:m.start()], f"{word} {m.group(2)}"]
             fixes.append({"heard": m.group(0), "to": f"{word} {m.group(2)}"})
@@ -120,22 +147,29 @@ def callsigns(text: str, codes: dict[str, str]) -> tuple[str, list[dict]]:
 
 
 def repair(text: str, named: Callable[[str], list[tuple[int, int, str]]], codes: dict[str, str] | None = None,
-           talker: str = "", fine_ok: Callable[[str], bool] | None = None, dispatcher: bool = False
-           ) -> tuple[str, list[dict]]:
+           talker: str = "", fine_ok: Callable[[str], bool] | None = None, dispatcher: bool = False,
+           going_ok: Callable[[str], bool] | None = None, unsure: bool = False) -> tuple[str, list[dict]]:
     """(the text with the status words put back after our callsigns, [{heard, to, at}] for each); nothing to put
     back: (text, []). talker: the unit whose radio it is ("" unknown); dispatcher: 60 Control's transmission;
-    fine_ok(code): may "is fine" be its en route (only from that unit's own radio, or 60 Control's readback)."""
+    fine_ok(code): may "is fine" be its en route (only from that unit's own radio, or 60 Control's readback);
+    going_ok(code): is it dispatched and not yet responding (the going and unsure words); unsure: those too."""
     if not text:
         return text, []
     fixes: list[dict] = []
     if codes:
         text, fixes = callsigns(text, codes)
     welfare = bool(WELFARE.search(text))
+    m = SIXTY.fullmatch(text)
+    if (m and talker == "E60" and codes and talker in codes and not dispatcher and not welfare and going_ok is not None
+            and going_ok(talker)):
+        head = f"{m['lead']}{codes[talker]} "
+        fixes.append({"heard": " ".join(m["heard"].split()), "to": f"{codes[talker]} responding", "at": len(head)})
+        return f"{head}responding{m['tail']}", fixes
     out, pos, length = [], 0, 0
-    for _, end, code in named(text):
+    for start, end, code in named(text):
         if end < pos:
             continue
-        at, m, to = _slot(text, end, code, talker, fine_ok, welfare, dispatcher)
+        at, m, to = _slot(text, start, end, code, talker, fine_ok, welfare, dispatcher, going_ok, unsure)
         if m is None:
             continue
         lead = text[pos:at]
@@ -144,6 +178,8 @@ def repair(text: str, named: Callable[[str], list[tuple[int, int, str]]], codes:
         out += [lead, to]
         length += len(lead)
         fixes.append({"heard": " ".join(m.group(0).split()), "to": to, "at": length})
+        if m.re in UNSURE_WORDS:
+            fixes[-1]["unsure"] = True
         length += len(to)
         pos = m.end()
     return "".join(out) + text[pos:], fixes
