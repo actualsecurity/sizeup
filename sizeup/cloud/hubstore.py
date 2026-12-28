@@ -574,6 +574,14 @@ class AudioDb:
 
     # -- the retention -------------------------------------------------------------------------------------------
 
+    def delete_clips(self, ids: list[str]) -> tuple[int, int]:
+        """An admin's delete of an incident's audio (#440): these recordings, their store objects first. (how many
+        went, how many are still there: no lease, or the store refused)."""
+        had = [a for a in ids if self.has(a)]
+        self._delete(had, DELETE_CHUNK, 0.0)
+        left = sum(self.has(a) for a in had)
+        return len(had) - left, left
+
     def prune_clips(self, older_than: float, kept: Callable[[list[str]], set[str]] | None = None,
                     kept_older_than: float | None = None, batch: int = 200, pause_s: float = 0.0,
                     max_rows: int | None = None, policy=None, now: float | None = None,

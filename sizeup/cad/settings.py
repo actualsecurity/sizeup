@@ -1177,7 +1177,9 @@ class Editor:
                 "format": {"value": r.get(audiostore.FORMAT_KEY, audiostore.FORMATS[0]), "choices": list(audiostore.FORMATS),
                            "edited": audiostore.FORMAT_KEY in r},
                 # what is kept now and its S3 Standard storage a month (us-east-1; PUTs not included: ~$1 a month)
-                "totals": totals}
+                "totals": totals,
+                # an incident's radio audio is copied and kept (#440): there is somewhere to copy it to
+                "incident_kept": bool(getattr(getattr(self.cad, "attachments", None), "configured", False))}
 
 
     def _count_audio(self) -> dict:

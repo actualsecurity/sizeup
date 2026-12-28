@@ -3501,9 +3501,15 @@ function sAudioRetention(r) {
     sHelp(`Days each channel's audio and transcripts are kept, then deleted; a change applies to what is already kept. `
       + `A transcript is never kept shorter than its audio. Talkgroup over channel over default. `
       + `Clips on an event, an alarm or an emergency: at least ${r.event_days ? `${r.event_days} d` : "forever"}; `
-      + `attached ones are kept with the incident. Costs: S3 Standard storage at $${tt.usd_gb_month}/GB-month; `
+      + (r.incident_kept
+        ? `An incident's radio audio is also copied and kept until an admin deletes it (on the incident: Delete audio). `
+          + `Taken off an incident by a person: that copy a year from when it was saved, 30 more days at least. `
+          + `Camera clips saved to an incident: 1 year. `
+        : `Attached ones are kept with the incident. `)
+      + `Costs: S3 Standard storage at $${tt.usd_gb_month}/GB-month; `
       + `uploads add about $1/mo.`)));
   card.id = "s-audio-retention";
+  if (r.incident_kept) card.append(el("div", "small", "Radio audio on an incident: kept until an admin deletes it · camera clips: 1 year"));
   if (tt.counting || (tt.error && !tt.audio)) {
     card.append(el("div", "dim small", tt.error ? `Count failed (${tt.error})` : "Counting"));
   }

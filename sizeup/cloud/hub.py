@@ -1599,7 +1599,8 @@ class HubApp(SecondReading, App):
         self.cad.remote_voice = self.hub.render_voice
         self.cad.audio_blobs = self.audio
         # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
-        self.cad.clip_audio = lambda cid: self.audio.get(cid, strict=True) if self.has_clip(cid) else None
+        self.cad.clip_audio = lambda cid: ((self.audio.get(cid, strict=True) or self._incident_clip(cid))
+                                           if self.has_clip(cid) else None)
         self.cad.station_here = self.hub.connected
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
@@ -1611,9 +1612,13 @@ class HubApp(SecondReading, App):
             # the incident's copy: a clip whose bytes can't be read from the store now raises (tried again later),
             # never taken for "no audio kept" (sizeup/attachments.py _copy_radio, #414)
             self.attachments.audio = lambda tid: self.audio.get(tid, strict=True) if CLIP_ID.fullmatch(tid) else None
+
+            def drop(tids: list[str]) -> tuple[int, int]:      # (with each clip's speech-to-text input beside it)
+                return self.audio.delete_clips([x for t in tids for x in (t, t + STT_SRC)])
+            self.attachments.drop_audio = drop
         if store is not None and cfg.audio_keep_event_days == 0:
             log("audio: [storage] audio_keep_event_days = 0 (forever): in S3 the bucket's lifecycle still deletes clips "
-                f"after {audiostore.HARD_MAX_DAYS} days (their incident attachments are kept a year)")
+                f"after {audiostore.HARD_MAX_DAYS} days (an incident's copy is kept until an admin deletes it)")
         self.cad.cloud = self.hub.cad_cloud
         self._chan_push = {"busy": False, "at": 0.0, "error": "", "again": False}
         for d in self.mdb.load(self.store):
@@ -4228,7 +4233,18 @@ class HubApp(SecondReading, App):
     def clip(self, cid: str) -> bytes | None:
         if not CLIP_ID.fullmatch(cid) or ".." in cid or cid.endswith(STT_SRC):   # (an STT input is no clip to play)
             return None
-        return self.audio.get(cid)
+        wav = self.audio.get(cid)
+        if wav is None:
+            try:
+                wav = self._incident_clip(cid)
+            except OSError:
+                return None
+        return wav
+
+    def _incident_clip(self, cid: str) -> bytes | None:
+        """An incident's saved copy, once the live clip is gone (#440): it plays for as long as it is kept."""
+        att = getattr(self, "attachments", None)
+        return att.clip(cid) if att is not None and CLIP_ID.fullmatch(cid) else None
 
     def clip_local(self, cid: str) -> bytes | None:
         if not CLIP_ID.fullmatch(cid) or ".." in cid or cid.endswith(STT_SRC):
@@ -4236,7 +4252,8 @@ class HubApp(SecondReading, App):
         return self.audio.local(cid)
 
     def has_clip(self, cid: str) -> bool:
-        return not cid.endswith(STT_SRC) and self.audio.has(cid)
+        att = getattr(self, "attachments", None)
+        return not cid.endswith(STT_SRC) and (self.audio.has(cid) or (att is not None and att.has(cid)))
 
     # -- the speech-to-text input (sizeup/cloud/sttinput.py) -------------------------------------------------------
 
