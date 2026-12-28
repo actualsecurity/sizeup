@@ -23,6 +23,8 @@ SECTION = "profiles"
 LISTS = ("companies", "ranks", "quals", "app_roles")
 MAX_ITEMS, NAME_MAX, SHORT_MAX = 40, 60, 8
 ADDED_ROLE = "added-"
+# the unit kinds each starting qualification stands for (#1475); the admins set their own beside it in Settings
+KINDS = {"ecc": ("engine",), "lcc": ("ladder", "tower"), "rcc": ("rescue",)}
 # until the admins save their own (ranks: most senior first; app roles: lowest first). Companies start empty.
 DEFAULTS = {
     "companies": [],
@@ -53,6 +55,7 @@ def lists(overrides: dict) -> dict:
     for q in out["quals"]:
         q.setdefault("suggest", "chauffeur" if "chauffeur" in q["name"].lower() else "")
         q.setdefault("driver", q["id"] in DRIVERS)
+        q.setdefault("kinds", list(KINDS.get(q["id"], ())))       # the unit kinds it stands for (#1475)
     roles = {r["id"] for r in out["app_roles"]}
     for x in out["ranks"] + out["quals"]:
         if x["suggest"] not in roles:

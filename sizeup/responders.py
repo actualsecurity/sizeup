@@ -456,29 +456,43 @@ class CadRigs:
         return self.asked(person)[0]
 
     def asked(self, person: str) -> tuple[bool, set[str] | None]:
-        """(is this person asked, the codes they may be offered: None, all). Asked: an officer (any rank on their
-        profile, #1273) or a driver (a driving qualification), or both; with `driver_lists`, also whoever has a list of
-        the rigs they drive (#1393), who is offered those and the unit they are tied to. No permission role, of the
-        website or the app, is looked at. A CAD from before profiles has no such columns: nobody is. Profiles off: no
-        title counts (what is stored stays, and counts again when they are on). One read, whatever is on."""
+        """(is this person asked, the codes they may be offered: None, all)."""
+        return self.choosing(person)[:2]
+
+    def choosing(self, person: str) -> tuple[bool, set[str] | None, list[str] | None]:
+        """asked(), and for somebody with a driver list their company's rigs, first in what they are offered (None: no
+        list). Asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or both; with
+        `driver_lists`, also whoever has a list of the rigs they drive (#1393), who is offered those and the unit they
+        are tied to. Without a list a driver with no rank is offered the kinds their qualifications stand for (#1475);
+        an officer is offered all. No permission role, of the website or the app, is looked at. A CAD from before
+        profiles has no such columns: nobody is. Profiles off: no title counts (what is stored stays, and counts again
+        when they are on). One read, whatever is on."""
         lists, titles = getattr(self.cad, "driver_lists", False), self.cad.profiles
         if not (lists or titles):
-            return False, None
-        cols = [*(("rank", "quals") if titles else ()), *(("rigs", "rig_unit") if lists else ())]
+            return False, None, None
+        cols = [*(("rank", "quals", "company") if titles else ()), *(("rigs", "rig_unit") if lists else ())]
         try:
             r = self.store.one(f"SELECT {', '.join(cols)} FROM operators WHERE id = ? AND active = 1", (person,))
         except sqlite3.OperationalError as e:
             if "no such column" in str(e):
-                return False, None
+                return False, None, None
             raise
         if r is None:
-            return False, None
+            return False, None, None
         if lists and (mine := driverlists.codes(r["rigs"])):
-            return True, {*mine, r["rig_unit"]}
+            have = self.cad.settings.profile_lists()["companies"] if titles else []
+            company = next((c["rigs"] for c in have if c["id"] == r["company"]), [])
+            return True, {*mine, r["rig_unit"]}, company
         if not titles:
-            return False, None
-        drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
-        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None
+            return False, None, None
+        quals = self.cad.settings.profile_lists()["quals"]
+        held = set((r["quals"] or "").split(","))
+        driver = any(q["driver"] is True and q["id"] in held for q in quals)
+        only = None
+        if lists and driver and not r["rank"]:
+            can = driverlists.by_quals(quals, held, self.ours())
+            only = None if can is None else {*can, r["rig_unit"]}
+        return bool(r["rank"]) or driver, only, None
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
@@ -842,7 +856,7 @@ class Responders:
         """What this person is asked after "to the station"; None: they aren't."""
         if self.rigs is None:
             return None
-        may, only = self.rigs.asked(person)
+        may, only, company = self.rigs.choosing(person)
         if not may:
             return None
         sites = [{"id": s["id"], "name": s["name"]} for s in self._sites()]
@@ -850,10 +864,12 @@ class Responders:
         cards = {iid, *self.calls.family(iid)[1]}
 
         def options(rigs):                                   # of their driver list only, where they have one (#1393)
-            return [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])} for r in rigs
-                    if only is None or r["name"] in only]
+            got = [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])} for r in rigs
+                   if only is None or r["name"] in only]
+            first = {code: n for n, code in enumerate(company or [])}      # (their company's in their list first)
+            return sorted(got, key=lambda r: first.get(r["name"], len(first)))
 
-        return {**({} if only is None else {"from_list": True}), "places": sites,
+        return {**({} if company is None else {"from_list": True}), "places": sites,
                 "rigs": options(self.rigs.available(cards)),
                 **({"scene_rigs": options(self.rigs.scene(cards))} if self.scene else {})}
 

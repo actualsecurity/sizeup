@@ -3040,7 +3040,7 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
 
 - **What it does:** after "to the station" that person is offered only the units on their list that can be taken then
   (`rig_choice.rigs`, `from_list`). Having a list is enough to be asked, without a rank or a driving qualification.
-- **No list** (the start, for everyone): asked and offered exactly as today.
+- **No list** (the start, for everyone): see the table below.
 - **It puts nobody in a rig.** Which one they are in still comes from their pick and the firehouse rule.
 - **Beside the tie (6.1).** The tie stays what it is, "this person's phone is that rig's", one person a unit; a list is
   who may be offered what, and many people can have the same rig. No tie is turned into a list. A tied person with a
@@ -3054,6 +3054,31 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
   is seen there. A deactivated person's list is kept with their profile.
 - An answer naming a rig not on the list is taken and the rig left out, as for an unknown id; one picked before the list
   changed stands.
+
+**The list decides (#1475).** With `driver_lists`, the rigs a person can be in are the same everywhere one is offered or
+accepted: the rig choice, "to the station", "Responding with the rig" (#1401) and "In E99?". Several people can be on
+one rig's list. A pick made before a list or a qualification changed stands.
+
+| The person | Offered | Counts as driving |
+|---|---|---|
+| has a list | the list and the unit they are tied to | those |
+| no list, a driving qualification, no rank | the units of the kinds their qualifications stand for | those |
+| no list, a driving qualification and a rank | every unit: they ride as officers | the kinds their qualifications stand for |
+| no list, a rank only | every unit | none |
+| no list, neither | not asked (as today) | none |
+
+- **Kinds.** Each qualification says which unit kinds it stands for, set by the admins beside it in Settings
+  (`kinds`), never in code. To start: ECC engine; LCC ladder and tower; RCC rescue. A kind that no qualification names
+  (utility, marine) is open to anyone who holds a driving qualification and has no list. A driving qualification with
+  no kinds set stands for every kind, so a qualification the admins added keeps working.
+- **A pick by someone who does not drive the rig** never says it is manned ([10.6](#106-which-rigs-are-manned-1441)):
+  they are counted as crew.
+- **A chief's own car** is as before: one set for them or tied, never on a list.
+- **The unit shown with their name is not narrowed.** It says where a person belongs: a chief's own car first, else
+  their company's rig (the backup while it is out of service), as above, whatever their list says. Nothing takes it
+  for them when it is not on their list: after "to the station" or "with the rig" they are offered their list, their
+  company's rigs in it first, in the company's order.
+- **The tie** (6.1) stays. It counts as one more rig on the list.
 
 The web console's On duty and Responding lists show the same (`GET /api/cad/responders`, #1342): the short forms after
 the name, rank first, the full names and the company on hover. The wall board has neither list.
@@ -3088,7 +3113,8 @@ backup included: a chief officer's own car; else the first rig of their company 
 members' unit. The function here takes its answer and works nothing out itself. With profiles off only the tie counts.
 
 **Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
-a driving qualification counts for the unit they count for and for no other. A person with neither counts for nothing.
+a driving qualification counts for the unit they count for and for no other, and with `driver_lists` only when that
+unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-titles-1273)). A person with neither counts for nothing.
 **One person mans one rig.**
 
 | The person | The rig they count for | Other rigs they drive |

@@ -8,8 +8,10 @@ import pytest
 
 from sizeup import config, rbac
 from sizeup.api.v1.switches import FEATURES
+from sizeup.cad import profiles
 from sizeup.cad.store import CadError
 from sizeup.responders import CadPeople, CadRigs
+from tests.test_manning_hub import Hub as ManningHub
 from tests.test_api_v1_responders import VAL, JORDAN, answer, api, listed, profile, rigs  # noqa: F401  (fixtures)
 
 ADMIN = "platform_admin"
@@ -26,6 +28,7 @@ def add_units(cad, units):
 def on(rigs):  # noqa: F811
     add_units(rigs.cad, OURS + NOT_OURS)
     rigs.cad.driver_lists = True
+    profile(rigs, "val", rank="lieutenant", quals="ecc")     # an officer: offered all without a list (#1475)
     return rigs
 
 
@@ -240,3 +243,102 @@ def test_only_admins_are_sent_the_lists(on):
     mine = get("/api/cad/settings", "val@example.org")                        # the person themselves too
     assert "driver_lists" not in mine and "rigs" not in json.dumps(mine["operators"])
     assert not any('"rigs"' in r["new"] for r in get("/api/cad/settings/audit", "val@example.org")["audit"])
+
+
+# -- the list decides (#1475) ------------------------------------------------------------------------------------
+
+OTHERS = {"U93", "M94"}                       # (kinds no qualification names)
+
+
+def kinds(api, *units):
+    have = {u["name"]: u["kind"] for u in api.cad.store.units()}
+    return {have[u] for u in units}
+
+
+@pytest.mark.parametrize("quals,drives", [("ecc", {"engine"}), ("lcc", {"ladder", "tower"}),
+                                          ("ecc,rcc", {"engine", "rescue"})])
+def test_without_a_list_a_driver_is_offered_the_kinds_their_qualifications_stand_for(on, quals, drives):
+    iid = on.hub.call()
+    profile(on, "val", quals=quals)
+    got = names(on, iid)
+    assert got and kinds(on, *got) <= drives | {"utility", "marine"} and OTHERS <= set(got)
+    assert "from_list" not in choice(on, iid)
+
+
+def test_an_officer_is_offered_all_whatever_they_drive(on):
+    iid = on.hub.call()
+    everything = names(on, iid)
+    profile(on, "val", rank="lieutenant", quals="ecc")
+    assert names(on, iid) == everything
+
+
+def test_a_list_counts_and_the_qualifications_then_dont(on):
+    iid = on.hub.call()
+    profile(on, "val", quals="ecc")
+    give(on, "val", "L92")
+    assert names(on, iid) == ["L92"]
+
+
+def test_the_kinds_are_a_setting(on):
+    iid = on.hub.call()
+    profile(on, "val", quals="ecc")
+    post = on.cad.settings.post
+    assert "L92" not in names(on, iid)
+    post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": ["engine", "ladder"], "operator": "Casey"})
+    assert {"E91", "L92"} <= set(names(on, iid)) and "R40" not in names(on, iid)
+    post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": [], "operator": "Casey"})
+    assert {"E91", "L92", "R40"} <= set(names(on, iid))
+    for bad in (["boat"], "engine", ["chief"]):
+        with pytest.raises(CadError):
+            post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": bad, "operator": "Casey"})
+
+
+def test_their_primary_unit_is_not_narrowed_by_the_list(on):
+    have = [{"id": "co", "rigs": ["E91", "L92"]}]
+    row = {"id": int(on.hub.id["val"]), "company": "co", "primary_unit": "", "rig_unit": ""}
+    for rigs in ("", "L92", "U93"):
+        assert profiles.primary_units(on.cad.store, have, [{**row, "rigs": rigs}]) == {row["id"]: "E91"}
+
+
+def test_off_their_list_it_is_not_taken_and_their_companys_come_first(on):
+    iid = on.hub.call()
+    post = on.cad.settings.post
+    post("profiles", {"action": "add", "list": "companies", "name": "Example Co.", "firehouse": "",
+                      "operator": "Casey"})
+    company = on.cad.settings.profile_lists()["companies"][-1]["id"]
+    for rig in ("E91", "L92"):
+        post("profiles", {"action": "add_rig", "list": "companies", "id": company, "rig": rig, "operator": "Casey"})
+    with on.cad.store.tx() as db:
+        db.execute("UPDATE operators SET company = ? WHERE id = ?", (company, on.hub.id["val"]))
+        on.cad.store.rev += 1
+    give(on, "val", "E60", "L92")                                           # (the board has E60 first)
+    assert [r["name"] for r in choice(on, iid)["rigs"]] == ["L92", "E60"]
+    status, got, _ = on.call("PUT", f"/api/v1/me/incidents/{iid}/response", VAL, answer(1))
+    assert status == 200 and "rig" not in got["current"]
+    assert got.get("my_unit") is None
+
+
+def test_without_driver_lists_the_qualifications_narrow_nothing(on):
+    iid = on.hub.call()
+    everything = names(on, iid)
+    on.cad.driver_lists = False
+    profile(on, "val", quals="ecc")
+    assert names(on, iid) == everything
+
+
+@pytest.mark.parametrize("qual,manned", [("lcc", True), ("ecc", False)])
+def test_without_a_list_only_the_kinds_they_are_qualified_for_are_manned(tmp_path, qual, manned):
+    hub = ManningHub(tmp_path)
+    hub.cad.profiles = True
+    ava = hub.member("Ava Sample")
+    hub.cad.settings.post("profiles", {"action": "add", "list": "companies", "name": "Example Co.",
+                                       "firehouse": hub.house, "operator": "x"})
+    company = hub.cad.settings.profile_lists()["companies"][-1]["id"]
+    hub.cad.settings.post("profiles", {"action": "add_rig", "list": "companies", "id": company, "rig": "L31",
+                                       "operator": "x"})
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET company = ?, quals = ? WHERE id = ?", (company, qual, int(ava.id)))
+        hub.cad.store.rev += 1
+    hub.duty(ava)
+    hub.turn()
+    assert (hub.units(ava)["L31"].get("manning", {}).get("state") == "manned") is manned
