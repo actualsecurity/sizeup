@@ -1,6 +1,6 @@
-"""Site information from the app (#1327, docs/mobile-api.md section 5.4): a building's pre-plan points, photos and
-documents at any address, with no call, and adding to them. The rules are the console's own services' (preplan.py,
-preplan_docs.py); this module decides only who may ask and what the app is told (its routes: sizeup/api/v1/site.py).
+"""Site information from the app (#1327, docs/mobile-api.md section 5.4): a building's pre-plan points, address notes,
+photos and documents at any address, with no call, and adding to them. The rules are the console's own services'
+(preplan.py, premise.py, preplan_docs.py); this module decides only who may ask and what the app is told (its routes: sizeup/api/v1/site.py).
 
 Who: every active member reads what the console shows their role. Adding, changing and removing from the app takes "Add
 site information" (sizeup/cad/settings.py may_add_site), whatever the role: with it a person changes or removes what they
@@ -23,6 +23,7 @@ from sizeup.cad import addrkey
 from sizeup.cad import buildings
 from sizeup.cad import preplan as pp
 from sizeup.cad import preplan_docs as pd
+from sizeup.cad import premise as pm
 from sizeup.cad.store import CadError
 
 MAX_HEADER = 8192                                    # a full note and title, URI-encoded
@@ -31,6 +32,7 @@ POINTS_A_BUILDING, DOCS_A_BUILDING = 200, 200
 UPLOADS_A_DAY = 100                                  # a person
 REFUSED_A_DAY = 30                                   # ... and files that were refused (counted apart, since the start)
 POINTS_A_DAY = 200                                   # ... and points added
+NOTES_A_BUILDING, NOTES_A_DAY = 200, 200             # address notes: in a building, and added by a person
 # a body is waited for this long at most in one read; after UPLOAD_GRACE_S it must have come at UPLOAD_PACE bytes a second
 UPLOAD_READ_S, UPLOAD_GRACE_S, UPLOAD_PACE = 30.0, 60.0, 8 * 1024
 ID = re.compile(r"[0-9]{1,9}")
@@ -49,7 +51,9 @@ POINT_ADD = {"kind", "lat", "lon", "site", "label", "note", "level", "priority"}
 POINT_CHANGE = {"version", "kind", "lat", "lon", "label", "note", "level", "priority"}
 DOC_ADD = {"kind", "title", "site", "floor", "note", "admin_only", "lat", "lon", "heading"}
 DOC_CHANGE = {"version", "title", "floor", "note", "admin_only", "lat", "lon", "heading"}
-TEXT = ("kind", "title", "label", "note")
+NOTE_ADD = {"category", "text", "priority", "site"}
+NOTE_CHANGE = {"version", "category", "text", "priority"}
+TEXT = ("kind", "title", "label", "note", "category", "text")
 
 
 class Refusal(Exception):
@@ -266,25 +270,46 @@ class SiteInfo:
 
     def _kinds(self, who: dict) -> dict:
         visible = self.cad.preplan.visible()
-        return {"points": [{"kind": k, "label": v} for k, v in pp.KINDS.items() if pp.may_see(k, who["may"], visible)],
+        return {"notes": [{"kind": k, "label": pm.CATEGORIES[k]} for k in self._categories(who)],
+                "points": [{"kind": k, "label": v} for k, v in pp.KINDS.items() if pp.may_see(k, who["may"], visible)],
                 "documents": [{"kind": k, "label": v} for k, v in pd.KINDS.items()]}
+
+    def _categories(self, who: dict) -> list[str]:
+        """The address note categories this person may see (and so use)."""
+        visible = self.cad.premise.visible()
+        return [c for c in pm.CATEGORIES if pm.may_see(c, who["may"], visible)]
 
     def offer(self, principal) -> dict:
         """GET /api/v1/me's `site_info`: what this person may add with no place read first. A hint the app keeps: every
         write is checked again (writer)."""
         who = self.person(principal)
-        kinds = self._kinds(who) if who["add"] else {"points": [], "documents": []}
-        return {"add": who["add"], "point_kinds": kinds["points"],
+        kinds = self._kinds(who) if who["add"] else {"notes": [], "points": [], "documents": []}
+        return {"add": who["add"], "note_kinds": kinds["notes"], "point_kinds": kinds["points"],
                 "document_kinds": kinds["documents"] if self.cad.preplan_docs.store is not None else []}
 
     def _mine(self, who: dict, row: dict) -> bool:
-        return who["add"] and (who["editor"] or row.get("author") == who["email"])
+        # (an address note's `author` is the name shown; who added it from the app is `app_author`)
+        author = row["app_author"] if "app_author" in row else row.get("author")
+        return who["add"] and (who["editor"] or author == who["email"])
 
     def _point(self, who: dict, p: dict, nearby: bool = False) -> dict:
         return {"id": str(p["id"]), "kind": p["kind"], "label": p["label"], "note": p["note"], "lat": p["lat"],
                 "lon": p["lon"], "level": p["level"], "priority": p["priority"],
                 "review_due": p["review_by"] is not None and p["review_by"] <= self.cad.clock(), "nearby": nearby,
                 "version": p["version"], "can_change": self._mine(who, p), "updated_at": p["updated_at"]}
+
+    def _note(self, who: dict, n: dict, nearby: bool = False) -> dict:
+        now = self.cad.clock()
+        out = {"id": str(n["id"]), "category": n["category"], "category_label": pm.CATEGORIES.get(n["category"], "Other"),
+               "text": n["text"], "priority": n["priority"],
+               "review_due": n["review_at"] is not None and n["review_at"] <= now, "nearby": nearby,
+               "version": n["version"], "can_change": self._mine(who, n), "updated_at": n["updated_at"]}
+        if n["expires_at"] is not None:
+            out["expires_at"] = n["expires_at"]
+        return out
+
+    def _in_force(self, n: dict) -> bool:
+        return n["active"] == 1 and (n["expires_at"] is None or n["expires_at"] > self.cad.clock())
 
     def _doc(self, who: dict, d: dict) -> dict:
         pdf = d["mime"] == "application/pdf"
@@ -309,7 +334,16 @@ class SiteInfo:
         failed: list[str] = []
         who, at = self.person(principal), self._found(ref, failed)
         preplan, docs = self.cad.preplan, self.cad.preplan_docs
-        points = documents = None
+        points = documents = notes = None
+        try:
+            premise = self.cad.premise
+            rows = pm.rank([n for n in premise._at(at["bldg_key"], at["lat"], at["lon"])
+                            if self._in_force(n) and premise.can_see(n, who["may"])])
+            notes = [self._note(who, n, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], n["bldg_key"])))
+                     for n in rows]
+        except Exception as e:  # noqa: BLE001 - the other parts still answer
+            self.log(f"api v1: site notes: {type(e).__name__}")
+            failed.append("notes")
         try:
             rows = preplan.order([p for p in preplan._at(at["bldg_key"], at["lat"], at["lon"]) if preplan.can_see(p, who["may"])])
             points = [self._point(who, p, not (at["bldg_key"] and self.cad.own_buildings.same(at["bldg_key"], p["bldg_key"]))
@@ -327,7 +361,7 @@ class SiteInfo:
                 failed.append("documents")
         return {"building": {"label": at["label"] or "", "lat": at["lat"], "lon": at["lon"], "match": at["match"],
                              "outline": at["outline"], "choices": self._choices(at)},
-                "points": points, "documents": documents,
+                "notes": notes, "points": points, "documents": documents,
                 "kinds": self._kinds(who),
                 "may": {"add": who["add"], "change_any": who["add"] and who["editor"], "admin_only": who["may"] == "admin"},
                 "failed": failed}
@@ -417,6 +451,76 @@ class SiteInfo:
         self._activity(who, "DELETE /api/v1/me/site/points", f"Removed pre-plan point {row['id']} in the app")
         return {"result": "removed"}
 
+    # -- address notes ------------------------------------------------------------------------------------------------------
+
+    def _shown_note(self, who: dict, nid: int) -> dict:
+        n = self.cad.store.one("SELECT * FROM premise_notes WHERE id = ?", (nid,))
+        gone = n is None or not self._in_force(n) or not self.cad.premise.can_see(n, who["may"])
+        return self._answer("note", None if gone else self._note(who, n))
+
+    def _note_fields(self, who: dict, body: dict) -> None:
+        """What the console's checks would let through, or would answer by naming categories this person may not see."""
+        if "category" in body and body["category"] not in (mine := self._categories(who)):
+            raise bad(f"category: one of {', '.join(mine)}")
+        if "priority" in body and body["priority"] not in pm.PRIORITIES:
+            raise bad("priority: 1 (high), 2 (normal) or 3 (low)")
+
+    @_answered
+    def add_note(self, principal, key: str, body) -> dict:
+        if not KEY.fullmatch(key):
+            raise bad("key: a UUID")
+        who = self.writer(principal)
+        had = self.cad.store.one("SELECT id FROM premise_notes WHERE app_author = ? AND client_key = ?", (who["email"], key))
+        if had:
+            return self._shown_note(who, had["id"])
+        body = checked(body, NOTE_ADD)
+        if not {"category", "text", "site"} <= set(body):
+            raise bad("category, text, site")
+        self._note_fields(who, body)
+        ctx = self._building(body["site"])
+        self._within_the_day(who["email"], "premise_notes", NOTES_A_DAY, "app_author")
+        out = self.cad.premise.create({k: v for k, v in body.items() if k != "site"} | {
+            "_ctx": ctx, "operator": who["operator"], "_author": who["email"], "_key": key, "_limit": NOTES_A_BUILDING})
+        nid = out["note"]["id"]
+        if not out.get("repeat"):
+            self._activity(who, "PUT /api/v1/me/site-notes", f"Added address note {nid} ({body['category']}) in the app")
+        return self._shown_note(who, nid)
+
+    def _own_note(self, who: dict, raw_id: str) -> dict:
+        return self._own_row(who, "premise_notes", raw_id, lambda n: self.cad.premise.can_see(n, who["may"]))
+
+    @_answered
+    def change_note(self, principal, raw_id: str, body) -> dict:
+        who = self.writer(principal)
+        row = self._own_note(who, raw_id)
+        if not self._in_force(row):
+            raise not_found()
+        body = checked(body, NOTE_CHANGE)
+        if "version" not in body:
+            raise bad("version: the item's version")
+        self._note_fields(who, body)
+        out = self.cad.premise.edit(row["id"], body | {"_may": who["may"], "operator": who["operator"]})
+        if out["changed"]:
+            self._activity(who, "PUT /api/v1/me/site/notes",
+                           f"Edited address note {row['id']}: {', '.join(out['changed'])} in the app")
+        return self._shown_note(who, row["id"])
+
+    @_answered
+    def remove_note(self, principal, raw_id: str, version: int) -> dict:
+        """The website's Expire."""
+        who = self.writer(principal)
+        if version is None:
+            raise bad("version: the item's version")
+        row = self._own_note(who, raw_id)
+        if not row["active"]:
+            if row["updated_by"] != who["operator"]:
+                raise not_found()
+            return {"result": "removed"}
+        self.cad.premise.edit(row["id"], {"action": "expire", "version": version, "_may": who["may"],
+                                          "operator": who["operator"]})
+        self._activity(who, "DELETE /api/v1/me/site/notes", f"Expired address note {row['id']} in the app")
+        return {"result": "removed"}
+
     # -- documents ----------------------------------------------------------------------------------------------------------
 
     def _shown_doc(self, who: dict, did: int) -> dict:
@@ -462,11 +566,11 @@ class SiteInfo:
         """One more is taken when `oldest` is a day old."""
         return Refusal(429, "daily_limit", "no more today", max(1, math.ceil(oldest + 86400 - self.cad.clock())))
 
-    def _within_the_day(self, email: str, table: str, limit: int) -> None:
+    def _within_the_day(self, email: str, table: str, limit: int, column: str = "author") -> None:
         since = (email, self.cad.clock() - 86400)
-        n = self.cad.store.one(f"SELECT COUNT(*) AS n FROM {table} WHERE author = ? AND created_at > ?", since)["n"]
+        n = self.cad.store.one(f"SELECT COUNT(*) AS n FROM {table} WHERE {column} = ? AND created_at > ?", since)["n"]
         if n >= limit:
-            raise self._day_over(self.cad.store.one(f"SELECT created_at FROM {table} WHERE author = ? AND created_at > ? "
+            raise self._day_over(self.cad.store.one(f"SELECT created_at FROM {table} WHERE {column} = ? AND created_at > ? "
                                                     "ORDER BY created_at LIMIT 1 OFFSET ?", (*since, n - limit))["created_at"])
 
     @_answered

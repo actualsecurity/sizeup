@@ -42,8 +42,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
   - for a person an admin has given **Add site information** (a permission of the person, whatever their role),
-    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
-    2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
+    a building's pre-plan points, address notes and site documents ([§5.4](#54-site-information-from-the-app-1327),
+    2026-12-25; address notes 2026-12-27). This is the one write to the CAD's database the app makes, and only to those three kinds of record.
 
   Its bookkeeping also takes how long an alert took to reach the phone
   ([§4.3](#how-fast-alerts-reach-the-phone-1431), #1431), and the times it keeps name no person, phone or call.
@@ -1416,7 +1416,7 @@ The slow-changing points the web map shows that the app does not ship with (`siz
 
 ### 5.4 Site information from the app (#1327)
 
-Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. Behind a
+Adding to a building's pre-plan (#456), address notes (#403) and site documents (#459) from a phone, at any address, with no call. Behind a
 feature of its own, `site_info` (off by default; it needs `documents`, which serves the files it lists:
 [§5.2](#52-site-documents-1256-spec-only)). `place` is an id of the place search (#1257, the `lookup` feature); any
 other value is 404, and the app can use `lat` and `lon`.
@@ -1424,9 +1424,11 @@ other value is 404, and the app can use `lat` and `lon`.
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/me` | gains `site_info`: whether this person may add, and the kinds they may use, with no place |
-| `GET /api/v1/site?place= \| lat=&lon=` | the building's points, documents and photos; what may be added, and by this person |
+| `GET /api/v1/site?place= \| lat=&lon=` | the building's points, address notes, documents and photos; what may be added, and by this person |
 | `PUT /api/v1/me/site-points/{key}` | add a point |
 | `PUT`, `DELETE /api/v1/me/site/points/{id}` | change or remove one |
+| `PUT /api/v1/me/site-notes/{key}` | add an address note |
+| `PUT`, `DELETE /api/v1/me/site/notes/{id}` | change or remove one (remove is the website's Expire) |
 | `PUT /api/v1/me/site-documents/{key}` | add a photo, plan or document: the file is the body, its details a header |
 | `PUT`, `DELETE /api/v1/me/site/documents/{id}` | change its details, place and direction, or remove it |
 
@@ -1449,6 +1451,11 @@ other value is 404, and the app can use `lat` and `lon`.
 - **Nobody overwrites anybody:** every item has a `version`, raised by every change, the website's too. A change or
   removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
 - **Audit:** as the website's edits: the Settings audit log and the person's activity.
+- **Address notes** are the website's own (Search > Notes, the call card), not the pre-plan points: an app note has a
+  category, a priority and up to 500 characters, is filed like a point (`site`, `choice`; filed by its spot, it is
+  matched by distance and labelled with its coordinates) and is on open calls there at once. Review and end dates are set
+  on the website; the app is told them. A category kept to some roles (Settings > System > Address notes) is, for anyone
+  else, neither listed, offered nor changeable. A person adds at most 200 a day and a building holds 200 from the app.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
   outside v1's request slots and the store's lock: up to four at once, one a person; then checked and stored one at a
   time, apart from the console's own two, so a slow phone never makes a dispatcher or another phone wait. A body must
