@@ -1990,6 +1990,13 @@ farther out: a phone found far off may be coming in. A transmission minutes late
 **Missed it:** a phone that came to the firehouse from away on this pick, after the rig's en route time or after the
 transmission that would count, is not the rig by the radio. One there from its first fix is.
 
+**What the app is told.** A tied person's chosen phone gets `phase` as for a picked rig, in `my_rig` and in the answer
+to each place: `on_way` with "to the station" standing and not yet seen there, `at_firehouse`, `left` (also one asked
+"Still in <rig>?"), `in_rig`. It is read from the marks above, with no place; left out when the hub can't tell (no
+standing answer and nothing seen, a chief's car). `yes_kept: true`, for a tied or a picked rig, says their yes is kept
+while the rig isn't responding (up to the 15 minutes), so an app that restarts neither asks nor announces again. A picked
+rig's `phase` is `in_rig` from that yes already.
+
 **Arrivals** are kept by call, person and rig, as times alone, so a new answer or a restart loses none; arriving is
 about the firehouse, so a rig picked afterwards that is kept there counts from the same arrival. "From away"
 is two fixes away in a row, or one over 500 m off.

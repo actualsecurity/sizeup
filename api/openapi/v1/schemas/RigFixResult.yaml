@@ -25,7 +25,10 @@ properties:
   phase:
     type: string
     enum: [on_way, at_firehouse, left, in_rig]
-    description: "Only for a choice (#1380): as MyRig's."
+    description: "As MyRig's."
+  yes_kept:
+    type: boolean
+    description: "As MyRig's."
   ask:
     type: boolean
     description: "As MyRig's."

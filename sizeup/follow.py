@@ -424,7 +424,47 @@ class Follow:
         return {"unit_id": str(st.unit["id"]), "name": st.unit["name"], "share": st.share, "this_phone": True,
                 "reason": self._reason(st, (person, device)), "by": "choice", "phase": st.phase,
                 **({"ask": True} if st.ask or st.phase == "in_rig" and self._clashing(st.unit["name"]) else {}),
-                **({"place": st.place} if st.place else {}), "incident_id": str(st.incident)}
+                **({"place": st.place} if st.place else {}), "incident_id": str(st.incident),
+                **({"yes_kept": True} if self._yes_waits(st) else {})}
+
+    def _yes_stands(self, unit_id: int, went: float) -> bool:
+        """Is a "yes" given at `went` still waiting for the rig to respond (`rig_signs`)?"""
+        a = self._assignment(unit_id)
+        return a is not None and a["out"] is None and self.cad.clock() - went <= rig.FOLLOW_ASK_S
+
+    def _yes_waits(self, st: Stand) -> bool:
+        mark = st.mark
+        return bool(self.signs and st.share and mark and mark.get("waits") and self._yes_stands(st.unit["id"], mark["went"]))
+
+    def tied_state(self, unit: str, email: str, device: str) -> dict:
+        """{phase?, yes_kept?} of a tied person's chosen phone while its unit shares (`rig_signs`), as a picked rig's:
+        read from the marks the rule keeps (cad/rigs.py). {}: not known, so nothing is said."""
+        rigs = self.rigs
+        if not self.signs or not rigs.enabled() or rigs._is_car(unit) or rigs.phone_of(unit) != device \
+                or not rigs.sharing(unit).on:
+            return {}
+        u = next((x for x in self.cad.store.units() if x["name"] == unit), None)
+        row = rigs._row(email)
+        if u is None or row is None:
+            return {}
+        mark, a = rigs._mark(unit, row["id"], device), self._assignment(u["id"])
+        if mark and not mark.get("counts") and a and mark.get("call") != a["assigned_at"]:
+            mark = None                                  # another call before it ever counted
+        pick = self.tied_station(unit)
+        if mark is None:
+            if pick is None:
+                return {}
+            early = rigs._early.get(unit)                # at the firehouse before the rig was on the call
+            there = early and early[:2] == (row["email"], device) and early[3] == pick["acted_at"]
+            row_ = self.responders.standing(pick["incident"]).get(pick["person"])
+            arrived = bool(row_) and row_["body"]["status"] == "arrived"
+            return {"phase": "at_firehouse" if there or arrived else "on_way"}
+        if mark.get("counts"):
+            return {"phase": "in_rig"}
+        kept = {"yes_kept": True} if mark.get("kept") and self._yes_stands(u["id"], mark["went"]) else {}
+        if mark.get("disputed") or mark.get("gone") or "left" in mark or "away_at" in mark:
+            return {"phase": "left", **kept}
+        return {"phase": "at_firehouse", **kept} if "seen" in mark else {}
 
     def _reason(self, st: Stand, key) -> str:
         if st.share and st.phase == "in_rig":
@@ -452,7 +492,7 @@ class Follow:
                 return self._take(key, st, fix)
             except rig.FixRefused:
                 return {"share": True, "unit": st.unit["name"], "kept": False, "reason": st.reason,
-                        "phase": st.phase, "ask": st.ask}
+                        **({"yes_kept": True} if self._yes_waits(st) else {}), "phase": st.phase, "ask": st.ask}
 
     def _take(self, key, st: Stand, fix: dict) -> dict:
         person, device = key
@@ -486,7 +526,7 @@ class Follow:
         if st.ask and st.mark is not None and "asked" not in st.mark:
             self._save(key, {**st.mark, "asked": now})
         return {"share": st.share, "unit": st.unit["name"], "kept": True, "reason": self._reason(st, key),
-                "phase": st.phase, "ask": st.ask or (st.phase == "in_rig" and self._clashing(st.unit["name"]))}
+                **({"yes_kept": True} if self._yes_waits(st) else {}), "phase": st.phase, "ask": st.ask or (st.phase == "in_rig" and self._clashing(st.unit["name"]))}
 
     # -- the signs (#1482) ----------------------------------------------------------------------------------------
 
@@ -720,7 +760,8 @@ class Follow:
         if not pick or pick["person"] != person or pick["device"] != device:
             return None
         return {"unit_id": str(pick["unit_id"]), "name": tie[0], "share": True, "this_phone": True,
-                "reason": "on_call", "incident_id": str(pick["incident"])}
+                "reason": "on_call", "incident_id": str(pick["incident"]),
+                **self.tied_state(tie[0], self._email(person), device)}
 
     def _advance(self, key, st: Stand, pos: dict, not_before: float) -> None:
         """What this fix settles."""

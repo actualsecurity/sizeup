@@ -74,7 +74,7 @@ def my_rig(reads, principal) -> dict | None:
     on, reason = share.on, share.reason
     if on and chosen and chosen[0].car_tie(chosen[1]) and chosen[0].sharing_of(chosen[1], principal.device) != "on":
         on, reason = False, "off"                  # a chief's car: only with their yes on this phone
-    more = {}
+    more = chosen[0].tied_state(code, principal.email, principal.device) if chosen else {}    # (#1482)
     if chosen and chosen[0].following:             # (#1401: a tie is told its call and asked as a pick is)
         if call := rigs.on_call(code):
             more["incident_id"] = call
@@ -130,7 +130,7 @@ def put_position(ctx, reads, rigs):
         got = chosen[0].take(chosen[1], device, fix)
         status, out = _result(reads, got["unit"], got["share"], got["kept"], got["reason"])
         return status, {**out, **_on_call(reads, rigs, email, got["unit"]),
-                        **({"phase": got["phase"]} if "phase" in got else {}),
+                        **({k: got[k] for k in ("phase", "yes_kept") if k in got}),
                         **({"ask": True} if got.get("ask") else {})}
     try:
         rigs.take(fix, email, device)
@@ -144,7 +144,8 @@ def put_position(ctx, reads, rigs):
     share = rigs.sharing(unit)
     status, out = _result(reads, unit, share.on, kept, share.reason)
     asked = share.on and chosen is not None and chosen[0].following and chosen[0].tied_asks(unit)
-    return status, {**out, **_on_call(reads, rigs, email, unit), **({"ask": True} if asked else {})}
+    state = chosen[0].tied_state(unit, email, device) if chosen else {}
+    return status, {**out, **_on_call(reads, rigs, email, unit), **({"ask": True} if asked else {}), **state}
 
 
 @_handler
