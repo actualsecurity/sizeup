@@ -466,8 +466,8 @@ class CadRigs:
         """asked(), and for somebody with a driver list their company's rigs, first in what they are offered (None: no
         list). Asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or both; with
         `driver_lists`, also whoever has a list of the rigs they drive (#1393), who is offered those and the unit they
-        are tied to. Without a list a driver with no rank is offered the kinds their qualifications stand for (#1475);
-        an officer is offered all. No permission role, of the website or the app, is looked at. A CAD from before
+        are tied to. Only a list narrows the choice (#1475): what a qualification's kinds stand for decides what counts
+        as driving (manning.py), never what is offered. No permission role, of the website or the app, is looked at. A CAD from before
         profiles has no such columns: nobody is. Profiles off: no title counts (what is stored stays, and counts again
         when they are on). One read, whatever is on."""
         lists, titles = getattr(self.cad, "driver_lists", False), self.cad.profiles
@@ -488,14 +488,8 @@ class CadRigs:
             return True, {*mine, r["rig_unit"]}, company
         if not titles:
             return False, None, None
-        quals = self.cad.settings.profile_lists()["quals"]
-        held = set((r["quals"] or "").split(","))
-        driver = any(q["driver"] is True and q["id"] in held for q in quals)
-        only = None
-        if lists and driver and not r["rank"]:
-            can = driverlists.by_quals(quals, held, self.ours())
-            only = None if can is None else {*can, r["rig_unit"]}
-        return bool(r["rank"]) or driver, only, None
+        drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
+        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, None
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
@@ -841,7 +835,7 @@ class Responders:
                 **({"by_hub": True} if self.scene and b.get("by_hub") else {}),
                 **({"auto": True} if own and b.get("auto") else {})}      # (the person is told, nobody else)
 
-    def _getting(self, person: str, place, rig) -> dict:
+    def _getting(self, person: str, place, rig, iid: int | None = None) -> dict:
         """{place?, rig?} as stored, of those we know; {} for a person who isn't asked. Never a refusal: that they are
         coming matters more. A rig that has left since the tap still counts (the tap may have waited for a signal)."""
         if self.rigs is None or not (place or rig):
@@ -852,7 +846,10 @@ class Responders:
         where = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == place), None)
         what = self.rigs.find(rig) if rig else None
         if what and only is not None and what["name"] not in only:
-            what = None                                      # not on their list: as an id we don't know
+            # not on their list: as an id we don't know, unless their answer on this call has it (sent again)
+            had = self.standing(iid).get(person) if iid is not None else None
+            if not had or (had["body"].get("rig") or {}).get("id") != what["id"]:
+                what = None
         return {**({"place": where} if where else {}), **({"rig": what} if what else {})}
 
     def _rig_choice(self, person: str, iid: int) -> dict | None:
@@ -869,8 +866,9 @@ class Responders:
         def options(rigs):                                   # of their driver list only, where they have one (#1393)
             got = [{**{k: v for k, v in r.items() if k != "station"}, "place_id": at.get(r["station"])} for r in rigs
                    if only is None or r["name"] in only]
-            first = {code: n for n, code in enumerate(company or [])}      # (their company's in their list first)
-            return sorted(got, key=lambda r: first.get(r["name"], len(first)))
+            first = {code: n for n, code in enumerate(company or [])}
+            # (dispatched to this call first, then their company's in their list, spares last)
+            return sorted(got, key=lambda r: (not r["due"], r["spare"], first.get(r["name"], len(first))))
 
         return {**({} if company is None else {"from_list": True}), "places": sites,
                 "rigs": options(self.rigs.available(cards)),
@@ -908,7 +906,7 @@ class Responders:
             raise Invalid("place, rig: only while responding to the station")
         digest = _digest({"status": status, "to": to, "eta_s": eta, **getting, **({"auto": True} if auto else {})})
         who = self._person(person)[person]
-        getting = self._getting(person, getting.get("place"), getting.get("rig"))
+        getting = self._getting(person, getting.get("place"), getting.get("rig"), iid)
         self._link(iid)
         scope = self._call(iid)
         call, now = scope.call, self.clock()

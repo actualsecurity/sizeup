@@ -8,7 +8,7 @@ import pytest
 
 from sizeup import config, rbac
 from sizeup.api.v1.switches import FEATURES
-from sizeup.cad import profiles
+from sizeup.cad import driverlists, profiles
 from sizeup.cad.store import CadError
 from sizeup.responders import CadPeople, CadRigs
 from tests.test_manning_hub import Hub as ManningHub
@@ -111,7 +111,7 @@ def test_a_rig_not_on_the_list_is_left_out_and_the_answer_stands(on):
     give(on, "val", "E91")
     assert before["rig"]["name"] == "L92" and choice(on, iid)["from_list"]
     assert [x["rig"]["name"] for x in listed(on, iid)["items"]] == ["L92"]    # picked before: it stands
-    got = pick(on, iid, "L92", seq=2)
+    got = pick(on, iid, "U93", seq=2)                  # (L92 itself, sent again, is kept: #1475)
     assert got["status"] == "responding" and "rig" not in got
     assert pick(on, iid, "E91", seq=3)["rig"]["name"] == "E91"
 
@@ -247,29 +247,25 @@ def test_only_admins_are_sent_the_lists(on):
 
 # -- the list decides (#1475) ------------------------------------------------------------------------------------
 
-OTHERS = {"U93", "M94"}                       # (kinds no qualification names)
+
+def set_kinds(api, qual, *kinds):
+    api.cad.settings.post("profiles", {"action": "edit", "list": "quals", "id": qual, "kinds": list(kinds),
+                                       "operator": "Casey"})
 
 
-def kinds(api, *units):
-    have = {u["name"]: u["kind"] for u in api.cad.store.units()}
-    return {have[u] for u in units}
+def test_no_kinds_are_set_until_an_admin_sets_them(on):
+    assert [q["kinds"] for q in on.cad.settings.profile_lists()["quals"]] == [[], [], []]
 
 
-@pytest.mark.parametrize("quals,drives", [("ecc", {"engine"}), ("lcc", {"ladder", "tower"}),
-                                          ("ecc,rcc", {"engine", "rescue"})])
-def test_without_a_list_a_driver_is_offered_the_kinds_their_qualifications_stand_for(on, quals, drives):
-    iid = on.hub.call()
-    profile(on, "val", quals=quals)
-    got = names(on, iid)
-    assert got and kinds(on, *got) <= drives | {"utility", "marine"} and OTHERS <= set(got)
-    assert "from_list" not in choice(on, iid)
-
-
-def test_an_officer_is_offered_all_whatever_they_drive(on):
+@pytest.mark.parametrize("rank,quals", [("", "ecc"), ("lieutenant", "ecc"), ("lieutenant", ""), ("", "lcc")])
+def test_without_a_list_everybody_asked_is_offered_what_they_were_whatever_the_kinds(on, rank, quals):
     iid = on.hub.call()
     everything = names(on, iid)
-    profile(on, "val", rank="lieutenant", quals="ecc")
-    assert names(on, iid) == everything
+    set_kinds(on, "ecc", "engine")
+    set_kinds(on, "lcc", "ladder", "tower")
+    profile(on, "val", rank=rank, quals=quals)
+    assert names(on, iid) == everything and "from_list" not in choice(on, iid)
+    assert pick(on, iid, "L92")["rig"]["name"] == "L92"                        # outside their kinds: kept
 
 
 def test_a_list_counts_and_the_qualifications_then_dont(on):
@@ -280,17 +276,64 @@ def test_a_list_counts_and_the_qualifications_then_dont(on):
 
 
 def test_the_kinds_are_a_setting(on):
-    iid = on.hub.call()
-    profile(on, "val", quals="ecc")
-    post = on.cad.settings.post
-    assert "L92" not in names(on, iid)
-    post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": ["engine", "ladder"], "operator": "Casey"})
-    assert {"E91", "L92"} <= set(names(on, iid)) and "R40" not in names(on, iid)
-    post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": [], "operator": "Casey"})
-    assert {"E91", "L92", "R40"} <= set(names(on, iid))
+    set_kinds(on, "ecc", "ladder", "engine")
+    assert on.cad.settings.profile_lists()["quals"][0]["kinds"] == ["engine", "ladder"]
     for bad in (["boat"], "engine", ["chief"]):
         with pytest.raises(CadError):
-            post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": bad, "operator": "Casey"})
+            set_kinds_raw(on, bad)
+
+
+def set_kinds_raw(api, kinds):
+    api.cad.settings.post("profiles", {"action": "edit", "list": "quals", "id": "ecc", "kinds": kinds, "operator": "Casey"})
+
+
+def test_a_kind_only_an_unticked_qualification_names_is_open(on):
+    set_kinds(on, "ecc", "engine")
+    set_kinds(on, "lcc", "utility")
+    on.cad.settings.post("profiles", {"action": "edit", "list": "quals", "id": "lcc", "driver": False, "operator": "Casey"})
+    quals = on.cad.settings.profile_lists()["quals"]
+    got = driverlists.by_quals(quals, {"ecc"}, on.hub.r.rigs.ours())
+    assert {"E91", "U93"} <= got and "L92" in got                             # (nothing that drives names these)
+
+
+def test_a_pick_sent_again_keeps_the_rig_their_list_no_longer_has(on):
+    iid = on.hub.call()
+    assert pick(on, iid, "L92")["rig"]["name"] == "L92"
+    give(on, "val", "E91")
+    assert pick(on, iid, "L92", seq=2)["rig"]["name"] == "L92"                # an ETA changed, say
+    assert "rig" not in pick(on, iid, "U93", seq=3)                           # another one not listed
+
+
+def test_a_list_all_out_of_service_offers_nothing_and_the_answer_gets_through(on):
+    iid = on.hub.call()
+    give(on, "val", "E91")
+    with on.cad.store.tx() as db:
+        db.execute("UPDATE units SET out_of_service = 1 WHERE name = 'E91'")
+        on.cad.store.rev += 1
+    assert choice(on, iid)["rigs"] == []
+    status, got, _ = on.call("PUT", f"/api/v1/me/incidents/{iid}/response", VAL, answer(1))
+    assert status == 200 and got["current"]["status"] == "responding" and "rig" not in got["current"]
+
+
+def test_due_first_then_the_companys_and_spares_last(on):
+    iid = on.hub.call()
+    on.hub.r.rigs.available = lambda cards: [
+        {"id": n, "name": n, "title": "", "kind": "engine", "spare": spare, "due": due, "station": ""}
+        for n, spare, due in (("E58", False, False), ("E59", True, False), ("E60", False, True), ("E61", False, False))]
+    give(on, "val", "E58", "E59", "E60", "E61")
+    company(on, "E61", "E59")
+    assert [r["name"] for r in choice(on, iid)["rigs"]] == ["E60", "E61", "E58", "E59"]
+
+
+def company(api, *rigs):
+    post = api.cad.settings.post
+    post("profiles", {"action": "add", "list": "companies", "name": "Example Co.", "firehouse": "", "operator": "Casey"})
+    cid = api.cad.settings.profile_lists()["companies"][-1]["id"]
+    for rig in rigs:
+        post("profiles", {"action": "add_rig", "list": "companies", "id": cid, "rig": rig, "operator": "Casey"})
+    with api.cad.store.tx() as db:
+        db.execute("UPDATE operators SET company = ? WHERE id = ?", (cid, api.hub.id["val"]))
+        api.cad.store.rev += 1
 
 
 def test_their_primary_unit_is_not_narrowed_by_the_list(on):
@@ -318,18 +361,12 @@ def test_off_their_list_it_is_not_taken_and_their_companys_come_first(on):
     assert got.get("my_unit") is None
 
 
-def test_without_driver_lists_the_qualifications_narrow_nothing(on):
-    iid = on.hub.call()
-    everything = names(on, iid)
-    on.cad.driver_lists = False
-    profile(on, "val", quals="ecc")
-    assert names(on, iid) == everything
-
-
 @pytest.mark.parametrize("qual,manned", [("lcc", True), ("ecc", False)])
 def test_without_a_list_only_the_kinds_they_are_qualified_for_are_manned(tmp_path, qual, manned):
     hub = ManningHub(tmp_path)
     hub.cad.profiles = True
+    set_kinds(hub, "ecc", "engine")
+    set_kinds(hub, "lcc", "ladder", "tower")
     ava = hub.member("Ava Sample")
     hub.cad.settings.post("profiles", {"action": "add", "list": "companies", "name": "Example Co.",
                                        "firehouse": hub.house, "operator": "x"})

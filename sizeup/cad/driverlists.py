@@ -25,7 +25,7 @@ def by_quals(quals: list[dict], held: set[str], units: list[dict]) -> set[str] |
     mine = [q for q in quals if q["id"] in held and q.get("driver") is True]
     if any(not q.get("kinds") for q in mine):
         return None
-    named = {k for q in quals for k in q.get("kinds") or ()}
+    named = {k for q in quals if q.get("driver") is True for k in q.get("kinds") or ()}
     have = {k for q in mine for k in q["kinds"]}
     return {u["name"] for u in units if u["kind"] in have or u["kind"] not in named}
 
