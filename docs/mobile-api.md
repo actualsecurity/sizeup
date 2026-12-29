@@ -2911,7 +2911,8 @@ dispatch, keys no transmitter and raises no push.
   radio, the county or a person has given it since.
 - **Not from the past.** Only for an answer tapped at most **2 minutes** before the hub got it (`age_s`), on a call that
   is pending or active. A queued page, a closed or dismissed call, and a card that was merged away get nothing
-  (`too_late`, `call_over`). An automatic answer (`auto`) puts nothing on. An answer from the lock screen is by hand and
+  (`too_late`, `call_over`; for a queued page `not_put` without a `why`: it isn't over). An automatic answer (`auto`)
+  puts nothing on. An answer from the lock screen is by hand and
   does.
 - **Not moved.** A unit on another open call stays there (`busy`); this call's chronology says the person answered and
   the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
