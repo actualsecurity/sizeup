@@ -140,6 +140,29 @@ def another_clock_while_the_hub_was_down(s):
     s.post()
 
 
+def clock_put_right_then_a_new_hub(s):
+    s.ahead = -30 * MIN
+    s.post()                                                             # (its page of a moment ago is stamped by this clock)
+    s.clock.t += 5
+    s.ahead, s.steps = 0.0, 1
+    s.post()
+    s.clock.t += 20
+    s.start()                                                            # a deploy, before the page's text was there
+    s.post()
+
+
+def a_clock_kept_without_its_time(s):
+    s.kept.append("b1:0")
+    s.start()
+    s.post()
+
+
+def clock_put_right_and_no_post_has_shown_it(s):
+    s.ahead = 30 * MIN
+    s.outage(60)
+    s.clock.t += FRESH_S + 1                                             # (its state posts are stuck, its events are not)
+
+
 def no_state_post_since(s):
     s.ahead = 30 * MIN
     s.post()
@@ -160,7 +183,9 @@ def a_station_that_cannot_tell(s):
 
 
 @pytest.mark.parametrize("how", [clock_put_right_while_cut_off, clock_put_right_while_connected, rebooted_while_cut_off,
-                                 another_clock_while_the_hub_was_down, no_state_post_since, never_cut_off,
+                                 another_clock_while_the_hub_was_down, clock_put_right_then_a_new_hub,
+                                 a_clock_kept_without_its_time, clock_put_right_and_no_post_has_shown_it,
+                                 no_state_post_since, never_cut_off,
                                  a_station_that_cannot_tell], ids=lambda f: f.__name__)
 def test_a_page_whose_time_is_not_sure_alerts(nest, how):
     how(nest.station)
@@ -202,7 +227,7 @@ def test_a_hub_that_started_during_the_outage_knows_the_clock_by_what_was_kept()
 
 def test_what_counts_as_cut_off():
     clock = type("C", (), {"t": T0, "__call__": lambda self: self.t})()
-    s = Station(clock, kept="b1:0")
+    s = Station(clock, kept="b1:0|0")
     s.post()
     clock.t += 3600
     gap = clock.t - 3600, clock.t
@@ -307,6 +332,31 @@ def test_an_old_emergency_card_folded_into_a_non_emergency_call_does_not_sound(n
     assert True not in sounds(nest.hub), titles(nest.hub)
 
 
+def test_a_late_page_never_hides_a_newer_one_on_the_same_call(nest):
+    """(two emergency pages of one call: kept on it, and on a card nested in it)"""
+    st, now = nest.rig.cad.store, nest.rig.clock.t
+    call = quiet(nest)
+    with st.tx() as db:
+        st.page_emergency(db, call, "ALARM", "COMM", now - 60 * MIN, True)
+    card = st.create_incident(type="STRU", subtype="", emergency=True, address="12 Oakmont Lane")
+    with st.tx() as db:
+        db.execute("INSERT INTO page_merges (card_id, into_id, ref, offered_at, nested) VALUES (?, ?, 'p9', ?, 1)", (card, call, now))
+    got = st.page_emergencies([call])[call]
+    assert (got["late"], got["type"]) == (0, "STRU")
+
+
+def test_another_old_page_still_on_the_call_stays_an_old_one_when_a_card_is_taken_out(nest):
+    call = quiet(nest)
+    st, now = nest.rig.cad.store, nest.rig.clock.t
+    left = {"f": {"type": "ALARM", "subtype": "COMM"}}
+    with st.tx() as db:
+        st.page_emergency(db, call, "ALARM", "COMM", now - 60 * MIN, True)
+        db.execute("INSERT INTO source_reports (source, ref, rank, incident_id, data, first_seen, updated_at) VALUES (?, 'p8', 9, ?, ?, ?, ?)",
+                   ("paging", call, json.dumps(left), now, now))
+    nest.rig.cad.sources._page_urgency_undone(call, {"type": "ALARM", "subtype": "COMM"}, "p7")
+    assert urgent(nest, call)["late"] == 1
+
+
 def test_an_old_page_taken_out_of_its_call_does_not_sound(nest):
     nest.rig.at(0)
     call = feed_event(nest.rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
@@ -368,6 +418,6 @@ def test_the_hub_judges_it_from_the_stations_posts(hubs):  # noqa: F811
     h = hubs()
     hub, now = h.app.hub, time.time()
     assert h.app.cad.heard_cut_off(now - 3600, now) is None
-    h.app.mdb.put("station_clock", "b1:0")                                # (as the hub before this one kept it)
+    h.app.mdb.put("station_clock", "b1:0|0")                                # (as the hub before this one kept it)
     hub._state(json.dumps({"at": now, "boot_id": "b1", "wall_steps": 0}).encode())
     assert h.app.cad.heard_cut_off(now - 3600, time.time()) == pytest.approx(now - 3600, abs=2)
