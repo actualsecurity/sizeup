@@ -213,6 +213,7 @@ LATE_WHY = {"quiet": "a quiet start", "faint": "a faint start, under the announc
 AB_HELD = 3                     # streams held for the live A/B at once (radio/liveab.py holds 6, FM's and airband's too)
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,79}")    # contracts/schemas/station-live: a stream's sid
 _SILENT = 10 ** (SILENT_DBFS / 20)
+UNHEARD_S = 1.0                 # a transmission this long never announced: said why (its level, what arrived; #1598)
 _VOICE = 10 ** (VOICE_DBFS / 20)
 _FAINT = 10 ** (FAINT_DBFS / 20)
 
@@ -270,6 +271,16 @@ def voiced(pcm: np.ndarray, rate: int = trlive.RATE, over: float = _VOICE) -> in
         if np.sqrt(np.mean(blk * blk)) >= over:
             n += len(blk)
     return n
+
+
+def loudest(pcm: np.ndarray, rate: int = trlive.RATE) -> float:
+    """The level of the loudest whole 20 ms block, as an RMS (0.0: none)."""
+    b = max(1, int(rate * BLOCK_S))
+    n = len(pcm) // b
+    if not n:
+        return 0.0
+    x = pcm[:n * b].astype(np.float64).reshape(n, b) / 32768.0
+    return float(np.sqrt(np.mean(x * x, axis=1).max()))
 
 
 def heard(voice: int, faint: int, rate: int) -> bool:
@@ -494,6 +505,8 @@ class _St:
     done: bool = False              # ended by the station (no longer wanted): its later datagrams are ignored
     voiced: int = 0                 # samples over VOICE_DBFS seen before it was announced
     faint: int = 0                  # ... over FAINT_DBFS (#1598)
+    got: int = 0                    # ... samples that came before it was announced, and the loudest block's RMS in them
+    peak: float = 0.0
     held: list = field(default_factory=list)       # [(offset, int16 array)] before it is announced
     seq: int = 0
     voice: P25Voice | None = None
@@ -842,6 +855,8 @@ class LiveP25:
         if not st.announced:
             st.voiced += voiced(pcm, st.start.rate)
             st.faint += voiced(pcm, st.start.rate, _FAINT)
+            st.got += len(pcm)
+            st.peak = max(st.peak, loudest(pcm, st.start.rate))
             st.held.append((a.offset, pcm))
             excess = sum(len(x) for _o, x in st.held) - int(HOLD_S * st.start.rate)
             while excess > 0 and st.held:
@@ -1023,7 +1038,7 @@ class LiveP25:
             return
         if not st.announced:
             if not st.refused:
-                self._not_announced(st)              # a kerchunk, or no voice at all
+                self._not_announced(st, e.samples)   # a kerchunk, or no voice at all
             return
         if st.refused:
             return
@@ -1084,10 +1099,18 @@ class LiveP25:
         elif not st.announced and not st.skip and not st.refused:
             self._not_announced(st)
 
-    def _not_announced(self, st: _St) -> None:
+    def _not_announced(self, st: _St, samples: int = 0) -> None:
         self.counts["never_announced"] += 1
         if st.faint:                                 # (#1598) some sound in it, too little to start on
             self.counts["never_faint"] += 1
+        rate = st.start.rate
+        total = max(samples, st.next - st.start.offset)
+        if total < UNHEARD_S * rate:                 # (a kerchunk)
+            return
+        # levels and seconds only (no talkgroup, no radio ID), as _say_late: too faint, or its audio never came
+        self._say_once("unheard", f"a transmission of {total / rate:.1f} s not announced: {st.got / rate:.1f} s of it came, "
+                       + (f"loudest {20 * math.log10(st.peak):.0f} dBFS, " if st.peak > 0 else "silent, ")
+                       + f"{st.voiced / rate:.2f} s over {VOICE_DBFS:.0f}, {st.faint / rate:.2f} s over {FAINT_DBFS:.0f}")
 
     def sweep(self) -> None:
         """Streams with no datagram for IDLE_S (their end lost): ended lost. A closed one: with no hand-off hook, ended

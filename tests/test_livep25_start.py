@@ -1023,3 +1023,27 @@ def test_the_hourly_line_tells_faint_from_silent(run_dir):  # noqa: F811
         feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x), d_end(A_HI | n, len(x))])
     rx.report()
     assert "1 streams announced (1 on faint sound), 2 never announced (1 with a little sound, the rest silent)" in said[-1]
+
+
+def test_a_transmission_not_announced_says_how_loud_it_was_and_how_much_of_it_came(run_dir):  # noqa: F811
+    """#1598: one with clear voice in its recording never went live, and nothing told a faint one from lost audio."""
+    clock = [1000.0]
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    rx.mono = lambda: clock[0]
+    said, rx.log = [], lambda m: said.append(m)
+
+    def one(n, x, keep=None):
+        b = blocks(A_HI | n, x)
+        feed(rx, [d_start(sid=A_HI | n, k=n), *(b if keep is None else b[:keep]), d_end(A_HI | n, len(x))])
+        rx._flush_notes()
+        clock[0] += livep25.LATE_LOG_S + 1
+        out, said[:] = [m for m in said if "not announced" in m], []
+        return out
+    (faint,) = one(1, said_in(quiet(3.0), 0.5, 280, -48.0))
+    assert "a transmission of 3.0 s not announced: 3.0 s of it came, loudest -4" in faint
+    assert "0.00 s over -45" in faint and "s over -56" in faint and "0.00 s over -56" not in faint
+    (lost,) = one(2, talk(3.0, -30, seed=5), keep=0)                # loud, but none of it arrived
+    assert "3.0 s not announced: 0.0 s of it came, silent, 0.00 s over -45, 0.00 s over -56" in lost
+    assert one(3, quiet(0.6)) == []                                 # a kerchunk: nothing to say
+    assert one(4, talk(2.0, -38, seed=6)) == []                     # went live
+    assert "307" not in faint + lost and str(KEY) not in faint + lost
