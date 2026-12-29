@@ -2,7 +2,8 @@
 """The USB stick's installer (stick.nix, on the first screen): one question, which disk is erased; then the finished
 station is copied from the stick to it. The stick, any other USB or removable drive and small disks are never offered.
 
-    install.py STATION BUILD        STATION: the system in the stick's /nix/store; BUILD: the commit it was made from
+    install.py STATION BUILD [NOTE]     STATION: the system in the stick's /nix/store; BUILD: the commit it was made from;
+                                        NOTE: a line at the top of the screen
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 
 TARGET = Path("/mnt")
+LABELS = ("SIZEUPBOOT", "sizeup")                            # its two partitions (machine.nix finds them by these names)
 MIN_BYTES = 30 * 1000 ** 3
 SKIP = ("loop", "ram", "zram", "fd", "sr", "nbd", "dm-", "md")
 FOUND = {"ntfs": "Windows", "BitLocker": "Windows (BitLocker)", "crypto_LUKS": "encrypted data", "ext4": "Linux",
@@ -79,6 +81,15 @@ def describe(d: dict) -> str:
             f"{'  now has: ' + ', '.join(has) if has else ''}")
 
 
+def holds_sizeup(disk: dict) -> bool:
+    return (disk.get("label") or "") in LABELS or any(holds_sizeup(c) for c in disk.get("children") or [])
+
+
+def another_station(chosen: dict, tree: list[dict]) -> dict | None:
+    """Another disk with sizeup on it: the PC finds its disk by name, so which of the two it runs would be chance."""
+    return next((d for d in tree if d["path"] != chosen["path"] and holds_sizeup(d)), None)
+
+
 def answer(text: str, disks: list[dict]) -> dict | None:
     """One disk: ERASE. Several: ERASE and its number. Anything else: nothing is erased."""
     words = text.strip().lower().split()
@@ -102,8 +113,9 @@ def macs() -> list[str]:
     return out
 
 
-def screen(disks: list[dict], commit: str, cards: list[str] = ()) -> str:
+def screen(disks: list[dict], commit: str, cards: list[str] = (), note: str = "") -> str:
     lines = ["", "=" * 70, f"  sizeup station installer   (stick made from {commit[:12]})", "=" * 70, ""]
+    lines += [f"  {note}", ""] if note else []
     if len(disks) == 1:
         lines += ["  This computer's disk will be ERASED and sizeup installed on it:", "",
                   "      " + describe(disks[0]), "", "  Everything on it is lost.", "",
@@ -147,7 +159,7 @@ def flush() -> None:
 
 def lsblk() -> list[dict]:
     subprocess.run(["udevadm", "settle", "--timeout=60"], check=False)
-    out = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,FSTYPE,MOUNTPOINTS"],
+    out = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,MOUNTPOINTS"],
                          capture_output=True, text=True, check=True).stdout
     return json.loads(out)["blockdevices"]
 
@@ -174,8 +186,10 @@ def install(disk: str, station: str) -> None:
     run("wipefs", "--all", "--force", disk)
     run("sgdisk", "--zap-all", disk)
     run("sgdisk", "-n1:1M:+1G", "-t1:ef00", "-c1:sizeup-boot", "-n2:0:0", "-t2:8300", "-c2:sizeup", disk)
-    subprocess.run(["blockdev", "--rereadpt", disk], check=False, capture_output=True)
     run("udevadm", "settle", "--timeout=60")
+    run("blockdev", "--rereadpt", disk)                     # (fails when something still uses the old partitions)
+    run("udevadm", "settle", "--timeout=60")
+    run("wipefs", "--all", "--force", boot, root)           # what an old system left at these places
     run("mkfs.vfat", "-F", "32", "-n", "SIZEUPBOOT", boot)
     run("mkfs.ext4", "-q", "-F", "-L", "sizeup", root)
     TARGET.mkdir(exist_ok=True)
@@ -187,22 +201,28 @@ def install(disk: str, station: str) -> None:
     run("umount", "-R", str(TARGET))
 
 
-def ask_disk(build: str) -> dict:
+def ask_disk(build: str, note: str = "") -> dict:
     while True:
-        disks = candidates(lsblk())
+        tree = lsblk()
+        disks = candidates(tree)
         if not disks:
             say("\n  No disk to install on (30 GB or more, inside the computer; USB drives are never used).\n"
                 "  Turn the computer off, check its disk, and start again.  sizeup-usb: no disk")
             time.sleep(60)
             continue
         print("\033[2J\033[H", end="")
-        say(screen(disks, build, macs()))
+        say(screen(disks, build, macs(), note))
         flush()
         say("sizeup-usb: waiting for the answer")        # (after the flush: the test types when it sees this)
         try:
             disk = answer(input("  > "), disks)
         except (EOFError, KeyboardInterrupt):
             time.sleep(2)
+            continue
+        if disk is not None and (other := another_station(disk, tree)):
+            say(f"\n  Nothing was erased. Another disk in this computer already has sizeup:\n      {describe(other)}\n"
+                "  Choose that one, or turn the computer off, take that disk out and start again.")
+            time.sleep(20)
             continue
         if disk is not None:
             return disk
@@ -211,7 +231,7 @@ def ask_disk(build: str) -> dict:
 
 
 def main() -> int:
-    station, build = sys.argv[1:]
+    station, build, note = (*sys.argv[1:], "")[:3]
     subprocess.run(["dmesg", "-n", "1"], check=False)        # no kernel messages over the question
     if not Path("/sys/firmware/efi").exists():
         say("\n  This computer started the stick the old way (BIOS / Legacy). In its setup, choose UEFI and start\n"
@@ -219,13 +239,15 @@ def main() -> int:
         while True:
             time.sleep(3600)
     time.sleep(5)                                            # slow disks
-    disk = ask_disk(build)
+    disk = ask_disk(build, note)
     say(f"\n  Erasing {describe(disk)}.\n  Installing (a few minutes). Leave the stick in until the screen says to remove"
         f" it.\nsizeup-usb: chosen {disk['path']}")
     try:
         install(disk["path"], station)
     except (subprocess.CalledProcessError, OSError) as e:
-        say(f"\n  The computer's last messages:\n{kernel_said()}\n\n  It did not work: {e}\n  Take a photo of this screen. It asks again in a minute.  sizeup-usb: failed")
+        say(f"\n  The computer's last messages:\n{kernel_said()}\n\n  It did not work: {e}\n"
+            "  Take a photo of this screen. It asks again in a minute; if it fails again, turn the computer off and on\n"
+            "  with the stick in it.  sizeup-usb: failed")
         time.sleep(60)
         return 1
     say("\n  Installed. TAKE THE USB STICK OUT, then press Enter.\nsizeup-usb: installed")

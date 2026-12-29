@@ -92,6 +92,26 @@ def test_trunk_recorders_directory(places):
             assert all(s["unitScript"] == "../../unit-event.sh" for s in c["systems"])
 
 
+def test_one_thing_that_fails_stops_none_of_the_others(places, monkeypatch):
+    """A full disk, say: what can be done is done, and the service fails so that it is tried again."""
+    monkeypatch.setattr(setup, "FAILED", [])
+    whole = setup.put
+
+    def full(path, *a):
+        if path.name in ("config.json", "config.toml.dist"):
+            raise OSError(28, "No space left on device")
+        whole(path, *a)
+
+    monkeypatch.setattr(setup, "put", full)
+    setup.system(ROOT, ["whisper=/nix/store/w"], opt=places / "opt", etc=places / "etc", group=grp.getgrgid(os.getgid()).gr_name)
+    assert (places / "etc" / "config.toml").stat().st_size and (places / "opt" / "whisper").is_symlink()
+    setup.state(ROOT, places / "home")
+    assert (places / "home" / "trunk-recorder" / "unit-event.sh").is_file()
+    assert {"config.toml.dist", "P25"} <= set(setup.FAILED)
+    nix = (NIXOS / "station.nix").read_text()
+    assert 'Restart = "on-failure"' in nix and "Requires=sizeup-setup" not in nix
+
+
 def test_a_build_holds_no_secret():
     for f in (p for p in NIXOS.iterdir() if p.is_file()):
         text = f.read_text()

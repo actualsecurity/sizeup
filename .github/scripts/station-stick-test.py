@@ -289,6 +289,24 @@ def blank(path: Path, gigabytes: int) -> Path:
     return path
 
 
+def old_linux(path: Path) -> None:
+    """What Ubuntu Server leaves on a disk: a boot partition and the rest in LVM volumes."""
+    loop = sh("losetup", "-fP", "--show", str(path))
+    try:
+        sh("sgdisk", "-n1:1M:+1G", "-t1:ef00", "-n2:0:+2G", "-n3:0:0", "-t3:8e00", loop)
+        sh("partprobe", loop)
+        sh("udevadm", "settle")
+        sh("mkfs.vfat", f"{loop}p1")
+        sh("mkfs.ext4", "-q", f"{loop}p2")
+        sh("pvcreate", "-y", f"{loop}p3")
+        sh("vgcreate", "old-vg", f"{loop}p3")
+        sh("lvcreate", "-y", "-L", "20G", "-n", "old-lv", "old-vg")
+        sh("mkfs.ext4", "-q", "/dev/old-vg/old-lv")
+        sh("vgchange", "-an", "old-vg")
+    finally:
+        sh("losetup", "-d", loop)
+
+
 def head_sum(path: Path) -> str:
     with open(path, "rb") as f:
         return hashlib.sha256(f.read(64 << 20)).hexdigest()
@@ -472,6 +490,23 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.soon(HEALTH, 300)
         m.check("grep -qx '# mine' /etc/sizeup/config.toml")
 
+        # a new system on which sizeup never starts: three starts, then back to this one by itself
+        ours = m.run("readlink -f /run/current-system")
+        m.run("nix-env -p /nix/var/nix/profiles/system --set $(readlink -f /etc/sizeup-test-broken)"
+              " && /etc/sizeup-test-broken/bin/switch-to-configuration boot", timeout=300)
+        print(m.run("ls /boot/loader/entries; cat /boot/loader/loader.conf"))
+        start = len(m.serial())
+        m.reboot()
+        if m.run("readlink -f /run/current-system") == ours:
+            wrong("the broken system was never started")
+        m.wait_serial(r"(?s)(\(automatic login\).*?){4}", 900, start)
+        m.shell(after=m.serial().rindex("(automatic login)") - 5)
+        print(m.run("ls /boot/loader/entries"))
+        if m.run("readlink -f /run/current-system") != ours:
+            wrong("the station did not go back to the system before")
+        m.soon(HEALTH, 300)
+        m.check("grep -qx '# mine' /etc/sizeup/config.toml")
+
         # the network goes and comes back on a running station
         m.link(False)
         m.soon(f"grep -q 'No network' {SCREEN}", 120)
@@ -528,6 +563,8 @@ def main() -> int:
     a.firmware = "uefi"
     a.work.mkdir(parents=True, exist_ok=True)
     disks = [(blank(a.work / "target.raw", 48), "TARGETDISK")]
+    if not a.shipped:
+        old_linux(disks[0][0])
     other = blank(a.work / "other.raw", 40)                # a second disk that must not be touched
     with open(other, "r+b") as f:
         f.write(os.urandom(1 << 20))

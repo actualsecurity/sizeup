@@ -1,7 +1,7 @@
 # The USB stick: starts by itself, asks which disk to erase, puts the finished station on it (stick/install.py). The
 # station is ON the stick: nothing is fetched or compiled, so it works without a network. No secrets, no login, no sshd
 # (which is why this is not nixpkgs' own installer image).
-{ modulesPath, lib, pkgs, station, build, ... }:
+{ modulesPath, lib, pkgs, station, build, note, ... }:
 {
   imports = [ (modulesPath + "/installer/cd-dvd/iso-image.nix") ];
 
@@ -13,7 +13,8 @@
     volumeID = "SIZEUP-STICK";
     appendToMenuLabel = " sizeup station";
   };
-  image.baseName = lib.mkForce "sizeup-station-stick";
+  image.baseName = lib.mkForce (if note == "" then "sizeup-station-stick" else "TEST-ONLY-stick");
+  services.lvm.enable = false;                                 # an old system's volumes stay shut: its disk is to be erased
   boot.loader.timeout = lib.mkForce 1;
   boot.kernelParams = [ "consoleblank=0" ];
   boot.consoleLogLevel = 3;
@@ -34,7 +35,7 @@
     path = [ pkgs.nixos-install pkgs.gptfdisk pkgs.dosfstools pkgs.e2fsprogs pkgs.util-linux pkgs.systemd pkgs.nix pkgs.bash ];
     environment.TERM = "linux";
     serviceConfig = {
-      ExecStart = "${pkgs.python3}/bin/python3 -I ${./install.py} ${station} ${build}";
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./install.py} ${station} ${build} ${lib.escapeShellArg note}";
       StandardInput = "tty";
       StandardOutput = "tty";
       StandardError = "tty";

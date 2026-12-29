@@ -12,12 +12,13 @@
         system = "x86_64-linux";
         modules = [ self.nixosModules.station ./machine.nix ] ++ more;
       };
-      stick = more: (nixpkgs.lib.nixosSystem {
+      stick = note: more: (nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = [ ./stick/stick.nix ];
         specialArgs = {
           station = (pc more).config.system.build.toplevel;
           build = self.rev or self.dirtyRev or "unknown";
+          inherit note;
         };
       }).config.system.build.isoImage;
       each = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
@@ -33,8 +34,11 @@
       # stick-for-tests: the same with a root shell on the serial port (test-access.nix), only for GitHub's virtual machine.
       packages = nixpkgs.lib.recursiveUpdate (each (pkgs: import ./programs.nix { inherit pkgs; })) {
         x86_64-linux = {
-          stick = stick [ ];
-          stick-for-tests = stick [ ./test-access.nix ];
+          stick = stick "" [ ];
+          stick-for-tests = stick "TEST ONLY: not for a station, anybody can get in" [
+            ./test-access.nix
+            { environment.etc."sizeup-test-broken".source = (pc [ ./test-access.nix ./test-broken.nix ]).config.system.build.toplevel; }
+          ];
         };
       };
 

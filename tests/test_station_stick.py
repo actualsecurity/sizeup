@@ -364,6 +364,60 @@ def test_every_program_the_stick_calls_is_on_it():
     assert {where[c] for c in called} - set(path) <= {"coreutils"}
 
 
+def test_two_disks_with_sizeup_are_refused(monkeypatch):
+    """The PC finds its disk by the partitions' names."""
+    old = disk("sdb", children=[{"name": "sdb2", "type": "part", "fstype": "ext4", "label": "sizeup"}])
+    usb = disk("sdc", tran="usb", children=[{"name": "sdc1", "type": "part", "fstype": "vfat", "label": "SIZEUPBOOT"}])
+    assert ask.another_station(disk("sda"), [disk("sda"), disk("sdd")]) is None
+    assert ask.another_station(old, [disk("sda"), old]) is None                    # the same one again: fine
+    assert ask.another_station(disk("sda"), [disk("sda"), usb])["name"] == "sdc"
+    said, typed = [], iter(["erase 1", "erase 2"])
+    monkeypatch.setattr(ask, "lsblk", lambda: [disk("sda"), old])
+    monkeypatch.setattr(ask, "macs", lambda: [])
+    monkeypatch.setattr(ask, "say", said.append)
+    monkeypatch.setattr(ask, "flush", lambda: None)
+    monkeypatch.setattr(ask.time, "sleep", lambda s: None)
+    monkeypatch.setattr("builtins.input", lambda *a: next(typed))
+    assert ask.ask_disk("0" * 40)["name"] == "sdb"
+    assert any("already has sizeup" in s and "sdb" in s for s in said)
+    assert "LABEL" in (NIXOS / "stick" / "install.py").read_text().split("def lsblk")[1][:400]
+
+
+def test_the_tests_stick_says_so_on_its_screen():
+    assert "TEST ONLY" in ask.screen([disk("sda")], "0" * 40, note="TEST ONLY: x") and "TEST" not in ask.screen([disk("sda")], "0" * 40)
+
+
+good = load(NIXOS / "good.py")
+
+
+@pytest.mark.parametrize("entries,there", [
+    ([], False), (["nixos-generation-2+1-2.conf"], False),                          # only this one
+    (["nixos-generation-2+0-3.conf", "nixos-generation-1.conf"], True),             # the one before, marked good
+    (["nixos-generation-2+0-3.conf", "nixos-generation-1+0-3.conf"], False),        # the one before never came up either
+    (["nixos-generation-2+0-3.conf", "nixos-generation-1+2-1.conf"], True), (["nixos-generation-2+2-1.conf", "other.conf"], False)])
+def test_there_is_a_system_to_go_back_to(tmp_path, entries, there):
+    for name in entries:
+        (tmp_path / name).touch()
+    assert good.another("nixos-generation-2.conf", tmp_path) is there
+
+
+def test_a_system_where_sizeup_does_not_answer_restarts_only_when_that_helps(tmp_path, monkeypatch):
+    var = tmp_path / "LoaderBootCountPath"
+    var.write_bytes(b"\x06\0\0\0" + "\\loader\\entries\\nixos-generation-2+2-1.conf\0".encode("utf-16-le"))
+    assert good.started(var) == "nixos-generation-2.conf" and good.started(tmp_path / "none") == ""
+    ran = []
+    monkeypatch.setenv("SIZEUP_GOOD_WAIT_S", "0.01")
+    monkeypatch.setattr(good.time, "sleep", lambda s: None)
+    monkeypatch.setattr(good.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    for answers, mine, another, code, restarts in ((True, "x", True, 0, 0), (False, "x", True, 1, 1), (False, "x", False, 1, 0),
+                                                   (False, "", True, 1, 0)):
+        ran.clear()
+        monkeypatch.setattr(good, "answers", lambda a=answers: a)
+        monkeypatch.setattr(good, "started", lambda m=mine: m)
+        monkeypatch.setattr(good, "another", lambda m, a=another: a)
+        assert good.main() == code and len(ran) == restarts
+
+
 def test_the_labels_are_the_ones_the_system_looks_for():
     machine, install = (NIXOS / "machine.nix").read_text(), (NIXOS / "stick" / "install.py").read_text()
     for label in ("SIZEUPBOOT", "sizeup"):
@@ -372,8 +426,11 @@ def test_the_labels_are_the_ones_the_system_looks_for():
 
 def test_the_way_in_for_the_test_is_only_on_the_tests_stick():
     flake = (NIXOS / "flake.nix").read_text()
-    assert flake.count("./test-access.nix") == 1 and "stick-for-tests = stick [ ./test-access.nix ];" in flake
-    assert "stick = stick [ ];" in flake and "nixosConfigurations.pc = pc [ ];" in flake
+    made = flake[flake.index("stick-for-tests = stick"):]
+    made = made[:made.index("];")]
+    assert flake.count("./test-access.nix") == made.count("./test-access.nix") == 2
+    assert flake.count("./test-broken.nix") == made.count("./test-broken.nix") == 1 and "TEST ONLY" in made
+    assert 'stick = stick "" [ ];' in flake and "nixosConfigurations.pc = pc [ ];" in flake
 
 
 def test_the_question_says_what_is_on_each_disk():

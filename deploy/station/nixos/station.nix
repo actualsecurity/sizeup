@@ -69,7 +69,8 @@ let
       lib.replaceStrings [ "[Unit]\n" "[Service]\n" ] [ "[Unit]\n${more}" "[Service]\nEnvironment=PATH=${path}\n" ]
         (lib.concatStringsSep "\n" lines);
   };
-  afterSetup = "Requires=sizeup-setup.service\nAfter=sizeup-setup.service\n";
+  # (Wants, not Requires: when something there fails, on a full disk say, the radios still start)
+  afterSetup = "Wants=sizeup-setup.service\nAfter=sizeup-setup.service\n";
 in
 {
   options.sizeup.station.build = lib.mkOption {
@@ -93,21 +94,20 @@ in
     };
 
     # The station's own files, before its services start: links where sizeup looks for its programs, a config where there
-    # is none, trunk-recorder's directory from this build (setup.py).
+    # is none, trunk-recorder's directory from this build (setup.py). What fails is tried again every minute.
     systemd.services.sizeup-setup = {
       description = "sizeup station: its directories, config and links";
       after = [ "local-fs.target" "systemd-tmpfiles-setup.service" ];
       before = [ "sizeup-station.service" "sizeup-trunk-recorder.service" "sizeup-whisper.service" "sizeup-adsb.service" "sizeup-ais.service" ];
       wantedBy = [ "multi-user.target" ];
+      startLimitIntervalSec = 0;
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        User = "sizeup";
-        Group = "sizeup";
-        ExecStart = [
-          "+${python}/bin/python3 -I ${./setup.py} system ${release} rtl-sdr=${programs.rtl-sdr} trunk-recorder=${programs.trunk-recorder} readsb=${programs.readsb} whisper=${programs.whisper} current=${release} models/whisper.bin=${programs.whisper-model}"
-          "${python}/bin/python3 -I ${./setup.py} state ${release}"
-        ];
+        Restart = "on-failure";
+        RestartSec = 60;
+        ExecStart =
+          "${python}/bin/python3 -I ${./setup.py} system ${release} rtl-sdr=${programs.rtl-sdr} trunk-recorder=${programs.trunk-recorder} readsb=${programs.readsb} whisper=${programs.whisper} current=${release} models/whisper.bin=${programs.whisper-model}";
       };
     };
 

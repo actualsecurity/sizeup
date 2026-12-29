@@ -1,7 +1,8 @@
 """sizeup-setup.service: a NixOS station's own files, made or brought up to date before its services start.
 
     setup.py system RELEASE NAME=PATH...   as root: /opt/sizeup/NAME -> PATH, /etc/sizeup/config.toml when there is none
-    setup.py state RELEASE                 as the sizeup user: everything under /var/lib/sizeup
+                                           then, as the sizeup user, `state`
+    setup.py state RELEASE                 everything under /var/lib/sizeup
 
 The same as install-linux.sh does at a switch. Standard library only. Files are replaced whole (written beside, on the
 disk, then renamed): a power cut leaves the old one or the new one.
@@ -48,13 +49,27 @@ def link(path: Path, to: str) -> None:
     os.replace(tmp, path)
 
 
+FAILED: list[str] = []
+
+
+def step(what: str, do, *args) -> None:
+    """One thing that fails (a full disk) keeps none of the others from being done; the service then fails, and tries again."""
+    try:
+        do(*args)
+    except (OSError, ValueError, KeyError, AttributeError) as e:
+        print(f"{what}: {type(e).__name__}: {e}")
+        FAILED.append(what)
+
+
 def system(release: Path, links: list[str], opt: Path = OPT, etc: Path = ETC, group: str = "sizeup") -> None:
     for pair in links:
         name, _, to = pair.partition("=")
-        link(opt / name, to)
+        step(name, link, opt / name, to)
     gid = grp.getgrnam(group).gr_gid
     conf, template = etc / "config.toml", (release / "deploy/station/config.station.toml").read_bytes()
-    put(etc / "config.toml.dist", template, 0o640, gid)
+    dist = etc / "config.toml.dist"
+    if not dist.is_file() or dist.read_bytes() != template:
+        step("config.toml.dist", put, dist, template, 0o640, gid)
     if not conf.exists() or conf.stat().st_size == 0:          # an empty one would load as nothing but defaults
         print("config: new, from the template")
         put(conf, template, 0o640, gid)
@@ -81,16 +96,20 @@ def state(release: Path, home: Path = STATE) -> None:
     src, dst, captures = release / "deploy/trunk-recorder", home / "trunk-recorder", home / "captures"
     for d in (home / "state", captures / "clips"):
         d.mkdir(mode=0o750, parents=True, exist_ok=True)
-    recorder(src, dst, f"{captures}/p25", "./unit-event.sh")
-    put(dst / "unit-event.sh", (src / "unit-event.sh").read_bytes(), 0o755)
+    step("P25", recorder, src, dst, f"{captures}/p25", "./unit-event.sh")
+    step("unit-event.sh", lambda: put(dst / "unit-event.sh", (src / "unit-event.sh").read_bytes(), 0o755))
     for s in sorted((src / "systems").glob("*/config.json")):
         name = s.parent.name
         if re.fullmatch(r"[a-z0-9_-]+", name) and not (s.parent / "probe.json").exists():    # (a probe: sizeup makes it)
-            recorder(s.parent, dst / "systems" / name, f"{captures}/p25-{name}", "../../unit-event.sh")
+            step(f"P25 {name}", recorder, s.parent, dst / "systems" / name, f"{captures}/p25-{name}", "../../unit-event.sh")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "system":
-        system(Path(sys.argv[2]), sys.argv[3:])
+        step("system", system, Path(sys.argv[2]), sys.argv[3:])
+        if subprocess.run([sys.executable, "-I", __file__, "state", sys.argv[2]], check=False, user="sizeup", group="sizeup",
+                          extra_groups=[]).returncode:
+            FAILED.append("state")
     else:
         state(Path(sys.argv[2]))
+    sys.exit(f"not done: {', '.join(FAILED)}" if FAILED else 0)

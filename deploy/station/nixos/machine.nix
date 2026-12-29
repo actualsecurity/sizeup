@@ -2,20 +2,36 @@
 # network card, and the machine's screen. No desktop, no remote login; nothing answers the network.
 { lib, pkgs, ... }:
 {
-  # UEFI only. A new system gets three starts to come up (boot-complete.target); then the one before it is started.
+  # UEFI only. A new system gets three starts to prove itself: sizeup answers (good.py). Then the one before it is started.
   boot.loader = {
     systemd-boot = { enable = true; editor = false; configurationLimit = 5; bootCounting.enable = true; };
     efi.canTouchEfiVariables = true;
     timeout = 1;
   };
-  boot.kernelParams = [ "usbcore.autosuspend=-1" "fsck.repair=yes" "panic=30" "consoleblank=0" ];
+  boot.kernelParams = [ "usbcore.autosuspend=-1" "fsck.repair=yes" "panic=30" "boot.panic_on_fail" "consoleblank=0" ];
   boot.consoleLogLevel = 3;
   hardware.enableAllHardware = true;                           # whichever PC the disk ends up in
   hardware.enableRedistributableFirmware = true;
   hardware.cpu.intel.updateMicrocode = pkgs.stdenv.hostPlatform.isx86_64;
   hardware.cpu.amd.updateMicrocode = pkgs.stdenv.hostPlatform.isx86_64;
   fileSystems."/" = { device = "/dev/disk/by-label/sizeup"; fsType = "ext4"; };
-  fileSystems."/boot" = { device = "/dev/disk/by-label/SIZEUPBOOT"; fsType = "vfat"; options = [ "umask=0077" ]; };
+  fileSystems."/boot" = { device = "/dev/disk/by-label/SIZEUPBOOT"; fsType = "vfat"; options = [ "umask=0077" "nofail" "x-systemd.device-timeout=30" ]; };
+  # Nobody is there to type at an emergency shell: go on with what can be mounted, start again when the disk can't be.
+  systemd.enableEmergencyMode = false;
+
+  systemd.services.sizeup-good = {
+    description = "sizeup station: does sizeup answer on this new system?";
+    requiredBy = [ "boot-complete.target" ];
+    before = [ "boot-complete.target" ];
+    after = [ "sizeup-station.service" "boot.mount" ];
+    path = [ pkgs.systemd ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      TimeoutStartSec = "15min";
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./good.py}";
+    };
+  };
 
   # Any wired card, an address from the network; a missing network holds nothing up. A fixed address or the network's own
   # time server is set on the screen (screen/netcheck.py) and stays on the disk.

@@ -74,7 +74,7 @@ jobs:
       - name: room, QEMU and KVM
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf lvm2 gdisk parted dosfstools
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
         with:
