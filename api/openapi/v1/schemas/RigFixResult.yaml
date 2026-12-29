@@ -29,6 +29,10 @@ properties:
   yes_kept:
     type: boolean
     description: "As MyRig's."
+  own_car:
+    type: string
+    enum: [on_way, at_firehouse]
+    description: "As MyRig's. `kept` is about the rig's place alone."
   ask:
     type: boolean
     description: "As MyRig's."

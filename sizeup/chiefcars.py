@@ -504,6 +504,14 @@ class ChiefCars:
                 if self.store.app_firm(there["id"], person, self._seq(eff)):
                     self._forward(there["incident_id"], want, self._name(person))
                     return self._keep(eff, person, card, want, "on", aid=there["id"], rs=1)
+            elif self._left_dispatched(there, want):
+                # one only the app put on, as Dispatched for a pick to the station: "with the rig" is their word that
+                # they are in it and going
+                where = self.follow.in_rig(person, eff["device"], want)
+                if where == "wait":
+                    return self._keep(eff, person, card, want, "waiting")
+                if where == "in":
+                    self._say_responding(there["incident_id"], want, self._name(person))
             return self._keep(eff, person, card, want, "on", rs=1)
         if not self.cad.rigs.enabled() or not scene and not self.allowed(tie["email"], eff["device"]):
             return not_put("no_location")
@@ -569,6 +577,15 @@ class ChiefCars:
             self._forward(iid, unit["id"], name)
         aid = app.get("aid") or self._marked(person, eff, unit["id"], self._family(iid))
         self._keep(eff, person, card, unit["id"], "on", aid=aid, rs=int(scene))
+
+    def _left_dispatched(self, a: dict, uid: int) -> bool:
+        """Is this assignment the app's own Dispatched, with nothing but the app having given the unit a status since?"""
+        if not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND {app_only('a')}", (a["id"],)):
+            return False
+        if self.store.lists.role(self.store.unit(uid)["status"]) != "dispatched":
+            return False
+        last = self.store.one("SELECT operator FROM unit_history WHERE unit_id = ? ORDER BY id DESC LIMIT 1", (uid,))
+        return bool(last) and last["operator"].endswith("· app answer")
 
     def _forward(self, iid: int, uid: int, name: str) -> None:
         """A car already on the call and behind goes on to Responding; no status is ever set back."""
