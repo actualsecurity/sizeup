@@ -749,6 +749,24 @@ def test_sizeup_stopping_ends_the_test_and_restores_the_job_before_it_exits(tmp_
         again.stop()
 
 
+def test_a_tick_that_gets_in_during_the_stop_still_says_interrupted(tmp_path, monkeypatch):
+    """The once-a-second look sees the stop's cancel before the stop has the lock: not "stopped", as if by a person."""
+    app, clock = make_app(tmp_path, monkeypatch), Clock()
+    rt = running(app, clock)
+    assert start(app, "air", pause="HPN Tower", keep_min=10) is None
+    feed(rt, clock, 769.90625, [40] * 30 + [0] * 30, lock_lines())
+    rx = app.reception
+
+    class TickFirst:                                           # the stop's kill of a running sweep: after the cancel, before the lock
+        def kill(self):
+            rx.tick()
+    rx._sweep_proc = TickFirst()
+    app.stop()
+    h = json.loads(rx.history_file.read_text())
+    assert len(h) == 1 and (h[0]["status"], h[0]["restored"], h[0]["restored_ok"]) == ("interrupted", "HPN Tower restored", True)
+    assert h[0]["why"] == "sizeup stopped during the test (an update or a restart)"
+
+
 def test_after_a_crash_the_next_start_gives_the_dongle_its_job_back(tmp_path, monkeypatch):
     app, clock = make_app(tmp_path, monkeypatch), Clock()
     rt = running(app, clock)

@@ -263,8 +263,31 @@ def test_without_a_standby_the_app_reads_and_indexes_them_behind_the_first_state
         assert app.layers_ready.wait(30)
         assert reads == NAMES and [app.gis.status[k]["n"] for k in NAMES] == [5, 5, 5]
         assert len(app.cad.footprints._grid("buildings")[1]) == 5
+        app._layers_thread.join(30)                            # its last step starts the providers: while they are patched out
+        assert not app._layers_thread.is_alive()
     finally:
         go.set()
+        app.stop()
+
+
+def test_a_stop_after_the_reading_starts_no_provider(tmp_path, monkeypatch):
+    """Stopped between "the caches are read" and the providers' start: they must not start on a stopped app."""
+    app = app_mod.make_app(hub(tmp_path))
+    started = []
+    monkeypatch.setattr(app, "_start_providers", lambda: started.append(1))
+    monkeypatch.setattr(app.cad.settings, "warm", lambda stopping: None)
+    monkeypatch.setattr(app.cad.footprints, "warm", app.stop_layers)
+    real = threading.Thread
+
+    class Inline(real):                                        # the footprints' thread, started in that gap: runs there
+        def start(self):
+            self.run() if self.name == "footprints-warm" else super().start()
+    monkeypatch.setattr(app_mod.threading, "Thread", Inline)
+    try:
+        app._layers_on = True
+        app._load_layers()
+        assert app.layers_ready.is_set() and started == []
+    finally:
         app.stop()
 
 
