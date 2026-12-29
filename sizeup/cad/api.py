@@ -353,14 +353,11 @@ GET  /api/cad/logs?source=station|hub|all&unit=&level=&q=&start=&end=&limit=
                                           volume, the station's shipper. The hub's only; a signed-in admin only
 GET  /api/cad/stations                    Settings > Station > Stations (sizeup/cloud/stations.py): each station (id, name,
                                           created, rotated, revoked, last used, its live row: online, build / behind,
-                                          health, token it came on, #1069) and the shared token's state; never a hash.
+                                          health, token it came on, #1069) and which is the hub's; never a hash.
                                           The hub's only; a signed-in admin only
 POST /api/cad/stations                    {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
-                                          delete {id} (a revoked one; never the shared token's station) |
-                                          retire_shared {force?} | restore_shared | shared_id {id: "" = the config's,
-                                          confirm?}}: a signed-in admin only. shared_id while its station is live:
-                                          409 {error: the question, confirm: true} until sent with confirm. add / rotate
-                                          answer {token, status_token} (no-store), the one time they are shown. In the
+                                          delete {id} (a revoked one)}: a signed-in admin only. add / rotate answer
+                                          {token, status_token} (no-store), the one time they are shown. In the
                                           Settings audit (System) and the person's activity: the action and id, no token
 GET  /api/cad/stt-workers                 Settings > Station > STT workers (sizeup/cloud/sttworkers.py, #639): each GPU worker
                                           (id, name, created, rotated, revoked, last used, its live state, its
@@ -544,11 +541,6 @@ from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken, Ti
 from sizeup.cad.store import TZ, CadError
 from sizeup.datasources import TooSoon
 from sizeup.intel.notes import Forbidden as NoteForbidden
-
-
-class NeedsConfirm(CadError):
-    """A change that affects something live (sizeup/cloud/stations.py ConfirmNeeded): 409 {error, confirm: true}; the
-    page asks the question (the error) and sends it again with confirm: true."""
 
 
 JSON = "application/json"
@@ -1949,8 +1941,6 @@ class CadApi:
             return _json(409, {"error": str(e), "confirm": True, "count": e.count})
         except PlaceNameTaken as e:            # an alias that is another place's name already (settings.py)
             return _json(409, {"error": str(e)})
-        except NeedsConfirm as e:              # live: the page asks (the error is the question), then sends confirm
-            return _json(409, {"error": str(e), "confirm": True})
         except TooSoon as e:                   # a data source's Refresh now, refused (#186): rate limit, running, resting
             if signed:
                 self.refused(path, who, str(e), client)
@@ -1987,12 +1977,10 @@ class CadApi:
             except WorkerError as e:
                 raise CadError(str(e)) from None
         if path == "/api/cad/stations" and getattr(c, "stations", None) is not None:
-            from sizeup.cloud.stations import ConfirmNeeded, StationError
+            from sizeup.cloud.stations import StationError
             op = str(body.get("operator") or "")
             try:     # in the Settings audit (System): what was done to which station, never a token
                 return c.stations.act(body, op, lambda k, old, new: c.settings.note(op, "system", k, old, new))
-            except ConfirmNeeded as e:
-                raise NeedsConfirm(str(e)) from None
             except StationError as e:
                 raise CadError(str(e)) from None
         if path == "/api/cad/stt-workers" and body.get("action") == "channel_model" \

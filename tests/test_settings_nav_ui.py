@@ -18,7 +18,6 @@ from tests.test_cad import make_cad
 from tests.test_roles import AMY, CASEY, JORDAN, people
 from tests.test_settings_no_redraw import OUR_ALERTS, OUR_STATUS, READ_RING, READ_STATUS
 
-SHARED = "shared-station-token-0123456789"
 
 APP = ["Lists", "Run cards", "Units", "Dispatch", "Hydrants", "Radio", "Console", "Users"]
 PLATFORM = ["Health", "Stations", "Speech-to-text", "Storage", "Alerts", "Data sources", "Access"]
@@ -72,7 +71,7 @@ class Access:
 def site(tmp_path):
     cad = make_cad(tmp_path)
     people(cad)
-    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), shared=SHARED, log=lambda m: None)
+    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), log=lambda m: None)
     cad.stations = reg
     from sizeup import notify
     from sizeup.cloud.hubstore import AudioDb

@@ -224,7 +224,7 @@ class Config:
     cloud_role: str = ""
     adapter_env: tuple = ()           # [adapter] env (#301): the adapter's credential names, never in a child's environment
     cloud_hub_url: str = ""           # station: the hub's https base URL
-    cloud_token: str = ""             # both: the station's bearer token (env SIZEUP_STATION_TOKEN wins)
+    cloud_token: str = ""             # station: its bearer token (env SIZEUP_STATION_TOKEN wins); "" on the hub
     cloud_access_id: str = ""         # station: Cloudflare Access service token (env SIZEUP_ACCESS_CLIENT_ID / _SECRET)
     cloud_access_secret: str = ""
     cloud_outbox: str = ""            # station: the durable outbox (SQLite); "" = outbox.sqlite next to cloud_state
@@ -242,11 +242,8 @@ class Config:
     cloud_access_team: str = ""       # "yoda.cloudflareaccess.com" (env SIZEUP_ACCESS_TEAM)
     cloud_access_aud: str = ""        # the Access application's AUD tag (env SIZEUP_ACCESS_AUD)
     # hub: the read-only bearer for GET /api/station/status (the deploy check, sizeup/cloud/health.py);
-    # env SIZEUP_STATUS_TOKEN; "" = derived from the station token (health.status_token)
+    # env SIZEUP_STATUS_TOKEN; "" = none (each station's own status token works without it)
     cloud_status_token: str = ""
-    # hub: the station id the shared token (SIZEUP_STATION_TOKEN) is (sizeup/cloud/stations.py); "" = the first id it
-    # posts as, kept in hub.sqlite. It is refused for any other id, so a new station can't use it
-    cloud_legacy_station_id: str = ""
     # [mobile] (sizeup/api/v1, docs/mobile-api.md "Sharing the production hub", #619): the hub's own, never a station's.
     # Off unless the section says `enabled = true`: /api/v1 then answers 404 beside its meta.
     mobile_enabled: bool = False
@@ -557,13 +554,14 @@ def _cloud(data: dict) -> dict:
                                                 "outbox", "outbox_max_mb", "public_url", "offline_after_s", "audio_max_mb",
                                                 "access_team", "access_aud", "keychain_prefix", "keychain_token",
                                                 "keychain_access_id", "keychain_access_secret", "status_token",
-                                                "legacy_station_id"})
+                                                "legacy_station_id"})   # (no longer read; an old file's is ignored)
     if not cl:
         return {}                      # all-in-one: no environment variable changes anything here
     role = str(cl.get("role", ""))
     if role not in ("", "hub", "station"):
         raise ConfigError('cloud.role: "hub" or "station" (or leave it out: all-in-one)')
-    token = _env("SIZEUP_STATION_TOKEN", str(cl.get("token", "")))
+    # (the hub reads no station token: each station has its own, sizeup/cloud/stations.py)
+    token = "" if role == "hub" else _env("SIZEUP_STATION_TOKEN", str(cl.get("token", "")))
     hub_url = _env("SIZEUP_HUB_URL", str(cl.get("hub_url", ""))).rstrip("/")
     if role == "station" or (role == "" and hub_url):
         why = hub_url_problem(hub_url)
@@ -576,9 +574,6 @@ def _cloud(data: dict) -> dict:
     status_token = _env("SIZEUP_STATUS_TOKEN", str(cl.get("status_token", "")))
     if status_token and (len(status_token) < 16 or status_token == token):
         raise ConfigError("cloud.status_token / SIZEUP_STATUS_TOKEN: at least 16 characters, not the station token")
-    legacy_id = str(cl.get("legacy_station_id", "")).strip()
-    if len(legacy_id) > 64 or not legacy_id.isprintable():
-        raise ConfigError('cloud.legacy_station_id: the station\'s [station] id (e.g. "st-north"), at most 64 characters')
     team_raw = _env("SIZEUP_ACCESS_TEAM", str(cl.get("access_team", "")))
     team = team_host(team_raw)
     if team_raw and not team:
@@ -601,7 +596,7 @@ def _cloud(data: dict) -> dict:
                 cloud_audio_max_mb=nums["audio_max_mb"],
                 cloud_public_url=_env("SIZEUP_PUBLIC_URL", str(cl.get("public_url", ""))).rstrip("/"),
                 cloud_access_team=team, cloud_access_aud=aud, cloud_status_token=status_token,
-                cloud_legacy_station_id=legacy_id, **_keychain(cl))
+                **_keychain(cl))
 
 
 MOBILE_REQUESTS_RANGE = (1, 64)       # [mobile] max_requests

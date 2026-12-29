@@ -20,7 +20,7 @@ from sizeup.sttpool import BUDGETS, Job, Pool
 from tests.fake_transcribe import FakeTranscribe
 from tests.test_app import voice, wait
 from tests.test_channels import AWS_TEXT, aws_cfg, fake_aws  # noqa: F401 (the fixture: test credentials only)
-from tests.test_cloud import HubRun, all_traffic, call, fm_segment, hub_cfg, station, station_cfg
+from tests.test_cloud import HubRun, all_traffic, call, fm_segment, hub_cfg, station, station_cfg, token_for
 from tests.test_stt_pool import FakeWorker, pending_event, row, send
 
 CTX = "p25:mrrs:9570"           # an invented context talkgroup of another P25 system (text tier: LOW, shed when behind)
@@ -125,9 +125,9 @@ def ctx_tier(app):
 
 
 def test_three_stations_of_different_load_lose_nothing_while_any_whisper_is_idle(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     reg = hub.app.hub.stations
-    tokens = {s: reg.add(s) for s in ("st-a", "st-b", "st-c")}
+    tokens = {"st-a": token_for("st-a"), **{s: reg.add(s) for s in ("st-b", "st-c")}}     # (HubRun added st-a)
     hub.app.hub.workers.act({"action": "pool", "stations": {"st-a": True, "st-b": True, "st-c": True}})   # (an admin's)
     busy = FakeStation(hub.url, tokens["st-a"], busy=True).start()          # its own capture load: never claims
     quick = FakeStation(hub.url, tokens["st-b"], text="Engine 99 back in quarters").start()
@@ -159,7 +159,7 @@ def test_three_stations_of_different_load_lose_nothing_while_any_whisper_is_idle
 
 
 def test_with_no_worker_idle_a_handed_over_clip_waits_for_the_catch_up_never_dropped(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     try:
         app = hub.app
         ctx_tier(app)
@@ -193,7 +193,7 @@ def test_with_no_worker_idle_a_handed_over_clip_waits_for_the_catch_up_never_dro
 
 def test_an_aws_channels_clip_goes_to_aws_rather_than_wait_on_a_station_whisper(tmp_path):
     fake = FakeTranscribe(phrases={500: AWS_TEXT})
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a", **aws_cfg(fake)))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a"), **aws_cfg(fake)))
     token = hub.app.hub.stations.add("st-b")
     hub.app.hub.workers.act({"action": "pool", "stations": {"st-b": True}})
     w = FakeStation(hub.url, token).start()
@@ -209,7 +209,7 @@ def test_an_aws_channels_clip_goes_to_aws_rather_than_wait_on_a_station_whisper(
 
 
 def test_a_stations_whisper_is_out_of_the_pool_until_an_admin_puts_that_station_in(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     try:
         reg = hub.app.hub.workers
         token = hub.app.hub.stations.add("st-b")
@@ -749,7 +749,7 @@ def test_nothing_goes_to_a_hub_not_heard_lately_and_police_alert_clips_only_to_a
 
 
 def test_a_handed_over_clip_carries_its_own_station_and_never_goes_back_to_it(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     try:
         app = hub.app
         ctx_tier(app)
@@ -835,7 +835,7 @@ def test_a_saved_clip_whisper_finished_during_the_stop_is_never_transcribed_twic
 
 
 def test_a_pooled_stations_identity_reaches_only_the_transcription_routes(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a"))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     try:
         tok = hub.app.hub.stations.add("st-b")
         hub.app.hub.workers.act({"action": "pool", "stations": {"st-b": True}})

@@ -1367,7 +1367,7 @@ def test_on_the_hub_only_an_admin_sees_or_runs_a_reception_test(keys, access_hub
     h = access_hub
     people(h.app.cad)
     as_ = lambda email: {"Cf-Access-Jwt-Assertion": jwt(keys[0], email=email)}  # noqa: E731
-    st = station_status()
+    st = station_status(id="t")
     st["reception"] = RX_REPORT
     assert call(h.url + "/api/station/state", "POST", {"at": 1, "status": st})[0] == 200
     for who in (JORDAN, VAL, DEE):
@@ -1418,7 +1418,7 @@ def test_the_hub_logs_refused_attempts_and_how_each_test_ended(keys, access_hub)
     h.app._reception_who("aaaaaaaaaaaa", CASEY)                # (the made-up report's tests below were his too)
     h.app._reception_who("bbbbbbbbbbbb", CASEY)
     # the station's report: a test that ended is a row of who started it, once, with what became of the dongle
-    st = station_status()
+    st = station_status(id="t")
     st["reception"] = RX_REPORT
     for _ in range(3):
         assert call(h.url + "/api/station/state", "POST", {"at": 1, "status": st})[0] == 200
@@ -1441,7 +1441,7 @@ def test_the_hub_logs_refused_attempts_and_how_each_test_ended(keys, access_hub)
 
 def test_the_hub_alerts_when_a_paused_job_is_not_given_back(keys, access_hub):  # noqa: F811
     h = access_hub
-    st = station_status()
+    st = station_status(id="t")
     st["health"]["reception"] = {"job": "HPN Tower", "sdr": "104", "since": 1.0, "push": True,
                                  "text": "HPN Tower on SDR 104 was not restored after the reception test (in use by "
                                          "shortfinal (AM 118.575)); retrying"}

@@ -211,8 +211,10 @@ def test_repro_the_hub_registers_its_own_tokens(tmp_path):
     from sizeup.cloud.hub import HubApp
     from tests.test_cloud import TOKEN as HUB_TOKEN
     from tests.test_cloud import hub_cfg
-    HubApp(hub_cfg(tmp_path), log=lambda m: None)
-    assert logscrub.scrub(f"hub: {HUB_TOKEN}") is None
+    status = "made-up-status-token-0123456789"
+    HubApp(hub_cfg(tmp_path, cloud_status_token=status), log=lambda m: None)
+    assert logscrub.scrub(f"hub: {status}") is None
+    assert HUB_TOKEN.split(".")[2] not in logscrub.scrub(f"hub: {HUB_TOKEN}")     # a station's: by its shape
 
 
 def test_levels_and_repeats():
@@ -859,10 +861,11 @@ def test_logs_are_a_signed_in_admins_and_settings_set_reset_and_audit(tmp_path):
 
 def test_the_hub_takes_a_batch_over_the_station_link(tmp_path, monkeypatch):
     from sizeup.cloud.hub import HubApp
-    from tests.test_cloud import TOKEN as HUB_TOKEN
+    from tests.test_cloud import enrol, token_for
     from tests.test_cloud import hub_cfg
     app = HubApp(hub_cfg(tmp_path), log=lambda m: None)
     try:
+        HUB_TOKEN = enrol(app.hub.stations, token_for("pcfd"))     # (the id the batch names)
         fake = FakeLogs()
         app.station_logs._call = fake
         app.station_logs.clock = lambda: T0 + 60

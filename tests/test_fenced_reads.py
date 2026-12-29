@@ -24,7 +24,7 @@ from sizeup.cloud.access import Identity
 from sizeup.fence import FencedWrite, GuardedConnection, bookkeeping, is_write
 from tests.test_access import AUD, TEAM, Jwks, Key, jwt
 from tests.test_cad import make_cad
-from tests.test_cloud import HubRun, hub_cfg
+from tests.test_cloud import HubRun, enrol, hub_cfg
 from tests.test_roles import CASEY, people
 
 NEWBIE = "newbie@example.org"
@@ -275,6 +275,7 @@ def fenced_hub(tmp_path, keys, monkeypatch):
     h = HubRun.__new__(HubRun)                                       # HubRun's, with the fence on the server too
     h.app = make_app(hub_cfg(tmp_path, cloud_access_team=TEAM, cloud_access_aud=AUD)).start()
     assert h.app.fence is not None and h.app.fence.ok()
+    enrol(h.app.hub.stations)
     h.exits = []                                                     # fence.check(): recorded here, not os._exit
     h.app.fence.exit_fn, h.app.fence.kill, h.app.fence.log = h.exits.append, (lambda pid, sig: None), (lambda m: None)
     h.server = make_server(h.app, h.app.fence)
@@ -565,7 +566,7 @@ class HubSwitch:
 
 def batch(seq, tid, epoch="e-501"):
     from tests.test_cloud import _traffic_event
-    return {"epoch": epoch, "station": "st-1", "events": [_traffic_event(seq, tid, time.time())]}
+    return {"epoch": epoch, "station": "t", "events": [_traffic_event(seq, tid, time.time())]}
 
 
 def test_an_events_batch_refused_while_fenced_is_resent_and_lands(tmp_path):
@@ -659,6 +660,7 @@ class Leader:
         self.put(3600)
         monkeypatch.setenv("SIZEUP_LEASE_FILE", str(self.lease))
         self.app = make_app(hub_cfg(tmp, port=port)).start()
+        enrol(self.app.hub.stations)                                 # (in the real one: the restored hub.sqlite)
         self.exits = []
         self.app.fence.exit_fn, self.app.fence.kill, self.app.fence.log = self.exits.append, (lambda p, s: None), (lambda m: None)
         self.server = make_server(self.app, self.app.fence)

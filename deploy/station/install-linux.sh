@@ -1260,14 +1260,14 @@ ask_secrets() {
     return 0
   fi
   echo
-  echo "The hub's station token (SIZEUP_STATION_TOKEN on the hub: the same value). Typing is hidden."
+  echo "This station's token (on the hub: Settings > Platform > Stations, Add or Rotate). Typing is hidden."
   while :; do
     read -r -s -p "Station token: " secret_token; echo
     if [ -z "$secret_token" ] && env_has SIZEUP_STATION_TOKEN; then
       secret_token=$(env_get SIZEUP_STATION_TOKEN); echo "(kept the current one)"; break
     fi
     if [ "${#secret_token}" -ge 16 ] && valid_secret "$secret_token"; then break; fi
-    echo "That isn't it: at least 16 characters, letters / digits / . _ - (openssl rand -hex 32). Again."
+    echo "That isn't it: at least 16 characters, letters / digits / . _ -. Again."
   done
   echo
   echo "Cloudflare Access service token for /api/station/* (Zero Trust > Access > Service auth)."

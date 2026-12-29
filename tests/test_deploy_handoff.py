@@ -301,7 +301,7 @@ def _entry(tmp_path, **env):
     out = tmp_path / "out"
     out.mkdir()
     e = {"PATH": f"{bin_}:/usr/bin:/bin", "OUT": str(out), "SIZEUP_STATE_DIR": str(tmp_path / "data"),
-         "SIZEUP_RUN_DIR": str(tmp_path / "run"), "SIZEUP_STATION_TOKEN": "x" * 20, **env}
+         "SIZEUP_RUN_DIR": str(tmp_path / "run"), **env}
     r = subprocess.run(["sh", str(ROOT / "deploy/hub/entrypoint.sh")], env=e, capture_output=True, text=True, timeout=20)
     assert r.returncode == 0, r.stderr
     envs = dict(line.split("=", 1) for line in (out / "env").read_text().splitlines() if "=" in line)

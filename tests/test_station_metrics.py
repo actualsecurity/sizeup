@@ -322,7 +322,7 @@ def test_a_backlog_goes_up_in_batches():
 
 
 def test_the_hub_takes_metrics_from_its_station_and_another_never_through_the_outbox(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="t"))
+    hub = HubRun(hub_cfg(tmp_path))
     try:
         assert ("POST", "/api/station/metrics") in hub_mod.STATION_ROUTES
         assert not (tmp_path / "hub" / "metrics.sqlite").exists()        # nothing made at the start
@@ -354,7 +354,7 @@ def test_the_hub_takes_metrics_from_its_station_and_another_never_through_the_ou
 def test_the_station_link_sends_its_metrics_to_the_hub(tmp_path):
     from sizeup.app import make_app
     from tests.test_cloud import station_cfg
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="t"))
+    hub = HubRun(hub_cfg(tmp_path))
     st = make_app(station_cfg(tmp_path, hub.url))   # the link's threads not started: no long poll outlives the test
     try:
         assert isinstance(st.metrics, Collector) and st.link.metrics_link.c is st.metrics
@@ -392,7 +392,7 @@ def post_raw(url, body: bytes, token, gz=True):
 
 
 def test_metrics_never_mark_the_station_seen_bad_batches_are_400_and_a_fenced_store_is_503(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="t"))
+    hub = HubRun(hub_cfg(tmp_path))
     try:
         h = hub.app.hub
         other = h.stations.add("st-b")

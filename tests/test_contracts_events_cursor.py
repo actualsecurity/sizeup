@@ -106,7 +106,7 @@ def replay(lv, seq: dict, tmp_path) -> None:
         if step.get("restart"):
             lv.hub.close()
             from tests.test_cloud import HubRun, hub_cfg
-            lv.hub = HubRun(hub_cfg(tmp_path, cloud_token=c.SHARED, cloud_legacy_station_id=c.STATION, **c._cfg_names()))
+            lv.hub = HubRun(hub_cfg(tmp_path, cloud_token=c.OWN, **c._cfg_names()))
             hub_fails_marked_events(lv)
             continue
         code, ans = lv.post(body_of(step["post"]))
@@ -272,7 +272,7 @@ def stub_station(tmp_path, stub: StubHub, monkeypatch):
     from tests.test_cloud import base, station
     monkeypatch.setattr(station_mod, "Backoff", QuickBackoff)
     return station(base(clips_dir=str(tmp_path / "st" / "clips"), cloud_outbox=str(tmp_path / "st" / "outbox.sqlite"),
-                        cloud_role="station", cloud_hub_url=stub.url, cloud_token=c.SHARED, **c._cfg_names()), {})
+                        cloud_role="station", cloud_hub_url=stub.url, cloud_token=c.OWN, **c._cfg_names()), {})
 
 
 @pytest.mark.parametrize("answer", [(503, {"error": "updating", "updating": True}), (200, {"ok": True}),
@@ -329,7 +329,7 @@ def test_the_stations_client_sends_a_post_once_more_without_a_word_when_the_conn
         return acks_all(body)
     stub = StubHub(answer)
     post = dict(c.vectors(lane.EVENTS, "valid"))["heard.json"]
-    client = HubClient(stub.url, c.SHARED, timeout=10.0)
+    client = HubClient(stub.url, c.OWN, timeout=10.0)
     try:
         assert client.request("POST", "/api/station/events", post)["acked"] == post["events"][-1]["seq"]
         assert stub.posts == [post, post]                     # delivered twice, the caller told nothing

@@ -152,8 +152,7 @@ A hub crash can lose about 30 s of its newest writes, alarms it had answered `ap
 ## The route
 
 `POST /api/station/urgent`, listed in [`../routes.json`](../routes.json) under `designed`: a station's own `sz1`
-token with the `radio-receive` role, never `sw1`, and not the hub's older shared station token (a station still on
-it runs in `urgent-mode write`); a body of at most 65536 bytes and 32 items; idempotent by `(station, key, rev)`;
+token with the `radio-receive` role, never `sw1`; a body of at most 65536 bytes and 32 items; idempotent by `(station, key, rev)`;
 not "seen"; 503 from a hub that is not the leader, which then applied nothing; 400 `bad_json`, 413 `too_large`,
 422 `bad_batch` for a request refused whole.
 
