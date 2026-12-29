@@ -1,31 +1,38 @@
 """A group release with no unit named (#1613): "all other units back in service", "the remaining units are going to
 service". Our units still on their way come off that call. A unit wrongly taken off is worse than one left on.
 
-    words    group_words: "all (the) units", "remaining / other units", "all others", "the balance", "everybody
-             else", "the rest of the units" and going back, returning, in service, clear, available or 10-8. The rest of
-             the transmission may say anything (a cause, "alarm reset and holding", a misheard line) but: a question, a
-             wish or permission still open, "stand by", "not yet", a condition, a negative about it, a need ("send",
-             "start", "respond"), a hold on the units themselves, a mayday
+    words    read(): "all (the) units", "remaining / other units", "all others", "the balance", "everybody else", "the
+             rest of the units" and going back, returning, in service, clear, available or 10-8. Three outcomes, the
+             stricter of 60 Control's line and the unit's:
+               by itself   the words end their sentence (a time, "received", a name or a repeat may follow), nothing
+                           before them there tasks or checks ("make sure", "bring", "leave us"), and no kind of unit
+                           ("the rescue") is named but in the names of units we know
+               ask         any other of them
+               nothing     a question, a wish or permission still open, "stand by", "not yet", a condition, a negative
+                           about it, a need ("send", "respond"), a hold on the units, a mayday, a check of a place or of
+                           people ("clear that area", "available please advise", PAR, roll call)
     who      60 Control's own line; or one of our units says it and 60 Control, within CONFIRM_S, repeats it or
              acknowledges that unit by name. An answer within ANSWER_S that is neither (misheard): asked. A unit's word
              with no answer: nothing
     whose    the Fire/EMS channels are shared, and another call is cleared with the same words, so something must tie
              them to ours: a unit of ours on the call said it or is named in it, another department's unit that is on it
-             said it, the radio log has the transmission there, or it is that call's own channel. Nothing does: asked,
-             where a unit of ours on the call spoke there in the minute before, else nothing. Two calls: asked on each
+             said it, the radio log has that speaker or turn there, or it is that call's own channel. Nothing does:
+             asked, where the log has it there only for a street or unit it mentions, or a unit of ours on the call spoke
+             on the channel in the minute before; else nothing. A command or department named that isn't the call's:
+             nothing. Two calls: asked on each
     takes    units of ours dispatched or responding, assumed ones too; never one on location or staging, the speaker,
-             any unit named in the words or around them (by number or by kind where somebody is holding, staying or
-             "only"), one a person moved since or just before, one put back after such a release, one that said it is
-             responding or on location since. "The balance of <town>": that town's only. Another department's units
-             outside our lists: untouched, as by any radio release
-    asked    "All other units back: release E61, E62?" (the "release?" step of mareturn.py) instead, when not sure: two
-             calls, who stays not clearly said (a number that is no unit on the call, or "one engine": every unit of that
-             kind is left out), not the call's own channel, another call just opened with no unit of ours yet, the words came from a
-             radio nobody knows, "yourself" with nobody known to be meant, or a line just before keeps or needs someone
-             and names nobody. One open question per call
+             any unit named in the words or around them (by number where somebody holds, stays or is the "only" one),
+             any of a kind named, one a person moved since or just before, one put back after such a release, one that
+             said it is responding or on location since. "The balance of <town>": that town's only. Another department's
+             units outside our lists: untouched, as by any radio release
+    asked    "All other units back: release E61, E62?" (the "release?" step of mareturn.py) instead, when not sure: the
+             words (above), two calls, a number that is no unit on the call, not the call's own channel, another call
+             just opened with no unit of ours yet, the words came from a radio nobody knows, "yourself" with nobody known
+             to be meant, or a line just before keeps or needs someone and names nobody. One open question per call
     back on  within BACK_S of it, a unit that says responding or on location (not to quarters) goes back on; so does the
              speaker, when its own words are read after 60 Control's; so does every one, when 60 Control takes the words
-             back within CONFIRM_S ("disregard", "correction", "all units continue in")
+             back within CONFIRM_S (a bare "correction, disregard", or "all units continue in"), and a later release may
+             take those off again
 
 Only in 60 Control mode, on a tracked call: each unit its own step with its undo, as every other release
 (autorelease.py).
@@ -37,7 +44,7 @@ import json
 import re
 
 from sizeup import sourcekeys, stt_correct
-from sizeup.cad.opchannel import _key
+from sizeup.cad.opchannel import WHY as OPCHANNEL, _key
 from sizeup.cad.statushints import URGENT
 from sizeup.cad.store import PERSON, CadError
 
@@ -49,6 +56,8 @@ ASK_AGAIN_S = 120.0              # the same words repeated: one question
 ASSIGN_WINDOW_S = 1200.0         # a call opened this recently with no unit yet (automode.ASSIGN_WINDOW_S)
 PERSON_S = 60.0                  # a person's change to a unit this long before the words: it stays
 REF = "group:"
+TAKEN = "60 Control correction · auto"      # who undid what a correction put back: never a person's
+_WHYS = ("unit", "dispatcher", "manual", "fireground", "airport", OPCHANNEL)   # a radio-log link that ties (not a mention)
 TEXT_MAX = 400
 _UNITS = r"(?:units|companies|apparatus)"
 _BALANCE = (r"(?:the\s+)?balance(?:\s+of(?:\s+the)?(?:\s+(?!(?:can|may|is|are|go|going|back|return\w*|in|available|clear|"
@@ -57,7 +66,7 @@ _ONE_SUBJ = (rf"(?:all\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:(?:remaining|other)\s+
              rf"(?:remaining|other)\s+{_UNITS}|all\s+(?:the\s+)?others|every(?:one|body)\s+else|"
              rf"(?:all\s+(?:of\s+)?)?(?:the\s+)?rest\s+of\s+(?:the\s+)?{_UNITS}|{_BALANCE})(?![\w'])")
 _SUBJ = rf"{_ONE_SUBJ}(?:\s+and\s+{_ONE_SUBJ})*"
-_LINK = r"(?:[\s,]+(?:are|is|can|may|all|now|please|you|also|just|be|to\s+be))*[\s,]+"
+_LINK = r"(?:[\s,]+(?:are|is|can|may|all|now|please|you|also|just|be|to\s+be|going\s+to(?=\s+(?:go|return|head|get|be)\s)))*[\s,]+"
 _SERVICE = r"[\s-]+(?:the\s+)?(?:service|quarters)(?![\w']|[\s-]+area)"
 _TO = rf"(?:in|into|to){_SERVICE}"
 # (after it, a place or a task: "return to 12 ...", "clear the building", "go back inside", "in service in 10 minutes")
@@ -98,13 +107,16 @@ _LADDERS = ("ladder", "tower")          # one kind
 _KINDS = {"engine": ("engine",), "ladder": _LADDERS, "tower": _LADDERS, "truck": _LADDERS, "rescue": ("rescue",),
           "squad": ("squad",), "chief": ("chief",)}
 _KIND = r"(?:tower\s+ladder|engine|ladder|tower|truck|rescue|squad|chief)"
-_KIND_SAID = re.compile(r"(?<![\w'])(engine|ladder|tower|truck|rescue|squad|chief)s?(?![\w'])(?!\s*(?:ladder\s*)?\d)", re.I)
+_KIND_SAID = re.compile(r"(?<![\w'])(engine|ladder|tower|truck|rescue|squad|chief)s?(?![\w'])", re.I)     # not in a name
 _NUMBER_WORD = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|"
                 r"seventy|eighty|ninety)")
 _KIND_NUMBER = re.compile(rf"(?<![\w'])({_KIND})(?:\s+|-)?(\d{{1,4}}(?:\s\d\d(?![\d:]))?|{_NUMBER_WORD}(?![\w']))", re.I)
-# "one engine and one ladder": how many, not which
-_COUNTED = re.compile(rf"(?<![\w':])(?:a|an|[1-9]|{_NUMBER_WORD})\s+({_KIND})s?(?![\w'])(?!\s*\d)", re.I)
 _TOWNS = ("port chester", "rye brook")
+_COMMAND = re.compile(r"((?:[\w'@-]+\s+)?[\w'@-]+)\s+(?:command(?![\w'])(?!\s+post)|fd(?![\w'])|fire\s+department)", re.I)
+_NO_NAME = frozenset("@ a an the to from your our per and of on at in with has have is are was were be will we i we're we've "
+                     "i'll i'm copy control sixty okay ok so also then received roger incident new no all units fire chief "
+                     "engine ladder tower truck rescue squad establishing established assuming assume terminating terminate "
+                     "terminated transferring transfer taking take took".split())
 _BALANCE_OF = re.compile(r"(?<![\w'])balance\s+of\s+(?:the\s+)?([\w'-]+(?:\s+(?:chester|brook))?)", re.I)
 _ACK = _words_re(r"copy|copies|copied|received|roger|10-4|ten-four|affirmative")
 _FILL = re.compile(r"(?:(?:okay|ok|copy|copies|copied|received|roger|10-4|ten-four|affirmative|thank\s+you|thanks|"
@@ -115,7 +127,12 @@ _KEEPS = re.compile(r"\?|(?<![\w'])(?:remain(?!ing\s+(?:units|companies|apparatu
                     re.I)
 # (the alarm that holds is no unit holding)
 _ALARM = re.compile(r"(?<![\w'])(?:alarm|system|panel)\s+(?:(?:is|has|been)\s+)*(?:reset\s+and\s+)?holding(?![\w'])", re.I)
-_TAKEN_BACK = _words_re(r"disregard|correction|cancel\s+that|(?:all\s+)?units\s+(?:to\s+)?continue(?:\s+(?:in|responding))?")
+_UNFILL = r"(?:(?:okay|ok|copy|received|roger|10-4|and|(?:(?:60|sixty)\s+)?control|sixty|60)(?![\w'])[\s-]*)"
+_GO_ON = (r"(?:(?:all|other|remaining|the)\s+)*units\s+(?:are\s+)?(?:to\s+)?(?:continu(?:e|ing)|respond(?:ing)?)"
+          r"(?:\s+(?:in|responding))?")
+_RETRACT = rf"(?:disregard(?:\s+(?:that|my))?(?:\s+last)?|correction|cancel\s+that|{_GO_ON})"
+_BARE = re.compile(rf"{_UNFILL}*+(?:{_RETRACT}(?![\w'])[\s-]*)?{_UNFILL}*+", re.I)
+_ABOUT_IT = _words_re(rf"disregard|correction|cancel\s+that|{_GO_ON}")
 _HOME = _words_re(r"(?:head)?quarters|hq|(?:fire\s?)?house|station|barn|base")
 
 
@@ -126,6 +143,12 @@ def _masked(text: str, named) -> str:
         out += [text[last:a], "@"]
         last = b
     return "".join([*out, text[last:]])
+
+
+def taken_back(text: str) -> bool:
+    """Words about the release itself: a bare correction, or units to go on. One to somebody, or with a time, an
+    address or anything else of its own, is about something else."""
+    return bool(_ABOUT_IT.search(text)) and all(_BARE.fullmatch(c) for c in _clauses(text))
 
 
 def _clauses(masked: str) -> list[str]:
@@ -143,20 +166,50 @@ def held_back(masked: str) -> bool:
     return False
 
 
-def group_words(text: str, phrases) -> str:
-    """The sentence sending every other unit back, else "" (phrases: statushints.Phrases, for our units' names)."""
+# a check of a place or of people: nobody is sent back
+_CHECK = _words_re(r"par|roll\s+call|make\s+sure|(?:get|account\s+for|check\s+on)\s+(?:all|everybody|everyone)|"
+                   r"clear\s+(?:of\s+)?(?:that|the|this|those)|(?:available|clear)[\s,]+(?:please\s+)?advise|"
+                   r"available\s+for|in\s+service\s+(?:(?:at|on)\s+(?:the\s+)?(?:scene|location)|here|and\s+(?:are\s+)?working)")
+# before the words, in their sentence: somebody is tasked or checked
+_TASK = _words_re(r"bring|send|leave|keep|get|tell|ask|advise|confirm|verify|ensure|count|check(?:ing)?|let|take|continue|"
+                  r"(?<!we )have(?!\s+(?:no|negative|a)(?![\w']))")
+_NUMBER = rf"(?:\d{{1,4}}(?::\d\d)?|{_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD})*+)"
+# what may follow the words in their sentence (@: a unit of ours, ~: the words again)
+_TAIL = re.compile(rf"(?:[\s,:-]|(?:(?:(?:60|sixty)\s+)?control|{_NUMBER}|to|hours?|at\s+this\s+time|now|received|copy|copies|"
+                   r"roger|thank\s+you|thanks|please|okay|ok|and|@|~)(?![\w']))*+", re.I)
+
+
+def read(text: str, phrases) -> tuple[str | None, str]:
+    """(None, ""): no such words. ("no" | "ask" | "go", the sentence they are in): nothing, a question, by itself
+    (phrases: statushints.Phrases, for our units' names)."""
     text = " ".join(str(text or "").split())
-    if not text or len(text) > TEXT_MAX:
-        return ""
     masked = _masked(text, phrases.named(text))
-    if not _CORE.search(masked) or held_back(_CORE.sub(" ~ ", masked)):
-        return ""
+    if not _CORE.search(masked):     # ("all units clear the channel": a check all the same, and it counts against)
+        check = _CHECK.search(text) and re.search(_SUBJ, masked, re.I)
+        return ("no", text[:120]) if check else (None, "")
+    words = _CORE.sub(" ~ ", masked)
     core = _CORE.search(text)                            # the sentence it is in, as heard
-    if core is None:
-        return text[:120]
-    a = max((e.end() for e in _SENTENCE.finditer(text[:core.start()])), default=0)
-    b = _SENTENCE.search(text, core.end())
-    return text[a:b.end() if b else len(text)].strip()[:120]
+    said = text
+    if core is not None:
+        a = max((e.end() for e in _SENTENCE.finditer(text[:core.start()])), default=0)
+        b = _SENTENCE.search(text, core.end())
+        said = text[a:b.end() if b else len(text)].strip()
+    said = said[:120]
+    if len(text) > TEXT_MAX or held_back(words) or _CHECK.search(text):
+        return "no", said
+    if _KIND_SAID.search(masked):
+        return "ask", said
+    for sentence in _SENTENCE.split(words):
+        head, found, tail = sentence.partition("~")
+        if found and (_TASK.search(head) or not _TAIL.fullmatch(tail)):
+            return "ask", said
+    return "go", said
+
+
+def group_words(text: str, phrases) -> str:
+    """The sentence sending every other unit back, to be acted or asked on, else ""."""
+    outcome, said = read(text, phrases)
+    return said if outcome in ("ask", "go") else ""
 
 
 def _family(kind: str) -> str:
@@ -180,21 +233,19 @@ def _split(digits: str, numbers: set[str]) -> set[str]:
 
 
 def kept(text: str, phrases) -> set[str]:
-    """Whom the words keep, beside the units they name: where somebody holds, stays, waits or is the "only" one, a
-    bare number ("#70") or kind ("kind:rescue"), a kind with its number ("said:engine:71", looked for on the call:
-    GroupRelease.unclear) or counted ("count:engine"); "the balance of <town>" ("only:<town>"; "only:" for another
-    town's)."""
+    """Whom the words keep, beside the units they name: a kind of unit said but in a known unit's name ("kind:rescue");
+    where somebody holds, stays, waits or is the "only" one, a bare number ("#70") or a kind with its number
+    ("said:engine:71", looked for on the call: GroupRelease.unclear); "the balance of <town>" ("only:<town>"; "only:"
+    for another town's)."""
     text = " ".join(str(text or "").split())
     masked = _CORE.sub(" ~ ", _masked(text, phrases.named(text)))
-    out: set[str] = set()
+    out = {f"kind:{k}" for word in _KIND_SAID.findall(_masked(text, phrases.named(text))) for k in _KINDS[word.lower()]}
     for heard in _SENTENCE.split(_CORE.sub(" ~ ", text)):       # as heard: the numbers of units named, too
         if _STAYS.search(_ALARM.sub(" ", heard)):
-            out |= {f"said:{_family(k)}:{re.sub(' ', '', n.lower())}" for k, n in _KIND_NUMBER.findall(heard)}
-            out |= {f"count:{_family(k)}" for k in _COUNTED.findall(heard)}
+            out |= {f"said:{_family(k)}:{n.replace(' ', '').lower()}" for k, n in _KIND_NUMBER.findall(heard)}
     for sentence in _SENTENCE.split(masked):
         if _STAYS.search(_ALARM.sub(" ", sentence)):
             out |= {f"#{n}" for n in re.findall(r"(?<![\w:])\d{1,3}(?![\w:])", sentence)}
-            out |= {f"kind:{k}" for word in _KIND_SAID.findall(sentence) for k in _KINDS[word.lower()]}
     for m in _BALANCE_OF.finditer(text):
         town = " ".join(m[1].lower().split())
         if not re.fullmatch(r"units?|companies|apparatus|assignment|alarm|department", town):
@@ -221,8 +272,8 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
     def _text(self, t: dict) -> str:
         return stt_correct.shown_text(t)
 
-    def _words(self, t: dict) -> str:
-        return group_words(self._text(t), self.cad.hints.phrases)
+    def _read(self, t: dict) -> tuple[str | None, str]:
+        return read(self._text(t), self.cad.hints.phrases)
 
     def _named(self, t: dict) -> set[str]:
         return {c for _, _, c in self.cad.hints.phrases.named(self._text(t))}
@@ -258,7 +309,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             self._control(t)
             return
         self._back_on(t)
-        if self._words(t):                                # read after 60 Control's answer to it
+        if self._read(t)[0]:                             # read after 60 Control's answer to it
             for r in self._around(t, t["start"], t["start"] + CONFIRM_S):
                 if r["dispatcher"]:
                     self._control(r)
@@ -268,21 +319,24 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         P = self.cad.hints.phrases
         text = self._text(t)
         earlier = self._around(t, t["start"] - CONFIRM_S, t["start"])
-        units = [r for r in earlier if not r["dispatcher"] and self._words(r)]
-        said, ask = self._words(t), False
-        if not said:
+        units = [r for r in earlier if not r["dispatcher"] and self._read(r)[0]]
+        (outcome, said), ask = self._read(t), False
+        if outcome is None:
             r, ask = self._answered(t, earlier, units)
             if r is None:
                 return
-            said = self._words(r)
-        if any(r["dispatcher"] and _TAKEN_BACK.search(self._text(r))
+            said = self._read(r)[1]
+        outcomes = {outcome, *(self._read(r)[0] for r in units)}
+        if "no" in outcomes:
+            return                                       # the stricter of 60 Control's line and the unit's
+        if any(r["dispatcher"] and taken_back(self._text(r))
                for r in self._around(t, t["start"], t["start"] + CONFIRM_S)):
             return                                       # taken back before this was read
         keep = {who for r in units if (who := self._speaker(r))}
         for r in [t, *units]:
             keep |= self._named(r) | kept(self._text(r), P)
         # said by a radio nobody knows: it may be one of ours still shown on its way, and nothing keeps it
-        doubt = ask or any(not self._speaker(r) and len(self._rigs(r)) != 1 for r in units)
+        doubt = ask or "ask" in outcomes or any(not self._speaker(r) and len(self._rigs(r)) != 1 for r in units)
         for r in units:
             if "yourself" in self._text(r).lower():
                 partners = {who for x in self._around(r, r["start"] - CONFIRM_S, r["start"])
@@ -293,8 +347,8 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             x = _ALARM.sub(" ", self._text(r))
             if r not in units and _KEEPS.search(x):
                 names = self._named(r) | kept(x, P)
-                keep |= names
-                doubt = doubt or not names
+                keep |= names                            # (a kind alone doesn't say who)
+                doubt = doubt or not {n for n in names if not n.startswith("kind:")}
         self._apply(t, said, keep, earlier, units, doubt)
 
     def _answered(self, t: dict, earlier: list[dict], units: list[dict]) -> tuple[dict | None, bool]:
@@ -320,26 +374,26 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
 
     def _taken_back(self, t: dict) -> None:
         """60 Control takes its words back: what they took off goes back on, their question goes."""
-        if not _TAKEN_BACK.search(self._text(t)):
+        if not taken_back(self._text(t)):
             return
         col = "talkgroup" if t["talkgroup"] is not None else "channel"
         for g in self.store.q(f"SELECT DISTINCT g.ref FROM auto_group g JOIN radio_traffic r ON 'group:' || r.id = g.ref "
                               f"WHERE r.{col} = ? AND g.at < ? AND g.at >= ?", (t[col], t["start"], t["start"] - CONFIRM_S)):
             for s in self.store.q("SELECT * FROM auto_steps WHERE ref = ? AND undone_at IS NULL ORDER BY id", (g["ref"],)):
                 if s["kind"] == "status":
-                    self._put_back(s)
+                    self._put_back(s, TAKEN)
                 elif s["kind"] == "release?":
                     with self.store.tx() as db:
                         db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?",
-                                   (self.clock(), "60 Control · auto", s["id"]))
+                                   (self.clock(), TAKEN, s["id"]))
 
-    def _put_back(self, s: dict) -> bool:
+    def _put_back(self, s: dict, operator: str = "Radio · auto") -> bool:
         """One released unit back on its call, as a person's undo would, but left to the automation."""
         iid = s["incident_id"]
         if self.store.incident(iid)["status"] not in ("pending", "active"):
             return False
         try:
-            self.auto.undo(iid, s["id"], "Radio · auto", mark=False)
+            self.auto.undo(iid, s["id"], operator, mark=False)
         except CadError:
             return False                                 # on another call, or out of service, since
         self.auto._after_back(iid)
@@ -356,8 +410,26 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                 out.append((u, a))
         return out
 
-    def _linked(self, tid: str) -> set[int]:
-        return {r["incident_id"] for r in self.store.q("SELECT incident_id FROM radio_links WHERE traffic_id = ?", (tid,))}
+    def _linked(self, tid: str, whys: tuple = _WHYS) -> set[int]:
+        """The calls the radio log has the transmission on for who spoke, or its turn (whys: else)."""
+        return {r["incident_id"] for r in self.store.q(f"SELECT incident_id FROM radio_links WHERE traffic_id = ? AND why IN "
+                                                       f"({','.join('?' * len(whys))})", (tid, *whys))}
+
+    def _elsewhere(self, iid: int, lines: list[dict]) -> bool:
+        """A command or a department named that isn't this call's."""
+        inc = self.store.incident(iid)
+        ours = [inc.get(k) for k in ("address", "address_raw", "place", "place_address", "cross_street")]
+        ours += [r["department"] for r in self.store.q("SELECT o.department FROM outside_assignments a JOIN outside_units o "
+                                                       "ON o.id = a.outside_id WHERE a.incident_id = ? AND a.removed_at "
+                                                       "IS NULL", (iid,))]
+        known = set(re.findall(r"[a-z]+", " ".join(str(x or "") for x in [*ours, *_TOWNS]).lower()))
+        for r in lines:
+            text = self._text(r)
+            for two in _COMMAND.findall(_masked(text, self.cad.hints.phrases.named(text))):
+                words = two.lower().split()
+                if words[-1] not in _NO_NAME and not words[-1].isdigit() and not known & (set(words) - _NO_NAME):
+                    return True
+        return False
 
     def _calls(self, t: dict, earlier: list[dict], units: list[dict]) -> tuple[list[int], bool]:
         """(the calls the words may be about, sure it is that one). units: the unit lines 60 Control's answers."""
@@ -382,9 +454,10 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         if not calls and not any(self._speaker(r) or len(self._rigs(r)) == 1 for r in units):
             calls = [i for i in base if on[i] & named or i in linked or here == [i]]    # 60 Control's own line
             tied = bool(calls)
-        if not calls:                                    # nothing ties them: asked, where ours spoke there just now
+        if not calls:        # nothing ties them: asked, where the log has a mention or ours spoke there just now
             spoke = {self._speaker(r) for r in earlier if not r["dispatcher"]}
-            calls = [i for i in base if on[i] & spoke]
+            mentioned = {i for r in [t, *units] for i in self._linked(r["id"], ("mention",))}
+            calls = [i for i in base if on[i] & spoke or i in mentioned]
         if len(calls) > 1:
             calls = [i for i in calls if on[i] & named] or calls
         if len(calls) != 1 or not tied:
@@ -420,9 +493,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         for token in keep:
             what, _, rest = token.partition(":")
             family, _, number = rest.partition(":")
-            if what == "count":
-                kinds |= set(_KINDS[family])
-            elif what == "said" and not any(n == number and k in _KINDS[family] for _, k, n in units):
+            if what == "said" and not any(n == number and k in _KINDS[family] for _, k, n in units):
                 kinds |= set(_KINDS[family])
                 codes |= {c for c, _, n in units if n in _split(number, numbers)}
             elif token.startswith("#"):
@@ -433,8 +504,8 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         L, rel = self.store.lists, self.auto.rel
         staging, since = self.auto._code("staging"), self._said_since(t)
         back = {r["unit"] for r in self.store.q("SELECT s.unit FROM auto_steps s JOIN auto_group g ON g.ref = s.ref "
-                                                "WHERE s.incident_id = ? AND s.kind = 'status' AND s.undone_at IS NOT NULL",
-                                                (iid,))}             # put back since: stays
+                                                "WHERE s.incident_id = ? AND s.kind = 'status' AND s.undone_at IS NOT NULL "
+                                                "AND s.undone_by != ?", (iid, TAKEN))}     # put back since: stays
         towns = {k.removeprefix("only:") for k in keep if k.startswith("only:")}
         kinds, run_together = self.unclear(iid, keep)
         out = []
@@ -462,7 +533,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         ref = f"{REF}{t['id']}"
         for iid in calls:
             if not self.auto.tracked(iid) or self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND "
-                                                            "ref = ?", (iid, ref)):
+                                                            "ref = ?", (iid, ref)) or self._elsewhere(iid, [t, *units]):
                 continue
             go = self.releasable(iid, t, keep)
             if not go:
@@ -471,8 +542,8 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                 self._mark(iid, ref, keep, t["start"])
                 self._release(iid, t, said, go, ref)
             elif not self.store.one("SELECT 1 AS x FROM auto_steps s JOIN auto_group g ON g.ref = s.ref WHERE "
-                                    "s.incident_id = ? AND s.kind = 'release?' AND g.at > ?",
-                                    (iid, t["start"] - ASK_AGAIN_S)):
+                                    "s.incident_id = ? AND s.kind = 'release?' AND g.at > ? AND "
+                                    "COALESCE(s.undone_by, '') != ?", (iid, t["start"] - ASK_AGAIN_S, TAKEN)):
                 self._mark(iid, ref, keep, t["start"])
                 self._close_questions(iid, "60 Control · auto")      # one open question: the newest words'
                 names = ", ".join(u["name"] for u, _ in go)
@@ -514,7 +585,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         hints = self.cad.hints
         heard = {u: f.intent for u, (f, _) in hints._read(t, hints.fine_ok, hints.going_ok).items()
                  if f.intent in ("enroute", "onscene") and not _HOME.search(self._text(t))}
-        speaker = self._speaker(t) if self._words(t) else ""
+        speaker = self._speaker(t) if self._read(t)[0] else ""
         for code in {*heard, speaker} - {""}:
             s = self.store.one("SELECT s.*, g.at AS said_at FROM auto_steps s JOIN auto_group g ON g.ref = s.ref "
                                "JOIN incidents i ON i.id = s.incident_id AND i.status IN ('pending', 'active') WHERE "

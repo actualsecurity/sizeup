@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from sizeup.cad.feed import load_cfg
-from sizeup.cad.grouprelease import group_words
+from sizeup.cad.grouprelease import group_words, read, taken_back
 from sizeup.cad.lists import load
 from sizeup.cad.statushints import Phrases
 from tests.test_auto_release import WHO, by_hand, control, own_call, says, steps, undo
@@ -68,7 +68,7 @@ def questions(rig, iid):
 # -- the words ------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [
+AUTO = [
     BACK, ASKS, "The remaining units are going to service 1412.", "All other units can go back into service. 1355.",
     "All others can go back in the service 1318.", "Everybody else can return.", "Everyone else can go back.",
     "Other units 10-8.", "Other units in service.", "All others back in service 1:28.", "Return all other units.",
@@ -80,18 +80,56 @@ def questions(rig, iid):
     "Holding yourself and Engine 61. All others can go back in the service 1318.",
     "Holding with Engine 61 and Tower Ladder 2 for ventilation. All the units can return 2036.",
     "Going to hold with Engine 61 and myself, the balance of Port Chester can return.",
-    "I'm holding with 60, 63 and the Rescue. The balance back in service.",
     "The only in 60 Tower Ladder 2. All others can go back into service. 1355.",
     "Negative readings, 614 is going to wake utility. The remaining units are going to service 1412.",
     "No fire, burnt toast on the stove. All units can go back in service.",
     "We have no readings in the house. We're going to wait here for the gas company. "
     "You can have all the units go back in service.",
-])
-def test_words_heard(text):
-    assert group_words(text, P)
-
-
-@pytest.mark.parametrize("text", [
+    "Set off by cooking, reset and holding. All units can return 2038 7393 received.",
+    "I know the apartment's been checked. All units are in service 13 to 15 hours.",
+    "Malfunctioning system unable to reset. All units are going back in service. Nine thirty-seven. Sixteen.",
+    "And set off by workers. All units are going to go back to service. All units go back in service, 1212 hours.",
+    "Negative reading, negative odor. House has been checked. all units back in service.",
+    "Negative readings, June 71 is going to wake utility. The remaining units are going to service 1:28.",
+    "The only in 60 Tower Ladder 2. All others can go back into service. 1355.",
+    "All other units back in service, thank you.",
+    "All units back in service at this time, 60 Control.",
+]
+KINDS = [
+    "All other units can go back in service, rescue continue in.",
+    "All other units back in service, have the rescue continue.",
+    "Leave us the rescue, all other units can go back in service.",
+    "All other units can go back in service, rescue come in to the scene.",
+    "All other units can go back in service, bring the rescue in.",
+    "All other units can go back in service, rescue can proceed.",
+    "All other units back in service. Rescue to the scene.",
+]
+ASK = KINDS + [
+    "I'm holding with 60, 63 and the Rescue. The balance back in service.",
+    "Holding the engine for overhaul. All other units can return.",
+    "Holding yourself in Engine 71. All others can go back in the service 1318.",
+    "The only in 70 Tower Ladder 72. All others can go back into service. 1355.",
+    "Have Engine 61 check the roof, all other units back in service.",
+    "Get Engine 61 up here, all other units can return.",
+    "All other units back in service and Engine 61 continue in.",
+    "All other units can return to quarters for lunch.",
+    "All other units back in service with the gas company.",
+]
+CHECKS = [
+    "all other units available please advise",
+    "all units clear that area",
+    "make sure all units are clear",
+    "get all units clear",
+    "all other units, clear that hydrant",
+    "PAR check, all units clear",
+    "all units in service. That's the roll call.",
+    "all units are in service and working",
+    "all other units are in service at the scene",
+    "all other units are available for the second alarm",
+    "All units clear the channel.",
+    "All units are in service here.",
+]
+NOTHING = CHECKS + [
     # a question, a wish or a permission still open
     "Can the remaining units go back in service?", "Can the remaining units go back in service",
     "Can we have all other units go back", "Should all other units go back", "Do you want all other units in service",
@@ -118,9 +156,33 @@ def test_words_heard(text):
     "All other units back in service in 10 minutes.", "All other units in service area.",
     "All other units be advised, road closed.", "Remaining units.", "Engine 61 back in service.",
     "Port Chester, all units, 10 Sample Road for a fire alarm.",
+]
+
+
+@pytest.mark.parametrize("outcome,text", [*(("go", x) for x in AUTO), *(("ask", x) for x in ASK),
+                                          *((None, x) for x in NOTHING)])
+def test_words(outcome, text):
+    got = read(text, P)[0]
+    assert got == outcome if outcome else got in (None, "no")
+    assert bool(group_words(text, P)) == bool(outcome)
+
+
+@pytest.mark.parametrize("about_it,text", [
+    (True, "Correction, disregard."),
+    (True, "Disregard that last."),
+    (True, "60 Control, correction."),
+    (True, "Cancel that. All units continue responding."),
+    (True, "All units continue in."),
+    (False, "Engine 62, disregard."),
+    (False, "Sampleville, disregard that last."),
+    (False, "Correction, the time is 1412."),
+    (False, "Disregard, respond to 12 Sample Road."),
+    (False, "Correction on the address, 14 Sample Road."),
+    (False, "Disregard the page."),
+    (False, "Engine 61, continue in."),
 ])
-def test_words_that_send_nobody_back(text):
-    assert not group_words(text, P)
+def test_what_takes_the_words_back(about_it, text):
+    assert taken_back(text) == about_it
 
 
 # -- a unit says it, 60 Control answers -------------------------------------------------------------------------------
@@ -170,7 +232,27 @@ def test_a_misheard_answer_is_asked(rig, answer):
     iid = call(rig)
     line(rig, 1, 200, ASKS, rig_="E61")
     ctl(rig, 2, 210, answer)
-    assert on_call(rig, iid) == sorted(UNITS) and release(rig, iid)["units"] == ["E60", "R40"]
+    offered = ["R40"] if "Engine" in answer else ["E60", "R40"]     # a kind named in either line stays out
+    assert on_call(rig, iid) == sorted(UNITS) and release(rig, iid)["units"] == offered
+
+
+@pytest.mark.parametrize("answer", ["Copy Engine 58.", BACK])
+@pytest.mark.parametrize("words", KINDS + CHECKS)
+def test_a_kind_or_a_check_never_goes_by_itself(rig, words, answer):
+    """The engine on location says it, 60 Control answers."""
+    iid = call(rig)
+    line(rig, 1, 200, words, rig_="E58")
+    ctl(rig, 2, 208, answer)
+    assert on_call(rig, iid) == sorted(UNITS)
+    p = release(rig, iid)
+    assert p is None if words in CHECKS else p is None or "R40" not in p["units"]
+
+
+@pytest.mark.parametrize("words", KINDS)
+def test_a_kind_said_by_60_control_is_left_out_of_the_question(rig, words):
+    iid = call(rig)
+    back(rig, 200, said=words)
+    assert on_call(rig, iid) == sorted(UNITS) and release(rig, iid)["units"] == ["E60", "E61"]
 
 
 @pytest.mark.parametrize("answer", ["Engine 60, copy.", "Engine 61, stand by.", "Engine 61, negative.",
@@ -228,10 +310,8 @@ def test_staging_stays(rig):
 
 @pytest.mark.parametrize("words,stay", [
     ("Holding yourself and Engine 61. All others can go back in the service 1318.", ["E60", "E61"]),
-    ("I'm holding with 60, 63 and the Rescue. The balance back in service.", ["E60", "E63", "R40"]),
     ("Going to hold with Engine 63 and myself, the balance of Port Chester can return.", ["E63"]),
     ("The only in 60 Engine 63. All others can go back into service. 1355.", ["E60", "E63"]),
-    ("Holding the engine for overhaul. All other units can return.", ["E60", "E61", "E63"]),
 ])
 def test_named_numbered_and_kinds_stay(rig, words, stay):
     iid = call(rig, ("E58", "E60", "E61", "E63", "R40"))
@@ -241,6 +321,16 @@ def test_named_numbered_and_kinds_stay(rig, words, stay):
 
 
 HELD = ("E58", "E60", "E63", "TL2", "R40")
+
+
+@pytest.mark.parametrize("words,offered", [
+    ("I'm holding with 60, 63 and the Rescue. The balance back in service.", ["E61"]),
+    ("Holding the engine for overhaul. All other units can return.", ["R40"]),
+])
+def test_a_kind_held_is_asked(rig, words, offered):
+    iid = call(rig, ("E58", "E60", "E61", "E63", "R40"))
+    back(rig, 200, words=words, said=words)
+    assert release(rig, iid)["units"] == offered and len(on_call(rig, iid)) == 5
 
 
 @pytest.mark.parametrize("words,offered", [
@@ -323,6 +413,32 @@ def test_60_control_calling_another_command_then_the_words(rig):
     ctl(rig, 1, 200, "Sampleville command, go ahead.")
     ctl(rig, 2, 210, BACK)
     nothing(rig, iid)
+
+
+@pytest.mark.parametrize("words,said", [
+    (ASKS, "60 Control to Sampleville command, all other units are going to service."),
+    ("Sampleville FD, all other units can go back in service.", BACK),
+    (ASKS, "Sampleville Fire Department, all units back in service."),
+])
+def test_another_command_or_department_named_is_nothing(rig, words, said):
+    iid = call(rig)
+    back(rig, 200, words=words, said=said)
+    nothing(rig, iid)
+
+
+@pytest.mark.parametrize("said", ["60 Control to Port Chester command, all units back in service.",
+                                  "Incident command, all units back in service."])
+def test_our_own_command_named(rig, said):
+    iid = call(rig)
+    back(rig, 200, said=said)
+    assert on_call(rig, iid) == ["E58"]
+
+
+def test_only_the_calls_address_heard_is_asked(rig):
+    """The radio log has the line on the call for the street alone: no tie to who spoke."""
+    iid = call(rig)
+    ctl(rig, 1, 200, f"{rig.cad.store.incident(iid)['address']}. All units back in service.")
+    assert on_call(rig, iid) == sorted(UNITS) and release(rig, iid)
 
 
 def test_60_control_alone_with_ours_just_talking_there_is_asked(rig):
@@ -469,6 +585,31 @@ def test_60_control_taking_it_back(rig, text):
     assert on_call(rig, iid) == ["E58"]
     ctl(rig, 3, 240, text)
     assert on_call(rig, iid) == sorted(UNITS) and rig.status("E61") == "DP"
+
+
+@pytest.mark.parametrize("text", ["Engine 62, disregard.", "Correction, the time is 1412."])
+def test_a_correction_about_something_else_is_ignored(rig, text):
+    iid = call(rig)
+    back(rig, 200)
+    ctl(rig, 3, 230, text)
+    assert on_call(rig, iid) == ["E58"]
+
+
+def test_what_a_correction_put_back_can_be_released_again(rig):
+    iid = call(rig)
+    back(rig, 200)
+    ctl(rig, 3, 230, "Correction, disregard.")
+    assert on_call(rig, iid) == sorted(UNITS)
+    back(rig, 290, n=4)                                    # (within the time a question isn't put again, too)
+    assert on_call(rig, iid) == ["E58"]
+
+
+def test_what_a_person_put_back_stays(rig):
+    iid = call(rig)
+    back(rig, 200)
+    undo(rig, iid, steps(rig, iid, "status", "E61")[-1])
+    back(rig, 400, n=4)
+    assert "E61" in on_call(rig, iid)
 
 
 def test_taken_back_takes_the_question_too_but_not_later(rig):
