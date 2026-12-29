@@ -1563,11 +1563,13 @@ wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"
 - **Clip hand-off.** A stream ends with its clip: `clip` (id, `offset_s`: the clip's air start minus the stream's start,
   at least -0.3 s), so the player never plays both. A closed stream with no clip ends `lost` after 180 s (CLOSED_HOLD_S). A key-up or fragment that is no row of its own ends `dropped`; an
   encrypted call ends `dropped` at once; a gap, a cut or a lapsed want ends `lost`.
+- **Start.** A stream starts after 0.16 s of voice over -45 dBFS or 0.32 s of sound over -56 dBFS (#1598: a talker whose radio
+  comes in low), measured before any gain; one begun on faint sound opens at the gain its own level asks for.
 - **Cap and tiers.** 8 streams in all, FM and P25 together (#1145). At the cap a new stream of a higher rank cuts the
   newest of the lowest rank (it ends `lost`); at an equal rank the new one is refused. Rank is the listener's level
   (Priority > Normal), then the kind: paging > FM = P25 > airband. A closed stream (audio over, end pending) holds no slot.
 - **Logs.** Station: `p25 live: on for <systems>` at start and an hourly `p25 live: last hour: N datagrams (bad),
-  N streams announced, N never announced (silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
+  N streams announced (N on faint sound), N never announced (N with a little sound, the rest silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
   `p25 live: a stream started N s late: <reason> (N s); wanted for N s`, a line per reason a minute at most: a quiet start; a
   faint one (speech under the announce level); the tap gave it late; the lane refused it first; its audio came late; its
   first POST was slow or failed. One the lane refused and never took: `p25 live: a transmission of N s never went live:

@@ -86,8 +86,8 @@ def test_speech_left_out_a_gap_or_a_late_want_is_never_called_quiet(run_dir):  #
     x = np.concatenate([quiet(3.0), talk(2.0)])
     dgs = blocks(S, x)
     cases = {
-        # a talker under the announce level (-45 dBFS) for 3 s, then nearer: the clip plays it as loud as the rest
-        "faint": [d_start(), *blocks(S, np.concatenate([talk(3.0, -52.0), talk(2.0, -38.0)]))],
+        # a talker under the faintest level announced (-56 dBFS) for 3 s, then nearer: the clip plays it as loud as the rest
+        "faint": [d_start(), *blocks(S, np.concatenate([talk(3.0, -66.0), talk(2.0, -38.0)]))],
         "gap": [d_start(), *dgs[:4], *dgs[5:]],                         # a datagram lost in the part left out
         "first lost": [d_start(), *dgs[1:]],
         "late want": [d_start(offset=8000), *blocks(S, x, at=8000)],
@@ -183,7 +183,7 @@ X = np.concatenate([quiet(3.0, 4), talk(3.0)])
 def test_a_quiet_start_heard_live_is_heard_and_missed_speech_still_plays(run_dir):  # noqa: F811
     got = heard(run_dir, [d_start(), *blocks(S, X), d_end(S, len(X))], 6.0)
     assert got["quiet"] > 1.9 and got["heard"] and not got["late"]
-    faint = np.concatenate([talk(3.0, -52.0), talk(3.0)])               # said, but under the announce level: missed
+    faint = np.concatenate([talk(3.0, -66.0), talk(3.0)])               # said, but under the announce level: missed
     got = heard(run_dir, [d_start(), *blocks(S, faint), d_end(S, len(faint))], 6.0)
     assert got["late"] and not got["heard"] and "quiet" not in got and got["lostAt"] == 0
     got = heard(run_dir, [d_start(offset=16000), *blocks(S, X[16000:], at=16000), d_end(S, len(X))], 6.0)      # a late want
@@ -216,11 +216,11 @@ def said_in(x: np.ndarray, at: float, ms: int, dbfs: float) -> np.ndarray:
 LEAD = np.concatenate([quiet(3.0, 2), talk(3.0)])
 MISSED = {
     "the review's word": said_in(np.concatenate([quiet(2.94), talk(3.0)]), 0.3, 140, -30.0),
-    "the review's bump": said_in(np.concatenate([talk(2.5, -52.0), talk(3.0)]), 2.5, 20, -10.0),
+    "the review's bump": said_in(np.concatenate([talk(2.5, -66.0), talk(3.0)]), 2.5, 20, -10.0),
     **{f"{ms} ms at {db} dBFS, {at} s in": said_in(LEAD, at, ms, db)
        for ms, db, at in ((60, -30, 0.0), (60, -45, 0.71), (80, -60, 1.0), (120, -20, 1.503), (200, -45, 0.33), (200, -70, 1.2))},
     "short sounds": said_in(said_in(said_in(LEAD, 0.2, 30, -35), 0.8, 30, -35), 1.4, 30, -35),
-    **{f"faint at {db}": said_in(np.concatenate([talk(2.5, db), quiet(0.5), talk(3.0, -38)]), 3.01, 20, -8.0) for db in (-50, -54, -58)},
+    **{f"faint at {db}": said_in(np.concatenate([talk(2.5, db), quiet(0.5), talk(3.0, -38)]), 3.01, 20, -8.0) for db in (-62, -66, -70)},
 }
 
 
@@ -296,7 +296,7 @@ def test_a_late_start_says_its_reason_once_a_minute_and_counts_in_the_hour(run_d
     assert "the tap gave it late (3.0 s)" in s2[0]
     _, _, _, s3 = late(run_dir, [d_start(), *blocks(S, talk(1.0))], clock=lambda i: 2.5 + i * 0.18)
     assert "its audio came late (2.5 s)" in s3[0]
-    _, _, _, s4 = late(run_dir, [d_start(), *blocks(S, np.concatenate([talk(3.0, -52.0), talk(1.0)]))])
+    _, _, _, s4 = late(run_dir, [d_start(), *blocks(S, np.concatenate([talk(3.0, -66.0), talk(1.0)]))])
     assert "a faint start, under the announce level (" in s4[0]
     _, _, _, s5 = late(run_dir, [d_start(), *blocks(S, talk(1.0))])
     assert s5 == []                                                     # on time: nothing
@@ -805,3 +805,77 @@ def test_the_p25_voice_costs_less_than_fms():
         p25.append(u - t)
         fm.append(time.thread_time() - u)
     assert min(p25) < 1.5 * min(fm)
+
+
+# -- a talker whose radio comes in low (#1598) ----------------------------------------------------------------------------
+
+def agreeing(rx) -> None:
+    """The talkgroup's gain learnt from 16 clips of usual talkers."""
+    for n in range(16):
+        rx.learn(COUNTY, 101, f"c{n}", np.repeat(talk(3.0, -38, seed=n) / 32768.0, 2), 10 ** (22 / 20))
+
+
+def streamed(rx, ln, n: int, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """(live, its clip from there, s into it that its first sound went) of one transmission through the receiver."""
+    got, at = [], []
+    rx.codec, real = lambda: CODEC_PCM16, ln.chunk
+    ln.chunk = lambda sid, doc: got.append(doc) or real(sid, doc)
+    feed(rx, [d_start(sid=A_HI | n, k=n)])
+    for i, d in enumerate(blocks(A_HI | n, x)):
+        feed(rx, [d])
+        if got and not at:
+            at.append((i + 1) * 0.18)
+    feed(rx, [d_end(A_HI | n, len(x))])
+    ln.chunk = real
+    y = pcm16_decode(b"".join(d["data"] for d in got))
+    z = radio_voice_gain(np.repeat(x / 32768.0, 2), deemph=False)[0][::2]
+    return y, z[len(x) - len(y):], at[0] if at else -1.0
+
+
+@pytest.mark.parametrize("db", [-47, -50, -53, -56])
+def test_a_low_talker_plays_live_from_the_first_word_as_loud_as_the_clip(run_dir, db):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    agreeing(rx)
+    x = talk(3.0, db, seed=80)
+    y, z, at = streamed(rx, ln, 1, x)
+    assert len(y) == len(x) and 0 < at < 1.0                            # nothing of it left out
+    first = 9.0 if db == -47 else 5.0       # (one with a few blocks over VOICE_DBFS starts by the usual rule, at the usual gain)
+    assert abs(off(y, z, 0, 1)) < first and abs(off(y, z, 1, 3)) < 5.0
+    assert rx.counts["never_announced"] == 0
+
+
+@pytest.mark.parametrize("lead", ["steady", "breath"])
+def test_a_usual_talker_after_a_faint_noise_is_right_within_a_quarter_second(run_dir, lead):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    agreeing(rx)
+    e = np.random.default_rng(5).standard_normal(5600) * (np.hanning(5600) if lead == "breath" else 1.0)
+    e = np.round(e * 10 ** (-51 / 20) * 32768 / np.sqrt(np.mean(e ** 2))).astype("<i2")
+    y, z, _at = streamed(rx, ln, 1, np.concatenate([e, talk(3.0, -38, seed=81)]))
+    assert rx.counts["announced_faint"] == 1
+    db = [20 * np.log10(np.sqrt(np.mean(y[a:b] ** 2)) / np.sqrt(np.mean(z[a:b] ** 2))) for a, b in ((7600, 9600), (9600, 29000))]
+    assert abs(db[0]) < 5.0 and abs(db[1]) < 3.0, db
+
+
+def test_a_faint_kerchunk_hiss_and_an_encrypted_call_still_start_nothing(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    for n, x in enumerate((said_in(quiet(1.0), 0.2, 280, -48.0), quiet(4.0, 32768 * 10 ** (-60 / 20)), quiet(4.0)), 1):
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x), d_end(A_HI | n, len(x))])
+    assert ln._streams == {} and rx.counts["never_announced"] == 3 and rx.counts["never_faint"] == 1
+
+
+def test_a_usual_talker_never_opens_at_a_gain_of_its_own(run_dir, monkeypatch):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    agreeing(rx)
+    seen, real = [], livep25.P25Voice.__init__
+    monkeypatch.setattr(livep25.P25Voice, "__init__", lambda self, *a, **k: seen.append(k.get("faint")) or real(self, *a, **k))
+    feed(rx, [d_start(), *blocks(S, talk(2.0, -38, seed=82))])
+    assert seen == [None] and rx.counts["announced"] == 1 and rx.counts["announced_faint"] == 0
+
+
+def test_the_hourly_line_tells_faint_from_silent(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    said, rx.log = [], lambda m: said.append(m)
+    for n, x in enumerate((talk(2.0, -52, seed=3), quiet(1.0), said_in(quiet(1.0), 0.2, 100, -48.0)), 1):
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x), d_end(A_HI | n, len(x))])
+    rx.report()
+    assert "1 streams announced (1 on faint sound), 2 never announced (1 with a little sound, the rest silent)" in said[-1]

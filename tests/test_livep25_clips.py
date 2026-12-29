@@ -450,7 +450,7 @@ def test_a_call_json_named_otherwise_than_its_parts_ends_the_streams_under_the_p
     valid(c)
 
 
-def test_a_stream_the_lane_cut_counts_as_cut_and_announcing_needs_the_ingests_voice_level(run_dir):
+def test_a_stream_the_lane_cut_counts_as_cut_and_a_faint_fragment_is_never_announced(run_dir):
     from sizeup.radio import p25
     assert livep25.VOICE_DBFS == p25.NO_VOICE_DBFS
     rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
@@ -460,9 +460,11 @@ def test_a_stream_the_lane_cut_counts_as_cut_and_announcing_needs_the_ingests_vo
     feed(rx, [d_end(A_HI | 1, 4000)])
     assert rx.outcomes == {"clip": 0, "lost": 0, "dropped": 0, "cut": 1} and rx.counts["close_cut"] == 1
     assert rx._closed == {}
-    # -48 dBFS: over the AGC's silence, under has_voice's: never announced (the ingest would merge it as no voice)
-    quiet = np.full(8000, int(32768 * 10 ** (-48 / 20)), "<i2")
-    feed(rx, [d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, quiet), d_end(A_HI | 2, 8000)])
+    # -48 dBFS, under has_voice's level and shorter than SHORT_TURN_S: never announced (the ingest may merge it as no voice)
+    assert livep25.FAINT_S > p25.SHORT_TURN_S and livep25.FAINT_DBFS < p25.NO_VOICE_DBFS
+    n = int(p25.SHORT_TURN_S * 8000)
+    quiet = np.full(n, int(32768 * 10 ** (-48 / 20)), "<i2")
+    feed(rx, [d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, quiet), d_end(A_HI | 2, n)])
     assert f"{STEM}-t1" not in ln._streams and rx.counts["never_announced"] == 1
 
 
