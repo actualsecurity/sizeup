@@ -602,13 +602,16 @@ arrives, with the ordinary sound. The station phone's ring is never held back.
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
 | Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
-| Button pressed | Possible call | Incoming page | `new` | the same |
-| The second source arrives | Possible call | Station phone ringing and incoming page | `changed` | `active`, no sound |
+| Button pressed | Incoming call | Incoming page | `new` | the same |
+| The second source arrives | Incoming call | Station phone ringing and incoming page | `changed` | `active`, no sound |
 | Cancelled, but the phone rang | Possible call | Station phone ringing | `changed` | `active`, no sound |
 | Matched | The call is in | the source, as before | `ended` | `passive`, no sound; `incident` opens the call |
 | Dismissed | Dismissed | the source | `ended` | `passive`, no sound |
 | Cancelled | Cancelled | Incoming page | `ended` | `passive`, no sound |
 | Expired | No call came | the source | `ended` | `passive`, no sound |
+
+While a press stands, a type its sender gave is in the title ("Incoming call: Structure fire") and the body is the source
+alone. Once the pre-alert has ended the title says how, and the type leads the body ("Structure fire · Incoming page").
 
 It expires as section 4.3 says for `prealert` (5 minutes, the default pre-alert window); a second source restarts the
 window, and the change carries the new `expires_at`. Changes and endings go to the phones that were alerted, for what is
@@ -644,8 +647,8 @@ may press again at once after a cancel, their own or anyone's (decided 2026-12-2
 `types`) and a note of up to 200 characters. Both are optional, with the press or after it while the page is open, and
 never hold up or refuse a press: a type the hub no longer has is left out, a long note is cut. Unconfirmed.
 
-- The **type** leads the notification's body ("Structure fire · Incoming page"). Given after the press, it changes the
-  notification in place without a sound.
+- The **type** is in the notification's title ("Incoming call: Structure fire"), and leads its body once it has ended.
+  Given after the press, or changed, it changes the notification in place without a sound.
 - The **note** is the sender's own words, so it is never in a notification: only in the app and at the console.
 - Both go with a cancel, and are kept in the event log and the CSV export.
 - An older hub has no `types`: the app then offers and sends none.

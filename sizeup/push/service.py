@@ -996,7 +996,7 @@ class PushService:
             sound = rule.NORMAL
             title = title.replace("All clear: ", "Already cleared: ", 1)[:sources.TITLE_MAX]
         # a press matched to its call at once still warns: silent on a phone that has heard that call critically
-        ended, told, heard_as = bool(rec["ended"]), False, None
+        ended, told, heard_as, body = bool(rec["ended"]), False, None, rec["body"]
         if page and page["status"] == "matched" and ended and not (got and got["level"]):
             call = self._given(key[1], self._call_of(f"dispatch:{page['incident_id']}"))
             ended = False
@@ -1004,7 +1004,7 @@ class PushService:
             if call and call["level"] >= rule.LOUD and not page["another_call"]:
                 sound, told = rule.SILENT, True
             else:
-                sound, title = rule.LOUD, "Possible call"
+                sound, title, body = rule.LOUD, page["title"], page["body"]    # (in the words of one still open)
         # one person's presses sound critically once in PRESS_AGAIN_S; the next still sounds, ordinarily. Never a ring
         if page and page["ring_at"] is None and sound == rule.LOUD and not got and page["others"]:
             marks = ",".join("?" * len(page["others"]))
@@ -1020,7 +1020,7 @@ class PushService:
             return None, None
         # a critical sound waiting at Apple for a phone that is off is not to arrive past a mayday's 4 h
         expires = min(row["expires"], rec["held"]) if rec["held"] and sound == rule.LOUD else row["expires"]
-        return {"title": title, "body": rec["body"], "kind": rec["kind"],
+        return {"title": title, "body": body, "kind": rec["kind"],
                 "push_id": got["push_id"] if got else rec["push_id"],
                 "rev": max(rec["rev"], got["rev"] + 1) if got else rec["rev"],     # (it ignores an older one)
                 "at": max(rec["fresh"], rec["reopened"]), "expires": expires, "drill": bool(rec["drill"]),

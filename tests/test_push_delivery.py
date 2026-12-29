@@ -242,6 +242,6 @@ def test_the_hub_answers_for_a_press_from_its_own_outbox(real):
     end = time.monotonic() + 10
     while time.monotonic() < end and real.push._busy:
         time.sleep(0.02)
-    assert [p["aps"]["alert"]["title"] for _, p, _ in real.sns.sent] == ["Possible call"]
+    assert [p["aps"]["alert"]["title"] for _, p, _ in real.sns.sent] == ["Incoming call"]
     s, listed = real.api("GET", "/api/v1/incoming-page", tok)
     assert s == 200 and listed["items"][0]["delivery"] == sent(1), listed

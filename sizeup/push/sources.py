@@ -315,20 +315,28 @@ def prealerts(cad, now: float, since: float) -> list[Alert]:
     for r in rows:
         ended = r["status"] != "open"
         # the incoming-page button on it (#1229): what it changes
-        page = page_words(cad.store, r["id"], lambda code: _line(cad.lists.name("event_types", code), 60))
-        body, newest = page or ("Station phone ringing", float(r["at"]))
+        page = _page_words(cad, r["id"])
+        title, body, over, newest = page or ("Possible call", "Station phone ringing", "Station phone ringing",
+                                             float(r["at"]))
         out.append(Alert(f"prealert:{r['id']}", "prealert",
-                         PRE_ENDED.get(r["status"], "Dismissed") if ended else "Possible call", body, float(r["at"]),
+                         PRE_ENDED.get(r["status"], "Dismissed") if ended else _line(title, TITLE_MAX),
+                         over if ended else body, float(r["at"]),
                          ended, str(r["incident_id"] or ""), born=float(r["at"]), newest=newest,
                          tell=bool(page) and r["status"] == "matched" and now - newest < TTL["prealert"]))
     return out
 
 
+def _page_words(cad, pid: int):
+    return page_words(cad.store, pid, lambda code: _line(cad.lists.name("event_types", code), 60))
+
+
 def page_on(cad, alert: str) -> dict | None:
     """For a pre-alert with the button on it, as it stands: its status, its call, who pressed, when the phone rang
-    (None: it did not), and that person's other pages of the last hour. None: the phone alone."""
+    (None: it did not), that person's other pages of the last hour, and the title and body it has while it stands. None:
+    the phone alone."""
     num = alert.partition(":")[2]
-    if not num.isdigit() or page_words(cad.store, int(num)) is None:
+    page = _page_words(cad, int(num)) if num.isdigit() else None
+    if page is None:
         return None
     r = cad.store.one("SELECT i.*, p.status, p.incident_id FROM incoming_pages i JOIN prealerts p ON p.id = "
                       "i.prealert_id WHERE p.id = ?", (int(num),))        # (i.*: a row from before another_call has none)
@@ -336,7 +344,8 @@ def page_on(cad, alert: str) -> dict | None:
         return None
     others = cad.store.q("SELECT prealert_id FROM incoming_pages WHERE person_id = ? AND prealert_id != ? AND "
                          "paged_at > ?", (r["person_id"], int(num), r["paged_at"] - 3600))
-    return dict(r, another_call=bool(r.get("another_call")), others=[f"prealert:{o['prealert_id']}" for o in others])
+    return dict(r, another_call=bool(r.get("another_call")), others=[f"prealert:{o['prealert_id']}" for o in others],
+                title=_line(page.title, TITLE_MAX), body=page.body)
 
 
 def _units(cad, a: dict) -> str:

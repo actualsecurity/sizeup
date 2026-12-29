@@ -16,7 +16,7 @@ The phones are not told here: the push service reads the pre-alerts (words() say
 from __future__ import annotations
 
 import sqlite3
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from sizeup.cad import profiles
 from sizeup.cad.store import CadError
@@ -45,10 +45,19 @@ class IncomingError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
-def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> tuple[str, float] | None:
-    """For whoever tells the phones about pre-alert `pid`: (the notification's body, when its newest source was) when
-    the button is on it; None: the phone alone, as before. type_name (code -> name) puts the call's type first when the
-    sender gave one. Never their note: a notification is read on a locked phone. Reads only."""
+class Words(NamedTuple):
+    """A notification's words for a pre-alert with the button on it, and when its newest source was."""
+    title: str                  # while the pre-alert stands
+    body: str                   # while it stands: the call's type is in the title, so not said twice
+    ended: str                  # once it has ended (its title says how): the type leads the body
+    newest: float
+
+
+def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> Words | None:
+    """For whoever tells the phones about pre-alert `pid`: what the button makes of its notification; None: the phone
+    alone, as before (also when the press was withdrawn: the words are the phone's again). type_name (code -> name)
+    names the call's type when the sender gave one. Never their name or note: a notification is read on a locked phone.
+    Reads only."""
     try:
         r = store.one("SELECT * FROM incoming_pages WHERE prealert_id = ?", (pid,))
     except sqlite3.OperationalError:              # the feature has never been on here
@@ -56,10 +65,12 @@ def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> tup
     if r is None:
         return None
     if r["ring_at"] is not None and r["cancelled_at"]:             # (withdrawn, and what its sender said with it)
-        return "Station phone ringing", r["last_at"]
+        phone = "Station phone ringing"
+        return Words("Possible call", phone, phone, r["last_at"])
     body = SOURCE if r["ring_at"] is None else "Station phone ringing and incoming page"
     kind = type_name(r["type"]) if type_name is not None and r.get("type") else ""     # (no column: from before it)
-    return (f"{kind} · {body}" if kind else body), r["last_at"]
+    return Words(f"Incoming call: {kind}" if kind else "Incoming call", body,
+                 f"{kind} · {body}" if kind else body, r["last_at"])
 
 
 def _line(text: str) -> str:

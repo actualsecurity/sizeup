@@ -61,8 +61,8 @@ def pages(tmp_path):
 def test_a_press_and_the_ring_are_one_notification_with_one_sound(pages):
     pages.press()
     pages.ring()
-    assert pages.pages() == [("Possible call", "Incoming page", "critical", True, "new"),
-                             ("Possible call", "Station phone ringing and incoming page", "active", False, "changed")]
+    assert pages.pages() == [("Incoming call", "Incoming page", "critical", True, "new"),
+                             ("Incoming call", "Station phone ringing and incoming page", "active", False, "changed")]
     assert len({p["sizeup"]["id"] for _, p, _ in pages.hub.sns.sent}) == 1
 
 
@@ -86,7 +86,7 @@ def test_a_press_matched_at_once_to_a_call_the_phone_has_not_heard_sounds(pages)
     pages.call()
     pages.press()
     assert pages.button.pa.state()["open"] == []
-    assert pages.pages() == [("Possible call", "Incoming page", "critical", True, "new")], pages.hub.sns.sent
+    assert pages.pages() == [("Incoming call", "Incoming page", "critical", True, "new")], pages.hub.sns.sent
     pages.hub.tick()
     assert len(pages.pages()) == 1
 
@@ -134,7 +134,7 @@ def test_a_press_said_to_be_another_call_sounds_even_when_matched_to_one_the_pho
     pages.hub.tick()
     pages.press(another=True)
     assert pages.button.pa.state()["open"] == []                       # matched to that call at once
-    assert pages.pages() == [("Possible call", "Incoming page", "critical", True, "new")], pages.hub.sns.sent
+    assert pages.pages() == [("Incoming call", "Incoming page", "critical", True, "new")], pages.hub.sns.sent
 
 
 def test_a_press_from_before_another_call_was_recorded_reads_as_not_said(pages):
@@ -160,7 +160,7 @@ def test_the_type_is_in_the_alert_and_the_note_never(pages):
     pages.hub.clock.t += 1
     pages.hub.tick()
     pages.hub.tick()
-    assert pages.pages() == [("Possible call", "Structure fire · Incoming page", "critical", True, "new")]
+    assert pages.pages() == [("Incoming call: Structure fire", "Incoming page", "critical", True, "new")]
     pages.button.describe(JORDAN, key, "STRU", "Other words")            # only the note: no phone is told
     pages.hub.tick()
     pages.hub.tick()
@@ -173,11 +173,42 @@ def test_a_type_given_later_updates_the_alert_without_a_sound(pages):
     pages.button.describe(JORDAN, key, "MVA", "")
     pages.hub.tick()
     pages.hub.tick()
-    assert pages.pages()[1:] == [("Possible call", "MVA · Incoming page", "active", False, "changed")]
+    assert pages.pages()[1:] == [("Incoming call: MVA", "Incoming page", "active", False, "changed")]
     assert len({p["sizeup"]["id"] for _, p, _ in pages.hub.sns.sent}) == 1
     pages.ring()
     pages.button.cancel(JORDAN, key)
     pages.hub.tick()
     pages.hub.tick()
-    assert [body for _, body, *_ in pages.pages()[2:]] == ["MVA · Station phone ringing and incoming page",
-                                                           "Station phone ringing"]
+    assert [x[:2] for x in pages.pages()[2:]] == [("Incoming call: MVA", "Station phone ringing and incoming page"),
+                                                  ("Possible call", "Station phone ringing")]
+
+
+@pytest.mark.parametrize("how, title", [("matched", "The call is in"), ("dismissed", "Dismissed"),
+                                        ("expired", "No call came"), ("cancelled", "Cancelled")])
+def test_an_ended_page_keeps_the_type_in_its_body(pages, how, title):
+    key = str(uuid.uuid4())
+    pages.button.raise_page(JORDAN, key, 0.0, False, "MVA", "")
+    pages.hub.tick()
+    pages.hub.tick()
+    [open_one] = pages.button.pa.state()["open"]
+    if how == "matched":
+        pages.call()
+    elif how == "dismissed":
+        pages.button.pa.dismiss(int(open_one["id"]), {})
+    elif how == "expired":
+        pages.hub.clock.t += pages.button.pa.expire_s + 1
+        pages.button.pa.tick()
+    else:
+        pages.button.cancel(JORDAN, key)
+    pages.hub.tick(3)
+    pages.hub.tick(3)
+    assert pages.pages()[-1] == (title, "MVA · Incoming page", "passive", False, "ended")
+
+
+def test_a_type_on_a_page_matched_at_once_is_in_the_title(pages):
+    pages.hub.policy = {"dispatch": {"on": False}}
+    pages.call()
+    pages.button.raise_page(JORDAN, str(uuid.uuid4()), 0.0, False, "MVA", "")
+    pages.hub.tick()
+    pages.hub.tick()
+    assert pages.pages() == [("Incoming call: MVA", "Incoming page", "critical", True, "new")]
