@@ -809,12 +809,6 @@ def test_the_p25_voice_costs_less_than_fms():
 
 # -- a talker whose radio comes in low (#1598) ----------------------------------------------------------------------------
 
-def agreeing(rx) -> None:
-    """The talkgroup's gain learnt from 16 clips of usual talkers."""
-    for n in range(16):
-        rx.learn(COUNTY, 101, f"c{n}", np.repeat(talk(3.0, -38, seed=n) / 32768.0, 2), 10 ** (22 / 20))
-
-
 def streamed(rx, ln, n: int, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """(live, its clip from there, s into it that its first sound went) of one transmission through the receiver."""
     got, at = [], []
@@ -832,28 +826,113 @@ def streamed(rx, ln, n: int, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, flo
     return y, z[len(x) - len(y):], at[0] if at else -1.0
 
 
-@pytest.mark.parametrize("db", [-47, -50, -53, -56])
-def test_a_low_talker_plays_live_from_the_first_word_as_loud_as_the_clip(run_dir, db):  # noqa: F811
+def taught(rx, kind: str) -> None:
+    """The talkgroup's gain by its last 16 clips."""
+    rng = np.random.default_rng(9)
+    for n in range(0 if kind == "empty" else 16):
+        db = {"usual": -38.0, "loud": -28.0, "varied": -38.0 + rng.uniform(-8, 8)}[kind]
+        x = np.repeat(talk(3.0, db, seed=n) / 32768.0, 2)
+        rx.learn(COUNTY, 101, f"c{n}", x, radio_voice_gain(x, deemph=False)[1])
+
+
+def rms_db(x: np.ndarray, a: float, b: float) -> float:
+    return 20 * np.log10(np.sqrt(np.mean(x[int(a * 8000):int(b * 8000)] ** 2)) + 1e-9)
+
+
+def loudest(x: np.ndarray) -> float:
+    """The third loudest 20 ms, dBFS."""
+    return float(np.sort(10 * np.log10((x[:len(x) // 160 * 160].reshape(-1, 160) ** 2).mean(axis=1) + 1e-12))[-3])
+
+
+HISTORY = ("usual", "loud", "varied", "empty")
+
+
+@pytest.mark.parametrize("history", HISTORY)
+@pytest.mark.parametrize("db", [-50, -53, -56])
+def test_a_low_talker_plays_live_from_the_first_word_as_loud_as_the_clip(run_dir, db, history):  # noqa: F811
     rx, ln, *_ = rig(run_dir, want=[KEY])
-    agreeing(rx)
+    taught(rx, history)
     x = talk(3.0, db, seed=80)
     y, z, at = streamed(rx, ln, 1, x)
     assert len(y) == len(x) and 0 < at < 1.0                            # nothing of it left out
-    first = 9.0 if db == -47 else 5.0       # (one with a few blocks over VOICE_DBFS starts by the usual rule, at the usual gain)
-    assert abs(off(y, z, 0, 1)) < first and abs(off(y, z, 1, 3)) < 5.0
-    assert rx.counts["never_announced"] == 0
+    assert abs(off(y, z, 0, 1)) < 2.5 and abs(off(y, z, 1, 3)) < 2.5
+    assert rx.counts["announced_faint"] == 1 and rx.counts["never_announced"] == 0
 
 
-@pytest.mark.parametrize("lead", ["steady", "breath"])
-def test_a_usual_talker_after_a_faint_noise_is_right_within_a_quarter_second(run_dir, lead):  # noqa: F811
+def faint_noise(secs: float, db: float, seed: int = 5) -> np.ndarray:
+    return np.round(np.random.default_rng(seed).standard_normal(int(secs * 8000)) * 10 ** (db / 20) * 32768).astype("<i2")
+
+
+@pytest.mark.parametrize("history", HISTORY)
+@pytest.mark.parametrize("lead,db", [(-51, -38), (-55, -38), (-55, -28), (-51, -42), ("soft words", -38)])
+def test_a_usual_talker_after_a_faint_noise_opens_with_no_blast(run_dir, lead, db, history):  # noqa: F811
+    """The review's: the first 0.1 s was 9 to 13 dB over the clip, half of its samples past the knee."""
     rx, ln, *_ = rig(run_dir, want=[KEY])
-    agreeing(rx)
-    e = np.random.default_rng(5).standard_normal(5600) * (np.hanning(5600) if lead == "breath" else 1.0)
-    e = np.round(e * 10 ** (-51 / 20) * 32768 / np.sqrt(np.mean(e ** 2))).astype("<i2")
-    y, z, _at = streamed(rx, ln, 1, np.concatenate([e, talk(3.0, -38, seed=81)]))
+    taught(rx, history)
+    e = talk(0.7, -50, seed=6) if lead == "soft words" else faint_noise(0.7, lead)
+    y, z, _at = streamed(rx, ln, 1, np.concatenate([e, talk(3.0, db, seed=81)]))
+    assert rx.counts["announced_faint"] == 1 and len(y) == len(z)
+    assert loudest(y) - loudest(z) < 3.0 and np.mean(np.abs(y[5600:7200]) > 0.6) < 0.12
+    assert rms_db(y, 0.7, 0.9) - rms_db(z, 0.7, 0.9) < 8.0 and abs(rms_db(y, 1.7, 3.7) - rms_db(z, 1.7, 3.7)) < 3.0
+
+
+@pytest.mark.parametrize("db", [-48, -51, -54])
+def test_a_steady_noise_before_the_first_word_is_not_lifted(db):
+    x = np.concatenate([faint_noise(1.0, db), talk(2.0, -38, seed=83)]) / 32768.0
+    y, usual = (np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+                for v in (livep25.LowVoice(10 ** (22 / 20)), P25Voice(10 ** (22 / 20))))
+    assert np.allclose(y[:7000], usual[:7000])
+
+
+def test_a_low_talker_with_short_loud_blocks_is_capped_before_they_play():
+    v = livep25.LowVoice(10 ** (22 / 20))
+    x = np.concatenate([talk(1.0, -53, seed=84), a_sound("tone", 60, -20) * 32768.0, talk(1.0, -53, seed=85)]) / 32768.0
+    v.prime(x[:4000])
+    y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    e = 10 * np.log10((y[:len(y) // 160 * 160].reshape(-1, 160) ** 2).mean(axis=1) + 1e-12)
+    assert e.max() < livep25.TARGET_DB + livep25.PEAK_DB + 1.0
+
+
+@pytest.mark.parametrize("word,gap", [(0.3, 0.7), (1.0, 2.0)])
+def test_noise_in_a_pause_never_brings_the_lift_back(run_dir, word, gap):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    taught(rx, "usual")
+    x = np.concatenate([quiet(0.7), talk(word, -38, seed=7), quiet(gap), talk(2.0, -38, seed=57)])
+    y, z, _at = streamed(rx, ln, 1, x + faint_noise(len(x) / 8000, -54)[:len(x)])
+    p = 0.7 + word
     assert rx.counts["announced_faint"] == 1
-    db = [20 * np.log10(np.sqrt(np.mean(y[a:b] ** 2)) / np.sqrt(np.mean(z[a:b] ** 2))) for a, b in ((7600, 9600), (9600, 29000))]
-    assert abs(db[0]) < 5.0 and abs(db[1]) < 3.0, db
+    for a, b in ((p + 0.1, p + gap - 0.05), (p + gap, p + gap + 0.1), (p + gap, p + gap + 1.0)):
+        assert rms_db(y, a, b) - rms_db(z, a, b) < 4.0, (a, b)
+
+
+def test_a_stream_offered_again_in_a_silence_gets_no_lift():
+    v = livep25.LowVoice(10 ** (22 / 20))
+    v.prime(quiet(0.18) / 32768.0)
+    x = np.concatenate([quiet(0.18), talk(1.0, -38, seed=8)]) / 32768.0
+    y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    u = P25Voice(10 ** (22 / 20))
+    u.prime(x[:1440])
+    w = np.concatenate([u(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    assert loudest(y) - loudest(w) < 3.0
+
+
+def test_a_murmur_under_the_faintest_level_gets_no_lift():
+    """(a stream offered again in a pause: all it has is the room behind the microphone)"""
+    x = talk(1.0, -72, seed=9) / 32768.0
+    v = livep25.LowVoice(10 ** (22 / 20))
+    v.prime(x[:1440])
+    y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    assert rms_db(y, 0, 1) - rms_db(x, 0, 1) < 24.0
+
+
+def test_a_low_talker_teaches_the_talkgroup_nothing(run_dir):  # noqa: F811
+    """(its usual talkers would open too loud)"""
+    rx, *_ = rig(run_dir, want=[KEY])
+    taught(rx, "usual")
+    was = rx.gains.mean(KEY, "p25", livep25.SPREAD_DB)[0]
+    for n in range(8):
+        rx.learn(COUNTY, 101, f"low{n}", np.repeat(talk(3.0, -53, seed=n) / 32768.0, 2), 10 ** (37 / 20))
+    assert rx.gains.mean(KEY, "p25", livep25.SPREAD_DB)[0] == pytest.approx(was, rel=0.01)
 
 
 def test_a_faint_kerchunk_hiss_and_an_encrypted_call_still_start_nothing(run_dir):  # noqa: F811
@@ -865,11 +944,11 @@ def test_a_faint_kerchunk_hiss_and_an_encrypted_call_still_start_nothing(run_dir
 
 def test_a_usual_talker_never_opens_at_a_gain_of_its_own(run_dir, monkeypatch):  # noqa: F811
     rx, ln, *_ = rig(run_dir, want=[KEY])
-    agreeing(rx)
-    seen, real = [], livep25.P25Voice.__init__
-    monkeypatch.setattr(livep25.P25Voice, "__init__", lambda self, *a, **k: seen.append(k.get("faint")) or real(self, *a, **k))
+    taught(rx, "usual")
+    made = []
+    monkeypatch.setattr(livep25, "LowVoice", lambda *a: made.append(a))
     feed(rx, [d_start(), *blocks(S, talk(2.0, -38, seed=82))])
-    assert seen == [None] and rx.counts["announced"] == 1 and rx.counts["announced_faint"] == 0
+    assert not made and rx.counts["announced"] == 1 and rx.counts["announced_faint"] == 0
 
 
 def test_the_hourly_line_tells_faint_from_silent(run_dir):  # noqa: F811

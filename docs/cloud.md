@@ -1564,7 +1564,8 @@ wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"
   at least -0.3 s), so the player never plays both. A closed stream with no clip ends `lost` after 180 s (CLOSED_HOLD_S). A key-up or fragment that is no row of its own ends `dropped`; an
   encrypted call ends `dropped` at once; a gap, a cut or a lapsed want ends `lost`.
 - **Start.** A stream starts after 0.16 s of voice over -45 dBFS or 0.32 s of sound over -56 dBFS (#1598: a talker whose radio
-  comes in low), measured before any gain; one begun on faint sound opens at the gain its own level asks for.
+  comes in low), measured before any gain. One begun on faint sound is lifted to the clip's level by what it has heard so
+  far (a steady noise is not), no 20 ms of it more than 5 dB over that level (`LowVoice`).
 - **Cap and tiers.** 8 streams in all, FM and P25 together (#1145). At the cap a new stream of a higher rank cuts the
   newest of the lowest rank (it ends `lost`); at an equal rank the new one is refused. Rank is the listener's level
   (Priority > Normal), then the kind: paging > FM = P25 > airband. A closed stream (audio over, end pending) holds no slot.

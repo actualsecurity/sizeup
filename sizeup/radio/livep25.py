@@ -157,8 +157,8 @@ VOICE_DBFS = -45.0              # announcing: a 20 ms block over this is voice (
 # (#1598) decoded speech is about -38 dBFS, a low talker's -50 and less (the clip's gain, +22 dB as a rule, goes to +37): under
 # VOICE_DBFS from start to end. Longer than p25.SHORT_TURN_S, so it is never a fragment the ingest merges into a neighbour
 FAINT_DBFS, FAINT_S = -56.0, 0.32
-FAINT_UP_DB = 12.0              # a stream begun on faint sound starts at the gain its own level asks for, at most this far over
-                                # the talkgroup's (played at that one, a low talker is 15 dB under the clip, and no clip follows)
+PEAK_DB = 5.0                   # (LowVoice) no block goes further over TARGET than this
+VARIES_DB = 3.0                 # ... and a sound whose loud blocks aren't this far over its median is a steady noise, no voice
 HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
 IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
 AGAIN_S = 0.25                  # a stream refused for a phone's standing is offered again this often (#1291)
@@ -271,13 +271,6 @@ def voiced(pcm: np.ndarray, rate: int = trlive.RATE, over: float = _VOICE) -> in
     return n
 
 
-def faint_level(x: np.ndarray) -> float:
-    """dBFS of the sound in x (float, 8 kHz): the RMS of its blocks over FAINT_DBFS."""
-    e2 = (x[:len(x) // BLOCK * BLOCK].reshape(-1, BLOCK) ** 2).mean(axis=1)
-    e2 = e2[e2 >= _FAINT ** 2]
-    return float(10 * np.log10(e2.mean())) if len(e2) else VOICE_DBFS
-
-
 def heard(voice: int, faint: int, rate: int) -> bool:
     """Enough of it to be somebody talking: samples over VOICE_DBFS, or over FAINT_DBFS (#1598)."""
     return voice >= int(ANNOUNCE_S * rate) or faint >= int(FAINT_S * rate)
@@ -308,12 +301,8 @@ class P25Voice(Voice):
     DRIFT_DB_S (1 dB/s). A talker much louder than the seed expects comes down at once, whenever that shows (LOUD_*:
     80 ms of speech), and up again as fast once it was only a sound (an alert tone, a shout); otherwise up is slow."""
 
-    def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB, faint: np.ndarray | None = None):
+    def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
         super().__init__(False, gain, offset_db)
-        self._sure = faint is None
-        if faint is not None:                   # (#1598) a low talker, or a noise before a usual one: LOUD_* tells at once
-            up = TARGET_DB + offset_db - faint_level(faint) - self.seed_db
-            self.gain_db = self.seed_db = self.seed_db + min(max(up, 0.0), FAINT_UP_DB)
         self.spread_db = max(float(spread_db), 1.0)
         self.k = LEVEL_VAR / self.spread_db ** 2     # the speech blocks at which the two weigh the same
         self._aim = self.seed_db
@@ -382,7 +371,7 @@ class P25Voice(Voice):
         if was:                                 # (the longer it has been loud, the longer it takes to believe it is over)
             self._loud = self._rest < min(max(LOUD_REST, self._n_loud * LOUD_KEEP * self._times), UNSURE_N)
         else:
-            if self._sure and not self._times and n >= SURE_N and self._n_loud <= ODD_SHARE * n + LOUD_N_SURE:     # a usual talker so far: a sound, more likely
+            if not self._times and n >= SURE_N and self._n_loud <= ODD_SHARE * n + LOUD_N_SURE:     # a usual talker so far: a sound, more likely
                 sure = sum(i >= self._mid for i, _e in self._recent) >= LOUD_N_SURE
             else:
                 near = max((i for i, _e in last), default=0) - int(LOUD_RANGE_DB * 2)
@@ -428,6 +417,37 @@ class P25Voice(Voice):
             up, self._rise = RISE_DB_S, self.gain_db < self._aim - 0.5
         self.gain_db += min(max(self._aim - self.gain_db, -down * BLOCK_S), up * BLOCK_S)
         self._g1 = 10 ** (self.gain_db / 20)
+
+
+class LowVoice(P25Voice):
+    """The gain of a stream begun on faint sound (#1598): a talker whose radio comes in low, or a noise before a usual one,
+    not known yet. P25Voice's gain, and over it a lift to what the sound so far asks for (the clip's measure), so a low
+    talker is about as loud as in the clip (at the talkgroup's gain it is 15 dB under it, and no clip plays after it). A
+    usual talker's first word is measured with the rest and ends the lift, and the noise in a pause doesn't bring it back;
+    a steady noise gets none. No block goes over PEAK_DB above TARGET: the ones in hand are looked at and the gain is down
+    before they are played (nothing waits), as a loud word finds the gain still where the sound before it had it."""
+
+    def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
+        super().__init__(gain, offset_db, spread_db)
+        self._lift: float | None = None         # dB, at the end of the last piece
+
+    def gains(self, y: np.ndarray) -> np.ndarray:
+        if not len(y):
+            return super().gains(y)
+        k = np.arange(0, len(y), BLOCK)
+        e = 10 * np.log10(np.add.reduceat(y ** 2, k) / np.diff(np.append(k, len(y))) + 1e-24)
+        g = super().gains(y)                    # (counts them: speech() and _n have them now, but for a part of a block)
+        n, level, _a = self.speech()
+        c = np.cumsum(self._n)
+        top, mid = (LEVEL_LO + int(np.searchsorted(c, x)) / 2 for x in (c[-1] - 2.5, c[-1] / 2))    # (the third loudest)
+        aim = TARGET_DB + self.offset_db
+        want = aim - level if n and top >= max(FAINT_DBFS, mid + VARIES_DB) else -math.inf
+        near = np.maximum(e, np.append(e[1:], e[-1]))        # (each block and the next: down before it, not in it)
+        now = 20 * np.log10(g[k])
+        up = np.minimum(np.maximum(now, min(want, GAIN_DB[1])), aim + PEAK_DB - near) - now
+        was = up[0] if self._lift is None else self._lift
+        self._lift = float(up[-1])
+        return g * 10 ** (np.interp(np.arange(1, len(y) + 1), np.append(0, np.append(k[1:], len(y))), np.append(was, up)) / 20)
 
 
 def write_want(run_dir: str | Path, tgs: dict[str, list[int]], until: float) -> None:
@@ -867,7 +887,7 @@ class LiveP25:
             self.counts["refused"] += 1
             return
         first, faint = np.concatenate([x for _o, x in held]) / 32768.0, st.voiced < int(ANNOUNCE_S * d.rate)
-        st.announced, st.voice = True, P25Voice(*self.gains.mean(st.key, "p25", SPREAD_DB), faint=first if faint else None)
+        st.announced, st.voice = True, (LowVoice if faint else P25Voice)(*self.gains.mean(st.key, "p25", SPREAD_DB))
         st.voice.prime(first)
         try:
             st.codec = CODEC_PCM16 if self.codec() == CODEC_PCM16 else CODEC
@@ -1104,12 +1124,12 @@ class LiveP25:
     def learn(self, system: str, tg: int, cid: str, audio: np.ndarray, gain: float | None, rate: int = 16000) -> None:
         """App: the clip cid was made from this decoded transmission (its own WAV: what the live tap sends) with this gain
         (stt.radio_voice_gain's). Kept as the talkgroup's, with its speech's level at that gain over TARGET (the clip's
-        peak limit; what is under the clip's band). One that would not have been announced teaches nothing. Never raises."""
+        peak limit; what is under the clip's band). One with no usual talker's voice in it teaches nothing. Never raises."""
         try:
             if not gain or gain <= 0 or system not in self.by_key:
                 return
             x = np.asarray(audio, np.float64)[::max(1, rate // OUT_RATE)]
-            if not heard(voiced(x * 32768.0), voiced(x * 32768.0, over=_FAINT), OUT_RATE):
+            if voiced(x * 32768.0) < int(ANNOUNCE_S * OUT_RATE):      # (a low talker neither: LowVoice doesn't need it)
                 return
             v = P25Voice(gain)
             v.prime(x)
