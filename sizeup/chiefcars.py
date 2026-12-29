@@ -594,6 +594,17 @@ class ChiefCars:
                 or not (st.mark.get("why") == "their_word" or st.mark.get("yes") or st.mark.get("tap"))):
             return
         cards = self._family(self.responders.calls.family(card)[0])
+        # (`rig_follow`) a word given for another call never confirms this one (#1584): their newest standing answer with
+        # the rig, and the call the phone is in it for, are this call's; else the newer answer moves it, as before
+        if self.follow.following:
+            pick = self.follow.picks().get(person)
+            if st.incident not in cards or pick is None or pick["rig"] != str(uid):
+                return
+            if pick["incident"] not in cards:          # (unless the hub would not put the rig on for the newer answer)
+                newer = self._effective(person, self._standing(pick["incident"]).get(person))
+                kept = self._record(newer, person) if newer else None
+                if kept is None or kept["state"] != "not_put" or kept["why"] == "no_location":   # (that one is retried)
+                    return
         name = self._name(person)
         seq = self._seq(eff)                               # (read before the CAD's lock)
         with self.store.lock:
