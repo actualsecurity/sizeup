@@ -95,7 +95,7 @@ printf '\n[roads]\ndvr = false\n' >> config.toml     # optional: no camera recor
 ```
 
 Three invented calls (a structure fire with three units on it and a note, an alarm closed as false, a pending MVA) on
-invented streets, through the same HTTP API the pages use. Run it again for more. Against a local hub with the
+invented streets, through the same HTTP API the pages use. Run it again for more. Against a local hub with a
 station token it also posts FG1 transmissions with transcripts, as a station would, and they land on their calls'
 radio logs:
 
@@ -131,12 +131,17 @@ is gitignored and resolves the same relative paths):
 ```sh
 perl -ne 'next if /^access_(team|aud) /; s/^aws = true/aws = false/; s/^tts_engine = "polly"/tts_engine = "none"/;
           s/^\[roads\]$/[roads]\ndvr = false/; print' deploy/hub/config.hub.toml > deploy/hub/config.toml
-export SIZEUP_STATION_TOKEN=$(openssl rand -hex 32); echo "$SIZEUP_STATION_TOKEN"
 SIZEUP_STATE_DIR=/tmp/sizeup-hub SIZEUP_CACHE_S3=off .venv/bin/python -m sizeup --config deploy/hub/config.toml
 ```
 
-The copy also has the camera DVR off. A station feeding it, in a second shell: set `SIZEUP_STATION_TOKEN` there to
-the value the first shell printed (`export SIZEUP_STATION_TOKEN=<that value>`), then:
+In a second shell, a token for the local station (`[station] id` of the config it will run with; shown once):
+
+```sh
+.venv/bin/python -m sizeup.cloud.stations --state /tmp/sizeup-hub --no-lease add <station id>
+export SIZEUP_STATION_TOKEN=<the printed token>
+```
+
+The copy also has the camera DVR off. A station feeding it, in that second shell:
 
 ```sh
 cp config.toml config.station.toml       # the all-in-one config above
@@ -366,7 +371,7 @@ Read-only on S3. Running the hub on that copy talks to nothing outside only if y
   push topic is set anywhere, as here.
 
 ```sh
-SIZEUP_STATE_DIR=~/sizeup-restore SIZEUP_CACHE_S3=off SIZEUP_STATION_TOKEN=$(openssl rand -hex 32) \
+SIZEUP_STATE_DIR=~/sizeup-restore SIZEUP_CACHE_S3=off \
   .venv/bin/python -m sizeup --config deploy/hub/config.toml
 ```
 

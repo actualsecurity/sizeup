@@ -167,7 +167,7 @@ POST /api/cad/settings/<section>          {action, ..., operator?}: event_types 
                                           {places, service}} | {action: delete | reset, key} | {action: reread, page}: the
                                           page's recording through the tone decoder again
                                           camera_wall {action: set, key: margin_m, value} | {action: camera, id, mode: auto |
-                                          include | exclude} | {action: reset}: the camera wall's area (#125, Settings > System)
+                                          include | exclude} | {action: reset}: the camera wall's area (#125, Settings > App > Console > General)
 GET  /api/cad/tones                       {named: [pairs named here], choices: [{key, name, places, service, aliases,
                                           ours}] (the tone book's entities, the county's agencies), places (one canonical
                                           list), services, names, ours: the ours entities' names}
@@ -313,8 +313,8 @@ POST /api/cad/oos-notice/<id>/service   {operator?}  an automation refused on an
                                           /dismiss: left out of service. Dispatchers and admins; 400 once it lapsed
                                           (5 min, or its call closed)
 GET  /api/cad/export/status-hints.csv     every suggestion and how it ended (accepted / dismissed / expired ...)
-GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarms.py, #128): {open, notices, recent, drill,
-                                          settings: {keywords, channels, other, drill, defaults, edited, push}, history}
+GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarms.py, #128): {open, more, notices, notices_more,
+                                          recent, drill, all: {open, notices} (every unacknowledged one), settings: {keywords, channels, other, drill, defaults, edited, push}, history}
 POST /api/cad/alarm/<id>/ack              {operator?}  an emergency alarm (or notice) seen: who and when, in the linked
                                           event's chronology too; dispatchers and admins (viewers see it, can't)
 POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its button's window ends
@@ -353,14 +353,11 @@ GET  /api/cad/logs?source=station|hub|all&unit=&level=&q=&start=&end=&limit=
                                           volume, the station's shipper. The hub's only; a signed-in admin only
 GET  /api/cad/stations                    Settings > Station > Stations (sizeup/cloud/stations.py): each station (id, name,
                                           created, rotated, revoked, last used, its live row: online, build / behind,
-                                          health, token it came on, #1069) and the shared token's state; never a hash.
+                                          health, token it came on, #1069) and which is the hub's; never a hash.
                                           The hub's only; a signed-in admin only
 POST /api/cad/stations                    {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
-                                          delete {id} (a revoked one; never the shared token's station) |
-                                          retire_shared {force?} | restore_shared | shared_id {id: "" = the config's,
-                                          confirm?}}: a signed-in admin only. shared_id while its station is live:
-                                          409 {error: the question, confirm: true} until sent with confirm. add / rotate
-                                          answer {token, status_token} (no-store), the one time they are shown. In the
+                                          delete {id} (a revoked one)}: a signed-in admin only. add / rotate answer
+                                          {token, status_token} (no-store), the one time they are shown. In the
                                           Settings audit (System) and the person's activity: the action and id, no token
 GET  /api/cad/stt-workers                 Settings > Station > STT workers (sizeup/cloud/sttworkers.py, #639): each GPU worker
                                           (id, name, created, rotated, revoked, last used, its live state, its
@@ -398,7 +395,7 @@ GET  /api/cad/metrics?subject=&station=&from=&to=&res=raw|hour|auto&kind=&metric
                                           metric= one or several, comma-separated. ?view=squelch: each channel's
                                           suggested squelch and the numbers behind it; view=spark: 24 h in half hours
                                           (Health); view=shifts: the shift warnings (sizeup/cloud/metricsinsight.py)
-GET  /api/cad/notify                      Settings > System > Push notifications (sizeup/notify.py Pushes): each kind's
+GET  /api/cad/notify                      Settings > Platform > Alerts > Pushes (sizeup/notify.py Pushes): each kind's
                                           topic in effect and where it came from (Settings / SSM / config / off), the
                                           last push and test; admins only (the names are secret; ADMIN_READS)
 GET  /api/cad/health                      the hub only, served by server.py: Settings > Station > Health (sizeup/cloud/health.py);
@@ -546,11 +543,6 @@ from sizeup.datasources import TooSoon
 from sizeup.intel.notes import Forbidden as NoteForbidden
 
 
-class NeedsConfirm(CadError):
-    """A change that affects something live (sizeup/cloud/stations.py ConfirmNeeded): 409 {error, confirm: true}; the
-    page asks the question (the error) and sends it again with confirm: true."""
-
-
 JSON = "application/json"
 MAX_BODY = 65536
 INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?")
@@ -601,12 +593,12 @@ DS_READERS = ("platform_admin", "app_admin", "dispatcher")      # who may see Se
 # The GETs only an admin may read (with a verified sign-in, like WRITES): path -> why, in the 403. The rest of the
 # GETs are anyone signed in's (Data sources: DS_READERS). server.py asks the same for the ones it serves itself.
 ADMIN_READS = {
-    "/api/cad/notify": "the push topics' names are secret",                  # Settings > System > Push notifications
-    "/api/cad/health": "station health is for admins (Settings > Station > Health)",   # #203: off the header, on an admin tab
-    "/api/reception": "reception tests are the admins' (Settings > Radios)",          # #410 (server.py serves both)
+    "/api/cad/notify": "the push topics' names are secret",                  # Settings > Platform > Alerts > Pushes
+    "/api/cad/health": "station health is for admins (Settings > Platform > Health)",   # #203: off the header, on an admin tab
+    "/api/reception": "reception tests are the admins' (Settings > Platform > Stations > Receivers)",          # #410 (server.py serves both)
     "/api/reception/sample": "a reception test's audio is for the admin running it",
-    "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Station > Health)",          # #425 (sizeup/perf.py)
-    "/api/cad/perf/profile": "the hub's CPU profile is for admins (Settings > Station > Health)",
+    "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Platform > Health)",          # #425 (sizeup/perf.py)
+    "/api/cad/perf/profile": "the hub's CPU profile is for admins (Settings > Platform > Health)",
     "/api/cad/perf/mem": "what grows in the hub's memory is for admins (sizeup/memdiag.py)",
     "/api/cad/search.csv": "the search export is for admins",                # #403: many calls at once, off the hub
     "/api/cad/preplan.csv": "the pre-plan export is for admins",              # #456: every Knox box at once
@@ -614,10 +606,10 @@ ADMIN_READS = {
     "/api/cad/hydrants.csv": "the hydrant export is for admins",
     "/api/cad/stt/corrections": "transcript corrections are for admins",      # the STT reference set (sttfix.py)
     "/api/cad/stt/corrections.jsonl": "the transcript corrections export is for admins",   # #428's JSONL
-    "/api/cad/adapter-password": "the station adapter's password is for admins (Settings > Station > Adapter)",   # server.py
-    "/api/cad/stations": "stations and their tokens are for admins (Settings > Station > Stations)",
-    "/api/cad/stt-workers": "speech-to-text workers and their tokens are for admins (Settings > Station > STT workers)",
-    "/api/cad/metrics": "the station's signal metrics are for admins (Settings > Radios)",
+    "/api/cad/adapter-password": "the station adapter's password is for admins (Settings > Platform > Stations > Adapter)",   # server.py
+    "/api/cad/stations": "stations and their tokens are for admins (Settings > Platform > Stations)",
+    "/api/cad/stt-workers": "speech-to-text workers and their tokens are for admins (Settings > Platform > Speech-to-text > Workers)",
+    "/api/cad/metrics": "the station's signal metrics are for admins (Settings > Platform > Stations > Signal)",
     "/api/cad/intel": "the radio pre-alert rules are in Settings > Platform > Alerts > Intel",   # #411: rule phrases
     "/api/cad/intel/export.csv": "the intel export is for admins",           # notes, names, transcripts at once
     "/api/cad/intel/export.jsonl": "the intel export is for admins",
@@ -1516,7 +1508,7 @@ class CadApi:
         return 200, body, JSON, {"ETag": f'"{hashlib.sha256(body).hexdigest()[:16]}"', "Cache-Control": "private, no-cache"}
 
     def _notify(self, who) -> tuple[int, bytes, str]:
-        """GET /api/cad/notify: Settings > System > Push notifications, admins only (ADMIN_READS: a topic's name is its
+        """GET /api/cad/notify: Settings > Platform > Alerts > Pushes, admins only (ADMIN_READS: a topic's name is its
         only secret)."""
         p = getattr(self.cad, "pushes", None)
         return _json(200, {"configured": False} if p is None else {"configured": True, **p.page()})
@@ -1566,9 +1558,9 @@ class CadApi:
             return _json(403, {"error": "Admins only: sign in"})
         try:
             if not rbac.reaches(self.cad.settings.standing(who.email)["may"], "platform"):
-                return _json(403, {"error": "Platform admins only: the logs (Settings > Station > Logs)"})
+                return _json(403, {"error": "Platform admins only: the logs (Settings > Platform > Health > Logs)"})
         except CadError:
-            return _json(403, {"error": "Platform admins only: the logs (Settings > Station > Logs)"})
+            return _json(403, {"error": "Platform admins only: the logs (Settings > Platform > Health > Logs)"})
         from sizeup.cloud.cwlogs import LogsError
         if path.endswith("/status"):
             return _json(200, sl.status())
@@ -1949,8 +1941,6 @@ class CadApi:
             return _json(409, {"error": str(e), "confirm": True, "count": e.count})
         except PlaceNameTaken as e:            # an alias that is another place's name already (settings.py)
             return _json(409, {"error": str(e)})
-        except NeedsConfirm as e:              # live: the page asks (the error is the question), then sends confirm
-            return _json(409, {"error": str(e), "confirm": True})
         except TooSoon as e:                   # a data source's Refresh now, refused (#186): rate limit, running, resting
             if signed:
                 self.refused(path, who, str(e), client)
@@ -1987,12 +1977,10 @@ class CadApi:
             except WorkerError as e:
                 raise CadError(str(e)) from None
         if path == "/api/cad/stations" and getattr(c, "stations", None) is not None:
-            from sizeup.cloud.stations import ConfirmNeeded, StationError
+            from sizeup.cloud.stations import StationError
             op = str(body.get("operator") or "")
             try:     # in the Settings audit (System): what was done to which station, never a token
                 return c.stations.act(body, op, lambda k, old, new: c.settings.note(op, "system", k, old, new))
-            except ConfirmNeeded as e:
-                raise NeedsConfirm(str(e)) from None
             except StationError as e:
                 raise CadError(str(e)) from None
         if path == "/api/cad/stt-workers" and body.get("action") == "channel_model" \

@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from sizeup.cad.fuzzy import STREET_SIM, fold, name_sim
 from sizeup.cad.pagematch import number_fit, one_letter_name, spellings
 from sizeup.cad import sources
-from sizeup.cad.sources import _same_street, _town, halved, place_key, same_place, same_place_halved, street_part
+from sizeup.cad.sources import (_mapped_apart, _same_street, _town, dirs_agree, halved, place_key, same_dirs,
+                                same_place, same_place_halved, street_part)
 from sizeup.dispatch import highway, near_marker
 from sizeup.geo.houserange import same_number
 
@@ -78,7 +79,8 @@ def _name(s: str) -> str:
 def _spelled(a: str, b: str) -> bool:
     """One house number and suffix, the street's name spelled another way (letters swapped, split or doubled)."""
     x, y = place_key(a), place_key(b)
-    if x is None or y is None or x[0] != "addr" or y[0] != "addr" or x[1] != y[1] or x[2:4] != y[2:4] or x[5] != y[5]:
+    if x is None or y is None or x[0] != "addr" or y[0] != "addr" or x[1] != y[1] or x[3] != y[3] \
+            or not same_dirs(x[2:], y[2:]):
         return False
     m, n = (_name(s) for s in (a, b))
     swapped = len(m) == len(n) and sorted(m) == sorted(n) and sum(c != d for c, d in zip(m, n)) == 2
@@ -96,7 +98,7 @@ def another_place(a: Reading, b: Reading) -> bool:
 def _alike(a: tuple, b: tuple) -> bool:
     """(pre, suffix, name, post) twice: one street, or one that speech-to-text could have made of the other: the names
     alike, a suffix or direction missing on a side but never two different ones."""
-    if any(x and y and x != y for x, y in ((a[0], b[0]), (a[1], b[1]), (a[3], b[3]))):
+    if (a[1] and b[1] and a[1] != b[1]) or not dirs_agree(a, b):
         return False
     return bool(spellings(a[2]) & spellings(b[2])) or one_letter_name(a[2], b[2]) \
         or name_sim(" ".join(sorted(a[2])), " ".join(sorted(b[2]))) >= STREET_SIM
@@ -137,10 +139,11 @@ def heard_apart(a: str, b: str, both_mapped: bool = False) -> str:
     if x[0] == y[0] == "addr":
         if not _alike(x[2:], y[2:]):
             return OTHER
-        same_street = _same_street(x[2:], y[2:])
+        same_street = _same_street(x[2:], y[2:], (ta or tb,))
         run_together = bool(spellings(x[4]) & spellings(y[4]))      # "Quill Haven" / "Quillhaven": one name
         numbers = [{k[1], (place_key(halved(t) or "") or ("", ""))[1]} - {""} for k, t in ((x, a), (y, b))]
-        if same_street and not (x[1] and y[1]) or run_together and numbers[0] & numbers[1]:
+        apart = _mapped_apart(x[2:], y[2:], (ta or tb,))                # "Sample St" / "Sample St N", both mapped
+        if same_street and not (x[1] and y[1]) or run_together and numbers[0] & numbers[1] and not apart:
             return SAME                             # one name, one number (either side's may be said twice)
         half = halved(a) or halved(b)
         fit = number_fit(x[1], y[1], (place_key(half) or ("", ""))[1] if half else "")

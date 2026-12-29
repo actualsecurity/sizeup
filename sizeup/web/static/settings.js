@@ -240,11 +240,13 @@ function short(v) {
 // redraw (sKeep); a card that only reports (Push notifications) is updated in place, node by node (sMorph).
 
 const S_TEXTY = "input:not([type=file]):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=range]), textarea";
+// (and a select that waits for a button, data-pick: one saved as it changes is not held, a refusal puts it back)
+const S_HELD = `${S_TEXTY}, select[data-pick]`;
 // key -> field: its data-key; else its row's (data-row: a unit's or a list item's code), its label and which of them it
 // is in that row; with no row, its label and which of them it is in the section (n: how many of each there are).
 function sFields(root) {
   const out = new Map(), n = {};
-  for (const f of root.querySelectorAll(S_TEXTY)) {
+  for (const f of root.querySelectorAll(S_HELD)) {
     let k = f.dataset.key;
     if (!k) {
       const row = f.closest("[data-row]");
@@ -260,23 +262,20 @@ function sFields(root) {
   return out;
 }
 function sStamp(root) {            // what each field showed when it was drawn: differs = typed, not saved
-  for (const f of root.querySelectorAll(S_TEXTY)) if (f._base === undefined) f._base = f.value;
+  for (const f of root.querySelectorAll(S_HELD)) if (f._base === undefined) f._base = f.value;
 }
 function sKeep(root, build, text = true) {
   const sc = $("#settings .s-content"), page = document.scrollingElement;
   const top = sc ? sc.scrollTop : 0, ptop = page ? page.scrollTop : 0;
   const held = [];
-  let was = {};
-  if (text) {
-    const fields = sFields(root);
-    was = fields.n;
-    for (const [k, f] of fields) {
-      const on = f === document.activeElement;
-      if (!on && (f._base === undefined || f.value === f._base)) continue;
-      let a = null, b = null;
-      try { a = f.selectionStart; b = f.selectionEnd; } catch (e) { /* a number field has none */ }
-      held.push({ k, f, value: f.value, base: f._base, on, a, b });
-    }
+  const fields = sFields(root), was = fields.n;
+  for (const [k, f] of fields) {
+    if (!text && !f.dataset.pick) continue;        // (a pick not yet added is in no save: held over a fresh redraw too)
+    const on = f === document.activeElement;
+    if (!on && (f._base === undefined || f.value === f._base)) continue;
+    let a = null, b = null;
+    try { a = f.selectionStart; b = f.selectionEnd; } catch (e) { /* a number field has none */ }
+    held.push({ k, f, value: f.value, base: f._base, on, a, b });
   }
   build();
   if (held.length) {
@@ -288,7 +287,8 @@ function sKeep(root, build, text = true) {
       // are as many of them as before and it still shows what it showed: rows that came, went or moved are not guessed
       // at (the text is dropped rather than put in another row's field).
       if (!(f === h.f || f.dataset.key || f._rowed) && (was[f._label] !== now.n[f._label] || (h.base !== undefined && f.value !== h.base))) continue;
-      if (f !== h.f) { f._base = f.value; f.value = h.value; }
+      // (a pick no longer offered: the list's own first line, not a blank)
+      if (f !== h.f && (!f.options || [...f.options].some((o) => o.value === h.value))) { f._base = f.value; f.value = h.value; }
       if (h.on && document.activeElement !== f) {
         f.focus({ preventScroll: true });
         try { if (h.a !== null) f.setSelectionRange(h.a, h.b); } catch (e) { /* a number field */ }
@@ -910,6 +910,7 @@ function sMergeRow(d, e) {
   tr.dataset.ent = e.key;
   const others = (d.entities || []).filter((x) => x.key !== e.key);
   const sel = sSelect(others.map((x) => [x.key, x.name]), "", null, "Merge into");
+  Object.assign(sel.dataset, { key: `merge-${e.key}`, pick: "1" });
   const go = () => {
     const into = sEntOf(d, sel.value);
     if (!into) return;
@@ -979,6 +980,7 @@ function sMoveRow(d, e, p) {
   let what, value;
   if (S.toneMove.mode === "move") {
     const sel = sSelect((d.entities || []).filter((x) => x.key !== e.key).map((x) => [x.key, x.name]), "", null, "Move to");
+    Object.assign(sel.dataset, { key: `move-${p.id}`, pick: "1" });
     what = sel;
     value = () => { const x = sEntOf(d, sel.value); return x ? { places: x.places, service: x.service } : null; };
   } else {
@@ -1386,6 +1388,7 @@ function sFlow() {
   const f = el("form", "row s-add");
   if (free.length) {
     const pick = sSelect(free.map((x) => [x.code, x.name]), free[0].code, null, "Status");
+    Object.assign(pick.dataset, { key: "flow-add", pick: "1" });
     const add = el("button", "primary", "Add");
     add.type = "submit";
     f.append(el("span", "dim small", "Steps for"), pick, add);
@@ -2605,8 +2608,7 @@ function sTitleList(p, list, title, help) {
 // The kinds of rig a driver's qualification covers (#1475), a tick a kind; none: every rig. It decides who counts as
 // driving a rig, never which rigs a person is offered.
 function sQualKinds(p, q) {
-  const stored = () => (S.data.profiles.quals.find((x) => x.id === q.id) || {}).kinds || [];
-  const have = stored(), set = el("fieldset", "s-quals s-kinds");
+  const have = sKindsWant.get(q.id) || sKindsStored(q.id), set = el("fieldset", "s-quals s-kinds");
   const legend = el("legend", "", have.length ? "Rigs" : "Rigs · every rig");
   legend.title = "The kinds of rig this counts as a driver for; none selected: every rig. A person's drivers list stays as it is";
   set.append(legend);
@@ -2617,16 +2619,30 @@ function sQualKinds(p, q) {
     box.value = id;
     box.dataset.key = `qual-${q.id}-${id}`;
     box.setAttribute("aria-label", `${q.short}: ${name}`);
-    box.addEventListener("change", async () => {
+    box.addEventListener("change", () => {
       // every tick as it stands here, one still being saved too; a kind that isn't offered any more is let go
       const kinds = [...set.querySelectorAll("input:checked")].map((i) => i.value).filter((k) => p.unit_kinds.some((u) => u.id === k));
-      if (!await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds }, `${q.short}: rigs saved`, true)) {
-        for (const i of set.querySelectorAll("input")) i.checked = stored().includes(i.value);
-      }
+      sSaveKinds(q, kinds);
     });
     set.append(label);
   }
   return set;
+}
+
+const sKindsStored = (id) => (S.data.profiles.quals.find((x) => x.id === id) || {}).kinds || [];
+const sKindsWant = new Map();            // qualification id -> the kinds ticked, while they are being saved
+// One save at a time, the last ticks after it: each save says every kind, so one overtaken by an older one undid a tick.
+async function sSaveKinds(q, kinds) {
+  const saving = sKindsWant.has(q.id);
+  sKindsWant.set(q.id, kinds);
+  if (saving) return;
+  let sent, ok;
+  do {
+    sent = sKindsWant.get(q.id);
+    ok = await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds: sent }, `${q.short}: rigs saved`, true);
+  } while (ok && sKindsWant.get(q.id) !== sent);
+  sKindsWant.delete(q.id);
+  if (!ok) for (const i of document.querySelectorAll(`#s-users input[data-key^="qual-${q.id}-"]`)) i.checked = sKindsStored(q.id).includes(i.value);
 }
 
 const S_APP_DEFAULT = "firefighter";     // rbac.APP_DEFAULT: everyone's until set, and it stays
@@ -2947,8 +2963,26 @@ function sCompanyRigs(p, co, send) {
   head.title = "A member's unit is the first of these that is not out of service";
   const key = (rig, what) => `rig-${co.id}-${rig}-${what}`;
   const act = async (action, rig, what, body = {}) => {
-    if (!await send({ action, id: co.id, rig, ...body })) return;
+    // The person may go on while it is being saved: their focus stays where they put it. A redraw takes a button from
+    // under them, so where they are is noted by data-key as they go (null: clicked away from anything)
+    let moved = false, at = (document.activeElement && document.activeElement.dataset.key) || "";
+    const went = (e) => {
+      moved = true;
+      if (e.type === "focusin") at = e.target.dataset.key || "";
+      else if (e.type === "pointerdown") at = e.target.closest("button, input, select, textarea, a") ? at : null;
+    };
+    for (const ev of ["keydown", "pointerdown", "focusin"]) document.addEventListener(ev, went, true);
+    const ok = await send({ action, id: co.id, rig, ...body }).finally(() => {
+      for (const ev of ["keydown", "pointerdown", "focusin"]) document.removeEventListener(ev, went, true);
+    });
+    if (!ok) return;
     sRender(true, true);        // (now, also with the focus still in a select, which would put the redraw off)
+    if (moved) {
+      const a = document.activeElement;
+      if ((a && a !== document.body) || at === null) return;
+      const n = at && $("#s-users").querySelector(`[data-key="${at}"]`);
+      if (n) return void n.focus({ preventScroll: true });       // (none left there: as if they had not moved)
+    }
     // (the same button, else another of that rig's, else the list's "Add rig")
     for (const k of [...[what, "up", "down", "remove"].map((w) => key(rig, w)), key("", "add")]) {
       const n = $("#s-users").querySelector(`[data-key="${k}"]`);
@@ -2973,12 +3007,14 @@ function sCompanyRigs(p, co, send) {
   // (picked, then added by the button: some browsers fire change at every rig the arrow keys pass)
   const add = sSelect([["", "Add rig"], ...left.map((r) => [r, r])], "", null, `${co.name}: add rig`);
   add.dataset.key = key("", "add");
+  add.dataset.pick = "1";          // (kept over a redraw until "Add": the last save's may come after the next pick)
   const go = sBtn("Add", "", () => {
     const v = add.value;
     add.value = "";
     if (v) act("add_rig", v, "down");
   });
   go.setAttribute("aria-label", `Add rig to ${co.name}`);
+  go.dataset.key = key("", "go");
   const row = el("div", "row");
   row.append(add, go);
   box.append(head, ol, row);
@@ -3355,7 +3391,7 @@ function sAtcTalkers(a) {
     // #257 (sizeup/atc_vocab.py): Amazon Transcribe's sizeup-atc list, with the operators seen near HPN lately
     vocab: "Every few hours, when the operators seen near HPN in the last two days change, the sizeup-atc vocabulary is "
       + "sent again with their names (Moxy, Execjet ...) added to the fixed list. Streams open keep going; new ones use "
-      + "it once Amazon has it ready. Off: only what Settings > Radios > Vocabulary > Push sends",
+      + "it once Amazon has it ready. Off: only what Settings > Platform > Speech-to-text > Channel engines > Push sends",
   };
   for (const key of ["identify", "map", "vocab"]) {
     const v = a[key];
@@ -3378,7 +3414,7 @@ function sHubErrors(e) {
       + `${e.window_min} min, or all errors exceed ${e.total.value}. Names the module and type, never the message. `
       + `At most hourly per error; 'back to normal' after ${e.quiet_min} quiet min.`)));
   card.id = "s-hub-errors";
-  const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Station > Health, nothing pushed");
+  const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Platform > Health, nothing pushed");
   cb.disabled = !canDo("app");
   cb.addEventListener("change", () => sPost("hub_errors", { action: "set", key: "on", value: cb.checked },
     `${e.on.label}: ${cb.checked ? "on" : "off"}`));
@@ -3738,7 +3774,7 @@ const S_MUTE_FOR = [["", "Until unmuted"], ["1", "1 h"], ["24", "24 h"], ["168",
 function sMutes(m) {
   const head = el("div", "row");
   head.append(el("b", "s-eta-l", "Mute alerts"), el("span", "dim small", `${m.kinds.filter((k) => k.muted).length} muted`));
-  if (window.Help && Help.info) head.append(Help.info("A muted alert still shows on Settings > Station > Health, not pushed. One pushed before the mute still gets its recovery."));
+  if (window.Help && Help.info) head.append(Help.info("A muted alert still shows on Settings > Platform > Health, not pushed. One pushed before the mute still gets its recovery."));
   const rows = m.kinds.map((k) => {
     const [lab, cb] = sCheck(k.label, k.muted, k.muted ? "Unmute: pushed again" : "Mute: Health only, no push");
     if (k.hint) lab.title = `${k.hint}. ${lab.title}`;

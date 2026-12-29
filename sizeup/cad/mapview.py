@@ -151,7 +151,7 @@ def look_of(role: str | None) -> str:
 SNIPPET = 160
 # Rigs decluttered by zoom (#376; drawn by cadmap.js): below detail_zoom an idle rig is a dot (two or more idle at one
 # firehouse: one count chip on its icon, "6": #384), below active_zoom an active one (on a call) a strong dot. Settings >
-# System > Map display; the wall board (/monitor, read from across the room, always showing the whole area) has its own
+# App > Console > General > Map display; the wall board (/monitor, read from across the room, always showing the whole area) has its own
 # pair. A map on its automatic frame (the area or the call, not moved by hand) keeps every active rig a full chip whatever
 # its zoom.
 DISPLAY_SECTION = "map_display"

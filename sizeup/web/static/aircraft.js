@@ -5,7 +5,7 @@
 //                on by itself for an event at the airport, like the Airport layer: maplayers.js focus): arrivals
 //                (green), departures (blue), aircraft on the ground at HPN (grey) and low traffic in the area (amber:
 //                LGA arrivals over Port Chester, helicopters), an emergency (red) whatever it is doing. Overhead traffic
-//                (inside the radius, above the local ceiling; Settings > System > Aircraft area): a small light grey mark, no
+//                (inside the radius, above the local ceiling; Settings > App > Console > General > Aircraft area): a small light grey mark, no
 //                label, its facts on hover, never ringed, followed or alerted. Overflights
 //                and other airports' ground traffic are left out. Drawn as shortfinal draws them (its map page:
 //                renderPlanes / renderTrails, map-style.js): a jet, light-aircraft or helicopter silhouette by the
@@ -35,8 +35,8 @@
 //   Box          the group's note: emergencies first, the HPN movements (arriving, departing, on the ground),
 //                how many are low in the area, each feed (our receiver, adsb.lol, adsb.fi) with how many it gave and
 //                which is primary or resting, the credits and licence, the feed's time, our receiver's state.
-//   Talking      who is talking on HPN Tower (#252, sizeup/atc_talkers.py; the answer's "atc", while Settings > System >
-//                ATC talkers > "Show ATC talker on the map" is on): an aircraft whose callsign was heard and matched on
+//   Talking      who is talking on HPN Tower (#252, sizeup/atc_talkers.py; the answer's "atc", while Settings > Platform >
+//                Alerts > Intel > ATC talkers > "Show ATC talker on the map" is on): an aircraft whose callsign was heard and matched on
 //                ADS-B (confirmed or probable, never a guess) gets a pulsing ring while its transmission is in (TALK_HOLD_S
 //                on the hub) or plays here (cad.js sizeup:playing), a steady one while the tower is calling it; its box
 //                lists its recent transmissions with ▶. The tower (#257) is a "TWR" mark at the control tower (the hub's
@@ -564,7 +564,7 @@ window.AircraftLayer = (() => {
                      paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, ["*", 9, ["get", "rr"]], 12, ["*", 13, ["get", "rr"]], 15, ["*", 18, ["get", "rr"]]],
                               "circle-color": "rgba(0,0,0,0)", "circle-stroke-color": ["get", "ringc"], "circle-stroke-width": 2.5,
                               "circle-stroke-opacity": ["get", "ringo"] } }, before);
-      // overhead (the hub's "overhead": the radius and local ceiling are Settings > System > Aircraft area): a small light
+      // overhead (the hub's "overhead": the radius and local ceiling are Settings > App > Console > General > Aircraft area): a small light
       // grey mark under the rest, no label (its facts on hover), never ringed, followed or alerted
       map.addSource(OVER_SRC, { type: "geojson", data: fc([]) });
       map.addLayer({ id: "ac-over-mark", type: "symbol", source: OVER_SRC,

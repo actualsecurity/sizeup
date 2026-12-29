@@ -14,7 +14,7 @@
 
    Sizes are rem from the browser's base (16 px) times --zoom, on a 4 px spacing grid; controls are
    28 px on a desk (24 small, 36 large) and 44 px on a touch screen (pointer: coarse). The living style
-   guide (/cad#styleguide, Settings > System) shows every component in every state.
+   guide (/cad#styleguide, Settings > Platform > Access) shows every component in every state.
    tests/test_design.py keeps the views off raw sizes; tools/ui_consistency.py measures the result. */
 
 @layer vendor, reset, tokens, base, components, views, utilities;

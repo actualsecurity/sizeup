@@ -31,8 +31,8 @@ everything lands. AWS is the last fallback in the tables below, not a node.
 
 Storage: a new hub.sqlite table `nodes (id, name, roles JSON, options JSON, created, created_by, revoked)`, made by the
 first write (never at the hub's start: `tests/test_startup_writes.py`). `stations.id` and `stt_workers.id` stay the
-credential's id and equal the node id. #660's rename and adoption of the shared token's station (aliases, history
-moves) moves the node row with it through `on_rename`.
+credential's id and equal the node id. The hub's primary station's former ids and
+unfinished history moves (#660) stay keyed by `stations.id`.
 
 ### Capabilities (reported, never trusted for security)
 
@@ -334,7 +334,7 @@ Revoke, removing the last radio node of a channel. The feed-adapter priority lis
 | 5b | **Merging on.** Copies, attribution merged across copies, best copy, HA copies, `send_clip`; metrics count each transmission once | radio session; speech-to-text session (re-run versions, `copy_node` / `copy_score`, metrics and labels) | 5a | none |
 | 5c | **`stt_send`.** The chosen copy's STT input sent on request; nodes push no input for non-pre-alert classes | radio session with the speech-to-text session | 5b | none |
 | 6 | **Feed adapter, exactly one.** The lease table, the grant in the state answer, the runner gate in `sizeup/sources/runner.py`, the lease id on `source_*` events, Move, Health | main session (hub, runner); native session (contract, the BOOTTIME fence) | 3 (per-node cursors are a hard prerequisite) | the Adapter tab unchanged |
-| 7 | **Nodes pane** beside the old tabs, behind a Settings > System switch (admins only), with a Health row per node | main session | 2, 4b, 6 | both still there |
+| 7 | **Nodes pane** beside the old tabs, behind a Settings switch (admins only), with a Health row per node | main session | 2, 4b, 6 | both still there |
 | 8 | **Switch.** The Nodes pane becomes the default. The old tabs and `/api/cad/stations` and `/api/cad/stt-workers` stay for one release as aliases | main session; reviewed by the speech-to-text session | 7 | hidden |
 | 9 | **Remove** the old panes, the aliases and the global per-class pool switches | main session | 8, plus one release | gone |
 

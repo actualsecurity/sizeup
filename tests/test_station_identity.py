@@ -1,6 +1,6 @@
-"""Station identity on the hub (multi-station design A1, sizeup/cloud/stations.py): each station's own token, the shared
-token as one station, the principal every /api/station/ route resolves, the payload's id checked against it, admin
-management (Settings > Station > Stations and the CLI) and the station's side of a refusal.
+"""Station identity on the hub (multi-station design A1, sizeup/cloud/stations.py): each station's own token, which one
+the hub takes, the principal every /api/station/ route resolves, the payload's id checked against it, admin
+management (Settings > Platform > Stations and the CLI) and the station's side of a refusal.
 
 Every id, name and token here is made up."""
 
@@ -27,12 +27,11 @@ from sizeup.cloud.hubstore import MonitorDb
 from sizeup.cloud.stations import Principal, Refused, StationError, StationRegistry
 from sizeup.web.server import WebServer
 from tests.test_cad import make_cad
-from tests.test_cloud import TOKEN, HubRun, call, hub_cfg
+from tests.test_cloud import TOKEN, HubRun, call, hub_cfg, token_for
 from tests.test_roles import CASEY, JORDAN, people
 from tests.test_station_logs import GZ, T0, FakeLogs, sink
 
 ROOT = Path(__file__).resolve().parent.parent
-SHARED = "shared-station-token-0123456789"
 
 
 class Clock:
@@ -43,10 +42,10 @@ class Clock:
         return self.t
 
 
-def registry(tmp_path, shared=SHARED, **kw):
+def registry(tmp_path, **kw):
     clock = Clock()
     logs: list[str] = []
-    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), shared=shared, clock=clock, log=logs.append, **kw)
+    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), clock=clock, log=logs.append, **kw)
     return reg, clock, logs
 
 
@@ -82,7 +81,7 @@ def test_unknown_wrong_secret_and_malformed_tokens_are_refused_alike(tmp_path):
     tok = reg.add("st-north")
     assert refused(reg.resolve, "") == "no_token"
     bad = tok[:-1] + ("A" if tok[-1] != "A" else "B")
-    for t in (bad, "sz1.st-nobody." + "A" * 43, "sz1.st-north.short", "sz1..x", "nonsense-nonsense", SHARED + "x"):
+    for t in (bad, "sz1.st-nobody." + "A" * 43, "sz1.st-north.short", "sz1..x", "nonsense-nonsense"):
         assert refused(reg.resolve, t) == "token_unknown", t
     reg.revoke("st-north")
     assert refused(reg.resolve, tok) == "token_revoked"
@@ -168,79 +167,77 @@ def test_revoke_is_immediate_for_the_token_its_previous_one_and_its_status_token
     assert refused(reg.resolve, new) == "token_unknown" and refused(reg.resolve, old) == "token_unknown"
 
 
-# -- the shared token --------------------------------------------------------------------------------------------------
+# -- the hub's station: the one it takes until multi-station -----------------------------------------------------------
 
-def test_the_shared_token_is_one_station_the_first_id_it_posts_as(tmp_path):
+def test_the_only_station_is_the_hubs_and_the_leader_records_it(tmp_path):
     reg, _, logs = registry(tmp_path)
-    p = reg.resolve(SHARED)
-    assert p == Principal("", "shared")
-    assert reg.claim(p, None) == ""                   # an old station's post with no id: as the shared station
-    assert reg.claim(p, "pcfd-x") == "pcfd-x"         # the first id: pinned (and kept in hub.sqlite)
-    assert any("pcfd-x" in m for m in logs)
-    p = reg.resolve(SHARED)
-    assert p.id == "pcfd-x" and reg.claim(p, "pcfd-x") == "pcfd-x" and reg.claim(p, "") == "pcfd-x"
-    assert refused(reg.claim, p, "st-new") == "id_mismatch"     # a new station can't use the shared token
-    again = StationRegistry(reg.mdb, shared=SHARED)               # a restart: still that station
-    assert again.resolve(SHARED).id == "pcfd-x"
-    assert refused(again.claim, again.resolve(SHARED), "st-new") == "id_mismatch"
+    assert reg.primary_id() == "" == reg.record_primary()
+    reg.add("st-hq")
+    assert reg.primary_id() == "st-hq" and reg.mdb.get(st_mod.META_LEGACY, "") == ""    # asking writes nothing
+    reg.mdb.may_write = lambda: False                                 # a standby, or a fenced task: the same answer ...
+    assert reg.record_primary() == "st-hq" and reg.mdb.get(st_mod.META_LEGACY, "") == ""     # ... never written
+    reg.mdb.may_write = lambda: True
+    assert reg.record_primary() == "st-hq" == reg.mdb.get(st_mod.META_LEGACY, "")
+    assert reg.record_primary() == "st-hq"
+    assert [m for m in logs if "is the hub's station" in m] == ["stations: st-hq is the hub's station"]     # once
+    reg.add("st-b")
+    assert reg.record_primary() == "st-hq" == reg.primary_id()        # a second one changes nothing
+    assert StationRegistry(reg.mdb).primary_id() == "st-hq"           # a restart
 
 
-def test_the_shared_token_station_from_config_and_an_own_token_never_claims_another_id(tmp_path):
-    reg, _, _ = registry(tmp_path, legacy_id="st-hq")
-    p = reg.resolve(SHARED)
-    assert p.id == "st-hq" and reg.claim(p, "st-hq") == "st-hq"
-    assert refused(reg.claim, p, "st-other") == "id_mismatch"
-    tok = reg.add("st-b")
-    own = reg.resolve(tok)
+def test_with_several_stations_and_no_record_the_one_added_first_is_the_hubs(tmp_path):
+    reg, clock, _ = registry(tmp_path)
+    reg.add("st-z")                                                   # added first, whatever its id sorts as
+    clock.t += 60
+    reg.add("st-a")
+    assert reg.primary_id() == "st-z" == reg.record_primary()
+    reg.revoke("st-z")
+    assert reg.record_primary() == "st-z"                             # recorded: it stays
+
+
+def test_with_no_record_and_the_first_one_revoked_the_next_added_is_the_hubs(tmp_path):
+    reg, clock, _ = registry(tmp_path)
+    reg.add("st-z")
+    clock.t += 60
+    reg.add("st-a")
+    reg.revoke("st-z")
+    assert reg.primary_id() == "st-a" == reg.record_primary() == reg.mdb.get(st_mod.META_LEGACY, "")
+
+
+def test_the_record_stands_while_its_station_exists_and_goes_when_that_is_deleted(tmp_path):
+    reg, clock, _ = registry(tmp_path)
+    reg.add("st-old")
+    assert reg.record_primary() == "st-old"
+    clock.t += 60
+    reg.add("st-new")
+    reg.revoke("st-old")
+    assert reg.record_primary() == "st-old"                           # revoked is not gone: a New token brings it back
+    reg.delete("st-old")
+    assert reg.mdb.get(st_mod.META_LEGACY, "") == "" and reg.primary_id() == "st-new"
+    assert reg.record_primary() == "st-new" == reg.mdb.get(st_mod.META_LEGACY, "")
+
+
+def test_a_record_stands_even_before_its_station_has_a_token(tmp_path):
+    reg, _, _ = registry(tmp_path)
+    reg.mdb.put(st_mod.META_LEGACY, "st-hq")                          # e.g. the station of the old shared token
+    reg.add("st-b")
+    assert reg.record_primary() == "st-hq" == reg.primary_id()
+    reg.add("st-hq")
+    assert reg.record_primary() == "st-hq"
+
+
+def test_a_token_never_claims_another_id(tmp_path):
+    reg, _, _ = registry(tmp_path)
+    own = reg.resolve(reg.add("st-b"))
     assert reg.claim(own, "st-b") == "st-b" and reg.claim(own, None) == "st-b"
     assert refused(reg.claim, own, "st-hq") == "id_mismatch"
 
 
-def test_two_first_posts_racing_on_the_shared_token_pin_one_id_and_refuse_the_other(tmp_path):
-    """Both resolved before either pinned (no id yet): the second to claim must not get through as the first's id."""
-    reg, _, _ = registry(tmp_path)
-    p1, p2 = reg.resolve(SHARED), reg.resolve(SHARED)
-    assert p1.id == p2.id == ""
-    assert reg.claim(p1, "st-a") == "st-a"
-    assert refused(reg.claim, p2, "st-b") == "id_mismatch"
-    assert reg.claim(p2, "st-a") == "st-a" and reg.legacy_id() == "st-a"
-
-
-def test_the_shared_token_station_can_be_fixed_without_a_deploy(tmp_path):
-    """A wrong [cloud] legacy_station_id (or a wrongly learned id): set the right one (it outranks the config), or clear
-    it (back to the config's, or learned again)."""
-    reg, _, _ = registry(tmp_path, legacy_id="st-wrong")
-    p = reg.resolve(SHARED)
-    assert refused(reg.claim, p, "st-hq") == "id_mismatch"
-    assert reg.set_shared_id("st-hq", "casey") == ("st-wrong", "st-hq")
-    assert reg.claim(reg.resolve(SHARED), "st-hq") == "st-hq"
-    assert StationRegistry(reg.mdb, shared=SHARED, legacy_id="st-wrong").legacy_id() == "st-hq"   # a restart: kept
-    assert reg.set_shared_id("", "casey") == ("st-hq", "st-wrong")                                  # back to the config's
-    learn, _, _ = registry(tmp_path / "b")
-    learn.claim(learn.resolve(SHARED), "st-typo")
-    learn.set_shared_id("", "casey")                                  # cleared: learned again from the next post
-    assert learn.legacy_id() == "" and learn.claim(learn.resolve(SHARED), "st-hq") == "st-hq"
-    with pytest.raises(StationError):
-        reg.set_shared_id("x" * 65)
-
-
-def test_retiring_the_shared_token_refuses_it_and_its_derived_status_token(tmp_path):
-    reg, clock, _ = registry(tmp_path, legacy_id="st-hq")
-    assert reg.resolve(status_token(SHARED), read_only=True) == Principal("st-hq", "status", True)
-    reg.touch(reg.resolve(SHARED))
-    with pytest.raises(StationError, match="used 0 s ago"):
-        reg.retire_shared("casey")                    # a station still runs on it
-    clock.t += st_mod.SHARED_BUSY_S + 1
-    reg.retire_shared("casey")
-    assert refused(reg.resolve, SHARED) == "token_retired"
-    assert refused(reg.resolve, status_token(SHARED), True) == "token_retired"
-    reg.restore_shared("casey")
-    assert reg.resolve(SHARED).id == "st-hq"
-    reg.retire_shared("casey", force=True)
-    # a configured status token is its own secret: it outlives the shared token
-    cfgd = StationRegistry(reg.mdb, shared=SHARED, configured_status="configured-status-0123456789", legacy_id="st-hq")
-    assert cfgd.resolve("configured-status-0123456789", read_only=True).id == "st-hq"
-    assert refused(cfgd.resolve, status_token(SHARED), True) == "token_unknown"
+def test_a_configured_status_token_is_a_secret_of_its_own(tmp_path):
+    reg, _, _ = registry(tmp_path, configured_status="configured-status-0123456789")
+    reg.add("st-hq")
+    assert reg.resolve("configured-status-0123456789", read_only=True) == Principal("st-hq", "status", True)
+    assert refused(reg.resolve, "configured-status-0123456789") == "read_only"
 
 
 def test_a_status_token_reads_status_only(tmp_path):
@@ -266,41 +263,36 @@ def test_every_station_route_is_listed_and_resolves_the_principal():
     assert handle.index("self._principal(headers)") < first_route
 
 
-def test_every_route_refuses_no_unknown_revoked_and_retired_tokens_and_takes_an_own_one(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="t"))
+def test_every_route_refuses_no_unknown_and_revoked_tokens_and_takes_a_stations_own(tmp_path):
+    hub = HubRun(hub_cfg(tmp_path))
     try:
         reg = hub.app.hub.stations
-        good = reg.add("t", "Test")                    # the existing station's own token (id "t", as it posts)
         gone = reg.add("st-gone")
         reg.revoke("st-gone")
+        old = "shared-station-token-0123456789"           # the token every station once shared: any wrong token now
         for method, path in hub_mod.STATION_ROUTES:
             hub.app.hub.fails = st_mod.FailLimit()       # (this test's many refusals: below the per-client limit)
             body = {} if method == "POST" else None
             url = hub.url + path + ("?wait=0" if path.endswith("/jobs") else "")
-            for tok, reason in ((None, "no_token"), ("sz1.t." + "A" * 43, "token_unknown"), (gone, "token_revoked")):
+            for tok, reason in ((None, "no_token"), ("sz1.t." + "A" * 43, "token_unknown"), (gone, "token_revoked"),
+                                (old, "token_unknown"), (status_token(old), "token_unknown")):
                 code, out = call(url, method, body, token=tok)
                 assert code == 401 and out["reason"] == reason, (path, tok, code, out)
                 assert (tok or "@@") not in json.dumps(out)
             if path != "/api/station/status":
-                code, out = call(url, method, body, token=status_token(good))
+                code, out = call(url, method, body, token=status_token(TOKEN))
                 assert code == 401 and out["reason"] == "read_only", path
-            code, out = call(url, method, body, token=good)
+            code, out = call(url, method, body, token=TOKEN)
             assert code != 401, (path, code, out)
-            code, out = call(url, method, body, token=TOKEN)          # the shared token, as station "t"
-            assert code != 401, (path, code, out)
-        assert call(hub.url + "/api/station/status", token=status_token(good))[0] == 200
-        assert call(hub.url + "/api/station/hello", token=good)[1] == {"ok": True, "station": "t", "token": "own"}
-        reg.retire_shared("admin", force=True)
-        code, out = call(hub.url + "/api/station/jobs?wait=0", token=TOKEN)
-        assert code == 401 and out["reason"] == "token_retired"
-        assert call(hub.url + "/api/station/jobs?wait=0", token=good)[0] == 200    # the station on its own token
+        assert call(hub.url + "/api/station/status", token=status_token(TOKEN))[0] == 200
+        assert call(hub.url + "/api/station/hello")[1] == {"ok": True, "station": "t", "token": "own"}
     finally:
         hub.close()
 
 
 def test_a_payload_naming_another_station_is_refused_and_logged_once_without_the_token(tmp_path):
     logs: list[str] = []
-    hub = HubRun(hub_cfg(tmp_path))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
     hub.app.hub.log = logs.append
     try:
         tok = hub.app.hub.stations.add("st-b")
@@ -328,13 +320,11 @@ def test_a_second_station_is_refused_until_multi_station_and_said_on_health(tmp_
     """One outbox cursor, one status, one job queue until design A2-A4: a second station's posts would corrupt them, so
     they are refused (409 multi_station_off); its hello, status and logs (its own stream) still go through."""
     logs: list[str] = []
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="t"))
+    hub = HubRun(hub_cfg(tmp_path))
     hub.app.hub.log = logs.append
     try:
         assert call(hub.url + "/api/station/state", "POST", {"at": 1.0, "status": {"id": "t", "name": "Test"}})[0] == 200
         seen = hub.app.hub.last_seen
-        own = hub.app.hub.stations.add("t")               # the same station on its own token: taken
-        assert call(hub.url + "/api/station/jobs?wait=0", token=own)[0] == 200
         other = hub.app.hub.stations.add("st-b")
         for method, path, body in (("POST", "/api/station/events", {"epoch": "b", "station": "st-b", "events": []}),
                                    ("POST", "/api/station/state", {"at": 1.0, "status": {"id": "st-b"}}),
@@ -359,21 +349,6 @@ def test_a_second_station_is_refused_until_multi_station_and_said_on_health(tmp_
         hub.close()
 
 
-def test_the_shared_token_works_unchanged_for_the_existing_station_and_not_for_a_new_one(tmp_path):
-    """Deployed with nothing configured: the station keeps posting on the shared token (as it does today), and that
-    token is its id from then on; another id with it is refused."""
-    hub = HubRun(hub_cfg(tmp_path))
-    try:
-        assert call(hub.url + "/api/station/jobs?wait=0")[0] == 200       # no id yet: fine
-        assert call(hub.url + "/api/station/state", "POST", {"at": 1.0, "status": {"id": "t"}})[0] == 200
-        assert hub.app.hub.stations.legacy_id() == "t"
-        assert call(hub.url + "/api/station/events", "POST", {"epoch": "e", "station": "t", "events": []})[0] == 200
-        code, out = call(hub.url + "/api/station/events", "POST", {"epoch": "e", "station": "st-new", "events": []})
-        assert code == 401 and out["reason"] == "id_mismatch"
-    finally:
-        hub.close()
-
-
 def test_the_station_log_stream_is_named_after_the_authenticated_id():
     fake = FakeLogs()
     sl = sink(fake)
@@ -393,12 +368,11 @@ def test_the_station_log_stream_is_named_after_the_authenticated_id():
 # -- no startup writes ---------------------------------------------------------------------------------------------------
 
 def test_the_table_is_made_on_first_use_never_at_the_start(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
     try:
         db = sqlite3.connect(Path(hub.app.cfg.cad_db).parent / "hub.sqlite")
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
-        assert "stations" not in tables
-        assert call(hub.url + "/api/station/jobs?wait=0")[0] == 200          # the shared token: no table either
+        assert "stations" not in {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
+        assert call(hub.url + "/api/station/jobs?wait=0")[0] == 401          # no station added: refused, no table
         assert "stations" not in {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
         assert hub.app.hub.stations.panel()["stations"] == []
         hub.app.hub.stations.add("st-b")
@@ -407,13 +381,13 @@ def test_the_table_is_made_on_first_use_never_at_the_start(tmp_path):
         hub.close()
 
 
-# -- admins: Settings > Station > Stations ----------------------------------------------------------------------------
+# -- admins: Settings > Platform > Stations ----------------------------------------------------------------------------
 
 @pytest.fixture
 def admin(tmp_path):
     cad = make_cad(tmp_path)
     people(cad)
-    reg, clock, logs = registry(tmp_path, legacy_id="st-hq")
+    reg, clock, logs = registry(tmp_path)
     cad.stations = reg
     return CadApi(cad), cad, reg
 
@@ -430,7 +404,7 @@ def test_only_a_signed_in_admin_reads_or_manages_stations(admin):
         assert api.post("/api/cad/stations", json.dumps({"action": "add", "id": "st-x"}).encode(), who)[0] == 403
     assert reg.rows() == []
     code, out = j(api.get("/api/cad/stations", "", Identity(email=CASEY)))
-    assert code == 200 and out["shared"]["station"] == "st-hq" and out["shared"]["configured"] is True
+    assert code == 200 and out["primary"] == "" and out["stations"] == [] and "shared" not in out
 
 
 def test_add_rotate_revoke_rename_are_audited_without_a_token(admin):
@@ -459,26 +433,13 @@ def test_add_rotate_revoke_rename_are_audited_without_a_token(admin):
     assert any(a["summary"] == "Stations: add st-north" for a in acts)
 
 
-def test_an_admin_sets_or_clears_the_shared_token_station_audited(admin, tmp_path, capsys, monkeypatch):
-    api, cad, reg = admin
-    me = Identity(email=CASEY)
-    assert api.post("/api/cad/stations", json.dumps({"action": "shared_id", "id": "st-x"}).encode(),
-                    Identity(email=JORDAN))[0] == 403
-    code, out = j(api.post("/api/cad/stations", json.dumps({"action": "shared_id", "id": "st-real"}).encode(), me))
-    assert code == 200 and out["station"] == "st-real" and reg.legacy_id() == "st-real"
-    assert j(api.get("/api/cad/stations", "", me))[1]["shared"]["pinned_by"] == "hub.sqlite"
-    code, out = j(api.post("/api/cad/stations", json.dumps({"action": "shared_id", "id": ""}).encode(), me))
-    assert out["station"] == "st-hq"                      # back to the config's ([cloud] legacy_station_id)
-    rows = [(r["key"], r["old"], r["new"]) for r in cad.settings.audit_log("system")]
-    assert ("stations/shared token id", "st-hq", "st-real") in rows and ("stations/shared token id", "st-real", "st-hq") in rows
-    # the CLI, on the leader task
-    state = tmp_path / "state"
-    state.mkdir()
-    MonitorDb(state / "hub.sqlite")
-    lease(cli_env(monkeypatch, tmp_path))
-    assert st_mod.main(["--state", str(state), "reset-shared-id", "--id", "st-real"]) == 0
-    assert "st-real" in capsys.readouterr().out
-    assert StationRegistry(MonitorDb(state / "hub.sqlite"), shared=SHARED, legacy_id="st-hq").legacy_id() == "st-real"
+def test_the_shared_tokens_actions_are_gone(admin):
+    api, _, reg = admin
+    for action in ("shared_id", "retire_shared", "restore_shared"):
+        code, out = j(api.post("/api/cad/stations", json.dumps({"action": action, "id": "st-x"}).encode(),
+                               Identity(email=CASEY)))
+        assert code == 400 and out["error"] == "action: add, rename, rotate, revoke or delete"
+    assert reg.rows() == []
 
 
 def test_the_new_token_answer_is_not_cached(tmp_path):
@@ -553,66 +514,42 @@ def test_the_cli_writes_only_on_the_task_holding_the_lease(tmp_path, capsys, mon
     assert StationRegistry(MonitorDb(state / "hub.sqlite")).row("st-x") is not None
 
 
-def test_the_cli_retire_asks_for_force_when_the_hub_used_the_shared_token_recently(tmp_path, capsys, monkeypatch):
-    """The CLI is another process than the hub: it reads the shared token's last use from hub.sqlite (written at most
-    every TOUCH_S), so a station still on it isn't cut off by accident."""
-    state = tmp_path / "state"
-    state.mkdir()
-    hub_reg = StationRegistry(MonitorDb(state / "hub.sqlite"), shared=SHARED, legacy_id="st-hq")
-    hub_reg.touch(hub_reg.resolve(SHARED))                        # the running hub: written to meta (the first touch)
-    monkeypatch.setenv("SIZEUP_STATION_TOKEN", SHARED)
-    lease(cli_env(monkeypatch, tmp_path))
-    assert st_mod.main(["--state", str(state), "retire-shared"]) == 1
-    assert "s ago: a station still runs on it" in capsys.readouterr().err
-    assert hub_reg.resolve(SHARED).id == "st-hq"
-    assert st_mod.main(["--state", str(state), "retire-shared", "--force"]) == 0
-    assert refused(hub_reg.resolve, SHARED) == "token_retired"
-
-
-def test_the_cli_adds_lists_revokes_and_retires(tmp_path, capsys, monkeypatch):
+def test_the_cli_adds_lists_and_revokes(tmp_path, capsys, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     MonitorDb(state / "hub.sqlite")
     cad = make_cad(state)                              # its cad.sqlite: the CLI writes the Settings audit there
-    monkeypatch.setenv("SIZEUP_STATION_TOKEN", SHARED)
     run = cli_env(monkeypatch, tmp_path)
     lease(run)                                         # this is the leader task (the supervisor's lease file)
     assert st_mod.main(["--state", str(state), "--by", "ops", "add", "st-cli", "--name", "CLI"]) == 0
     out = capsys.readouterr().out
     tok = re.search(r"SIZEUP_STATION_TOKEN=(sz1\.st-cli\.\S+)", out).group(1)
     assert status_token(tok) in out
-    reg = StationRegistry(MonitorDb(state / "hub.sqlite"), shared=SHARED)
+    reg = StationRegistry(MonitorDb(state / "hub.sqlite"))
     assert reg.resolve(tok).id == "st-cli"
     assert st_mod.main(["--state", str(state), "list"]) == 0
     listed = capsys.readouterr().out
-    assert "st-cli" in listed and "CLI" in listed and tok not in listed and "shared token: configured" in listed
+    assert "st-cli" in listed and "CLI" in listed and tok not in listed and "the hub's station: st-cli" in listed
     ops = ["--state", str(state), "--by", "ops"]
     assert st_mod.main([*ops, "revoke", "st-cli"]) == 0
     assert refused(reg.resolve, tok) == "token_revoked"           # the running hub's next request: refused
     assert st_mod.main([*ops, "revoke", "st-cli"]) == 1
-    assert st_mod.main([*ops, "retire-shared"]) == 0
-    assert refused(reg.resolve, SHARED) == "token_retired"
-    assert st_mod.main([*ops, "restore-shared"]) == 0
     audit = cad.settings.audit_log("system")
     assert {(r["operator"], r["key"], r["new"]) for r in audit} >= {
-        ("ops (CLI)", "stations/st-cli", "added (CLI)"), ("ops (CLI)", "stations/st-cli", "revoked"),
-        ("ops (CLI)", "stations/shared token", "retired"), ("ops (CLI)", "stations/shared token", "restored")}
+        ("ops (CLI)", "stations/st-cli", "added (CLI)"), ("ops (CLI)", "stations/st-cli", "revoked")}
     assert tok not in json.dumps(audit)
     assert st_mod.main(["--state", str(tmp_path / "nowhere"), "list"]) == 2
 
 
-def test_legacy_station_id_config(tmp_path, monkeypatch):
-    from sizeup.config import ConfigError, load
-    monkeypatch.delenv("SIZEUP_STATION_TOKEN", raising=False)
+def test_an_old_files_legacy_station_id_is_ignored_and_a_hub_reads_no_station_token(tmp_path, monkeypatch):
+    from sizeup.config import load
     monkeypatch.setenv("SIZEUP_STATE_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SIZEUP_STATION_TOKEN", "short")          # a task definition from before: not read, not checked
     p = tmp_path / "c.toml"
-    p.write_text('[cloud]\nrole = "hub"\nlegacy_station_id = "st-hq"\n')
-    assert load(p).cloud_legacy_station_id == "st-hq"
     p.write_text('[cloud]\nrole = "hub"\nlegacy_station_id = "' + "x" * 65 + '"\n')
-    with pytest.raises(ConfigError, match="legacy_station_id"):
-        load(p)
-    # the hub's shared token is the first station's: no learning in production
-    assert load(ROOT / "deploy/hub/config.hub.toml").cloud_legacy_station_id == "pcfd-hq"
+    cfg = load(p)
+    assert cfg.cloud_token == "" and not hasattr(cfg, "cloud_legacy_station_id")
+    assert load(ROOT / "deploy/hub/config.hub.toml").cloud_token == ""
 
 
 # -- the station's side --------------------------------------------------------------------------------------------

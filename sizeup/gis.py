@@ -78,7 +78,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, urlopen
@@ -98,6 +98,7 @@ TIMEOUT_S = 60.0
 MAX_PAGE_BYTES = 64 * 1024 * 1024
 PAGE = 1000                         # features a query at most (less when the service's maxRecordCount is less)
 MAX_FEATURES = 250_000              # a runaway layer stops here
+BITE = 256 * 1024                   # a cache file is parsed this many characters at a time (read_cache)
 PACE_WORK_S, PACE_REST_S = 0.02, 0.01   # the background cache read: 20 ms of work, then 10 ms for the requests (#251)
 TILE_MAX_DEG = 0.25                 # a bbox query at most this many degrees a side (zoom 13 on a wide screen)
 TILE_TTL_S = 60.0
@@ -642,6 +643,47 @@ def tidy_feature(f: dict, layer: Layer) -> dict | None:
     return out
 
 
+# ---- the cache file, read in bites -------------------------------------------------------------------------
+
+_HEAD, _NEXT, _TAIL = '{"type":"FeatureCollection","features":[', ',{"type":"Feature",', '],"sizeup":{'
+
+
+def read_cache(text: str, pace: Callable[[], None]) -> dict:
+    """json.loads(text) for a layer's cache file, BITE by BITE with pace() between: one json.loads keeps every other
+    thread waiting until it returns, for a 17 MB layer a second or more on the hub. The file is as _save writes it (a
+    quote inside a value is escaped, so _NEXT is always between two features); anything else is parsed whole."""
+    end = text.rfind(_TAIL)
+    if not text.startswith(_HEAD) or end < 0:
+        return json.loads(text)
+    feats: list = []
+    at = len(_HEAD)
+    try:
+        while at < end:
+            cut = text.find(_NEXT, at + BITE, end)
+            cut = end if cut < 0 else cut
+            feats.extend(json.loads(f"[{text[at:cut]}]"))
+            at = cut + 1
+            pace()
+        return {"type": "FeatureCollection", "features": feats} | json.loads("{" + text[end + 2:])
+    except json.JSONDecodeError:
+        return json.loads(text)
+
+
+class CacheRead(NamedTuple):
+    """One layer's cache file as read: what it was (_stamp), and what the layer takes from it."""
+    stamp: tuple
+    feats: list
+    boxes: list
+    meta: dict
+    old: bool           # without the feature ids now asked for (#831)
+    index: object       # Gis.indexers' for this layer, else None
+
+
+def _stamp(p: Path) -> tuple:
+    st = p.stat()
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 # ---- the service -------------------------------------------------------------------------------------------
 
 
@@ -683,6 +725,11 @@ class Gis:
         # The disk cache read (#251): load=False leaves it to load_cache(), which the app calls from its background
         # loader, so the CAD serves while 28 layers are parsed; until then every layer says "loading".
         self.cache_loaded = False
+        self._ahead: dict[str, CacheRead] = {}      # read by read_ahead(), not in use until load_cache()
+        # key -> f(key, features, pace): an index made with the read, before the layer is there, so nobody who needs it
+        # waits for it (sizeup/cad/footprints.py); indexed: key -> (the features, their index), for its user to take
+        self.indexers: dict[str, Callable] = {}
+        self.indexed: dict[str, tuple[list, object]] = {}
         self._background, self._paced = not load, 0.0
         if load:
             self.load_cache()
@@ -701,6 +748,23 @@ class Gis:
             self._load()
         finally:
             self.cache_loaded = True
+            self._ahead.clear()
+
+    def read_ahead(self, pace: Callable[[], None]) -> int:
+        """The hub's standby: every layer's cache file read now, for load_cache() after the takeover, which uses each only
+        while its file is still the same. The layers go on "loading". pace() may raise to end it: the layers read so far
+        are kept. How many."""
+        for key in self.layers:
+            p = self._path(key)
+            if p is None or not p.is_file():
+                continue
+            try:
+                got = self._read(key, p, pace)
+            except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                continue                                  # load_cache() reads it again, and says so
+            if got is not None:
+                self._ahead[key] = got
+        return len(self._ahead)
 
     @property
     def configured(self) -> bool:
@@ -1010,6 +1074,26 @@ class Gis:
             time.sleep(PACE_REST_S)
             self._paced = time.monotonic()
 
+    def _read(self, key: str, p: Path, pace: Callable[[], None]) -> CacheRead | None:
+        """The layer's cache file; None when it was fetched for another config."""
+        layer, stamp = self.layers[key], _stamp(p)
+        doc = read_cache(p.read_text(), pace)
+        meta, feats = doc.get("sizeup") or {}, doc.get("features")
+        old = layer.key in IDS and meta.get("signature") == self._signature(layer, ids=False)
+        if (meta.get("signature") != self._signature(layer) and not old) or not isinstance(feats, list) \
+                or not isinstance(meta.get("at"), (int, float)):
+            return None
+        boxes = []
+        for k in range(0, len(feats), 256):
+            boxes.extend(geometry_bbox(f["geometry"]) for f in feats[k:k + 256])
+            pace()
+        make, index = self.indexers.get(key), None
+        try:
+            index = make(key, feats, pace) if make is not None else None
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+            pass                                          # the layer is still good: its user indexes it itself
+        return CacheRead(stamp, feats, boxes, meta, old, index)
+
     def _load(self) -> None:
         self._paced = time.monotonic()
         again = []                                        # a copy without the ids now asked for: served, fetched at once
@@ -1019,25 +1103,21 @@ class Gis:
             if p is None or not p.is_file():
                 continue
             try:
-                doc = json.loads(p.read_text())
-                meta = doc.get("sizeup") or {}
-                feats = doc.get("features")
-                at = meta.get("at")
-                old = layer.key in IDS and meta.get("signature") == self._signature(layer, ids=False)
-                if (meta.get("signature") != self._signature(layer) and not old) or not isinstance(feats, list) \
-                        or not isinstance(at, (int, float)):
+                got = self._ahead.pop(key, None)
+                if got is None or got.stamp != _stamp(p):
+                    got = self._read(key, p, self._pace)
+                if got is None:
                     continue                              # fetched for another config: fetch afresh
-                if old:
+                feats, boxes, meta, at = got.feats, got.boxes, got.meta, got.meta["at"]
+                if got.old:
                     again.append(key)
                 if at > self.clock() + 60:
                     continue
-                boxes = []
-                for k in range(0, len(feats), 256):
-                    boxes.extend(geometry_bbox(f["geometry"]) for f in feats[k:k + 256])
-                    self._pace()
                 full_at = meta.get("full_at", at)         # (a copy from before #229: whole)
                 with self._lock:                          # (the pages may be reading: load_cache() runs in the background)
                     self.data[key], self._boxes[key] = feats, boxes
+                    if got.index is not None:
+                        self.indexed[key] = (feats, got.index)
                 self.status[key].update(at=at, n=len(feats), next=at + layer.every_s, updated=meta.get("updated"),
                                         kind=meta.get("kind", ""), bytes=meta.get("bytes", 0), checked=at,
                                         how=str(meta.get("how") or "full"), full_at=full_at)

@@ -1,14 +1,13 @@
 // Settings > Station > Stations (sizeup/cloud/stations.py): each station's own token, admins, the hub only.
-// GET /api/cad/stations: the stations (id, name, last used, revoked) and the shared token's state; never a token or a
-// hash. POST /api/cad/stations {action: add | rename | rotate | revoke | retire_shared | restore_shared | shared_id}:
-// shared_id while its station is live answers 409 {error: the question, confirm: true}: asked, then sent with confirm
-// (audited as confirmed). The shared token's former ids ("aliases") are still taken from it. add and rotate
-// answer the new token and its status token, shown here ONCE (kept in this page's memory until Done, never stored) with
-// a copy button. Its own card and poll, so typing is never wiped by another panel's render.
+// GET /api/cad/stations: the stations (id, name, last used, revoked) and which is the hub's ("primary"); never a token or
+// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete}. The primary's former ids
+// ("aliases") are still taken from it. add and rotate answer the new token and its status token, shown here ONCE (kept
+// in this page's memory until Done, never stored) with a copy button. Its own card and poll, so typing is never wiped
+// by another panel's render.
 // Each row also shows the station as the STT workers' rows show a worker (#1069, the hub's Hub.station_live under
 // "live"): state, build vs the hub's (behind), uptime, CPU · mem · disk, dongles, outbox, live lane, error lines in
 // the last hour, and the token it came on. One fact per cell; the details on hover.
-// The id to enrol is the hub's (until multi-station: the shared token's station, "the slot"), never the station's
+// The id to enrol is the hub's (until multi-station: the primary, "the slot"), never the station's
 // display name: each row shows the [station] id the station's config says (a chip, red when it isn't the slot's), the
 // Add form starts from the slot's id and warns before a token for another id is made, and a station whose requests are
 // being refused gets an alarm line under its row (why, both ids, how many) with the fix.
@@ -21,7 +20,7 @@ const StationsCard = (() => {
   const ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
   const REASON = {
     id_mismatch: "id mismatch", multi_station_off: "not the hub's station", token_revoked: "token revoked",
-    token_unknown: "token unknown", token_retired: "shared token retired", read_only: "status token",
+    token_unknown: "token unknown", read_only: "status token",
   };
 
   const when = (t) => (t ? fmtTime(t, true) : "—");
@@ -42,11 +41,11 @@ const StationsCard = (() => {
     if (title) td.title = title;
     return td;
   }
-  // the hub's station (the slot) and what its station's config says: {slot, cfg, aliases}
+  // the hub's station (the slot) and what its station's config says: {slot, cfg}
   function slotOf(d) {
-    const sh = (d && d.shared) || {};
-    const lv = sh.live || {};
-    return { slot: sh.station || "", cfg: lv.config_id || "", aliases: sh.aliases || [], own: !!sh.own_token };
+    const slot = (d && d.primary) || "";
+    const row = ((d && d.stations) || []).find((s) => s.id === slot) || {};
+    return { slot, cfg: (row.live || {}).config_id || "" };
   }
   // what a token for `id` would meet ("" when nothing to say): the warning before Add
   function warnFor(id) {
@@ -76,7 +75,7 @@ const StationsCard = (() => {
     td.colSpan = COLS.length;
     const box = el("div", "notice err");
     const why = REASON[rf.reason] || rf.reason;
-    const said = rf.said ? ` (station says ${rf.said}, token is ${tokenId || "the shared one"})` : "";
+    const said = rf.said ? ` (station says ${rf.said}, token is ${tokenId})` : "";
     box.append(el("strong", "hl-bad", `Refused: ${why}${said}`), ` · ${rf.n} since ${when(rf.since)}`);
     const fix = rf.reason === "id_mismatch" || rf.reason === "multi_station_off"
       ? (slot && tokenId !== slot ? `Enrol ${slot} and set [station] id = ${slot} on the station`
@@ -139,7 +138,7 @@ const StationsCard = (() => {
     ].filter(Boolean).join("\n")) : cell("—", "dim", (lv.caps || []).length ? `Caps: ${lv.caps.join(", ")}` : ""));
     out.push(lv.errors_1h === null || lv.errors_1h === undefined
       ? cell("—", "dim", "No logs from it in the last hour (shipping off?)")
-      : cell(String(lv.errors_1h), "t" + (lv.errors_1h ? " hl-warn" : ""), "Error lines in its logs, last hour (Settings > Station > Logs)"));
+      : cell(String(lv.errors_1h), "t" + (lv.errors_1h ? " hl-warn" : ""), "Error lines in its logs, last hour (Settings > Platform > Health > Logs)"));
     return out;
   }
 
@@ -147,7 +146,7 @@ const StationsCard = (() => {
     const r = await fetch("/api/cad/stations", { method: "POST", cache: "no-store",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { confirm: d.confirm === true });
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     return d;
   }
 
@@ -191,7 +190,7 @@ const StationsCard = (() => {
     idIn.maxLength = 40;
     idIn.spellcheck = false;
     idIn.title = "[station] id in the station's config: lower case, digits, - and _. Until multi-station, the hub takes "
-      + "only the shared token's station: add that id; another station shows here but its posts are refused";
+      + "one station: add its id; another station shows here but its posts are refused";
     l1.append("Id", idIn);
     const l2 = el("label", "field");
     nameIn = el("input");
@@ -211,8 +210,7 @@ const StationsCard = (() => {
     warnP.hidden = true;
     form.append(l1, l2, addBtn);
     hint = el("p", "dim small", "One station until multi-station: another id is refused");
-    hint.title = "Per-station state, outbox and jobs come with the multi-station work. Until then the hub takes only the "
-      + "shared token's station; Add is for that station's own token";
+    hint.title = "Per-station state, outbox and jobs come with the multi-station work. Until then the hub takes one station";
   }
 
   function showWarn() {
@@ -288,8 +286,6 @@ const StationsCard = (() => {
     if (window.Help && Help.info) {
       head.append(Help.info("Each station has its own token (sz1.<id>.…); the hub keeps only its hash. Rotate: a new token, "
         + `the old one works until the station uses it (${graceWords(d.grace_s || 86400)} at most). Revoke: refused from its next request. `
-        + "The shared token is one station until it is retired. Set id renames it: the station takes the new id from the "
-        + "hub, its old id is still taken and its history moves; asked first while it's connected. "
         + "docs/cloud.md: How station authentication works", "About"));
     }
     const t = el("table", "evtable");
@@ -301,15 +297,17 @@ const StationsCard = (() => {
     for (const s of d.stations || []) {
       const tr = el("tr");
       const lv = s.live || {};
-      // still coming on the shared token (its own one added, not put on the station yet): said, in warning
-      const onShared = !s.revoked && lv.via === "shared" && lv.state === "online";
-      const tokenWord = s.revoked ? `revoked ${when(s.revoked)}` : onShared ? "own · on shared"
-        : s.old_token_live ? `rotated · old until ${when(s.grace_until)}` : "own";
+      const tokenWord = s.revoked ? `revoked ${when(s.revoked)}` : s.old_token_live ? `rotated · old until ${when(s.grace_until)}` : "own";
+      const isHubs = s.id === d.primary;
+      const lastLive = !s.revoked && (d.stations || []).filter((x) => !x.revoked).length === 1;
+      const anyLive = (d.stations || []).some((x) => !x.revoked);
       // its actions in a "⋯" menu (13 columns: buttons would push the table off the card)
       const acts = menuCell(`Actions: ${s.id}`, () => {
         if (s.revoked) return [{ label: "New token", run: () => act({ action: "rotate", id: s.id }, "") },
           { label: "Delete", danger: true, run: async () => {
-            if (await UI.confirm(`Delete ${s.id}? Its entry and its signal metrics go; its token stays refused.`, { ok: "Delete" })) act({ action: "delete", id: s.id }, `${s.id} deleted`);
+            const more = !anyLive ? " No station has a token left: nothing reaches the hub until one is added."
+              : isHubs ? " The hub then takes another station." : "";
+            if (await UI.confirm(`Delete ${s.id}? Its entry and its signal metrics go; its token stays refused.${more}`, { ok: "Delete" })) act({ action: "delete", id: s.id }, `${s.id} deleted`);
           } }];
         const items = [];
         if (s.pool_whisper !== undefined) {               // its whisper in the STT pool (#639 phase 2), off by default
@@ -323,107 +321,30 @@ const StationsCard = (() => {
               { ok: "Rotate", danger: false })) act({ action: "rotate", id: s.id }, "");
           } },
           { label: "Revoke", danger: true, run: async () => {
-            if (await UI.confirm(`Revoke ${s.id}? Refused from its next request.`, { ok: "Revoke" })) act({ action: "revoke", id: s.id }, `${s.id} revoked`);
+            const more = lastLive ? " It is the only station with a token: radio, paging and CAD stop reaching the hub until a station has one."
+              : isHubs ? " It is the hub's station: nothing reaches the hub until it has a new token, or it is deleted and another takes over." : "";
+            if (await UI.confirm(`Revoke ${s.id}? Refused from its next request.${more}`, { ok: "Revoke" })) act({ action: "revoke", id: s.id }, `${s.id} revoked`);
           } });
         return items;
       }, `st:${s.id}`);
-      const tw = cell(tokenWord, s.revoked ? "hl-bad" : onShared ? "hl-warn" : "", onShared
-        ? "Still on the shared token: put this station's own token on it (sudo sizeup-station secrets)"
-        : lv.via === "own" ? "On its own token" : "");
+      const tw = cell(tokenWord, s.revoked ? "hl-bad" : "", lv.via === "own" ? "On its own token" : "");
       if (!lv.seen && s.last_used) tw.title = [tw.title, `Token last used ${when(s.last_used)}`].filter(Boolean).join("\n");
-      tr.append(nameCell(s), el("td", "mono t", s.id), ...(s.revoked ? blanks(LIVE_N) : liveCells(s.live)), tw, acts);
+      const idCell = el("td", "mono t", s.id);
+      if (isHubs && (d.aliases || []).length) {
+        const al = el("span", "dim small", ` · was ${d.aliases.join(", ")}`);
+        al.title = "Former ids, still taken from this station as this one (until it is reconfigured)";
+        idCell.append(al);
+      }
+      tr.append(nameCell(s), idCell, ...(s.revoked ? blanks(LIVE_N) : liveCells(s.live)), tw, acts);
       t.tBodies[0].append(tr);
       const rf = lv.refusal || (d.refusals || {})[s.id];
       if (rf) { t.tBodies[0].append(refusedRow(rf, s.id)); shown.add(s.id); }
     }
-    const sh = d.shared || {};
-    if (sh.configured) {
-      const tr = el("tr");
-      const word = sh.retired ? `retired ${when(sh.retired)}` : "shared";
-      const shItems = [];
-      if (sh.retired) {
-        shItems.push({ label: "Restore", run: () => act({ action: "restore_shared" }, "Shared token restored") });
-      } else {
-        shItems.push({ label: "Retire", danger: true, run: async () => {
-          const ask = sh.own_token ? `Retire the shared token? ${sh.station || "Its station"} must be on its own token.`
-            : `Retire the shared token? ${sh.station || "Its station"} has no own token yet: it goes offline.`;
-          if (!await UI.confirm(ask, { ok: "Retire" })) return;
-          said = "";
-          try { await post({ action: "retire_shared" }); said = "Shared token retired"; } catch (e) {
-            if (/used \d+ s ago/.test(e.message) && await UI.confirm(`${e.message}. Retire anyway?`, { ok: "Retire" })) {
-              try { await post({ action: "retire_shared", force: true }); said = "Shared token retired"; } catch (e2) { said = e2.message; }
-            } else said = e.message;
-          }
-          poll(true);
-        } });
-      }
-      const tw = el("td", sh.retired ? "dim t" : "hl-warn t", word);
-      tw.title = "SIZEUP_STATION_TOKEN on the hub (SSM). " + (sh.pinned_by === "config" ? "Station from [cloud] legacy_station_id"
-        : sh.pinned_by === "hub.sqlite" ? "Station set here (or learned from its first post)" : "No station has used it yet");
-      // the shared token's station id: fixed here when the config's (or a learned one) is wrong. Empty = back to the
-      // config's, or learned from the next post
-      const idCell = el("td", "mono");
-      if (editing === "\0shared") {
-        const i = el("input");
-        i.value = sh.station || "";
-        i.maxLength = 64;
-        i.spellcheck = false;
-        i.title = "The station's [station] id. Empty: back to [cloud] legacy_station_id" + (sh.config ? ` (${sh.config})` : "");
-        const save = async () => {
-          editing = "";
-          const body = { action: "shared_id", id: i.value.trim() };
-          said = "";
-          try { await post(body); said = "Shared token's station set"; } catch (e) {
-            // its station is connected: the hub's question, asked here, then sent again with confirm (audited)
-            if (e.confirm && await UI.confirm(e.message, { ok: "Change", danger: true })) {
-              try { await post({ ...body, confirm: true }); said = "Shared token's station set"; } catch (e2) { said = e2.message; }
-            } else if (!e.confirm) said = e.message;
-          }
-          poll(true);
-        };
-        i.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") { e.preventDefault(); save(); }
-          if (e.key === "Escape") { editing = ""; render(); }
-        });
-        idCell.append(i, btn("Save", "sm", save));
-        setTimeout(() => i.focus(), 0);
-      } else {
-        idCell.textContent = sh.station || "—";
-        if ((sh.aliases || []).length) {
-          const al = el("span", "dim small", ` · was ${sh.aliases.join(", ")}`);
-          al.title = "Former ids, still taken from the shared token as this one (a station not yet reconfigured)";
-          idCell.append(al);
-        }
-        shItems.unshift({ label: "Set id", run: () => { editing = "\0shared"; render(); } });
-        if (!sh.own_token && sh.station && ID_RE.test(sh.station)) {
-          // its own token: the form, filled with the hub's id for it (never its display name)
-          shItems.unshift({ label: "Add its token", run: () => {
-            idIn.value = sh.station;
-            if (!nameIn.value) nameIn.value = (sh.live && sh.live.name) || "";
-            showWarn();
-            idIn.focus();
-          } });
-        }
-      }
-      // the shared token's station has no own token yet: this row is that station (its live cells); else they're
-      // on its own row
-      const lcs = sh.own_token || sh.retired ? blanks(LIVE_N) : liveCells(sh.live);
-      // which station still comes on it, and when it last did: in its token cell ("shared · now")
-      if (!sh.retired && sh.last_used) tw.textContent = `${word} · ${ago(sh.last_used)}`;
-      const nm = el("td", "dim", "Shared token");
-      const slv = sh.live || {};
-      if (slv.name) nm.append(` · ${slv.name}`);
-      if (slv.config_id) nm.append(" ", idChip(slv.config_id, sh.station));
-      tr.append(nm, idCell, ...lcs, tw, menuCell("Actions: shared token", () => shItems, "st:\0shared"));
-      t.tBodies[0].append(tr);
-      const rf = (d.refusals || {})[sh.station || ""];
-      if (rf && !shown.has(sh.station || "")) { t.tBodies[0].append(refusedRow(rf, sh.station)); shown.add(sh.station || ""); }
-    }
-    if (d.mismatch && !shown.has(d.mismatch.token) && !(d.mismatch.token === "the shared one" && shown.has(""))) {
+    if (d.mismatch && !shown.has(d.mismatch.token)) {
       const m = d.mismatch;
       const tr = el("tr");
       const w = el("td", "hl-bad", "rejected");
-      w.title = `id mismatch: the station says ${m.said || "?"}, its token is ${m.token}. Set id here, or its [station] id`;
+      w.title = `id mismatch: the station says ${m.said || "?"}, its token is ${m.token}. set [station] id = ${m.token} on the station`;
       w.textContent = `rejected · ${ago(m.at)}`;
       tr.append(el("td", "dim", "Id mismatch"), el("td", "mono", m.said || "?"), ...blanks(LIVE_N), w, el("td", ""));
       t.tBodies[0].append(tr);
@@ -432,25 +353,28 @@ const StationsCard = (() => {
       if ((d.stations || []).some((s) => s.id === id)) continue;    // (its own row says "refused")
       const tr = el("tr");
       const w = el("td", "hl-bad", "refused");
-      w.title = "Multi-station isn't on yet: this hub takes one station (the shared token's)";
+      w.title = "Multi-station isn't on yet: this hub takes one station";
       w.textContent = `refused · ${ago(at)}`;
       tr.append(el("td", "dim", "Other station"), el("td", "mono", id), ...blanks(LIVE_N), w, el("td", ""));
       t.tBodies[0].append(tr);
     }
-    if (!(d.stations || []).length && !sh.configured) {
+    if (!(d.stations || []).length) {
       const tr = el("tr");
-      tr.append(Object.assign(el("td", "empty", "None"), { colSpan: COLS.length }));
+      tr.append(Object.assign(el("td", "empty", "No station added"), { colSpan: COLS.length }));
       t.tBodies[0].append(tr);
     }
     const wrap = el("div", "tscroll");          // (13 columns: scrolls sideways on a narrow screen, never cut off)
     wrap.append(t);
     const kids = [head, wrap];
+    if (d.primary && (d.stations || []).filter((s) => !s.revoked).length > 1)
+      kids.push(el("p", "dim small", `The hub takes ${d.primary} only: multi-station isn't on yet`));
     if (said) kids.push(el("p", "dim small", said));
     kids.push(el("p", "dim small", `hub.sqlite · ${when(d.at)}`));
     status.replaceChildren(...kids);
-    // the shared token's station has no own token yet: its id is the one to add (it must be exactly that); until
+    // the hub's station isn't on the list yet: its id is the one to add (it must be exactly that); until
     // multi-station another id is refused, so nothing else is suggested
-    const want = sh.station && !sh.own_token && ID_RE.test(sh.station) ? sh.station : "";
+    const { slot } = slotOf(d);
+    const want = slot && !(d.stations || []).some((s) => s.id === slot) && ID_RE.test(slot) ? slot : "";
     idIn.placeholder = want;
     // filled once with that id (the hub's for it: never its display name), unless someone is typing there
     if (want && prefilled !== want && !idIn.value && document.activeElement !== idIn) { idIn.value = want; prefilled = want; }

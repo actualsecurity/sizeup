@@ -48,7 +48,7 @@ import re
 
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.sources import PAGING, is_placeholder
-from sizeup.cad.store import CadError, OosLocked, assumed
+from sizeup.cad.store import CadError, OosLocked, app_left, app_only, assumed
 
 CONFIRM_S = 25.0                 # a unit off the county's list this long (polls are 30 s apart)
 MA_CLOSE_S = 120.0
@@ -318,7 +318,8 @@ class AutoRelease:
     def _freed(self, iid: int, uid: int, name: str) -> dict | None:
         """The unit's last release on this call: when (at), by what (kind: LIST, SAID, "" otherwise), and whether it is a
         person's from then on (held: its dispatch undone, or touched after it came off). None: on it, or never was."""
-        a = self.store.one("SELECT * FROM assignments WHERE incident_id = ? AND unit_id = ? ORDER BY id DESC LIMIT 1", (iid, uid))
+        a = self.store.one(f"SELECT * FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND NOT {app_left('a')} "
+                           "ORDER BY a.id DESC LIMIT 1", (iid, uid))
         if a is None or a["cleared_at"] is None:
             return None
         out = {"at": a["cleared_at"], "kind": "", "held": False}
@@ -485,7 +486,8 @@ class AutoRelease:
         u = self.store.unit(uid)
         if self.store.lists.role(u["status"]) == "oos" or (u["incident_id"] and not u.get("assumed")):
             return False
-        if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, uid)):
+        if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND NOT "
+                          f"{app_left('a')}", (iid, uid)):
             return bool(self.sent_again(iid, u, now))
         return not self.auto._manual(iid, f"unit:{u['name']}")
 
@@ -526,7 +528,9 @@ class AutoRelease:
             return None
         iid = inc["id"]
         L = self.store.lists
-        rows = self.store.q(f"SELECT a.*, {assumed('a')} AS maybe FROM assignments a WHERE a.incident_id = ? ORDER BY a.id", (iid,))
+        # (one only the app put on is not on the call for the close, nor one of ours that was ever on it)
+        rows = self.store.q(f"SELECT a.*, {assumed('a')} AS maybe FROM assignments a WHERE a.incident_id = ? AND NOT "
+                            f"{app_only('a')} ORDER BY a.id", (iid,))
         board = board or self._board()
         units = board[0]
         left = [r for r in rows if r["cleared_at"] is None]
@@ -657,7 +661,7 @@ class AutoRelease:
         on: dict[int, list[str]] = {}
         for r in self.store.q("SELECT i.id, u.name FROM incidents i JOIN auto_incidents t ON t.incident_id = i.id LEFT JOIN "
                               "assignments a ON a.incident_id = i.id AND a.cleared_at IS NULL AND NOT "
-                              f"{assumed('a')} LEFT JOIN units u ON u.id = a.unit_id WHERE i.status IN ('pending', 'active') AND "
+                              f"{assumed('a')} AND NOT {app_only('a')} LEFT JOIN units u ON u.id = a.unit_id WHERE i.status IN ('pending', 'active') AND "
                               "t.tracked_at IS NOT NULL AND EXISTS (SELECT 1 FROM assignments x WHERE x.incident_id = i.id) "
                               "ORDER BY i.id"):
             on.setdefault(r["id"], []).append(r["name"])

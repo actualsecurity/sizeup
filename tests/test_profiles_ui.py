@@ -142,6 +142,24 @@ def test_a_qualification_covers_the_kinds_of_rig_ticked(on, browser):
     pg.context.close()
 
 
+def test_the_last_of_two_quick_ticks_is_what_is_saved(on, browser):
+    """Each save says every kind: a first one slow on its way must not land after the second."""
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [])
+    held = []
+    pg.route("**/api/cad/settings/profiles", lambda r: r.continue_() if held else held.append(r))
+    ids = [k["id"] for k in on.cad.settings.page()["profiles"]["unit_kinds"]][:3]
+    ecc = pg.locator("#s-users li", has=pg.get_by_label("ECC: counts as a driver"))
+    for i in ids:
+        ecc.locator(f"input[value='{i}']").check()
+    pg.wait_for_timeout(700)                                           # (time for a second save to overtake the first)
+    held[0].continue_()
+    pg.wait_for_function("(ids) => S.data.profiles.quals[0].kinds.join() === ids.join()", arg=ids, timeout=10000)
+    pg.wait_for_timeout(500)
+    assert next(q["kinds"] for q in on.cad.settings.profile_lists()["quals"] if q["id"] == "ecc") == ids
+    assert ecc.locator("input:checked[data-key^='qual-ecc-']").count() == 3 and pg.errors == []
+    pg.context.close()
+
+
 def test_a_tick_never_takes_off_one_the_page_has_not_heard_of(on, browser):
     pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
     held = []

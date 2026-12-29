@@ -15,12 +15,12 @@ import pytest
 from sizeup.cad.api import CadApi
 from sizeup.cloud.access import Identity
 from sizeup.cloud.hubstore import MonitorDb
-from sizeup.cloud.stations import StationRegistry
+from sizeup.cloud.stations import META_LEGACY, StationRegistry
 from sizeup.web.server import WebServer
 from tests.test_cad import make_cad
 from tests.test_roles import CASEY, JORDAN, people
+from tests.test_station_rename import old_rename
 
-SHARED = "shared-station-token-0123456789"
 SHOTS = os.environ.get("SIZEUP_SHOTS", "")
 
 
@@ -34,9 +34,8 @@ class Access:
 def site(tmp_path):
     cad = make_cad(tmp_path)
     people(cad)
-    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), shared=SHARED, log=lambda m: None)
-    reg.claim(reg.resolve(SHARED), "st-hq")            # the existing station, on the shared token
-    reg.touch(reg.resolve(SHARED))
+    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), log=lambda m: None)
+    reg.mdb.put(META_LEGACY, "st-hq")                  # the hub's station, as recorded
     cad.stations = reg
     from sizeup.cloud.sttworkers import WorkerRegistry
     cad.stt_workers = WorkerRegistry(reg.mdb, log=lambda m: None)    # (each station's whisper in the STT pool, #639)
@@ -77,10 +76,10 @@ def test_an_admin_adds_a_station_sees_the_token_once_then_rotates_and_revokes(si
         pg.goto(site.base + "/cad#settings/station/stations")
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
-        assert card.locator("tr", has_text="Shared token").locator("td.mono").inner_text() == "st-hq"
+        assert card.get_by_text("No station added").is_visible()
         assert card.get_by_text("One station until multi-station").is_visible()
         assert card.locator("label", has_text="Id").locator("input").get_attribute("placeholder") == "st-hq"
-        shot(pg, "stations-shared")
+        shot(pg, "stations-none")
         card.locator("label", has_text="Id").locator("input").fill("st-hq")
         card.locator("label", has_text="Name").locator("input").fill("Headquarters")
         card.get_by_role("button", name="Add").click()
@@ -105,8 +104,14 @@ def test_an_admin_adds_a_station_sees_the_token_once_then_rotates_and_revokes(si
         card.get_by_role("button", name="Done").click()
         row.get_by_role("button", name="Actions: st-hq").click()
         pg.get_by_role("menuitem", name="Revoke").click()
-        pg.get_by_role("alertdialog").get_by_role("button", name="Revoke").click()
+        dlg = pg.get_by_role("alertdialog")
+        assert "the only station with a token: radio, paging and CAD stop reaching the hub" in dlg.inner_text()
+        dlg.get_by_role("button", name="Revoke").click()
         card.locator("td", has_text="revoked").wait_for()
+        row.get_by_role("button", name="Actions: st-hq").click()
+        pg.get_by_role("menuitem", name="Delete").click()
+        assert "No station has a token left" in pg.get_by_role("alertdialog").inner_text()
+        pg.get_by_role("alertdialog").get_by_role("button", name="Cancel").click()
         shot(pg, "stations-revoked")
         assert pg.evaluate("() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage)").count("sz1.") == 0
         assert rotated not in pg.content() and token not in pg.content()
@@ -162,8 +167,8 @@ def test_an_admin_puts_a_stations_whisper_in_the_stt_pool_from_its_row(site):
 
 def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site):
     """#1069: per station, the hub's row (Hub.station_live): state, build vs the hub's with "behind", uptime, CPU · mem ·
-    disk, dongles, outbox, live lane, error lines, the token it came on; the details on hover. Here the existing station
-    is on its own token, a second one is refused until multi-station, and the shared token's row has no station left."""
+    disk, dongles, outbox, live lane, error lines, the token it came on; the details on hover. Here the hub's station
+    is online and a second one is refused until multi-station."""
     import copy
     import json as _json
     from sizeup.cloud.stationview import StationView
@@ -225,13 +230,14 @@ def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site
 
 
 def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_token_is_loud(site):
-    """The trap: the hub's station (the slot) was renamed with Set id, so its config's [station] id (st-hq) is a former
-    id, and an admin enrolled a token under another id. The shared row shows the config's id as a red chip, the form
-    starts with the slot's id and warns before a token for another id is made, the refused token's row has an alarm
-    line (why, both ids, how many, the fix), and revoking it from its row leaves the slot as it was."""
+    """The trap: the hub's station (the slot) was once renamed, so its config's [station] id (st-hq) is a former id,
+    and an admin enrolled a token under another id. The slot's row shows the config's id as a red chip, the form warns
+    before a token for another id is made, the refused token's row has an alarm line (why, both ids, how many, the fix),
+    and revoking it from its row leaves the slot as it was."""
     reg = site.reg
-    reg.set_shared_id("st-slot", confirm=True)
+    old_rename(reg, "st-hq", "st-slot")
     assert reg.aliases() == ["st-hq"]
+    reg.add("st-slot")
     reg.add("st-wrong", "Station A display")
     now = reg.clock()
     rows = {
@@ -246,9 +252,9 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
         pg.goto(site.base + "/cad#settings/station/stations")
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
-        shared = card.locator("tr", has_text="Shared token")
-        assert shared.locator("td.mono").first.inner_text().startswith("st-slot")
-        chip = shared.locator(".st-cfg")
+        slot_row = card.locator("tr", has_text="Station A display").first
+        assert "was st-hq" in slot_row.inner_text()
+        chip = slot_row.locator(".st-cfg")
         assert chip.inner_text() == "st-hq" and "hl-bad" in chip.get_attribute("class")
         assert "enrol st-slot and set [station] id = st-slot" in chip.get_attribute("title")
         wrong = card.locator("tr", has_text="st-wrong").first
@@ -260,7 +266,7 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
         assert "Enrol st-slot and set [station] id = st-slot on the station" in text
         assert not card.get_by_text("Id mismatch", exact=True).count()         # (said on its row instead)
         idin = card.locator("label", has_text="Id").locator("input")
-        assert idin.input_value() == "st-slot"                                  # prefilled: the slot's id
+        assert idin.input_value() == ""                                         # the slot is added: nothing to prefill
         assert not card.locator(".st-warn").is_visible()
         idin.fill("st-hq")
         warn = card.locator(".st-warn")
@@ -274,41 +280,50 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
         pg.wait_for_timeout(300)
         assert reg.row("st-hq") is None                                         # nothing made
         idin.fill("")
-        shared.get_by_role("button", name="Actions: shared token").click()
-        pg.get_by_role("menuitem", name="Add its token").click()
-        assert idin.input_value() == "st-slot" and not warn.is_visible()
         # the stray token revoked from its row: nothing of the slot changes
         wrong.get_by_role("button", name="Actions: st-wrong").click()
         pg.get_by_role("menuitem", name="Revoke").click()
         pg.get_by_role("alertdialog").get_by_role("button", name="Revoke").click()
         card.locator("tr", has_text="st-wrong").locator("td", has_text="revoked").wait_for()
         assert reg.row("st-wrong")["revoked"] is not None
-        assert reg.legacy_id() == "st-slot" and reg.aliases() == ["st-hq"] and reg.renames() == {"st-hq": "st-slot"}
-        slot = reg.resolve(reg.add("st-slot"))
-        assert reg.claim(slot, "st-hq") == "st-slot" and reg.primary(slot) == "st-slot"
+        assert reg.primary_id() == "st-slot" and reg.aliases() == ["st-hq"] and set(reg.moves()) == {"st-hq"}
+        slot = reg.resolve(reg.rotate("st-slot"))
+        assert reg.claim(slot, "st-hq") == "st-slot" and reg.record_primary() == "st-slot"
         assert pg.errors == []
     finally:
         browser.close()
         pw.stop()
 
 
-def test_the_shared_tokens_station_refused_gets_its_alarm_line(site):
-    """The shared token's station (no own token yet) refused for its id: the line goes under the shared row."""
-    site.reg.refused("st-hq", "id_mismatch", "st-old")
-    site.reg.refused("st-hq", "id_mismatch", "st-old")
+def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
+    """Every row has the same actions; the hub's station's say what happens to what the hub takes."""
+    reg = site.reg
+    reg.add("st-hq", "Headquarters")
+    reg.add("st-north", "North")
     pw, browser, pg = browser_page(site, CASEY)
     try:
         pg.goto(site.base + "/cad#settings/station/stations")
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
-        alarm = card.locator("tr.st-refused")
-        assert alarm.count() == 1
-        text = alarm.inner_text()
-        assert "Refused: id mismatch (station says st-old, token is st-hq) · 2 since" in text
-        assert "Set [station] id = st-hq on the station" in text
-        # right under the shared token's row
-        assert pg.evaluate("() => document.querySelector('#s-station-stations tr.st-refused')"
-                           ".previousElementSibling.textContent.includes('Shared token')")
+        dlg = pg.get_by_role("alertdialog")
+        for sid, says in (("st-hq", "It is the hub's station: nothing reaches the hub until it has a new token"),
+                          ("st-north", "")):
+            card.get_by_role("button", name=f"Actions: {sid}").click()
+            assert [i.inner_text() for i in pg.get_by_role("menuitem").all()] == ["Rename", "Rotate", "Revoke"]
+            pg.get_by_role("menuitem", name="Revoke").click()
+            text = dlg.inner_text()
+            assert f"Revoke {sid}? Refused from its next request." in text and says in text
+            assert "only station" not in text
+            dlg.get_by_role("button", name="Cancel").click()
+        reg.revoke("st-hq")
+        pg.reload()
+        card.wait_for()
+        card.get_by_role("button", name="Actions: st-hq").click()
+        pg.get_by_role("menuitem", name="Delete").click()
+        assert "The hub then takes another station." in dlg.inner_text()
+        dlg.get_by_role("button", name="Delete").click()
+        card.get_by_text("st-hq deleted").wait_for()
+        assert reg.row("st-hq") is None and reg.primary_id() == "st-north"
         assert pg.errors == []
     finally:
         browser.close()

@@ -224,7 +224,7 @@ class Config:
     cloud_role: str = ""
     adapter_env: tuple = ()           # [adapter] env (#301): the adapter's credential names, never in a child's environment
     cloud_hub_url: str = ""           # station: the hub's https base URL
-    cloud_token: str = ""             # both: the station's bearer token (env SIZEUP_STATION_TOKEN wins)
+    cloud_token: str = ""             # station: its bearer token (env SIZEUP_STATION_TOKEN wins); "" on the hub
     cloud_access_id: str = ""         # station: Cloudflare Access service token (env SIZEUP_ACCESS_CLIENT_ID / _SECRET)
     cloud_access_secret: str = ""
     cloud_outbox: str = ""            # station: the durable outbox (SQLite); "" = outbox.sqlite next to cloud_state
@@ -242,11 +242,8 @@ class Config:
     cloud_access_team: str = ""       # "yoda.cloudflareaccess.com" (env SIZEUP_ACCESS_TEAM)
     cloud_access_aud: str = ""        # the Access application's AUD tag (env SIZEUP_ACCESS_AUD)
     # hub: the read-only bearer for GET /api/station/status (the deploy check, sizeup/cloud/health.py);
-    # env SIZEUP_STATUS_TOKEN; "" = derived from the station token (health.status_token)
+    # env SIZEUP_STATUS_TOKEN; "" = none (each station's own status token works without it)
     cloud_status_token: str = ""
-    # hub: the station id the shared token (SIZEUP_STATION_TOKEN) is (sizeup/cloud/stations.py); "" = the first id it
-    # posts as, kept in hub.sqlite. It is refused for any other id, so a new station can't use it
-    cloud_legacy_station_id: str = ""
     # [mobile] (sizeup/api/v1, docs/mobile-api.md "Sharing the production hub", #619): the hub's own, never a station's.
     # Off unless the section says `enabled = true`: /api/v1 then answers 404 beside its meta.
     mobile_enabled: bool = False
@@ -266,7 +263,7 @@ class Config:
     prealert_enabled: bool = False
     prealert_server: str = "https://ntfy.sh"
     # The topics are NOT in the repo: unset = that feed is off (Health: "not configured") until an admin sets them in
-    # Settings > System > Push notifications. Env (SIZEUP_PREALERT_RING_TOPIC / _STATUS_TOPIC) overrides Settings,
+    # Settings > Platform > Alerts > Pushes. Env (SIZEUP_PREALERT_RING_TOPIC / _STATUS_TOPIC) overrides Settings,
     # which overrides [prealert] ring_topic / status_topic. sizeup never publishes to them (notify.py protected()).
     prealert_ring_topic: str = ""
     prealert_status_topic: str = ""
@@ -292,7 +289,7 @@ class Config:
     alerts_intel_topic: str = ""
     alerts_intel_topic_source: str = ""
     alerts_ntfy_topic_source: str = ""     # where each came from: "env" (the hub: SSM) | "config" | "" (unset)
-    alerts_status_topic_source: str = ""   # (Settings > System > Push notifications shows it; Settings win over both)
+    alerts_status_topic_source: str = ""   # (Settings > Platform > Alerts > Pushes shows it; Settings win over both)
     alerts_ntfy_server_source: str = "default"
     alerts_ntfy_server: str = "https://ntfy.sh"
     alerts_config_note: str = ""          # an [alerts] value not used as given (logged by the app at start)
@@ -353,7 +350,7 @@ class Config:
     roads_dvr_always: tuple[str, ...] = ()
     roads_dvr_dir: str = ""
     # #322: on shared storage (EFS at dvr_dir) the response area's cameras around the clock and a 12 h window; "auto":
-    # the mount says. Which cameras: the camera wall's area (Settings > System: our fire districts plus its margin_m,
+    # the mount says. Which cameras: the camera wall's area (Settings > App > Console > General > Camera wall: our fire districts plus its margin_m,
     # its include / exclude) and dvr_extra_m beyond that margin; dvr_area: a polygon instead (an override, rarely)
     roads_dvr_shared: str = "auto"                     # auto | on | off
     roads_dvr_area: tuple | None = None                # None: the camera wall's area; () none; a ring of (lon, lat)
@@ -563,13 +560,14 @@ def _cloud(data: dict) -> dict:
                                                 "outbox", "outbox_max_mb", "public_url", "offline_after_s", "audio_max_mb",
                                                 "access_team", "access_aud", "keychain_prefix", "keychain_token",
                                                 "keychain_access_id", "keychain_access_secret", "status_token",
-                                                "legacy_station_id"})
+                                                "legacy_station_id"})   # (no longer read; an old file's is ignored)
     if not cl:
         return {}                      # all-in-one: no environment variable changes anything here
     role = str(cl.get("role", ""))
     if role not in ("", "hub", "station"):
         raise ConfigError('cloud.role: "hub" or "station" (or leave it out: all-in-one)')
-    token = _env("SIZEUP_STATION_TOKEN", str(cl.get("token", "")))
+    # (the hub reads no station token: each station has its own, sizeup/cloud/stations.py)
+    token = "" if role == "hub" else _env("SIZEUP_STATION_TOKEN", str(cl.get("token", "")))
     hub_url = _env("SIZEUP_HUB_URL", str(cl.get("hub_url", ""))).rstrip("/")
     if role == "station" or (role == "" and hub_url):
         why = hub_url_problem(hub_url)
@@ -582,9 +580,6 @@ def _cloud(data: dict) -> dict:
     status_token = _env("SIZEUP_STATUS_TOKEN", str(cl.get("status_token", "")))
     if status_token and (len(status_token) < 16 or status_token == token):
         raise ConfigError("cloud.status_token / SIZEUP_STATUS_TOKEN: at least 16 characters, not the station token")
-    legacy_id = str(cl.get("legacy_station_id", "")).strip()
-    if len(legacy_id) > 64 or not legacy_id.isprintable():
-        raise ConfigError('cloud.legacy_station_id: the station\'s [station] id (e.g. "st-north"), at most 64 characters')
     team_raw = _env("SIZEUP_ACCESS_TEAM", str(cl.get("access_team", "")))
     team = team_host(team_raw)
     if team_raw and not team:
@@ -607,7 +602,7 @@ def _cloud(data: dict) -> dict:
                 cloud_audio_max_mb=nums["audio_max_mb"],
                 cloud_public_url=_env("SIZEUP_PUBLIC_URL", str(cl.get("public_url", ""))).rstrip("/"),
                 cloud_access_team=team, cloud_access_aud=aud, cloud_status_token=status_token,
-                cloud_legacy_station_id=legacy_id, **_keychain(cl))
+                **_keychain(cl))
 
 
 MOBILE_REQUESTS_RANGE = (1, 64)       # [mobile] max_requests
@@ -847,7 +842,7 @@ def _prealert(data: dict) -> dict:
     given = [t for t in topics.values() if t]
     if not all(re.fullmatch(r"[-_A-Za-z0-9]{1,64}", t) for t in given) or len({t.lower() for t in given}) != len(given):
         raise ConfigError("prealert.ring_topic / status_topic: two different ntfy topics (letters, digits, - and _), "
-                          "or empty (set them in Settings > System > Push notifications)")
+                          "or empty (set them in Settings > Platform > Alerts > Pushes)")
     try:
         expire, every = float(pa.get("expire_min", 5)), float(pa.get("heartbeat_every_min", HEARTBEAT_EVERY_MIN))
         stale = float(pa["heartbeat_stale_min"]) if "heartbeat_stale_min" in pa else heartbeat_stale_min(every)
@@ -1238,7 +1233,7 @@ def _roads(data: dict) -> dict:
 
 def _dvr_area(raw) -> tuple:
     """[roads] dvr_area: [west, south, east, north], or a polygon [[lon, lat], ...] (3 to 200 points), or [] for none;
-    not given: None (the camera wall's area, Settings > System, governs it). A ring of (lon, lat)."""
+    not given: None (the camera wall's area, Settings > App > Console > General > Camera wall, governs it). A ring of (lon, lat)."""
     if raw is None:
         return None
     bad = ConfigError("roads.dvr_area: [west, south, east, north] or [[lon, lat], ...] (3 to 200 points) in our "

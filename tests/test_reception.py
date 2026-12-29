@@ -545,7 +545,7 @@ def test_switching_the_lent_dongle_in_settings_ends_the_test_and_restores_its_jo
         assert app.assign["air"] == "HPN Tower" and app.set_by["air"] == "person" and app.reception.active is None, picked
         assert rt.recorder.source_on(0) is None and rt.probe is None and app.assign["v4"] == "FG1"
         h = app.reception.history[0]
-        assert (h["status"], h["why"], h["restored"]) == ("stopped", "SDR air was switched in Settings > Radios",
+        assert (h["status"], h["why"], h["restored"]) == ("stopped", "SDR air was switched in Settings > Platform > Stations > Receivers",
                                                           "HPN Tower restored")
         assert json.loads((claims.DIR / "air.json").read_text())["mode"] == "HPN Tower"
     # the test's system can't be given another dongle meanwhile (its calls are the test's), nor the lent dongle to ADS-B
@@ -747,6 +747,24 @@ def test_sizeup_stopping_ends_the_test_and_restores_the_job_before_it_exits(tmp_
         assert [h["status"] for h in again.reception_state()["history"]] == ["interrupted"]      # nothing more to end
     finally:
         again.stop()
+
+
+def test_a_tick_that_gets_in_during_the_stop_still_says_interrupted(tmp_path, monkeypatch):
+    """The once-a-second look sees the stop's cancel before the stop has the lock: not "stopped", as if by a person."""
+    app, clock = make_app(tmp_path, monkeypatch), Clock()
+    rt = running(app, clock)
+    assert start(app, "air", pause="HPN Tower", keep_min=10) is None
+    feed(rt, clock, 769.90625, [40] * 30 + [0] * 30, lock_lines())
+    rx = app.reception
+
+    class TickFirst:                                           # the stop's kill of a running sweep: after the cancel, before the lock
+        def kill(self):
+            rx.tick()
+    rx._sweep_proc = TickFirst()
+    app.stop()
+    h = json.loads(rx.history_file.read_text())
+    assert len(h) == 1 and (h[0]["status"], h[0]["restored"], h[0]["restored_ok"]) == ("interrupted", "HPN Tower restored", True)
+    assert h[0]["why"] == "sizeup stopped during the test (an update or a restart)"
 
 
 def test_after_a_crash_the_next_start_gives_the_dongle_its_job_back(tmp_path, monkeypatch):
@@ -1349,7 +1367,7 @@ def test_on_the_hub_only_an_admin_sees_or_runs_a_reception_test(keys, access_hub
     h = access_hub
     people(h.app.cad)
     as_ = lambda email: {"Cf-Access-Jwt-Assertion": jwt(keys[0], email=email)}  # noqa: E731
-    st = station_status()
+    st = station_status(id="t")
     st["reception"] = RX_REPORT
     assert call(h.url + "/api/station/state", "POST", {"at": 1, "status": st})[0] == 200
     for who in (JORDAN, VAL, DEE):
@@ -1400,7 +1418,7 @@ def test_the_hub_logs_refused_attempts_and_how_each_test_ended(keys, access_hub)
     h.app._reception_who("aaaaaaaaaaaa", CASEY)                # (the made-up report's tests below were his too)
     h.app._reception_who("bbbbbbbbbbbb", CASEY)
     # the station's report: a test that ended is a row of who started it, once, with what became of the dongle
-    st = station_status()
+    st = station_status(id="t")
     st["reception"] = RX_REPORT
     for _ in range(3):
         assert call(h.url + "/api/station/state", "POST", {"at": 1, "status": st})[0] == 200
@@ -1408,11 +1426,11 @@ def test_the_hub_logs_refused_attempts_and_how_each_test_ended(keys, access_hub)
     # ... a Stop from here answers before the dongle is back: its outcome arrives the same way, late or not restored
     late = json.loads(json.dumps(RX_REPORT))
     late["history"].insert(0, dict(late["history"][0], id="bbbbbbbbbbbb", status="stopped", restored_ok=False,
-                                   why="SDR 104 was switched in Settings > Radios",
+                                   why="SDR 104 was switched in Settings > Platform > Stations > Receivers",
                                    restored="HPN Tower NOT restored yet (in use by shortfinal (AM 118.575)): retrying"))
     st["reception"] = late
     assert call(h.url + "/api/station/state", "POST", {"at": 2, "status": st})[0] == 200
-    assert activity(h)[3] == (CASEY, "action", "Reception test stopped (SDR 104 was switched in Settings > Radios): MRRS 770 "
+    assert activity(h)[3] == (CASEY, "action", "Reception test stopped (SDR 104 was switched in Settings > Platform > Stations > Receivers): MRRS 770 "
                               "on SDR 104 · marginal · HPN Tower NOT restored yet (in use by shortfinal (AM 118.575)): "
                               "retrying", 0)
     late["history"][0].update(restored="HPN Tower restored (after 3 tries)", restored_ok=True)
@@ -1423,7 +1441,7 @@ def test_the_hub_logs_refused_attempts_and_how_each_test_ended(keys, access_hub)
 
 def test_the_hub_alerts_when_a_paused_job_is_not_given_back(keys, access_hub):  # noqa: F811
     h = access_hub
-    st = station_status()
+    st = station_status(id="t")
     st["health"]["reception"] = {"job": "HPN Tower", "sdr": "104", "since": 1.0, "push": True,
                                  "text": "HPN Tower on SDR 104 was not restored after the reception test (in use by "
                                          "shortfinal (AM 118.575)); retrying"}

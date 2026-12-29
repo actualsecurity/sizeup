@@ -125,7 +125,7 @@ roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone
 | Attachments | `/api/cad/incident/<id>/attachments`, `/attachments/<id>/{index.m3u8,<n>.ts,audio.wav,download}`, `export.zip` | read, audited / admin delete | resources |
 | Settings / admin | `/api/cad/settings`, `/settings/<section>` (about 30 sections), `/whoami`, `/activity`, `/notify`, `/health`, `/perf`, `/datasources`, `/logs`, `/stt/*`, `/intel`, `/adapter-password`, CSV exports | admin mostly | **UI-panel shaped** |
 | Station radio control | `POST /api/{talkgroup,talkgroup-group,mode,adsb-receiver,reception,retranscribe,airband-ab,sources/reset}` | admin | actions |
-| Station link | `/api/station/{events,state,jobs,jobs/<id>,aircraft,vessels,logs,hello,status}` | **Bearer** shared token (`hub.py:36, 427`), Access exempt (`server.py:483`) | machine protocol: epoch + seq, long poll |
+| Station link | `/api/station/{events,state,jobs,jobs/<id>,aircraft,vessels,logs,hello,status}` | **Bearer** the station's own token (`cloud/stations.py`), Access exempt (`server.py:483`) | machine protocol: epoch + seq, long poll |
 | Health | `GET /healthz` | none | tiny JSON |
 
 No route returns HTML fragments. Everything is JSON, WAV, HLS or files.
@@ -1342,11 +1342,13 @@ airband (not every key-up there is posted), for a key-up over 30 s before the la
 (its recording comes with `from_s`). It rests on the recording being named as soon as its row is written (#1514).
 
 **Counted** (`sizeup/api/v1/holdstats.py`), to see on real traffic whether a channel is held for nothing, whether or not
-the app reads the lines: once per transmission however many listen, the hub log gets at most one line per 15 minutes,
-`api v1: listen holds, ...`, per system: streams first sent and how many had a hold; how the holds ended (the best of
-the listens'; "recording named" is the line, the phone's fetch comes on top) with the median, 95 % and longest seconds
-from the later one's key-up; and recordings that came after time ran out. No radio IDs, names or refs. It counts only
-while somebody listens, and a restart starts over.
+the app reads the lines: once per transmission however many listen, the hub log gets, while somebody listens on, at most
+one line per 15 minutes, `api v1: listen holds, ...`, per system: streams first sent and how many had a hold; how the
+holds ended (the best of the listens'; "recording named" is the line, the phone's fetch comes on top) with the median,
+95 % and longest seconds from the later one's key-up; and recordings that came after time ran out. No radio IDs, names
+or refs. When nobody listens any more, what has been counted is written about 90 s later, however short the time; a
+deploy writes it as the hub drains. A restart for any other reason loses what was not yet written, and the totals start
+over.
 
 #### Cost and limits
 
@@ -1570,7 +1572,7 @@ other value is 404, and the app can use `lat` and `lon`.
 - **Address notes** are the website's own (Search > Notes, the call card), not the pre-plan points: an app note has a
   category, a priority and up to 500 characters, is filed like a point (`site`, `choice`; filed by its spot, it is
   matched by distance and labelled with its coordinates) and is on open calls there at once. Review and end dates are set
-  on the website; the app is told them. A category kept to some roles (Settings > System > Address notes) is, for anyone
+  on the website; the app is told them. A category kept to some roles (Settings > App > Console > General > Site notes) is, for anyone
   else, neither listed, offered nor changeable. A person adds at most 200 a day and a building holds 200 from the app.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
   outside v1's request slots and the store's lock: up to four at once, one a person; then checked and stored one at a
@@ -2138,7 +2140,7 @@ documents → cameras. Settings and admin are **never** in v1: admins use the we
 | Offline / queued actions (DEFERRED: writes are out of scope, see Scope) | The app queues writes with the key and its own `at`. On replay the server orders by receive time, records `client_at` in the chronology, and refuses actions that no longer make sense (incident closed, unit moved on) with 409 + the current object. The app shows "not applied: …". A dispatch is never auto-merged |
 | Clock skew | `server_time` in `meta` and every SSE event; the app computes its offset. A `client_at` more than 5 min in the future is clamped and flagged |
 | Concurrency (DEFERRED: writes are out of scope, see Scope) | `If-Match: <rev>` on incident edits (notes are append-only and need none); 412 with the current object. Needs a per-incident `rev` (today only the global `store.rev`) |
-| Machine API keys | Not end-user tokens. Service token + bearer + scopes, one key per consumer in SSM, listed on Settings > System with last use, rotated by script. One token per station |
+| Machine API keys | Not end-user tokens. Service token + bearer + scopes, one key per consumer in SSM, listed in Settings with last use, rotated by script. One token per station |
 | Audit | `activity.py` gains `device_id`, `app_version` and `via` (web, ios, android). Every v1 write goes through `CadApi.did` as today |
 | Observability | `perf.py` path families gain a client dimension `(via, app_version)`. Health tile: active devices, versions in the wild, push success and failure (SNS delivery logs), stream count |
 | Backward compatibility | v1 additive only; `min_app` forces upgrades; the last two app releases keep working. App store review and rollout take 1-7 days and users update late |
@@ -2868,6 +2870,15 @@ route for that: a phone that has left with no en route from anyone is `left`, is
 makes it `in_rig`. (The hub finds `in_rig` by itself only after an en route from the radio, the county or the console,
 so the app never writes Responding on a finding of the hub's own.)
 
+With `rig_follow`, that word confirms the rig only on the call of the person's **newest** standing answer that names it
+(cards joined into one call count as that call), and only while the phone is in the rig for that call (#1584). Somebody
+who answers one call "to the station", picks a rig and, before it leaves, answers another "with the rig" takes it to the
+second: what the app put on the first is not confirmed by their word, and moves as it does before anybody is in the rig.
+A second pick "to the station" moves nothing, so the rig stays Dispatched on the first, unconfirmed. Another person's
+answer never moves it, and their own newest answer is what their word goes by. Where the newer answer was not put on
+(`not_put`, other than `no_location`) and the phone is still in the rig for the first call, their word counts for the
+first again.
+
 **Allowed or taken away during a call.**
 
 - **Allowed:** a picked rig whose pick still stands starts to wait, and goes on when fixes from after the yes show the
@@ -2900,7 +2911,8 @@ dispatch, keys no transmitter and raises no push.
   radio, the county or a person has given it since.
 - **Not from the past.** Only for an answer tapped at most **2 minutes** before the hub got it (`age_s`), on a call that
   is pending or active. A queued page, a closed or dismissed call, and a card that was merged away get nothing
-  (`too_late`, `call_over`). An automatic answer (`auto`) puts nothing on. An answer from the lock screen is by hand and
+  (`too_late`, `call_over`; for a queued page `not_put` without a `why`: it isn't over). An automatic answer (`auto`)
+  puts nothing on. An answer from the lock screen is by hand and
   does.
 - **Not moved.** A unit on another open call stays there (`busy`); this call's chronology says the person answered and
   the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule

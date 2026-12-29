@@ -523,7 +523,7 @@ class StationLink:
     def adopt(self, sid) -> None:
         """The id the hub took this station's post as ("station" in its state answer): this station's id from now on,
         in its events, status, logs and metrics. Memory only, never written to the config: the hub keeps taking a
-        renamed station's former id from the shared token (sizeup/cloud/stations.py aliases), so a restart, or an
+        renamed station's former id from its token (sizeup/cloud/stations.py aliases), so a restart, or an
         older release after a switch back, that starts with the config's id still works, and is told again."""
         if not isinstance(sid, str) or not sid or len(sid) > 64 or not sid.isprintable() or sid == self.station_id:
             return

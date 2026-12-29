@@ -15,7 +15,7 @@ from sizeup.cloud.stations import FailLimit
 from tests import contracts as c
 
 ROOT = Path(__file__).resolve().parent.parent
-KINDS = ("sz1", "shared", "status", "sw1")
+KINDS = ("sz1", "status", "sw1")
 TABLE = c.routes()
 ROWS = TABLE["routes"]
 REASONS = c.load("station-error")["properties"]["reason"]["x-known"]
@@ -125,10 +125,9 @@ def test_a_stations_token_opens_the_workers_routes_only_while_its_whisper_is_in_
     live.hub.app.hub.workers.set_pool(stations={c.STATION: False})
     for row in ROWS:
         if row["path"].startswith("/api/station/stt/"):
-            for kind in ("sz1", "shared"):
-                code, body = ask(live, row["method"], row, kind)
-                assert code == 403 and body["reason"] == "stations_off", (row_id(row), kind, code, body)
-                assert c.errors("station-error", body) == [] and body["reason"] in REASONS
+            code, body = ask(live, row["method"], row, "sz1")
+            assert code == 403 and body["reason"] == "stations_off", (row_id(row), code, body)
+            assert c.errors("station-error", body) == [] and body["reason"] in REASONS
     live.hub.app.hub.workers.set_pool(stations={c.STATION: True})
     for row in ROWS:
         if "/infer/" in row["path"]:

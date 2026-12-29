@@ -33,9 +33,9 @@ new key, or a new schema, behind a capability string.
 | schema | status | version | what |
 |---|---|---|---|
 | `station-state` | as built | 4 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
-| `station-state-answer` | as built | 1 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station` |
-| `station-hello-answer` | as built | 1 | the hub's 200 answer to `GET /api/station/hello` |
-| `station-error` | as built | 2 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |
+| `station-state-answer` | as built | 2 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station` |
+| `station-hello-answer` | as built | 2 | the hub's 200 answer to `GET /api/station/hello` |
+| `station-error` | as built | 3 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |
 | `stt-worker-hello` | as built | 1 | the body of `POST /api/station/stt/hello` (a pool worker connects) |
 | `stt-worker-hello-answer` | as built | 1 | the hub's 200 answer: `ok`, `worker`, `poll_s`, `pool_on`, `classes`, `worker_update` to a worker that sent `self_update`, and `config` (its settings from the hub, #968) to one that sent `config` and hasn't applied them |
 | `stt-worker-state` | as built | 1 | the body of `POST /api/station/stt/state` (a pool worker's heartbeat; a GPU worker's `config`: the rev of the hub's settings it applied, each key's state) |
@@ -612,7 +612,7 @@ that these files hold them as meant:
 
 | was | decision | where it is held |
 |---|---|---|
-| C29 | The route is opened by a station's own `sz1` token only. The hub's older shared station token does not open it: a station still on it runs in `urgent-mode write` until it has its own token | `routes.json` `designed`; `capture-urgent-request` |
+| C29 | The route is opened by a station's own `sz1` token only | `routes.json` `designed`; `capture-urgent-request` |
 | C18 | An alarm key in the hub's dedupe store has one of four states, `raised` over `suppressed` over `stale` over `seen`. `raised`, `suppressed` (the admin's settings say no alarm: final) and `stale` answer an urgent item `duplicate`; `seen` (the events lane met the key and raised nothing) does not: the item is judged on its own age. A `stale` entry keeps `stale_src`, and only a boot-sourced one stops a later event. A restore puts back the whole state as of its point. Every cutoff on an emergency is `max_age_s` x 1.1 | `Hub`; scenarios "stepped back 40 min", "carries the alarm_key and no emergency", "older than the age limit", "1 h fast", "before its upgrade to raised" |
 | C20 | A live P25 alarm and its call are matched on the station, by capture's ingest (system + talkgroup + unit, the grant inside the call's span +-10 s; the boot clock only after a wall step of over 5 s), and carried as the call's `alarm_key`: the hub compares no clocks. The key is made from the grant's own time | `match_call`, `WallSteps`, `p25_key`; scenarios "60 s ahead" |
 | C19 | The same radio pressing again, from this station or another, joins its open alarm (not cleared, acknowledged or not) raised under `REPEAT_S` before: one alarm, one push. P25 flags go through the press window on the hub's receive time: armed only by a flag that raised or joined an alarm, joining only an open one under 600 s, ended by an All clear. A call that started before the clear (placed past `U` by a boot age of one boot, or by skew samples of the call's own boot that bracket its start with no `wall_steps` change since, the newest under 60 s old) attaches to the cleared alarm with no push; when unsure (every station today) it alarms with the label, which lasts 10 min from the radio's last flag before the clear | `Hub`; scenarios "a disregard call from before the All clear", "inside U", "pressing again", "two stations hear one press", "acknowledged at 4 s", "300 s later", "ending 35, 28, 21, 14, 7, 1 min ago", "notices are off", "15 min behind" |

@@ -12,6 +12,7 @@ Each reader returns Alerts for rows of the last LOOK_S, so a later change or end
 `ended` says its title and body are now the closing words."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -36,6 +37,7 @@ from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING,
 from sizeup.cad.store import TZ
 from sizeup.context_bundle import alert_aircraft, ended as ended_as
 from sizeup.incoming import words as page_words
+from sizeup.logerr import kind as errkind
 
 STREETS_WAIT_S = 0.2                    # a look that waited longer for the street lists says so in the log
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
@@ -182,6 +184,8 @@ def _first_seen_late(cad, r: dict, now: float) -> bool | None:
     written after the incident is, so the feed's own time is read too. None: not known yet."""
     if r["old"]:
         return True
+    if r["source"] == PAGE_SOURCE:                               # a page from while the station was cut off (#1594)
+        return now - r["created_at"] > MATCH_WINDOW_S and cad.store.made_late(r)
     if r["source"] != FEED_SOURCE:
         return False
     parts = str(r["source_ref"] or "").split(":", 2)
@@ -211,6 +215,31 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
     # not while a county event is being applied: the call is made and its page put inside it in one step
     with cad.sources._lock:
         return _dispatches(cad, now, since)
+
+
+# (#1585) a new page card's alert waits this long at most for its second reading, and one composed this soon after its
+# card (held, or a restart in between) still lives its whole TTL from then
+HOLD_S = 20.0
+HELD_TTL_S = 60.0
+_WAIT_SAID: set[str] = set()
+
+
+def _waits(cad, r: dict, now: float) -> bool:
+    """This page card's alert waits (the card itself shows at once): unconfirmed, its second reading still coming, and
+    an open county call it may turn out to be. Any trouble: it alerts now, and the trouble is logged once. A card a
+    person dismisses while it waits sends no alert at all: they have said it is no call."""
+    try:
+        owed = getattr(cad, "second_owed", None)
+        return bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
+                    and 0 <= now - float(r["created_at"]) < HOLD_S and owed(r["source_ref"])
+                    and cad.sources.may_be_a_county_call(cad.store.incident(r["id"])))
+    except Exception as e:  # noqa: BLE001 - never a reason to keep an alert back
+        said = errkind(e)
+        if said not in _WAIT_SAID:                  # once: a hold that stopped working is seen
+            _WAIT_SAID.add(said)
+            with contextlib.suppress(Exception):
+                cad.log(f"push: the wait for a second reading: {said}")
+        return False
 
 
 def _dispatches(cad, now: float, since: float) -> list[Alert]:
@@ -253,6 +282,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         late = False if upgraded else _first_seen_late(cad, r, now)
         if late is None:
             continue
+        if not paged and not now_is and _waits(cad, r, now):
+            continue
         where = address_of(r)
         if r["source"] == PAGE_SOURCE and not r["geo_label"]:
             where = f"{where} (unconfirmed)" if where else NO_ADDRESS
@@ -267,7 +298,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             title, where = word, " · ".join(x for x in (title, where) if x)
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
                          quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded,
-                         told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
+                         first_until=born + HELD_TTL_S if r["source"] == PAGE_SOURCE and not upgraded
+                         and 0 <= now - born <= HELD_TTL_S else 0.0, told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
     return out
 
 

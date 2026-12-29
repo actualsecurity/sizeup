@@ -428,8 +428,8 @@ def test_the_warning_is_a_health_hint_and_muted_it_is_not_shown(tmp_path):
         app = hub.app
         now = time.time()
         t = now - 3 * 3600
-        put(app.metric_store, "FG1", stepped(t, 5.0, 9.2, end=now))
-        put(app.metric_store, "FG1", [ev("FG1", t, "sdr", "SDR 00000102 -> 00000105")])
+        put(app.metric_store, "FG1", stepped(t, 5.0, 9.2, end=now), station="t")                # (the hub's station)
+        put(app.metric_store, "FG1", [ev("FG1", t, "sdr", "SDR 00000102 -> 00000105")], station="t")
         app.metric_insight.turn(now)
         hints = [h for h in app.health.model()["hints"] if h.get("kind") == "metrics_shift"]
         assert len(hints) == 1 and hints[0]["channel"] == "FG1" and "(SDR change)" in hints[0]["text"]

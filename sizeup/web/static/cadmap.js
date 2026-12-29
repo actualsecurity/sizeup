@@ -46,7 +46,7 @@
 // wins at once. tick() moves it and turns it (position and --rot only) at most every EST_MS, while it is moving and the
 // tab is shown; held, or home, it asks for no frames.
 //
-// Decluttered by zoom (#376; the zooms: state.map.display, Settings > System > Map display, mapview.py DISPLAY_DEFAULTS):
+// Decluttered by zoom (#376; the zooms: state.map.display, Settings > App > Console > General > Map display, mapview.py DISPLAY_DEFAULTS):
 //
 //   idle (available, in quarters, returning)   below detail_zoom a dot; two or more idle at one firehouse: one count
 //                                              chip on top of its icon, "6" (#384: its tooltip lists them; the
@@ -674,7 +674,7 @@ window.CadMap = (() => {
       this.focus = focus || null;
       feedGlide(data && data.map);
       if (opt && opt.draw === false) return;
-      this.setBand();                  // the zooms may have changed (Settings > System > Map display)
+      this.setBand();                  // the zooms may have changed (Settings > App > Console > General > Map display)
       this.draw();
     }
 

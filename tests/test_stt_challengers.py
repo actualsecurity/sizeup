@@ -323,8 +323,8 @@ def test_a_model_served_live_runs_as_a_challenger_only_on_its_separate_try_insta
 def test_a_stations_identity_gets_403_on_a_challengers_watch(tmp_path):
     """POST /api/station/stt/jobs/<lease>/watch is a GPU worker's route only (#869: challengers never go to a station):
     a pooled station's whisper gets 403 gpu_only; a GPU worker reaches it (a lease that isn't its: live false)."""
-    from tests.test_cloud import HubRun, call, hub_cfg
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="st-a"))
+    from tests.test_cloud import HubRun, call, hub_cfg, token_for
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for("st-a")))
     try:
         tok = hub.app.hub.stations.add("st-b")
         hub.app.hub.workers.act({"action": "pool", "stations": {"st-b": True}})
