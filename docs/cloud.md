@@ -2546,7 +2546,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   "all units" (or "all others", "the remaining units", "the balance", "everybody else") are said to go back, return, be in
   service, clear, available or 10-8 by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
   a unit named, the radio log or the call's own channel ties it to the call (`grouprelease.py`; never the speaker, a unit
-  named or a kind of unit named; by itself only when those words end their sentence with nobody tasked or checked, else
+  named or a kind of unit named; an order to continue or come in keeps that unit, before or just after; by itself only when those words end their sentence with nobody tasked or checked, else
   asked; nothing for a question, a condition, a check of a place or people, or another command), one the feed gives an in-service time or
     has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
     all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid

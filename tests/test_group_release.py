@@ -73,7 +73,7 @@ AUTO = [
     "All others can go back in the service 1318.", "Everybody else can return.", "Everyone else can go back.",
     "Other units 10-8.", "Other units in service.", "All others back in service 1:28.", "Return all other units.",
     "Remaining units, you can return to quarters.", "The rest of the units can go back in service.",
-    "All remaining units are clear.", "All other units are available.", "All units back in service.",
+    "All other units are available.", "All units back in service.",
     "All the units can return 2036.", "All of the units can return 20:36.", "The balance back in service.",
     "The balance and everybody else can return.", "Alarm reset and holding, all units back in service.",
     "Alarm reset and holding all units back in service.",
@@ -105,6 +105,8 @@ KINDS = [
     "All other units back in service. Rescue to the scene.",
 ]
 ASK = KINDS + [
+    "All remaining units are clear.",
+    "All units are clear.",
     "I'm holding with 60, 63 and the Rescue. The balance back in service.",
     "Holding the engine for overhaul. All other units can return.",
     "Holding yourself in Engine 71. All others can go back in the service 1318.",
@@ -180,9 +182,18 @@ def test_words(outcome, text):
     (False, "Correction on the address, 14 Sample Road."),
     (False, "Disregard the page."),
     (False, "Engine 61, continue in."),
+    (True, "60 Control to Engine 58, disregard. All units continue in."),
+    (True, "Disregard the last, all units continue in."),
+    (True, "Disregard, all units continue in to the scene."),
+    (True, "Disregard, the alarm has reactivated, all units continue in."),
+    (True, "60 Control to Port Chester command, disregard, all units continue in."),
+    (True, "Engine 58, disregard that, units continue in."),
+    (True, "All units continue into the scene."),
+    (False, "Engine 71, disregard, all units continue in."),
+    (False, "All units continue to go back in service."),
 ])
 def test_what_takes_the_words_back(about_it, text):
-    assert taken_back(text) == about_it
+    assert taken_back(text, P) == about_it
 
 
 # -- a unit says it, 60 Control answers -------------------------------------------------------------------------------
@@ -681,3 +692,92 @@ def test_the_whole_call(rig, restarts):
     assert sorted(s["unit"] for s in steps(rig, iid, "status") if s["status"] == "AV") == ["E60", "E61", "E62", "E63"]
     undo(rig, iid, steps(rig, iid, "status", "E63")[-1])
     assert on_call(rig, iid) == ["E14", "E63", "E64"]
+
+
+# -- an order to come on ----------------------------------------------------------------------------------------------
+
+ORDERS = ["Have the rescue continue in.", "Rescue can proceed to the scene.", "Rescue continue in.",
+          "Engine 58 to 60 Control, have the ladder continue in.", "Have the aerial continue in.",
+          "FAST team, proceed in.", "Car 2 keep coming.", "70 continue in."]
+
+
+@pytest.mark.parametrize("control_says", [True, False])
+@pytest.mark.parametrize("when", [180, 204])                # before the words, and before 60 Control's repeat
+@pytest.mark.parametrize("words", ORDERS)
+def test_an_order_for_who_we_cannot_tell_is_asked(rig, words, when, control_says):
+    iid = call(rig)
+    say = (lambda n: ctl(rig, n, when, words)) if control_says else (lambda n: line(rig, n, when, words, rig_="E58"))
+    if when < 200:
+        say(1)
+    line(rig, 2, 200, ASKS, rig_="E58")
+    if when > 200:
+        say(3)
+    ctl(rig, 4, 208, BACK)
+    assert on_call(rig, iid) == sorted(UNITS)
+    p = release(rig, iid)
+    assert p is None or "R40" not in p["units"] or "rescue" not in words.lower()
+
+
+@pytest.mark.parametrize("words", ["All other units can go back in service. 61 continue in.",
+                                   "All other units can go back in service. Sixty one continue in.",
+                                   "All units can return. Engine 61 to the scene."])
+def test_the_unit_ordered_on_stays(rig, words):
+    iid = call(rig)
+    back(rig, 200, words=words, said=words)
+    assert on_call(rig, iid) == ["E58", "E61"]
+
+
+@pytest.mark.parametrize("words,stays", [("Rescue 40, continue in.", "R40"), ("61 continue in.", "E61"),
+                                         ("Hold Engine 60.", "E60"), ("Have the rescue continue in.", "R40")])
+def test_ordered_on_just_after_goes_back(rig, words, stays):
+    iid = call(rig)
+    back(rig, 200)
+    assert on_call(rig, iid) == ["E58"]
+    ctl(rig, 3, 230, words)
+    assert on_call(rig, iid) == sorted(["E58", stays])
+    back(rig, 300, n=4)
+    assert stays in on_call(rig, iid)
+
+
+def test_ordered_on_just_after_leaves_the_question(rig):
+    iid = call(rig)
+    unsure(rig, 200)
+    ctl(rig, 3, 230, "Rescue 40, continue in.")
+    assert release(rig, iid)["units"] == ["E60", "E61"]
+
+
+@pytest.mark.parametrize("words", ["Engine 58 continuing to ventilate.", "Engine 58 will continue overhauling.",
+                                   "Engine 58, the alarm is reset, we'll continue investigating."])
+def test_going_on_with_the_work_is_no_order(rig, words):
+    iid = call(rig)
+    line(rig, 1, 180, words, rig_="E58")
+    back(rig, 200, n=2)
+    assert on_call(rig, iid) == ["E58"]
+
+
+@pytest.mark.parametrize("gap,tied", [(False, True), (True, False)])
+def test_a_turns_link_ties_only_next_to_the_units_turn(rig, gap, tied):
+    iid = call(rig)
+    for turn, tid, unit, disp in ((0, "u", "E61", 0), (2 if gap else 1, "d", "", 1)):
+        rig.radio(f"307-{turn}-call_9-t{turn}", T0 + 200 + turn, "", unit=unit)
+        rig.cad.store.db.execute("UPDATE radio_traffic SET call_id = 'call_9', turn = ?, dispatcher = ? WHERE id = ?",
+                                 (turn, disp, f"307-{turn}-call_9-t{turn}"))
+    a, b = "307-0-call_9-t0", f"307-{2 if gap else 1}-call_9-t{2 if gap else 1}"
+    for tid, why in ((a, "unit"), (b, "dispatcher")):
+        rig.cad.store.db.execute("INSERT OR REPLACE INTO radio_links (traffic_id, incident_id, why, unit) VALUES "
+                                 "(?, ?, ?, 'E61')", (tid, iid, why))
+    assert (iid in rig.cad.auto.group._linked(b)) == tied
+
+
+def test_a_unit_from_a_folded_card_goes_back_on_the_kept_one(rig):
+    old = call(rig, on_scene="")
+    back(rig, 200)
+    rig.at(230)
+    rig.county(eid="B1", location="88 Invented Avenue", units=("E62",), kind="ALARM/COMM")
+    kept = rig.iid("B1")
+    rig.at(232)
+    rig.change_("B1", units=("E58", "E62"), aliases=("A1",))
+    assert rig.cad.store.incident(old)["status"] == "closed"
+    assert "E61" not in on_call(rig, kept)
+    line(rig, 3, 240, "Engine 61 responding.", rig_="E61")
+    assert "E61" in on_call(rig, kept)
