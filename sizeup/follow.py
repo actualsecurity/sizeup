@@ -762,7 +762,7 @@ class Follow:
             if on and int(on) not in self._family(pick["incident"]):
                 # their answer for the call the rig is on comes before a newer one to another call
                 mine = self._station_for(person, int(on), rig_id)
-                if mine:
+                if mine and (pick["to"] == "station" or mine["rig"]):    # (a later "to the scene": only a rig they named)
                     pick = mine
                 elif not pick["rig"]:
                     continue

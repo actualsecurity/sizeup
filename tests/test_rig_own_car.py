@@ -567,3 +567,15 @@ def test_the_yes_goes_with_the_tie(hub, to):
     retie(hub, DEE, "", PD)
     retie(hub, DEE, to, PD)
     assert rows(hub, "responder_own_sharing") == [] and hub.snap(PD)["rig_sharing"] == "unasked"
+
+
+@pytest.mark.parametrize("status", ["responding", "arrived"])
+def test_a_later_to_the_scene_elsewhere_does_not_put_the_rig_where_their_car_is(hub, status):
+    inc = empty(hub)
+    hub.say(inc, PD)                                        # "to the station", no rig named
+    county(hub, inc, E60)
+    hub.in_house(PD)
+    hub.say(other(hub), PD, to="scene", status=status)      # they go there in their own car
+    key_up(hub)                                             # somebody else takes the rig to the first
+    hub.leave(PD)
+    assert hub.place(E60) is None
