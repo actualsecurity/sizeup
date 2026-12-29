@@ -3044,13 +3044,18 @@ when it found what its newest report with `at` says; a report without `at` does 
   only if iOS gives a fix within 50 m that is clear about the firehouse.
 - iOS saying it is in or out of one of the watched circles. That happens at a crossing; nothing promises it while the
   phone stays put.
-- A wake (launch, an alert with `content-available`, a background refresh) sends only what had not got through. It takes
-  no look, so it confirms nothing. A background refresh is asked for only while something waits or a call's card is up.
-- iOS promises no periodic wake, and wakes nothing after a force-quit.
+- With sizeup-ios #122, also a time iOS runs the app anyway: an alert's background wake (`content-available`), a
+  background app refresh (asked for about hourly while automatic duty is on), a wake to send something waiting, an
+  alert's answer button, a cold launch by a Shortcut, location updates while sharing for a rig. At most once an hour,
+  and only from a fresh position within 50 m that by itself settles what is sent. An app without #122 sends from these
+  only what had not got through, so it confirms nothing.
+- None of it is promised. After a force-quit, or with Background App Refresh off, there is no wake; iOS may delay or
+  drop any of them; a refresh may come hours later or never. Whether iOS gives a position in a background wake is not
+  verified on a real phone.
 
-So somebody who stays and does not open the app drops after the limit, though they are still there.
-
-**Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
+So a quiet night can mean no word for more than 12 h from somebody still there, who then drops off. The hub sends no
+silent push today. One would be the only way to ask a still phone to speak (hub work, not built; iOS allows a few an
+hour at most).
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
 firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
@@ -3139,10 +3144,9 @@ stays, for a client built before this.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
   its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off. A new
   phone taking over the sharing ends an automatic duty until that phone reports a stay itself.
-- **Age and expiry.** A value expires 12 h after it was found. The phone confirms it only when the app comes to the
-  front or iOS reports a circle (10.3, "What makes a phone that stays put say anything"), so a working phone that stays put
-  can still expire. A phone that is dead or has no signal keeps
-  its last value, with its age, until then.
+- **Age and expiry.** A value expires 12 h after it was found. The phone confirms it when it can run, which iOS does
+  not promise (10.3, "What makes a phone that stays put say anything"), so a working phone that stays put can still
+  expire. A phone that is dead or has no signal keeps its last value, with its age, until then.
 - **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
   not sent, and the others may still see the old value until it arrives or expires.
 - **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it

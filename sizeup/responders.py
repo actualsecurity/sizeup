@@ -1720,10 +1720,13 @@ class Responders:
         changes by itself). The duty list's people, but not a duty by location whose phone has been silent for
         DUTY_COUNTS_S, and with the firehouse their phone has them at where their own duty says none."""
         out, ends, now = {}, [], self.clock()
-        for item in self.on_duty()[0]:
+        items = self.on_duty()[0]
+        automatic = self._cache[0]["auto"] if self._cache is not None else {}
+        for item in items:
             person, place = item["person"]["id"], item["place"]["id"] if item["place"] else None
-            record = self._auto_of(person)
-            if record is not None:
+            if item["until"] is None:                    # automatic (on_duty() has just checked it: no read again)
+                if (record := automatic.get(person)) is None:
+                    continue
                 counts = record.get("there", record["arrived"]) + DUTY_COUNTS_S
                 ends += [record["until"], counts]
                 if counts <= now:
