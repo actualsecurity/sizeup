@@ -470,6 +470,7 @@ def test_the_page_is_in_the_nav_and_linked_from_the_60_control_column():
 DOM = r"""
 const fs = require("fs");
 global.window = global;
+global.cadNow = () => (typeof cad !== "undefined" && cad ? cad : {});   // (static/ui.js)
 const IN = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 class CL {
   constructor(e) { this.e = e; }

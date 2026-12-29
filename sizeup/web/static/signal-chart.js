@@ -46,7 +46,7 @@ window.SignalChart = (() => {
     return out;
   }
 
-  const TZ = () => (window.cad && cad.scene && cad.scene.timezone) || "America/New_York";
+  const TZ = () => (cadNow().scene && cadNow().scene.timezone) || "America/New_York";
   function tfmt(t, span) {
     const d = new Date(t * 1000);
     const o = span > 2 * 86400 ? { month: "short", day: "numeric" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };

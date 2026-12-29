@@ -1506,17 +1506,28 @@ window.BldgEdit = (() => {
     S.seen = new Set([...[...(S.seen || [])].filter((k) => !shut.has(k)), ...now]);
     const adm = admin();
     if (adm !== S.admin) {                               // who may edit: now known, or changed
-      if (S.admin) { S.work = S.preview = S.conflict = S.done = null; S.panel = "list"; S.lists = {}; }
+      if (S.admin) {
+        if (onPage() && S.place) S.reopen = S.place;         // the building they were reading: opened again, as they are now
+        S.work = S.preview = S.conflict = S.done = null; S.panel = "list"; S.lists = {};
+      }
       S.admin = adm;
       if (!S.restored && adm) { S.restored = true; restore(); }
       render();
       reload();
     }
+    if (S.reopen && S.active && !S.paused && !S.busy) reopen();
     if (!S.active) return;
     if (news) closeAsk();                             // (a question in the call's way: "Keep editing", anyone's)
     if (news && adm) aside();
     else if (!S.paused && !$("#be-root").getClientRects().length) hide();
     else if (!S.paused && !S.map) ensureMap();
+  }
+
+  async function reopen(tries = 0) {
+    const at = S.reopen;
+    S.reopen = "";
+    if (!at || S.panel !== "list" || (await openPlace(at)) !== false) return;
+    if (tries < 6) setTimeout(() => { if (S.panel === "list") { S.err = ""; S.reopen = at; reopen(tries + 1); } }, 2000 * 2 ** tries);
   }
 
   function keys(e) {
