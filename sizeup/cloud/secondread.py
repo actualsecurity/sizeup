@@ -32,6 +32,38 @@ class SecondReading:
 
     def _second_init(self) -> None:
         self._second_lock = threading.RLock()
+        # (#1585) the pages whose second reading this process asked for and has not settled, and those being settled
+        # now. In memory only: after a restart or a takeover nothing is waited for
+        self._second_asked: dict[str, object] = {}
+        self._second_applying: set[str] = set()
+
+    def second_owed(self, source_ref: str) -> bool:
+        """This page card's ("monitor:<incident>") second reading is on its way, or being put on the card now. No
+        lock taken (the phones' look holds the CAD's); any doubt is False."""
+        try:
+            mid = str(source_ref or "").removeprefix("monitor:")
+            inc = next((i for i in list(self.store.incidents) if str(i.id) == mid), None)
+            return inc is not None and any(self._second_coming(pid) for pid in list(inc.pages))
+        except Exception as e:  # noqa: BLE001 - nothing is waited for
+            self.hub.log(f"second reading: owed: {type(e).__name__}")
+            return False
+
+    def _second_coming(self, pid: str) -> bool:
+        page = self._second_asked.get(pid)
+        if page is None:
+            return False
+        if pid in self._second_applying:
+            return True
+        st = page.second
+        if st["done"]:
+            return False
+        if st["second"] is not None:
+            return True
+        want = st.get("want", "")
+        if want == "station":            # asked once AWS's own text is in, and only of a station that is here
+            return bool(st.get("asked")) or (self.hub.connected() and stt_quality.engine_of(
+                str(getattr(page, "model", "") or "")) == "aws")
+        return want in ("gpu", "aws")
 
     # -- asking -----------------------------------------------------------------------------------------------
 
@@ -59,6 +91,10 @@ class SecondReading:
             st = {"depts": list(depts), "tones_half": half, "first": None, "second": None, "done": False}
             page.second = st
             self._second_send(page, st)
+            if st.get("want"):
+                for old in [k for k, p in list(self._second_asked.items()) if self._second_old(p)]:
+                    self._second_asked.pop(old, None)
+                self._second_asked[page.id] = page
             self._save_page(page)
             self._second_first(page)                    # (the first may be in already; a no-op while it isn't)
         except Exception as e:  # noqa: BLE001 - one reading then
@@ -286,7 +322,15 @@ class SecondReading:
                 return True
             if first is None or second is None:
                 return False
+            self._second_applying.add(page.id)          # (before "done": second_owed never sees a gap)
             st["done"] = True
+        try:
+            return self._second_choose(page, st, first, second)
+        finally:
+            self._second_applying.discard(page.id)
+            self._second_asked.pop(page.id, None)
+
+    def _second_choose(self, page, st: dict, first: dict, second: dict) -> bool:
         if (first["engine"] == second["engine"] and first["status"] != "error") or self._second_old(page) \
                 or (page.status == "done" and page.raw != first["text"]):     # (read again by someone since)
             self._save_page(page)
