@@ -182,6 +182,7 @@ AIRBAND_FIRST: set[str] = set()   # ... and the airband channels (HPN ATC, #233:
 ATC_CEILING_FT = 10000   # the station's own ADS-B: aircraft above this aren't talking to HPN Tower (the ATC prompt, #257)
 CATCHUP_BATCH_MAX = 10     # catch_up(): at most this many shed clips a call (sizeup/sttcatchup.py)
 STOP_URGENT_S = 8.0        # stopping: pages and Fire/EMS clips still waiting get this long with whisper (App._stt_settle)
+STOP_WATCH_S = 2.0         # ... a page its watcher is finishing just then: this long, inside those seconds (App._watch_fm)
 STOP_MARK_S = 10.0         # ... and the clips still waiting then are marked within this long (TimeoutStopSec is 45 s)
 CATCHUP_QUEUED_S = 1800.0  # a page queued (nobody took it yet) this recently is an open event: the catch-up waits
 CATCHUP_PAUSE_MAX_S = 12 * 3600.0   # an open event or alarm created or updated longer ago than this no longer pauses it
@@ -1168,6 +1169,7 @@ class App:
         self.cad.datasources = self.datasources
         self._fm_live: dict[str, dict] = {}
         self._stopping = threading.Event()
+        self._fm_watcher: threading.Thread | None = None      # _watch_fm's, while started
         _mark("atc + data sources")
         self._backfill()
         _mark("backfill")
@@ -1945,7 +1947,10 @@ class App:
             # isn't finished until it has been added to it)
             return r is not None and ((r.squelch.open and r.squelch.continuing) or r.pending(label))
         for page in self.pagehold.due(time.time() if now is None else now, busy):
-            self._page_done(page)
+            try:                       # (due() took them all out: one that fails must not take the others with it)
+                self._page_done(page)
+            except Exception as e:
+                log(f"page hold: {page.label} page not finalised: {type(e).__name__}: {e}")
 
     def _page_heard(self, page: Page) -> bool:
         """A page just off the air (here, or on the hub from the station). False = tones only:
@@ -6886,7 +6891,8 @@ class App:
         self.attachments.start()                  # linked transmissions copied to the attachments bucket (#323)
         self.cad.preplan_docs.start()             # site documents: objects no document names, swept (#459)
         threading.Thread(target=self.cad.place_index, name="places", daemon=True).start()   # built before the first "@"
-        threading.Thread(target=self._watch_fm, name="talking", daemon=True).start()
+        self._fm_watcher = threading.Thread(target=self._watch_fm, name="talking", daemon=True)
+        self._fm_watcher.start()
         self._started_mono = time.monotonic()     # (#703) stalls count only NOAUDIO_GRACE_S after this
         if self.shared:
             self.reception.recover()          # (#410) a test that never ended: its dongle starts on its own job
@@ -7239,13 +7245,15 @@ class App:
     def _stt_settle(self, held: list, wait_s: float = STOP_URGENT_S) -> None:
         """Stopping, step 1 (#1623), while the radios still receive: pages and Fire/EMS clips (URGENT) waiting get wait_s
         with whisper (when it is up), with the one in flight and a page still in its continuation window (_watch_fm, which
-        finishes those, has ended by now: done here). Every other clip, also one that comes meanwhile, is taken out so that
+        finishes those, ends with the stop: the one it is at gets STOP_WATCH_S, the rest are done here). Every other clip, also one that comes meanwhile, is taken out so that
         it doesn't use those seconds, and added to held for _stt_handoff (what is URGENT and not done stays in the queue:
         it takes that itself)."""
         stt = self.stt
         if not hasattr(stt, "withdraw") or not hasattr(stt, "stop"):
             return
         end = time.monotonic() + wait_s
+        if self._fm_watcher is not None and self._fm_watcher.is_alive():
+            self._fm_watcher.join(STOP_WATCH_S)     # (a page it took out of the hold is in neither the hold nor the queue)
         while True:
             for p in CLASS_NAMES:
                 if p != URGENT:

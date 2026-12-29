@@ -569,7 +569,8 @@ def _slow_stop_app(tmp_path, monkeypatch, wait_s):
     log, waited = [], []
     real = app._stt_settle
     monkeypatch.setattr(app, "_stt_settle", lambda held, *a: waited.append(1) or real(held, wait_s))
-    rx = SimpleNamespace(channel=SimpleNamespace(label="South 2"), on_stop=lambda: None, drain=lambda left: True)
+    rx = SimpleNamespace(channel=SimpleNamespace(label="South 2"), on_stop=lambda: None, drain=lambda left: True,
+                         squelch=SimpleNamespace(open=False, continuing=False), pending=lambda label: False)
     rx.stop = lambda: (log.append(("radio off", time.monotonic())), rx.on_stop())
     app.receivers = [rx]
     handoff = app._stt_handoff
@@ -644,6 +645,37 @@ def test_a_page_in_its_continuation_window_at_the_stop_is_finished_and_read_befo
     off = log[0][1]
     assert [i for i, _t in done] == ["South2-1"] and 0.4 <= done[0][1] - t0 < 3.0
     assert read.is_set() and off - done[0][1] >= 0.35 and off - t0 < 4.5
+
+
+def _held_page(app, label, monkeypatch):
+    """A page whose continuation window is over, in the real hold; every page counts as heard, whisper reads them."""
+    from sizeup.radio.page import Page
+    monkeypatch.setattr(app, "_page_heard", lambda p: True)
+    monkeypatch.setattr(app, "stt_engine", lambda *a: "local")
+    page = Page(f"{label}-1", label, 46.0, 100.0, 101.0, "voice", audio=voice(1.0, 16000))
+    app.pagehold.held[label] = (page, time.time() - 5.0)
+
+
+def test_a_page_the_watcher_is_finishing_at_the_stop_is_not_lost(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 0.0)
+    _held_page(app, "South 2", monkeypatch)
+    real, inside = app._page_done, threading.Event()
+    monkeypatch.setattr(app, "_page_done", lambda p: (inside.set(), time.sleep(0.8), real(p)))
+    app._fm_watcher = threading.Thread(target=app._watch_fm, daemon=True)
+    app._fm_watcher.start()
+    assert inside.wait(5)                                      # out of the hold, not in the queue yet
+    app.stop()
+    assert [e["id"] for e in json.loads((tmp_path / "stt-queue.json").read_text())] == ["South 2-1"]
+
+
+def test_one_page_that_fails_to_finish_does_not_take_another_with_it(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 0.3)
+    _held_page(app, "South 1", monkeypatch)
+    _held_page(app, "South 2", monkeypatch)
+    real = app._page_done
+    monkeypatch.setattr(app, "_page_done", lambda p: 1 / 0 if p.label == "South 1" else real(p))
+    app.stop()
+    assert [e["id"] for e in json.loads((tmp_path / "stt-queue.json").read_text())] == ["South 2-1"]
 
 
 def test_a_stopping_station_hands_pre_alert_clips_over_only_to_an_idle_gpu_and_saves_the_rest(tmp_path):
