@@ -238,7 +238,14 @@ def test_a_closed_and_a_queued_call_get_nothing(hub):
     assert hub.on(inc) is None and hub.mine(inc)["why"] == "call_over"
     queued = hub.cad.store.create_incident(type="STRU", address="101 Example Ave", status="queued")
     hub.answer({"id": queued})
-    assert not hub.rows(CAR) and hub.mine({"id": queued})["why"] == "call_over"
+    # it takes no unit, but nobody is told that a call still waiting to be accepted is over
+    assert not hub.rows(CAR) and hub.mine({"id": queued})["state"] == "not_put"
+    assert "why" not in hub.mine({"id": queued})
+    for status, why in (("active", None), ("closed", "call_over"), ("dismissed", "call_over")):
+        with hub.cad.store.tx() as db:
+            db.execute("UPDATE incidents SET status = ? WHERE id = ?", (status, queued))
+        hub.turn()
+        assert not hub.rows(CAR) and hub.mine({"id": queued}).get("why") == why
 
 
 def test_not_tied_any_more_or_an_untied_person_changes_nothing(hub):
