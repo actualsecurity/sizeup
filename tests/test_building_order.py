@@ -407,6 +407,24 @@ def test_every_item_the_hub_sends_is_drawn_exactly_once(browser, next_door):
     assert pg.errors == []
 
 
+def test_the_map_made_late_takes_nothing_off_the_buildings_page(browser, quiet):
+    """The page is up before its map: when the map comes, what is drawn stays drawn, also with the hub not answering."""
+    cad, sent = quiet.cad, ["Tank next door", "Key box next door", "Panel next door"]
+    for kind, label, priority in (("hazard", sent[0], 1), ("knox_box", sent[1], 2), ("alarm_panel", sent[2], 3)):
+        cad.preplan.create({"where": ADDRESS, "kind": kind, "label": label, "priority": priority, "lat": lat_of(104), "lon": LON,
+                            "operator": "JD"})
+    pg = open_page(browser, quiet, height=2500)
+    on_page(pg, quiet, ADDRESS)
+    for text in sent:
+        pg.wait_for_selector(f"#si-more >> text={text}")
+    settled(pg)
+    pg.route("**/api/cad/preplan?*", lambda r: r.abort())               # nothing more is read from here
+    pg.evaluate("SiteInfo.remap()")                                     # what the map's load does (bldg-edit.js)
+    drawn = texts(pg, "#si-more")                                       # at once: never emptied meanwhile
+    assert {t: drawn.count(t) for t in sent} == {t: 1 for t in sent}
+    assert pg.errors == []
+
+
 def test_every_item_is_drawn_once_when_all_are_another_addresss(browser, quiet):
     cad, sent = quiet.cad, ["Gate code next door", "Tank next door", "Key box next door", "Panel next door"]
     cad.premise.create({"where": ADDRESS, "category": "access", "text": sent[0], "priority": 2, "operator": "JD"})
