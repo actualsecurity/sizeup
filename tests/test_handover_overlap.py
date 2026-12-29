@@ -343,7 +343,7 @@ def test_the_three_plans_are_asked_at_once(world, tmp_path):
 
 # -- the gated app (the real one) -------------------------------------------------------------------------------------
 
-def _gated(tmp_path, monkeypatch, lease: bool = True):
+def _gated(tmp_path, monkeypatch, lease: bool = True, freeze=lambda: None):
     """run_gated in a thread, as the supervisor starts it: (cfg, gate, thread, result, servers)."""
     monkeypatch.setattr(app_mod.App, "start_layers", lambda self: None)        # no providers, no network
     monkeypatch.setattr(Fence, "watch", lambda self, every=0.5: None)          # (its os._exit is not for pytest)
@@ -351,6 +351,7 @@ def _gated(tmp_path, monkeypatch, lease: bool = True):
     teed: list = []
     monkeypatch.setattr(errwatch, "install", teed.append)                     # (it would tee pytest's stdout for good)
     monkeypatch.setattr(app_mod.sys, "setswitchinterval", lambda s: None)       # (#299's hub setting: not for pytest)
+    monkeypatch.setattr(app_mod.gc, "freeze", freeze)                          # (nor this: it is for good)
     cfg = hub_cfg(tmp_path, port=free_port(), gis_layers=())
     run = tmp_path / "run"
     run.mkdir()

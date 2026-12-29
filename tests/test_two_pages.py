@@ -246,6 +246,27 @@ def test_two_streets_a_direction_apart_are_both_seen(rig, monkeypatch, first, se
             assert any(t.startswith("Possibly the same as") for t in timeline(rig, card["id"]))
 
 
+@pytest.mark.parametrize("units, joined", [("Engine 62", True), ("Engine 60", False)])
+@pytest.mark.parametrize("mapped, first, second", [
+    ("Quill Street North", "12 Quill Street", "12 Quill Street North"),
+    ("Quill Street North", "12 Quill Street North", "12 Quill Street"),
+    ("Quill Street North", "12 Quill Street", "12 North Quill Street"),          # said at the other end of the map's
+    ("North Quill Street", "12 Quill Street North", "12 Quill Street")])
+def test_two_streets_with_the_direction_after_the_type(rig, monkeypatch, mapped, first, second, units, joined):
+    direction_streets(monkeypatch, "Quill Street", mapped)
+    rig.cad.street_source = None
+    one = page(rig, first)
+    two = page(rig, second, units, after=120)
+    assert (one["id"] == two["id"]) is joined
+    if joined:
+        row = rig.cad.store.incident(two["id"])
+        shown = [row["address"], *(x["label"] for x in json.loads(row["geo_alts"] or "[]"))]
+        assert {bool({"N", "North"} & set(x.split())) for x in shown} == {True, False}, shown     # both streets read
+    else:
+        for card in (one, two):
+            assert any(t.startswith("Possibly the same as") for t in timeline(rig, card["id"]))
+
+
 def test_one_street_said_with_and_without_its_direction_is_one(rig, monkeypatch):
     direction_streets(monkeypatch, "North Quill Street")
     rig.cad.street_source = None

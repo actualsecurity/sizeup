@@ -45,7 +45,7 @@ import math
 import re
 
 from sizeup.cad.pagematch import families
-from sizeup.dispatch import EMD, MPDS, SUFFIX, _norm, parse
+from sizeup.dispatch import EMD, MPDS, SUFFIX, _norm, electrical_fire_as, parse
 
 # why a page's card is full (page_full.why): the first stands, but a later SEPARATED
 NEVER = "never"                      # never shown inside a call
@@ -308,6 +308,7 @@ def emergency(text: str, typ: str, sub: str, is_unit, streets=(), also=(), near_
     and the streets don't account for is also read one letter off (two, from five letters). A veto only: a weak tie
     needs explained(). also: kinds the caller knows are covered. near_misses False: only the words as written."""
     t, _ = _without_units(text, is_unit)
+    t = electrical_fire_as(t, "fire")                   # "an electrical fire" in a building: a fire, not a wires call
     t = re.sub(r"\bc p r\b", "cpr", t)
     t = APPARATUS_SAID.sub(" , ", AGENCY.sub(" , ", ALARMS.sub(" , ", t)))
     typ, sub = str(typ or "").upper(), str(sub or "").upper()

@@ -298,6 +298,7 @@ def test_the_page_url_for_the_push_is_only_the_kind_and_the_id():
 DOM = r"""
 const fs = require("fs");
 global.window = global;
+global.cadNow = () => (typeof cad !== "undefined" && cad ? cad : {});   // (static/ui.js)
 const IN = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 class CL {
   constructor(e) { this.e = e; }

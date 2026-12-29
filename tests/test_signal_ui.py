@@ -63,6 +63,7 @@ global.fetch = async (path) => {
   const r = key ? data.fetch[key] : { status: 404, body: { error: "nope" } };
   return { ok: r.status === 200, status: r.status, json: async () => r.body };
 };
+global.cadNow = () => (typeof cad !== "undefined" && cad ? cad : {});     // (ui.js's, loaded before the charts)
 const load = (name) => eval(fs.readFileSync(process.argv[3] + "/" + name, "utf8"));
 const flush = () => new Promise((ok) => setImmediate(ok));
 """

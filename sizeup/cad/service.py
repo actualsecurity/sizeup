@@ -401,6 +401,8 @@ class Cad:
         self.clip_local: Callable[[str], bytes | None] = lambda cid: None     # ... only if no store need be asked
         self.channel_record: Callable[[str], bool] = lambda label: False
         self.station_here: Callable[[], bool] = lambda: False
+        # (#1585) this page card's second reading is on its way (the hub sets it; None: no second reading here)
+        self.second_owed: Callable[[str], bool] | None = None
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
@@ -587,7 +589,7 @@ class Cad:
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
         key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.own_buildings.gen, self.premise.gen,
-               self.radios.labels_rev)
+               self.preplan.gen, self.preplan_docs.gen, self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             lap("run_cards")
@@ -637,6 +639,7 @@ class Cad:
                 "feed": self.feed.state(),
                 "overview": mapview.overview(incs, self.s.tactical),
                 "preplan": self.preplan.state(),          # #456: the write generation, the kinds kept to some roles
+                "premise_levels": self.premise.visible(),  # the note categories kept to some roles: a page drops and reads again
                 "site_gen": f"{self.own_buildings.gen}.{self.premise.gen}",    # #1478: a call reads its building again
                 "places_rev": self.settings.places_rev(),  # the place names' version: the Common places layer asks again
                 # the settings' own version: the Settings page reloads when it moves, not with every call (settings.js)
@@ -932,8 +935,9 @@ class Cad:
         return self.alarms.all_clear(aid, body)
 
     def alarms_page(self) -> dict:
-        """GET /api/cad/alarms: the state, the settings, the last 200 (newest first)."""
-        return {**(self.alarms_state() or {}), "settings": self.alarms.settings_page(), "history": self.alarms.history()}
+        """GET /api/cad/alarms: the state, every unacknowledged one, the settings, the last 200 (newest first)."""
+        return {**(self.alarms_state() or {}), "all": self.alarms.unacknowledged(), "settings": self.alarms.settings_page(),
+                "history": self.alarms.history()}
 
     def _users_rev(self) -> str:
         """Settings > Users as a short hash: the page asks whoami again only when it moves (a role changed, #137)."""

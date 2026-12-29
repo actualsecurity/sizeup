@@ -313,8 +313,8 @@ POST /api/cad/oos-notice/<id>/service   {operator?}  an automation refused on an
                                           /dismiss: left out of service. Dispatchers and admins; 400 once it lapsed
                                           (5 min, or its call closed)
 GET  /api/cad/export/status-hints.csv     every suggestion and how it ended (accepted / dismissed / expired ...)
-GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarms.py, #128): {open, notices, recent, drill,
-                                          settings: {keywords, channels, other, drill, defaults, edited, push}, history}
+GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarms.py, #128): {open, more, notices, notices_more,
+                                          recent, drill, all: {open, notices} (every unacknowledged one), settings: {keywords, channels, other, drill, defaults, edited, push}, history}
 POST /api/cad/alarm/<id>/ack              {operator?}  an emergency alarm (or notice) seen: who and when, in the linked
                                           event's chronology too; dispatchers and admins (viewers see it, can't)
 POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its button's window ends

@@ -1581,6 +1581,7 @@ class HubApp(SecondReading, App):
         # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
         self.cad.clip_audio = lambda cid: self.audio.get(cid, strict=True) if self.has_clip(cid) else None
         self.cad.station_here = self.hub.connected
+        self.cad.second_owed = self.second_owed       # (a new page card's alert may wait for it: push/sources.py)
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > Platform > Storage > Audio retention (#414)
