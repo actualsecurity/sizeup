@@ -437,8 +437,8 @@ class LowVoice(P25Voice):
         if not len(y):
             return super().gains(y)
         g = super().gains(y)                    # (counts them: speech() and _n have them now, but for a part of a block)
-        k = np.arange(0, max(len(y) - BLOCK // 2, 1), BLOCK)       # (a leftover under half a block isn't judged:
-        if len(y) < BLOCK // 2:                                    # the next piece has it, whole)
+        k = np.arange(0, max(len(y) - BLOCK // 2, 1), BLOCK)       # (a leftover under half a block, 10 ms, is
+        if len(y) < BLOCK // 2:                                    # measured with the next piece, not capped)
             return g * 10 ** ((self._lift or 0.0) / 20)
         ends = np.append(k[1:], len(y))
         full = np.minimum(ends, k + BLOCK)
@@ -450,7 +450,8 @@ class LowVoice(P25Voice):
         aim = TARGET_DB + self.offset_db
         near = np.maximum(e, np.append(e[1:], e[-1]))        # (each block and the next: down before it, not in it)
         now = 20 * np.log10(g[k])
-        up = np.minimum(np.maximum(now, aim - level if self._varies else -math.inf), aim + PEAK_DB - near) - now
+        want = min(aim - level, GAIN_DB[1]) if self._varies else -math.inf
+        up = np.minimum(np.maximum(now, want), aim + PEAK_DB - near) - now
         was = float(up[0]) if self._lift is None else self._lift
         lift = [was]
         for u in up.tolist():

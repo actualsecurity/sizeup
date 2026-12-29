@@ -939,6 +939,17 @@ def test_the_lift_comes_up_in_small_steps_and_does_not_flip(by, gain_db):
         assert d.max() < livep25.LIFT_DB + 0.5 and np.sum(np.abs(d) > 6.0) == 0 and np.sum(d > 2.5) < 12
 
 
+def test_a_low_talker_with_an_even_voice_is_up_within_a_second_or_so():
+    late = []
+    for seed in range(8):
+        x = swaying(3.0, -52, 2.0, seed)
+        v = livep25.LowVoice(10 ** (12 / 20), 0.0, 3.0)
+        v.prime(x[:4000])
+        y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+        late.append(rms_db(y, 1.2, 2.0) - livep25.TARGET_DB)
+    assert np.median(late) > -3.0, late
+
+
 @pytest.mark.parametrize("n", [161, 320, 1111, 1440, 2000])
 def test_a_low_talkers_gain_is_smooth_however_the_audio_is_cut(n):
     x = talk(4.0, -53, seed=86) / 32768.0
