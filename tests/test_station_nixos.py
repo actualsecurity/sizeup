@@ -93,6 +93,6 @@ def test_trunk_recorders_directory(places):
 
 
 def test_a_build_holds_no_secret():
-    for f in NIXOS.iterdir():
+    for f in (p for p in NIXOS.iterdir() if p.is_file()):
         text = f.read_text()
         assert not re.search(r"sz1\.[\w-]+\.|PRIVATE KEY|SIZEUP_(STATION_TOKEN|ACCESS_CLIENT_\w+)=", text), f.name
