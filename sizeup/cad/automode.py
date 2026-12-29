@@ -139,7 +139,7 @@ from sizeup.cad.mareturn import MaReturn
 from sizeup.cad.sources import FEED_SOURCE, PAGING, county_ended, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.statushints import CALLED
-from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, assumed
+from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, app_left, app_only, assumed
 from sizeup.cad import worse as worse_mod
 
 WHY = {"rig": "App and radio"}    # a status line's "why", where it is not the county's
@@ -1165,18 +1165,23 @@ class AutoDispatch:
             u = dict(u, incident_id=iid if self._on_here(iid, u["id"]) else None)
         if u["incident_id"] == iid and not ph:
             self.store.full_firm(iid, u["id"])           # listed or named: really on it
+            self.store.app_dispatched(iid, u["id"], t, op)
         sent = sent or (self.rel.sent_again(iid, u) if again else "")    # after its release (autorelease.py)
         if (self._manual(iid, f"unit:{u['name']}") and not sent) or u["incident_id"] == iid:
             return u["incident_id"] == iid
         if ph and self.store.dept_signed_on(iid, u["name"]):
             return False                                 # its department's unit signed on here (ever): nothing to hold
-        if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
+        if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND NOT "
+                          f"{app_left('a')}", (iid, u["id"])):
             if not (ph and again) and not sent and not self.store.full_dropped(iid, u["id"]):
                 # (a placeholder re-listed: dept_signed_on checked above; a rig the full department rule took off)
                 return False                             # was on it and cleared: never put back by automation (H1)
         page = op.startswith("Paging")
         # (a rig only assumed there moves to where it is wanted; never one a page asked for by kind for another town)
-        if u["incident_id"] and (not u.get("assumed") or page and self.full.lent(iid, u["name"])):
+        # (one only the app put there yields too: the county or a page has it here)
+        if u["incident_id"] and (not u.get("assumed") or page and self.full.lent(iid, u["name"])) and not self.store.one(
+                f"SELECT 1 AS x FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL AND {app_only('a')}",
+                (u["id"],)):
             other = self.store.incident(u["incident_id"])
             if other["status"] in OPEN:
                 text = f"{u['name']} on {other['number'] or '#' + str(other['id'])}: not moved"
@@ -1227,6 +1232,8 @@ class AutoDispatch:
         a = self._on_here(iid, u["id"])
         if a is None or u["incident_id"] != iid:
             return                                       # not on it (never was, or cleared): nothing to move
+        if source == "county":
+            self.store.app_heard(iid, u["id"])           # any time of the county's: really on it
         if intent == "enroute" and (a["enroute_at"] is not None or a["onscene_at"] is not None):
             return
         if intent == "onscene" and a["onscene_at"] is not None:
@@ -1259,9 +1266,11 @@ class AutoDispatch:
                 or a["onscene_at"] is not None:
             return
         since = a["dispatched_at"]
-        if since is None:                                # (put on with none: after its last trip, and the call)
-            last = self.store.one("SELECT MAX(cleared_at) AS at FROM assignments WHERE unit_id = ?", (uid,))["at"]
-            since = max(self.store.incident(iid)["created_at"], last or 0)
+        # (one the app put on may have been elsewhere at its dispatch time: as one with none)
+        if since is None or self.store.one("SELECT 1 AS x FROM app_units WHERE assignment_id = ?", (a["id"],)):
+            last = self.store.one(f"SELECT MAX(a.cleared_at) AS at FROM assignments a WHERE a.unit_id = ? AND NOT "
+                                  f"{app_left('a')}", (uid,))["at"]
+            since = max(self.store.incident(iid)["created_at"], last or 0, since or 0)
         if t < since:
             return
         if self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND unit_id = ? AND col = 'enroute_at' "
@@ -1270,6 +1279,7 @@ class AutoDispatch:
         with self.store.tx() as db:
             db.execute("UPDATE assignments SET enroute_at = ? WHERE id = ?", (t, a["id"]))
             self.store.dispatch_not_after_status(db, a["id"])
+        self.store.app_heard(iid, uid)
 
     def _close(self, iid: int, t: float | None, op: str, label: str, listed, alone=()) -> None:
         """The county closed it (the head's "close"): closed, COMPLETE, everything on it released, one undo. The units
@@ -1348,6 +1358,7 @@ class AutoDispatch:
     def _blocking(self, iid: int, skip_assumed: bool = False) -> list[str]:
         return [r["name"] for r in self.store.q(
             "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL "
+            f"AND NOT {app_only('a')} "                  # (one only the app put on never holds a close)
             + (f"AND NOT {assumed('a')} " if skip_assumed else "") + "ORDER BY a.id", (iid,))]
 
     def _do_close(self, iid: int, t: float, op: str, label: str, released=(), source: str = "county", text: str = "") -> None:
@@ -1404,7 +1415,8 @@ class AutoDispatch:
             if L.role(u["status"]) == "oos" or (u["incident_id"] not in (None, iid) and not L.placeholder(u["name"])):
                 continue
             if u["id"] not in took and not (self._manual(iid, f"unit:{u['name']}") or self.store.one(
-                    "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"]))):
+                    f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND NOT {app_left('a')}",
+                    (iid, u["id"]))):
                 go.append((name, u))
         if not go and not took:
             return
@@ -1522,8 +1534,8 @@ class AutoDispatch:
                     continue
                 if self._manual(iid, f"unit:{u['name']}"):
                     continue
-                if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ? LIMIT 1",
-                                  (iid, u["id"])):
+                if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND "
+                                  f"NOT {app_only('a')} LIMIT 1", (iid, u["id"])):
                     return True
             return False
         except Exception as e:  # noqa: BLE001
@@ -1607,7 +1619,8 @@ class AutoDispatch:
         if self.store.incident(iid)["status"] not in ("pending", "active"):
             return
         if on is None and not self.store.full_dropped(iid, u["id"]) and self.store.one(
-                "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
+                f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND NOT {app_left('a')}",
+                (iid, u["id"])):
             return                                       # it was on this one and cleared: a person puts it back
         if h["who"] == CALLED:
             return                                       # only called before another unit's status: a person decides
@@ -1627,6 +1640,8 @@ class AutoDispatch:
             return                                      # re-checked just before the write (L4)
         if was_assumed and h["intent"] in ("free", "quarters") and self._own_rig(h, u):
             self.store.full_firm(iid, u["id"])           # heard going back: it went, and the record keeps it
+        if h["intent"] in ("free", "quarters"):
+            self.store.app_heard(iid, u["id"])
         try:
             self.cad.hints.accept(h["id"], "Radio · auto", by="radio")   # out of service: OosLocked, a notice
         except CadError:
