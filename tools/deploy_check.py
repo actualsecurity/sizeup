@@ -558,6 +558,9 @@ def _utc(t) -> float:
     return datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
 
 
+BY_HAND = "made way for a deploy by hand"
+
+
 def pick_held(get: Callable[[str], dict], repo: str, sha: str, hold: float, branch: str = "main", run_id: str = "",
               every: float = 30.0, clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
               out: Callable[[str], None] = lambda s: print(s, flush=True)) -> tuple[str, str]:
@@ -565,7 +568,16 @@ def pick_held(get: Callable[[str], dict], repo: str, sha: str, hold: float, bran
     the hub three times). It ends at once when none is left, passed, failed or cancelled; `hold` seconds after `sha`'s
     own run passed, whatever still runs; and when a deploy by hand waits for this run's place in the queue (then nothing
     here: that one deploys main's tip). A commit merged more than `hold` after `sha` isn't waited for: its tests can't
-    end in time. When GitHub stops answering during the wait, the last pick goes at the limit; the guard checks it."""
+    end in time. A deploy by hand comes first even when there is nothing to wait for. When GitHub stops answering during the wait, the last pick goes at the limit; the guard checks it."""
+    def by_hand() -> str:
+        """The id of a deploy by hand waiting for its turn (it can't be running: this run holds the queue)."""
+        try:
+            got = get(f"repos/{repo}/actions/workflows/deploy.yml/runs?branch={branch}&event=workflow_dispatch&per_page=10")
+            return next((str(r["id"]) for r in got.get("workflow_runs") or []
+                         if r["status"] in ("pending", "queued", "waiting", "requested") and str(r["id"]) != run_id), "")
+        except (GitHubError, KeyError, TypeError) as e:
+            out(f"could not ask GitHub for deploys by hand: {type(e).__name__}: {e}")
+            return ""
     end = clock() + hold
     seen = picked = None
     said = ""
@@ -581,6 +593,10 @@ def pick_held(get: Callable[[str], dict], repo: str, sha: str, hold: float, bran
                 seen = state
             if not picked[0]:
                 return picked
+            hand = by_hand()
+            if hand:
+                return "", (f"{BY_HAND} (run {hand}): it deploys {branch}'s tip. If it fails or is cancelled, start it "
+                            "again: this run deployed nothing")
             by = {r["head_sha"]: r for r in runs}
             if sha not in by or picked[0] not in by:
                 return picked                                      # not listed: no times to go by
@@ -590,11 +606,6 @@ def pick_held(get: Callable[[str], dict], repo: str, sha: str, hold: float, bran
                               and now_on < _utc(r["created_at"]) <= first + hold), key=lambda r: r["created_at"])
             if not testing or clock() >= end:
                 return picked
-            hand = [r for r in get(f"repos/{repo}/actions/workflows/deploy.yml/runs?branch={branch}"
-                                   "&event=workflow_dispatch&per_page=10").get("workflow_runs") or []
-                    if r["status"] != "completed" and str(r["id"]) != run_id]
-            if hand:
-                return "", f"a deploy by hand is waiting (run {hand[0]['id']}): it deploys {branch}'s tip"
             msg = (f"{picked[0][:7]} is ready; waiting until {_hm(end)} at the latest for newer commits still in `test` "
                    f"({', '.join(r['head_sha'][:7] for r in testing)}): one restart of the hub instead of several. "
                    "To deploy now: Actions > deploy > Run workflow")
@@ -706,7 +717,8 @@ def pick_main(argv: list[str]) -> int:
         print(f"::error title=Could not ask GitHub::{e}; nothing was deployed (the next deploy catches up)" if gh
               else f"pick: could not ask GitHub: {e}")
         return 1
-    print(f"::notice title={'Deploying' if sha else 'Not deploying'}::{why}" if gh else f"{'deploy' if sha else 'skip'}: {why}")
+    level = "warning" if why.startswith(BY_HAND) else "notice"
+    print(f"::{level} title={'Deploying' if sha else 'Not deploying'}::{why}" if gh else f"{'deploy' if sha else 'skip'}: {why}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"sha={sha}\n")

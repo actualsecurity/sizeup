@@ -829,9 +829,9 @@ queue):
 * **Every merge is tested to the end.** `test` runs on main are never cancelled or queued behind each other
   (`.github/workflows/test.yml`: each has its own concurrency group). A PR's own runs still cancel each other.
 * **Deploys queue, one at a time.** Each `test` run that passes on main starts a `deploy` run. They share the `deploy`
-  concurrency group, and GitHub keeps only the newest waiting run: an older waiting one shows as cancelled. That loses
-  nothing, because of the next point. A run for a failed or cancelled `test` run is skipped in a group of its own, so
-  it never pushes a waiting deploy out.
+  concurrency group, where every run keeps its place (`queue: max`; by default GitHub cancels an older waiting run for a
+  newer one, a deploy by hand too). A run that finds its commit already deployed ends in seconds. A run for a failed or
+  cancelled `test` run is skipped in a group of its own.
 * **A deploy deploys the newest tested commit, when it starts.** Its first job, `pick`, takes main from the commit
   that started it up to the tip and chooses the newest commit whose `test` push run passed (`tools/deploy_check.py
   pick`, GitHub API reads only). Nothing, when that commit or a newer one was the last deploy: the last deploy run whose
@@ -841,27 +841,29 @@ queue):
   after this one that are still in their tests, and then takes the newest that passed. It waits at most 20 min after
   this commit's own tests passed (`--hold 20`), and only for commits merged within 20 min after it. When they fail or
   are cancelled, it goes on at once with the newest that passed. The run's log says what it waits for and until when.
-  Replayed over the last 100 merges (2026-12-26 to 28): 35 restarts instead of 57, with 8 min of waiting on average.
-* **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip at once, tested or not. A
-  `pick` that is waiting sees it within about half a minute and makes way; a deploy already building finishes first. If
-  your run shows as cancelled (a newer merge passed and took its place in the queue), start it again.
+  Replayed over the last 100 merges (2026-12-26 to 28): 35 restarts instead of 57.
+* **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip, tested or not. Automatic runs
+  ahead of it make way: a waiting one within about half a minute, the others as they start. One already building
+  finishes first (about 7 min). If your run fails or you cancel it, start a new one: the runs that made way deployed
+  nothing. Use Run workflow again, not Re-run: a re-run keeps the old commit (the guard stops it when something newer
+  runs).
 * **The guard reads ECS, not the run history.** Before anything is built, `pick --guard` reads what ECS runs (the
   service's PRIMARY deployment → task definition → the hub image's sha tag) and lets the deploy go on only if the
   picked commit is that one or a descendant of it, by git ancestry (GitHub's compare API). So an older commit never
   goes over a newer one, whatever order runs, re-runs or attempts happen in ("Re-run failed jobs" on an old run keeps
   its old pick: the guard stops it; re-run all jobs to pick again). It fails closed: if ECS or GitHub can't be read,
   or the image isn't tagged with a sha, nothing is deployed and the run is red.
-* **By hand** (Actions → deploy → Run workflow, on main): deploys main's tip now, with no pick (the guard doesn't
-  run either). The deploy role trusts only `refs/heads/main`, so this can't deploy an older commit: it is not a
+* **By hand** (Actions → deploy → Run workflow, on main): deploys main's tip now, with no pick. The deploy
+  role trusts only `refs/heads/main`, and the guard checks a re-run, so this can't deploy an older commit: it is not a
   rollback.
 * **Pause.** The repository variable `DEPLOY_PAUSED` = `true` (Settings → Secrets and variables → Actions →
   Variables) stops automatic deploys. Each passing merge still starts `pick`, outside the deploy queue, which warns
   "Deploys paused" and deploys nothing, so a forgotten pause shows on every merge. A deploy by hand still works.
   Delete the variable (or set it to `false`) to resume: nothing deploys at once; the next merge that passes deploys
   the newest tested commit (or run deploy by hand).
-* **Rollback.** Set the `DEPLOY_PAUSED` variable to `true`, then either merge a revert PR (tested, deploys normally)
-  or have an admin run `aws ecs update-service --task-definition <previous revision>`; unpause once main is good. A
-  deploy run already in or past pick when you pause (it may be waiting there) still deploys: cancel it in Actions.
+* **Rollback.** Set the `DEPLOY_PAUSED` variable to `true`, and cancel every deploy run under way or waiting in Actions (one
+  already in or past pick still deploys). Then either merge a revert PR (tested, deploys normally) or have an admin run
+  `aws ecs update-service --task-definition <previous revision>`; unpause once main is good.
 
 Three merges a minute apart: when the first passes, its run waits for the other two and deploys the third; their own runs
 then find it deployed and do nothing. A merge whose test failed (a flake, then re-run): when the re-run passes, its

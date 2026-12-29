@@ -415,6 +415,8 @@ class Merges(FakeGitHub):
     """GitHub over time (minutes after T0): tests = {commit: (merged, ended, conclusion)}, by_hand = (from, until) a deploy
     by hand waits, down = (from, until) GitHub doesn't answer. Sleeping moves the clock."""
 
+    hand_down = False
+
     def __init__(self, tests, by_hand=None, down=None, **kw):
         super().__init__(C, **kw)
         self.tests, self.by_hand, self.down, self.now, self.said = tests, by_hand, down, T0, []
@@ -429,14 +431,18 @@ class Merges(FakeGitHub):
         if self.at(self.down):
             raise dc.GitHubError("HTTP 502")
         if "event=workflow_dispatch" in path:
-            return {"workflow_runs": [{"id": 77, "status": "pending"}] if self.at(self.by_hand) else []}
+            assert path == f"repos/{REPO}/actions/workflows/deploy.yml/runs?branch=main&event=workflow_dispatch&per_page=10"
+            if self.hand_down:
+                raise dc.GitHubError("HTTP 502")
+            return {"workflow_runs": [{"id": 76, "status": "completed"}, {"id": 75, "status": "in_progress"}]     # (a lag)
+                    + ([{"id": 77, "status": "pending"}] if self.at(self.by_hand) else [])}
         if "test.yml/runs" in path:
             m, runs = (self.now - T0) / 60, []
             for i, (s, (merged, ended, how)) in enumerate(self.tests.items()):
                 if merged <= m:
                     done = ended <= m
                     runs.append({"id": i, "head_sha": s, "status": "completed" if done else "in_progress",
-                                 "conclusion": how if done else None, "created_at": self.iso(merged),
+                                 "conclusion": how if done else None, "created_at": self.iso(merged), "run_started_at": self.iso(merged),
                                  "updated_at": self.iso(ended if done else m)})
             return {"workflow_runs": runs[::-1]}
         return super().__call__(path)
@@ -493,8 +499,28 @@ def test_nothing_to_wait_for_deploys_at_once():
 def test_a_deploy_by_hand_gets_the_queue_at_once():
     slow = {C[1]: (0, 40, "success"), C[2]: (5, 300, "success")}
     (sha, why), at = Merges(slow, by_hand=(43, 999)).pick(C[1], 40)
-    assert sha == "" and "a deploy by hand is waiting (run 77)" in why and 43 <= at <= 43.5
+    assert sha == "" and "made way for a deploy by hand (run 77)" in why and 43 <= at <= 43.5
     assert Merges(slow, by_hand=(43, 999)).pick(C[1], 40, run_id="77")[1] == 60      # (itself never counts)
+
+
+def test_a_deploy_by_hand_goes_before_an_automatic_one_that_has_nothing_to_wait_for(monkeypatch, tmp_path, capsys):
+    gh = Merges({C[1]: (0, 40, "success")}, by_hand=(0, 999))
+    assert gh.pick(C[1], 75)[0][0] == ""                                 # past its limit too
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setattr(dc, "github_get", lambda token: gh)
+    assert dc.main(["pick", "--repo", REPO, "--sha", C[1], "--run-id", "5", "--hold", "20"]) == 0
+    said = capsys.readouterr().out                                       # a warning: if that one fails, nothing went out
+    assert "::warning title=Not deploying::" in said and "start it again" in said
+    gh.hand_down = True                                                  # can't tell: the deploy goes on
+    assert gh.pick(C[1], 40) == ((C[1], gh.pick(C[1], 40)[0][1]), 40)
+
+
+def test_a_deploy_by_hand_keeps_its_place_and_a_rerun_of_one_is_guarded():
+    wf = workflow("deploy.yml")
+    assert wf["concurrency"]["queue"] == "max" and wf["concurrency"]["cancel-in-progress"] is False
+    guard = next(s for s in wf["jobs"]["deploy"]["steps"] if s.get("name") == "Nothing newer is deployed")
+    assert guard["if"] == "github.event_name != 'workflow_dispatch' || github.run_attempt > 1"
 
 
 def test_github_failing_during_the_wait_never_loses_the_deploy():
