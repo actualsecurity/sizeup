@@ -109,6 +109,9 @@ QUALIFIER_BREAK = re.compile(r"[,;:!?\n]|(?<!\b[A-Za-z])\.")     # never the dot
 WHOSE_WINDOW = 120                       # how far before a base its qualifier is looked for (characters)
 # who a transmission is to: its first words, past 60 Control's own call ("60 Control to ...", "60's to ...", "60, ...")
 ADDRESSEE = re.compile(r"^\W*(?:(?:60|sixty|6[\s-]0)(?:'?s)?(?:\s+control)?[\s,]*(?:to\b\s*)?)?", re.I)
+# an apparatus by number: in words that name nothing of ours, another department's unit (Matcher.another_department)
+OTHER_UNIT = re.compile(r"\b(?:engine|tower\s+ladder|ladder|truck|rescue|tanker|tender|quint|squad|ambulance|medic|ems|"
+                        r"battalion|utility|car)[\s-]*\d+", re.I)
 # another agency of the same town: "PC PD", "RB Police", "PC EMS", "PC Ambulance", "PC Rye EMS" (the ambulance), and
 # its radios' aliases with a number after ("PC-EMS5-M", "PC AMB 1", "PCPD3")
 AGENCY_AFTER = re.compile(r"[\s-]*(?:rye\s+)?(?:P\.?\s?D\.?|police|E\.?\s?M\.?\s?S\.?|ambulance|ambo|amb|medic|"
@@ -476,6 +479,31 @@ class Matcher:
             if lead <= at < end and (not w or w in self.ours) and not self.units_named(text[:at]):
                 return name
         return ""
+
+    def another_department(self, text: str) -> bool:
+        """An announced page's words name another department and not us: another town of the lists (never a street's
+        name, "Harrison Avenue") or a unit that isn't ours, and nothing of ours, our own towns' misheard forms
+        included (cad/fulldept.py _MISHEARD). No name at all, or one not understood: False."""
+        from sizeup.cad.fulldept import _MISHEARD
+        heard = text or ""
+        for name, forms in _MISHEARD:
+            heard = re.sub(rf"\b(?:{forms})\b", name, heard, flags=re.I)
+        if self.match(heard):
+            return False
+        if OTHER_UNIT.search(heard):
+            return True
+        found = list(re.finditer(r"[a-z0-9]+", heard, re.I))
+        i = 0
+        while i < len(found):
+            for n in range(min(self.longest, len(found) - i), 0, -1):
+                town = self.towns.get(tuple(m.group(0).lower() for m in found[i:i + n]))
+                if town:
+                    if town not in self.ours and not ADDRESSEE_STREET.match(heard, found[i + n - 1].end()):
+                        return True
+                    i += n - 1
+                    break
+            i += 1
+        return False
 
     def match(self, text: str = "", talker: str = "", rig: str = "", short: bool = True) -> str:
         """short=False: our short names don't count (a page: judged by its tones, sizeup/cad/sources.py consider_radio;

@@ -777,6 +777,36 @@ def test_an_announced_page_is_a_notice_during_a_call_of_ours_and_from_anyone(tmp
     assert traffic(cad, "d-t0", "Port Chester, 60 Control", T0 + 4, turn=0) is None               # a plain call is
 
 
+@pytest.mark.parametrize("said, kept", [
+    ("Porchester, stand by for an additional alarm", True),                      # our name misheard
+    ("Fort Chester stand by for another alarm", True),
+    ("Arrivals units, stand by for an additional assignment", True),             # no name of ours at all
+    ("Stand by for another alarm", True),
+    ("Stand by for an additional alarm at 5 Harrison Avenue", True),             # a street, not the town
+    ("Harrison, stand by for an additional alarm", False),
+    ("Rye Fire Department, stand by for another alarm", False),
+    ("Engine 12, stand by for an additional assignment", False),
+    ("Harrison and Port Chester, stand by for an additional alarm", True),
+    ("Harrison and Porchester, stand by for an additional alarm", True),
+    ("Engine 12 and Engine 60, stand by for another alarm", True),
+])
+def test_an_announcement_on_60_control_needs_no_name_of_ours(tmp_path, said, kept):
+    rig = Rig(tmp_path)
+    cad = rig.cad
+    inc = cad.create({"type": "STRU", "address": "17 Quillfeather Ln", "operator": "op"})
+    cad.dispatch(inc["id"], {"unit_ids": [rig.uid("E60")], "operator": "op"})
+    row = traffic(cad, "a-t0", said, T0)
+    assert (row["text"] == said) if kept else row is None                        # the words as heard
+
+
+def test_an_announcement_said_again_is_one_card(tmp_path):
+    rig = Rig(tmp_path)
+    first = traffic(rig.cad, "a-t0", "Stand by for an additional alarm", T0)
+    assert traffic(rig.cad, "b-t0", "Stand by for an additional alarm", T0 + 20)["ref"] == first["ref"]
+    assert traffic(rig.cad, "c-t0", "Stand by for another alarm", T0 + src.INCOMING_S + 1)["ref"] == "c-t0"
+    assert traffic(rig.cad, "p-t0", "Stand by for a page", T0 + 2000, talkgroup=None, channel="South 2") is None
+
+
 def test_a_plain_call_is_silenced_only_by_a_call_opened_in_the_last_hours(tmp_path):
     rig = Rig(tmp_path)
     cad = rig.cad
