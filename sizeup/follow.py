@@ -463,7 +463,7 @@ class Follow:
         if consent is None or consent[0] != "on":
             return None
         since = self._own_since(person, answer)
-        if now - since > rig.FOLLOW_ON_WAY_S or self.not_in(person, unit["id"], answer["incident"], since=since):
+        if now - since > rig.FOLLOW_ON_WAY_S or self.not_in(person, unit["id"], answer["incident"]):
             return None
         place, house = self._house(answer["place"], unit)
         if house is None:

@@ -444,3 +444,16 @@ def test_a_no_is_written_for_both_and_revoking_removes_both(hub):
     hub.share(PD)
     hub.f.device_revoked(PD)                                                # also with nothing in the other table
     assert rows(hub, "responder_own_sharing") == []
+
+
+def test_to_station_again_does_not_undo_not_in_the_rig(hub):
+    inc = empty(hub)
+    hub.share(PD)
+    hub.say(inc, PD)
+    hub.fix(PD)
+    hub.go(PD, "PUT", "/api/v1/me/rig/phone", {"in_rig": False})
+    assert hub.shown() == []
+    hub.clock.t += 60
+    hub.say(inc, PD)
+    hub.fix(PD)
+    assert hub.shown() == []
