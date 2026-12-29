@@ -437,11 +437,12 @@ class LowVoice(P25Voice):
         if not len(y):
             return super().gains(y)
         g = super().gains(y)                    # (counts them: speech() and _n have them now, but for a part of a block)
-        k = np.arange(0, max(len(y) - BLOCK // 2, 1), BLOCK)       # (a leftover under half a block goes with the one before)
-        if len(y) < BLOCK // 2:                 # (too little to judge)
+        k = np.arange(0, max(len(y) - BLOCK // 2, 1), BLOCK)       # (a leftover under half a block isn't judged:
+        if len(y) < BLOCK // 2:                                    # the next piece has it, whole)
             return g * 10 ** ((self._lift or 0.0) / 20)
         ends = np.append(k[1:], len(y))
-        e = 10 * np.log10(np.add.reduceat(y ** 2, k) / (ends - k) + 1e-24)
+        full = np.minimum(ends, k + BLOCK)
+        e = 10 * np.log10(np.add.reduceat(y[:full[-1]] ** 2, k) / (full - k) + 1e-24)
         n, level, _a = self.speech()
         c = np.cumsum(self._n)
         top, mid = (LEVEL_LO + int(np.searchsorted(c, x)) / 2 for x in (c[-1] - 2.5, c[-1] / 2))    # (the third loudest)
