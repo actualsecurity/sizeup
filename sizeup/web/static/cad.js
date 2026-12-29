@@ -1147,6 +1147,34 @@ function clearCallForms() {
   $("#c-disp").value = "";
   $("#upgrade-form").reset();
   fillSubtypes($("#u-subtype"), $("#u-type").value);
+  $("#a-unit").value = "";              // a notice's "attach unit" pick
+}
+
+// The comment box is one too, but its words are kept per call (with their unit and place tags): each call shows its own.
+const noteDrafts = new Map();          // call id -> { text, tags, places }
+function swapNoteDraft(from, to) {
+  const input = $("#note-text");
+  if (from && input.value) noteDrafts.set(from, { text: input.value, tags: [...noteTag.tags], places: [...noteTag.places] });
+  else noteDrafts.delete(from);
+  const d = noteDrafts.get(to) || { text: "", tags: [], places: [] };
+  input.value = d.text;
+  noteTag.tags = new Set(d.tags);
+  noteTag.places = [...d.places];
+  noteTag.pq = "";
+  noteTag.hits = [];
+  clearTimeout(noteTag.timer);
+  noteTag.seq++;                        // (a place search on its way was the other call's)
+  renderNoteTags();
+  hideSugg();
+}
+// A comment landed: its call's words go, the box's or the draft put by, unless more was typed since.
+function noteSent(iid, typed) {
+  if (cad.formsFor !== iid) {
+    if ((noteDrafts.get(iid) || {}).text === typed) noteDrafts.delete(iid);
+  } else if ($("#note-text").value === typed) {
+    $("#note-text").value = "";
+    clearNoteTags();
+  }
 }
 
 function selectIncident(id) {
@@ -1155,7 +1183,10 @@ function selectIncident(id) {
   cad.sel = id;
   cad.mode = "view";
   cad.rec = null;
-  if (cad.formsFor !== id) clearCallForms();   // what was typed for another call never goes out for this one
+  if (cad.formsFor !== id) {            // what was typed for another call never goes out for this one
+    clearCallForms();
+    swapNoteDraft(cad.formsFor, id);
+  }
   cad.formsFor = id;
   cad.hand = null;                    // its run card is asked for below, once (renderDispatchCard: only on a switch)
   show($("#edit-form"), false);
@@ -4883,10 +4914,7 @@ $("#note-form").addEventListener("submit", async (e) => {
     const units = noteUnits(input.value), places = notePlaces(input.value), typed = input.value;
     await api("POST", `/api/cad/incident/${inc.id}/note`, Object.assign({ text: input.value.trim(), operator: operator() },
                                                                        units.length ? { units } : {}, places.length ? { places } : {}));
-    if (input.value === typed) {       // (not what was typed since, here or on the call opened meanwhile)
-      input.value = "";
-      clearNoteTags();
-    }
+    noteSent(inc.id, typed);
     if (cad.extra.has(inc.id)) { cad.extra.set(inc.id, await api("GET", `/api/cad/incident/${inc.id}`)); render(); }
   } catch (err) {
     sentFrom(inc).refused(null, err.message);

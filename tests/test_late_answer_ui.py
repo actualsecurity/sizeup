@@ -372,3 +372,97 @@ def test_a_hydrant_question_answered_late_goes_to_the_call_it_named(site, consol
         pg.evaluate("window.answer({})")
     assert site.cad.store.incident(a)["status"] == status
     assert site.cad.store.incident(b)["status"] == "pending" and pg.evaluate("cad.sel") == b
+
+
+# ---- the comment box keeps each call's words; the notice card's unit pick is not the next call's ----------------------
+
+def note_box(pg):
+    return pg.input_value("#note-text"), pg.locator("#note-tags .chip").all_inner_texts()
+
+
+def type_note(pg):
+    pg.fill("#note-text", "@E60 first call's words @Example Park")
+    pg.evaluate("() => { noteTag.places.push({ label: 'Example Park', lat: 41, lon: -73 }); syncNoteTags(); }")
+
+
+def test_each_call_keeps_its_own_comment_draft(site, console):  # noqa: F811
+    a, b = calls(site)
+    pg = console()
+    select(pg, a)
+    type_note(pg)
+    mine = note_box(pg)
+    assert mine[1]
+    select(pg, b)
+    assert note_box(pg) == ("", [])
+    pg.fill("#note-text", "second call's words")
+    select(pg, a)
+    assert note_box(pg) == mine
+    assert pg.evaluate("noteTag.places.map((p) => p.label)") == ["Example Park"]
+    select(pg, b)
+    assert note_box(pg) == ("second call's words", [])
+
+
+def test_a_sent_comment_clears_its_own_draft_only(site, console):  # noqa: F811
+    a, b = calls(site)
+    pg = console()
+    select(pg, a)
+    pg.fill("#note-text", "kept for later")
+    select(pg, b)
+    pg.fill("#note-text", "sent now")
+    with pg.expect_response(lambda r: r.request.method == "POST"):
+        pg.press("#note-text", "Enter")
+    pg.wait_for_function("!document.querySelector('#note-text').value")
+    select(pg, a)
+    assert pg.input_value("#note-text") == "kept for later"
+    select(pg, b)
+    assert pg.input_value("#note-text") == ""
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_late_comment_answer_clears_the_draft_of_its_call(site, console, back):  # noqa: F811
+    a, b = calls(site)
+    pg = console()
+    select(pg, a)
+    pg.fill("#note-text", "the same words")
+    held = Held(pg, f"/api/cad/incident/{a}/note")
+    pg.press("#note-text", "Enter")
+    select(pg, b)
+    pg.fill("#note-text", "the same words")                           # (typed for this one too: its own)
+    if back:
+        select(pg, a)
+    held.release()
+    select(pg, a)
+    assert pg.input_value("#note-text") == ""
+    select(pg, b)
+    assert pg.input_value("#note-text") == "the same words"
+
+
+def notices(site):  # noqa: F811
+    # (a feed's, not one that stays up by itself: those have no attach card)
+    return [site.cad.store.create_incident(type="NOTIF", address=a, source="CAD feed", source_ref=f"x:{a}",
+                                           status="pending") for a in (A, B)]
+
+
+def pick_unit(pg, site, iid):  # noqa: F811
+    select(pg, iid)
+    pg.wait_for_selector("#a-unit", state="visible")
+    pg.select_option("#a-unit", str(uid(site.cad, "E60")))
+
+
+def test_the_unit_picked_on_one_notice_is_not_picked_on_the_next(site, console):  # noqa: F811
+    a, b = notices(site)
+    pg = console()
+    pick_unit(pg, site, a)
+    select(pg, b)
+    assert pg.input_value("#a-unit") == ""
+
+
+def test_a_push_for_the_same_call_keeps_the_draft_and_the_unit_picked(site, console):  # noqa: F811
+    a, _ = notices(site)
+    pg = console()
+    pick_unit(pg, site, a)
+    pg.fill("#note-text", "still typing")
+    site.cad.note(a, {"text": "heard on the air", "operator": "Robin Example"})
+    pg.wait_for_function("document.querySelector('#d-cmts-list').textContent.includes('heard on the air')")
+    select(pg, a)
+    assert pg.input_value("#note-text") == "still typing" and pg.input_value("#a-unit") == str(uid(site.cad, "E60"))
