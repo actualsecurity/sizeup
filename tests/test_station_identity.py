@@ -589,11 +589,12 @@ def cloudflare():
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     class Front(BaseHTTPRequestHandler):
+        by_path: dict = {}                  # another answer for one path
         answer: tuple = (403, {"cf-mitigated": "challenge", "Content-Type": "text/html"}, b"<html>Just a moment...</html>")
 
         def do_GET(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            status, headers, body = type(self).answer
+            status, headers, body = type(self).by_path.get(self.path, type(self).answer)
             self.send_response(status)
             for k, v in {**headers, "Content-Length": str(len(body))}.items():
                 self.send_header(k, v)
@@ -633,6 +634,12 @@ def test_a_bot_challenge_is_said_as_cloudflares_not_as_a_wrong_token(cloudflare)
         with pytest.raises(HubError) as e:
             c.request("GET", "/api/station/hello")
         assert e.value.reason == "" and "hub said 403" in str(e.value)
+    # the wait it asks for is taken, as for any other answer
+    cloudflare.answer = (503, {"cf-mitigated": "challenge", "Retry-After": "30"}, b"")
+    for ask in (lambda: c.request("GET", "/api/station/hello"), lambda: c.get_bytes("/x")):
+        with pytest.raises(HubError) as e:
+            ask()
+        assert e.value.retry_after == 30 and e.value.reason == BLOCKED
     c.close()
 
 
@@ -642,11 +649,20 @@ def test_a_bot_challenge_is_logged_when_it_starts_even_in_an_outage_and_once():
     said: list[str] = []
     link = StationLink.__new__(StationLink)
     link._lock, link.log, link.error_since, link.last_error = threading.Lock(), said.append, None, ""
-    link._fail(HubError("can't reach the hub: timeout"))
-    for _ in range(2):
-        link._fail(HubError(BLOCKED_SAID, 403, reason=BLOCKED))
-    assert said == ["hub link: Error: HubError", f"hub link: Error: HubError 403: {BLOCKED_SAID}"]
-    assert link.last_error == BLOCKED_SAID                        # whole, in the status row
+    link.last_ok, link.cfg = None, type("Cfg", (), {"cloud_hub_url": "https://hub.example"})
+    block = HubError(BLOCKED_SAID, 403, reason=BLOCKED)
+    refusal = HubError("hub refused this station (token_revoked): revoked", 401, reason="token_revoked")
+    for _ in range(2):                                            # the second time after it was connected again
+        said.clear()
+        link._fail(HubError("can't reach the hub: timeout"))
+        link._fail(block)
+        link._fail(block)
+        assert said == ["hub link: Error: HubError", f"hub link: Error: HubError 403: {BLOCKED_SAID}"]
+        assert link.last_error == BLOCKED_SAID                    # whole, in the status row
+        for e in (refusal, block, refusal, block):                # in turn: each said once
+            link._fail(e)
+        assert len(said) == 3 and "token_revoked" in said[2]
+        link._ok()
 
 
 def test_the_hub_check_tells_a_bot_challenge_from_a_wrong_token(cloudflare, tmp_path):
@@ -658,6 +674,12 @@ def test_the_hub_check_tells_a_bot_challenge_from_a_wrong_token(cloudflare, tmp_
     mode._values = {"token": "invented"}
     mode._resolve = lambda: None
     assert mode.test({}) == {"ok": False, "status": 403, "text": BLOCKED_SAID}
+    cloudflare.by_path = {"/api/station/hello": (200, {}, b"{}")}      # let through where the station needs it only
+    said = mode.test({})
+    assert said["ok"] and "doesn't need it" in said["text"] and "blocking" not in said["text"]
+    cloudflare.by_path["/healthz"] = (200, {}, b"{}")                # an empty answer: no error to look at
+    assert mode.test({})["ok"]
+    cloudflare.by_path = {}
     cloudflare.answer = (403, {}, b"no")
     assert "Refused" in mode.test({})["text"]
     cloudflare.answer = (401, {}, b"{}")

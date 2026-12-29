@@ -190,7 +190,7 @@ class HubClient:
         if not 200 <= r.status < 300:
             self.close()
             if blocked(r):
-                raise HubError(BLOCKED_SAID, r.status, reason=BLOCKED)
+                raise HubError(BLOCKED_SAID, r.status, retry_after(r.getheader("Retry-After")), BLOCKED)
             raise HubError(f"hub said {r.status}", r.status, retry_after(r.getheader("Retry-After")))
         return raw
 
@@ -227,7 +227,7 @@ class HubClient:
             if not 200 <= r.status < 300:
                 self.close()
                 if blocked(r):
-                    raise HubError(BLOCKED_SAID, r.status, reason=BLOCKED)
+                    raise HubError(BLOCKED_SAID, r.status, retry_after(r.getheader("Retry-After")), BLOCKED)
                 reason, doc = "", None
                 try:
                     doc = loads(raw)

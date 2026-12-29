@@ -806,6 +806,7 @@ class StationLink:
         with self._lock:
             was = self.connected()
             self.last_ok, self.last_error, self.error_since = time.time(), "", None
+            self._refused_said, self._blocked_said = "", False      # (the next one is said again)
         if not was:
             self.log(f"hub link: connected to {self.cfg.cloud_hub_url}")
 
@@ -819,9 +820,12 @@ class StationLink:
             self.error_since = self.error_since or time.time()
             # the hub refusing this station's token (revoked, unknown, another id): said when it starts, even in the
             # middle of an outage, and again when the reason changes (sizeup/cloud/client.py REFUSED_HINT)
-            again = (refused or blocked) and str(e) != getattr(self, "_refused_said", "")
-            if refused or blocked:
+            again = refused and str(e) != getattr(self, "_refused_said", "") \
+                or blocked and not getattr(self, "_blocked_said", False)
+            if refused:
                 self._refused_said = str(e)
+            elif blocked:
+                self._blocked_said = True
         if first or again:                 # the error's type and status (its text stays in the status row); a refusal:
             reason = getattr(e, "reason", "") if refused else ""     # its reason only when it is one we know (our word
             known = reason in REFUSED_HINT                            # and our hint: no text of the hub's in the log)

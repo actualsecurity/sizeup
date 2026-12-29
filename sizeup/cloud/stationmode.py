@@ -467,6 +467,9 @@ class StationMode:
             ver = str(h.get("version") or "")[:40]
             if is_hub:
                 return {"ok": True, "status": 200, "text": "OK: hub reached, token accepted" + (f" (hub {ver})" if ver else "")}
+            if health_err is not None and health_err.reason == BLOCKED:     # (only /api/station/ is let through: all the station needs)
+                return {"ok": True, "status": 200, "text": "OK: token accepted (the hub's /healthz is behind Cloudflare's "
+                                                           "bot protection: the station doesn't need it)"}
             # /healthz behind the people's Access app (the service token only opens /api/station/): fine
             return {"ok": True, "status": 200, "text": "OK: token accepted (the hub's /healthz didn't answer "
                                                        f"the station: {health_err})"}
