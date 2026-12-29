@@ -9,7 +9,7 @@ import pytest
 
 from sizeup.incoming import IncomingPages
 from sizeup.prealert import PreAlerts
-from sizeup.push import service
+from sizeup.push import service, sns
 from tests.test_push import Hub
 from tests.test_roles import JORDAN, VAL, people
 from tests.test_settings import post
@@ -58,7 +58,7 @@ def pages(tmp_path):
     return Pages(tmp_path)
 
 
-def test_a_press_and_the_ring_are_one_notification_with_one_sound(pages):
+def test_a_press_and_the_ring_after_it_are_one_notification_with_one_sound(pages):
     pages.press()
     pages.ring()
     assert pages.pages() == [("Incoming call", "Incoming page", "critical", True, "new"),
@@ -212,3 +212,204 @@ def test_a_type_on_a_page_matched_at_once_is_in_the_title(pages):
     pages.hub.tick()
     pages.hub.tick()
     assert pages.pages() == [("Incoming call: MVA", "Incoming page", "critical", True, "new")]
+
+
+# -- the first press that joins a ring sounds once more (the admin's decision) --------------------------------------
+
+def sounds(pages, endpoint=None):
+    """(seconds after the first send, title, level) of each send with a sound, of every kind."""
+    sent = [(e, p) for e, p, _ in pages.hub.sns.sent if endpoint is None or endpoint in e]
+    t0 = sent[0][1]["sizeup"]["sent_at"] if sent else 0
+    return [(round(p["sizeup"]["sent_at"] - t0), p["aps"]["alert"]["title"], p["aps"]["interruption-level"])
+            for _, p in sent if "sound" in p["aps"]]
+
+
+def tick(pages, n=2):
+    for _ in range(n):
+        pages.hub.tick()
+
+
+def loud(pages):
+    return [(title, level) for _, title, level in sounds(pages)]
+
+
+RING, JOINED = ("Possible call", "critical"), ("Incoming call", "critical")
+
+
+def test_ring_press_95_s_later_and_the_call_18_s_after_that(pages):
+    pages.ring()
+    pages.hub.clock.t += 92
+    pages.press()                                   # (1 s before the watcher's look)
+    pages.hub.clock.t += 16
+    pages.call()
+    tick(pages, 4)
+    assert [(t, title) for t, title, _ in sounds(pages)][:2] == [(0, "Possible call"), (95, "Incoming call")]
+    [ring, press, call] = sounds(pages)
+    assert ring[2] == press[2] == "critical" and call[0] == 113 and not call[1].startswith(("Possible", "Incoming"))
+    assert pages.pages()[-1] == ("The call is in", "Station phone ringing and incoming page", "passive", False, "ended")
+    assert len({p["sizeup"]["id"] for _, p, _ in pages.hub.sns.sent if p["sizeup"]["kind"] == "prealert"}) == 1
+
+
+def test_a_press_seconds_after_the_ring_sounds_at_once(pages):
+    pages.ring()
+    pages.button.raise_page(JORDAN, str(uuid.uuid4()), 0.0, False)
+    pages.hub.tick(0.1)
+    assert loud(pages) == [RING, JOINED]
+
+
+def test_the_presss_sound_is_at_each_persons_own_level_and_none_for_off(pages):
+    for who, device, choice in (("lee@example.org", "d2", "ordinary"), ("sam@example.org", "d3", "off")):
+        pages.hub.people[who] = {"active": True, "may": "viewer"}
+        pages.hub.phone(device, who)
+        pages.hub.svc.set_choices(who, {k: choice if k == "prealert" else "ordinary" for k in service.KINDS})
+    pages.hub.clock.t += 5
+    pages.ring()
+    pages.press()
+    levels = {}
+    for endpoint, p, _ in pages.hub.sns.sent:
+        if "sound" in p["aps"]:
+            levels.setdefault(endpoint[-4:], []).append(p["aps"]["interruption-level"])
+    assert levels == {"abd1": ["critical", "critical"], "abd2": ["active", "active"]}       # (none to d3)
+
+
+def test_only_the_first_press_sounds_again(pages):
+    pages.ring()
+    key, _ = pages.press()
+    assert loud(pages) == [RING, JOINED]
+    pages.button.describe(JORDAN, key, "MVA", "")
+    tick(pages)
+    pages.hub.clock.t += 5
+    pages.button.describe(JORDAN, key, "STRU", "")
+    tick(pages)
+    pages.press(VAL)                                                # already raised
+    pages.button.cancel(JORDAN, key)
+    tick(pages, 5)
+    assert pages.pages()[-1][0] == "Possible call"
+    pages.press(VAL)                                                # joins again, after the withdrawal
+    tick(pages, 5)
+    assert pages.pages()[-1][0] == "Incoming call"
+    assert loud(pages) == [RING, JOINED]
+
+
+def test_press_first_then_the_ring_adds_no_sound_even_after_a_withdrawal(pages):
+    key, _ = pages.press()
+    pages.ring()
+    pages.button.cancel(JORDAN, key)
+    tick(pages, 5)
+    pages.press(VAL)
+    tick(pages, 5)
+    assert loud(pages) == [("Incoming call", "critical")]
+
+
+@pytest.mark.parametrize("how", ["matched", "dismissed", "expired", "withdrawn"])
+def test_a_sound_not_yet_sent_is_not_made_once_that_is_past(pages, how):
+    pages.ring()
+    pages.hub.sns.fail = [sns.SnsError("made up", "Throttling", 400)] * 9   # refused: certainly not sent
+    key, _ = pages.press()
+    assert loud(pages) == [RING]
+    [open_one] = pages.button.pa.state()["open"]
+    if how == "matched":
+        pages.call()
+    elif how == "dismissed":
+        pages.button.pa.dismiss(int(open_one["id"]), {})
+    elif how == "expired":
+        pages.hub.clock.t += pages.button.pa.expire_s + 1
+        pages.button.pa.tick()
+    else:
+        pages.button.cancel(JORDAN, key)
+    pages.hub.sns.fail = []
+    for _ in range(6):
+        pages.hub.tick(20)
+    assert [s for s in sounds(pages) if s[1] in ("Possible call", "Incoming call")] == sounds(pages)[:1]
+
+
+def test_a_press_after_the_call_is_in_sounds_nothing_more(pages):
+    pages.ring()
+    pages.call()
+    tick(pages)
+    before = loud(pages)
+    pages.press()
+    tick(pages, 5)
+    assert loud(pages) == before
+
+
+@pytest.mark.parametrize("why", ["registered since", "the ring's send failed"])
+def test_a_phone_that_never_got_the_ring_gets_one_sound(pages, why):
+    if why == "registered since":
+        pages.ring()
+        pages.hub.sns.sent.clear()
+        pages.hub.phone("d2", "lee@example.org")
+        pages.hub.clock.t += 5
+        endpoint = "abd2"
+    else:
+        pages.hub.sns.fail = [sns.SnsError("made up", "Throttling", 400)] * 9
+        pages.ring()
+        endpoint = "abd1"
+        assert not pages.hub.sns.sent
+        pages.hub.sns.fail = []
+    pages.press()
+    for _ in range(6):
+        pages.hub.tick(20)
+    mine = [p for e, p, _ in pages.hub.sns.sent if e.endswith(endpoint) and "sound" in p["aps"]]
+    assert len(mine) == 1, pages.hub.sns.sent
+
+
+def test_a_restart_between_the_ring_and_the_press_or_after_it(pages):
+    pages.ring()
+    pages.hub.svc = pages.hub.make()
+    pages.press()
+    pages.hub.svc = pages.hub.make()
+    tick(pages, 5)
+    assert loud(pages) == [RING, JOINED]
+
+
+def test_a_press_the_push_service_first_sees_with_its_ring_is_one_sound(pages):
+    pages.pa.ring({"id": "m", "topic": "example", "time": pages.hub.clock(), "title": "STATION PHONE RINGING",
+                   "message": "Incoming call on the station line."})
+    pages.button.raise_page(JORDAN, str(uuid.uuid4()), 0.0, False)
+    tick(pages, 5)
+    assert loud(pages) == [JOINED]
+
+
+@pytest.mark.parametrize("error, again", [(("Network", 0), False), (("InternalError", 500), False),
+                                          (("Throttling", 400), True)])
+def test_a_retry_never_makes_a_second_sound_for_one_press(pages, error, again):
+    pages.ring()
+    code, status = error
+    arrived = []
+    publish = pages.hub.sns.publish
+
+    def fail_once(endpoint, message, attributes=None):
+        pages.hub.sns.publish = publish
+        if not again:                                        # no answer: it may have arrived, and here it did
+            publish(endpoint, message, attributes)
+        arrived.append(1)
+        raise sns.SnsError("made up", code, status)
+
+    pages.hub.sns.publish = fail_once
+    pages.press()
+    for _ in range(6):
+        pages.hub.tick(20)
+    assert arrived and loud(pages) == [RING, JOINED], pages.hub.sns.sent
+    assert pages.pages()[-1][0] == "Incoming call"
+
+
+def test_the_presss_sound_keeps_the_limit_between_one_persons_critical_sounds(pages):
+    key, _ = pages.press()
+    pages.button.cancel(JORDAN, key)
+    pages.hub.clock.t += 10
+    pages.ring()                                             # (joins nothing: that page was cancelled)
+    pages.hub.clock.t += 10
+    pages.press()
+    assert [level for _, _, level in sounds(pages)] == ["critical", "critical", "active"]
+    pages.hub.clock.t += service.PRESS_AGAIN_S + 1
+    pages.press(another=True)
+    assert sounds(pages)[-1][2] == "critical"
+
+
+def test_a_page_of_another_call_right_after_the_presss_sound_is_limited(pages):
+    pages.ring()
+    pages.press()
+    pages.hub.clock.t += 20
+    pages.press(another=True)
+    assert [level for _, _, level in sounds(pages)] == ["critical", "critical", "active"]

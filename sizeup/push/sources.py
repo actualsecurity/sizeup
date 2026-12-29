@@ -316,12 +316,13 @@ def prealerts(cad, now: float, since: float) -> list[Alert]:
         ended = r["status"] != "open"
         # the incoming-page button on it (#1229): what it changes
         page = _page_words(cad, r["id"])
-        title, body, over, newest = page or ("Possible call", "Station phone ringing", "Station phone ringing",
-                                             float(r["at"]))
+        title, body, over, newest, joined = page or ("Possible call", "Station phone ringing",
+                                                     "Station phone ringing", float(r["at"]), 0.0)
         out.append(Alert(f"prealert:{r['id']}", "prealert",
                          PRE_ENDED.get(r["status"], "Dismissed") if ended else _line(title, TITLE_MAX),
                          over if ended else body, float(r["at"]),
                          ended, str(r["incident_id"] or ""), born=float(r["at"]), newest=newest,
+                         escalation=int(bool(joined)), raised=joined,      # (a press that joins a ring is heard too)
                          tell=bool(page) and r["status"] == "matched" and now - newest < TTL["prealert"]))
     return out
 

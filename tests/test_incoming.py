@@ -243,7 +243,7 @@ def test_a_press_is_a_pre_alert_the_console_shows(hub):
     assert item["source"] == "Incoming page" and item["page"] == {"by": "Jordan", "at": T0, "rang": False,
                                                                   "cancelled": False}
     assert hub.lines() == ["Incoming page sent by Jordan"]
-    assert incoming.words(hub.cad.store, item["id"]) == ("Incoming call", "Incoming page", "Incoming page", T0)
+    assert incoming.words(hub.cad.store, item["id"]) == ("Incoming call", "Incoming page", "Incoming page", T0, 0.0)
 
 
 @pytest.mark.parametrize("first", ["ring", "press"])
@@ -844,6 +844,7 @@ def test_a_table_from_before_the_details(hub):
     for col in ("type", "note"):
         hub.cad.store.db.execute(f"ALTER TABLE incoming_pages DROP COLUMN {col}")
     pid = hub.rows()[0]["id"]
-    assert incoming.words(hub.cad.store, pid, lambda c: c) == ("Incoming call", "Incoming page", "Incoming page", T0)      # the feature off since
+    assert incoming.words(hub.cad.store, pid, lambda c: c) == ("Incoming call", "Incoming page", "Incoming page",
+                                                              T0, 0.0)      # (the feature off since)
     svc = IncomingPages(hub.pa)
     assert svc.listing(JORDAN)["items"][0]["details"] is None

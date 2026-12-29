@@ -592,18 +592,26 @@ sent, and by whom, not "Phone ringing".
 
 **What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
-`prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
-who pressed is on the screen it opens.
+`prealert:<id>`, updated in place. It sounds when the pre-alert first alerts, and once more when the first press joins a
+ring that is still open (decided 2026-12-29). It names the source, never a person; who pressed is on the screen it opens.
+
+That second sound is at the level a press on its own has, on every phone that has the ring, and replaces the
+notification in place. Only that first press makes it: not a change of type, another person's press, a withdrawal, a
+press after one, or a ring that follows the press. None is made once the call is in, the pre-alert has ended or the press
+is withdrawn. A phone that never got the ring gets one sound for both. It is made at most once: a send SNS gave no answer
+to goes again without it.
 
 A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
 critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still
-arrives, with the ordinary sound. The station phone's ring is never held back.
+arrives, with the ordinary sound. That limit covers the sound of a press that joins a ring. The station phone's ring is
+never held back.
 
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
 | Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
 | Button pressed | Incoming call | Incoming page | `new` | the same |
-| The second source arrives | Incoming call | Station phone ringing and incoming page | `changed` | `active`, no sound |
+| Button pressed on an open ring (first press) | Incoming call | Station phone ringing and incoming page | `new` | as a press alone |
+| The ring arrives after the press | Incoming call | Station phone ringing and incoming page | `changed` | `active`, no sound |
 | Cancelled, but the phone rang | Possible call | Station phone ringing | `changed` | `active`, no sound |
 | Matched | The call is in | the source, as before | `ended` | `passive`, no sound; `incident` opens the call |
 | Dismissed | Dismissed | the source | `ended` | `passive`, no sound |
@@ -863,7 +871,8 @@ time, its level or its All clear cannot be read, only Health says so.
 no `sound`; an end never has one, whatever the phone had before. `rev` counts up: ignore an older one. An end goes only
 to phones that were sent the alert. An alert **sounds again** (`phase: new`) when a non-emergency event becomes an
 emergency (counted from the upgrade, however old the call), a mayday is heard on a radio whose button already alerted,
-an airport alert level is declared or raised, the radio pre-alert is pushed again, or a closed or dismissed call is
+an airport alert level is declared or raised, the radio pre-alert is pushed again, an incoming page first joins a ringing
+pre-alert (section 4.1), or a closed or dismissed call is
 reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
 sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
