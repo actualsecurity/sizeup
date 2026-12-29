@@ -252,7 +252,7 @@ pushed. It never creates an incident.
 
 | kind | source | module |
 |---|---|---|
-| Phone | The headquarters phone ringing, from a separate device's ntfy feed. Read only: every request is a GET, and sizeup refuses to publish to that feed. Its topics are set in Settings > System > Push notifications (or env), never in the repo; none set: the feed is off and Health says "not configured". | `sizeup/prealert.py` |
+| Phone | The headquarters phone ringing, from a separate device's ntfy feed. Read only: every request is a GET, and sizeup refuses to publish to that feed. Its topics are set in Settings > Platform > Alerts > Pushes (or env), never in the repo; none set: the feed is off and Health says "not configured". | `sizeup/prealert.py` |
 | Airport | ATC transcripts matched to rules (`data/atc/rules.json`); watches that build over several transmissions (a go-around followed through frequency changes); emergency squawks on ADS-B; "alert level N" on the fire radio | `atc.py`, `airport_watch.py`, `cad/airport_alerts.py`, `cad/airport.py` |
 | Radio intel | Rule packs over another system's transcripts | `sizeup/intel/` |
 
@@ -434,7 +434,7 @@ publishes to a **protected** topic: the set is derived, not listed in code (ever
 phone pre-alert, from env, Settings or config, plus extras an admin lists). It is refused in config, in Settings and by the
 Notifier before every request. If Settings can't be read, nothing is published (fail closed). Under the derived set,
 a static backstop refuses a few names always, held in code as SHA-256 hashes only (`notify.py` `always_protected()`). The pre-alert topics and the
-protected list are in Settings > System > Push notifications; a retired pre-alert topic stays protected.
+protected list are in Settings > Platform > Alerts > Pushes; a retired pre-alert topic stays protected.
 
 ## Voice
 

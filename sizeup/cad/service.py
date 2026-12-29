@@ -290,7 +290,7 @@ class Cad:
         self._state: tuple[int, dict] | None = None
         self.firehouses = mapview.load_firehouses()          # the maps' stations (a unit's home station is one)
         self.eta = eta.Params()                              # the ETA estimates' settings (Settings > Dispatch)
-        self.map_display = mapview.display_zooms()           # the rigs' zooms on the maps (Settings > System, #376)
+        self.map_display = mapview.display_zooms()           # the rigs' zooms on the maps (Settings > App > Console > General > Map display, #376)
         self.em_prominent = list(settings_mod.EM_DEFAULT)    # the Radio page's loud emergencies (Settings > Radios)
         self.radio_folders: dict | None = None               # the Radio page's folders (#607): None the default
         self.radio_views: list | None = None                 # ... and its views (radioviews.py): None the coded ones
@@ -392,7 +392,7 @@ class Cad:
         # The emergency button and a mayday heard on our fire channels (sizeup/cad/alarms.py, #128): the app feeds it
         # transmissions on the CAD of record; every console and wall board shows them until acknowledged.
         self.alarms = Alarms(self, lambda m: self.log(m))
-        self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > System > Push notifications
+        self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > Platform > Alerts > Pushes
         # Set by the app: who is transmitting now (sizeup/radio/live.py) and whether a clip's audio is still kept.
         self.live: Callable[[], list[dict]] = lambda: []
         # live audio from the key-up (#986, sizeup/cloud/liveaudio.py Relay.state): the hub's; None elsewhere (no section)
@@ -415,8 +415,9 @@ class Cad:
         # the hub's: the station's last status (None: none yet) and its clock's distance from ours (#1394)
         self.station_report: Callable[[], dict | None] | None = None
         self.station_skew: Callable[[], float] | None = None
-        # ... and whether that is measured yet (the hub: not before the station's first post). None: one machine, one clock
-        self.station_clock_known: Callable[[], bool] | None = None
+        # when something was heard, on this machine's clock, if that was while the station was cut off from it, else None
+        # (the hub's: sizeup/cloud/cutoff.py). None: the radios are here, nothing gets here late
+        self.heard_cut_off: Callable[[float, float], float | None] | None = None
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -508,7 +509,7 @@ class Cad:
         self.radio_ctx = None
         # The tone book's names for PCFD and Rye Brook ("Port Chester · Fire", #122): their pages are queued. The app sets it.
         self.monitor_names: set[str] = set()
-        # Settings > System > Camera wall (#125): every camera with where it falls in our area (sizeup/roads.py
+        # Settings > App > Console > General > Camera wall (#125): every camera with where it falls in our area (sizeup/roads.py
         # Roads.settings_rows); the app sets it. None: no highway layers here.
         self.camera_area: Callable[[], dict] | None = None
         # The camera DVR's pins (#277, sizeup/dvr.py Dvr.pin(cid, on) -> its status); the app sets it.
@@ -595,7 +596,7 @@ class Cad:
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
         key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.own_buildings.gen, self.premise.gen,
-               self.radios.labels_rev)
+               self.preplan.gen, self.preplan_docs.gen, self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             lap("run_cards")
@@ -645,6 +646,7 @@ class Cad:
                 "feed": self.feed.state(),
                 "overview": mapview.overview(incs, self.s.tactical),
                 "preplan": self.preplan.state(),          # #456: the write generation, the kinds kept to some roles
+                "premise_levels": self.premise.visible(),  # the note categories kept to some roles: a page drops and reads again
                 "site_gen": f"{self.own_buildings.gen}.{self.premise.gen}",    # #1478: a call reads its building again
                 "places_rev": self.settings.places_rev(),  # the place names' version: the Common places layer asks again
                 # the settings' own version: the Settings page reloads when it moves, not with every call (settings.js)
@@ -3358,6 +3360,9 @@ class Cad:
                 self.auto.on_page(got, list(inc.units or []), at)   # 60 Control mode: "paged", its units (#311, #365)
                 return self.store.incident(got)
             if (typ, sub) == (airport.TYPE, "ALERT-1"):  # an HPN Alert 1 is a standby pre-alert, never an incident (#369)
+                if late is not None:                       # ... and an old one is no news: in Radio only
+                    self.log("CAD: Alert 1 page: heard while the station was cut off: no pre-alert")
+                    return None
                 try:
                     self.airport_watch.standby("60 Control page", str(inc.id), " ".join(inc.page_text)[:400], at)
                 except Exception as e:  # noqa: BLE001 - the monitor goes on
@@ -3575,8 +3580,9 @@ class Cad:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
                 if urgent:
+                    late = self.store.made_late(card)
                     self.store.page_emergency(db, iid, card.get("type") or "", card.get("subtype") or "",
-                                              card["created_at"] if self._card_late(card) else self.clock())   # (old: no sound)
+                                              card["created_at"] if late else self.clock(), late=late)     # (old: no sound)
         cross = (card.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):
@@ -3633,13 +3639,14 @@ class Cad:
         new = [x for x in dict.fromkeys(texts) if x not in have]
         # as its own card would be: an emergency unless its type says otherwise
         urgent = not cur["emergency"] and self.lists.is_emergency(f.get("type") or "", f.get("subtype") or "")
+        late = self._page_late(inc) if urgent else None
         if new or urgent:
             with self.store.tx() as db:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
                 if urgent:
                     self.store.page_emergency(db, iid, f.get("type") or "", f.get("subtype") or "",
-                                              self._page_late(inc) or self.clock())             # (old: no sound)
+                                              late or self.clock(), late=late is not None)      # (old: no sound)
         cross = (f.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):          # a person's location: theirs, cross too
@@ -3716,23 +3723,17 @@ class Cad:
         return ({} if not theirs["agrees"] else geo), address
 
     def _page_late(self, inc) -> float | None:
-        """When a page was heard, on this machine's clock, if that is over PAGE_LATE_S ago (#1594: the backlog of a
-        station that was cut off); else None: it alerts as any page. Also None whenever the time can't be trusted (the
-        station's clock not compared yet, or a time no outage explains): two alerts are better than none."""
+        """When a page was heard, if that is over PAGE_LATE_S ago and the station was cut off then (#1594); else None: it
+        alerts as any page. Not sure is None too: an old page that alerts is better than a new one that doesn't."""
+        if self.heard_cut_off is None:
+            return None
         try:
-            if self.station_clock_known is not None and not self.station_clock_known():
-                return None
-            skew = float(self.station_skew() or 0.0) if self.station_skew is not None else 0.0
-            heard = float(max(inc.page_starts or [inc.opened])) + skew       # (its newest page)
-            return heard if PAGE_LATE_S < self.clock() - heard <= PAGE_LATE_MAX_S else None
+            now = self.clock()
+            heard = self.heard_cut_off(float(max(inc.page_starts or [inc.opened])), now)       # (its newest page)
+            return heard if heard is not None and PAGE_LATE_S < now - heard <= PAGE_LATE_MAX_S else None
         except Exception as e:  # noqa: BLE001 - never a reason to keep an alert back
             self.log(f"CAD: a page's age: {errkind(e)}")
             return None
-
-    def _card_late(self, card: dict) -> bool:
-        """Was this page's card made late (_page_late)? Its "created" line is when it was made, created_at when heard."""
-        made = self.store.one("SELECT MIN(at) AS at FROM events WHERE incident_id = ? AND kind = 'created'", (card["id"],))
-        return bool(made and made["at"]) and made["at"] - card["created_at"] > PAGE_LATE_S
 
     def _create_from_page(self, data: dict, late: float | None = None) -> int:
         """A page's queued event (from_monitor's fields). late: when it was heard, if that is long ago (_page_late): the

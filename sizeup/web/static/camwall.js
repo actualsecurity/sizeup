@@ -20,7 +20,7 @@
 //                 the arrow keys, Home or a double-click resets to half; the map resizes live), its share of the
 //                 view remembered per layout, each pane at least SPLIT_MIN px.
 //   The cameras   GET /api/cad/cameras?area=ours[&for=lat,lon&label=&address=] (sizeup/roads.py Roads.area): inside
-//                 our fire districts plus a margin (Settings > System > Camera wall), by road then mileage; an
+//                 our fire districts plus a margin (Settings > App > Console > General > Camera wall), by road then mileage; an
 //                 active highway event's camera just before / at / just after it pinned first and highlighted (in
 //                 every layout: the wall's tiles, the overlay's, a ring on the map without it).
 //   A tile        live video where the source streams (the Thruway's HLS, through the hub, muted, hls.js: the

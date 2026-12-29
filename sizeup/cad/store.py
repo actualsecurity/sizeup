@@ -654,6 +654,8 @@ class Store:
         # when non-emergency calls began to alert phones: one typed in before that never does (push/sources.py)
         self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        if "late" not in {r["name"] for r in self.db.execute("PRAGMA table_info(incident_page_emergencies)")}:   # 2026-12-28
+            self.db.execute("ALTER TABLE incident_page_emergencies ADD COLUMN late INTEGER NOT NULL DEFAULT 0")
         self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
         for ddl in worse_mod.SCHEMA:                      # what each call has turned into (cad/worse.py)
             self.db.execute(ddl)
@@ -2056,21 +2058,33 @@ class Store:
 
     def _merged(self, db, iid: int, into: int, now: float) -> None:
         db.execute("INSERT OR REPLACE INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, into, now))
-        # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now
-        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
-                   f"c.type, c.subtype FROM incidents c, incidents t WHERE c.id = ? AND t.id = ? AND c.emergency AND {QUIET_OPEN}",
-                   (now, iid, into))
-        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
-                   "p.type, p.subtype FROM incident_page_emergencies p, incidents t WHERE p.incident_id = ? AND t.id = ? "
-                   f"AND {QUIET_OPEN}", (now, iid, into))
+        # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now (a page's
+        # that got here late: from when it was heard)
+        folded = self.incident(iid)
+        late = self.made_late(folded)
+        if folded["emergency"]:
+            self.page_emergency(db, into, folded["type"], folded["subtype"], folded["created_at"] if late else now, late)
+        for p in db.execute("SELECT at, type, subtype, late FROM incident_page_emergencies WHERE incident_id = ?", (iid,)).fetchall():
+            self.page_emergency(db, into, p[1], p[2], p[0] if p[3] else now, bool(p[3]))
         card = db.execute("SELECT type, subtype FROM incidents WHERE id = ?", (iid,)).fetchone()
         if card is not None:                         # what the folded card said, the phones heard: not said again
             worse_mod.merged(db, iid, into, card[0], card[1], now)
 
-    def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
-        """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""
-        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, ?, ? "
-                   f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, iid))
+    def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float, late: bool = False) -> None:
+        """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time). late: one
+        that got here long after it was heard (now: when), told to no phone: the next one is the first again (#1594)."""
+        if not late:
+            db.execute("DELETE FROM incident_page_emergencies WHERE incident_id = ? AND late = 1", (iid,))
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype, late) SELECT t.id, ?, ?, ?, ? "
+                   f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, int(late), iid))
+
+    def made_late(self, card: dict) -> bool:
+        """Is this a page's card made long after the page was heard (#1594)? Its created_at is when it was heard, its
+        "created" line when it was made."""
+        if card.get("source") != "60 Control page":
+            return False
+        made = self.one("SELECT MIN(at) AS at FROM events WHERE incident_id = ? AND kind = 'created'", (card["id"],))
+        return bool(made and made["at"]) and made["at"] - card["created_at"] > 60
 
     def page_emergencies(self, ids: list[int]) -> dict[int, dict]:
         """{event id: the emergency page on it} for those of `ids` that have one: recorded (page_emergency, an emergency
@@ -2080,16 +2094,16 @@ class Store:
         if not ids:
             return {}
         given = json.dumps(list(ids))
-        sql = ("SELECT incident_id AS id, at, type, subtype, 0 AS nested FROM incident_page_emergencies "
+        sql = ("SELECT incident_id AS id, at, type, subtype, 0 AS nested, late FROM incident_page_emergencies "
                "WHERE incident_id IN (SELECT value FROM json_each(?))")
         args = [given]
         if self._nests or self.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'page_merges'"):
             self._nests = True                               # (the table is Sources': a store alone has none)
-            sql += (" UNION ALL SELECT m.into_id, c.created_at, c.type, c.subtype, 1 FROM page_merges m JOIN incidents c "
+            sql += (" UNION ALL SELECT m.into_id, c.created_at, c.type, c.subtype, 1, 0 FROM page_merges m JOIN incidents c "
                     "ON c.id = m.card_id WHERE m.nested = 1 AND c.emergency AND m.into_id IN (SELECT value FROM json_each(?))")
             args.append(given)
         out: dict[int, dict] = {}
-        for r in self.q(sql + " ORDER BY nested, at", args):
+        for r in self.q(sql + " ORDER BY late, nested, at", args):     # (a late one hides no newer one)
             out.setdefault(r.pop("id"), r)
         return out
 

@@ -173,7 +173,8 @@ tts_engine = "none"
 
 # Our own ADS-B receiver (GitHub #235, deploy/station/README.md "ADS-B receiver"): the dongle behind the 1090 MHz
 # filter and LNA, by its exact USB serial, never all digits (give it one first: rtl_eeprom -d <index> -s adsb1090).
-# Named here or in Settings > Radios (admins, with a confirm; that choice wins and is kept in state/): the decoder
+# Named here or in Settings > Platform > Stations > Receivers
+# (admins, with a confirm; that choice wins and is kept in state/): the decoder
 # (sizeup-adsb.service, readsb) runs on that dongle and only on it, sizeup's radios and auto-assign never take it,
 # and this station sends what it hears to the hub every second or two. "" = no ADS-B receiver: nothing runs.
 [aircraft.receiver]

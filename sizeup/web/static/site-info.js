@@ -106,8 +106,9 @@ window.SiteInfo = (() => {
   };
 
   // ---- the page -----------------------------------------------------------------------------------------------------
-  async function loadNotes() {
+  async function loadNotes(tries = 0) {
     const place = S.place, seq = ++S.seq;
+    clearTimeout(S.retry);
     if (!place) return;
     try {
       const d = await api("GET", notesUrl(place));
@@ -117,7 +118,16 @@ window.SiteInfo = (() => {
       $("#si-crit-notes").replaceChildren(...rows(true));
       $("#si-note-rows").replaceChildren(...rows(false));
     } catch (e) {
-      if (seq === S.seq) $("#si-note-rows").replaceChildren(none(`Not loaded: ${e.message}`));
+      if (seq === S.seq) {
+        $("#si-note-rows").replaceChildren(none(`Not loaded: ${e.message}`));
+        const again = () => {
+          S.retry = setTimeout(() => {
+            if (seq !== S.seq) return;
+            if (document.hidden || !onScreen($("#si-more"))) again(); else loadNotes(tries + 1);
+          }, Math.min(64000, 2000 * 2 ** tries));
+        };
+        again();
+      }
     }
     layout();
   }
@@ -156,6 +166,17 @@ window.SiteInfo = (() => {
       show(sec, filled || !!(add && !$(add).hidden));
     }
   }
+  // access changed (cad.js accessMoved): the lists and the page's notes go and are read again (the points and documents
+  // are preplan.js's and preplan-docs.js's own to drop). Another person: what was typed goes too
+  if (typeof cad !== "undefined" && cad.forgetters) cad.forgetters.push((other) => {
+    S.lists = {};
+    S.asked = {};
+    for (const id of ["#si-crit-notes", "#si-note-rows"]) if ($(id)) $(id).replaceChildren();
+    if (other) { drop(); for (const id of LIST_FORMS) $(id).replaceChildren(); }
+    if ($("#sv-site-line")) show($("#sv-site-line"), false);
+    if (window.BldgEdit) BldgEdit.redraw();
+    loadNotes();
+  });
   // every part of a building's page emptied, in one place: whatever carries data-part in #si-more (cad.html). Not
   // #si-building: bldg-edit.js writes it just before page(), and empties it itself
   function clear() {

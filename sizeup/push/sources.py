@@ -184,6 +184,8 @@ def _first_seen_late(cad, r: dict, now: float) -> bool | None:
     written after the incident is, so the feed's own time is read too. None: not known yet."""
     if r["old"]:
         return True
+    if r["source"] == PAGE_SOURCE:                               # a page from while the station was cut off (#1594)
+        return now - r["created_at"] > MATCH_WINDOW_S and cad.store.made_late(r)
     if r["source"] != FEED_SOURCE:
         return False
     parts = str(r["source_ref"] or "").split(":", 2)

@@ -5,7 +5,7 @@ Each airport pack event with an aircraft on ADS-B (heard and matched, probable, 
 aircraft's path, stored WITH the event (events.py intel_air_trails), so a past event shows the whole path after a
 restart and after the Aircraft layer has let the aircraft go:
 
-    start      from when the hub first saw it inside the radius (Settings > System > Aircraft area): the layer's long
+    start      from when the hub first saw it inside the radius (Settings > App > Console > General > Aircraft area): the layer's long
                history (sizeup/aircraft.py Track.hist, one point every HIST_SPACING_S) back-fills it when the event
                gets its aircraft; none in memory any more (a pick on an older event): from its fix at the event's time
     live       while the event is open it grows on every picture (engine.air_tick), written every TRAIL_SAVE_S

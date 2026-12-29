@@ -305,7 +305,7 @@ def test_listening_is_the_rails_views_and_a_rename_follows_at_once(browser, site
     wait(pg, "() => document.querySelector('#lp-ours').textContent === 'PCFD Primary only'")
     assert not pg.query_selector("#lp-police") and not pg.query_selector("#rv-live")
     tip = pg.get_attribute("#lp-ours", "title")
-    assert "Main: FG1, Fire Dispatch" in tip and "Settings › Radios › Views" in tip and "Settings › Radios › Channels" in tip
+    assert "Main: FG1, Fire Dispatch" in tip and "Settings › App › Radio › Views" in tip and "Settings › App › Radio › Channels" in tip
     pg.click("#lp-set")
     wait(pg, "() => document.querySelector('#lp-panel [data-target=\"view:ours\"]')")
     names = pg.eval_on_selector_all("#lp-panel .lp-rule .trunc", "ns => ns.map((n) => n.textContent)")

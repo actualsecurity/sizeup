@@ -19,6 +19,91 @@
 // or behind an open dialog.
 "use strict";
 
+// cad.js's state for the scripts that may run without it. Its `const cad` is a global binding, no property of window:
+// `window.cad` is never there, so every script asks here.
+function cadNow() { return typeof cad !== "undefined" && cad ? cad : {}; }
+// Whether a list must not be drawn again just now: a row's menu is open in one of these boxes, or a field with text to
+// lose has the focus (not a slider, a tick box or a button). What draws them in the background asks, and draws with a
+// later push. Never asked before taking something away (a role or restriction change drops it all first: cad.js).
+const TYPED_IN = 'textarea, [contenteditable]:not([contenteditable="false"]), '
+  + "input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=file])";
+function heldOpen(...boxes) {
+  const on = document.activeElement;
+  const typing = !!on && (on.matches(TYPED_IN) || (on.tagName === "SELECT" && !!window.CSS && CSS.supports("selector(:open)") && on.matches(":open")));
+  return boxes.some((b) => !!b && (!!b.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || (typing && b.contains(on))));
+}
+// One list read again as it changes. ask({key, subject, ...}, have): `have` is whether the page still holds this list's
+// answer, so what was asked for and what is on screen are compared here alone, and a copy dropped by anyone is read
+// again. One read at a time; asked for another of the same subject while one is out, the finished one is taken and the
+// newest read after it, so the list keeps moving under frequent changes. Another subject, or forget() (access changed,
+// the list closed), lets go of the one out at once: it is aborted and its answer not taken. A read with no answer in
+// limitMs has failed, and the next gets twice as long (up to four times), until one is answered. However it is asked, one
+// reader starts BURST reads at once and then BURST in each BURST_MS, one as each comes free: more than a person can ask
+// for, and a mistake that asks in turns cannot become a flood. A failed one is never done: again after 2, 4 ... 64 s, then every 64 s while shown() and the
+// page is visible (else when next asked for on screen). read(w, signal); take(data, w, err).
+function listReader(read, take, shown) {
+  let want = null, flight = null, timer = 0, tries = 0, idle = false, late = 0, free = listReader.BURST, at = Date.now();
+  function go() {
+    clearTimeout(timer);
+    timer = 0;
+    idle = false;
+    if (flight || !want) return;
+    const now = Date.now();
+    const each = listReader.BURST_MS / listReader.BURST;
+    free = Math.min(listReader.BURST, free + (now - at) / each);
+    at = now;
+    if (free < 1) { timer = setTimeout(go, Math.ceil((1 - free) * each)); return; }     // (the next one free: short)
+    free -= 1;
+    const ctl = new AbortController(), mine = flight = { w: want, ctl };
+    const limit = setTimeout(() => { late = Math.min(late + 1, 2); ctl.abort(); }, listReader.limitMs * 2 ** late);
+    const gaveUp = new Promise((_, no) => ctl.signal.addEventListener("abort", () => no(new Error("No answer"))));
+    Promise.race([read(mine.w, ctl.signal), gaveUp]).then((d) => done(mine, limit, d, null), (e) => done(mine, limit, null, e));
+  }
+  function done(mine, limit, d, err) {
+    clearTimeout(limit);
+    if (flight !== mine) return;                       // let go of
+    flight = null;
+    if (!err) late = 0;
+    if (want !== mine.w) {                             // asked for a newer one meanwhile: taken if answered, then that
+      if (!err) { tries = 0; take(d, mine.w, null); }
+      go();
+      return;
+    }
+    if (err) again(); else tries = 0;                  // (set before take: what it draws may ask again)
+    take(d, mine.w, err);
+  }
+  function again() {
+    timer = setTimeout(() => {
+      timer = 0;
+      if (!document.hidden && (!shown || shown())) go();
+      else { idle = true; again(); }                   // (not on screen: read when asked for again, or later)
+    }, Math.min(64000, 2000 * 2 ** tries));
+    tries = Math.min(tries + 1, 5);
+  }
+  function drop() {
+    const was = flight;
+    flight = null;
+    if (was) was.ctl.abort();
+    clearTimeout(timer);
+    timer = 0;
+    idle = false;
+  }
+  return {
+    ask(w, have) {
+      if (want && want.key === w.key && (flight || (timer ? !idle : have))) return;
+      if (!want || want.subject !== w.subject) { drop(); tries = 0; }
+      want = w;
+      go();
+    },
+    forget() { drop(); want = null; tries = 0; },
+  };
+}
+listReader.limitMs = 15000;
+listReader.BURST = 20;
+listReader.BURST_MS = 5000;
+// drawn now (not in a view that is put away)
+const onScreen = (node) => !!node && node.getClientRects().length > 0;
+
 window.UI = (() => {
   const TOAST_MS = 3500;
 

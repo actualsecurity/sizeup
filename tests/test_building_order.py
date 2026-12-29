@@ -393,14 +393,16 @@ def test_every_item_the_hub_sends_is_drawn_exactly_once(browser, next_door):
     for root in ("#si-more", "#d-card"):
         if root == "#d-card":
             open_call(pg, next_door, ADDRESS)
-        for text in sent:
-            if pg.locator(f"{root} >> text={text}").count() == 0:
-                pg.wait_for_timeout(1500)
-            more = pg.locator("#d-premise button >> text=/more note/")
-            if root == "#d-card" and more.count() and more.is_visible():
-                more.click()
-        pg.wait_for_timeout(800)
-        drawn = texts(pg, root)
+        # counted only once every list has come (the page reads them again when its map is made: a slow machine sees it
+        # emptied a moment), and the text taken in the same look that finds them all
+        drawn = lambda: pg.wait_for_function("""([root, sent]) => {
+            const more = [...document.querySelectorAll('#d-premise button')].find((b) => /more note/.test(b.textContent));
+            if (root === '#d-card' && more && more.getClientRects().length) more.click();
+            const t = document.querySelector(root).innerText.split(/\\s+/).join(' ');
+            return sent.every((s) => t.includes(s)) && t; }""", arg=[root, sent]).json_value()
+        drawn()
+        pg.wait_for_timeout(800)                             # (anything drawn twice has had time to be)
+        drawn = drawn()
         assert {t: drawn.count(t) for t in sent} == {t: 1 for t in sent}, root
     assert pg.errors == []
 

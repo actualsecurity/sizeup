@@ -734,7 +734,7 @@ def test_with_no_topic_set_the_feed_is_off_not_configured_and_never_crashes_or_l
         time.sleep(0.5)
         assert ntfy.requests == [] and pa.running                      # no request, no retry loop
         t = app.cad.state()["prealert"]["tapout"]
-        assert (t["state"], t["word"]) == ("unconfigured", "not configured") and "Settings > System" in t["detail"]
+        assert (t["state"], t["word"]) == ("unconfigured", "not configured") and "Settings > Platform > Alerts > Pushes" in t["detail"]
         assert [f["configured"] for f in app.cad.state()["prealert"]["feeds"]] == [False, False]
         h = pa.feed_health()
         assert (h["state"], h["label"]) == ("not configured", "Phone pre-alert (Tapout)") and "Settings" in h["why"]
@@ -913,7 +913,7 @@ def test_the_hub_config_has_no_prealert_topic_and_says_never_to_publish():
     c = load(ROOT / "deploy/hub/config.hub.toml")
     assert c.prealert_enabled and c.prealert_ring_topic == "" and c.prealert_status_topic == ""
     assert (c.prealert_heartbeat_every_min, c.prealert_heartbeat_stale_min) == (360.0, 411.0)   # Tapout: every 6 h
-    assert "Settings > System" in sec and "never publishes" in text[text.index("[prealert]"):].lower()
+    assert "Settings > Platform > Alerts > Pushes" in sec and "never publishes" in text[text.index("[prealert]"):].lower()
 
 
 def test_an_unexpected_error_on_the_stream_never_kills_the_listener(monkeypatch):

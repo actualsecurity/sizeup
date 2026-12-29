@@ -859,7 +859,7 @@ class AudioDb:
         return int(self._read("SELECT COALESCE(SUM(LENGTH(wav)), 0) FROM audio WHERE stored = 'db'")[0][0])
 
     def channels(self, max_age_s: float = 300.0) -> list[dict]:
-        """Per channel / talkgroup (Settings > System > Audio retention): clips, their bytes, the oldest. Aggregates,
+        """Per channel / talkgroup (Settings > Platform > Storage > Audio retention): clips, their bytes, the oldest. Aggregates,
         worked out at most every max_age_s (a whole-table read: ~1.4 s at a million clips) on the scan connection."""
         at, got = self._channels
         if time.monotonic() - at < max_age_s:

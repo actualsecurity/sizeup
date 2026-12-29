@@ -120,6 +120,7 @@ from sizeup.cad.radios import OTHER_P25, fm_system
 from sizeup.audiostore import STT_SRC
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
+from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
@@ -406,6 +407,8 @@ class Hub:
         self._kept = ""                          # ... the rows as written to hub.sqlite
         self._kept_lock = threading.Lock()       # over self.talkgroups and the saved copy together
         self.skew = 0.0                          # hub clock - station clock (s)
+        self.cutoff = CutOff(lambda: str(app.mdb.get("station_clock") or ""),       # (#1594: a page from an outage)
+                             lambda clock: app.mdb.put("station_clock", clock))
         self.boot_id = ""                        # the station's machine boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
         self.errors, self.last_error = 0, ""
@@ -659,7 +662,7 @@ class Hub:
         configured and no station added. read_only: GET /api/station/status, where a status token counts too."""
         if not self.stations.ingest_on():
             return _json(403, {"error": "station ingest is off: no station token configured on the hub "
-                                        "(SIZEUP_STATION_TOKEN) and no station added (Settings > Station > Stations)",
+                                        "(SIZEUP_STATION_TOKEN) and no station added (Settings > Platform > Stations)",
                                "reason": "ingest_off"})
         h = (headers.get("Authorization") or "").strip()
         given = h[7:].strip() if h[:7].lower() == "bearer " else ""
@@ -954,6 +957,10 @@ class Hub:
         self.last_state = now
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             self.skew = now - float(d["at"])     # (never NaN: wire.loads reads a bare NaN as None)
+        try:
+            self.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
+        except Exception as e:  # noqa: BLE001 - never in the way of the station's post
+            self.log(f"hub: the station's clock not kept: {type(e).__name__}")
         if isinstance(d.get("boot_id"), str) and d["boot_id"]:
             self.boot_id = d["boot_id"][:64]     # (#927: a reboot since a transmission came is the sweep's evidence)
         proc = d.get("proc")
@@ -1564,7 +1571,7 @@ class HubApp(SecondReading, App):
         self.error_watch = errwatch.ErrorWatch(notifier, settings=lambda: self.cad.settings.section(errwatch.SECTION), log=log,
                                                click=f"{pub}/cad#settings/platform/health/health" if pub else "", db=self.mdb,
                                                muted=lambda: self.health.muted("hub_errors"))
-        # an alert kind muted in Settings > System > Push notifications (#340): shown on Health, not pushed
+        # an alert kind muted in Settings > Platform > Alerts > Pushes (#340): shown on Health, not pushed
         from sizeup.cloud.health import MUTE_SECTION
         self.health.mutes = lambda: self.cad.settings.section(MUTE_SECTION)
         self.health.errors = self.error_watch
@@ -1576,7 +1583,7 @@ class HubApp(SecondReading, App):
             rw_state = Path(os.environ.get("SIZEUP_RUN_DIR", "/tmp/sizeup-run")) / replicawatch.STATE_FILE
             self.health.replicas = lambda: replicawatch.read_state(rw_state)
         if not notifier.enabled:
-            log("health: no push for station alerts (no status or alerts topic in effect): Settings > Station > Health and log only")
+            log("health: no push for station alerts (no status or alerts topic in effect): Settings > Platform > Health and log only")
         self.live = self.hub.live                      # main() sets on_change to push the display
         self.cad.live = self.live.state
         self.cad.live_talkers = self.live.heard
@@ -1604,8 +1611,8 @@ class HubApp(SecondReading, App):
         self.cad.second_owed = self.second_owed       # (a new page card's alert may wait for it: push/sources.py)
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
-        self.cad.station_clock_known = lambda: self.hub.last_state is not None
-        self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > System > Audio retention (#414)
+        self.cad.heard_cut_off = self.hub.cutoff.late        # a page from while the station was cut off (#1594)
+        self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > Platform > Storage > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
         self.cad.comms.audio_default_days = cfg.audio_keep_hours / 24     # transcripts never before their audio (#414)
@@ -2393,7 +2400,7 @@ class HubApp(SecondReading, App):
             if now - seen >= PENDING_FLAG_S:
                 self._pending_seen.pop(p.id, None)
                 self._aws_give_up(p, "page", f"no text from the station's speech-to-text in {PENDING_FLAG_S / 60:.0f} min "
-                                             "(it may be behind: Settings > Station > Health); it comes up if it arrives",
+                                             "(it may be behind: Settings > Platform > Health); it comes up if it arrives",
                                   model="speech-to-text")
                 n += 1
         return n
@@ -4707,14 +4714,14 @@ class HubApp(SecondReading, App):
         return ok
 
     def audio_keep(self):
-        """The retention per channel / talkgroup (sizeup/audiostore.py Retention): Settings > System > Audio retention
+        """The retention per channel / talkgroup (sizeup/audiostore.py Retention): Settings > Platform > Storage > Audio retention
         (#414), read now, over [storage] audio_keep_hours."""
         from sizeup import audiostore
         return audiostore.Retention(self.cad.settings.section(audiostore.RETENTION_SECTION), self.cfg.audio_keep_hours / 24)
 
     def _audio_retention(self, now: float, background: bool = False) -> int:
         """The audio retention (docs/cloud.md "Audio retention", #251, #46, #414): a clip goes once older than its
-        channel's or talkgroup's retention (Settings > System > Audio retention, else [storage] audio_keep_hours; read at
+        channel's or talkgroup's retention (Settings > Platform > Storage > Audio retention, else [storage] audio_keep_hours; read at
         each pass, so a change applies to the clips already kept), but the ones on a CAD event, with an alarm or an
         emergency (Comms.kept_for_events), not before audio_keep_event_days either (0 = forever; their copy in the
         incident attachments is kept a year whatever this says); the size cap drops only clips that aren't a record.

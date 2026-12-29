@@ -3368,7 +3368,7 @@ function sAtcTalkers(a) {
     // #257 (sizeup/atc_vocab.py): Amazon Transcribe's sizeup-atc list, with the operators seen near HPN lately
     vocab: "Every few hours, when the operators seen near HPN in the last two days change, the sizeup-atc vocabulary is "
       + "sent again with their names (Moxy, Execjet ...) added to the fixed list. Streams open keep going; new ones use "
-      + "it once Amazon has it ready. Off: only what Settings > Radios > Vocabulary > Push sends",
+      + "it once Amazon has it ready. Off: only what Settings > Platform > Speech-to-text > Channel engines > Push sends",
   };
   for (const key of ["identify", "map", "vocab"]) {
     const v = a[key];
@@ -3391,7 +3391,7 @@ function sHubErrors(e) {
       + `${e.window_min} min, or all errors exceed ${e.total.value}. Names the module and type, never the message. `
       + `At most hourly per error; 'back to normal' after ${e.quiet_min} quiet min.`)));
   card.id = "s-hub-errors";
-  const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Station > Health, nothing pushed");
+  const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Platform > Health, nothing pushed");
   cb.disabled = !canDo("app");
   cb.addEventListener("change", () => sPost("hub_errors", { action: "set", key: "on", value: cb.checked },
     `${e.on.label}: ${cb.checked ? "on" : "off"}`));
@@ -3751,7 +3751,7 @@ const S_MUTE_FOR = [["", "Until unmuted"], ["1", "1 h"], ["24", "24 h"], ["168",
 function sMutes(m) {
   const head = el("div", "row");
   head.append(el("b", "s-eta-l", "Mute alerts"), el("span", "dim small", `${m.kinds.filter((k) => k.muted).length} muted`));
-  if (window.Help && Help.info) head.append(Help.info("A muted alert still shows on Settings > Station > Health, not pushed. One pushed before the mute still gets its recovery."));
+  if (window.Help && Help.info) head.append(Help.info("A muted alert still shows on Settings > Platform > Health, not pushed. One pushed before the mute still gets its recovery."));
   const rows = m.kinds.map((k) => {
     const [lab, cb] = sCheck(k.label, k.muted, k.muted ? "Unmute: pushed again" : "Mute: Health only, no push");
     if (k.hint) lab.title = `${k.hint}. ${lab.title}`;
