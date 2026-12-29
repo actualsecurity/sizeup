@@ -807,6 +807,17 @@ def test_an_announcement_said_again_is_one_card(tmp_path):
     assert traffic(rig.cad, "p-t0", "Stand by for a page", T0 + 2000, talkgroup=None, channel="South 2") is None
 
 
+@pytest.mark.parametrize("opening", ["60 Control calling {}", "60 Control calling {} headquarters",
+                                     "60 Control to the {} Fire Department", "This is 60 Control for {}",
+                                     "Attention {}, 60 Control", "60 Control paging {}"])
+def test_the_ways_60_control_opens_a_call_to_the_department(tmp_path, opening):
+    matcher = Rig(tmp_path).cad.feed.matcher
+    assert matcher.calls_dept(opening.format("Port Chester")) == "Port Chester"
+    assert matcher.calls_dept(opening.format("Engine 60")) == ""                  # a unit
+    assert matcher.calls_dept(opening.format("Engine 60, Port Chester")) == ""
+    assert matcher.calls_dept(opening.format("Harrison")) == ""                   # another town's department
+
+
 def test_a_plain_call_is_silenced_only_by_a_call_opened_in_the_last_hours(tmp_path):
     rig = Rig(tmp_path)
     cad = rig.cad

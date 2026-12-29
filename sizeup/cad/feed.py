@@ -112,6 +112,10 @@ ADDRESSEE = re.compile(r"^\W*(?:(?:60|sixty|6[\s-]0)(?:'?s)?(?:\s+control)?[\s,]
 # an apparatus by number: in words that name nothing of ours, another department's unit (Matcher.another_department)
 OTHER_UNIT = re.compile(r"\b(?:engine|tower\s+ladder|ladder|truck|rescue|tanker|tender|quint|squad|ambulance|medic|ems|"
                         r"battalion|utility|car)[\s-]*\d+", re.I)
+# for Matcher.calls_dept alone: the words that may open a call before the one called ("This is 60 Control for ...",
+# "60 Control calling / paging ...", "Attention ...", "... to the ...")
+CALLED = re.compile(r"^\W*(?:(?:attention|this\s+is|uh|um|the|calling|paging|for|to|(?:60|sixty|6[\s-]0)(?:'?s)?"
+                    r"(?:\s+control)?)(?!\w)[\s,:.-]*)*", re.I)
 # another agency of the same town: "PC PD", "RB Police", "PC EMS", "PC Ambulance", "PC Rye EMS" (the ambulance), and
 # its radios' aliases with a number after ("PC-EMS5-M", "PC AMB 1", "PCPD3")
 AGENCY_AFTER = re.compile(r"[\s-]*(?:rye\s+)?(?:P\.?\s?D\.?|police|E\.?\s?M\.?\s?S\.?|ambulance|ambo|amb|medic|"
@@ -468,7 +472,7 @@ class Matcher:
         """The department or a headquarters of ours as the one being called: its name (a phrase or a short name) among
         the transmission's addressees, with no unit of ours named before it; '' for a call to a unit or to anyone else."""
         text = read_rye(text or "")
-        lead = ADDRESSEE.match(text).end()
+        lead = CALLED.match(text).end()
         end = max(self._addressee_end(text, lead), lead + 1)
         hits = [(m.start(), p) for p, rx, base in self.phrases for m in rx.finditer(text)
                 if not base or self._base_ours(text, rx)]
