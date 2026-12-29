@@ -44,7 +44,7 @@ import re
 from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, kind_asked, latest_units, said_full
 from sizeup.cad.sources import PAGING, is_placeholder
-from sizeup.cad.store import CadError, assumed
+from sizeup.cad.store import CadError, app_left, assumed
 from sizeup.dispatch import WHOLE, YOUR_RIG, _norm, parse
 from sizeup.radio.tones import base_name
 
@@ -159,7 +159,7 @@ class _Snap:
         self.rows = per(f"SELECT a.*, f.off, f.assignment_id AS by_rule, {assumed('a')} AS assumed, "
                         "h.assignment_id AS hand FROM assignments a "
                         "LEFT JOIN full_rigs f ON f.assignment_id = a.id LEFT JOIN hand_rigs h ON h.assignment_id = a.id "
-                        "WHERE a.incident_id IN ({}) ORDER BY a.id")
+                        f"WHERE NOT {app_left('a')} AND a.incident_id IN ({{}}) ORDER BY a.id")
         self.engines = {k: json.loads(v[0]["depts"])
                         for k, v in per("SELECT * FROM auto_engines WHERE incident_id IN ({})").items()}
         self.state = {k: (v[0]["state"], json.loads(v[0]["depts"]), json.loads(v[0]["away"]))
@@ -728,6 +728,12 @@ class FullDept:
                     got += self._choose(iid, [units.get(c) for c in pair])
                 pick += got
                 at.update({u["id"]: t for u in got})
+            for d, t in depts.items():       # a rig of the set the app already put on is dispatched with it
+                x = sets[d]
+                codes = self._engine_codes(x) if engines else [*x["always"], *(c for p in x["pairs"] for c in p)]
+                for c in codes:
+                    if c in units and units[c]["incident_id"] == iid:
+                        self.store.app_adopt(iid, units[c]["id"], t)
             put = self._put(iid, pick, at, op, src, engines)
             ids += put
             if len(put) == len(pick):
