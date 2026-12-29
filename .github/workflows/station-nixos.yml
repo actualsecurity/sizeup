@@ -14,6 +14,7 @@ on:
       - "sizeup/radio/trunkrecd.py"
       - "pyproject.toml"
       - ".github/workflows/station-nixos.yml"
+      - ".github/scripts/station-stick-test.py"
   pull_request:
     paths: *paths
   workflow_dispatch:
@@ -55,3 +56,48 @@ jobs:
           [ -d ~/station-programs ] || nix copy --to "file://$HOME/station-programs" .#rtl-sdr .#readsb .#whisper .#trunk-recorder
       - name: the station in a virtual machine
         run: nix build --no-link --print-build-logs ./deploy/station/nixos#checks.x86_64-linux.station
+
+  # The USB stick: made, started in a virtual PC, installed, used. "shipped" is the one for stations, "tests" the same
+  # with a way in for the test. Neither is kept: nothing here is for a real station yet.
+  stick:
+    needs: station
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {which: tests, build: stick-for-tests, args: ""}
+          - {which: shipped, build: stick, args: "--shipped"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: room, QEMU and KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/station-programs
+          key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
+      - name: make the stick
+        run: |
+          nix build --out-link "$RUNNER_TEMP/stick" --print-build-logs \
+            --extra-substituters "file://$HOME/station-programs?trusted=1" ./deploy/station/nixos#${{ matrix.build }}
+          ls -l "$RUNNER_TEMP"/stick/iso/
+      - name: install and use it in a virtual PC
+        run: |
+          sudo python3 .github/scripts/station-stick-test.py --image "$(ls "$RUNNER_TEMP"/stick/iso/*.iso)" \
+            --work "$RUNNER_TEMP/vm" ${{ matrix.args }}
+      - name: its screens and logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          sudo cp "$RUNNER_TEMP"/vm/*.log "$RUNNER_TEMP"/vm/*.ppm "$RUNNER_TEMP/logs/" || true
+          sudo chmod -R a+rX "$RUNNER_TEMP/logs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: station-stick-logs-${{ matrix.which }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 3

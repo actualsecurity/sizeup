@@ -8,6 +8,18 @@
     { self, nixpkgs }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];   # NUC, Raspberry Pi
+      pc = more: nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [ self.nixosModules.station ./machine.nix ] ++ more;
+      };
+      stick = more: (nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [ ./stick/stick.nix ];
+        specialArgs = {
+          station = (pc more).config.system.build.toplevel;
+          build = self.rev or self.dirtyRev or "unknown";
+        };
+      }).config.system.build.isoImage;
       each = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
@@ -17,8 +29,17 @@
         sizeup.station.build = nixpkgs.lib.mkDefault (self.rev or self.dirtyRev or "unknown");
       };
 
-      # The radio programs, speech-to-text and its model, one by one.
-      packages = each (pkgs: import ./programs.nix { inherit pkgs; });
+      # The radio programs, speech-to-text and its model, one by one; and for a PC the USB stick that installs it all.
+      # stick-for-tests: the same with a root shell on the serial port (test-access.nix), only for GitHub's virtual machine.
+      packages = nixpkgs.lib.recursiveUpdate (each (pkgs: import ./programs.nix { inherit pkgs; })) {
+        x86_64-linux = {
+          stick = stick [ ];
+          stick-for-tests = stick [ ./test-access.nix ];
+        };
+      };
+
+      # A station on a PC, as the stick installs it.
+      nixosConfigurations.pc = pc [ ];
 
       # The station in a virtual machine: started, restarted, power cut, updated (test.nix).
       checks = each (pkgs: {
