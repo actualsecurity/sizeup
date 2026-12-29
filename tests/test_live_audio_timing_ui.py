@@ -504,8 +504,11 @@ def test_a_reload_mid_stream_still_reports_how_it_played(browser, site):  # noqa
 
 def test_a_dropped_stream_then_a_new_one_after_the_idle_suspend_is_heard_live(browser, site):  # noqa: F811
     """A stream dropped while it plays (a receiver restart on a squelch save: outcome dropped) frees the player; the
-    context is suspended once idle (CTX_IDLE_MS), and the next stream on the channel resumes it and is heard live from
-    its lead, no underrun, the player playing it (not stuck on the dropped one)."""
+    context is suspended once idle (CTX_IDLE_MS), and the next stream on the channel resumes it and is heard live, all
+    of it from its first sample, scheduled ahead of the clock (not stuck on the dropped one).
+
+    Its chunks are all there at once: whether one comes late is the runner's pace, not the suspend's (a chunk later
+    than the lead is a short silence and then plays whole: the underrun tests above)."""
     from tests.live_fake_station import chunk, stream
     air = Air()
     pg = _console_without(browser, site, air, CTXS)
@@ -519,12 +522,22 @@ def test_a_dropped_stream_then_a_new_one_after_the_idle_suspend_is_heard_live(br
     wait(pg, "() => !LivePlayer.debug.playing && LivePlayer.debug.priority === 0 && LivePlayer.debug.normal === 0", timeout=6000)
     wait(pg, "() => window.__ctxs.length === 1 && window.__ctxs[0].state === 'suspended'", timeout=6000)
     pg.evaluate("() => { window.__sched = []; }")
-    sched = fg1_key_up(pg, site)
+    t = time.time()
+    sid2 = f"FG1-{int(t * 1000) + 1}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid2, "FG1", t, [chunk(k, t + 0.25 * k, codec="pcm16_8k")
+                                                                                 for k in range(10)])]})
+    wait(pg, "() => window.__sched.length > 0", timeout=15000)   # (not "playing it now": it may have played by the look)
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid2, "FG1", t, [], end={
+        "outcome": "clip", "clips": [{"id": sid2, "offset_s": 0.0, "dur_s": 2.5}]})]})
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=30000)
+    sched = [s for s in pg.evaluate("() => window.__sched") if s["n"] > 100]
     assert sched, sched
     assert sched[0]["state"] == "running"                       # resumed before its first sample
+    assert sched[0]["when"] - sched[0]["now"] > 0.1             # its start ahead of the clock: none of it in the past
     ctx = sched[0]["ctx"]
-    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))   # no underrun
-    assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=64)       # all of it, heard
+    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))   # one piece
+    # all of it, heard (less the resampler's last 3 ms, dropped when the end comes after the audio ran out)
+    assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=0.004 * ctx)
     assert not pg.errors, pg.errors
 
 
