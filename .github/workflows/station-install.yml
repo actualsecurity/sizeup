@@ -120,6 +120,14 @@ jobs:
           grep -q "trunk-recorder: up to date" /tmp/repair.log
           sudo cp -p /tmp/config.new /etc/sizeup/config.toml
           sudo cp -p /tmp/install.new /etc/sizeup/install.conf
+      - name: a config that a power cut left empty is made again, never kept
+        run: |
+          set -o pipefail
+          sudo truncate -s 0 /etc/sizeup/config.toml
+          sudo deploy/station/install-linux.sh --ci --from-dir "$GITHUB_WORKSPACE" | tee /tmp/empty.log
+          grep -q "was empty" /tmp/empty.log
+          sudo cmp /etc/sizeup/config.toml /tmp/config.new
+          test "$(sudo stat -c '%U:%G %a' /etc/sizeup/config.toml)" = "root:sizeup 640"
       - name: again (repair is a no-op rebuild-wise)
         run: |
           set -o pipefail

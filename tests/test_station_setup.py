@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -191,3 +192,42 @@ def test_the_config_updates_change_neither_kind_of_station(tmp_path, which):
     assert conf.read_text() == before
     d = tomllib.loads(before)
     assert d["radio"]["auto_assign"] is (which == "first") and d["station"]["id"] == ("pcfd-hq" if which == "first" else "")
+
+
+# -- a power cut in the middle of an install ---------------------------------------------------------------------------
+
+def _function(name: str) -> str:
+    text = (STATION / "install-linux.sh").read_text()
+    m = re.search(rf"^{name}\(\) \{{.*?(?:^\}}|\}}$)", text, re.S | re.M)
+    assert m, name
+    return m[0]
+
+
+def test_nothing_is_believed_before_its_files_are_on_the_disk():
+    """The markers a later run trusts for good (a release's .complete, a build's .sizeup-build) come after on_disk."""
+    lines = (STATION / "install-linux.sh").read_text().splitlines()
+    markers = [i for i, ln in enumerate(lines)
+               if re.search(r'touch "\$rel/\.complete"|echo "\$want" > "\$\w+/\.sizeup-build"', ln)]
+    assert len(markers) == 5
+    for i in markers:
+        assert lines[i - 1].strip().startswith("on_disk "), lines[i]
+    assert "on_disk" in _function("save_install_conf")
+
+
+def test_put_leaves_the_whole_file_or_none(tmp_path):
+    """The config's writer: the name appears only with the content, whatever fails before."""
+    src, dst = tmp_path / "template", tmp_path / "etc" / "config.toml"
+    src.write_text("[station]\n")
+    dst.parent.mkdir()
+    shims = 'install() { cp "${@: -2:1}" "${@: -1}"; }\n'
+    run = f"set -eu\n{shims}{{}}\n{_function('put')}\nput {src} {dst} 0640 root root\n"
+    subprocess.run(["bash", "-c", run.replace("{}", "on_disk() { :; }")], check=True)
+    assert dst.read_text() == "[station]\n" and [p.name for p in dst.parent.iterdir()] == ["config.toml"]
+    dst.unlink()
+    r = subprocess.run(["bash", "-c", run.replace("{}", "on_disk() { exit 9; }")], check=False)       # cut before it is safe
+    assert r.returncode == 9 and not dst.exists()
+
+
+def test_an_empty_config_is_not_kept():
+    text = (STATION / "install-linux.sh").read_text()
+    assert 'if [ ! -s "$CONF" ]; then' in text and 'if [ ! -f "$CONF" ]; then' not in text

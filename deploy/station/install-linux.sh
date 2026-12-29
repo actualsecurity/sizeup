@@ -299,6 +299,18 @@ if [ "$CI_MODE" -eq 1 ] && [ "$SIZEUP_SOURCE" = git ] && ssh_repo; then
   die "--ci needs --from-dir or a local --repo (no deploy key in CI)"
 fi
 
+# A power cut can leave a file that was just written empty, though its name is there. on_disk PATH...: everything written
+# so far on the filesystems of PATH is on the disk, before a marker or a name says that it is.
+on_disk() { sync -f "$@" 2>/dev/null || sync; }
+# put SOURCE TARGET MODE OWNER GROUP: the whole file or none of it
+put() {
+  local tmp
+  tmp=$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX")
+  install -m "$3" -o "$4" -g "$5" "$1" "$tmp"
+  on_disk "$tmp"
+  mv -f "$tmp" "$2"
+}
+
 save_install_conf() {
   install -d -m 0750 -o root -g "$SVC_USER" "$ETC"
   local tmp
@@ -312,6 +324,7 @@ save_install_conf() {
     echo "SIZEUP_AUTO_UPDATE=$SIZEUP_AUTO_UPDATE"
   } > "$tmp"
   chmod 0644 "$tmp"
+  on_disk "$tmp"
   mv -f "$tmp" "$INSTALL_CONF"
 }
 
@@ -674,6 +687,7 @@ builds() {
       install -d "$RTLSDR_B/lib"
       ln -sf "$lib" "$RTLSDR_B/lib/librtlsdr.so.0"
     fi
+    on_disk "$RTLSDR_B"
     echo "$want" > "$RTLSDR_B/.sizeup-build"
   fi
 
@@ -697,6 +711,7 @@ builds() {
     "${low[@]}" cmake --build "$src/build" -j "$JOBS"
     rm -rf "$TR_B"
     cmake --install "$src/build"
+    on_disk "$TR_B"
     echo "$want" > "$TR_B/.sizeup-build"
   fi
   [ -x "$TR_B/bin/trunk-recorder" ] || die "trunk-recorder didn't install"
@@ -714,6 +729,7 @@ builds() {
     cmake --build "$src/build" -j "$JOBS" --target whisper-server
     rm -rf "$WHISPER_B"
     install -D -m 0755 "$src/build/bin/whisper-server" "$WHISPER_B/bin/whisper-server"
+    on_disk "$WHISPER_B"
     echo "$want" > "$WHISPER_B/.sizeup-build"
   fi
   step "readsb $READSB_TAG"
@@ -726,6 +742,7 @@ builds() {
     make -C "$src" -j "$JOBS" RTLSDR=yes HAVE_BIASTEE=yes RTLSDR_PREFIX="$RTLSDR_B" readsb
     rm -rf "$READSB_B"
     install -D -m 0755 "$src/readsb" "$READSB_B/bin/readsb"
+    on_disk "$READSB_B"
     echo "$want" > "$READSB_B/.sizeup-build"
   fi
   # A new box gets its links now; an existing link moves only with a release (activate).
@@ -812,6 +829,7 @@ make_release() {
   chown -R root:root "$tmp"
   chmod -R u+rwX,go+rX,go-w "$tmp"
   mv "$tmp" "$rel"
+  on_disk "$rel"                     # (.complete is believed for good: never before the files it speaks for)
   touch "$rel/.complete"
   say "release $name: staged"
 }
@@ -1265,14 +1283,15 @@ fi
 
 # -- config ----------------------------------------------------------------------------------------
 step "config ($CONF)"
-if [ ! -f "$CONF" ]; then
-  install -m 0640 -o root -g "$SVC_USER" "$REL/deploy/station/config.station.toml" "$CONF"
+if [ ! -s "$CONF" ]; then            # (an empty one is what a power cut leaves: it would load as nothing but defaults)
+  [ ! -e "$CONF" ] || warn "config: $CONF was empty (a power cut while it was written?): made again from the template"
+  put "$REL/deploy/station/config.station.toml" "$CONF" 0640 root "$SVC_USER"
   say "config: new $CONF from the template"
 elif ! cmp -s "$CONF" "$REL/deploy/station/config.station.toml"; then
   say "config: keeping your $CONF (the current template is $CONF.dist)"
 fi
 # (a new box: the talkgroups the config names, before the preflight loads it)
-[ -f "$TR_DIR/talkgroups.csv" ] || as_user install -m 0644 "$REL/deploy/trunk-recorder/talkgroups.csv" "$TR_DIR/talkgroups.csv"
+[ -s "$TR_DIR/talkgroups.csv" ] || as_user install -m 0644 "$REL/deploy/trunk-recorder/talkgroups.csv" "$TR_DIR/talkgroups.csv"
 preflight "$REL"
 # The station's incident-source adapter (#301), when its key is set up: into a copy of this release (side by side,
 # sizeup/cloud/autoupdate.py, the same as an automatic update). Never fatal here: without it, the release runs as is.
