@@ -143,6 +143,7 @@ const renderDispatchBox = () => { boxes++; };
 const syncList = () => { lists++; };
 const flash = () => {}, needOperator = () => "Lt. Test", checkedIds = () => [7], upgradeBody = () => ({});
 const busy = async (b, l, fn) => fn();
+const sentFrom = () => ({ here: () => true, refused() {} });          // (the call stays open: test_late_answer_ui.py)
 const showSent = () => {}, showPreviewThenAudio = async (t, path) => api("POST", path), syncFull = () => {};
 const placeholderUnit = () => false;
 eval(process.argv[2].replace(/^(const|let) /gm, "var "));
