@@ -1612,12 +1612,16 @@ class HubApp(SecondReading, App):
                 f"after {audiostore.HARD_MAX_DAYS} days (an incident's copy is kept until an admin deletes it)")
         self.cad.cloud = self.hub.cad_cloud
         self._chan_push = {"busy": False, "at": 0.0, "error": "", "again": False}
+        app_mod._mark("hub")
         for d in self.mdb.load(self.store):
             self.pages.append(page_from_dict(d))
+        app_mod._mark("hub rows")
         self._rematch_pages()                          # pairs named since they were heard (#80)
         for p in list(self.pages):                     # pages from before #64: rows in Radio too
             self._page_to_cad(p, replace=False)
+        app_mod._mark("hub pages")
         self._clean_hub()
+        app_mod._mark("hub clean")
         # where the hub's CPU goes (#425, sizeup/perf.py): by thread, always on; a profile on demand; a log line an hour
         from sizeup.perf import Perf
         self.perf = Perf(log=log)
@@ -1663,7 +1667,7 @@ class HubApp(SecondReading, App):
         self.health.stt_arrival = self.stt_arrival_stats
         self._renaming = threading.Lock()                  # apply_station_renames: one at a time
         self._forgetting = threading.Lock()                # forget_station_metrics: one at a time
-        app_mod._mark("hub")
+        app_mod._mark("hub logs + metrics")
 
     def _perf_sizes(self) -> None:
         """How many things the main in-memory lists and caches hold (#425: a len() each, read once a minute), so
