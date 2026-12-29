@@ -1043,7 +1043,23 @@ def test_a_transmission_not_announced_says_how_loud_it_was_and_how_much_of_it_ca
     assert "a transmission of 3.0 s not announced: 3.0 s of it came, loudest -4" in faint
     assert "0.00 s over -45" in faint and "s over -56" in faint and "0.00 s over -56" not in faint
     (lost,) = one(2, talk(3.0, -30, seed=5), keep=0)                # loud, but none of it arrived
-    assert "3.0 s not announced: 0.0 s of it came, silent, 0.00 s over -45, 0.00 s over -56" in lost
+    assert lost.endswith("3.0 s not announced: 0.0 s of it came")
     assert one(3, quiet(0.6)) == []                                 # a kerchunk: nothing to say
     assert one(4, talk(2.0, -38, seed=6)) == []                     # went live
+    assert rx.counts["announced"] == 1
+    # one the tap itself stopped sending (encrypted, not wanted any more): its audio wasn't lost
+    for n, reason in ((5, 1), (6, 2)):
+        feed(rx, [d_start(sid=A_HI | n, k=n), d_end(A_HI | n, 24000, reason)])
+    # joined 5 s in: what came is measured against what could have come
+    feed(rx, [d_start(sid=A_HI | 7, k=7, offset=40000), *blocks(A_HI | 7, quiet(1.5), at=40000), d_end(A_HI | 7, 52000)])
+    rx._flush_notes()
+    (joined,) = [m for m in said if "not announced" in m]
+    assert "1.5 s not announced: 1.5 s of it came, silent" in joined
+    assert rx.counts["never_announced"] == 6
     assert "307" not in faint + lost and str(KEY) not in faint + lost
+
+
+def test_the_loudest_block_counts_a_short_last_one_and_the_level_judged():
+    x = np.concatenate([quiet(0.18), np.full(80, 3277, "<i2")])
+    assert livep25.loudest(x) == pytest.approx(0.1, rel=0.01) and livep25.loudest(x[:0]) == 0.0
+    assert livep25.voiced(x[-80:]) == 80 and livep25.loudest(x[-80:]) >= livep25._VOICE

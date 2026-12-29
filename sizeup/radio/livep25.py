@@ -274,13 +274,12 @@ def voiced(pcm: np.ndarray, rate: int = trlive.RATE, over: float = _VOICE) -> in
 
 
 def loudest(pcm: np.ndarray, rate: int = trlive.RATE) -> float:
-    """The level of the loudest whole 20 ms block, as an RMS (0.0: none)."""
-    b = max(1, int(rate * BLOCK_S))
-    n = len(pcm) // b
-    if not n:
+    """The level of the loudest 20 ms block (the last may be short, as in voiced), as an RMS (0.0: none)."""
+    if not len(pcm):
         return 0.0
-    x = pcm[:n * b].astype(np.float64).reshape(n, b) / 32768.0
-    return float(np.sqrt(np.mean(x * x, axis=1).max()))
+    at = np.arange(0, len(pcm), max(1, int(rate * BLOCK_S)))
+    x = pcm.astype(np.float64) / 32768.0
+    return float(np.sqrt((np.add.reduceat(x * x, at) / np.diff(np.append(at, len(x)))).max()))
 
 
 def heard(voice: int, faint: int, rate: int) -> bool:
@@ -1038,7 +1037,9 @@ class LiveP25:
             return
         if not st.announced:
             if not st.refused:
-                self._not_announced(st, e.samples)   # a kerchunk, or no voice at all
+                # a kerchunk, or no voice at all (said only of a normal end: the tap itself stops sending the audio of
+                # one encrypted or not wanted any more)
+                self._not_announced(st, e.samples if e.reason == "normal" else None)
             return
         if st.refused:
             return
@@ -1099,18 +1100,23 @@ class LiveP25:
         elif not st.announced and not st.skip and not st.refused:
             self._not_announced(st)
 
-    def _not_announced(self, st: _St, samples: int = 0) -> None:
+    def _not_announced(self, st: _St, samples: int | None = 0) -> None:
+        """samples: the transmission's length from its end (0: no end came; None: say nothing of it)."""
         self.counts["never_announced"] += 1
         if st.faint:                                 # (#1598) some sound in it, too little to start on
             self.counts["never_faint"] += 1
+        if samples is None:
+            return
         rate = st.start.rate
-        total = max(samples, st.next - st.start.offset)
+        total = max(samples, st.next) - st.start.offset   # (what could have come: both count from its first sample)
         if total < UNHEARD_S * rate:                 # (a kerchunk)
             return
+        level = ""
+        if st.got:
+            level = (f", {'loudest %.0f dBFS' % (20 * math.log10(st.peak)) if st.peak > 0 else 'silent'}, {st.voiced / rate:.2f} s "
+                     f"over {VOICE_DBFS:.0f}, {st.faint / rate:.2f} s over {FAINT_DBFS:.0f}")
         # levels and seconds only (no talkgroup, no radio ID), as _say_late: too faint, or its audio never came
-        self._say_once("unheard", f"a transmission of {total / rate:.1f} s not announced: {st.got / rate:.1f} s of it came, "
-                       + (f"loudest {20 * math.log10(st.peak):.0f} dBFS, " if st.peak > 0 else "silent, ")
-                       + f"{st.voiced / rate:.2f} s over {VOICE_DBFS:.0f}, {st.faint / rate:.2f} s over {FAINT_DBFS:.0f}")
+        self._say_once("unheard", f"a transmission of {total / rate:.1f} s not announced: {st.got / rate:.1f} s of it came{level}")
 
     def sweep(self) -> None:
         """Streams with no datagram for IDLE_S (their end lost): ended lost. A closed one: with no hand-off hook, ended
