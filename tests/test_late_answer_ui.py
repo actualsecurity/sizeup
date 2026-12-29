@@ -278,3 +278,97 @@ def test_where_a_tone_entry_goes_outlives_a_saves_redraw(site, console, button, 
     redrawn(pg)
     pg.wait_for_timeout(300)
     assert pick.input_value() == want
+
+
+# ---- another call opened: its forms start empty; a question answered late still goes to the call it named -----------
+
+UPGRADE = ("#u-info", "#u-remarks")
+
+
+def dispatched(site):  # noqa: F811
+    pcfd(site)
+    a, b = calls(site)
+    for iid, unit in ((a, "E60"), (b, "E61")):
+        site.cad.dispatch(iid, {"unit_ids": [uid(site.cad, unit)], "operator": "Casey Example"})
+    return a, b
+
+
+def type_upgrade(pg):
+    pg.click("#u-open")
+    pg.select_option("#u-type", "ALARM")
+    for box in UPGRADE:
+        pg.fill(box, "for the first call")
+    pg.check("#u-full")
+
+
+def upgrade_boxes(pg):
+    return [pg.input_value("#u-type"), *(pg.input_value(b) for b in UPGRADE), pg.is_checked("#u-full")]
+
+
+def test_the_disposition_picked_for_one_call_is_not_on_the_next(site, console):  # noqa: F811
+    a, b = calls(site)
+    pg = console()
+    select(pg, a)
+    pg.click("#d-close")
+    pg.select_option("#c-disp", index=1)
+    select(pg, b)
+    pg.click("#d-close")
+    assert pg.input_value("#c-disp") == ""
+
+
+def test_the_upgrade_typed_for_one_call_is_not_on_the_next(site, console):  # noqa: F811
+    a, b = dispatched(site)
+    pg = console()
+    select(pg, a)
+    empty = upgrade_boxes(pg)
+    type_upgrade(pg)
+    select(pg, b)
+    pg.click("#u-open")
+    assert upgrade_boxes(pg) == empty
+
+
+def test_a_redraw_of_the_same_call_keeps_what_is_being_typed(site, console):  # noqa: F811
+    a, _ = dispatched(site)
+    pg = console()
+    select(pg, a)
+    type_upgrade(pg)
+    pg.click("#d-close")
+    pg.select_option("#c-disp", index=1)
+    pg.fill("#r-remarks", "still typing")
+    typed = [*upgrade_boxes(pg), pg.input_value("#c-disp"), pg.input_value("#r-remarks")]
+    site.cad.note(a, {"text": "heard on the air", "operator": "Robin Example"})          # a state push for this call
+    pg.wait_for_function("document.querySelector('#d-cmts-list').textContent.includes('heard on the air')")
+    select(pg, a)                                                                       # (and picked again)
+    assert [*upgrade_boxes(pg), pg.input_value("#c-disp"), pg.input_value("#r-remarks")] == typed
+
+
+def test_the_dispatch_remarks_are_the_calls_own(site, console):  # noqa: F811
+    pcfd(site)
+    a, b = calls(site)
+    pg = console()
+    select(pg, a)
+    pg.fill("#r-remarks", "for the first call")
+    select(pg, b)
+    assert pg.input_value("#r-remarks") == ""
+
+
+@pytest.mark.parametrize("button, status", [("#c-close", "closed"), ("#d-dismiss", "dismissed")])
+def test_a_hydrant_question_answered_late_goes_to_the_call_it_named(site, console, button, status):  # noqa: F811
+    a, b = calls(site)
+    if button == "#d-dismiss":                                        # a page waiting in the queue
+        a = site.cad.store.create_incident(type="ALARM", address=A, source="60 Control page", source_ref="monitor:q",
+                                           status="queued")
+    pg = console()
+    select(pg, a)
+    pg.evaluate("() => { Notif.confirmClose = () => new Promise((r) => { window.answer = r; }); }")   # it stays up
+    pg.on("dialog", lambda d: d.accept(""))                                                  # (Dismiss: why?)
+    if button == "#c-close":
+        pg.click("#d-close")
+        pg.select_option("#c-disp", index=1)
+    pg.click(button)
+    pg.wait_for_function("!!window.answer")
+    select(pg, b)
+    with pg.expect_response(lambda r: r.request.method == "POST" and f"/incident/{a}/" in r.url, timeout=5000):
+        pg.evaluate("window.answer({})")
+    assert site.cad.store.incident(a)["status"] == status
+    assert site.cad.store.incident(b)["status"] == "pending" and pg.evaluate("cad.sel") == b

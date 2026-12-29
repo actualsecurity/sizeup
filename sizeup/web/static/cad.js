@@ -1141,12 +1141,22 @@ async function reopenIncident(iid) {
 
 // ---- incident detail ------------------------------------------------------------------
 
+// Close's disposition and the upgrade form: the same two boxes for every call, so emptied as another one is opened
+// (never by a redraw of the same one). The Dispatch card's remarks and ticks are the call's already (syncRemarks, rec).
+function clearCallForms() {
+  $("#c-disp").value = "";
+  $("#upgrade-form").reset();
+  fillSubtypes($("#u-subtype"), $("#u-type").value);
+}
+
 function selectIncident(id) {
   if (BOARD) return;                  // the wall board only shows
   leaveView();
   cad.sel = id;
   cad.mode = "view";
   cad.rec = null;
+  if (cad.formsFor !== id) clearCallForms();   // what was typed for another call never goes out for this one
+  cad.formsFor = id;
   cad.hand = null;                    // its run card is asked for below, once (renderDispatchCard: only on a switch)
   show($("#edit-form"), false);
   show($("#close-form"), false);
@@ -3517,8 +3527,8 @@ function sentFrom(inc, form = "") {
   } };
 }
 
-async function act(action, body = {}, errNode = null, sent = null) {
-  const inc = selected();
+// inc: the call it acts on, where a question was asked about it first (the view may have moved since).
+async function act(action, body = {}, errNode = null, sent = null, inc = selected()) {
   if (!inc) return null;
   sent = sent || sentFrom(inc);
   try {
@@ -3540,9 +3550,10 @@ async function closeIncident(e) {
   if (!inc) return;
   const sent = sentFrom(inc, "close");
   const ok = window.Notif ? await Notif.confirmClose(inc) : {};   // hydrants still OOS on it: asked first
-  if (!ok || !sent.here()) return;
-  const r = await act("close", { disposition: d, ...ok }, $("#c-error"), sent);
-  if (r && sent.here()) { $("#c-disp").value = ""; show($("#close-form"), false); }
+  if (!ok) return;
+  const r = await act("close", { disposition: d, ...ok }, $("#c-error"), sent, inc);   // the call asked about
+  if (!r) return;
+  if (sent.here()) { $("#c-disp").value = ""; show($("#close-form"), false); } else UI.toast(`${incTitle(inc)} closed`, "ok");
 }
 
 // A unit that cleared a call that's still open goes back to it (responding, then on location).
@@ -4789,8 +4800,11 @@ $("#d-accept").addEventListener("click", () => act("accept", accPicked() ? { typ
 $("#d-dismiss").addEventListener("click", () => {
   const why = prompt("Dismiss this page: why? (optional)");
   if (why === null) return;
-  const ok = window.Notif ? Notif.confirmClose(selected()) : Promise.resolve({});   // hydrants held OOS by it: asked
-  ok.then((c) => { if (c) act("dismiss", { reason: why, ...c }); });
+  const inc = selected();
+  if (!inc) return;
+  const sent = sentFrom(inc);
+  const ok = window.Notif ? Notif.confirmClose(inc) : Promise.resolve({});   // hydrants held OOS by it: asked
+  ok.then((c) => { if (c) act("dismiss", { reason: why, ...c }, null, sent, inc); });
 });
 $("#d-close").addEventListener("click", () => {
   const f = $("#close-form");
