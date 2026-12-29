@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from sizeup.cad.feed import load_cfg
-from sizeup.cad.grouprelease import group_words, read, taken_back, town_names
+from sizeup.cad.grouprelease import group_words, kept, read, taken_back, town_names
 from sizeup.cad.lists import load
 from sizeup.cad.statushints import Phrases
 from tests.test_auto_release import WHO, by_hand, control, own_call, says, steps, undo
@@ -855,3 +855,20 @@ def test_a_town_told_to_remain_just_before_limits_nothing(rig):
     line(rig, 1, 180, "All Rye Brook units remain.", rig_="E58")
     back(rig, 200, n=2)
     assert on_call(rig, iid) == ["E14", "E58", "E60"] and release(rig, iid)
+
+
+@pytest.mark.parametrize("rye", ["Rye Brook", "Ry Brook", "Rybrook", "Ryebrook", "Rye-Brook"])
+@pytest.mark.parametrize("port", ["Port Chester", "Portchester", "Porchester", "Por Chester", "Fort Chester",
+                                  "Fortchester", "Forchester", "Port-Chester"])
+def test_our_towns_misheard(rye, port):
+    line_ = f"Okay, all {rye} {port} units go on service. All {rye} {port} units go on service at seventeen hundred."
+    assert read(line_, P, TOWNS)[0] == "go" and f"{rye} {port}" in read(line_, P, TOWNS)[1]
+    assert kept(line_, P, TOWNS) == {"only:port chester", "only:rye brook"}
+    assert read(f"All {port} units in service.", P, TOWNS)[0] == "go"
+    assert kept(f"The balance of {port} can return.", P, TOWNS) == {"only:port chester"}
+
+
+def test_a_misheard_town_of_ours_on_a_call(rig):
+    iid = call(rig, ("E58", "E60", "E14"))
+    back(rig, 200, said="All Rybrook units go on service.")
+    assert on_call(rig, iid) == ["E58", "E60"]

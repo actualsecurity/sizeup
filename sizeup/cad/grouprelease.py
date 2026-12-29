@@ -52,6 +52,7 @@ import json
 import re
 
 from sizeup import sourcekeys, stt_correct
+from sizeup.cad.fulldept import _MISHEARD
 from sizeup.cad.opchannel import WHY as OPCHANNEL, _key
 from sizeup.cad.statushints import URGENT
 from sizeup.cad.store import PERSON, CadError
@@ -243,6 +244,18 @@ _TAIL = re.compile(rf"(?:[\s,:-]|(?:(?:(?:60|sixty)\s+)?control|{_NUMBER}|to|hou
                    r"roger|thank\s+you|thanks|please|okay|ok|and|@|~)(?![\w']))*+", re.I)
 
 
+# our two towns as speech-to-text writes them (fulldept.py's forms), and hyphenated ("Port-Chester")
+_OUR_TOWN = [(name, re.compile(rf"(?<![\w'])(?:{f'{name}|{heard}'.replace(' ', r'[\s-]+')})(?![\w'])", re.I))
+             for name, heard in _MISHEARD]
+
+
+def _spelled(text: str) -> str:
+    """The text with our towns spelled right: a misheard one is never another town."""
+    for name, rx in _OUR_TOWN:
+        text = rx.sub(name, text)
+    return text
+
+
 def town_names(lists=None) -> dict[str, str]:
     """Each way a town is said -> the town (lists: the data file's towns; without, our two)."""
     out = {t: t for t in _TOWNS}
@@ -270,7 +283,7 @@ def read(text: str, phrases, towns: dict[str, str] | None = None) -> tuple[str |
     """(None, ""): no such words. ("no" | "ask" | "go", the sentence they are in): nothing, a question, by itself
     (phrases: statushints.Phrases, for our units' names; towns: town_names())."""
     heard = " ".join(str(text or "").split())
-    text, said_of = _untown(heard, town_names() if towns is None else towns)
+    text, said_of = _untown(_spelled(heard), town_names() if towns is None else towns)
     masked = _masked(text, phrases.named(text))
     if not _CORE.search(masked):     # ("all units clear the channel": a check all the same, and it counts against)
         check = _CHECK.search(text) and re.search(_SUBJ, masked, re.I)
@@ -279,11 +292,11 @@ def read(text: str, phrases, towns: dict[str, str] | None = None) -> tuple[str |
         return "no", heard[:120]                         # another department's units: nobody of ours, no confirmation
     words = _CORE.sub(" ~ ", masked)
     core = _CORE.search(text)                            # the sentence it is in, as heard
-    said = text
+    said = heard
     if core is not None:
-        a = max((e.end() for e in _SENTENCE.finditer(text[:core.start()])), default=0)
-        b = _SENTENCE.search(text, core.end())
-        said = text[a:b.end() if b else len(text)].strip()
+        n = len(_SENTENCE.findall(text[:core.start()]))  # (no town name ends a sentence: the same one as heard)
+        ends = [0, *(e.end() for e in _SENTENCE.finditer(heard)), len(heard)]
+        said = heard[ends[n]:ends[min(n + 1, len(ends) - 1)]].strip()
     said = said[:120]
     if len(text) > TEXT_MAX or held_back(words) or _CHECK.search(text):
         return "no", said
@@ -331,7 +344,7 @@ def kept(text: str, phrases, towns: dict[str, str] | None = None) -> set[str]:
     where somebody holds, stays, waits or is the "only" one, a bare number ("#70") or a kind with its number
     ("said:engine:71", looked for on the call: GroupRelease.unclear); "the balance of <town>", "all <town> units"
     ("only:<town>", each town named; "only:" for another town's alone)."""
-    text, said_of = _untown(" ".join(str(text or "").split()), town_names() if towns is None else towns)
+    text, said_of = _untown(_spelled(" ".join(str(text or "").split())), town_names() if towns is None else towns)
     masked = _CORE.sub(" ~ ", _masked(text, phrases.named(text)))
     out = {f"kind:{k}" for word in _KIND_SAID.findall(_masked(text, phrases.named(text))) for k in _KINDS[word.lower()]}
     for heard in _SENTENCE.split(_CORE.sub(" ~ ", text)):       # as heard: the numbers of units named, too
@@ -567,7 +580,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         L = self.store.lists
         towns = {*(a for a, town in L.geo_town_aliases.items() if town.lower() not in _TOWNS),
                  *(town.lower() for town in L.geo_town_order)} - set(_TOWNS)
-        text = re.sub("|".join(_TOWNS), " ", text.lower())
+        text = re.sub("|".join(_TOWNS), " ", _spelled(text).lower())
         return any(re.search(rf"(?<![\w']){re.escape(a)}(?![\w'])", text) for a in towns)
 
     def _elsewhere(self, iid: int, texts: list[str]) -> bool:
@@ -578,7 +591,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                                                        "ON o.id = a.outside_id WHERE a.incident_id = ? AND a.removed_at "
                                                        "IS NULL", (iid,))]
         known = set(re.findall(r"[a-z]+", " ".join(str(x or "") for x in [*ours, *_TOWNS]).lower()))
-        for text in texts:
+        for text in map(_spelled, texts):
             for two in _COMMAND.findall(_masked(text, self.cad.hints.phrases.named(text))):
                 words = two.lower().split()
                 if words[-1] not in _NO_NAME and not words[-1].isdigit() and not known & (set(words) - _NO_NAME):
