@@ -2963,15 +2963,26 @@ function sCompanyRigs(p, co, send) {
   head.title = "A member's unit is the first of these that is not out of service";
   const key = (rig, what) => `rig-${co.id}-${rig}-${what}`;
   const act = async (action, rig, what, body = {}) => {
-    let moved = false;          // the person went on while it was being saved: their focus stays where they put it
-    const went = () => { moved = true; };
+    // The person may go on while it is being saved: their focus stays where they put it. A redraw takes a button from
+    // under them, so where they are is noted by data-key as they go (null: clicked away from anything)
+    let moved = false, at = (document.activeElement && document.activeElement.dataset.key) || "";
+    const went = (e) => {
+      moved = true;
+      if (e.type === "focusin") at = e.target.dataset.key || "";
+      else if (e.type === "pointerdown") at = e.target.closest("button, input, select, textarea, a") ? at : null;
+    };
     for (const ev of ["keydown", "pointerdown", "focusin"]) document.addEventListener(ev, went, true);
     const ok = await send({ action, id: co.id, rig, ...body }).finally(() => {
       for (const ev of ["keydown", "pointerdown", "focusin"]) document.removeEventListener(ev, went, true);
     });
     if (!ok) return;
     sRender(true, true);        // (now, also with the focus still in a select, which would put the redraw off)
-    if (moved) return;
+    if (moved) {
+      const a = document.activeElement;
+      if ((a && a !== document.body) || at === null) return;
+      const n = at && $("#s-users").querySelector(`[data-key="${at}"]`);
+      if (n) return void n.focus({ preventScroll: true });       // (none left there: as if they had not moved)
+    }
     // (the same button, else another of that rig's, else the list's "Add rig")
     for (const k of [...[what, "up", "down", "remove"].map((w) => key(rig, w)), key("", "add")]) {
       const n = $("#s-users").querySelector(`[data-key="${k}"]`);
@@ -3003,6 +3014,7 @@ function sCompanyRigs(p, co, send) {
     if (v) act("add_rig", v, "down");
   });
   go.setAttribute("aria-label", `Add rig to ${co.name}`);
+  go.dataset.key = key("", "go");
   const row = el("div", "row");
   row.append(add, go);
   box.append(head, ol, row);

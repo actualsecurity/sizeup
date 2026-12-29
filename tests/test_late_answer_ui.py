@@ -466,3 +466,49 @@ def test_a_push_for_the_same_call_keeps_the_draft_and_the_unit_picked(site, cons
     pg.wait_for_function("document.querySelector('#d-cmts-list').textContent.includes('heard on the air')")
     select(pg, a)
     assert pg.input_value("#note-text") == "still typing" and pg.input_value("#a-unit") == str(uid(site.cad, "E60"))
+
+
+# ---- the call already open picked again, and a form opened again, are the same call's ----------------------------------
+
+def test_a_preview_on_its_way_outlives_the_open_call_picked_again(site, console):  # noqa: F811
+    pcfd(site)
+    a, _ = calls(site)
+    pg = console()
+    select(pg, a)
+    pg.wait_for_function("cad.rec && checkedIds().length")
+    held = Held(pg, f"/api/cad/incident/{a}/preview")
+    pg.click("#r-preview")
+    select(pg, a)                                                     # (its row, its pin, a notification of it)
+    held.release()
+    assert pg.is_visible("#r-preview-box") and pg.inner_text("#r-preview-title").startswith("Preview")
+
+
+def send_upgrade_then_reopen(pg, a):
+    select(pg, a)
+    type_upgrade(pg)
+    held = Held(pg, f"/api/cad/incident/{a}/upgrade")
+    pg.click("#u-send")
+    pg.click("#u-open")                                               # closed, and opened again
+    pg.click("#u-open")
+    return held
+
+
+def test_an_upgrade_sent_is_not_left_in_the_form_opened_again(site, console):  # noqa: F811
+    a, _ = dispatched(site)
+    pg = console()
+    select(pg, a)
+    empty = upgrade_boxes(pg)
+    held = send_upgrade_then_reopen(pg, a)
+    held.release()
+    assert upgrade_boxes(pg) == empty
+    assert pg.is_visible("#upgrade-form") and pg.inner_text("#r-preview-title").startswith("Upgrade #")
+
+
+def test_words_typed_since_an_upgrade_was_sent_stay(site, console):  # noqa: F811
+    a, _ = dispatched(site)
+    pg = console()
+    held = send_upgrade_then_reopen(pg, a)
+    pg.fill("#u-info", "and now this")
+    held.release()
+    assert pg.input_value("#u-info") == "and now this" and pg.is_visible("#upgrade-form")
+    assert pg.inner_text("#r-preview-title").startswith("Upgrade #")

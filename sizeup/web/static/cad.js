@@ -1179,11 +1179,12 @@ function noteSent(iid, typed) {
 
 function selectIncident(id) {
   if (BOARD) return;                  // the wall board only shows
+  const another = cad.formsFor !== id;                 // (not the open one picked again: row, pin, notification)
   leaveView();
   cad.sel = id;
   cad.mode = "view";
   cad.rec = null;
-  if (cad.formsFor !== id) {            // what was typed for another call never goes out for this one
+  if (another) {                        // what was typed for another call never goes out for this one
     clearCallForms();
     swapNoteDraft(cad.formsFor, id);
   }
@@ -1193,7 +1194,7 @@ function selectIncident(id) {
   show($("#close-form"), false);
   show($("#upgrade-form"), false);
   show($("#r-preview-box"), false);
-  cad.previewSeq = (cad.previewSeq || 0) + 1;          // (a preview still on its way was the other call's)
+  if (another) cad.previewSeq = (cad.previewSeq || 0) + 1;     // (a preview still on its way was the other call's)
   cad.boxDispatch = null;             // (a voice still waited for plays all the same: syncVoice)
   $("#r-full").checked = false;
   flash($("#r-error"));
@@ -3236,18 +3237,23 @@ async function upgrade(e, previewOnly) {
     body.channel = $("#r-channel").value;
   } else body.preview = true;
   const b = previewOnly ? $("#u-preview") : $("#u-send");
-  const sent = sentFrom(inc, "upgrade");
+  const sent = sentFrom(inc, "upgrade"), call = sentFrom(inc);
+  const words = () => JSON.stringify([...["#u-type", "#u-subtype", "#u-info", "#u-remarks"].map((f) => $(f).value), $("#u-full").checked]);
+  const typed = words();
   await busy(b, previewOnly ? "Rendering" : "Sending", async () => {
     try {
       if (previewOnly) await showPreviewThenAudio(() => "Preview upgrade: not logged", `/api/cad/incident/${inc.id}/upgrade`, body);
       else {
         const r = await api("POST", `/api/cad/incident/${inc.id}/upgrade`, body);
         const how = r.transmitted ? `transmitted on ${chName({ channel: r.channel })}` : "logged, not transmitted";
-        if (!sent.here()) return void sentElsewhere(inc, `Upgrade #${r.dispatch_id}: ${how}`, r);
+        if (!call.here()) return void sentElsewhere(inc, `Upgrade #${r.dispatch_id}: ${how}`, r);
         showSent(`Upgrade #${r.dispatch_id}: ${how}`, r);
-        $("#upgrade-form").reset();
-        show($("#upgrade-form"), false);
-        setTimeout(() => { if (sent.here()) recommend(); }, 300);
+        if (words() === typed) {       // what was paged is not left to be sent again; what was typed since stays
+          $("#upgrade-form").reset();
+          fillSubtypes($("#u-subtype"), $("#u-type").value);
+          if (sent.here()) show($("#upgrade-form"), false);
+        }
+        setTimeout(() => { if (call.here()) recommend(); }, 300);
       }
     } catch (err) {
       sent.refused($("#u-error"), err.message);
