@@ -158,7 +158,8 @@ VOICE_DBFS = -45.0              # announcing: a 20 ms block over this is voice (
 # VOICE_DBFS from start to end. Longer than p25.SHORT_TURN_S, so it is never a fragment the ingest merges into a neighbour
 FAINT_DBFS, FAINT_S = -56.0, 0.32
 PEAK_DB = 5.0                   # (LowVoice) no block goes further over TARGET than this
-VARIES_DB = 3.0                 # ... and a sound whose loud blocks aren't this far over its median is a steady noise, no voice
+VARIES_DB = 2.0                 # ... and a sound whose loud blocks aren't this far over its median is a steady noise, no voice
+LIFT_DB = 3.0                   # ... the lift goes up this much per block at most (down at once)
 HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
 IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
 AGAIN_S = 0.25                  # a stream refused for a phone's standing is offered again this often (#1291)
@@ -430,24 +431,31 @@ class LowVoice(P25Voice):
     def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
         super().__init__(gain, offset_db, spread_db)
         self._lift: float | None = None         # dB, at the end of the last piece
+        self._varies = False                    # it has varied as a voice does: from then on it may be one
 
     def gains(self, y: np.ndarray) -> np.ndarray:
         if not len(y):
             return super().gains(y)
-        k = np.arange(0, len(y), BLOCK)
-        e = 10 * np.log10(np.add.reduceat(y ** 2, k) / np.diff(np.append(k, len(y))) + 1e-24)
         g = super().gains(y)                    # (counts them: speech() and _n have them now, but for a part of a block)
+        k = np.arange(0, max(len(y) - BLOCK // 2, 1), BLOCK)       # (a leftover under half a block goes with the one before)
+        if len(y) < BLOCK // 2:                 # (too little to judge)
+            return g * 10 ** ((self._lift or 0.0) / 20)
+        ends = np.append(k[1:], len(y))
+        e = 10 * np.log10(np.add.reduceat(y ** 2, k) / (ends - k) + 1e-24)
         n, level, _a = self.speech()
         c = np.cumsum(self._n)
         top, mid = (LEVEL_LO + int(np.searchsorted(c, x)) / 2 for x in (c[-1] - 2.5, c[-1] / 2))    # (the third loudest)
+        self._varies = self._varies or (n > 0 and top >= max(FAINT_DBFS, mid + VARIES_DB))
         aim = TARGET_DB + self.offset_db
-        want = aim - level if n and top >= max(FAINT_DBFS, mid + VARIES_DB) else -math.inf
         near = np.maximum(e, np.append(e[1:], e[-1]))        # (each block and the next: down before it, not in it)
         now = 20 * np.log10(g[k])
-        up = np.minimum(np.maximum(now, min(want, GAIN_DB[1])), aim + PEAK_DB - near) - now
-        was = up[0] if self._lift is None else self._lift
-        self._lift = float(up[-1])
-        return g * 10 ** (np.interp(np.arange(1, len(y) + 1), np.append(0, np.append(k[1:], len(y))), np.append(was, up)) / 20)
+        up = np.minimum(np.maximum(now, aim - level if self._varies else -math.inf), aim + PEAK_DB - near) - now
+        was = float(up[0]) if self._lift is None else self._lift
+        lift = [was]
+        for u in up.tolist():
+            lift.append(min(u, lift[-1] + LIFT_DB))
+        self._lift = lift[-1]
+        return g * 10 ** (np.interp(np.arange(1, len(y) + 1), np.append(0, ends), lift) / 20)
 
 
 def write_want(run_dir: str | Path, tgs: dict[str, list[int]], until: float) -> None:

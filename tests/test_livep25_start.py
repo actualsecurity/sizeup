@@ -916,6 +916,60 @@ def test_a_stream_offered_again_in_a_silence_gets_no_lift():
     assert loudest(y) - loudest(w) < 3.0
 
 
+def swaying(secs: float, db: float, by: float, seed: int = 1) -> np.ndarray:
+    """A sound whose 20 ms blocks sway by +-`by` dB: an even voice, an engine."""
+    rng, n = np.random.default_rng(seed), int(secs * 50)
+    lv = np.repeat(db + rng.uniform(-by, by, n), 160)
+    return rng.standard_normal(len(lv)) * 10 ** (lv / 20)
+
+
+def gain_steps(v, x: np.ndarray, n: int = 1440) -> np.ndarray:
+    """The gain at each block's end, dB, less the one before."""
+    v.prime(x[:4000])
+    g = 20 * np.log10(np.concatenate([v.gains(x[i:i + n]) for i in range(0, len(x), n)]))
+    return np.diff(g[159::160])
+
+
+@pytest.mark.parametrize("gain_db", [22, 12])
+@pytest.mark.parametrize("by", [1.0, 1.5, 2.0, 3.0, 4.0])
+def test_the_lift_comes_up_in_small_steps_and_does_not_flip(by, gain_db):
+    """The review's: an even voice or a fluttering engine switched it on and off, up to 25 dB in one block."""
+    for seed in range(4):
+        d = gain_steps(livep25.LowVoice(10 ** (gain_db / 20), 0.0, 3.0), swaying(12.0, -52, by, seed))
+        assert d.max() < livep25.LIFT_DB + 0.5 and np.sum(np.abs(d) > 6.0) == 0 and np.sum(d > 2.5) < 12
+
+
+@pytest.mark.parametrize("n", [161, 320, 1111, 1440, 2000])
+def test_a_low_talkers_gain_is_smooth_however_the_audio_is_cut(n):
+    x = talk(4.0, -53, seed=86) / 32768.0
+    d = gain_steps(livep25.LowVoice(10 ** (12 / 20), 0.0, 3.0), x, n)
+    assert np.abs(d).max() < 3.5
+
+
+def test_a_peak_in_a_leftover_of_a_few_samples_does_not_pull_the_gain_down():
+    x = talk(2.0, -53, seed=88) / 32768.0
+    g = []
+    for peak in (0.0, 0.1):
+        v = livep25.LowVoice(10 ** (12 / 20), 0.0, 3.0)
+        v.prime(x[:4000])
+        for i in range(0, 8000, 1600):
+            v.gains(x[i:i + 1600])
+        y = x[8000:8162].copy()
+        y[-1] = peak                                                    # (two samples past the block)
+        g.append(v.gains(y)[-1])
+    assert abs(20 * np.log10(g[1] / g[0])) < 1.0
+
+
+def test_the_lift_goes_to_the_talkgroups_own_level():
+    x = talk(3.0, -53, seed=87) / 32768.0
+    y = []
+    for offset in (0.0, -5.0):
+        v = livep25.LowVoice(10 ** (17 / 20), offset)
+        v.prime(x[:4000])
+        y.append(np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)]))
+    assert rms_db(y[0], 1, 3) - rms_db(y[1], 1, 3) == pytest.approx(5.0, abs=1.0)
+
+
 def test_a_murmur_under_the_faintest_level_gets_no_lift():
     """(a stream offered again in a pause: all it has is the room behind the microphone)"""
     x = talk(1.0, -72, seed=9) / 32768.0
