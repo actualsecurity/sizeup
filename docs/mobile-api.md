@@ -2062,7 +2062,10 @@ All three also make the rig responding, when nothing else has. A tap alone gives
 leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
 it replaces nothing: it only settles which phone gives the place and which stands by, as above.
 
-**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. For them "to the station" need name no rig: with none it is their own (the first
+tap, "Close", a tile), for 60 minutes from the tap (`FOLLOW_PICK_S`), while the rig is in service. An automatic answer
+(`auto`) starts nothing. An answer from a lock screen is by hand and the hub can't tell it from one in the app: nothing
+is read at the tap, because the app isn't open, and reading starts when it is next opened within that time. Until that phone
 is the rig its place is used for this rule alone: not on any map and not as the rig's. A tied person is listed among
 people on the way only with their own yes ([above](#a-tied-person-on-their-way-in-their-own-car)). It is kept as every other place is (memory only, never written).
 

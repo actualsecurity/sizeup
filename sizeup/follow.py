@@ -732,16 +732,21 @@ class Follow:
     # -- the signs (#1482) ----------------------------------------------------------------------------------------
 
     def tied_station(self, unit: str) -> dict | None:
-        """A tied person's standing "to the station" for their own rig, from its chosen phone (`rig_signs`)."""
+        """A tied person's standing "to the station", for their own rig or none named, from its chosen phone
+        (`rig_signs`). Automatic answers are not among them (picks). An answer from a lock screen can't be told from one
+        in the app: nothing is read until the app is open."""
         if not self.signs or not self.rigs.enabled():
             return None
-        for person, pick in self.picks().items():
-            u = self._unit(pick["rig"])
-            if pick["to"] != "station" or u is None or u["name"] != unit:
+        now = self.cad.clock()
+        for person, pick in self._stations().items():
+            # no rig named (the first tap, "Close", a tile): a tied person's is their own (6.2). Never a chief's car
+            rig_id = pick["rig"] or str((self._own_unit(person) or {}).get("id") or "")
+            u = self._unit(rig_id)
+            if u is None or u["name"] != unit or now - pick["acted_at"] > rig.FOLLOW_PICK_S:
                 continue
             if self.rigs.unit_of(self._email(person)) == unit and self.rigs.phone_of(unit) == pick["device"] \
                     and not self._said_no(person, u["id"], pick["incident"]):
-                return {**pick, "person": person, "unit_id": u["id"]}
+                return {**pick, "rig": rig_id, "person": person, "unit_id": u["id"]}
         return None
 
     def duty_at(self, person: str, houses: list, pos: dict) -> bool:

@@ -9,6 +9,7 @@ from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
+from sizeup.cad import rigs as rig
 from tests.test_api_v1_rigs import fits
 from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty
 from tests.test_rig_location import person, post, status_of, uid
@@ -150,11 +151,55 @@ def test_shown_on_the_way_then_at_the_firehouse_then_in_the_rig(hub):
 
 def test_without_the_yes_everything_is_as_before(hub):
     inc, out = dee_going(hub, share=False)
-    assert "my_rig" not in out and hub.shown() == []
+    # the rig's own location takes no yes (6.1's tie): the phone reads for E60 from "to the station"
+    assert out["my_rig"]["share"] and "own_car" not in out["my_rig"] and hub.shown() == []
     mine = hub.snap(PD)["my_rig"]
-    assert not mine["share"] and "own_car" not in mine
+    assert mine["share"] and "own_car" not in mine
     got = hub.fix(PD)
-    assert not got["share"] and "own_car" not in got and hub.shown() == []
+    assert got["share"] and "own_car" not in got and not got["kept"] and hub.shown() == []
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_to_station_with_no_rig_named_is_for_the_tied_rig(hub, yes):
+    inc = empty(hub)
+    if yes:
+        hub.share(PD)
+    assert not hub.snap(PD)["my_rig"]["share"]
+    hub.say(inc, PD)
+    assert hub.snap(PD)["my_rig"]["share"] and hub.snap(PD2)["my_rig"]["this_phone"] is False
+    hub.in_house(PD)
+    county(hub, inc, E60)
+    key_up(hub)
+    hub.leave(PD)
+    assert hub.place(E60) == 700 and status_of(hub.cad, E60) == "RS"
+
+
+def test_an_automatic_answer_starts_nothing(hub):
+    inc = empty(hub)
+    hub.seq += 1
+    hub.r.set_response(hub.dee, PD, inc["id"], {"status": "responding", "to": "station", "auto": True,
+                                                "seq": hub.seq, "age_s": 0}, auto_answers=True)
+    assert not hub.snap(PD)["my_rig"]["share"]
+
+
+def test_an_old_answer_no_longer_counts(hub):
+    inc = empty(hub)
+    hub.say(inc, PD)
+    hub.clock.t += rig.FOLLOW_PICK_S + 1
+    assert not hub.snap(PD)["my_rig"]["share"] and hub.f.tied_station(E60) is None
+
+
+def test_a_rig_out_of_service_starts_nothing(hub):
+    inc = empty(hub)
+    hub.cad.unit_status(uid(hub.cad, E60), {"status": "OS", "operator": "x"})
+    hub.say(inc, PD)
+    assert hub.f.tied_station(E60) is None
+
+
+def test_a_chiefs_answer_with_no_rig_is_not_their_cars(hub):
+    inc = empty(hub)
+    hub.say(inc, P1)
+    assert hub.f.tied_station(CAR) is None
 
 
 @pytest.mark.parametrize("yes", [True, False])
