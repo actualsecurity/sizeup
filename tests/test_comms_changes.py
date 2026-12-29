@@ -25,6 +25,7 @@ import pytest
 
 from sizeup.cad.api import CadApi
 from sizeup.cad.comms import KEEP_UNLINKED_S, Comms
+from sizeup.cad.store import BUSY_MS
 from sizeup.cloud.access import Identity
 from tests.test_radios import Clock, _event_with, cad, tx
 
@@ -328,20 +329,23 @@ def test_another_process_holding_the_write_lock_never_holds_a_writer_for_the_cha
 
     def locked_flush():
         holder.execute("BEGIN IMMEDIATE")                       # the lock is the other process's now
-        held.append(1)
+        t0 = clock_.perf_counter()
         try:
             flush()
         finally:
+            held.append(clock_.perf_counter() - t0)
             holder.execute("ROLLBACK")
     c.store.after_commit = locked_flush
-    slowest = 0.0
     for name, do, _noted, stored in writers(c):
         c.comms._retry_at = 0.0                                 # every writer meets the lock (not only once a minute)
-        t0 = clock_.perf_counter()
         do()                                                    # raises nothing
-        slowest = max(slowest, clock_.perf_counter() - t0)
         assert stored(), f"{name} did not store its data"
-    assert len(held) >= 20 and slowest < 1.0, f"a writer waited {slowest:.2f} s for the change log"
+        assert max(held, default=0.0) < BUSY_MS / 2000, f"{name}: a commit waited {max(held):.2f} s for the change log"
+    # Above, per writer: the log's statement waits its own short time for the lock, not the connection's (the holder lets
+    # go only after it, so a log that waited like a writer would take all of that). Each commit is timed, not each writer
+    # (one makes several), and the line is well short of it: what a busy runner adds to a disk write or a sleep is no wait
+    # for the log
+    assert comms_mod.CHANGES_BUSY_MS <= 250 and len(held) >= 20
     # a lock is no fault of the log: its entries are kept (deferred), the log stays on, nothing is said
     assert not c.comms.changes_broken and not c.said and c.comms._deferred
     assert c.store.db.execute("PRAGMA busy_timeout").fetchone()[0] >= 1000        # put back: the writes' own patience
