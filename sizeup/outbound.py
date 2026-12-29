@@ -79,7 +79,7 @@ def forwarding(on: bool) -> str:
         was = _state["on"]
         now, why = decide("station" if on else _basis["role"], _basis["env"])
         if on and now and _basis["role"] != "station":
-            why = "forwarding to a hub (Settings > Station > Hub link)"
+            why = "forwarding to a hub (Settings > Platform > Stations > Hub link)"
         _state.update(on=now, why=why)
     return _line(now, why) if now != was else ""
 

@@ -353,7 +353,7 @@ def talker_row(flags) -> dict | None:
     ids = "; ".join(f"{f['id']} ({', '.join(f['towns']) or '?'}{', off talkgroup' if f['kind'] == 'talker_off_tg' else ''})"
                     for f in flags)
     title = ("Radio IDs (24 h) heard in two towns (their label's and the answering dispatch's, or two dispatches'), or "
-             "labelled for a town their talkgroup doesn't serve: fix the label or range in Settings > Radios > Radio IDs."
+             "labelled for a town their talkgroup doesn't serve: fix the label or range in Settings > App > Radio > Radio IDs."
              + (f" {ids}" if ids else ""))
     return {"pack": "talkers", "label": "Radio ID towns", "on": True, "level": "warn", "text": f"24 h: {text}",
             "title": title, "split": split, "off_tg": off}
@@ -3667,8 +3667,8 @@ def fire_place(ev: Event, inc: dict, radius_m: float) -> bool:
             if same_address(mine, t):
                 return True
             kb = place_key(t)
-            if (ka and kb and ka[0] == kb[0] == "addr" and _same_street(ka[2:], kb[2:]) and near is not False
-                    and _hundreds(ka[1]) is not None and _hundreds(ka[1]) == _hundreds(kb[1])):
+            if (ka and kb and ka[0] == kb[0] == "addr" and _same_street(ka[2:], kb[2:], (ta or tb,))
+                    and near is not False and _hundreds(ka[1]) is not None and _hundreds(ka[1]) == _hundreds(kb[1])):
                 return True
     return bool(near) and ev.confirmed and ev.precision in ("address", "intersection")
 
@@ -3682,7 +3682,7 @@ def fire_street_said(inc: dict, texts, said=frozenset(), own=frozenset()) -> boo
     """An event with no place: the incident's street (its name words, then its suffix: "Example Road"; a street with no
     suffix never, too loose), or one of its intersection's, said in the words, in the incident's town: never when the
     words name another town (said: towns_said), and only when they name its town or it is one of the source's (own)."""
-    from sizeup.cad.sources import ABBR, place_key
+    from sizeup.cad.sources import ABBR, DIRECTIONS, _mapped_apart, place_key
     shown = str(inc.get("address") or inc.get("label") or "")
     town = place_town(shown) or place_town(inc.get("address_raw") or "")
     if not town or (said and town not in said) or (town not in said and town not in own):
@@ -3691,12 +3691,17 @@ def fire_street_said(inc: dict, texts, said=frozenset(), own=frozenset()) -> boo
     if k is None:
         return False
     streets = [k[2:]] if k[0] == "addr" else list(k[1]) if k[0] == "x" else []
-    streets = [(st[1], st[2]) for st in streets if st[1] and st[2]]          # (suffix, name words)
+    streets = [st for st in streets if st[1] and st[2]]                     # (pre, suffix, name words, post)
     for text in texts or ():
         ws = [ABBR.get(w, w) for w in re.findall(r"[a-z0-9]+", str(text).lower())]
-        for suffix, name in streets:
+        for st in streets:
+            suffix, name = st[1], st[2]
             n = len(name)
             for i in range(len(ws) - n):
                 if ws[i + n] == suffix and set(ws[i:i + n]) == set(name):
-                    return True
+                    pre = frozenset(ws[i - 1:i]) & DIRECTIONS                # "north of", "north side": no name's
+                    after, then = ws[i + n + 1:i + n + 2], ws[i + n + 2:i + n + 3]
+                    post = frozenset(after) & DIRECTIONS if then not in (["of"], ["side"]) else frozenset()
+                    if not _mapped_apart((pre, suffix, name, post), st, (town,)):
+                        return True
     return False

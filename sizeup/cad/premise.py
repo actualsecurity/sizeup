@@ -44,7 +44,7 @@ RELEVANCE = {
     "RESCUE": ("access", "hazard", "medical", "animals", "hoarding", "other"),
 }
 # Who may see a category's notes: category -> the least standing (Settings.standing's "may": viewer < dispatcher <
-# admin). Not listed: everyone signed in. Set in Settings > System > Address notes (sizeup/cad/settings.py
+# admin). Not listed: everyone signed in. Set in Settings > App > Console > General > Site notes (sizeup/cad/settings.py
 # premise_visibility, admins, audited; Cad.premise_visible), this is the default before any edit. A restricted category
 # never rides the state push (it goes to everyone); the card gets it from History here (GET, checked per person).
 VISIBLE_TO: dict[str, str] = {}

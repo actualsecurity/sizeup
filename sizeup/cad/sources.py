@@ -217,7 +217,8 @@ from sizeup.cad import feedtypes, pagematch, pagenest, pagerequests, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import APP_OPS, OPEN, TZ, CadError, assumed
-from sizeup.dispatch import SUFFIX, _after_opening, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import (SUFFIX, _after_opening, _norm, addresses, highway, near_marker, other_town, parse, same_marker,
+                             split_joined)
 from sizeup.fence import FencedWrite
 from sizeup.incidents import SPLIT_PAGE_S
 from sizeup import addrunit
@@ -363,7 +364,7 @@ TIME_WORDS = {"dispatched": "dispatched", "responding": "responding", "on_locati
               "en_route_to": "en route to", "out_at": "out at", "in_service": "in service"}
 ABBR = {"street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr", "lane": "ln", "place": "pl",
         "court": "ct", "boulevard": "blvd", "terrace": "ter", "parkway": "pkwy", "highway": "hwy", "route": "rt",
-        "north": "n", "south": "s", "east": "e", "west": "w", "saint": "st", "mount": "mt", "circle": "cir"}
+        "north": "n", "south": "s", "east": "e", "west": "w", "saint": "st", "mount": "mt", "circle": "cir", "terr": "ter"}
 SUFFIXES = {"st", "ave", "rd", "dr", "ln", "pl", "ct", "blvd", "ter", "pkwy", "hwy", "cir", "way", "sq", "plz", "lndg"}
 LANDING = ("landing", "ldg")        # "lndg", a street's suffix only as its last word ("Sample Landing Rd" is a Road)
 DIRECTIONS = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
@@ -1046,7 +1047,10 @@ def _street_towns(piece: str) -> list[str]:
     k = place_key(piece)
     if k is None or k[0] != "addr" or not k[3]:
         return []
-    return sorted({t for t, st, _ in _by_name(k[4]) if st == k[2:]})
+    known: dict[str, list] = {}
+    for t, st, _ in _by_name(k[4]):
+        known.setdefault(t, []).append(st)
+    return sorted(t for t, streets in known.items() if _listed(k[2:], streets))
 
 
 def _spelled(words: list[str]) -> bool:
@@ -1365,12 +1369,72 @@ def place_key(s: str):
     return ("place", words) if words else None
 
 
+# a numbered road or a parkway: the direction after it is the way of travel, never part of the street's name
+ROAD_WORDS = frozenset("route rt rte highway hwy parkway pkwy interstate expressway expy thruway".split())
+
+
+def _way_of_travel(street: tuple) -> bool:
+    _, suffix, name, _ = street
+    return suffix in ("hwy", "pkwy") or any(w.isdigit() or w in ROAD_WORDS for w in name)
+
+
+def _either_end(a: tuple, b: tuple) -> bool:
+    """(pre, suffix, name, post) twice: a direction before the name and after the suffix say the same of both ("N
+    Sample Dr", "Sample Dr N"): not on a numbered road or a parkway, nor when either has one at each end."""
+    return not ((a[0] and a[3]) or (b[0] and b[3]) or _way_of_travel(a) or _way_of_travel(b))
+
+
+def same_dirs(a: tuple, b: tuple) -> bool:
+    """(pre, suffix, name, post) twice: the same directions said on both, at either end (_either_end)."""
+    return (a[0], a[3]) == (b[0], b[3]) or (_either_end(a, b) and a[0] | a[3] == b[0] | b[3])
+
+
+def dirs_agree(a: tuple, b: tuple) -> bool:
+    """(pre, suffix, name, post) twice: no two directions against each other. At either end (_either_end) one may be
+    missing on one side; on a numbered road or a parkway only one before the name may."""
+    (pa, _, _, qa), (pb, _, _, qb) = a, b
+    if (not pa or not pb or pa == pb) and qa == qb:
+        return True
+    da, db = pa | qa, pb | qb
+    return _either_end(a, b) and (not da or not db or da == db)
+
+
+def _listed(street: tuple, known: list) -> tuple | None:
+    """A said street (pre, suffix, name, post) among a street list's of its name: as said, else with its direction at
+    the other end; None when the list has neither."""
+    if street in known:
+        return street
+    return next((st for st in known if st[1] == street[1] and same_dirs(st, street)), None)
+
+
+def _mapped_apart(a: tuple, b: tuple, towns=()) -> bool:
+    """Directions said differently (one missing counts), and a town's street list (these towns'; with none said, any)
+    has each as a street of its own ("Sample St" and "Sample St N"): two streets, never the same place. A direction at
+    the other end of the one the list has is still that street (_listed)."""
+    if (a[0], a[3]) == (b[0], b[3]):
+        return False
+    said = [str(t).lower() for t in towns or () if t]
+    suffix = a[1] or b[1]
+    by: dict[tuple, list] = {}                       # (town, suffix) -> the streets of these names
+    for name in {a[2], b[2]}:
+        for t, st, _ in _by_name(name):
+            if (not said or t in said) and (not suffix or st[1] == suffix):
+                by.setdefault((t, st[1]), []).append((st[0], st[1], a[2], st[3]))
+    for (_, kind), known in by.items():
+        one, other = _listed((a[0], kind, a[2], a[3]), known), _listed((b[0], kind, a[2], b[3]), known)
+        if one is not None and other is not None and one != other:
+            return True
+    return False
+
+
 def twin_names(a: tuple, b: tuple, towns=()) -> bool:
     """(pre, suffix, name, post) twice: the two names are one street's two spellings (set_streets: TWINS), in one of
     these towns; with none said, in some town, and no town listing both names has them as two streets."""
     (pa, sa, na, qa), (pb, sb, nb, qb) = a, b
     if na == nb or not TWINS:
         return False
+    if qa != qb and dirs_agree(a, b):          # the lists have one end: ask with both written each way
+        return any(twin_names((p, sa, na, q), (p, sb, nb, q), towns) for p, q in ((pa, qa), (pb, qb)) if p or q)
 
     def twins(t: str) -> bool:
         got = TWINS.get(t, {})
@@ -1385,20 +1449,22 @@ def twin_names(a: tuple, b: tuple, towns=()) -> bool:
 
 
 def _same_street(a, b, towns=()) -> bool:
-    """(pre, suffix, name, post) twice: the same name (or one street's two spellings in towns: twin_names); a direction
-    before it may be missing on one side, one after the suffix may not ("12 Main St W" is not "12 Main St"); a missing
-    suffix is fine, two different ones are not."""
-    (pa, sa, na, qa), (pb, sb, nb, qb) = a, b
-    return ((not pa or not pb or pa == pb) and (not sa or not sb or sa == sb) and qa == qb
-            and (na == nb or twin_names(a, b, towns)))
+    """(pre, suffix, name, post) twice: the same name (or one street's two spellings in towns: twin_names); no two
+    directions against each other (dirs_agree), and none said differently where the map has both (_mapped_apart); a
+    missing suffix is fine, two different ones are not."""
+    (_, sa, na, _), (_, sb, nb, _) = a, b
+    return (dirs_agree(a, b) and (not sa or not sb or sa == sb) and (na == nb or twin_names(a, b, towns))
+            and not _mapped_apart(a, b, towns))
 
 
 def same_place(a: str, b: str) -> bool:
     """Strict: the same house number and street ('12 Example Ave' = '12 EXAMPLE AVENUE APT 3'), the same intersection,
-    or the same named place; never '14 Example Ave', 'S Example Ave' for 'N Example Ave', '12 Main St W' for '12 Main
-    St', '12 Park Ave Ext' for '12 Park Ave', 'Example Ave' for '12 Example Ave', an intersection or a named place for a
-    numbered address. Two highway locations by mile marker (sizeup/dispatch.py highway: 'I-999 SB MM 5.7' and 'I999 SB
-    5.7'): the same route and marker, and direction when both say one (same_marker), whatever the town."""
+    or the same named place; never '14 Example Ave', 'S Example Ave' for 'N Example Ave' or for 'Example Ave N', '12
+    Park Ave Ext' for '12 Park Ave', 'Example Ave' for '12 Example Ave', an intersection or a named place for a
+    numbered address. 'N Example Ave' is 'Example Ave N' and 'Example Ave' (dirs_agree), unless a town's map has the two
+    as streets of their own (_mapped_apart).
+    Two highway locations by mile marker (sizeup/dispatch.py highway: 'I-999 SB MM 5.7' and 'I999 SB 5.7'): the same
+    route and marker, and direction when both say one (same_marker), whatever the town."""
     ha, hb = highway(a), highway(b)
     if ha is not None and hb is not None:
         return same_marker(ha, hb)
@@ -1419,13 +1485,15 @@ def same_place(a: str, b: str) -> bool:
 
 
 def two_streets(a: str, b: str) -> bool:
-    """Two addresses on streets that differ only by a direction ("12 Sample St" / "12 North Sample Street"), each
-    spelled as a street of its own on the map: same_place takes them for one, and whoever keeps what was heard must not."""
+    """Two addresses on streets that differ only by a direction ("12 Sample St" / "12 North Sample Street", "12 Sample
+    St North"), each a street of its own on the map: same_place takes them for one, and whoever keeps what was heard
+    must not."""
     x, y = place_key(a), place_key(b)
     if x is None or y is None or x[0] != "addr" or y[0] != "addr" or x[4] != y[4] or (x[2], x[5]) == (y[2], y[5]):
         return False
-    listed = [st for _t, st, _w in _by_name(x[4])]
-    return x[2:] in listed and y[2:] in listed
+    known = [st for _t, st, _w in _by_name(x[4])]
+    one, other = _listed(x[2:], known), _listed(y[2:], known)
+    return one is not None and other is not None and one != other
 
 
 def street_of(s: str) -> tuple[bool, tuple] | None:
@@ -1632,8 +1700,7 @@ def split_units(units) -> list[str]:
 
 def _fits(a: tuple, b: tuple) -> bool:
     """(pre, suffix, name, post) twice, the names aside: directions and suffix as _same_street has them."""
-    (pa, sa, _, qa), (pb, sb, _, qb) = a, b
-    return (not pa or not pb or pa == pb) and (not sa or not sb or sa == sb) and qa == qb
+    return dirs_agree(a, b) and (not a[1] or not b[1] or a[1] == b[1])
 
 
 def snap_street(location: str, town: str | tuple = "") -> tuple[str, tuple | None]:
@@ -1645,8 +1712,10 @@ def snap_street(location: str, town: str | tuple = "") -> tuple[str, tuple | Non
         return "none", None
     towns = ([str(t).lower() for t in town] if isinstance(town, (tuple, list)) else [town.lower()] if town else
              sorted(t for t in STREETS if not TOWN_OF or t in TOWN_OF.values()) or sorted(STREETS))
+    fits = [(t, n, st) for t in towns for n, st, _ in STREETS.get(t, ()) if _fits(k[2:], st)]
+    exact = {(t, st[1], st[2]) for t, _, st in fits if same_dirs(k[2:], st)}    # (else "Sample St" is near two)
     known = [(n, (st[0], st[1], TWINS.get(t, {}).get((st[0], st[1], st[3], st[2]), st[2]), st[3]))   # twins: one street
-             for t in towns for n, st, _ in STREETS.get(t, ()) if _fits(k[2:], st)]
+             for t, n, st in fits if same_dirs(k[2:], st) or (t, st[1], st[2]) not in exact]
     if not any(t in STREETS for t in towns):
         return "unknown", None
     return snap(" ".join(sorted(k[4])), known)
@@ -1701,7 +1770,7 @@ def heard_place(heard: str, typed: str, towns=()) -> str:
     if not (houserange.same_number(nh, nt) or not nh or not nt or any(misread(a, b) for a, b in _number_pairs(nh, nt))
             or (nh2 and houserange.same_number(nh2, nt))):
         return "other"
-    sure = how == "snap" and kh[2] == kt[2] and kh[5] == kt[5]
+    sure = how == "snap" and same_dirs(kh[2:], kt[2:])
     return "num" if sure else "weak"
 
 
@@ -1723,14 +1792,14 @@ def one_letter_street(heard: tuple, typed: tuple, towns) -> bool:
     of the feed's street's similarity (fuzzy.name_sim)."""
     if heard is None or typed is None or heard[0] != "addr" or typed[0] != "addr":
         return False
-    (_, _, hp, hs, hn, hq), (_, _, tp, ts, tn, tq) = heard, typed
-    if not (hs and hs == ts and hp == tp and hq == tq) or not pagematch.one_letter_name(hn, tn):
+    (_, _, _, hs, hn, _), (_, _, _, ts, tn, _) = heard, typed
+    if not (hs and hs == ts and same_dirs(heard[2:], typed[2:])) or not pagematch.one_letter_name(hn, tn):
         return False
     towns = list(dict.fromkeys(str(x).lower() for x in towns or () if x))
     if not towns or any(t not in STREETS for t in towns):
         return False                                       # a town with no street list: unsure
     known = [st for t in towns for _, st, _ in STREETS[t]]
-    if not any(st[2] == tn and _same_street(st, typed[2:]) for st in known):
+    if not any(st[2] == tn and _same_street(st, typed[2:], towns) for st in known):
         return False                                       # the feed's street not on the map there: unsure
     said = pagematch.spellings(hn)
     near = max(name_sim(a, b) for a in said for b in pagematch.spellings(tn))
@@ -1770,7 +1839,7 @@ def _town_near(towns, street: tuple, ours=()) -> bool:
         return False
     if ours and towns <= ours:
         return True
-    return all(t in STREETS and any(_same_street(st, street) for _, st, _ in STREETS[t]) for t in towns)
+    return all(t in STREETS and any(_same_street(st, street, (t,)) for _, st, _ in STREETS[t]) for t in towns)
 
 
 def _towns_agree(a: str, b: str) -> bool:
@@ -2569,7 +2638,8 @@ class Sources:
             for x in (match_address(inc), inc["place_address"], inc["geo_label"]):
                 s = street_of(x)
                 if s is not None and _towns_agree(location, x) and (s[1] == mine[1] or (        # (or a twin spelling)
-                        s[1][:2] == mine[1][:2] and _same_street(s[1], mine[1], (_town(location) or _town(x),)))):
+                        s[1][1] == mine[1][1] and same_dirs(s[1], mine[1])
+                        and _same_street(s[1], mine[1], (_town(location) or _town(x),)))):
                     out[inc["id"]] = out.get(inc["id"], False) or s[0] != mine[0]
         return out
 
@@ -4371,7 +4441,7 @@ class Sources:
         # other side; and a misheard street's directions as said ("Sample Ave" is not "S Sample Ave")
         e.feed_town_ok = not ft or not ours or ft in ours | said
         e.feed_town_border = not e.feed_town_ok and any(_town_near({ft, t}, on[0][2:]) for t in ours)
-        e.dirs_same = any(kp[2] == kt[2] and kp[5] == kt[5] for kt in on)
+        e.dirs_same = any(same_dirs(kp[2:], kt[2:]) for kt in on)
         e.feed_numbered = any(kt[1] for kt in on)
         half = halved(location)
         hn = (place_key(half) or ("", ""))[1] if half else ""
@@ -4839,6 +4909,41 @@ class Sources:
                           "c.id != ? LIMIT 1", (inc["id"], exclude or 0)) is not None:
             return None, 1                                   # another page is nested there: two pages, a person looks
         return (inc, [tie, f"{round(abs(lag) / 60)} min from its dispatch"]), 1
+
+    def may_be_a_county_call(self, card: dict) -> bool:
+        """(#1585) This page's new card, its location not confirmed, may yet turn out to be an open county call of ours:
+        one dispatched within STRONG_S of it with no page on it, and nothing the page says that call does not cover.
+        False for anything a person should hear of at once: mayday and any other emergency word the county's type
+        doesn't cover, mutual aid, a second alarm, another town, a card a person has worked on."""
+        iid, ref = card["id"], str(card["source_ref"] or "")
+        if self._touched_page(iid, ref):
+            return False
+        rep = self._report(PAGING, ref.removeprefix("monitor:"))
+        data = json.loads(rep["data"] or "{}") if rep else {}
+        text = " ".join(pagenest.transcript(data.get("lines"))) or str(data.get("text") or "")
+        if not text or pagenest.second_alarm(text) or pagematch.mutual_aid(text, card["type"] or "") \
+                or str(card["type_note"] or "").startswith("mutual aid:") or other_town(_norm(text)):
+            return False
+        at = float(card["created_at"])
+        rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND id != ? AND "
+                            "created_at BETWEEN ? AND ?", (*OPEN, iid, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
+        done = self._done_cards()
+        for inc in self._calls_only([r for r in rows if r["id"] not in done]):
+            r = self._best_feed(inc["id"])
+            if r is None:
+                continue
+            d = json.loads(r["data"] or "{}")
+            if d.get("closed") or (d.get("times") or {}).get("in_service") is not None:
+                continue
+            if abs(at - (self._disp(d) or r["first_seen"])) > pagematch.STRONG_S:
+                continue
+            if self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND source = ? UNION ALL "
+                              "SELECT 1 FROM page_merges WHERE into_id = ? AND nested = 1 AND separate_at IS NULL AND "
+                              "card_id != ? LIMIT 1", (inc["id"], PAGING, inc["id"], iid)) is not None:
+                continue                                     # a page is on that call already
+            if not pagenest.emergency(text, inc["type"], inc["subtype"], self._is_unit):
+                return True
+        return False
 
     def _asked_tie(self, inc: dict, d: dict, location: str, rec: dict, placed: bool = True) -> str:
         """The tie a page's requests are (pagematch "asked"): one of a rig's kind at least ("full response" alone is

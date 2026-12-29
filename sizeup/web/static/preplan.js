@@ -185,7 +185,7 @@ window.Preplan = (() => {
   }
 
   // ---- the call's points ----------------------------------------------------------------------------------------------
-  const st = { inc: null, readonly: true, fetched: null, fetching: "", edit: null, layerOn: prefOn(), search: null };
+  const st = { inc: null, readonly: true, fetched: null, edit: null, layerOn: prefOn(), search: null };
   if (window.StaleTab) StaleTab.editing("preplan", () => !!st.edit);                 // #1042
   function prefOn() {
     try { return localStorage.getItem(PREF_KEY) === "1"; } catch (_) { return false; }
@@ -205,26 +205,33 @@ window.Preplan = (() => {
     try { had = localStorage.getItem(PREF_KEY) !== null; } catch (_) { /* none */ }
     MePrefs.register("preplan", { get: () => ({ layer: st.layerOn }), apply: (v) => keepPref(!!(v && v.layer)), hadLocal: had });
   }
-  const pstate = () => (window.cad && cad.state && cad.state.preplan) || { gen: 0, restricted: [] };
-  const mayMore = () => { const w = window.cad && cad.who; return !w || !w.enforced || w.may !== "viewer"; };
+  const pstate = () => (cadNow().state && cadNow().state.preplan) || { gen: 0, restricted: [] };
+  const mayMore = () => { const w = cadNow().who; return !w || !w.enforced || w.may !== "viewer"; };
   const STANDING = { viewer: 0, dispatcher: 1, app_admin: 2, platform_admin: 2, admin: 2 };   // both admin roles read as "admin"
-  const standing = () => { const w = window.cad && cad.who; return !w || !w.enforced ? 2 : STANDING[w.may] || 0; };
+  const standing = () => { const w = cadNow().who; return !w || !w.enforced ? 2 : STANDING[w.may] || 0; };
   const mayKind = (k) => { const need = (pstate().levels || {})[k]; return !need || standing() >= (STANDING[need] || 0); };
-  // the push's copy, or this person's own (a restricted kind, a closed call): asked once per call, place and generation
+  // the push's copy, or this person's own (a restricted kind, a closed call): asked once per call, place, role and
+  // write generation. While it is asked again, or not answered, the last answer for the same place stays (a changed
+  // role or restriction drops it first: forget)
+  const callRead = listReader((w, signal) => api("GET", `/api/cad/preplan?incident=${encodeURIComponent(w.id)}`, undefined, signal), (d, w, err) => {
+    if (err) return;
+    st.fetched = { place: w.subject, points: d.points || [] };
+    redrawCall();
+  }, () => onScreen($("#d-body")));
+  // The card's render alone asks (renderList): a map only shows what is held (heldOf), so no two callers ever ask one
+  // reader for different calls
+  const placeOf = (inc) => JSON.stringify([inc.id, inc.bldg_key || "", inc.lat, inc.lon]);
+  const heldOf = (inc) => (st.fetched && st.fetched.place === placeOf(inc) ? st.fetched.points
+    : Array.isArray(inc.preplan) ? inc.preplan : []);
   function pointsOf(inc) {
     if (!inc) return [];
     const restricted = pstate().restricted || [];
     const need = !Array.isArray(inc.preplan) || (restricted.length && mayMore());
     if (!need) return inc.preplan;
-    const key = JSON.stringify([inc.id, pstate().gen, inc.bldg_key || "", inc.lat, inc.lon, inc.status, pstate().levels || {}]);
-    if (st.fetched && st.fetched.key === key) return st.fetched.points;
-    if (st.fetching !== key) {
-      st.fetching = key;
-      api("GET", `/api/cad/preplan?incident=${encodeURIComponent(inc.id)}`)
-        .then((d) => { st.fetched = { key, points: d.points || [] }; redraw(); })
-        .catch(() => { st.fetched = { key, points: Array.isArray(inc.preplan) ? inc.preplan : [] }; redraw(); });
-    }
-    return Array.isArray(inc.preplan) ? inc.preplan : (st.fetched && st.fetched.key.startsWith(`[${inc.id},`) ? st.fetched.points : []);
+    const place = placeOf(inc);
+    const have = !!st.fetched && st.fetched.place === place;
+    callRead.ask({ id: inc.id, subject: place, key: JSON.stringify([place, pstate().gen, inc.status, pstate().levels || {}, standing()]) }, have);
+    return heldOf(inc);
   }
 
   // ---- one map's points: the call's and the layer's -------------------------------------------------------------------
@@ -237,7 +244,13 @@ window.Preplan = (() => {
       this.box = null;
       this.boxPts = [];
       this.fixed = null;                                 // the Search page's building: its points
-      this.seq = 0;
+      this.layer = listReader((w, signal) => fetch(`/api/cad/preplan?bbox=${w.box.join(",")}`, { credentials: "same-origin", signal })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`)))), (d, w, err) => {
+        if (err) { console.error("pre-plan layer", err.message); return; }
+        this.box = { b: w.box, gen: w.gen, key: w.key };
+        this.boxPts = d.points || [];
+        this.sync();
+      }, () => onScreen(this.map.getContainer()));
       this.sig = "";
       this.timer = null;
       this.map.on("moveend", () => { clearTimeout(this.timer); this.timer = setTimeout(() => this.viewport(), MOVE_MS); });
@@ -250,7 +263,10 @@ window.Preplan = (() => {
     }
     own() {
       if (this.fixed) return this.fixed;
-      return this.isCall() ? pointsOf(this.control.focused) : [];
+      const inc = this.isCall() && this.control.focused;
+      if (!inc) return [];
+      // (another call than the card's, e.g. a large map since closed: the push's copy, nothing asked)
+      return st.inc && st.inc.id === inc.id ? heldOf(st.inc) : Array.isArray(inc.preplan) ? inc.preplan : [];
     }
     ensure() {
       const map = this.map;
@@ -300,6 +316,7 @@ window.Preplan = (() => {
     // the layer: the viewport's points from LAYER_ZOOM, asked again only when the map leaves the box or a write moved
     viewport() {
       if (!st.layerOn || this.map.getZoom() < LAYER_ZOOM) {
+        this.layer.forget();
         if (this.boxPts.length) { this.boxPts = []; this.box = null; this.sync(); }
         return;
       }
@@ -307,13 +324,9 @@ window.Preplan = (() => {
       const view = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
       const gen = pstate().gen;
       if (this.box && this.box.gen === gen && inside(view, this.box.b)) return;
-      if (this.map.getZoom() >= LAYER_ZOOM) {
-        const box = padBox(view), seq = ++this.seq;
-        fetch(`/api/cad/preplan?bbox=${box.join(",")}`, { credentials: "same-origin" })
-          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
-          .then((d) => { if (seq !== this.seq) return; this.box = { b: box, gen }; this.boxPts = d.points || []; this.sync(); })
-          .catch((e) => console.error("pre-plan layer", e.message));
-      }
+      const box = padBox(view);
+      const key = JSON.stringify([box, gen, standing()]);
+      this.layer.ask({ box, gen, subject: "layer", key }, !!this.box && this.box.key === key);
     }
     refresh() { this.sync(); this.viewport(); }
     keys() { return []; }                              // per viewer, never the event's set
@@ -360,12 +373,16 @@ window.Preplan = (() => {
     if (st.inc) renderList(st.inc);
     if (st.search) renderSearch();
   }
+  function redrawCall() {                           // the call's own: a look-up beside it is left as it is
+    for (const m of maps) if (m.isCall()) m.sync();
+    if (st.inc) renderList(st.inc);
+  }
   // the working call's map (cadmap.js views.detail, through maplayers.js's box on it)
   const callMap = () => [...maps].find((m) => m.control.profile === "incident" && m.map.getContainer().closest("#d-map")) || null;
 
   // ---- the list beside the call's map ------------------------------------------------------------------------------------
   function card(inc, opts = {}) {
-    if (!st.inc || st.inc.id !== inc.id) { if (st.edit && !st.edit.site) cancelEdit(); st.fetched = null; }
+    if (!st.inc || st.inc.id !== inc.id) { if (st.edit && !st.edit.site) cancelEdit(); callRead.forget(); st.fetched = null; }
     st.inc = inc;
     st.readonly = !!opts.readonly;
     renderList(inc);
@@ -380,6 +397,10 @@ window.Preplan = (() => {
     const box = $("#d-preplan");
     if (!box) return;
     const pts = pointsOf(inc);
+    const ids = pts.map((p) => p.id), drawn = (box.dataset.ids || "").split(",").filter(Boolean).map(Number);
+    if (box.dataset.iid === String(inc.id) && drawn.every((i) => ids.includes(i)) && heldOpen(box, $("#d-premise"))) return;   // (later)
+    box.dataset.iid = String(inc.id);
+    box.dataset.ids = ids.join(",");
     const located = !!(inc.bldg_key || inc.lat != null);
     const sig = JSON.stringify([inc.id, pts, st.readonly, located]);
     const high = pts.filter(critical), hazards = pts.filter((p) => !critical(p) && p.kind === "hazard");
@@ -445,8 +466,8 @@ window.Preplan = (() => {
     } catch (e) { UI.toast(e.message, "err"); }
   }
   function refetch() {
-    st.fetched = null;
-    for (const m of maps) m.box = null;
+    callRead.forget();                                 // (read again, what is drawn kept meanwhile)
+    for (const m of maps) { m.box = null; m.layer.forget(); }
     if (st.search) loadSearch();
     if (window.SiteInfo) SiteInfo.refresh();
     redraw();
@@ -627,28 +648,43 @@ window.Preplan = (() => {
   }
 
   // ---- Site information's Pre-plan section: one building's points (#1448; the list: site-info.js) -----------------------
-  async function loadSearch() {
+  const lookRead = listReader((w, signal) => api("GET", `/api/cad/preplan?${w.query}`, undefined, signal), (d, w, err) => {
     const s = st.search;
     if (!s) return;
-    const seq = ++s.seq;
+    const had = s.data;
+    if (err) {
+      if (had) return;                                 // (read again and not answered: what was there stays)
+      s.err = err.message;
+      renderSearch(true);
+      return;
+    }
+    s.data = d;
+    s.err = "";
+    if (!had) renderSearch(true);                      // (the map is framed once: never moved by a later read)
+    else if (JSON.stringify(had.points) !== JSON.stringify(d.points)) {
+      const kept = new Set((d.points || []).map((p) => p.id));
+      s.due = true;
+      drawDue((had.points || []).some((p) => !kept.has(p.id)));    // (something taken away is never held back)
+    }
+  }, () => onScreen($("#sv-site")));
+  let reads = 0;
+  function loadSearch() {
+    const s = st.search;
+    if (!s) return;
     const q = new URLSearchParams();
     if (s.where) q.set("where", s.where);
-    try {
-      const d = await api("GET", `/api/cad/preplan?${q}`);
-      if (seq !== s.seq) return;
-      s.data = d;
-      s.err = "";
-    } catch (e) {
-      if (seq !== s.seq) return;
-      s.data = null;
-      s.err = e.message;
-    }
-    renderSearch(true);
+    lookRead.ask({ query: q.toString(), subject: s.where, key: `${s.where} ${++reads}` });
+  }
+  function drawDue(now) {
+    const s = st.search;
+    if (!s || !s.due || !now && heldOpen(...["#si-crit-points", "#si-haz-rows", "#si-haz-after", "#sv-pp-rows"].map((id) => $(id)))) return;
+    s.due = false;
+    renderSearch();
   }
   const state = () => (st.search = st.search || { seq: 0, map: null, pm: null, where: "", data: null });
   function search(where) {
     state();
-    st.search.seq++;                                    // (an answer for the last building is not this one's)
+    lookRead.forget();                                  // (an answer for the last building is not this one's)
     st.search.data = null;
     st.search.err = "";
     st.search.where = (where || "").trim();
@@ -732,7 +768,7 @@ window.Preplan = (() => {
   }
   function closeSearch() {
     if (st.search) {
-      st.search.seq++;
+      lookRead.forget();
       st.search.data = null;
       st.search.where = "";
       if (st.search.pm && !st.search.pm.listed) { st.search.pm.fixed = []; st.search.pm.sync(); }
@@ -746,7 +782,43 @@ window.Preplan = (() => {
   if (typeof document === "undefined") return api_;
 
   if (window.MapLayers && MapLayers.addGroup) MapLayers.addGroup({ attach: (control) => new PPMap(control) });
-  if (window.cad && cad.hooks) cad.hooks.push(() => { for (const m of maps) if (m.box && m.box.gen !== pstate().gen) m.viewport(); });
+  // access changed (cad.js accessMoved): every point held or drawn goes; what is on screen is then read again
+  if (cadNow().forgetters) cadNow().forgetters.push((other) => {
+    seen = null;                                       // (read again here: not by the hook below as well)
+    callRead.forget();
+    lookRead.forget();
+    st.fetched = null;
+    for (const m of maps) {
+      m.layer.forget();
+      m.box = null;
+      m.boxPts = [];
+      if (m.fixed) m.fixed = [];
+      if (m.control.closeInfo) m.control.closeInfo();
+      m.sync();
+    }
+    if (other) cancelEdit();
+    const box = $("#d-preplan");
+    if (box) { box.replaceChildren(); delete box.dataset.sig; delete box.dataset.iid; delete box.dataset.ids; }
+    if (st.search && st.search.where) {
+      Object.assign(st.search, { data: null, err: "", due: false });
+      renderSearch();
+      loadSearch();
+    }
+    for (const m of maps) m.viewport();
+  });
+  // a write anywhere (another console, the app), a kind kept or let go, or this person's role: what is on screen and not
+  // drawn by the call's own render (the call reads by these too, pointsOf) is read once again: the layer and a look-up
+  let seen = null;
+  if (cadNow().hooks) cadNow().hooks.push(() => {
+    if (!cadNow().state || !cadNow().state.preplan) return;
+    const now = JSON.stringify([pstate().gen, pstate().levels || {}, standing()]);
+    if (seen !== null && now !== seen) {
+      for (const m of maps) { m.box = null; m.viewport(); }
+      if (st.search && st.search.where) loadSearch();
+    }
+    seen = now;
+    drawDue();
+  });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) { ev.preventDefault(); cancelEdit(); } });
   if ($("#sv-pp-add")) $("#sv-pp-add").addEventListener("click", searchAdd);
   const editing = () => !!st.edit;                      // placing or moving a point: the map is the editor's

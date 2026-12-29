@@ -286,7 +286,7 @@ class Cad:
         self._state: tuple[int, dict] | None = None
         self.firehouses = mapview.load_firehouses()          # the maps' stations (a unit's home station is one)
         self.eta = eta.Params()                              # the ETA estimates' settings (Settings > Dispatch)
-        self.map_display = mapview.display_zooms()           # the rigs' zooms on the maps (Settings > System, #376)
+        self.map_display = mapview.display_zooms()           # the rigs' zooms on the maps (Settings > App > Console > General > Map display, #376)
         self.em_prominent = list(settings_mod.EM_DEFAULT)    # the Radio page's loud emergencies (Settings > Radios)
         self.radio_folders: dict | None = None               # the Radio page's folders (#607): None the default
         self.radio_views: list | None = None                 # ... and its views (radioviews.py): None the coded ones
@@ -388,7 +388,7 @@ class Cad:
         # The emergency button and a mayday heard on our fire channels (sizeup/cad/alarms.py, #128): the app feeds it
         # transmissions on the CAD of record; every console and wall board shows them until acknowledged.
         self.alarms = Alarms(self, lambda m: self.log(m))
-        self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > System > Push notifications
+        self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > Platform > Alerts > Pushes
         # Set by the app: who is transmitting now (sizeup/radio/live.py) and whether a clip's audio is still kept.
         self.live: Callable[[], list[dict]] = lambda: []
         # live audio from the key-up (#986, sizeup/cloud/liveaudio.py Relay.state): the hub's; None elsewhere (no section)
@@ -401,6 +401,8 @@ class Cad:
         self.clip_local: Callable[[str], bytes | None] = lambda cid: None     # ... only if no store need be asked
         self.channel_record: Callable[[str], bool] = lambda label: False
         self.station_here: Callable[[], bool] = lambda: False
+        # (#1585) this page card's second reading is on its way (the hub sets it; None: no second reading here)
+        self.second_owed: Callable[[str], bool] | None = None
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
@@ -500,7 +502,7 @@ class Cad:
         self.radio_ctx = None
         # The tone book's names for PCFD and Rye Brook ("Port Chester · Fire", #122): their pages are queued. The app sets it.
         self.monitor_names: set[str] = set()
-        # Settings > System > Camera wall (#125): every camera with where it falls in our area (sizeup/roads.py
+        # Settings > App > Console > General > Camera wall (#125): every camera with where it falls in our area (sizeup/roads.py
         # Roads.settings_rows); the app sets it. None: no highway layers here.
         self.camera_area: Callable[[], dict] | None = None
         # The camera DVR's pins (#277, sizeup/dvr.py Dvr.pin(cid, on) -> its status); the app sets it.
@@ -587,7 +589,7 @@ class Cad:
         # nothing (Comms.record: quiet_for_state)
         # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
         key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.own_buildings.gen, self.premise.gen,
-               self.radios.labels_rev)
+               self.preplan.gen, self.preplan_docs.gen, self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             lap("run_cards")
@@ -637,6 +639,7 @@ class Cad:
                 "feed": self.feed.state(),
                 "overview": mapview.overview(incs, self.s.tactical),
                 "preplan": self.preplan.state(),          # #456: the write generation, the kinds kept to some roles
+                "premise_levels": self.premise.visible(),  # the note categories kept to some roles: a page drops and reads again
                 "site_gen": f"{self.own_buildings.gen}.{self.premise.gen}",    # #1478: a call reads its building again
                 "places_rev": self.settings.places_rev(),  # the place names' version: the Common places layer asks again
                 # the settings' own version: the Settings page reloads when it moves, not with every call (settings.js)
@@ -932,8 +935,9 @@ class Cad:
         return self.alarms.all_clear(aid, body)
 
     def alarms_page(self) -> dict:
-        """GET /api/cad/alarms: the state, the settings, the last 200 (newest first)."""
-        return {**(self.alarms_state() or {}), "settings": self.alarms.settings_page(), "history": self.alarms.history()}
+        """GET /api/cad/alarms: the state, every unacknowledged one, the settings, the last 200 (newest first)."""
+        return {**(self.alarms_state() or {}), "all": self.alarms.unacknowledged(), "settings": self.alarms.settings_page(),
+                "history": self.alarms.history()}
 
     def _users_rev(self) -> str:
         """Settings > Users as a short hash: the page asks whoami again only when it moves (a role changed, #137)."""

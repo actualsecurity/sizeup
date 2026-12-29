@@ -1271,7 +1271,7 @@ ask_secrets() {
   done
   echo
   echo "Cloudflare Access service token for /api/station/* (Zero Trust > Access > Service auth)."
-  echo "Enter = keep the current one, or none if the hub's station path uses a bypass policy."
+  echo "Enter = keep the current one. The hub's station path lets nothing through without one."
   while :; do
     read -r -s -p "Access Client ID: " secret_id; echo
     [ -z "$secret_id" ] && secret_id=$(env_get SIZEUP_ACCESS_CLIENT_ID)

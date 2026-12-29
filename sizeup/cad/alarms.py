@@ -141,6 +141,14 @@ COLUMNS = (("repeat_at", "REAL"), ("pushed", "INTEGER"), ("push_note", "TEXT NOT
 # every mayday ever acknowledged without one: those whose transmission ended over MAX_AGE_S before the upgrade (too old
 # to raise, today) are left off (held = 0); they can still be cleared from their Radio row.
 HELD_MAX = 100                             # the newest this many on the screens
+# The screens' open list and notices (state). Never left out: a mayday (any alarm phrase but "emergency traffic" alone),
+# the emergency button, an aircraft emergency. The rest (those, and drills) fill what room is left, the newest, and the
+# newest REST_MIN of them always; "more" says how many are not listed.
+OPEN_MAX = 20
+REST_MIN = 3
+NOTICE_MAX = RECENT_MAX = 10
+UNACKED = "a.ack_at IS NULL AND a.level = 'alarm'"
+NEVER_LEFT_OUT = """a.drill = 0 AND (a.emergency = 1 OR a.source = 'adsb' OR a.keywords NOT IN ('[]', '["emergency traffic"]'))"""
 RECHECK_S = 5.0                            # an alarm not pushed yet is looked at again this often (Alarms.watch)
 # Alarms.push_decision's reasons. Push:
 PUSH_AIRCRAFT = "aircraft"                 # an aircraft emergency (ADS-B)
@@ -749,7 +757,7 @@ class Alarms:
         with self.store.lock:
             self.store.db.execute("DELETE FROM alarms WHERE created_at < ?", (self.clock() - KEEP_S,))
 
-    # -- settings (Settings > System > Alarms; POST /api/cad/settings/alarms) -------------------------------
+    # -- settings (Settings > App > Console > Alerts > Emergency alarms; POST /api/cad/settings/alarms) -------------------------------
 
     def default_channels(self) -> list[str]:
         s = self.cad.s
@@ -2019,21 +2027,46 @@ class Alarms:
     def state(self, now: float | None = None) -> dict:
         """The screens' part of the CAD state: open alarms (until acknowledged), notices, the just acknowledged, and
         held: heard maydays acknowledged and not yet cleared (until All clear; in the database, so a restart keeps
-        them)."""
+        them). Every list here keeps the newest when it is full, and is in the order heard."""
         now = self.clock() if now is None else now
-        notices = self._rows("a.ack_at IS NULL AND a.level = 'notice' AND a.created_at >= ?", (now - NOTICE_S,), 10)
-        for a in notices:
-            a["quiet"] = self._quiet(a["traffic_id"])
+        open_, more = self._open()
+        notices, loud_more = self._notices(now)
         windows = self.windows.state(now)
         for w in windows:
             w["quiet"] = not w.get("ours") and self._quiet(alarm_id=w.get("alarm_id"), tg=w.get("talkgroup"))   # (ours: never)
         return {"drill": bool(self.config()["drill"]),   # no clock here: the state has it, and the push sends what changed (#137)
-                "open": self._rows("a.ack_at IS NULL AND a.level = 'alarm'", (), 20),
-                "notices": notices,
-                "recent": self._rows("a.ack_at >= ?", (now - RECENT_S,), 10),
+                "open": open_, "more": more,
+                "notices": notices, "notices_more": loud_more,
+                "recent": sorted(self._rows("a.ack_at >= ?", (now - RECENT_S,), RECENT_MAX, "a.ack_at DESC, a.id DESC"),
+                                 key=lambda a: (a["at"], a["id"])),
                 "held": self._rows(f"a.ack_at IS NOT NULL AND {held_until_clear('a')}", (), HELD_MAX,
                                    "a.at DESC, a.id DESC")[::-1],       # the newest HELD_MAX, oldest first
                 "windows": windows}
+
+    def _open(self, limit: int = OPEN_MAX) -> tuple[list[dict], int]:
+        """(the unacknowledged alarms listed, how many are not): NEVER_LEFT_OUT all of them, the newest of the rest."""
+        rows = self._rows(f"{UNACKED} AND {NEVER_LEFT_OUT}", (), -1)
+        rows += self._rows(f"{UNACKED} AND NOT ({NEVER_LEFT_OUT})", (), max(REST_MIN, limit - len(rows)), "a.at DESC, a.id DESC")
+        total = self.store.one(f"SELECT COUNT(*) AS n FROM alarms a WHERE {UNACKED}")["n"]
+        return sorted(rows, key=lambda a: (a["at"], a["id"])), max(0, total - len(rows))
+
+    def _notices(self, now: float, limit: int = NOTICE_MAX) -> tuple[list[dict], int]:
+        """(the notices listed, how many shown ones are not): the newest `limit` a screen shows, and of the quiet ones
+        (no strip: _quiet) the newest `limit` apart, so they never take another's place."""
+        rows = self.store.q("SELECT id, traffic_id FROM alarms WHERE ack_at IS NULL AND level = 'notice' AND "
+                            "created_at >= ? ORDER BY at DESC, id DESC", (now - NOTICE_S,))
+        quiet = {r["id"]: self._quiet(r["traffic_id"]) for r in rows}
+        loud = [r["id"] for r in rows if not quiet[r["id"]]]
+        ids = loud[:limit] + [r["id"] for r in rows if quiet[r["id"]]][:limit]
+        out = self._rows(f"a.id IN ({','.join('?' * len(ids)) or 'NULL'})", ids, -1)
+        for a in out:
+            a["quiet"] = quiet[a["id"]]
+        return out, max(0, len(loud) - limit)
+
+    def unacknowledged(self, now: float | None = None) -> dict:
+        """Every unacknowledged alarm and notice: the console's "N more"."""
+        now = self.clock() if now is None else now
+        return {"open": self._open(10 ** 9)[0], "notices": self._notices(now, 10 ** 9)[0]}
 
     def unresolved(self, now: float | None = None) -> list[dict]:
         """Every alarm that is not over, the newest UNRESOLVED_MAX: for the app (sizeup/api/v1), which shows one until it

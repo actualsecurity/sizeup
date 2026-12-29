@@ -59,6 +59,7 @@ const cad = {
   commentsAll: false,        // the comments box shows every Timeline entry too (#221; remembered: commentsAll)
   ask: null,                 // {uid, status, where}: asking why (out of service / unmanned)
   hooks: [],                 // more renderers (settings.js), called on every render
+  forgetters: [],            // fn(otherPerson): drop what was read as someone else (accessMoved)
   txRev: 0,                  // bumped when a transmission row's own state changes (re-transcribe waiting): redraw them
   openBoards: new Set(),     // folded boards (cad_lists.json unit_boards folded) opened here
   emergTouched: false,       // the operator set Emergency on the form: the type no longer does
@@ -194,8 +195,9 @@ function store(key, value) {
 if (window.StaleTab) StaleTab.editing("response-config", () => !!cad.rcEditing);   // #1042: the run card being edited
 
 // Every call to the server. A write marks the button that started it busy until the answer (ui.js).
-function api(method, path, body) {
-  const p = apiCall(method, path, body);
+// signal: a read that may be let go of (ui.js listReader); never given with a write
+function api(method, path, body, signal) {
+  const p = apiCall(method, path, body, signal);
   return method === "GET" ? p : UI.busy(p);
 }
 // A deploy hands the hub over in seconds (#247). Meanwhile a call is tried again quietly, with the "Reconnecting…"
@@ -206,8 +208,9 @@ function api(method, path, body) {
 // 502 / 530) may have been applied: never sent again by itself (a dispatch or an ACK replayed late could be wrong):
 // its error is shown, the form keeps what was typed and Send is pressed again.
 const API_RETRY_MS = [500, 1000, 2000, 3000, 5000, 5000, 5000, 5000, 5000];
-async function apiCall(method, path, body) {
+async function apiCall(method, path, body, signal) {
   const opts = { method, headers: {} };
+  if (signal && method === "GET") opts.signal = signal;
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -217,6 +220,7 @@ async function apiCall(method, path, body) {
     try {
       r = await fetch(path, opts);
     } catch (e) {
+      if (opts.signal && opts.signal.aborted) throw e;
       if (window.SessionWatch && SessionWatch.out) throw new Error("Signed out");   // not retried: re-sign in (#818)
       if (method !== "GET" || attempt >= API_RETRY_MS.length) {   // no answer: plain words, never "Failed to fetch"
         LiveConn.down(0, false);
@@ -245,6 +249,7 @@ async function apiCall(method, path, body) {
     }
     LiveConn.down(r ? r.status : 0, r ? LiveConn.classify(r.status, data) === "updating" : false);
     await new Promise((ok) => setTimeout(ok, API_RETRY_MS[attempt]));
+    if (opts.signal && opts.signal.aborted) throw new Error("No answer");
   }
 }
 
@@ -4589,7 +4594,24 @@ function showRunCards() {           // settings.js, when the Run cards section o
 
 // ---- state ----------------------------------------------------------------------------------
 
+// What the page holds was read as one person, with one standing, under one set of kept kinds and categories. Any of
+// them changed: dropped at once (memory, what is drawn, map popups), before anything is drawn or read again
+const readAs = { who: "", kept: "", email: "" };
+function accessMoved() {
+  const w = cad.who, s = cad.state;
+  const who = w ? JSON.stringify([w.email, w.may, w.active]) : "";
+  const kept = s && s.preplan ? JSON.stringify([s.preplan.levels, s.premise_levels]) : "";
+  const moved = !!(who && readAs.who && who !== readAs.who) || !!(kept && readAs.kept && kept !== readAs.kept);
+  const other = !!(w && readAs.email && w.email !== readAs.email);     // another person: their half-filled forms too
+  Object.assign(readAs, { who: who || readAs.who, kept: kept || readAs.kept, email: (w && w.email) || readAs.email });
+  if (!moved) return false;
+  if (window.UI && UI.menu) UI.menu.close();
+  for (const forget of cad.forgetters) forget(other);
+  return true;
+}
+
 function render() {
+  accessMoved();
   fillListSelects();
   renderQueue();
   if (window.Radio && Radio.feedIncidents) Radio.feedIncidents(cad.state && cad.state.incidents, serverNow());   // a new county-feed incident: its tone
@@ -4948,7 +4970,8 @@ if (!BOARD) {
 // was authed with one time code to set the operators name dynamically?"
 // whoami (#137: it was asked on every state change, 4 at once): once per page load, one request shared by
 // every caller; again (fresh) only when the page comes back into view, after a 401/403, or when
-// Settings > Users changed (the state's users_rev).
+// Settings > Users changed (the state's users_rev). One of those not answered, with someone known, is asked again
+// (ever further apart, 64 s at most) only while the page is visible: coming back into view asks anyway.
 const whoFetch = { p: null, busy: false };
 function whoami(fresh) {
   if (whoFetch.p && (whoFetch.busy || !fresh)) return whoFetch.p;
@@ -4960,10 +4983,21 @@ function whoami(fresh) {
   return whoFetch.p;
 }
 async function loadWho(fresh) {
-  const w = await whoami(fresh);
+  const asked = whoami(fresh), w = await asked;
   cad.whoFailed = !w && !cad.who;                    // never learnt who this is (notices: nothing folded unseen)
+  if (whoFetch.counted !== asked) {                  // once for a request, however many callers shared it
+    whoFetch.counted = asked;
+    clearTimeout(whoFetch.retry);
+    if (w) whoFetch.tries = 0;
+    else if (cad.who) {                 // asked because it may have changed, and not answered: again, ever further apart
+      const wait = Math.min(64000, 2000 * 2 ** (whoFetch.tries = whoFetch.tries || 0));
+      whoFetch.tries = Math.min(whoFetch.tries + 1, 5);
+      whoFetch.retry = setTimeout(() => { if (!document.hidden) loadWho(true); }, wait);
+    }
+  }
   if (!w || w.source !== "access") return;
   cad.who = w;
+  if (accessMoved()) render();
   const input = $("#operator"), tip = w.email + (w.name === w.email ? " (no name yet: Settings, Users)" : "");
   input.value = w.callsign ? `${w.name} ${w.callsign}` : w.name;
   input.readOnly = true;

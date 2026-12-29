@@ -13,7 +13,7 @@
     "TRANS, CO-NO and CO-YES were confirmed by PCFD); the unit status roles (see _unit_statuses); event_class,",
     "unit kinds/spares, received_via, run cards, spoken phrases and geo_town_order.",
     "These are the defaults: edits made in the console's Settings are kept in the CAD database, laid over",
-    "this file (sizeup/cad/settings.py). version: shown in Settings > System; bump it when the file changes."
+    "this file (sizeup/cad/settings.py). version: shown in Settings > Platform > Storage > Data file; bump it when the file changes."
   ],
   "version": "2026-10-13.2",
   "event_types": [

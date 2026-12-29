@@ -2605,8 +2605,7 @@ function sTitleList(p, list, title, help) {
 // The kinds of rig a driver's qualification covers (#1475), a tick a kind; none: every rig. It decides who counts as
 // driving a rig, never which rigs a person is offered.
 function sQualKinds(p, q) {
-  const stored = () => (S.data.profiles.quals.find((x) => x.id === q.id) || {}).kinds || [];
-  const have = stored(), set = el("fieldset", "s-quals s-kinds");
+  const have = sKindsWant.get(q.id) || sKindsStored(q.id), set = el("fieldset", "s-quals s-kinds");
   const legend = el("legend", "", have.length ? "Rigs" : "Rigs · every rig");
   legend.title = "The kinds of rig this counts as a driver for; none selected: every rig. A person's drivers list stays as it is";
   set.append(legend);
@@ -2617,16 +2616,30 @@ function sQualKinds(p, q) {
     box.value = id;
     box.dataset.key = `qual-${q.id}-${id}`;
     box.setAttribute("aria-label", `${q.short}: ${name}`);
-    box.addEventListener("change", async () => {
+    box.addEventListener("change", () => {
       // every tick as it stands here, one still being saved too; a kind that isn't offered any more is let go
       const kinds = [...set.querySelectorAll("input:checked")].map((i) => i.value).filter((k) => p.unit_kinds.some((u) => u.id === k));
-      if (!await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds }, `${q.short}: rigs saved`, true)) {
-        for (const i of set.querySelectorAll("input")) i.checked = stored().includes(i.value);
-      }
+      sSaveKinds(q, kinds);
     });
     set.append(label);
   }
   return set;
+}
+
+const sKindsStored = (id) => (S.data.profiles.quals.find((x) => x.id === id) || {}).kinds || [];
+const sKindsWant = new Map();            // qualification id -> the kinds ticked, while they are being saved
+// One save at a time, the last ticks after it: each save says every kind, so one overtaken by an older one undid a tick.
+async function sSaveKinds(q, kinds) {
+  const saving = sKindsWant.has(q.id);
+  sKindsWant.set(q.id, kinds);
+  if (saving) return;
+  let sent, ok;
+  do {
+    sent = sKindsWant.get(q.id);
+    ok = await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds: sent }, `${q.short}: rigs saved`, true);
+  } while (ok && sKindsWant.get(q.id) !== sent);
+  sKindsWant.delete(q.id);
+  if (!ok) for (const i of document.querySelectorAll(`#s-users input[data-key^="qual-${q.id}-"]`)) i.checked = sKindsStored(q.id).includes(i.value);
 }
 
 const S_APP_DEFAULT = "firefighter";     // rbac.APP_DEFAULT: everyone's until set, and it stays
@@ -3355,7 +3368,7 @@ function sAtcTalkers(a) {
     // #257 (sizeup/atc_vocab.py): Amazon Transcribe's sizeup-atc list, with the operators seen near HPN lately
     vocab: "Every few hours, when the operators seen near HPN in the last two days change, the sizeup-atc vocabulary is "
       + "sent again with their names (Moxy, Execjet ...) added to the fixed list. Streams open keep going; new ones use "
-      + "it once Amazon has it ready. Off: only what Settings > Radios > Vocabulary > Push sends",
+      + "it once Amazon has it ready. Off: only what Settings > Platform > Speech-to-text > Channel engines > Push sends",
   };
   for (const key of ["identify", "map", "vocab"]) {
     const v = a[key];
@@ -3378,7 +3391,7 @@ function sHubErrors(e) {
       + `${e.window_min} min, or all errors exceed ${e.total.value}. Names the module and type, never the message. `
       + `At most hourly per error; 'back to normal' after ${e.quiet_min} quiet min.`)));
   card.id = "s-hub-errors";
-  const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Station > Health, nothing pushed");
+  const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Platform > Health, nothing pushed");
   cb.disabled = !canDo("app");
   cb.addEventListener("change", () => sPost("hub_errors", { action: "set", key: "on", value: cb.checked },
     `${e.on.label}: ${cb.checked ? "on" : "off"}`));
@@ -3738,7 +3751,7 @@ const S_MUTE_FOR = [["", "Until unmuted"], ["1", "1 h"], ["24", "24 h"], ["168",
 function sMutes(m) {
   const head = el("div", "row");
   head.append(el("b", "s-eta-l", "Mute alerts"), el("span", "dim small", `${m.kinds.filter((k) => k.muted).length} muted`));
-  if (window.Help && Help.info) head.append(Help.info("A muted alert still shows on Settings > Station > Health, not pushed. One pushed before the mute still gets its recovery."));
+  if (window.Help && Help.info) head.append(Help.info("A muted alert still shows on Settings > Platform > Health, not pushed. One pushed before the mute still gets its recovery."));
   const rows = m.kinds.map((k) => {
     const [lab, cb] = sCheck(k.label, k.muted, k.muted ? "Unmute: pushed again" : "Mute: Health only, no push");
     if (k.hint) lab.title = `${k.hint}. ${lab.title}`;

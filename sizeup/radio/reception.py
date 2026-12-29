@@ -807,7 +807,7 @@ class Tests:
         t = self.active
         if t is not None:
             if sdr == t["sdr"]:
-                self.stop(f"SDR {t['sdr_name']} was switched in Settings > Radios")
+                self.stop(f"SDR {t['sdr_name']} was switched in Settings > Platform > Stations > Receivers")
                 back = f"{t['was']} comes back on it" if t["was"] != OFF else "it goes back to Off"
                 return f"reception test stopped: SDR {t['sdr_name']} was lent to it; {back} (not switched to {mode})"
             rt = self._rt(t["system"])
@@ -960,7 +960,7 @@ class Tests:
                 return f"keep_min: 0 to {KEEP_MIN_MAX:g}"
             running = [m for m in app.assign.values() if m in rt.system.jobs]
             if running:
-                return f"{label} already runs on a dongle ({', '.join(running)}): its numbers are in Settings > Radios"
+                return f"{label} already runs on a dongle ({', '.join(running)}): its numbers are in Settings > Platform > Stations > Signal"
             sdr = str(o.get("sdr") or "")
             row = next((d for d in self.dongles() if d["serial"] == sdr), None)
             if row is None:

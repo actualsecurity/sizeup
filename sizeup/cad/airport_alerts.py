@@ -35,7 +35,7 @@ The model (AirportAlert, what a source hands in):
                         altitude, position, phase, source, time)
     alarm_id            the emergency alarm it goes with (sizeup/cad/alarms.py): the card says whether that is still
                         open or who acknowledged it, so one event shows once; the newest when raised again
-    drill               drill mode (Settings > System > Alarms): marked DRILL
+    drill               drill mode (Settings > App > Console > Alerts > Emergency alarms): marked DRILL
     reopen_s            the same subject within this long, open OR ended / expired, is the same pre-alert (open again,
                         never a second); 0: only an open one within dedupe_s, as before
     join_event          with exactly one Airport event open, it is that event's (incident_id; still open); an Airport

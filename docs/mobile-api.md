@@ -1570,7 +1570,7 @@ other value is 404, and the app can use `lat` and `lon`.
 - **Address notes** are the website's own (Search > Notes, the call card), not the pre-plan points: an app note has a
   category, a priority and up to 500 characters, is filed like a point (`site`, `choice`; filed by its spot, it is
   matched by distance and labelled with its coordinates) and is on open calls there at once. Review and end dates are set
-  on the website; the app is told them. A category kept to some roles (Settings > System > Address notes) is, for anyone
+  on the website; the app is told them. A category kept to some roles (Settings > App > Console > General > Site notes) is, for anyone
   else, neither listed, offered nor changeable. A person adds at most 200 a day and a building holds 200 from the app.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
   outside v1's request slots and the store's lock: up to four at once, one a person; then checked and stored one at a
@@ -2138,7 +2138,7 @@ documents → cameras. Settings and admin are **never** in v1: admins use the we
 | Offline / queued actions (DEFERRED: writes are out of scope, see Scope) | The app queues writes with the key and its own `at`. On replay the server orders by receive time, records `client_at` in the chronology, and refuses actions that no longer make sense (incident closed, unit moved on) with 409 + the current object. The app shows "not applied: …". A dispatch is never auto-merged |
 | Clock skew | `server_time` in `meta` and every SSE event; the app computes its offset. A `client_at` more than 5 min in the future is clamped and flagged |
 | Concurrency (DEFERRED: writes are out of scope, see Scope) | `If-Match: <rev>` on incident edits (notes are append-only and need none); 412 with the current object. Needs a per-incident `rev` (today only the global `store.rev`) |
-| Machine API keys | Not end-user tokens. Service token + bearer + scopes, one key per consumer in SSM, listed on Settings > System with last use, rotated by script. One token per station |
+| Machine API keys | Not end-user tokens. Service token + bearer + scopes, one key per consumer in SSM, listed in Settings with last use, rotated by script. One token per station |
 | Audit | `activity.py` gains `device_id`, `app_version` and `via` (web, ios, android). Every v1 write goes through `CadApi.did` as today |
 | Observability | `perf.py` path families gain a client dimension `(via, app_version)`. Health tile: active devices, versions in the wild, push success and failure (SNS delivery logs), stream count |
 | Backward compatibility | v1 additive only; `min_app` forces upgrades; the last two app releases keep working. App store review and rollout take 1-7 days and users update late |
