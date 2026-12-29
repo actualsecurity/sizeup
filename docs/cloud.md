@@ -2466,7 +2466,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
     it is returning, in service or available, one 60 Control clears by name, ones still dispatched or responding when
   "all units" (or "all others", "the remaining units", "the balance", "everybody else") are said to go back, return, be in
-  service, clear, available or 10-8 by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
+  service, clear, available, 10-8 or going "on service" by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
   a unit named, the radio log or the call's own channel ties it to the call (`grouprelease.py`; never the speaker, a unit
   named or a kind of unit named; an order to continue or come in keeps that unit, before or just after; by itself only when those words end their sentence with nobody tasked or checked, else
   asked; nothing for a question, a condition, a check of a place or people, or another command), one the feed gives an in-service time or

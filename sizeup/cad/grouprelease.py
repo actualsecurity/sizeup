@@ -2,8 +2,8 @@
 service". Our units still on their way come off that call. A unit wrongly taken off is worse than one left on.
 
     words    read(): "all (the) units", "remaining / other units", "all others", "the balance", "everybody else", "the
-             rest of the units" and going back, returning, in service, clear, available or 10-8. Three outcomes, the
-             stricter of 60 Control's line and the unit's:
+             rest of the units" and going back, returning, in service, clear, available, 10-8 (or "go on
+             service", a mishearing). Three outcomes, the stricter of 60 Control's line and the unit's:
                by itself   the words end their sentence (a time, "received", a name or a repeat may follow), nothing
                            before them there tasks or checks ("make sure", "bring", "leave us"), and no kind of unit
                            ("the rescue") is named but in the names of units we know
@@ -27,7 +27,8 @@ service". Our units still on their way come off that call. A unit wrongly taken 
     takes    units of ours dispatched or responding, assumed ones too; never one on location or staging, the speaker,
              any unit named in the words or around them (by number where somebody holds, stays or is the "only" one),
              any of a kind named, one a person moved since or just before, one put back after such a release, one that
-             said it is responding or on location since. "The balance of <town>": that town's only. Another department's
+             said it is responding or on location since. "The balance of <town>", "all <town> units": those
+             towns' only (another department's: nothing, and no confirmation). Another department's
              units outside our lists: untouched, as by any radio release
     asked    "All other units back: release E61, E62?" (the "release?" step of mareturn.py) instead, when not sure: the
              words (above), two calls, a number that is no unit on the call, not the call's own channel, another call
@@ -77,7 +78,9 @@ _LINK = r"(?:[\s,]+(?:are|is|can|may|all|now|please|you|also|just|be|to\s+be|goi
 _SERVICE = r"[\s-]+(?:the\s+)?(?:service|quarters)(?![\w']|[\s-]+area)"
 _TO = rf"(?:in|into|to){_SERVICE}"
 # (after it, a place or a task: "return to 12 ...", "clear the building", "go back inside", "in service in 10 minutes")
-_ACT = (rf"(?:(?:go(?:ing)?|head(?:ing)?)\s+back(?:\s+{_TO})?|(?:go(?:ing)?|head(?:ing)?)\s+{_TO}|"
+# ("on service": "in service" misheard; only after go or back, never "on scene" or "on the air")
+_ON_SERVICE = r"(?:go(?:ing)?(?:\s+back)?|back)\s+on\s+service(?![\w']|\s+area)"
+_ACT = (rf"(?:{_ON_SERVICE}|(?:go(?:ing)?|head(?:ing)?)\s+back(?:\s+{_TO})?|(?:go(?:ing)?|head(?:ing)?)\s+{_TO}|"
         rf"(?:get|be)\s+back\s+{_TO}|(?:return(?:ing|ed)?|released)(?:\s+{_TO})?|(?:back\s+)?{_TO}|"
         r"(?:10|ten)[\s-]?(?:8|eight)|(?:back\s+)?(?:available|clear))(?![\w'])"
         r"(?!\s+(?:to|into|in|inside|up|down|the|of|out|from|a|an|on)(?![\w']))")
@@ -230,24 +233,50 @@ def held_back(masked: str) -> bool:
 # a check of a place or of people: nobody is sent back
 _CHECK = _words_re(r"par|roll\s+call|make\s+sure|(?:get|account\s+for|check\s+on)\s+(?:all|everybody|everyone)|"
                    r"clear\s+(?:of\s+)?(?:that|the|this|those)|(?:available|clear)[\s,]+(?:please\s+)?advise|"
-                   r"available\s+for|in\s+service\s+(?:(?:at|on)\s+(?:the\s+)?(?:scene|location)|here|and\s+(?:are\s+)?working)")
+                   r"available\s+for|(?:in|on)\s+service\s+(?:(?:at|on)\s+(?:the\s+)?(?:scene|location)|here|and\s+(?:are\s+)?working)")
 # before the words, in their sentence: somebody is tasked or checked
 _TASK = _words_re(r"bring|send|leave|keep|get|tell|ask|advise|confirm|verify|ensure|count|check(?:ing)?|let|take|continue|"
                   r"(?<!we )have(?!\s+(?:no|negative|a)(?![\w']))")
 _NUMBER = rf"(?:\d{{1,4}}(?::\d\d)?|{_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD})*+)"
 # what may follow the words in their sentence (@: a unit of ours, ~: the words again)
-_TAIL = re.compile(rf"(?:[\s,:-]|(?:(?:(?:60|sixty)\s+)?control|{_NUMBER}|to|hours?|at\s+this\s+time|now|received|copy|copies|"
+_TAIL = re.compile(rf"(?:[\s,:-]|(?:(?:(?:60|sixty)\s+)?control|{_NUMBER}|to|hours?|hundred|at\s+this\s+time|at(?=\s+(?:\d|{_NUMBER_WORD}(?![\w'])))|now|received|copy|copies|"
                    r"roger|thank\s+you|thanks|please|okay|ok|and|@|~)(?![\w']))*+", re.I)
 
 
-def read(text: str, phrases) -> tuple[str | None, str]:
+def town_names(lists=None) -> dict[str, str]:
+    """Each way a town is said -> the town (lists: the data file's towns; without, our two)."""
+    out = {t: t for t in _TOWNS}
+    if lists is not None:
+        out |= {town.lower(): town.lower() for town in lists.geo_town_order}
+        out |= {alias: town.lower() for alias, town in lists.geo_town_aliases.items()}
+    return out
+
+
+def _untown(text: str, towns: dict[str, str]) -> tuple[str, set[str]]:
+    """("all <town> <town> units" as "all units", the towns said there)."""
+    said: set[str] = set()
+    if not towns:
+        return text, said
+    any_town = rf"(?<![\w'])(?:{'|'.join(map(re.escape, sorted(towns, key=len, reverse=True)))})(?![\w'])"
+
+    def cut(m: re.Match) -> str:
+        said.update(towns[x.lower()] for x in re.findall(any_town, m[2], re.I))
+        return m[1]
+    return re.sub(rf"(?<![\w'])((?:all(?:\s+of)?|other|remaining)(?:\s+(?:the|your|other|remaining))*+\s+)"
+                  rf"((?:{any_town}(?:[\s,]|&|and(?![\w']))*+)+)(?={_UNITS}(?![\w']))", cut, text, flags=re.I), said
+
+
+def read(text: str, phrases, towns: dict[str, str] | None = None) -> tuple[str | None, str]:
     """(None, ""): no such words. ("no" | "ask" | "go", the sentence they are in): nothing, a question, by itself
-    (phrases: statushints.Phrases, for our units' names)."""
-    text = " ".join(str(text or "").split())
+    (phrases: statushints.Phrases, for our units' names; towns: town_names())."""
+    heard = " ".join(str(text or "").split())
+    text, said_of = _untown(heard, town_names() if towns is None else towns)
     masked = _masked(text, phrases.named(text))
     if not _CORE.search(masked):     # ("all units clear the channel": a check all the same, and it counts against)
         check = _CHECK.search(text) and re.search(_SUBJ, masked, re.I)
         return ("no", text[:120]) if check else (None, "")
+    if said_of and not said_of & set(_TOWNS):
+        return "no", heard[:120]                         # another department's units: nobody of ours, no confirmation
     words = _CORE.sub(" ~ ", masked)
     core = _CORE.search(text)                            # the sentence it is in, as heard
     said = text
@@ -271,9 +300,9 @@ def read(text: str, phrases) -> tuple[str | None, str]:
     return "go", said
 
 
-def group_words(text: str, phrases) -> str:
+def group_words(text: str, phrases, towns: dict[str, str] | None = None) -> str:
     """The sentence sending every other unit back, to be acted or asked on, else ""."""
-    outcome, said = read(text, phrases)
+    outcome, said = read(text, phrases, towns)
     return said if outcome in ("ask", "go") else ""
 
 
@@ -297,12 +326,12 @@ def _split(digits: str, numbers: set[str]) -> set[str]:
     return out
 
 
-def kept(text: str, phrases) -> set[str]:
+def kept(text: str, phrases, towns: dict[str, str] | None = None) -> set[str]:
     """Whom the words keep, beside the units they name: a kind of unit said but in a known unit's name ("kind:rescue");
     where somebody holds, stays, waits or is the "only" one, a bare number ("#70") or a kind with its number
-    ("said:engine:71", looked for on the call: GroupRelease.unclear); "the balance of <town>" ("only:<town>"; "only:"
-    for another town's)."""
-    text = " ".join(str(text or "").split())
+    ("said:engine:71", looked for on the call: GroupRelease.unclear); "the balance of <town>", "all <town> units"
+    ("only:<town>", each town named; "only:" for another town's alone)."""
+    text, said_of = _untown(" ".join(str(text or "").split()), town_names() if towns is None else towns)
     masked = _CORE.sub(" ~ ", _masked(text, phrases.named(text)))
     out = {f"kind:{k}" for word in _KIND_SAID.findall(_masked(text, phrases.named(text))) for k in _KINDS[word.lower()]}
     for heard in _SENTENCE.split(_CORE.sub(" ~ ", text)):       # as heard: the numbers of units named, too
@@ -315,6 +344,8 @@ def kept(text: str, phrases) -> set[str]:
         town = " ".join(m[1].lower().split())
         if not re.fullmatch(r"units?|companies|apparatus|assignment|alarm|department", town):
             out.add(f"only:{town if town in _TOWNS else ''}")
+    if said_of:
+        out |= {f"only:{t}" for t in said_of & set(_TOWNS)} or {"only:"}
     return out
 
 
@@ -338,7 +369,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         return stt_correct.shown_text(t)
 
     def _read(self, t: dict) -> tuple[str | None, str]:
-        return read(self._text(t), self.cad.hints.phrases)
+        return read(self._text(t), self.cad.hints.phrases, town_names(self.store.lists))
 
     def _named(self, t: dict) -> set[str]:
         return {c for _, _, c in self.cad.hints.phrases.named(self._text(t))}
@@ -399,8 +430,13 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                for r in self._around(t, t["start"], t["start"] + CONFIRM_S)):
             return                                       # taken back before this was read
         keep = {who for r in units if (who := self._speaker(r))}
+        limits = []                                      # the towns each line holds the release to
         for r in [t, *units]:
-            keep |= self._named(r) | kept(self._text(r), P)
+            of = kept(self._text(r), P, town_names(self.store.lists))
+            keep |= self._named(r) | of
+            limits += [only] if (only := {k for k in of if k.startswith("only:")}) else []
+        if limits:                                       # lines that differ: the towns all of them name
+            keep = {k for k in keep if not k.startswith("only:")} | (set.intersection(*limits) or {"only:"})
         # said by a radio nobody knows: it may be one of ours still shown on its way, and nothing keeps it
         doubt = ask or "ask" in outcomes or any(not self._speaker(r) and len(self._rigs(r)) != 1 for r in units)
         for r in units:
@@ -416,7 +452,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         for r in lines:
             x = _ALARM.sub(" ", self._text(r))
             if r not in units and _KEEPS.search(x):
-                names = self._named(r) | kept(x, P)
+                names = self._named(r) | kept(x, P, {})  # (a town there is whom they keep, not a limit)
                 keep |= names                            # (a kind alone doesn't say who)
                 doubt = doubt or not {n for n in names if not n.startswith("kind:")}
         self._apply(t, said, keep, earlier, units, doubt, lines)
