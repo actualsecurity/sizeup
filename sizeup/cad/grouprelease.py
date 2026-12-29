@@ -19,7 +19,8 @@ service". Our units still on their way come off that call. A unit wrongly taken 
              responding or on location since. "The balance of <town>": that town's only. Another department's units
              outside our lists: untouched, as by any radio release
     asked    "All other units back: release E61, E62?" (the "release?" step of mareturn.py) instead, when not sure: two
-             calls, not the call's own channel, another call just opened with no unit of ours yet, the words came from a
+             calls, who stays not clearly said (a number that is no unit on the call, or "one engine": every unit of that
+             kind is left out), not the call's own channel, another call just opened with no unit of ours yet, the words came from a
              radio nobody knows, "yourself" with nobody known to be meant, or a line just before keeps or needs someone
              and names nobody. One open question per call
     back on  within BACK_S of it, a unit that says responding or on location (not to quarters) goes back on; so does the
@@ -93,9 +94,16 @@ _REFUSAL = re.compile(r"(?:(?:@|copy|that'?s|60|sixty|control)\s+)*(?:no|negativ
 _ASKING = re.compile(r"(?:(?:@|copy|okay|ok|and|so|60|sixty|control|command|chief)[\s,]+)*(?:are|is|did|do|does|have|has|can|"
                      r"could|would|will|was|were|may|shall|any|what|who|how|why|where)(?![\w'])", re.I)
 _STAYS = _words_re(r"hold\w*|stay\w*|remain\w*|wait\w*|handl\w+|keep\w*|only")
-_KINDS = {"engine": ("engine",), "ladder": ("ladder", "tower"), "tower": ("tower", "ladder"), "truck": ("ladder", "tower"),
-          "rescue": ("rescue",), "chief": ("chief",)}
-_KIND_SAID = re.compile(r"(?<![\w'])(engine|ladder|tower|truck|rescue|chief)s?(?![\w'])(?!\s*(?:ladder\s*)?\d)", re.I)
+_LADDERS = ("ladder", "tower")          # one kind
+_KINDS = {"engine": ("engine",), "ladder": _LADDERS, "tower": _LADDERS, "truck": _LADDERS, "rescue": ("rescue",),
+          "squad": ("squad",), "chief": ("chief",)}
+_KIND = r"(?:tower\s+ladder|engine|ladder|tower|truck|rescue|squad|chief)"
+_KIND_SAID = re.compile(r"(?<![\w'])(engine|ladder|tower|truck|rescue|squad|chief)s?(?![\w'])(?!\s*(?:ladder\s*)?\d)", re.I)
+_NUMBER_WORD = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|"
+                r"seventy|eighty|ninety)")
+_KIND_NUMBER = re.compile(rf"(?<![\w'])({_KIND})(?:\s+|-)?(\d{{1,4}}(?:\s\d\d(?![\d:]))?|{_NUMBER_WORD}(?![\w']))", re.I)
+# "one engine and one ladder": how many, not which
+_COUNTED = re.compile(rf"(?<![\w':])(?:a|an|[1-9]|{_NUMBER_WORD})\s+({_KIND})s?(?![\w'])(?!\s*\d)", re.I)
 _TOWNS = ("port chester", "rye brook")
 _BALANCE_OF = re.compile(r"(?<![\w'])balance\s+of\s+(?:the\s+)?([\w'-]+(?:\s+(?:chester|brook))?)", re.I)
 _ACK = _words_re(r"copy|copies|copied|received|roger|10-4|ten-four|affirmative")
@@ -151,12 +159,38 @@ def group_words(text: str, phrases) -> str:
     return text[a:b.end() if b else len(text)].strip()[:120]
 
 
+def _family(kind: str) -> str:
+    return kind.split()[-1].lower()                      # "tower ladder": ladder
+
+
+def _split(digits: str, numbers: set[str]) -> set[str]:
+    """The unit numbers that digits run together are made of ("270": 2 and 70), from every way they split."""
+    out: set[str] = set()
+
+    def walk(i: int, parts: list[str]) -> None:
+        if i == len(digits):
+            if len(parts) > 1:
+                out.update(parts)
+            return
+        for j in range(i + 1, len(digits) + 1):
+            if digits[i:j] in numbers:
+                walk(j, [*parts, digits[i:j]])
+    walk(0, [])
+    return out
+
+
 def kept(text: str, phrases) -> set[str]:
     """Whom the words keep, beside the units they name: where somebody holds, stays, waits or is the "only" one, a
-    bare number ("#70") or kind ("kind:rescue"); "the balance of <town>" ("only:<town>"; "only:" for another town's)."""
+    bare number ("#70") or kind ("kind:rescue"), a kind with its number ("said:engine:71", looked for on the call:
+    GroupRelease.unclear) or counted ("count:engine"); "the balance of <town>" ("only:<town>"; "only:" for another
+    town's)."""
     text = " ".join(str(text or "").split())
     masked = _CORE.sub(" ~ ", _masked(text, phrases.named(text)))
     out: set[str] = set()
+    for heard in _SENTENCE.split(_CORE.sub(" ~ ", text)):       # as heard: the numbers of units named, too
+        if _STAYS.search(_ALARM.sub(" ", heard)):
+            out |= {f"said:{_family(k)}:{re.sub(' ', '', n.lower())}" for k, n in _KIND_NUMBER.findall(heard)}
+            out |= {f"count:{_family(k)}" for k in _COUNTED.findall(heard)}
     for sentence in _SENTENCE.split(masked):
         if _STAYS.search(_ALARM.sub(" ", sentence)):
             out |= {f"#{n}" for n in re.findall(r"(?<![\w:])\d{1,3}(?![\w:])", sentence)}
@@ -376,6 +410,25 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                         if f.intent in ("enroute", "onscene")}
         return out
 
+    def unclear(self, iid: int, keep: set[str]) -> tuple[set[str], set[str]]:
+        """Who stays is not clearly said (a kind with a number no unit on the call has, or only counted): the kinds
+        that are then all left on, and the units digits run together name."""
+        units = [(u["name"], u["kind"], re.sub(r"\D", "", u["name"])) for u, _ in self._units(iid)]
+        numbers = {n for _, _, n in units if n}
+        kinds: set[str] = set()
+        codes: set[str] = set()
+        for token in keep:
+            what, _, rest = token.partition(":")
+            family, _, number = rest.partition(":")
+            if what == "count":
+                kinds |= set(_KINDS[family])
+            elif what == "said" and not any(n == number and k in _KINDS[family] for _, k, n in units):
+                kinds |= set(_KINDS[family])
+                codes |= {c for c, _, n in units if n in _split(number, numbers)}
+            elif token.startswith("#"):
+                codes |= {c for c, _, n in units if n in _split(token[1:], numbers)}
+        return kinds, codes
+
     def releasable(self, iid: int, t: dict, keep: set[str]) -> list[tuple[dict, dict]]:
         L, rel = self.store.lists, self.auto.rel
         staging, since = self.auto._code("staging"), self._said_since(t)
@@ -383,8 +436,11 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                                                 "WHERE s.incident_id = ? AND s.kind = 'status' AND s.undone_at IS NOT NULL",
                                                 (iid,))}             # put back since: stays
         towns = {k.removeprefix("only:") for k in keep if k.startswith("only:")}
+        kinds, run_together = self.unclear(iid, keep)
         out = []
         for u, a in self._units(iid):
+            if u["kind"] in kinds or u["name"] in run_together:
+                continue
             marked = self.auto._marked_at(iid, f"unit:{u['name']}")
             if marked is not None and marked >= t["start"] - PERSON_S:
                 continue                                     # a person's change just before: their word
@@ -411,7 +467,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             go = self.releasable(iid, t, keep)
             if not go:
                 continue
-            if sure and not doubt:
+            if sure and not doubt and not self.unclear(iid, keep)[0]:
                 self._mark(iid, ref, keep, t["start"])
                 self._release(iid, t, said, go, ref)
             elif not self.store.one("SELECT 1 AS x FROM auto_steps s JOIN auto_group g ON g.ref = s.ref WHERE "

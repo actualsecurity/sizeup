@@ -240,6 +240,33 @@ def test_named_numbered_and_kinds_stay(rig, words, stay):
     assert on_call(rig, iid) == sorted({"E58", *stay})
 
 
+HELD = ("E58", "E60", "E63", "TL2", "R40")
+
+
+@pytest.mark.parametrize("words,offered", [
+    ("You can hold tower 263 and Rescue 40, you can return the balance.", ["E60"]),        # joined: TL2 and E63
+    ("You can hold Engine 63 and Rescue 71, you can return the balance.", ["E60", "TL2"]),  # no Rescue 71
+    ("Holding Tower Ladder 72. All other units can return.", ["E60", "E63", "R40"]),
+    ("Holding Rescue seventy one. All other units can return.", ["E60", "E63", "TL2"]),
+    ("Holding one engine and one ladder, all other units can return.", ["R40"]),
+])
+def test_a_unit_misheard_or_counted_is_asked_without_its_kind(rig, words, offered):
+    iid = call(rig, HELD)
+    back(rig, 200, words=words, said=words)
+    assert on_call(rig, iid) == sorted(HELD)
+    p = release(rig, iid)
+    assert sorted(p["units"]) == offered
+    rig.cad.ma_return(iid, {"step": p["id"], "release": True, **WHO})
+    assert on_call(rig, iid) == sorted({*HELD} - {*offered})
+
+
+def test_units_cleanly_named_as_held_release_by_themselves(rig):
+    iid = call(rig, HELD)
+    words = "You can hold Tower Ladder 2 and Rescue 40, you can return the balance."
+    back(rig, 200, words=words, said=words)
+    assert on_call(rig, iid) == ["E58", "R40", "TL2"] and release(rig, iid) is None
+
+
 @pytest.mark.parametrize("town,stay", [("Rye Brook", ["E58", "E60"]), ("Port Chester", ["E14", "E58"]),
                                        ("Elsewhere", ["E14", "E58", "E60"])])
 def test_the_balance_of_one_town(rig, town, stay):
@@ -343,7 +370,7 @@ def test_two_open_calls_the_speaker_says_which(rig):
 
 def test_words_that_may_be_both_calls_are_asked_on_each(rig):
     a, b = two_calls(rig)
-    ctl(rig, 1, 200, "Engine 58 and Engine 62 will handle, all others back in service.")
+    ctl(rig, 1, 200, "Engine 58, Engine 62, all others back in service.")
     assert on_call(rig, a) == sorted(UNITS) and on_call(rig, b) == ["E62", "E63"]
     pa, pb = release(rig, a), release(rig, b)
     assert pa["units"] == ["E60", "E61", "R40"] and pb["units"] == ["E63"]
