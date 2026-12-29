@@ -104,22 +104,29 @@ def _press(store, pid: int) -> dict | None:
 
 
 def _page(cad, r: dict | None) -> dict | None:
-    """The button on a pre-alert, as the console's card has it (incoming.py decorate): {by, at, rang, cancelled, said?}."""
+    """The button on a pre-alert, as the console's card has it (incoming.py decorate, prealert.py state): {by, at, rang,
+    cancelled, type?, said?}."""
     if r is None:
         return None
     by = r["name"].split("@")[0] + (f" ({r['callsign']})" if r["callsign"] else "")
     out = {"by": by, "at": r["paged_at"], "rang": r["ring_at"] is not None, "cancelled": r["cancelled_at"] is not None}
     kind = cad.lists.name("event_types", r["type"]) if r.get("type") else ""
+    if kind:
+        out["type"] = kind
     if said := ", ".join(x for x in (kind, r.get("note") or "") if x):
         out["said"] = said
     return out
 
 
-def _title(source: str, page: dict | None) -> str:
-    """What the console's card calls it (static/prealert.js what())."""
-    if page is None or page["cancelled"]:
-        return BUTTON if source == BUTTON else LABELS["phone_ring"]
-    return f"{LABELS['phone_ring']} + incoming page" if page["rang"] else BUTTON
+def _title(source: str) -> str:
+    """The row's name here. What the console calls it, with a press on it, is static/prealert.js title(): the card's,
+    the Intel page's row and the page's own, from `page`."""
+    return BUTTON if source == BUTTON else LABELS["phone_ring"]
+
+
+def pages(cad, ids: list[int]) -> dict[int, dict]:
+    """{listed id: page} for the phone rows among these ids (Search's: their title follows the press too)."""
+    return {i: _page(cad, _press(cad.store, got[1])) for i in ids if (got := split(i)) and got[0] == "phone"}
 
 
 def _ended(r: dict) -> dict | None:
@@ -152,7 +159,7 @@ def extra(cad, rid: int) -> dict | None:
         return None
     kind, pid = got
     page = _page(cad, _press(cad.store, pid)) if kind == "phone" else None
-    label = _title(r["source"], page) if kind == "phone" else LABELS["possible_incoming"]
+    label = _title(r["source"]) if kind == "phone" else LABELS["possible_incoming"]
     return {"kind": kind, "pid": pid, "intel_id": None, "label": label, "pack_label": PACK_LABEL,
             "n": 1 if kind == "radio" else 0, "ended": _ended(r), "page": page,
             "event": {"id": r["incident_id"], "number": r["incident_number"] or f"#{r['incident_id']}"}
@@ -184,9 +191,10 @@ def bundle(cad, kind: str, pid: int) -> tuple[dict, list] | None:
         press = _press(cad.store, pid)
         page = _page(cad, press)
         rang = (press["ring_at"] is not None) if press else r["source"] != BUTTON
-        out["summary"] = {"title": "Test ring" if r["test"] else _title(r["source"], page),
+        out["summary"] = {"title": "Test ring" if r["test"] else _title(r["source"]),
                           "source_name": r["source"], "at": r["at"]}
         out["phone"] = {
+            "test": bool(r["test"]),
             "rang_at": (press["ring_at"] if press else r["at"]) if rang else None,
             "late": r["received_at"] if r["note"] == "received late" else None,
             "message": r["message"] if rang else "",

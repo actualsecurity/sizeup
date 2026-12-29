@@ -94,9 +94,9 @@ def test_a_card_opens_its_page_and_the_intel_page_keeps_it(site, browser):  # no
     rows = pg.locator("#il-rows tr.il-row")
     assert rows.count() == 2
     text = pg.locator("#il-rows").inner_text()
-    assert "Possible incoming" in text and "Phone ringing + incoming page" in text and "Dismissed by JD" in text
+    assert "Possible incoming" in text and "Incoming call: " in text and "Dismissed by JD" in text
     shot(pg, "intel-rows")
-    rows.filter(has_text="Phone ringing").click()
+    rows.filter(has_text="Incoming call").click()
     pg.wait_for_function(f"location.hash === '#prealert/phone/{ring}'")
     pg.wait_for_function("document.querySelector('#pi-outcome').textContent.includes('Dismissed by JD')")
     shot(pg, "page-phone-dismissed")
@@ -111,4 +111,42 @@ def test_the_wall_boards_cards_open_the_console_in_a_tab_of_their_own(site, brow
         a.wait_for()
         assert a.get_attribute("href") == f"/cad#prealert/{path}" and a.get_attribute("target") == "_blank"
     assert pg.locator("#b-prealert button").count() == 0
+    assert not pg.errors, pg.errors
+
+
+def test_the_title_follows_the_press_on_the_card_the_row_and_the_page(site, browser):  # noqa: F811
+    cad = site.cad
+    ids = people(cad)
+    pa = cad.prealert = PreAlerts(cad, log=lambda m: None)
+    pa.page = IncomingPages(pa)
+    post(cad, "users", action="edit", id=ids["Jordan"], can_page=True)
+    pg = page(browser, site)
+    pg.evaluate("() => { window.said = []; const was = Radio.prealert; Radio.prealert = (t, s) => { said.push(t); was(t, s); }; }")
+    title = pg.locator("#q-prealert li.pa .pa-t")
+
+    def shows(text):
+        cad.store.rev += 1
+        pg.wait_for_function("(t) => (document.querySelector('#q-prealert li.pa .pa-t') || {}).textContent === t", arg=text)
+
+    pa.ring({"id": "m1", "topic": "example", "time": time.time(), "title": "STATION PHONE RINGING", "message": ""})
+    shows("Phone ringing")
+    key = str(uuid.uuid4())
+    pa.page.raise_page(JORDAN, key, 0.0, False, "ALARM")
+    alarm = f"Incoming call: {cad.lists.name('event_types', 'ALARM')}"
+    shows(alarm)
+    assert "Phone ringing + incoming page · Jordan" in pg.locator("#q-prealert li.pa .pa-src").inner_text()
+    assert alarm in pg.locator("#prealert").inner_text()                     # the header's badge
+    shot(pg, "card-incoming-call", "#q-prealert")
+    pa.page.describe(JORDAN, key, "STRU", "")
+    other = f"Incoming call: {cad.lists.name('event_types', 'STRU')}"
+    shows(other)
+    ring = pa.state()["open"][0]["id"]
+    title.click()
+    pg.wait_for_function("(t) => document.querySelector('#pi-title').textContent === t", arg=other)
+    pa.page.cancel(JORDAN, key)
+    shows("Phone ringing")
+    pg.locator("#pi-reload").click()
+    pg.wait_for_function("document.querySelector('#pi-title').textContent === 'Phone ringing'")
+    assert pg.evaluate("location.hash") == f"#prealert/phone/{ring}"
+    assert pg.evaluate("said") == ["Phone ringing", alarm]                   # once more for the press, never after
     assert not pg.errors, pg.errors

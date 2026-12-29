@@ -942,6 +942,7 @@ class IntelLog:
                 f"SELECT e.id, {HELD_SQL} AS held FROM intel_events e WHERE e.id IN (SELECT value FROM json_each(:ids))",
                 {**self.classes(), "ids": json.dumps([r["id"] for r in page])})}
             helds.update({r["id"]: r["held"] for r in page if r["id"] in alerts})
+        presses = prerows.pages(self.cad, [r["id"] for r in page])
         for r in page:
             p = packs.get(r["pack"])
             pushed = r["pushed_at"] is not None
@@ -951,7 +952,8 @@ class IntelLog:
                 label, tip = held_label(key, r["mode"])
                 held = {"key": key, "label": label, "tip": tip}
             placed = r["precision"] != "none" and r["lat"] is not None and r["lon"] is not None
-            out.append({"id": r["id"], "at": r["first_at"], "status": r["status"], "category": r["category"],
+            press = {"page": presses[r["id"]]} if r["id"] in presses else {}
+            out.append({**press, "id": r["id"], "at": r["first_at"], "status": r["status"], "category": r["category"],
                         "label": labels[(r["pack"], r["category"])],
                         "pack_label": p.label if p else prerows.PACK_LABEL if r["pack"] == prerows.PACK else r["pack"],
                         "level": "push" if pushed else "held" if r["mode"] == "push" else r["mode"], "held": held,

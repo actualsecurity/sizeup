@@ -2196,6 +2196,11 @@ line rings it posts to ntfy.sh; sizeup reads that feed (`sizeup/prealert.py`, `[
 config) and shows each ring as a **pre-alert**: a possible incoming call, often before 60 Control
 pages it.
 
+**The website's title** (#1624, `static/prealert.js` `title()`: the card, the header, the toast with the chime, the Intel
+page's row and the pre-alert's page): "Phone ringing"; once somebody presses the incoming page, "Incoming call: <type>"
+(no type chosen: "Incoming call"), with "Phone ringing + incoming page", who and their words below; withdrawn, the
+ring's words again. The chime sounds once per pre-alert and once more when the first press joins a ring already heard.
+
 **Read only.** The ring topic is the fire crew's real alert channel (its name lives in Settings, not in the repo): sizeup only subscribes
 (every request is a `GET`, checked by `tests/test_prealert.py`) and never publishes to it or to any
 ntfy topic. Don't post to it by hand "to test" either: it pages the crew. Tests use a local fake

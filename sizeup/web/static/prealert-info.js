@@ -494,7 +494,9 @@ window.PrealertInfo = (() => {
     if (window.IntelNotes && d.event.kind === "airport") IntelNotes.mount($("#pi-notes"), d.intel_id || null);
     const s = d.summary;
     const short = d.event.kind === "phone" || d.event.kind === "radio";
-    setTextIf($("#pi-title"), s.title || "");
+    // (a phone's: the one title, prealert.js, so it follows the press as the card does)
+    const named = d.phone && window.PreAlert ? PreAlert.title({ source: s.source_name, test: d.phone.test, page: d.phone.page }) : s.title;
+    setTextIf($("#pi-title"), named || "");
     const csig = JSON.stringify([s.level, s.source_name, s.at, d.outcome.status, s.drill, d.radio && d.radio.ended]);
     const cbox = $("#pi-chips");
     if (cbox._sig !== csig) {

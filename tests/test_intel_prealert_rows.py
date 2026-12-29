@@ -80,10 +80,9 @@ def test_a_ring_and_a_press_joined_are_one_row_and_one_page(hub):
     hub.press()
     [row] = hub.rows()
     [e] = listing(hub)["events"]
-    assert (e["id"], e["kind"], e["pid"], e["label"]) == (-(PHONE + row["id"]), "phone", row["id"],
-                                                          "Phone ringing + incoming page")
+    assert (e["id"], e["kind"], e["pid"], e["label"]) == (-(PHONE + row["id"]), "phone", row["id"], "Phone ringing")
+    assert e["page"]["rang"] and e["page"]["by"].startswith("Jordan")        # what the row's title is made from
     b = context_bundle.build(hub.cad, "phone", row["id"])
-    assert b["summary"]["title"] == "Phone ringing + incoming page"
     assert b["phone"]["rang_at"] == row["at"] and b["phone"]["page"]["by"].startswith("Jordan")
 
 
@@ -195,3 +194,10 @@ def test_kept_as_long_as_the_events(hub):
     assert hub.rows() == []
     assert [r["ref"] for r in hub.cad.store.q("SELECT ref FROM incoming")] == ["b-t0"]
     assert [e["kind"] for e in listing(hub, range="all")["events"]] == ["radio"]
+
+
+def test_search_carries_the_press_for_the_rows_title(hub):
+    hub.ring()
+    hub.press()
+    [x] = hub.cad.intel_admin.search({})["events"]
+    assert x["category"] == "phone_ring" and x["page"]["rang"] is True

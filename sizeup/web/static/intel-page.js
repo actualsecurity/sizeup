@@ -347,10 +347,12 @@ window.IntelPage = (() => {
     const sib = siblings(e);
     if (sib) t.append(sib);
     // category
-    const c = cell("il-cat", e.label || e.category);
+    // (a phone's: the one title, prealert.js)
+    const phone = e.kind === "phone" && window.PreAlert ? { source: e.category === "incoming_page" ? "Incoming page" : "", page: e.page } : null;
+    const c = cell("il-cat", phone ? PreAlert.title(phone) : e.label || e.category);
     c.title = `${e.pack_label} · ${e.category}`;
     if (e.kind === "airport") c.append(" ", el("span", "chip", "airport"));
-    if (e.page && !e.page.cancelled) c.append(el("div", "dim small", [e.page.by, e.page.said].filter(Boolean).join(" · ")));
+    if (phone && e.page && !e.page.cancelled) c.append(el("div", "dim small", [PreAlert.how(phone), e.page.by, e.page.said].filter(Boolean).join(" · ")));
     // level, and the one it would have had
     const lv = el("span", `chip il-lv il-lv-${e.level}`, e.level);
     lv.title = (LEVELS[e.level] || e.level) + (e.pushed_at ? ` ${when(e.pushed_at)}` : "");
