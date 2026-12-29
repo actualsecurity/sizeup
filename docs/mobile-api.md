@@ -596,10 +596,11 @@ stopgap levels, the APNs headers and the offline behaviour. One notification per
 ring that is still open (decided 2026-12-29). It names the source, never a person; who pressed is on the screen it opens.
 
 That second sound is at the level a press on its own has, on every phone that has the ring, and replaces the
-notification in place. Only that first press makes it: not a change of type, another person's press, a withdrawal, a
-press after one, or a ring that follows the press. None is made once the call is in, the pre-alert has ended or the press
-is withdrawn. A phone that never got the ring gets one sound for both. It is made at most once: a send SNS gave no answer
-to goes again without it.
+notification in place. Only that first press gives rise to it: not a change of type, another person's press, a
+withdrawal or a ring that follows the press. A phone hears it once at most: a press after a withdrawal adds nothing on a
+phone that has heard it. A phone it has not reached yet (the send was refused) hears it when a press stands again. None is
+made once the call is in, the pre-alert has ended or while the press is withdrawn. A phone that never got the ring gets
+one sound for both. A send SNS gave no answer to goes again without the sound.
 
 A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
 critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still

@@ -1005,9 +1005,9 @@ class PushService:
                 sound, told = rule.SILENT, True
             else:
                 sound, title, body = rule.LOUD, page["title"], page["body"]    # (in the words of one still open)
-        # a press that joined a ring, heard by a phone that has the ring: not once the press is withdrawn
+        # a press that joined a ring, heard by a phone that has the ring: not once it is over or the press withdrawn
         joins = bool(page and got and got["level"] and rec["step"] > got["step"])
-        if joins and page["cancelled_at"]:
+        if joins and (page["cancelled_at"] or page["status"] != "open"):     # (read now, maybe after the watcher's look)
             sound = rule.SILENT
         # one person's presses sound critically once in PRESS_AGAIN_S; the next still sounds, ordinarily. Never a ring
         if page and sound == rule.LOUD and page["others"] and (joins or (page["ring_at"] is None and not got)):

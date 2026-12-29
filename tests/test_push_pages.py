@@ -413,3 +413,34 @@ def test_a_page_of_another_call_right_after_the_presss_sound_is_limited(pages):
     pages.hub.clock.t += 20
     pages.press(another=True)
     assert [level for _, _, level in sounds(pages)] == ["critical", "critical", "active"]
+
+
+@pytest.mark.parametrize("how", ["matched", "dismissed"])
+def test_a_press_sound_is_not_made_when_the_end_comes_between_the_look_and_the_send(pages, how):
+    pages.ring()
+    pages.hub.sns.fail = [sns.SnsError("made up", "Throttling", 400)] * 9
+    pages.press()
+    pages.hub.sns.fail = []
+    [open_one] = pages.button.pa.state()["open"]
+    if how == "matched":
+        pages.call()
+    else:
+        pages.button.pa.dismiss(int(open_one["id"]), {})
+    pages.hub.clock.t += 60
+    pages.hub.svc._pick()                                  # the queued send goes, with no new look by the watcher
+    assert loud(pages) == [RING], pages.hub.sns.sent
+
+
+def test_a_refused_press_withdrawn_and_pressed_again_is_heard_once(pages):
+    pages.ring()
+    pages.hub.sns.fail = [sns.SnsError("made up", "Throttling", 400)] * 9
+    key, _ = pages.press()
+    pages.button.cancel(JORDAN, key)
+    tick(pages)
+    pages.hub.sns.fail = []
+    pages.press()
+    for _ in range(6):
+        pages.hub.tick(20)
+    pages.button.cancel(JORDAN, pages.press()[0])
+    tick(pages, 5)
+    assert loud(pages) == [RING, JOINED], pages.hub.sns.sent
