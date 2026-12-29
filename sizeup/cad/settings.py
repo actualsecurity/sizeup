@@ -1772,6 +1772,10 @@ class Editor:
                        (unit, now, oid))
             self._audit(db, now, op, "users", f"{who['name']} (rig location)", cur or None, unit or None)
             self.store.rev += 1                        # (the unit shown with their name may be this one, #1438)
+        try:
+            self.on_tie_change(oid)
+        except Exception as e:  # noqa: BLE001 - never costs the admin the change
+            self.cad.log(f"rig tie: {type(e).__name__}")
         return done({"ok": True})
 
     def _rem_op(self, action: str, body: dict, op: str) -> dict:
@@ -4381,6 +4385,8 @@ class Editor:
     # fn(): the app's device sign-in revokes the devices whose person is no longer an active row under that email (#558);
     # told after a deactivation, an email change and an import
     on_people_change = staticmethod(lambda: None)
+    # fn(operator id): follow.py forgets a tied person's yes to being shown when their tie changes
+    on_tie_change = staticmethod(lambda oid: None)
 
     def _people_changed(self) -> None:
         try:

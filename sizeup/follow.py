@@ -126,6 +126,7 @@ class Follow:
         self.district = lambda: []                     # the district's boundaries
         # (person, unit id, call) -> why not: the app puts the rig on the call
         self.put_on = None
+        cad.settings.on_tie_change = self.tie_changed
 
     # -- what is stored -------------------------------------------------------------------------------------------
 
@@ -1544,11 +1545,19 @@ class Follow:
         st = self._stand(*key)
         return st is not None and st.share
 
+    def tie_changed(self, person) -> None:
+        """A yes to being shown was for that tie alone: tying the same rig again asks again."""
+        with self._lock:
+            self._write(("DELETE FROM responder_own_sharing WHERE person = ?", (str(person),)),
+                        ("DELETE FROM responder_follow_own WHERE person = ?", (str(person),)))
+            self._own_drop(lambda who: who[0] == str(person))
+
     def device_revoked(self, device: str) -> None:
         with self._lock:
             self._drop(lambda who: who[1] == device)
-            if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ? UNION ALL SELECT 1 FROM "
-                         "responder_own_sharing WHERE device = ?", (device, device)):
+            # (each table by itself: one that doesn't exist yet must not hide the other's rows)
+            if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ?", (device,)) \
+                    or self._one("SELECT 1 FROM responder_own_sharing WHERE device = ?", (device,)):
                 self._write(("DELETE FROM responder_rig_sharing WHERE device = ?", (device,)),
                             ("DELETE FROM responder_own_sharing WHERE device = ?", (device,)),
                             ("DELETE FROM responder_follow_own WHERE device = ?", (device,)),

@@ -551,3 +551,19 @@ def test_a_first_no_to_another_call_leaves_them_on_the_list(hub):
     hub.say(new, PD, to=None, status="not_coming")          # never accepted: already going to the first
     hub.fix(PD)
     assert hub.shown() == [(E60, "on_way", True)] and hub.snap(PD)["my_rig"]["own_car"] == "on_way"
+
+
+def test_revoking_works_on_a_database_without_the_new_table(hub):
+    retie(hub, DEE, "", PD)
+    hub.share(PD)
+    hub.mdb.db.execute("DROP TABLE responder_own_sharing")
+    hub.f.device_revoked(PD)
+    assert rows(hub, "responder_rig_sharing") == []
+
+
+@pytest.mark.parametrize("to", [E60, L31])
+def test_the_yes_goes_with_the_tie(hub, to):
+    hub.share(PD)
+    retie(hub, DEE, "", PD)
+    retie(hub, DEE, to, PD)
+    assert rows(hub, "responder_own_sharing") == [] and hub.snap(PD)["rig_sharing"] == "unasked"
