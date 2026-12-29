@@ -1945,7 +1945,7 @@ the switch. `at_firehouse` is two fixes there, or their `arrived`.
 
 **Off the list** once they are in the rig (the phone counts for it under 6.1, or "I'm in the rig" tapped after it was
 seen at the firehouse), once it has left the firehouse, on "Not in the rig", when the answer no longer stands (not
-coming, to the scene, withdrawn, the call closed, another rig), and 45 minutes (`FOLLOW_ON_WAY_S`) after the "to the
+coming, to the scene, withdrawn, the call closed, another rig), on a newer "not coming" to any open call, and 45 minutes (`FOLLOW_ON_WAY_S`) after the "to the
 station" tap.
 
 **What the app is told.** `my_rig` says `sharing_own_car: true` to that phone, so the app knows its switch is not

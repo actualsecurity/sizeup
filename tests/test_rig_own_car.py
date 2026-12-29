@@ -11,7 +11,7 @@ from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.cad import rigs as rig
 from tests.test_api_v1_rigs import fits
-from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty
+from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty, other
 from tests.test_rig_location import person, post, status_of, uid
 from tests.test_rig_responding import county, key_up
 
@@ -502,3 +502,16 @@ def test_to_station_again_does_not_undo_not_in_the_rig(hub):
     hub.say(inc, PD)
     hub.fix(PD)
     assert hub.shown() == []
+
+
+def test_not_coming_to_a_newer_call_does_not_bring_the_older_answer_back(hub):
+    inc = empty(hub)
+    hub.share(PD)
+    hub.say(inc, PD)
+    hub.clock.t += 30
+    new = other(hub)
+    hub.say(new, PD)
+    hub.clock.t += 30
+    hub.say(new, PD, to=None, status="not_coming")
+    hub.fix(PD)
+    assert hub.shown() == [] and hub.f.tied_station(E60) is None

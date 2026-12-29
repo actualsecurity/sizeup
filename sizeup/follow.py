@@ -189,11 +189,14 @@ class Follow:
         if kept is None or kept[0] != key:
             best: dict[str, dict] = {}
             latest: dict[str, dict] = {}           # everybody's newest answer by hand that says they are coming
+            declined: dict[str, float] = {}        # ... and when they last said by hand that they aren't
             if self.responders.answered():
                 for r in self.cad.store.q("SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed')"):
                     for person, row in self.responders.standing(r["id"]).items():
                         b = row["body"]
                         to = b.get("to")
+                        if b["status"] == "not_coming" and not b.get("auto"):
+                            declined[person] = max(row["acted_at"], declined.get(person, 0.0))
                         if (b["status"] in ("responding", "arrived") and not b.get("auto")
                                 and (person not in latest or row["acted_at"] > latest[person]["acted_at"])):
                             latest[person] = {"incident": r["id"], "acted_at": row["acted_at"], "device": row["device"],
@@ -207,7 +210,7 @@ class Follow:
                             best[person] = {"incident": r["id"], "acted_at": row["acted_at"], "device": row["device"],
                                             "rig": str(b["rig"]["id"]), "place": b.get("place"), "status": b["status"],
                                             "to": to}
-            kept = self._picks = (key, best, {p: a for p, a in latest.items() if a["to"] == "station"})
+            kept = self._picks = (key, best, {p: a for p, a in latest.items() if a["to"] == "station"}, declined)
         return kept[1]
 
     def _stations(self) -> dict[str, dict]:
@@ -452,6 +455,8 @@ class Follow:
         """Is this phone's person to be shown in their own car, and where are they up to? Reads only."""
         key, now = (person, device), self.cad.clock()
         answer = self._stations().get(person)
+        if answer is not None and self._picks[3].get(person, 0.0) > answer["acted_at"]:
+            return None                             # (a newer "not coming" brings no older answer back)
         if answer is None or answer["device"] != device or now - answer["acted_at"] > 2 * rig.FOLLOW_PICK_S \
                 or not self.rigs.enabled():
             return None
