@@ -3054,7 +3054,8 @@ class Sources:
             return False                                       # dispatched well before the incident: an earlier call
         if disp is not None and now - disp > MATCH_WINDOW_S:   # open, first seen late (an outage): within SAME_CALL_S
             return disp - made <= SAME_CALL_S
-        return True
+        # a page's card that got here late sounded nothing: only its own call's event joins it, a newer one is a new call
+        return not self.store.made_late(inc) or (disp is not None and disp - made <= SAME_CALL_S)
 
     def _create_feed(self, source: str, ref: str, data: dict, label: str) -> int:
         typ, sub, note = self.feed_type(data, label)
@@ -5379,7 +5380,7 @@ class Sources:
     def _page_urgency_undone(self, iid: int, card: dict, ref: str) -> None:
         """The record that the merged card's page made this event an emergency for the app's alerts (store.py
         page_emergency), taken off with the page; made again when a page still on the event is one."""
-        was = self.store.one("SELECT at, type, subtype FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+        was = self.store.one("SELECT at, type, subtype, late FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
         if was is None:
             return
         page = self._report(PAGING, ref)
@@ -5394,7 +5395,7 @@ class Sources:
             for f in left:
                 typ, sub = f.get("type") or "", f.get("subtype") or ""
                 if self.cad.lists.is_emergency(typ, sub):
-                    self.store.page_emergency(db, iid, typ, sub, was["at"])
+                    self.store.page_emergency(db, iid, typ, sub, was["at"], bool(was["late"]))
                     break
 
     def _put_back(self, t: dict, undo: dict) -> None:
