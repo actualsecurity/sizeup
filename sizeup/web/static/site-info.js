@@ -318,7 +318,7 @@ window.SiteInfo = (() => {
   }
   // the map was made after the page: its points and documents go on it
   function remap() {
-    if (S.place && window.Preplan) Preplan.search(S.place);
+    if (S.place && window.Preplan) Preplan.remap(S.place);
   }
   // the list's controls, by its filter; a building's page has none ("Expired too" as set still holds there)
   function head(filter, onPage) {
