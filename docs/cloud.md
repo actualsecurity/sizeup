@@ -2543,10 +2543,10 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
       heard mayday until All clear), and the app keeps listing one with no All clear on a call the county closed.
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
     it is returning, in service or available, one 60 Control clears by name, ones still dispatched or responding when
-  "all other / remaining units" (or "everybody else", "all others", "the rest of the units"; "all units" only beside
-  words that somebody waits or handles it) are said to go back, in service or 10-8 by 60 Control, or by a unit 60 Control
-  then repeats or acknowledges (`grouprelease.py`; never the speaker or a unit named; unsure which call, or nobody known
-  to stay: asked), one the feed gives an in-service time or
+  "all units" (or "all others", "the remaining units", "the balance", "everybody else") are said to go back, return, be in
+  service, clear, available or 10-8 by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
+  a unit named, the radio log or the call's own channel ties it to the call (`grouprelease.py`; never the speaker, a unit
+  named or one said to hold; unsure: asked), one the feed gives an in-service time or
     has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
     all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
     returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.

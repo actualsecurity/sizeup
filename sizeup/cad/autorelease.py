@@ -6,7 +6,7 @@ RELEASE. Each one a step of its own on the timeline, with its source and its und
     radio      the unit's own "returning" / "in service" / "available", a rig of ours or 60 Control saying it of a unit
                by name ("Rescue 40, you can go back in service"): statushints.py, taken by automode._hint. Also on the
                operating channel of the unit's own call, for that call's units (channel_units)
-    group      "all other / remaining units back in service", no unit named, from 60 Control or a unit it confirms:
+    group      "all (other / remaining) units back in service", no unit named, from 60 Control or a unit it confirms:
                ours still dispatched or responding, or asked (grouprelease.py)
     county     its in-service time for the unit (automode._unit_step), or the unit taken off the list: the ruling feed
                listed it before, now lists the call with other units and not this one, and still does CONFIRM_S later
