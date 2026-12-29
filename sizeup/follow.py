@@ -20,7 +20,10 @@ Reads write nothing; a standby's writes raise (Responders' fence).
 With `rig_follow` (#1401) a person is in a rig until they aren't: "Responding with the rig" puts them in it from near
 the call or the district, and a rig they are in that is put on another call takes them along, their answer with it.
 
-A phone is served only as `on_way` away from every firehouse of ours, or as the rig once `in_rig`."""
+A phone is served only as `on_way` away from every firehouse of ours, or as the rig once `in_rig`.
+
+A person tied to a rig (not a chief's car) who answers "to the station" is listed on the way too, in their own car, with
+their own yes on the rig's chosen phone (own_car, own_take). Their places are a dict of their own: never positions()."""
 from __future__ import annotations
 
 import json
@@ -48,6 +51,17 @@ class Stand(NamedTuple):
     phase: str                 # on_way | at_firehouse | left | in_rig
     ask: bool
     direct: bool = False       # answered "with the rig" (#1401), and no place has settled it yet
+
+
+class Own(NamedTuple):
+    """A tied person's chosen phone on the way to the firehouse, shown (or to be) in their own car."""
+    unit: dict
+    incident: int
+    place: dict
+    house: list
+    since: float               # their "to the station"
+    mark: dict | None
+    phase: str                 # on_way | at_firehouse | left
 
 
 def _doc(text: str) -> dict | None:
@@ -97,7 +111,9 @@ class Follow:
         self._runs = rig.Departures()
         self._scene: dict = {}                         # key -> a run of fixes far from the call
         self._clash: dict[str, float] = {}             # unit -> since when two phones in it are too far apart
-        self._picks: tuple | None = None               # (key, {person: pick})
+        self._picks: tuple | None = None               # (key, {person: pick}, {person: to the station})
+        self._own_here: dict = {}                      # (person, device) -> (fix, when): a tied person's own car
+        self._own_runs = rig.Departures()
         self._stay: dict[tuple, tuple] = {}            # key -> (the en route, the first place after it)
         self.following = False                         # `rig_follow` (#1401)
         self.signs = False                             # `rig_signs` (#1482)
@@ -172,11 +188,17 @@ class Follow:
         kept = self._picks
         if kept is None or kept[0] != key:
             best: dict[str, dict] = {}
+            latest: dict[str, dict] = {}           # everybody's newest answer by hand that says they are coming
             if self.responders.answered():
                 for r in self.cad.store.q("SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed')"):
                     for person, row in self.responders.standing(r["id"]).items():
                         b = row["body"]
                         to = b.get("to")
+                        if (b["status"] in ("responding", "arrived") and not b.get("auto")
+                                and (person not in latest or row["acted_at"] > latest[person]["acted_at"])):
+                            latest[person] = {"incident": r["id"], "acted_at": row["acted_at"], "device": row["device"],
+                                              "rig": str((b.get("rig") or {}).get("id") or ""), "place": b.get("place"),
+                                              "status": b["status"], "to": to}
                         if (b["status"] not in ("responding", "arrived")
                                 or not (to == "station" or self.following and to == "scene")
                                 or not b.get("rig") or b.get("auto")):
@@ -185,8 +207,13 @@ class Follow:
                             best[person] = {"incident": r["id"], "acted_at": row["acted_at"], "device": row["device"],
                                             "rig": str(b["rig"]["id"]), "place": b.get("place"), "status": b["status"],
                                             "to": to}
-            kept = self._picks = (key, best)
+            kept = self._picks = (key, best, {p: a for p, a in latest.items() if a["to"] == "station"})
         return kept[1]
+
+    def _stations(self) -> dict[str, dict]:
+        """person -> their answer "to the station", where that is the newest word of them coming."""
+        self.picks()
+        return self._picks[2]
 
     def elsewhere(self, email: str, unit_id: int) -> bool:
         picks = self.picks()
@@ -389,10 +416,157 @@ class Follow:
             f"SELECT 1 AS x FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL AND NOT {assumed('a')}",
             (unit_id,)) is not None
 
+    # -- a tied person on their way, in their own car -------------------------------------------------------------
+
+    def _own_unit(self, person: str) -> dict | None:
+        """The rig this person is tied to; None for a chief's car (chiefcars.py's) and for anybody tied to none."""
+        email = self._email(person)
+        name = self.rigs.unit_of(email) if email else None
+        u = self.rigs._board(self.cad.clock())[0].get(name) if name else None
+        return None if u is None or u["kind"] == "chief" else u
+
+    def _own_mark(self, key) -> dict | None:
+        row = self._one("SELECT doc FROM responder_follow_own WHERE person = ? AND device = ?", key)
+        return _doc(row[0]) if row else None
+
+    def _own_save(self, key, mark: dict) -> None:
+        self._write(("INSERT OR REPLACE INTO responder_follow_own (person, device, doc) VALUES (?, ?, ?)",
+                     (*key, json.dumps(mark))))
+
+    def _own_since(self, person: str, answer: dict) -> float:
+        """When they said "to the station": 45 minutes are from that, not from arriving."""
+        row = None
+        if answer["status"] == "arrived":
+            row = self._one("SELECT acted_at FROM responder_changes WHERE person = ? AND thing = ? AND applied = 1 AND "
+                            "json_extract(body, '$.status') = 'responding' ORDER BY id DESC LIMIT 1",
+                            (person, f"call:{answer['incident']}"))
+        return row[0] if row else answer["acted_at"]
+
+    def _own(self, person: str, device: str) -> Own | None:
+        """Is this phone's person to be shown in their own car, and where are they up to? Reads only."""
+        key, now = (person, device), self.cad.clock()
+        answer = self._stations().get(person)
+        if answer is None or answer["device"] != device or now - answer["acted_at"] > 2 * rig.FOLLOW_PICK_S \
+                or not self.rigs.enabled():
+            return None
+        unit = self._own_unit(person)
+        if (unit is None or self.rigs.phone_of(unit["name"]) != device or answer["rig"] not in ("", str(unit["id"]))
+                or self.cad.lists.role(unit["status"]) == "oos"):
+            return None
+        consent = self._consent(key)
+        if consent is None or consent[0] != "on":
+            return None
+        since = self._own_since(person, answer)
+        if now - since > rig.FOLLOW_ON_WAY_S or self.not_in(person, unit["id"], answer["incident"], since=since):
+            return None
+        place, house = self._house(answer["place"], unit)
+        if house is None:
+            return None
+        mark = self._own_mark(key)
+        if mark and mark.get("since") != since:
+            mark = None
+        if mark and (mark.get("over") or self.rigs._taps().get(person, 0.0) > mark["at"]):
+            return None                            # in the rig: "I'm in the rig" said after the firehouse
+        if self.rigs._counting(unit["name"], self._email(person), device):
+            return None
+        phase = ("left" if mark.get("gone") else "at_firehouse") if mark else \
+            ("at_firehouse" if answer["status"] == "arrived" else "on_way")
+        return Own(unit, answer["incident"], place, house, since, mark, phase)
+
+    def own_car(self, person: str, device: str) -> dict | None:
+        """For `my_rig`: the person is shown (`own_car` on_way or at_firehouse) or has left the firehouse (neither said,
+        and the phone goes on sending: 6.1's rules may yet make it the rig). None: as 6.1 alone."""
+        st = self._own(person, device)
+        if st is None:
+            return None
+        return {"incident_id": str(st.incident), **({} if st.phase == "left" else
+                                                    {"own_car": st.phase, "place": st.place})}
+
+    def own_take(self, person: str, device: str, fix: dict) -> dict | None:
+        """One fix of a tied phone, after 6.1 has had it. Returns own_car()."""
+        key = (person, device)
+        with self._lock:
+            st = self._own(person, device)
+            if st is None:
+                self._own_end(key)
+                return None
+            now = self.cad.clock()
+            try:
+                pos = self.rigs._clean(fix, st.unit["name"], now)
+                not_before = max(st.since, self._consent(key)[1],
+                                 self.rigs._taps().get(rig.SWITCHED, 0.0)) + rig.EARLY_SLACK_S
+                if pos["at"] < not_before:
+                    raise rig.FixRefused("too_old", "taken before this sharing began")
+                self._hold(self._own_here, ("own", *key), key, pos, now)
+            except rig.FixRefused:
+                return self.own_car(person, device)
+            mark = st.mark
+            if mark is None:
+                if self._own_runs.seen(key, key, pos, not_before, [st.house]) is not None:
+                    self._own_save(key, {"since": st.since, "at": now})
+            else:
+                new, away = self._own_runs.step(key, key, pos, not_before, [st.house], mark)
+                if away:
+                    new = {**new, "gone": True}
+                elif rig._metres(pos, [st.house]) <= rig.FOLLOW_AT_M:
+                    new = {k: v for k, v in new.items() if k != "gone"}
+                if new != mark:
+                    self._own_save(key, new)
+            return self.own_car(person, device)
+
+    def _own_end(self, key) -> None:
+        """Not shown now. One who got into the rig stays off the list for that answer, also once the rig's share ends."""
+        self._own_drop(lambda who: who == key)
+        answer, mark = self._stations().get(key[0]), self._own_mark(key)
+        unit = self._own_unit(key[0]) if answer and answer["device"] == key[1] else None
+        if unit is None or self._consent(key) is None:
+            return
+        since = self._own_since(key[0], answer)
+        if mark and mark.get("since") != since:
+            mark = None
+        if mark and mark.get("over"):
+            return
+        if (self.rigs._counting(unit["name"], self._email(key[0]), key[1])
+                or mark and self.rigs._taps().get(key[0], 0.0) > mark["at"]):
+            self._own_save(key, {"since": since, "at": self.cad.clock(), "over": True})
+
+    def _own_drop(self, whose) -> None:
+        with self._mem:
+            for key in [k for k in self._own_here if whose(k)]:
+                del self._own_here[key]
+                self._jump.pop(("own", *key), None)
+        self._own_runs.drop(whose)
+
+    def _own_current(self):
+        """[(key, fix, Own)] of the tied phones whose place is still held."""
+        now = self.cad.clock()
+        with self._mem:
+            held = list(self._own_here.items())
+        out = []
+        for key, value in held:
+            st = self._own(*key) if now - value[0]["at"] <= mapview.POSITION_MAX_AGE_S else None
+            if st is None:
+                with self._mem:
+                    if self._own_here.get(key) is value:
+                        del self._own_here[key]
+                continue
+            out.append((key, value[0], st))
+        return out
+
     # -- what the app asks ----------------------------------------------------------------------------------------
 
+    def _own_asked(self, person: str, device: str) -> bool:
+        """A person tied to a rig is asked on its chosen phone alone."""
+        unit = self._own_unit(person)
+        return unit is not None and self.rigs.phone_of(unit["name"]) == device
+
+    def sharing_is_own_car(self, person: str, device: str) -> bool:
+        """Is this phone's `rig_sharing` about their own car alone (a tied person's chosen phone): the app must not
+        take their no for the rig."""
+        return self._own_asked(person, device)
+
     def sharing_of(self, person: str, device: str) -> str | None:
-        if not self._asked(person):
+        if not (self._asked(person) or self._own_asked(person, device)):
             return None
         consent = self._consent((person, device))
         return "unasked" if consent is None else consent[0]
@@ -403,14 +577,16 @@ class Follow:
             put = ("INSERT OR REPLACE INTO responder_rig_sharing (person, device, sharing, acted_at) "
                    "VALUES (?, ?, ?, ?)")
             if on:
-                if self._asked(person) and (self._consent((person, device)) or ("off",))[0] != "on":
+                if (self._asked(person) or self._own_asked(person, device)) and (self._consent((person, device)) or ("off",))[0] != "on":
                     self._write((put, (person, device, "on", now)))
                     self._cars_changed()
                 return
             self._write((put, (person, device, "off", now)),
                         ("UPDATE responder_rig_sharing SET sharing = 'off', acted_at = ? WHERE person = ?", (now, person)),
                         ("DELETE FROM responder_follow WHERE person = ?", (person,)))
-            self._drop(lambda who: who[0] == person)
+            self._own_drop(lambda who: who[0] == person)
+            if self._own_unit(person) is None:     # (a tied person's no is about their own car, never the rig)
+                self._drop(lambda who: who[0] == person)
             self._cars_changed()
 
     def _cars_changed(self) -> None:
@@ -503,20 +679,7 @@ class Follow:
         if pos["at"] < not_before:
             self.proof(key, st, pos)
             raise rig.FixRefused("too_old", "taken before this sharing began")
-        with self._mem:
-            held = self._here.get(key)
-            if held and 0 <= now - held[1] < rig.MIN_ARRIVAL_S:
-                raise rig.FixRefused("too_often", f"at most one fix every {rig.MIN_ARRIVAL_S:g} s")
-            prior = held[0] if held and now - held[0]["at"] <= mapview.POSITION_MAX_AGE_S else None
-            if prior and pos["at"] <= prior["at"]:
-                raise rig.FixRefused("too_old", "older than the fix already here")
-            if prior and rig._jumped(prior, pos):
-                seen = self._jump.get(key)
-                if seen is None or pos["at"] <= seen["at"] or rig._jumped(seen, pos):
-                    self._jump[key] = pos
-                    raise rig.FixRefused("bad_fix", "too far from the last fix for the time between them")
-            self._jump.pop(key, None)
-            self._here[key] = (pos, now)
+        self._hold(self._here, key, key, pos, now)
         self._advance(key, st, pos, not_before)
         st = self._stand(person, device)
         if st is None:
@@ -527,6 +690,23 @@ class Follow:
             self._save(key, {**st.mark, "asked": now})
         return {"share": st.share, "unit": st.unit["name"], "kept": True, "reason": self._reason(st, key),
                 **({"yes_kept": True} if self._yes_waits(st) else {}), "phase": st.phase, "ask": st.ask or (st.phase == "in_rig" and self._clashing(st.unit["name"]))}
+
+    def _hold(self, places: dict, jump, key, pos: dict, now: float) -> None:
+        """6.1's rules for a phone's next fix; FixRefused, or it is the newest held."""
+        with self._mem:
+            held = places.get(key)
+            if held and 0 <= now - held[1] < rig.MIN_ARRIVAL_S:
+                raise rig.FixRefused("too_often", f"at most one fix every {rig.MIN_ARRIVAL_S:g} s")
+            prior = held[0] if held and now - held[0]["at"] <= mapview.POSITION_MAX_AGE_S else None
+            if prior and pos["at"] <= prior["at"]:
+                raise rig.FixRefused("too_old", "older than the fix already here")
+            if prior and rig._jumped(prior, pos):
+                seen = self._jump.get(jump)
+                if seen is None or pos["at"] <= seen["at"] or rig._jumped(seen, pos):
+                    self._jump[jump] = pos
+                    raise rig.FixRefused("bad_fix", "too far from the last fix for the time between them")
+            self._jump.pop(jump, None)
+            places[key] = (pos, now)
 
     # -- the signs (#1482) ----------------------------------------------------------------------------------------
 
@@ -754,14 +934,21 @@ class Follow:
         return r["name"] if r else "app"
 
     def my_tied_rig(self, person: str, device: str) -> dict | None:
-        """For the answer's response: a tied person's rig, so the app shares at once (`rig_signs`)."""
+        """For the answer's response: a tied person's rig, so the app shares at once (`rig_signs`, or their own car on
+        the way)."""
         tie = self._tie(person)
         pick = self.tied_station(tie[0]) if tie else None
         if not pick or pick["person"] != person or pick["device"] != device:
+            pick = None
+        own = self.own_car(person, device) if tie else None
+        if pick is None and own is None:
             return None
-        return {"unit_id": str(pick["unit_id"]), "name": tie[0], "share": True, "this_phone": True,
-                "reason": "on_call", "incident_id": str(pick["incident"]),
-                **self.tied_state(tie[0], self._email(person), device)}
+        unit = self._own_unit(person) if own else None
+        return {"unit_id": str(unit["id"] if unit else pick["unit_id"]), "name": tie[0], "share": True,
+                "this_phone": True, "reason": "on_call",
+                **({"sharing_own_car": True} if self._own_asked(person, device) else {}),
+                **(self.tied_state(tie[0], self._email(person), device) if pick else {}),
+                **(own or {"incident_id": str(pick["incident"])})}
 
     def _advance(self, key, st: Stand, pos: dict, not_before: float) -> None:
         """What this fix settles."""
@@ -1258,11 +1445,11 @@ class Follow:
 
     def people(self) -> list[dict]:
         """Who is on the way (with where, away from every firehouse of ours) or at one (never where)."""
-        if not self._here or not self.cad.may_write():     # (no place held: nothing read; a console's map asks often)
+        if not (self._here or self._own_here) or not self.cad.may_write():     # (no place held: nothing read; a console's map asks often)
             return []
         now, known, out = self.cad.clock(), self.responders.people.active(), []
         ours = [f["ll"] for f in self.cad.firehouses]
-        for key, pos, st in self._current():
+        for key, pos, st in [*self._current(), *self._own_current()]:
             if st.phase not in ("on_way", "at_firehouse") or key[0] not in known:
                 continue
             shown = st.phase == "on_way" and rig._metres(pos, ours) > rig.FOLLOW_AT_M
@@ -1285,6 +1472,7 @@ class Follow:
         for key in [k for k in list(self._moving) if whose(k)]:
             self._moving.pop(key, None)
         self._runs.drop(whose)
+        self._own_drop(whose)
 
     def _sharing_still(self, key) -> bool:
         """Does this phone still share, picked or tied?"""
@@ -1301,6 +1489,7 @@ class Follow:
             self._drop(lambda who: who[1] == device)
             if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ?", (device,)):
                 self._write(("DELETE FROM responder_rig_sharing WHERE device = ?", (device,)),
+                            ("DELETE FROM responder_follow_own WHERE device = ?", (device,)),
                             ("DELETE FROM responder_follow WHERE device = ?", (device,)))
                 self._cars_changed()
 
@@ -1314,6 +1503,7 @@ class Follow:
                     self.step_status(*found)
         self.follow_rigs()
         self._current()
+        self._own_current()
         with self._lock:                               # no coordinates are kept past the share they came from
             for key in list(self._stay):
                 if not self._sharing_still(key):
@@ -1321,6 +1511,12 @@ class Follow:
         if not self.responders.mdb.may_write():
             return
         with self._lock:
+            for person, device, doc in self.responders._rows("SELECT person, device, doc FROM responder_follow_own"):
+                mark = _doc(doc)
+                if not mark or self.cad.clock() - mark["since"] > 2 * rig.FOLLOW_PICK_S:
+                    self._write(("DELETE FROM responder_follow_own WHERE person = ? AND device = ?", (person, device)))
+                elif self._own(person, device) is None:
+                    self._own_end((person, device))
             for person, device in self.responders._rows("SELECT person, device FROM responder_follow"):
                 if self._stand(person, device) is None:
                     self._end((person, device))

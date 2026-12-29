@@ -30,7 +30,8 @@ properties:
     enum: [unasked, "on", "off"]
     description: >
       Whether this phone shares its location while its person is responding to a rig they picked (#1380). Left out for
-      a person who is not asked which rig or is tied to one, and without the `response_location` feature. With
+      a person who is not asked which rig, and without the `response_location` feature. A person tied to a unit is given
+      it on the unit's chosen phone only, to be shown on their way in their own car (section 6.2). With
       `chief_cars`, also there for a person tied to a chief's car, whose answers need it (section 10.3). unasked: ask once, up
       front, on the Calls screen when no call of ours is open, before any pick. Read an unknown value as off.
   dispatching:

@@ -75,11 +75,18 @@ def my_rig(reads, principal) -> dict | None:
     if on and chosen and chosen[0].car_tie(chosen[1]) and chosen[0].sharing_of(chosen[1], principal.device) != "on":
         on, reason = False, "off"                  # a chief's car: only with their yes on this phone
     more = chosen[0].tied_state(code, principal.email, principal.device) if chosen else {}    # (#1482)
+    own = chosen[0].own_car(chosen[1], principal.device) if chosen else None     # (on the way in their own car)
+    if own:
+        on, reason = True, reason if on else "on_call"
     if chosen and chosen[0].following:             # (#1401: a tie is told its call and asked as a pick is)
         if call := rigs.on_call(code):
             more["incident_id"] = call
         if on and phone == principal.device and chosen[0].tied_asks(code):
             more["ask"] = True
+    if own:
+        more = {**more, **own, "incident_id": more.get("incident_id", own["incident_id"])}
+    if chosen and chosen[0].sharing_is_own_car(chosen[1], principal.device):
+        more["sharing_own_car"] = True
     return {"unit_id": unit["id"], "name": code, "share": on,
             "this_phone": None if not phone else phone == principal.device, "reason": reason, **more}
 
@@ -142,10 +149,13 @@ def put_position(ctx, reads, rigs):
             return _handover()
         kept = False
     share = rigs.sharing(unit)
-    status, out = _result(reads, unit, share.on, kept, share.reason)
+    own = chosen[0].own_take(chosen[1], device, fix) if chosen else None
+    status, out = _result(reads, unit, share.on or own is not None, kept, share.reason if share.on or own is None
+                          else "on_call")
     asked = share.on and chosen is not None and chosen[0].following and chosen[0].tied_asks(unit)
     state = chosen[0].tied_state(unit, email, device) if chosen else {}
-    return status, {**out, **_on_call(reads, rigs, email, unit), **({"ask": True} if asked else {}), **state}
+    return status, {**out, **_on_call(reads, rigs, email, unit), **({"ask": True} if asked else {}), **state,
+                    **({"own_car": own["own_car"]} if own and "own_car" in own else {})}
 
 
 @_handler
