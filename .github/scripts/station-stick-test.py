@@ -186,6 +186,20 @@ class Machine:
             raise SystemExit(f"{self.name}: {command!r} exit {code}:\n{out}")
         return out
 
+    def check(self, command: str, timeout: float = 90) -> None:
+        """A command that must succeed. When it doesn't, it is noted and the test goes on: a round here takes long."""
+        try:
+            self.run(command, timeout)
+        except SystemExit as e:
+            wrong(str(e))
+
+    def soon(self, command: str, timeout: float) -> None:
+        """until(), noted the same way."""
+        try:
+            self.until(command, timeout)
+        except SystemExit as e:
+            wrong(str(e))
+
     def shell(self, timeout: float = 600, after: int = 0) -> None:
         """Wait for the installed system's serial root shell (a getty that logs in by itself)."""
         self.wait_serial(r"\(automatic login\)", timeout, after)
@@ -223,6 +237,14 @@ class Machine:
         if self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
+
+
+WRONG: list[str] = []
+
+
+def wrong(what: str) -> None:
+    log(f"WRONG: {what}")
+    WRONG.append(what)
 
 
 def refused(port: int) -> bool:
@@ -324,12 +346,13 @@ def assert_system(m: Machine) -> None:
     """The settings machine.nix promises, on the running station."""
     cmdline = m.run("cat /proc/cmdline")
     for word in ("usbcore.autosuspend=-1", "fsck.repair=yes", "usbcore.usbfs_memory_mb=0"):
-        assert word in cmdline, cmdline
+        if word not in cmdline:
+            wrong(f"no {word}: {cmdline}")
     for t in ("sleep", "suspend", "hibernate"):
-        m.run(f"! systemctl start {t}.target")
-    m.run("! systemctl cat sshd.service && ! command -v sshd")
-    m.run("test \"$(cat /sys/module/usbcore/parameters/usbfs_memory_mb)\" = 0")
-    m.run("! lsmod | grep -q dvb_usb_rtl28xxu")
+        m.check(f"! systemctl start {t}.target")
+    m.check("! systemctl cat sshd.service && ! systemctl cat sshd.socket && ! pgrep -x sshd")
+    m.check("test \"$(cat /sys/module/usbcore/parameters/usbfs_memory_mb)\" = 0")
+    m.check("! lsmod | grep -q dvb_usb_rtl28xxu")
 
 
 def assert_ports(m: Machine) -> None:
@@ -341,8 +364,10 @@ def assert_ports(m: Machine) -> None:
         addr, _, port = local.rpartition(":")
         loopback = addr.startswith(("127.", "[::1]")) or addr.endswith("%lo")
         dhcp = proto == "udp" and port in ("68", "546")
-        assert loopback or dhcp, f"listening beyond localhost: {line}"
-    assert refused(SSH_FWD) and refused(WEB_FWD), "a port answers from the network"
+        if not (loopback or dhcp):
+            wrong(f"listening beyond localhost: {line}")
+    if not (refused(SSH_FWD) and refused(WEB_FWD)):
+        wrong("a port answers from the network")
 
 
 NETCHECK = "python3 -I $(dirname $(systemctl show -p ExecStart sizeup-screen.service | grep -oE '/nix/store/[^ ;]*screen.py' | head -n 1))/netcheck.py"
@@ -352,18 +377,20 @@ FIXED = "/etc/systemd/network/10-sizeup-fixed.network"
 
 def network_settings(m: Machine) -> None:
     """What a person can set on the screen: kept when it works, put back when it doesn't."""
-    m.run(f"{NETCHECK} fixed 10.0.2.15/24 10.0.2.2 10.0.2.3", timeout=600)
-    m.run(f"grep -q 10.0.2.15/24 {FIXED}")
-    m.until(OUTSIDE, 120)
+    m.check(f"{NETCHECK} fixed 10.0.2.15/24 10.0.2.2 10.0.2.3", timeout=600)
+    m.check(f"grep -q 10.0.2.15/24 {FIXED}")
+    m.soon(OUTSIDE, 120)
     out = m.run(f"{NETCHECK} fixed 192.0.2.5/24 192.0.2.1 192.0.2.1", timeout=900, check=False)
-    assert "put back" in out, out
-    m.run(f"grep -q 10.0.2.15/24 {FIXED} && test ! -e /var/lib/sizeup-net/trial.json")
-    m.until(OUTSIDE, 120)
+    if "put back" not in out:
+        wrong(out)
+    m.check(f"grep -q 10.0.2.15/24 {FIXED} && test ! -e /var/lib/sizeup-net/trial.json")
+    m.soon(OUTSIDE, 120)
     out = m.run(f"{NETCHECK} time 192.0.2.1", timeout=120, check=False)
-    assert "nothing changed" in out, out
-    m.run(f"{NETCHECK} auto")
-    m.run(f"test ! -e {FIXED}")
-    m.until(OUTSIDE, 120)
+    if "nothing changed" not in out:
+        wrong(out)
+    m.check(f"{NETCHECK} auto")
+    m.check(f"test ! -e {FIXED}")
+    m.soon(OUTSIDE, 120)
 
 
 def enter_password_and_keys(m: Machine) -> None:
@@ -402,24 +429,24 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.until(HEALTH, 300)
         print(m.run("systemd-analyze", check=False))
         assert_system(m)
-        m.run(SHADOW_LOCKED)
-        m.run("test ! -e /etc/sizeup/station.env")
-        m.until(f"grep -q 'No network: check the cable' {SCREEN}", 60)
-        m.until(f"grep -q \"enter the station's keys\" {SCREEN}", 60)
+        m.check(SHADOW_LOCKED)
+        m.check("test ! -e /etc/sizeup/station.env")
+        m.soon(f"grep -q 'No network: check the cable' {SCREEN}", 60)
+        m.soon(f"grep -q \"enter the station's keys\" {SCREEN}", 60)
         m.shot("no-network")
         m.link(True)
-        m.until(OUTSIDE, 180)
-        m.until(f"! grep -q 'No network' {SCREEN}", 180)
+        m.soon(OUTSIDE, 180)
+        m.soon(f"! grep -q 'No network' {SCREEN}", 180)
         assert_ports(m)
 
         enter_password_and_keys(m)
-        m.until(f"grep -qx 'SIZEUP_STATION_TOKEN={TOKEN}' /etc/sizeup/station.env", 120)
-        m.run("grep -q '^station:\\$' /etc/shadow")
+        m.soon(f"grep -qx 'SIZEUP_STATION_TOKEN={TOKEN}' /etc/sizeup/station.env", 120)
+        m.check("grep -q '^station:\\$' /etc/shadow")
         m.on_screen("Press Enter to go on")
         m.shot("keys-entered")
-        m.run(f"! grep -qaE '{SECRETS}' /dev/vcs1")
+        m.check(f"! grep -qaE '{SECRETS}' /dev/vcs1")
         m.type("\n")
-        m.until(f"grep -q 'This station is set up' {SCREEN}", 120)
+        m.soon(f"grep -q 'This station is set up' {SCREEN}", 120)
         m.shot("set-up")
         # network settings: the computer's password first (su asks for it), then the questions, all on the screen
         m.type("n\n")
@@ -430,42 +457,43 @@ def full(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
         m.shot("network-menu")
         m.type("\n")
         m.on_screen("This station is set up", 60)
-        m.run(f"grep -qi 'Card 52:54:00' {SCREEN}")
-        m.run(f"! grep -qE '{SECRETS}' {SCREEN}")
-        m.run(f"! journalctl -b --no-pager | grep -E '{SECRETS}'", timeout=180)
+        m.check(f"grep -qi 'Card 52:54:00' {SCREEN}")
+        m.check(f"! grep -qE '{SECRETS}' {SCREEN}")
+        m.check(f"! journalctl -b --no-pager | grep -E '{SECRETS}'", timeout=180)
         network_settings(m)
 
         # it started well: the system is marked good, and stays the one that is started
-        m.until("systemctl is-active boot-complete.target", 60)
+        m.soon("systemctl is-active boot-complete.target", 60)
         print(m.run("ls /boot/loader/entries"))
-        m.run("! ls /boot/loader/entries | grep -F +")
-        m.run("echo '# mine' >> /etc/sizeup/config.toml && sync")
+        m.check("! ls /boot/loader/entries | grep -F +")
+        m.check("echo '# mine' >> /etc/sizeup/config.toml && sync")
 
         m.reboot()
-        m.until(HEALTH, 300)
-        m.run("grep -qx '# mine' /etc/sizeup/config.toml")
+        m.soon(HEALTH, 300)
+        m.check("grep -qx '# mine' /etc/sizeup/config.toml")
 
         # the network goes and comes back on a running station
         m.link(False)
-        m.until(f"grep -q 'No network' {SCREEN}", 120)
-        m.run(HEALTH)
+        m.soon(f"grep -q 'No network' {SCREEN}", 120)
+        m.check(HEALTH)
         m.link(True)
-        m.until(OUTSIDE, 180)
-        m.until(f"grep -q 'This station is set up' {SCREEN}", 120)
+        m.soon(OUTSIDE, 180)
+        m.soon(f"grep -q 'This station is set up' {SCREEN}", 120)
         m.power_off()
     finally:
         m.close()
 
     m = boot("after-power-cut")
     try:
-        m.until(HEALTH, 300)
-        m.until(f"grep -q 'This station is set up' {SCREEN}", 120)
-        m.run(f"grep -qx '# mine' /etc/sizeup/config.toml && grep -qx 'SIZEUP_STATION_TOKEN={TOKEN}' /etc/sizeup/station.env")
+        m.soon(HEALTH, 300)
+        m.soon(f"grep -q 'This station is set up' {SCREEN}", 120)
+        m.check(f"grep -qx '# mine' /etc/sizeup/config.toml && grep -qx 'SIZEUP_STATION_TOKEN={TOKEN}' /etc/sizeup/station.env")
         assert_ports(m)
         print(m.run("sizeup-station status", timeout=180, check=False))
         print(m.run("sizeup-station doctor", timeout=180, check=False))
         print(m.run("df -h / /boot; free -m", check=False))
-        assert not m.run("systemctl --failed --no-legend --plain"), "a service failed"
+        if failed := m.run("systemctl --failed --no-legend --plain"):
+            wrong(f"a service failed: {failed}")
     finally:
         m.close()
 
@@ -509,6 +537,9 @@ def main() -> int:
     assert head_sum(other) == untouched, "the other disk was changed"
     (shipped if a.shipped else full)(a, disks)
     assert head_sum(other) == untouched, "the other disk was changed"
+    if WRONG:
+        print("\n".join(["", f"{len(WRONG)} wrong:", *WRONG]))
+        return 1
     log("passed")
     return 0
 
