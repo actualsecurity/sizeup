@@ -592,6 +592,7 @@ class PageLocator:
 
     def _addresses(self, tokens: list[str]) -> list[tuple[int, int, str, list[str], bool]]:
         """Every "number + street" said: (start, end, house number, street words, typed)."""
+        from sizeup.dispatch import direction_belongs
         out = []
         for k in range(len(tokens)):
             num = self._house_number(tokens, k)
@@ -607,7 +608,10 @@ class PageLocator:
                 j += 1
                 if w in TYPE_ABBRS and len(words) > 1:
                     if w not in WAY_TYPES and j < len(tokens) and tokens[j] in DIRECTION_WORDS \
-                            and (j + 1 >= len(tokens) or tokens[j + 1] == BOUNDARY or tokens[j + 1] in AFTER_DIRECTION):
+                            and (j + 1 >= len(tokens) or tokens[j + 1] == BOUNDARY or tokens[j + 1] in AFTER_DIRECTION
+                                 or len(tokens[j]) > 1 and direction_belongs(
+                                     " ".join(words), tokens[j], _said_after(tokens, j + 1),
+                                     " ".join(t for t in tokens if t != BOUNDARY))):
                         words.append(tokens[j])                   # "Sample St North": part of the name
                     break
             typed = len(words) > 1 and (words[-1] in TYPE_ABBRS
@@ -1088,6 +1092,16 @@ class PageLocator:
 # a road's direction after its type is the way of travel; and what may follow a direction that ends a street's name
 WAY_TYPES = frozenset({"hwy", "pkwy", "expy", "way", "pike", "tpke"})
 AFTER_DIRECTION = frozenset("apartment apt unit suite floor fl cross between corner off near for time".split())
+
+
+def _said_after(tokens: list[str], i: int) -> str:
+    """The words from tokens[i] up to the next stop, a space in front (dispatch.direction_belongs)."""
+    out = []
+    for t in tokens[i:i + 6]:
+        if t == BOUNDARY:
+            break
+        out.append(t)
+    return "".join(f" {t}" for t in out)
 
 
 def _said_directions(words: list[str]) -> set[str]:

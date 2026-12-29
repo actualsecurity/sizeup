@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from sizeup.geo.normalize import STREET_TYPES
+from sizeup.geo.normalize import STREET_TYPES, street_key
 from sizeup.geo import houserange
 
 # (display type, category, phrases). First match wins, so specific before generic.
@@ -929,11 +929,69 @@ def _said_before(text: str, at: int, quals: list[tuple[str, str]]) -> str:
     return dict(quals).get(m.group(1), "") if m else ""
 
 
+# "2 patients in cir", "1 male trapped in the mews": people in a place, never a house number and its street
+# (no word of a name between "in" and the type: "... inside sample terrace" stays as it was read)
+_PEOPLE_IN = re.compile(rf"(?:patients?|males?|females?|victims?|persons?|people)\b(?:\s+[a-z]+)*?\s+(?:in|inside)\s+"
+                        rf"(?:the\s+)?{SUFFIX}$")
+
+
+# -- a direction after the street, with ordinary words after it -------------------------------------------------------------
+
+# _POST takes it where the words stop or go on as a page does. With other words after it ("... north in rye brook",
+# "... north reporting smoke") it may be the name's or say where at the place: the town's street list decides
+_HEADING = "north|south|east|west"
+_DIRECTED = re.compile(rf"\b\d[a-z0-9-]*\s+((?:[a-z]+\s+){{1,5}}?)({_HEADING})(?= )")
+# never a name's end: "north side of", "north end", "north corner", "north bound", a part of the place
+_PART_AFTER = re.compile(r" (?:side|of|end|corner|bound|wing|entrance|exit|door|building|bldg|tower|lot|parking|section|"
+                         rf"part|face|basement|stair\w*|garage|rear|front|{_HEADING})\b")
+# ... nor before another street's name ("12 sample road south main street"): words that aren't such a name's first
+_STREET_AFTER = re.compile(rf" (?!(?:in|and|at|with|on|for|to|from|there|reporting|report|reports|caller|a|an|the)\b)"
+                           rf"(?:[a-z]+ ){{0,2}}?(?:{SUFFIX})\b")
+_town_streets: dict = {}                            # town as _norm writes it -> {street_key}
+OUR_TOWNS = ("port chester", "rye brook", "rye")
+
+
+def set_town_streets(by_town: dict) -> None:
+    """Each town's street names (the gazetteer's streets_by_town())."""
+    global _town_streets
+    _town_streets = {_norm(town): frozenset(map(street_key, names)) for town, names in by_town.items()}
+
+
+def direction_belongs(street: str, direction: str, after: str, page: str) -> bool:
+    """Whether `direction` ends the name of `street` although `after` (the page's words from the space behind it) go on
+    with something else: never before a part of a place, another street or a town that opens with it; else only where
+    the town's list (the town the page says it is "in", else ours) has that street with it. A street the list has not
+    (misheard, or no list loaded) is read without it, as before."""
+    # (a stop, or words parse() blanked: as _POST reads it)
+    if not re.match(r" [a-z0-9]", after) or _PART_AFTER.match(after) or _STREET_AFTER.match(after):
+        return False
+    said = direction + after
+    if any(re.match(rf"{re.escape(town)}\b", said) for town in _other_towns()
+           if town.split()[0] == direction):                             # "... north white plains"
+        return False
+    named = [t for t in _town_streets
+             if re.search(rf"\bin (?:the (?:town|village|city) of )?{re.escape(t)}\b", page)]
+    listed = set().union(*(_town_streets.get(t, ()) for t in named or OUR_TOWNS))
+    return street_key(f"{street} {direction}") in listed
+
+
+def _directions_kept(t: str) -> str:
+    """t with a comma for the space behind each such direction that is the street's (so ADDRESS takes it)."""
+    for m in _DIRECTED.finditer(t):
+        name = _clean_street(" ".join(m.group(1).split()))
+        if name and re.fullmatch(SUFFIX, name.split()[-1]) and len(name.split()) > 1 \
+                and direction_belongs(name, m.group(2), t[m.end():], t):
+            t = t[:m.end()] + "," + t[m.end() + 1:]
+    return t
+
+
 # "... Landing" is read only where the words have no address of another suffix, and never after 16 or 34 (the county
 # airport's runway). A name with no type ("40 Broadway") comes after every other address said
 def _addresses_in(t: str) -> list:
+    t = _directions_kept(t)
     found = [m for m in ADDRESS.finditer(t)
-             if not (m.group(2).endswith("landing") and m.group(1) in ("16", "34"))]
+             if not (m.group(2).endswith("landing") and m.group(1) in ("16", "34"))
+             and not _PEOPLE_IN.match(m.group(2))]
     found = [m for m in found if not m.group(2).endswith("landing")] or found
     return sorted(found, key=lambda m: re.fullmatch(_UNTYPED, m.group(2)) is not None)
 

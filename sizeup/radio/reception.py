@@ -1453,7 +1453,10 @@ class Tests:
         were before the test. (A kill or a power cut: recover() at the next start.)"""
         self._stop.set()
         t = self.active
+        why = "sizeup stopped during the test (an update or a restart)"
         if t is not None:
+            # how it ends, said first: a tick() or _begin() that sees the cancel before we have the lock ends it as this too
+            t.setdefault("ending", ["interrupted", why])
             t.setdefault("cancel", "sizeup stopped")
             p = self._sweep_proc
             if p is not None:
@@ -1464,7 +1467,7 @@ class Tests:
         try:
             with self._lock:
                 if self.active is not None:
-                    self._finish("interrupted", "sizeup stopped during the test (an update or a restart)")
+                    self._finish("interrupted", why)
         except Exception as e:  # noqa: BLE001 - the marker stays: recover() at the next start
             self.log(f"reception test: not ended at the stop: {errkind(e)}")
         for rt in self.probes.values():
