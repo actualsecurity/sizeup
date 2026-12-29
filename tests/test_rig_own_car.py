@@ -514,4 +514,4 @@ def test_not_coming_to_a_newer_call_does_not_bring_the_older_answer_back(hub):
     hub.clock.t += 30
     hub.say(new, PD, to=None, status="not_coming")
     hub.fix(PD)
-    assert hub.shown() == [] and hub.f.tied_station(E60) is None
+    assert hub.shown() == [] and "own_car" not in hub.snap(PD)["my_rig"]      # (the rig's own sharing is as it was)
