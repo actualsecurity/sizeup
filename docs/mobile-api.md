@@ -3342,8 +3342,9 @@ a firehouse, and stands there for its 30 minutes after leaving, so it mans the r
 **Location counts as a tap does (#1602).** An automatic duty, from the moment it begins, mans what a duty tapped at that
 firehouse would. So does a phone at a firehouse beside a duty by hand that says **no firehouse**: the list keeps what the
 person said, and here they are at the firehouse (for `crew`, the only rig on their list there, and a station answer), by
-the same times as an automatic duty (5 minutes there, 30 after leaving, the call hold, the limit after silence), provided
-the stay began after their last tap. A duty by hand that names a firehouse stands as said. A duty by location silent for
+the same times as an automatic duty (5 minutes there, 30 after leaving, the call hold, the limit after silence). When
+they tapped plays no part: a new tap that still says no firehouse keeps it, and one that names a firehouse, or "off", ends
+it. A duty by hand that names a firehouse stands as said. A duty by location silent for
 longer than `DUTY_COUNTS_S` counts as no duty here, though it may still be listed: they are then like anyone in the area.
 
 **A chief's own car is `manned` whenever its chief is in the area** (10.4), on duty or not, and also while they are on
@@ -3370,8 +3371,8 @@ coming" never takes the place of an answer to another call):
 - **`coming` ends with nobody there** when they cancel ("not coming", withdrawn) or change to "to the scene", when the
   call closes, or when the answer itself runs out, as answers do (2 h after the later of the tap and the ETA). Then
   the rig is back to what duty says. "Not in the rig" (6.1 or 6.2) cancels the pick, and whoever said it does not
-  count for that unit in any way until their next answer or change of duty (an automatic one's too; an answer an
-  automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
+  count for that unit in any way until their next answer or change of duty (an automatic one's too, but not its taking
+  over from a duty by hand that ran out, which no person did; an answer an automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
   they said. A station answer is left out a day after the tap; "to the scene" stands as long as the call is open.
   Location that stops arriving ends nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or

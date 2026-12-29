@@ -651,14 +651,99 @@ def test_on_by_hand_at_no_firehouse_then_at_one_counts_there(hub):
     assert hub.units(ben)["E61"]["manning"].get("crew") is None
 
 
-def test_saying_no_firehouse_while_at_one_is_their_word(hub):
+def by_hand(hub, who, **said):
+    hub.r.set_duty(who.id, who.phone, {"on": True, **said, "seq": hub.next(), "age_s": 0})
+
+
+def state_of(hub, who):
+    return hub.units(who)["E60"]["manning"]
+
+
+def counted_at_hq(hub, who):
+    """Manning E60 from HQ: the only rig on their list kept there counts its crew of one for E61."""
+    got = state_of(hub, who)
+    return got["state"] == "manned" and hub.r.counted_duty()[0][who.id] == hub.house
+
+
+@pytest.mark.parametrize("tap", [
+    {"until": 9},                          # a new end, sent without a place
+    {"place": None},                       # "Not at a firehouse", as sent while the app was still finding them
+])
+def test_a_new_tap_that_still_says_no_firehouse_keeps_the_one_they_are_at(hub, tap):
     ava, = drivers(hub, Ava="E60")
-    arrives(hub, ava, ago=3600)
-    hub.clock.t += 1
-    hub.r.set_duty(ava.id, ava.phone, {"on": True, "place": None, "seq": hub.next(), "age_s": 0})
+    by_hand(hub, ava, place=None)
+    arrives(hub, ava)
     later(hub, R.ARRIVE_S)
-    assert hub.r.duty(ava.id, ava.phone)["mine"]["place"] is None
-    assert hub.r.counted_duty()[0][ava.id] is None
+    assert counted_at_hq(hub, ava)
+    if "until" in tap:
+        tap = {"until": hub.clock() + 3600}
+    by_hand(hub, ava, **tap)
+    later(hub, 2)
+    assert counted_at_hq(hub, ava)
+    assert hub.r.duty(ava.id, ava.phone)["mine"]["place"] is None        # the list says what they said
+
+
+@pytest.mark.parametrize("ago", [0, 3600])
+def test_a_tap_after_the_stay_began_counts_there_too(hub, ago):
+    """Within the five minutes, or long after arriving."""
+    ava, = drivers(hub, Ava="E60")
+    arrives(hub, ava, ago=ago)
+    hub.clock.t += 60
+    by_hand(hub, ava, place=None)
+    later(hub, 1)
+    assert hub.r.counted_duty()[0][ava.id] == (hub.house if ago else None)
+    later(hub, R.ARRIVE_S)
+    assert counted_at_hq(hub, ava)
+
+
+@pytest.mark.parametrize("said", ["another firehouse", "off"])
+def test_a_tap_that_names_a_firehouse_or_says_off_ends_it(hub, said):
+    ava, = drivers(hub, Ava="E60")
+    by_hand(hub, ava, place=None)
+    arrives(hub, ava)
+    later(hub, R.ARRIVE_S)
+    if said == "off":
+        hub.duty(ava, on=False)
+    else:
+        by_hand(hub, ava, place=other_house(hub))
+    later(hub, 2)
+    assert hub.r.counted_duty()[0].get(ava.id) != hub.house
+    assert not hub.r._read()[0]["beside"]
+
+
+def test_the_takeover_of_a_run_out_duty_does_not_lift_not_in_the_rig(hub):
+    ava, = drivers(hub, Ava="E60")
+    by_hand(hub, ava, place=hub.house, until=hub.clock() + 900)
+    arrives(hub, ava)
+    hub.clock.t += 60
+    hub.kept.not_in(ava.id, "E60")
+    later(hub, 2)
+    off_it = hub.units(ava)["E60"].get("manning")
+    later(hub, 900)
+    assert hub.r.duty(ava.id, ava.phone)["mine"]["auto"]
+    assert hub.units(ava)["E60"].get("manning") == off_it and (off_it or {}).get("state") != "manned"
+    # ... and their leaving and coming back is a change of duty, as ever
+    hub.r.report_area(ava.id, ava.phone, {"inside": True, "at": "", "for_s": 0, "seq": hub.next(), "age_s": 0})
+    later(hub, 60)
+    arrives(hub, ava)
+    later(hub, 2)
+    assert state_of(hub, ava)["state"] == "manned"
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_a_report_that_only_confirms_does_not_rebuild_the_website_answer(hub, hand):
+    ava, = drivers(hub, Ava="E60")
+    if hand:
+        by_hand(hub, ava, place=None)
+    arrives(hub, ava)
+    later(hub, R.ARRIVE_S)
+    hub.clock.t += 5 - hub.clock.t % 5                  # (the answer is made again every 5 s whatever happens)
+    hub.turn()                                          # ... 2 s on, and 2 more at the next
+    before, version = hub.service.console(), hub.r.version()
+    arrives(hub, ava, ago=hub.clock() - hub.r._read()[0]["people"][ava.id]["house_since"])
+    hub.r.reconcile()
+    hub.turn()
+    assert hub.r.version() == version and hub.service.console() is before
 
 
 def test_a_silent_phone_stops_counting_and_a_duty_by_hand_does_not(hub, monkeypatch):

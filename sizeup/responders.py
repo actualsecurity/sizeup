@@ -560,6 +560,11 @@ def _digest(value: dict) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _but_times(records: dict) -> dict:
+    """Automatic records without what a confirming report alone moves."""
+    return {p: {k: v for k, v in r.items() if k not in ("there", "until")} for p, r in records.items()}
+
+
 class Responders:
     def __init__(self, mdb, people, calls, blob: AreaBlob | None = None, clock: Callable[[], float] = time.time,
                  places: Callable[[], list[dict]] = list, rigs: CadRigs | None = None,
@@ -578,6 +583,7 @@ class Responders:
         self.district, self.department = district, department
         self._circles: tuple[list | None, list[dict]] = (None, [])     # (made from, the area circles)
         self._moves = 0                 # moves when automatic duty does (it has no row for version() to see)
+        self._area_moves = 0            # ... and when who is in the area does
         self._cache_lock = threading.Lock()                            # the copy only: never held over a store call
         # writers of the object take turns, or reports arriving together lose the compare-and-swap. Only writers take
         # it: no read, sign-out or settle() waits here.
@@ -1258,7 +1264,7 @@ class Responders:
             return None
         consent, hand = self._sharing(person), self._hand(person)
         if not consent or consent["sharing"] != "on" or consent["gen"] != record["gen"] \
-                or (hand["id"] if hand else 0) != record["hand"]:
+                or kind == "auto" and (hand["id"] if hand else 0) != record["hand"]:
             return None
         return record
 
@@ -1424,7 +1430,7 @@ class Responders:
             except Exception as e:  # noqa: BLE001
                 raise Unavailable(f"the area could not be written ({type(e).__name__})") from None
             self._keep(new, tag)
-            return (new["auto"], new["beside"]) != (old["auto"], old["beside"])
+            return any(_but_times(new[k]) != _but_times(old[k]) for k in ("auto", "beside"))
         raise Unavailable("the area is being written elsewhere: try again")
 
     def _sharing(self, person: str) -> dict | None:
@@ -1590,8 +1596,7 @@ class Responders:
 
     def area_stamp(self) -> tuple:
         """Moves when who is listed as in the area may have (an expiry apart, which is by time alone)."""
-        kept = self._cache
-        return (None if kept is None else kept[0]["n"],
+        return (self._area_moves,
                 tuple(self._rows("SELECT person, sharing, device, gen FROM responder_sharing")))
 
     def in_area_off_duty(self) -> list[dict]:
@@ -1633,11 +1638,13 @@ class Responders:
                          if (v := self._value(self._sharing(p), e)) and v["inside"])
 
     def _area_changed(self, before: frozenset | None) -> None:
-        if self.on_area is not None and (before is None or self._listed() != before):
-            try:
-                self.on_area()
-            except Exception:  # noqa: BLE001
-                pass
+        if before is None or self._listed() != before:
+            self._area_moves += 1
+            if self.on_area is not None:
+                try:
+                    self.on_area()
+                except Exception:  # noqa: BLE001
+                    pass
 
     # -- automatic duty (#1275, docs/mobile-api.md section 10.3) --------------------------------------------------
 
@@ -1674,7 +1681,7 @@ class Responders:
         kind = "beside" if running else "auto"
         record = kept[kind]
         if record and not (consent and consent["sharing"] == "on" and consent["gen"] == record["gen"]
-                           and hand_id == record["hand"] and record["until"] > now):
+                           and (running or hand_id == record["hand"]) and record["until"] > now):
             record = None
         value = self._value(consent, state["people"].get(person))
         house = value.get("house") if value else None
@@ -1684,7 +1691,8 @@ class Responders:
             if house else None
         # a stay counts if it began after their last statement; one "on" that has run out holds nothing back
         ran_out = bool(said and said["on"] and not running)
-        after = -math.inf if hand is None or ran_out else hand["acted_at"]
+        # (beside a duty that says no firehouse, when they tapped says nothing)
+        after = -math.inf if hand is None or ran_out or running else hand["acted_at"]
         fresh = bool(place) and there + DUTY_SHOWN_S > now
         # (at the firehouse when their own duty ran out: no five minutes to wait)
         arrived = fresh and since > after and (now - since >= ARRIVE_S or ran_out and since <= said["until"])
@@ -1712,6 +1720,8 @@ class Responders:
         elif arrived:
             record = {"gen": consent["gen"], "hand": hand_id, "since": since, "arrived": since, "place": place,
                       "left": None, "there": there, "until": there + DUTY_SHOWN_S, "changed": now}
+            if ran_out and since <= said["until"]:     # taken over: no person did anything ("Not in the rig" stands)
+                record["quiet"] = now
         if record:
             state[kind][person] = record
 

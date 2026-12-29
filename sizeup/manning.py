@@ -251,7 +251,8 @@ class Manning:
         out: dict = {}
         lifted = []
         for person, unit, at in rows:
-            if last.get(person, 0.0) > at or (auto.get(person) or {}).get("changed", 0.0) > at:
+            own = auto.get(person) or {}
+            if last.get(person, 0.0) > at or own.get("changed", 0.0) > at and own["changed"] != own.get("quiet"):
                 lifted.append((person, unit))
             else:
                 out.setdefault(person, set()).add(unit)
