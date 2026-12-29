@@ -2407,7 +2407,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   top of the 60 Control column. "Possible incoming" only when it is worth it (#1624): an announced page
   ("incoming additional alarm", "stand by for a page"), whoever says it, also during a call (on the feed's talkgroups
   no name of ours is needed, speech-to-text loses it; only one naming another town or another's unit and nothing of ours
-  is left out; said again while its card is up, one card; on a paging channel it must name us); else, on the
+  is left out; each one is a card of its own; on a paging channel it must name us); else, on the
   feed's talkgroups, 60 Control calling the department or a headquarters of ours (never a unit) to open an exchange,
   never a release ("all units in service"), and only while no call of ours opened in the last 6 hours is pending or
   active (notices aren't calls).

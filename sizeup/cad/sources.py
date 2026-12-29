@@ -192,8 +192,8 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
     incoming   pre-alerts never make an incident: a "possible incoming" notice for INCOMING_S, when it is worth one
                (#1624): an announced page ("incoming additional alarm", "stand by for a page"), whoever says it and
                whenever: on the 60 Control feed's talkgroups with or without a name of ours (speech-to-text loses it),
-               unless it names another town or another's unit and nothing of ours, and said again while its card is up it
-               stays one card; on a paging channel naming us. Else, on the 60 Control feed's talkgroups, 60 Control calling the department or a
+               unless it names another town or another's unit and nothing of ours; each one its own card, a repeat too (it
+               may be an escalation); on a paging channel naming us. Else, on the 60 Control feed's talkgroups, 60 Control calling the department or a
                headquarters of ours (never a unit) to open an exchange, never a release, and only while no call of ours
                opened in the last CALL_OPEN_S is pending or active (notices aren't calls). Kept KEEP_EVENTS_S for the Intel page (sizeup/intel/prerows.py)
                (the phone pre-alert has its own list)
@@ -6072,8 +6072,7 @@ class Sources:
         page = bool(page_kind(tones, t["channel"] or "", feed.paging))
         why = feed.matcher.match(t["text"], short=not page)       # a page: by its tones, never "PC ..." (PC Rye EMS's)
         ann = INCOMING.search(t["text"])
-        announced = bool(ann) and t["talkgroup"] is not None      # 60 Control announcing: no name of ours needed
-        if announced:
+        if ann and t["talkgroup"] is not None:                    # 60 Control announcing: no name of ours needed
             if not why and feed.matcher.another_department(t["text"]):
                 return None
         elif not why:
@@ -6098,12 +6097,6 @@ class Sources:
                     return None                              # not to the department, or said during a call of ours
         said = t["text"].strip()
         text = ("" if ann else f"Calling {why}: ") + (said if len(said) <= 140 else said[:139] + "…")
-        if announced:                                    # said again while its card is up: the one card
-            up = self.store.one("SELECT * FROM incoming WHERE kind = 'radio' AND source = ? AND status = 'open' AND at <= ? "
-                                "AND until > ? AND text NOT LIKE 'Calling %' ORDER BY at DESC",
-                                (t["channel"], t["start"], t["start"]))
-            if up:
-                return up
         with self.store.tx() as db:
             db.execute("DELETE FROM incoming WHERE at < ?", (t["start"] - KEEP_EVENTS_S,))     # (as the events)
             cur = db.execute("INSERT OR IGNORE INTO incoming (ref, at, kind, source, text, until) VALUES (?, ?, 'radio', ?, ?, ?)",

@@ -799,11 +799,13 @@ def test_an_announcement_on_60_control_needs_no_name_of_ours(tmp_path, said, kep
     assert (row["text"] == said) if kept else row is None                        # the words as heard
 
 
-def test_an_announcement_said_again_is_one_card(tmp_path):
+def test_every_announcement_is_a_card_of_its_own(tmp_path):
+    """Never folded into one that is up: the later one may be ours after one with no name, or an escalation."""
     rig = Rig(tmp_path)
-    first = traffic(rig.cad, "a-t0", "Stand by for an additional alarm", T0)
-    assert traffic(rig.cad, "b-t0", "Stand by for an additional alarm", T0 + 20)["ref"] == first["ref"]
-    assert traffic(rig.cad, "c-t0", "Stand by for another alarm", T0 + src.INCOMING_S + 1)["ref"] == "c-t0"
+    for i, said in enumerate(("Stand by for a page", "Port Chester, stand by for a page",
+                              "Port Chester, incoming additional alarm", "Port Chester, incoming additional alarm")):
+        assert traffic(rig.cad, f"{i}-t0", said, T0 + 20 * i)["ref"] == f"{i}-t0"
+    assert len(rig.cad.sources.incoming(T0 + 61)) == 4
     assert traffic(rig.cad, "p-t0", "Stand by for a page", T0 + 2000, talkgroup=None, channel="South 2") is None
 
 
