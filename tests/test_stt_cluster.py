@@ -5,6 +5,7 @@ would shed and everything still waiting when it stops. Nothing is dropped while 
 talkgroups, texts and synthetic audio only; local fakes, never AWS."""
 
 import base64
+import json
 import threading
 import time
 from pathlib import Path
@@ -17,6 +18,7 @@ from sizeup import sttpool
 from sizeup.cloud.stationworker import StationWorker
 from sizeup.stt import CATCHUP, CONTEXT, LIVE, LOW, SHED, URGENT
 from sizeup.sttpool import BUDGETS, Job, Pool
+from sizeup.incidents import Traffic
 from tests.fake_transcribe import FakeTranscribe
 from tests.test_app import voice, wait
 from tests.test_channels import AWS_TEXT, aws_cfg, fake_aws  # noqa: F401 (the fixture: test credentials only)
@@ -556,6 +558,124 @@ def test_the_stop_path_runs_before_whisper_and_the_link_stop(tmp_path, monkeypat
     monkeypatch.setattr(app.whisper, "stop", lambda: order.append("whisper"))
     app.stop()
     assert order[:2] == ["stt queue", "whisper"]
+
+
+def _slow_stop_app(tmp_path, monkeypatch, wait_s):
+    """An App whose whisper never finishes its clip, one receiver that notes when it is stopped."""
+    from sizeup import app as appmod
+    from tests.test_cloud import base
+    app = appmod.App(base(clips_dir=str(tmp_path / "clips")))
+    app.whisper.state = "ok"
+    log, waited = [], []
+    real = app._stt_settle
+    monkeypatch.setattr(app, "_stt_settle", lambda held, *a: waited.append(1) or real(held, wait_s))
+    rx = SimpleNamespace(channel=SimpleNamespace(label="South 2"), on_stop=lambda: None, drain=lambda left: True,
+                         squelch=SimpleNamespace(open=False, continuing=False), pending=lambda label: False)
+    rx.stop = lambda: (log.append(("radio off", time.monotonic())), rx.on_stop())
+    app.receivers = [rx]
+    handoff = app._stt_handoff
+
+    def handed(*a, **k):
+        t0 = time.monotonic()
+        n = handoff(*a, **k)
+        log.append(("handed over", time.monotonic(), time.monotonic() - t0, n))
+        return n
+    monkeypatch.setattr(app, "_stt_handoff", handed)
+    return app, rx, log, waited
+
+
+def _clip(i):
+    return Traffic(f"307-{i}", "Fire/EMS 15", 100.0 + i, 102.0 + i, "")
+
+
+def test_a_stop_waits_for_whisper_with_the_radios_on_and_not_again_once_they_are_off(tmp_path, monkeypatch):
+    """#1623: the FM channels were silent for up to 8 s more at an update while whisper finished its clips."""
+    app, rx, log, waited = _slow_stop_app(tmp_path, monkeypatch, 0.6)
+    audio = np.zeros(1600, np.float32)
+    app.stt.submit(_clip(1), audio, URGENT, "tg:307")
+    app.stt.submit(_clip(2), audio, LOW, "tg:383")
+    # (what the radios' own stop still queues, and a clip that came while it waited, are handed over too)
+    rx.on_stop = lambda: app.stt.submit(_clip(3), audio, URGENT, "South 2")
+    threading.Timer(0.2, lambda: app.stt.submit(_clip(4), audio, LOW, "tg:383")).start()
+    t0 = time.monotonic()
+    app.stop()
+    (_, off), (_, _end, took, n) = log
+    assert waited == [1] and off - t0 >= 0.6                   # the seconds are over before the radio goes off
+    assert took < 0.4                                          # and none are spent after it
+    assert n["waiting"] == 4 and n["saved"] + n["pool"] == 4 and n["skipped"] == n["unmarked"] == 0
+    saved = json.loads((tmp_path / "stt-queue.json").read_text())
+    assert sorted(e["id"] for e in saved) == ["307-1", "307-2", "307-3", "307-4"]
+    assert [e["class"] for e in saved] == [URGENT, URGENT, LOW, LOW]
+
+
+def test_a_stop_with_nothing_urgent_waiting_turns_the_radios_off_at_once(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 5.0)
+    app.stt.submit(_clip(1), np.zeros(1600, np.float32), LOW, "tg:383")
+    t0 = time.monotonic()
+    app.stop()
+    assert log[0][1] - t0 < 2.0 and log[1][3]["saved"] == 1
+
+
+def test_a_stop_goes_on_when_the_wait_for_whisper_breaks_and_loses_no_clip_taken_out(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 5.0)
+    monkeypatch.setattr(app.stt, "busy", lambda *a: 1 / 0)         # after the lower classes were taken out
+    app.stt.submit(_clip(1), np.zeros(1600, np.float32), URGENT, "tg:307")
+    app.stt.submit(_clip(2), np.zeros(1600, np.float32), LOW, "tg:383")
+    app.stop()
+    assert [x[0] for x in log] == ["radio off", "handed over"] and log[1][3]["saved"] == 2
+
+
+def test_a_page_in_its_continuation_window_at_the_stop_is_finished_and_read_before_the_radios_go_off(
+        tmp_path, monkeypatch):
+    """The watcher that finishes such pages ends with the stop: the wait does it, at its time, not after the wait."""
+    from sizeup.radio.page import Page
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 5.0)
+    page = Page("South2-1", "South 2", 46.0, 100.0, 110.0, "voice", audio=np.zeros(1600, np.float32))
+    due = time.time() + 0.5
+    app.pagehold.held["South 2"] = (page, due)
+    monkeypatch.setattr(app.pagehold, "due", lambda now, busy: [app.pagehold.held.pop("South 2")[0]]
+                        if app.pagehold.held and now >= due else [])
+    done, read = [], threading.Event()
+    # its text takes whisper a moment: the stop waits for that too
+    monkeypatch.setattr(app, "_page_done", lambda p: (done.append((p.id, time.monotonic())),
+                                                      threading.Timer(0.4, read.set).start()))
+    monkeypatch.setattr(app.stt, "busy", lambda *a: int(bool(done) and not read.is_set()))
+    t0 = time.monotonic()
+    app.stop()
+    off = log[0][1]
+    assert [i for i, _t in done] == ["South2-1"] and 0.4 <= done[0][1] - t0 < 3.0
+    assert read.is_set() and off - done[0][1] >= 0.35 and off - t0 < 4.5
+
+
+def _held_page(app, label, monkeypatch):
+    """A page whose continuation window is over, in the real hold; every page counts as heard, whisper reads them."""
+    from sizeup.radio.page import Page
+    monkeypatch.setattr(app, "_page_heard", lambda p: True)
+    monkeypatch.setattr(app, "stt_engine", lambda *a: "local")
+    page = Page(f"{label}-1", label, 46.0, 100.0, 101.0, "voice", audio=voice(1.0, 16000))
+    app.pagehold.held[label] = (page, time.time() - 5.0)
+
+
+def test_a_page_the_watcher_is_finishing_at_the_stop_is_not_lost(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 0.0)
+    _held_page(app, "South 2", monkeypatch)
+    real, inside = app._page_done, threading.Event()
+    monkeypatch.setattr(app, "_page_done", lambda p: (inside.set(), time.sleep(0.8), real(p)))
+    app._fm_watcher = threading.Thread(target=app._watch_fm, daemon=True)
+    app._fm_watcher.start()
+    assert inside.wait(5)                                      # out of the hold, not in the queue yet
+    app.stop()
+    assert [e["id"] for e in json.loads((tmp_path / "stt-queue.json").read_text())] == ["South 2-1"]
+
+
+def test_one_page_that_fails_to_finish_does_not_take_another_with_it(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 0.3)
+    _held_page(app, "South 1", monkeypatch)
+    _held_page(app, "South 2", monkeypatch)
+    real = app._page_done
+    monkeypatch.setattr(app, "_page_done", lambda p: 1 / 0 if p.label == "South 1" else real(p))
+    app.stop()
+    assert [e["id"] for e in json.loads((tmp_path / "stt-queue.json").read_text())] == ["South 2-1"]
 
 
 def test_a_stopping_station_hands_pre_alert_clips_over_only_to_an_idle_gpu_and_saves_the_rest(tmp_path):
