@@ -583,6 +583,109 @@ def test_a_refusal_is_logged_even_in_the_middle_of_an_outage():
                     f"hub link: Error: HubError 401: hub refused this station (token_revoked) · {REFUSED_HINT['token_revoked']}"]
 
 
+@pytest.fixture
+def cloudflare():
+    """A stand-in for what is in front of the hub: `answer` = (status, headers, body) for every request."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Front(BaseHTTPRequestHandler):
+        by_path: dict = {}                  # another answer for one path
+        answer: tuple = (403, {"cf-mitigated": "challenge", "Content-Type": "text/html"}, b"<html>Just a moment...</html>")
+
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            status, headers, body = type(self).by_path.get(self.path, type(self).answer)
+            self.send_response(status)
+            for k, v in {**headers, "Content-Length": str(len(body))}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Front)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    Front.url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        yield Front
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(5)
+
+
+def test_a_bot_challenge_is_said_as_cloudflares_not_as_a_wrong_token(cloudflare):
+    from sizeup.cloud.client import BLOCKED, BLOCKED_SAID, REJECTED
+    c = HubClient(cloudflare.url, "invented")
+    for status in (403, 429, 503):
+        cloudflare.answer = (status, *cloudflare.answer[1:])
+        for ask in (lambda: c.request("POST", "/api/station/events", {"events": []}), lambda: c.get_bytes("/x")):
+            with pytest.raises(HubError) as e:
+                ask()
+            assert (e.value.status, e.value.reason, str(e.value)) == (status, BLOCKED, BLOCKED_SAID)
+            assert e.value.status not in REJECTED                 # kept in the outbox, sent again as it is
+    # a 403 without the header, or with another word in it, is not this
+    for headers in ({}, {"cf-mitigated": "other"}):
+        cloudflare.answer = (403, headers, b"no")
+        with pytest.raises(HubError) as e:
+            c.request("GET", "/api/station/hello")
+        assert e.value.reason == "" and "hub said 403" in str(e.value)
+    # the wait it asks for is taken, as for any other answer
+    cloudflare.answer = (503, {"cf-mitigated": "challenge", "Retry-After": "30"}, b"")
+    for ask in (lambda: c.request("GET", "/api/station/hello"), lambda: c.get_bytes("/x")):
+        with pytest.raises(HubError) as e:
+            ask()
+        assert e.value.retry_after == 30 and e.value.reason == BLOCKED
+    c.close()
+
+
+def test_a_bot_challenge_is_logged_when_it_starts_even_in_an_outage_and_once():
+    from sizeup.cloud.client import BLOCKED, BLOCKED_SAID
+    from sizeup.cloud.station import StationLink
+    said: list[str] = []
+    link = StationLink.__new__(StationLink)
+    link._lock, link.log, link.error_since, link.last_error = threading.Lock(), said.append, None, ""
+    link.last_ok, link.cfg = None, type("Cfg", (), {"cloud_hub_url": "https://hub.example"})
+    block = HubError(BLOCKED_SAID, 403, reason=BLOCKED)
+    refusal = HubError("hub refused this station (token_revoked): revoked", 401, reason="token_revoked")
+    for _ in range(2):                                            # the second time after it was connected again
+        said.clear()
+        link._fail(HubError("can't reach the hub: timeout"))
+        link._fail(block)
+        link._fail(block)
+        assert said == ["hub link: Error: HubError", f"hub link: Error: HubError 403: {BLOCKED_SAID}"]
+        assert link.last_error == BLOCKED_SAID                    # whole, in the status row
+        for e in (refusal, block, refusal, block):                # in turn: each said once
+            link._fail(e)
+        assert len(said) == 3 and "token_revoked" in said[2]
+        link._ok()
+
+
+def test_the_hub_check_tells_a_bot_challenge_from_a_wrong_token(cloudflare, tmp_path):
+    """What `sizeup-station doctor` prints (POST /api/station-mode/test)."""
+    from sizeup.cloud.client import BLOCKED_SAID
+    from sizeup.cloud.stationmode import StationMode
+    mode = StationMode.__new__(StationMode)
+    mode._lock, mode.forward, mode.problem, mode.hub_url = threading.RLock(), False, "", cloudflare.url
+    mode._values = {"token": "invented"}
+    mode._resolve = lambda: None
+    assert mode.test({}) == {"ok": False, "status": 403, "text": BLOCKED_SAID}
+    cloudflare.by_path = {"/api/station/hello": (200, {}, b"{}")}      # let through where the station needs it only
+    said = mode.test({})
+    assert said["ok"] and "doesn't need it" in said["text"] and "blocking" not in said["text"]
+    cloudflare.by_path["/healthz"] = (200, {}, b"{}")                # an empty answer: no error to look at
+    assert mode.test({})["ok"]
+    cloudflare.by_path = {}
+    cloudflare.answer = (403, {}, b"no")
+    assert "Refused" in mode.test({})["text"]
+    cloudflare.answer = (401, {}, b"{}")
+    assert "refused the token" in mode.test({})["text"]
+
+
 def test_a_station_token_in_a_log_line_is_scrubbed_but_its_id_kept():
     from sizeup import logscrub
     tok = st_mod.make_token("st-north")

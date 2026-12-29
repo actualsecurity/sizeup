@@ -925,6 +925,10 @@ otherwise.
   without a sign-in or a service token. The rest of the hostname (UI, CAD API) is behind sign-in. Access
   answering the station with its login page shows up on the station as "hub sent something that isn't
   JSON: is Cloudflare Access letting the station through?".
+* **Cloudflare's bot protection** comes before Access and answers a program with a challenge only a browser passes (403,
+  header `cf-mitigated: challenge`), whatever its tokens. `/api/station/*` must be left out of it. A station that meets
+  it says "Cloudflare is blocking this station (bot protection)" in its log, on its page and in `sizeup-station doctor`,
+  goes on recording and tries again as in any outage.
 * The hub binds `127.0.0.1` inside the task: only the cloudflared sidecar reaches it.
 * With `access_team` + `access_aud` set, the hub itself also checks every person's Access token
   (below): reaching the origin around Access gets a 401, not the CAD.
