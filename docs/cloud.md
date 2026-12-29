@@ -146,7 +146,7 @@ No `[cloud]` section = today's all-in-one, unchanged.
 
 | When | Go to |
 |---|---|
-| Deploying | [A deploy that checks itself](#a-deploy-that-checks-itself) (the four steps and what fails each), [Back-to-back merges](#back-to-back-merges) (which commit a deploy picks), [Deploys: the hot/cold handoff](#deploys-the-hotcold-handoff) (what a person sees, the timing lines) |
+| Deploying | [A deploy that checks itself](#a-deploy-that-checks-itself) (the four steps and what fails each), [Back-to-back merges](#back-to-back-merges) (which commit a deploy picks, and sending an urgent fix out now), [Deploys: the hot/cold handoff](#deploys-the-hotcold-handoff) (what a person sees, the timing lines) |
 | A deploy with a migration | [Writing a migration](#writing-a-migration), [After a takeover: let the first snapshot finish](#after-a-takeover-let-the-first-snapshot-finish) |
 | The deploy's SSM step is red | [A deploy that checks itself](#a-deploy-that-checks-itself): create the parameter (sizeup-aws), then deploy again |
 | The deploy's replica step is red | [Replica checks](#replica-checks): "corrupt" or "not verifiable" is real; "not verified within 10 min" may be a slow first restore |
@@ -837,6 +837,14 @@ queue):
   pick`, GitHub API reads only). Nothing, when that commit or a newer one was the last deploy: the last deploy run whose
   `deploy <sha>` job got past "Roll the ECS service" (even if its replica or station check failed after). Automatic
   deploys come only from a push run on main.
+* **A group of merges is one restart (#1600).** Each deploy restarts the hub, so `pick` first waits for commits merged
+  after this one that are still in their tests, and then takes the newest that passed. It waits at most 20 min after
+  this commit's own tests passed (`--hold 20`), and only for commits merged within 20 min after it. When they fail or
+  are cancelled, it goes on at once with the newest that passed. The run's log says what it waits for and until when.
+  Replayed over the last 100 merges (2026-12-26 to 28): 35 restarts instead of 57, with 8 min of waiting on average.
+* **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip at once, tested or not. A
+  `pick` that is waiting sees it within about half a minute and makes way; a deploy already building finishes first. If
+  your run shows as cancelled (a newer merge passed and took its place in the queue), start it again.
 * **The guard reads ECS, not the run history.** Before anything is built, `pick --guard` reads what ECS runs (the
   service's PRIMARY deployment → task definition → the hub image's sha tag) and lets the deploy go on only if the
   picked commit is that one or a descendant of it, by git ancestry (GitHub's compare API). So an older commit never
@@ -853,11 +861,10 @@ queue):
   the newest tested commit (or run deploy by hand).
 * **Rollback.** Set the `DEPLOY_PAUSED` variable to `true`, then either merge a revert PR (tested, deploys normally)
   or have an admin run `aws ecs update-service --task-definition <previous revision>`; unpause once main is good. A
-  deploy run already past pick when you pause still deploys: cancel it in Actions.
+  deploy run already in or past pick when you pause (it may be waiting there) still deploys: cancel it in Actions.
 
-Three merges a minute apart: the first deploys; the second's run waits; the third's run replaces it in the queue and,
-when the first is done, deploys the third. If the third's tests are still running then, the second's run deploys the
-second and the third's deploys it after. A merge whose test failed (a flake, then re-run): when the re-run passes, its
+Three merges a minute apart: when the first passes, its run waits for the other two and deploys the third; their own runs
+then find it deployed and do nothing. A merge whose test failed (a flake, then re-run): when the re-run passes, its
 deploy picks the newest tested commit; if something newer is already on ECS it does nothing.
 
 **Flaky tests.** Known flakes are marked `@pytest.mark.flaky(issue=NNN)` and retried once when they fail

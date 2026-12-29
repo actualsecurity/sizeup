@@ -12,19 +12,19 @@ name: deploy
 # keeps only the newest waiting run and cancels an older waiting one, which is fine because of what comes next). The
 # first job, pick, chooses what to deploy when the run actually starts: the NEWEST commit on main (from the one that
 # started this run up to main's tip) whose test push run passed, or nothing when that commit or a newer one is already
-# deployed (tools/deploy_check.py pick, GitHub reads only). So three quick merges deploy the first and then the third,
-# and a merge whose run was cancelled from the queue still reaches ECS with a later run. The deploy job is named
-# "deploy <sha>": that is how the next pick knows what was deployed. Then, with the AWS credentials, the guard reads
+# deployed (tools/deploy_check.py pick, GitHub reads only). It first waits, up to 20 min after this run's tests passed, for commits
+# merged shortly after and still in their tests (#1600), so a group of merges restarts the hub once, and a merge whose
+# run was cancelled from the queue still reaches ECS with a later run. The deploy job is named "deploy <sha>": that is how the next pick knows what was deployed. Then, with the AWS credentials, the guard reads
 # what ECS actually runs and deploys only that commit or a descendant of it (git ancestry): never an older commit over
 # a newer one, whatever the run history says (a re-run of an old run, for one). Fails closed.
 # By hand (workflow_dispatch, on main: the deploy role only trusts refs/heads/main): deploys main's tip now, no pick.
-# It can't roll back.
+# It can't roll back. This is the way to send an urgent fix out: a pick that is waiting sees it and makes way.
 # Pause: the repository variable DEPLOY_PAUSED = true (Settings > Secrets and variables > Actions > Variables). Each
 # automatic run still starts pick, which warns "Deploys paused" and deploys nothing, so a forgotten pause shows on every
 # merge; a deploy by hand still works.
 # Rollback: set the DEPLOY_PAUSED variable to true, then either merge a revert PR (tested, deploys normally) or have an
 # admin run aws ecs update-service --task-definition <previous revision>; unpause once main is good. A deploy run
-# already past pick when you pause still deploys: cancel it in Actions.
+# already in or past pick when you pause still deploys: cancel it in Actions.
 on:
   workflow_run:
     workflows: [test]
@@ -48,7 +48,7 @@ jobs:
     # (paused too: pick then only warns, outside the deploy queue, see the concurrency group above)
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30          # (it may wait: --hold below)
     permissions:
       actions: read     # the test and deploy runs (GitHub API, read only)
       contents: read
@@ -75,7 +75,7 @@ jobs:
             echo "sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python3 tools/deploy_check.py pick --repo "$GITHUB_REPOSITORY" --sha "$TESTED" --run-id "$GITHUB_RUN_ID"
+          python3 tools/deploy_check.py pick --repo "$GITHUB_REPOSITORY" --sha "$TESTED" --run-id "$GITHUB_RUN_ID" --hold 20
 
   deploy:
     needs: pick

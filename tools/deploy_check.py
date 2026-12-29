@@ -42,7 +42,7 @@ build found it. It prints SQLite's check lines and the times, never anything of 
 Which commit that deploy run rolled out (its "deploy <sha>" job got past "Roll the ECS service"), or nothing: what
 deploy-checks.yml checks. Writes `sha=<sha or empty>` to $GITHUB_OUTPUT. Exit 1 when GitHub can't be asked.
 
-    python3 tools/deploy_check.py pick --repo <owner/name> --sha <the tested commit> [--run-id <this run>]
+    python3 tools/deploy_check.py pick --repo <owner/name> --sha <the tested commit> [--run-id <this run>] [--hold <min>]
     python3 tools/deploy_check.py pick --guard --repo <owner/name> --sha <the commit about to be deployed>
 
 Before anything is built: WHICH commit to deploy, so PRs can be merged back to back (docs/cloud.md "Back-to-back
@@ -51,6 +51,9 @@ too (main's test runs are never cancelled, so they finish in any order). pick ch
 this one up to main's tip, that has a successful `test` push run; and nothing when that commit, or a newer one, is what
 the last deploy run rolled out (its "deploy <sha>" job got past "Roll the ECS service"). GitHub API reads only
 (GITHUB_TOKEN or GH_TOKEN: contents and actions read); writes `sha=<sha or empty>` to $GITHUB_OUTPUT when set.
+--hold (#1600): each deploy restarts the hub, so pick first waits for newer commits still in their `test` run
+(pick_held()): at most that many minutes after this one's tests passed, only for commits merged within as many minutes
+after it, and not while a deploy by hand waits for its turn.
 --guard (the deploy job, after the AWS credentials): reads what ECS runs (the service's PRIMARY deployment → task
 definition → the hub image's sha tag; ecs:DescribeServices and ecs:DescribeTaskDefinition, which the deploy role has)
 and exits 1 unless --sha is that commit or a descendant of it, by git ancestry: nothing older ever goes over what runs,
@@ -70,6 +73,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -525,17 +529,18 @@ def last_deployed(get: Callable[[str], dict], repo: str, workflow: str = "deploy
 
 
 def pick(get: Callable[[str], dict], repo: str, sha: str, branch: str = "main", tests: str = "test.yml",
-         deploys: str = "deploy.yml", run_id: str = "") -> tuple[str, str]:
-    """(the commit to deploy, or "" for none; why). `sha`: the commit whose `test` run just passed on `branch`.
-    GitHub reads only; the deploy job's guard then checks the choice against what ECS runs."""
+         deploys: str = "deploy.yml", run_id: str = "", passed: set | None = None) -> tuple[str, str]:
+    """(the commit to deploy, or "" for none; why). `sha`: the commit whose `test` run just passed on `branch`; `passed`:
+    the commits that did, when the caller has read them. GitHub reads only; the deploy job's guard then checks the choice against what ECS runs."""
     tip = (get(f"repos/{repo}/branches/{branch}").get("commit") or {}).get("sha") or ""
     if not SHA40.fullmatch(tip):
         raise GitHubError(f"no tip for {branch}")
     after = newer_on(get, repo, sha, tip)
     if after is None:
         return "", f"{sha[:7]} is not on {branch} (tip {tip[:7]}): nothing to deploy"
-    passed = {r.get("head_sha") for r in get(f"repos/{repo}/actions/workflows/{tests}/runs?branch={branch}&event=push"
-                                             f"&status=success&per_page=100").get("workflow_runs") or []}
+    if passed is None:
+        passed = {r.get("head_sha") for r in get(f"repos/{repo}/actions/workflows/{tests}/runs?branch={branch}&event=push"
+                                                 f"&status=success&per_page=100").get("workflow_runs") or []}
     # The push runs on main are for its first-parent merge commits, each a descendant of the one before, and compare
     # lists them in that order: the last one that passed is the newest. (The guard re-checks ancestry against ECS.)
     target = next(s for s in reversed([sha, *after]) if s == sha or s in passed)
@@ -547,6 +552,62 @@ def pick(get: Callable[[str], dict], repo: str, sha: str, branch: str = "main", 
     if done and compare(get, repo, target, done) == "ahead":
         return "", f"{done[:7]}, newer than {target[:7]}, is already deployed (deploy run {run}): nothing to do"
     return target, why
+
+
+def _utc(t) -> float:
+    return datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
+
+
+def pick_held(get: Callable[[str], dict], repo: str, sha: str, hold: float, branch: str = "main", run_id: str = "",
+              every: float = 30.0, clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
+              out: Callable[[str], None] = lambda s: print(s, flush=True)) -> tuple[str, str]:
+    """pick(), after waiting for newer commits still in their `test` run (#1600: seven merges in 19 minutes restarted
+    the hub three times). It ends at once when none is left, passed, failed or cancelled; `hold` seconds after `sha`'s
+    own run passed, whatever still runs; and when a deploy by hand waits for this run's place in the queue (then nothing
+    here: that one deploys main's tip). A commit merged more than `hold` after `sha` isn't waited for: its tests can't
+    end in time. When GitHub stops answering during the wait, the last pick goes at the limit; the guard checks it."""
+    end = clock() + hold
+    seen = picked = None
+    said = ""
+    while True:
+        try:
+            runs = get(f"repos/{repo}/actions/workflows/test.yml/runs?branch={branch}&event=push&per_page=100"
+                       ).get("workflow_runs") or []
+            state = {(r["id"], r["head_sha"], r["status"], r.get("conclusion")) for r in runs}
+            if picked is None or state != seen:
+                # From this very listing: a run that ends after it still counts as running below.
+                picked = pick(get, repo, sha, branch, run_id=run_id,
+                              passed={r["head_sha"] for r in runs if r.get("conclusion") == "success"})
+                seen = state
+            if not picked[0]:
+                return picked
+            by = {r["head_sha"]: r for r in runs}
+            if sha not in by or picked[0] not in by:
+                return picked                                      # not listed: no times to go by
+            first, now_on = _utc(by[sha]["created_at"]), _utc(by[picked[0]]["created_at"])
+            end = min(end, _utc(by[sha]["updated_at"]) + hold)
+            testing = sorted((r for r in runs if r["status"] != "completed"
+                              and now_on < _utc(r["created_at"]) <= first + hold), key=lambda r: r["created_at"])
+            if not testing or clock() >= end:
+                return picked
+            hand = [r for r in get(f"repos/{repo}/actions/workflows/deploy.yml/runs?branch={branch}"
+                                   "&event=workflow_dispatch&per_page=10").get("workflow_runs") or []
+                    if r["status"] != "completed" and str(r["id"]) != run_id]
+            if hand:
+                return "", f"a deploy by hand is waiting (run {hand[0]['id']}): it deploys {branch}'s tip"
+            msg = (f"{picked[0][:7]} is ready; waiting until {_hm(end)} at the latest for newer commits still in `test` "
+                   f"({', '.join(r['head_sha'][:7] for r in testing)}): one restart of the hub instead of several. "
+                   "To deploy now: Actions > deploy > Run workflow")
+        except (GitHubError, KeyError, TypeError, ValueError) as e:
+            if picked is None:
+                raise
+            if clock() >= end:
+                return picked
+            msg = f"could not ask GitHub: {type(e).__name__}: {e}; asking again until {_hm(end)}"
+        if msg != said:
+            out(msg)
+            said = msg
+        sleep(max(1.0, min(every, end - clock())))
 
 
 class EcsError(Exception):
@@ -621,6 +682,7 @@ def pick_main(argv: list[str]) -> int:
     ap.add_argument("--sha", required=True, help="the commit whose test run started this deploy (with --guard: the one about to be deployed)")
     ap.add_argument("--branch", default="main")
     ap.add_argument("--run-id", default="", help="this deploy run (never counted as the last deploy)")
+    ap.add_argument("--hold", type=float, default=0.0, help="wait up to this many minutes for newer commits still testing")
     ap.add_argument("--guard", action="store_true", help="only check --sha against what ECS runs (needs AWS credentials)")
     ap.add_argument("--cluster", default="sizeup-hub")
     ap.add_argument("--service", default="sizeup-hub")
@@ -638,7 +700,8 @@ def pick_main(argv: list[str]) -> int:
         print(why if ok else (f"::error title=Not deployed::{why}" if gh else f"refused: {why}"))
         return 0 if ok else 1
     try:
-        sha, why = pick(get, a.repo, a.sha, a.branch, run_id=a.run_id)
+        sha, why = (pick_held(get, a.repo, a.sha, a.hold * 60.0, a.branch, run_id=a.run_id) if a.hold > 0
+                    else pick(get, a.repo, a.sha, a.branch, run_id=a.run_id))
     except (GitHubError, KeyError, TypeError, ValueError) as e:
         print(f"::error title=Could not ask GitHub::{e}; nothing was deployed (the next deploy catches up)" if gh
               else f"pick: could not ask GitHub: {e}")
