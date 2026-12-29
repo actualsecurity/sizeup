@@ -8,6 +8,7 @@
 //   PreAlert.badge(node, pa)                 the header (console and board): "Phone ringing 0:42"
 //   PreAlert.notify(pa)                      a toast and the chime per new ring (radio.js alert settings)
 //   PreAlert.ticking(node, at)               an age that ticks (incoming.js's too)
+//   PreAlert.words(li, "phone/12", readonly) a card's words as the link to its page (prealert-info.js; incoming.js's too)
 //
 // The ages tick here (each node from ticking(), [data-pa-at]), on the server's clock.
 "use strict";
@@ -47,6 +48,17 @@ window.PreAlert = (() => {
 
   const open = (pa) => (pa && pa.open) || [];
 
+  // a card's words: the link to the pre-alert's own page (/cad#prealert/<path>), kept on the Intel page after the card
+  // is gone. A click anywhere on the card but its buttons follows it; the wall board's opens the console in its own tab
+  function words(li, path, readonly) {
+    const a = el("a", "pa-what pa-open");
+    a.href = `${readonly ? "/cad" : ""}#prealert/${path}`;
+    if (readonly) { a.target = "_blank"; a.rel = "noopener"; }
+    li.classList.add("pa-link");
+    li.addEventListener("click", (ev) => { if (!ev.target.closest("a, button")) a.click(); });
+    return a;
+  }
+
   function column(list, health, pa, deps) {
     clock(pa);
     if (health) {
@@ -76,7 +88,7 @@ window.PreAlert = (() => {
     li.dataset.key = String(p.id);
     li.title = [p.title, p.message, `ntfy ${p.ntfy_id}`].filter(Boolean).join("\n");
     if (window.Icon) li.append(Icon("bell"));
-    const text = el("span", "pa-what");
+    const text = words(li, `phone/${p.id}`, deps.readonly);
     const src = !pressed(p) ? p.source : p.page.rang ? `${p.source} · ${p.page.by}` : p.page.by;
     text.append(el("b", "pa-t", what(p)), el("span", "pa-src", `${src} · ${deps.time(p.at)}`));
     if (pressed(p) && p.page.said) text.append(el("span", "pa-said", p.page.said));    // the sender's own words
@@ -135,5 +147,5 @@ window.PreAlert = (() => {
     if (st.seen.size > 200) st.seen = new Set(items.map((p) => p.id));
   }
 
-  return { column, badge, notify, ticking };
+  return { column, badge, notify, ticking, words };
 })();

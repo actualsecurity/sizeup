@@ -709,11 +709,11 @@ def test_a_closed_event_is_recorded_only_and_an_old_open_one_is_an_incident(tmp_
 # -- pre-alerts ---------------------------------------------------------------------------------------------------------
 
 
-def traffic(cad, tid, text, start, dispatcher=1, talkgroup=307, turn=None):
+def traffic(cad, tid, text, start, dispatcher=1, talkgroup=307, turn=None, channel="Fire/EMS 15"):
     with cad.store.tx() as db:
         db.execute("INSERT INTO radio_traffic (id, call_id, turn, start, end, channel, talkgroup, dispatcher, text, updated_at) "
-                   "VALUES (?, ?, ?, ?, ?, 'Fire/EMS 15', ?, ?, ?, ?)",
-                   (tid, "c-" + tid.split("-")[0] if turn is not None else "", turn, start, start + 4, talkgroup,
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (tid, "c-" + tid.split("-")[0] if turn is not None else "", turn, start, start + 4, channel, talkgroup,
                     dispatcher, text, start))
     return cad.sources.consider_radio(tid)
 
@@ -723,9 +723,10 @@ def test_radio_pre_alerts_are_possible_incoming_notices_never_incidents(tmp_path
     cad = rig.cad
     n = traffic(cad, "a-t0", "Port Chester, incoming additional alarm", T0)
     assert n["status"] == "open" and n["text"] == "Port Chester, incoming additional alarm"
-    n = traffic(cad, "b-t0", "Engine 60, 60 Control", T0 + 5, turn=0)              # dispatch opening a call to us
-    assert n["text"] == "Calling E60: Engine 60, 60 Control"
-    assert traffic(cad, "b-t2", "Engine 60, 60 Control, copy", T0 + 9, turn=2) is None   # answering: not a pre-alert
+    n = traffic(cad, "b-t0", "60 Control to headquarters", T0 + 5, turn=0)         # dispatch opening a call to us
+    assert n["text"] == "Calling headquarters: 60 Control to headquarters"
+    assert traffic(cad, "b-t2", "Port Chester, 60 Control, copy", T0 + 9, turn=2) is None   # answering: not a pre-alert
+    assert traffic(cad, "g-t0", "Engine 60, 60 Control", T0 + 9, turn=0) is None     # a unit's number (#1624)
     assert traffic(cad, "c-t0", "Engine 60 on location", T0 + 9, dispatcher=0, turn=0) is None
     assert traffic(cad, "d-t0", "Engine 60, 60 Control", T0 + 9, talkgroup=999) is None   # not the feed's talkgroups
     assert traffic(cad, "e-t0", "Ossining, incoming additional alarm", T0 + 9) is None  # not us
@@ -736,6 +737,51 @@ def test_radio_pre_alerts_are_possible_incoming_notices_never_incidents(tmp_path
     assert made is not None
     assert cad.sources.state()["incoming"] == []           # answered by the incident
     assert {r["status"] for r in cad.store.q("SELECT status FROM incoming")} == {"matched"}
+
+
+@pytest.mark.parametrize("said, kept", [
+    ("Port Chester, 60 Control", "Port Chester"),
+    ("60 Control to Rye Brook headquarters", "Rye Brook"),
+    ("PC, 60 Control", "PC"),
+    ("Stand by for a page, Port Chester", "Port Chester"),       # an announced page to us
+    ("Engine 60, 60 Control", ""),                               # a unit's number
+    ("23 91, 60 Control", ""),
+    ("60 Control to Engine 60, respond to Port Chester", ""),    # to a unit, our town only its place
+    ("60 Control to Engine 60 headquarters", ""),
+    ("Engine 60, incoming additional alarm", ""),
+    ("60 Control to headquarters, all Port Chester units back in service", ""),     # a release
+    ("Port Chester, all units in-service", ""),
+    ("Port Chester, you are released", ""),
+    ("60 Control to Rye headquarters", ""),                      # another department's
+    ("Harrison, 60 Control, contact headquarters", ""),
+])
+def test_possible_incoming_only_for_the_department_being_called(tmp_path, said, kept):
+    rig = Rig(tmp_path)
+    n = traffic(rig.cad, "a-t0", said, T0, turn=0)
+    assert bool(n) == bool(kept), n
+    if kept and not src.INCOMING.search(said):
+        assert n["text"] == f"Calling {kept}: {said}"
+
+
+def test_possible_incoming_nothing_from_a_unit_radio_or_during_a_call_of_ours(tmp_path):
+    rig = Rig(tmp_path)
+    cad = rig.cad
+    assert traffic(cad, "a-t0", "Port Chester, stand by for a page", T0, dispatcher=0) is None      # not 60 Control
+    inc = cad.create({"type": "STRU", "address": "17 Quillfeather Ln", "operator": "op"})
+    assert inc["status"] in ("pending", "active")
+    rig.at(src.INCOMING_S)
+    assert traffic(cad, "b-t0", "Port Chester, 60 Control", cad.clock(), turn=0) is None
+    assert traffic(cad, "c-t0", "Port Chester, incoming additional alarm", cad.clock()) is None
+    with cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (inc["id"],))
+    assert traffic(cad, "d-t0", "Port Chester, 60 Control", cad.clock(), turn=0)
+
+
+def test_an_announced_page_on_a_paging_channel_is_kept_during_a_call_too(tmp_path):
+    rig = Rig(tmp_path)
+    rig.cad.create({"type": "STRU", "address": "17 Quillfeather Ln", "operator": "op"})
+    assert traffic(rig.cad, "p-t0", "Port Chester, stand by for a page", rig.cad.clock(), dispatcher=0, talkgroup=None,
+                   channel="South 2")
 
 
 def test_radio_notices_expire(tmp_path):

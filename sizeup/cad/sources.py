@@ -189,9 +189,12 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
                sizeup/airport_watch.py, ALERT_SOURCE): the county's event or the page for the airport attaches to it
                (alert_incident) when nothing else matches, the same rules after that (a feed's fields win, 60 Control
                mode tracks it); never one naming another aircraft (a type or a tail both said: other_aircraft, #380)
-    incoming   pre-alerts never make an incident: a transmission on the 60 Control feed's talkgroups that names us and is
-               dispatch opening a call to us, or announces one ("incoming additional alarm", "stand by for a page"), is
-               a "possible incoming" notice for INCOMING_S (the phone pre-alert has its own list)
+    incoming   pre-alerts never make an incident: a "possible incoming" notice for INCOMING_S, when it is worth one
+               (#1624): on the 60 Control feed's talkgroups, 60 Control calling the department or a headquarters of ours
+               (never a unit) to open an exchange, or announcing a page to us, while no call of ours is pending or active
+               and never a release; on a paging channel, an announced page ("incoming additional alarm", "stand by for a
+               page"). Kept KEEP_EVENTS_S for the Intel page (sizeup/intel/prerows.py)
+               (the phone pre-alert has its own list)
 """
 
 from __future__ import annotations
@@ -221,6 +224,7 @@ from sizeup.dispatch import (SUFFIX, _after_opening, _norm, addresses, highway, 
                              split_joined)
 from sizeup.fence import FencedWrite
 from sizeup.incidents import SPLIT_PAGE_S
+from sizeup.intel.events import KEEP_EVENTS_S
 from sizeup import addrunit
 from sizeup.geo import houserange
 from sizeup.sources import EXTRA_SHOWN, HEALTH_STATES, SOURCE_ID, TIME_KEYS, FeedEvent, SourceError
@@ -382,6 +386,10 @@ def _house_no(w: str) -> bool:
 INCOMING = re.compile(r"\b(?:incoming|stand\s*-?\s*by\s+for|standby\s+for)\b[^.?!]{0,40}?\b(?:alarm|page|tones?|call|"
                       r"assignment|box)\b|\b(?:additional|second|2nd|third|3rd|fourth|4th)\s+alarm\b|"
                       r"\b(?:about|going)\s+to\s+(?:be\s+)?(?:page|paged|tone|toned)\b", re.I)
+
+
+# units sent back to service: never a possible incoming
+RELEASE = re.compile(r"\bin[\s-]+service\b|\breleased\b", re.I)
 
 
 def _is_alert(sub: str) -> bool:
@@ -6042,7 +6050,7 @@ class Sources:
 
     def consider_radio(self, tid: str) -> dict | None:
         """A transcript on the 60 Control feed's talkgroups (or a paging channel's voice): a possible-incoming notice
-        when it names us and is dispatch opening a call to us, or announces a page or alarm to come."""
+        when it is worth one (the module doc, "incoming")."""
         t = self.store.one("SELECT * FROM radio_traffic WHERE id = ?", (tid,))
         if not t or not (t["text"] or "").strip():
             return None
@@ -6063,20 +6071,30 @@ class Sources:
         if not why:
             return None
         ann = INCOMING.search(t["text"])
-        if not ann:
-            if not t["dispatcher"]:
+        if not ann and not t["dispatcher"]:
+            return None
+        opening = not (t["call_id"] and t["turn"] is not None and self.store.one(
+            "SELECT 1 AS x FROM radio_traffic WHERE call_id = ? AND turn < ? LIMIT 1", (t["call_id"], t["turn"])))
+        if t["talkgroup"] is None:                           # a paging channel
+            if not ann:
+                if not opening:
+                    return None                              # dispatch answering, not opening the call
+                busy = {r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
+                                                        "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
+                                                        f"AND i.status IN ('pending', 'active') AND NOT {assumed('a')}")}
+                if why in busy:
+                    return None                              # a unit already on a call: traffic about it
+        else:                                                # 60 Control's talkgroups (#1624)
+            if not t["dispatcher"] or not opening or RELEASE.search(t["text"]):
                 return None
-            if t["call_id"] and t["turn"] is not None and self.store.one(
-                    "SELECT 1 AS x FROM radio_traffic WHERE call_id = ? AND turn < ? LIMIT 1", (t["call_id"], t["turn"])):
-                return None                                  # dispatch answering, not opening the call
-            busy = {r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                                                    "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
-                                                    f"AND i.status IN ('pending', 'active') AND NOT {assumed('a')}")}
-            if why in busy:
-                return None                                  # a unit already on a call: traffic about it
+            why = feed.matcher.calls_dept(t["text"]) or (why if ann and why not in feed.matcher.codes else "")
+            if not why or any(not self.store.notice(r["id"]) for r in
+                              self.store.q("SELECT id FROM incidents WHERE status IN ('pending', 'active')")):
+                return None                                  # not to the department, or said during a call of ours
         said = t["text"].strip()
         text = ("" if ann else f"Calling {why}: ") + (said if len(said) <= 140 else said[:139] + "…")
         with self.store.tx() as db:
+            db.execute("DELETE FROM incoming WHERE at < ?", (t["start"] - KEEP_EVENTS_S,))     # (as the events)
             cur = db.execute("INSERT OR IGNORE INTO incoming (ref, at, kind, source, text, until) VALUES (?, ?, 'radio', ?, ?, ?)",
                              (tid, t["start"], t["channel"], text, t["start"] + INCOMING_S))
         if cur.rowcount:

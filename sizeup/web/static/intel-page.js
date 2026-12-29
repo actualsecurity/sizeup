@@ -214,6 +214,7 @@ window.IntelPage = (() => {
       if (st.page && st.upto != null && st.uptoQs === mapQs()) {                      // the first page's newest
         p.set("upto", String(st.upto));
         if (st.uptoAir != null) p.set("upto_air", String(st.uptoAir));
+        if (st.uptoPre != null) p.set("upto_pre", st.uptoPre);
       }
       const d = await api("GET", `/api/cad/intel/list?${p}`);
       if (seq !== st.seq) return;
@@ -260,7 +261,7 @@ window.IntelPage = (() => {
   function render(d) {
     const sig = JSON.stringify([d.events, d.total, d.page, d.size, d.older, d.older_more]);
     st.data = d;
-    if (d.upto != null && (!d.page || st.uptoQs !== mapQs())) { st.upto = d.upto; st.uptoAir = d.upto_air; st.uptoQs = mapQs(); }
+    if (d.upto != null && (!d.page || st.uptoQs !== mapQs())) { st.upto = d.upto; st.uptoAir = d.upto_air; st.uptoPre = d.upto_pre; st.uptoQs = mapQs(); }
     facets(d);
     chip(d);                                   // (its text only when it changed)
     mapRead(d);                                // (its own key: an event moved on another page reads it; a vote not)
@@ -339,8 +340,9 @@ window.IntelPage = (() => {
     tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === tr) go(); });
     // time (and the status, when it is no longer open)
     const t = cell("t", when(e.at));
-    t.title = e.last_at && e.last_at !== e.at ? `Last heard ${when(e.last_at)} · ${e.n} tx` : `${e.n} tx`;
-    if (e.kind === "airport") t.append(...ending(e));
+    t.title = e.last_at && e.last_at !== e.at ? `Last heard ${when(e.last_at)} · ${e.n} tx` : e.n ? `${e.n} tx` : "";
+    const pre = e.kind === "phone" || e.kind === "radio";      // phone ringing, incoming page, possible incoming (#1624)
+    if (e.kind === "airport" || pre) t.append(...ending(e));
     else if (e.status !== "open") t.append(el("div", "dim small", STATUS[e.status] || e.status));
     const sib = siblings(e);
     if (sib) t.append(sib);
@@ -348,6 +350,7 @@ window.IntelPage = (() => {
     const c = cell("il-cat", e.label || e.category);
     c.title = `${e.pack_label} · ${e.category}`;
     if (e.kind === "airport") c.append(" ", el("span", "chip", "airport"));
+    if (e.page && !e.page.cancelled) c.append(el("div", "dim small", [e.page.by, e.page.said].filter(Boolean).join(" · ")));
     // level, and the one it would have had
     const lv = el("span", `chip il-lv il-lv-${e.level}`, e.level);
     lv.title = (LEVELS[e.level] || e.level) + (e.pushed_at ? ` ${when(e.pushed_at)}` : "");
@@ -376,8 +379,8 @@ window.IntelPage = (() => {
       pl.append(u);
     }
     // the score and its parts
-    const sc = cell("il-score", el("span", `il-sl ${e.score_level}`, `${e.score_level} ${pct(e.what)}`));
-    sc.title = `${DECIDED[e.decided] || "—"}`;
+    const sc = pre ? cell("il-score dim", "—") : cell("il-score", el("span", `il-sl ${e.score_level}`, `${e.score_level} ${pct(e.what)}`));
+    if (!pre) sc.title = `${DECIDED[e.decided] || "—"}`;
     if ((e.parts || []).length) {
       const parts = el("div", "dim small il-parts");             // each part whole (.il-part), the line wraps at " · "
       e.parts.forEach(([id, w], i) => {
@@ -398,7 +401,7 @@ window.IntelPage = (() => {
     return tr;
   }
 
-  // how an airport pre-alert ended (fixed words; what was heard in the hover) and its event, as a link
+  // how a pre-alert ended (fixed words; what was heard, or a dismissal's note, in the hover) and its event, as a link
   function ending(e) {
     const out = [];
     const x = e.ended;
@@ -444,7 +447,7 @@ window.IntelPage = (() => {
   // Useful / Noise / Should have pushed: the intel feedback store (what the rules' and the model's tuning read)
   function votes(e) {
     if (typeof canDo === "function" && !canDo("active")) return [];     // a deactivated account: no votes
-    if (e.kind === "airport" && !e.intel_id) return [];                 // no intel event behind it: nothing to vote on
+    if (e.kind && !e.intel_id) return [];                               // no intel event behind it: nothing to vote on
     const busy = st.busy.has(e.id);
     const mine = new Set(e.mine || []);
     const n = e.votes || {};

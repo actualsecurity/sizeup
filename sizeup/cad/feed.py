@@ -461,6 +461,22 @@ class Matcher:
                     return n
         return ""
 
+    def calls_dept(self, text: str) -> str:
+        """The department or a headquarters of ours as the one being called: its name (a phrase or a short name) among
+        the transmission's addressees, with no unit of ours named before it; '' for a call to a unit or to anyone else."""
+        text = read_rye(text or "")
+        lead = ADDRESSEE.match(text).end()
+        end = max(self._addressee_end(text, lead), lead + 1)
+        hits = [(m.start(), p) for p, rx, base in self.phrases for m in rx.finditer(text)
+                if not base or self._base_ours(text, rx)]
+        hits += [(m.start(), n + ("FD" if m.group("fd") else "")) for n, rx in self.short for m in rx.finditer(text)
+                 if not AGENCY_AFTER.match(text, m.end())]
+        for at, name in sorted(hits, key=lambda h: h[0]):
+            w = self._whose(text[max(0, at - WHOSE_WINDOW):at])
+            if lead <= at < end and (not w or w in self.ours) and not self.units_named(text[:at]):
+                return name
+        return ""
+
     def match(self, text: str = "", talker: str = "", rig: str = "", short: bool = True) -> str:
         """short=False: our short names don't count (a page: judged by its tones, sizeup/cad/sources.py consider_radio;
         "6 PC Rye EMS ..." is the ambulance's page). The full names (phrases) and units do."""

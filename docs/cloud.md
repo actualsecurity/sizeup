@@ -2398,9 +2398,15 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
 - **Measurement:** each source's first-seen time per incident, and its lead over paging. Settings > Station > Health
   shows both. A feed's first-seen time is the adapter's own (`FeedEvent.first_seen`, the station's clock) when it gives
   a believable one (not later than the hand-off, at most 15 min before it), else when the runner got the event.
-- **Pre-alerts never make an incident.** These include a dispatcher on the feed's talkgroups opening a call to us,
-  "incoming additional alarm" or "stand by for a page" naming us, and the phone ring. They show as "Possible incoming"
-  at the top of the 60 Control column.
+- **Pre-alerts never make an incident.** These are the phone ring, the incoming page and "Possible incoming", at the
+  top of the 60 Control column. "Possible incoming" only when it is worth it (#1624): on the feed's talkgroups, 60 Control
+  calling the department or a headquarters of ours (never a unit) to open an exchange, or announcing a page to us, while
+  no call of ours is pending or active, and never a release ("all units in service"); on a paging channel, an announced
+  page ("incoming additional alarm", "stand by for a page") naming us.
+- **Each has a page and stays on the Intel page** (#1624, `sizeup/intel/prerows.py`): possible incoming
+  (`/cad#prealert/radio/<id>`), phone ringing and incoming page (`/cad#prealert/phone/<id>`; a ring and a press joined are
+  one). Their cards open it. Rows of the Intel page's list, filters, counts, paging and Search, read from their own tables
+  (no copy in `intel_events`), signed in as that page is, kept 90 days as the events are; test rings are not listed.
 
 ### Dispatch modes and the per-incident radio log (#311)
 
