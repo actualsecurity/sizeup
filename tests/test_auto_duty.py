@@ -53,17 +53,18 @@ def hub(tmp_path):
 def arrived(hub):
     start = hub.clock()
     hub.at()
-    hub.wait(5 * MIN)
+    hub.wait(2 * MIN)
     assert hub.mine()["on"]
     return start
 
 
-def test_on_five_minutes_after_arriving(hub):
+def test_on_two_minutes_after_arriving(hub):
+    assert R.ARRIVE_S == 2 * MIN
     start = hub.clock()
     hub.at()
-    hub.wait(4 * MIN)
+    hub.wait(2 * MIN - 1)
     assert not hub.mine()["on"]
-    hub.wait(MIN)
+    hub.wait(1)
     mine = hub.mine()
     assert mine["auto"] and mine["since"] == start and mine["until"] == start + 12 * H
     assert mine["place"] == {"id": "one", "name": "Station 1"}
@@ -78,13 +79,13 @@ def test_a_late_report_of_an_arrival_counts_from_the_arrival(hub):
 
 def test_a_short_visit_never_starts_or_ends_at_once(hub):
     hub.at()
-    hub.wait(3 * MIN)
+    hub.wait(MIN)
     hub.at("")
     hub.wait(10 * MIN)
     assert not hub.mine()["on"]
     arrived(hub)
-    # the report of leaving comes late: it was 2 minutes after arriving
-    hub.at("", ago=3 * MIN)
+    # the report of leaving comes late: it was 1 minute after arriving
+    hub.at("", ago=MIN)
     assert not hub.mine()["on"]
 
 
@@ -138,7 +139,7 @@ def test_a_long_call_ends_at_four_hours(hub):
     assert not hub.mine()["on"]
 
 
-def test_another_firehouse_changes_the_place_after_five_minutes(hub):
+def test_another_firehouse_changes_the_place_after_two_minutes(hub):
     start = arrived(hub)
     hub.wait(H)
     hub.at("")
@@ -146,7 +147,7 @@ def test_another_firehouse_changes_the_place_after_five_minutes(hub):
     there = hub.clock()
     hub.at("two")
     assert hub.mine()["place"]["id"] == "one"
-    hub.wait(5 * MIN)
+    hub.wait(2 * MIN)
     mine = hub.mine()
     assert mine["place"]["id"] == "two" and mine["since"] == start and mine["until"] == there + 12 * H
 
@@ -163,8 +164,8 @@ def test_the_two_limits_of_a_duty_by_location():
 
 def test_it_ends_after_the_phones_last_word_not_after_arriving(hub):
     arrived(hub)
-    assert hub.mine()["until"] == hub.clock() - 5 * MIN + 12 * H
-    hub.wait(12 * H - 5 * MIN - 1)
+    assert hub.mine()["until"] == hub.clock() - 2 * MIN + 12 * H
+    hub.wait(12 * H - 2 * MIN - 1)
     assert hub.mine()["on"]
     hub.wait(1)
     assert not hub.mine()["on"]
@@ -232,19 +233,18 @@ def test_a_duty_by_hand_that_ran_out_at_the_firehouse_is_taken_over(hub):
 
 def test_taken_over_at_once_though_they_arrived_just_before_it_ran_out(hub):
     hub.duty(True, until=hub.clock() + H)
-    hub.wait(H - 2 * MIN)
+    hub.wait(H - MIN)
     hub.at()
-    hub.wait(MIN)
     assert "auto" not in hub.mine()
     hub.wait(MIN)
     assert hub.mine()["auto"]
 
 
-def test_arriving_after_it_ran_out_waits_the_five_minutes(hub):
+def test_arriving_after_it_ran_out_waits_the_two_minutes(hub):
     hub.duty(True, until=hub.clock() + H)
     hub.wait(H + MIN)
     hub.at()
-    hub.wait(4 * MIN)
+    hub.wait(MIN)
     assert not hub.mine()["on"]
     hub.wait(MIN)
     assert hub.mine()["auto"]
@@ -320,7 +320,7 @@ def test_off_by_hand_holds_until_they_have_left_and_come_back(hub):
     hub.at("")
     hub.wait(20 * MIN)
     hub.at()
-    hub.wait(5 * MIN)
+    hub.wait(2 * MIN)
     assert hub.mine()["auto"]
 
 
@@ -351,7 +351,7 @@ def test_an_older_hand_tap_from_another_phone_still_loses_to_the_newer_hand(hub)
     hub.duty(False, phone="p2")
     hub.clock.t += MIN
     hub.at()
-    hub.wait(5 * MIN)
+    hub.wait(2 * MIN)
     assert hub.duty(True, age=H, phone="p3")["result"] == "superseded"
     assert hub.mine()["auto"]
     # ... and one newer than it wins over the automatic duty, though that was written after the tap

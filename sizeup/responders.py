@@ -77,7 +77,7 @@ DUTY_COUNTS_S = 12 * 3600.0        # ... how long it counts for a manned rig
 DUTY_SHOWN_S = 12 * 3600.0         # ... how long it is shown on duty
 AGE_MAX_S = 86400.0
 FOR_MAX_S = 7 * 86400.0             # how long ago a report may say a stay or an absence began
-ARRIVE_S = 300.0                    # automatic duty (#1275): on this long after arriving at a firehouse
+ARRIVE_S = 120.0                    # automatic duty (#1275): on this long after arriving at a firehouse
 LEAVE_S = 1800.0                    # ... off this long after leaving
 HOLD_S = 4 * 3600.0                 # ... held while a department call is open, at most this long after leaving
 SAME_S = 120.0                      # two reports' times this close are one arrival (for_s is worked out per send)
@@ -1694,7 +1694,7 @@ class Responders:
         # (beside a duty that says no firehouse, when they tapped says nothing)
         after = -math.inf if hand is None or ran_out or running else hand["acted_at"]
         fresh = bool(place) and there + DUTY_SHOWN_S > now
-        # (at the firehouse when their own duty ran out: no five minutes to wait)
+        # (at the firehouse when their own duty ran out: nothing to wait)
         arrived = fresh and since > after and (now - since >= ARRIVE_S or ran_out and since <= said["until"])
         if record:
             if house == record["place"]["id"]:

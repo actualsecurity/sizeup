@@ -3010,13 +3010,13 @@ began (`now - for_s`).
 
 | What | Rule |
 |---|---|
-| Going on | 5 minutes after arriving, still at it. `since` is the arrival; `place` the firehouse; `until` 12 h after the phone's last word that it is there (below) |
-| A short visit | left less than 5 minutes after arriving: the duty ends at once, or never starts |
+| Going on | 2 minutes after arriving (5 until the admin found that too long at a firehouse), still at it. `since` is the arrival; `place` the firehouse; `until` 12 h after the phone's last word that it is there (below) |
+| A short visit | left less than 2 minutes after arriving: the duty ends at once, or never starts |
 | Leaving | the duty ends 30 minutes after leaving (`until` says so at once); back inside that, it carries on |
 | A department call | while a call of ours is open during those 30 minutes, they count from its close; never more than 4 h after leaving |
-| Another firehouse | after 5 minutes there, the place changes; `since` stays; `until` follows the phone's last word there |
+| Another firehouse | after 2 minutes there, the place changes; `since` stays; `until` follows the phone's last word there |
 | Silence | it ends 12 h after the phone's last word that it is there; while the phone goes on saying so it stays, past 24 h too; a word after that puts them on again |
-| A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 5 minutes to wait if they were there when it ran out |
+| A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
 | Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
 
 **By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
@@ -3343,7 +3343,7 @@ a firehouse, and stands there for its 30 minutes after leaving, so it mans the r
 **Location counts as a tap does (#1602).** An automatic duty, from the moment it begins, mans what a duty tapped at that
 firehouse would. So does a phone at a firehouse beside a duty by hand that says **no firehouse**: the list keeps what the
 person said, and here they are at the firehouse (for `crew`, the only rig on their list there, and a station answer), by
-the same times as an automatic duty (5 minutes there, 30 after leaving, the call hold, the limit after silence). When
+the same times as an automatic duty (2 minutes there, 30 after leaving, the call hold, the limit after silence). When
 they tapped plays no part: a new tap that still says no firehouse keeps it, and one that names a firehouse, or "off", ends
 it. A duty by hand that names a firehouse stands as said. A duty by location silent for
 longer than `DUTY_COUNTS_S` counts as no duty here, though it may still be listed: they are then like anyone in the area.
