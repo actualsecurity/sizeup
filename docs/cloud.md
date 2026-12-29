@@ -620,7 +620,7 @@ it changes nothing.
   back. E.g. an ADS-B dongle that wedges every 15 min for hours: one push, then one "Recovered" once it settles.
   While an alert's hold (e.g. down_min) is counting it again, it isn't clear. A pushed warning back as critical
   (disk 92 % -> 98 %) is pushed again at once.
-* **Muted (#340).** Settings → System → Push notifications → Mute alerts (admins): each alert kind (ADS-B, whisper,
+* **Muted (#340).** Settings → Platform → Alerts → Pushes → Mute alerts (admins): each alert kind (ADS-B, whisper,
   channel jobs, P25 trunk silent, station silent, dispatch coverage, hub errors ...), until unmuted or for 1 h / 24 h /
   7 days (station silent, P25 trunk silent, channel jobs and dispatch coverage: for a time only). Muting a cause
   ("P25 trunk silent", "SDR gone" ...) doesn't mute our dispatch lost: to silence dispatch-lost pushes, mute "Dispatch
@@ -675,8 +675,8 @@ name (else "error"), so nothing a request or a message carries can be named in a
 times in 5 min, or more than 100 error lines of any kind in 5 min, pushes one short notice to the status topic, e.g.
 "Hub errors: aircraft OverflowError ×1,480 in 25 min · since 16:13": at most one per signature (and for the total) an
 hour, then "Hub errors back to normal" once it has been at or under its threshold 15 minutes. What was pushed is kept
-in `hub.sqlite` (meta "errwatch"), so a redeploy doesn't push a running fault again. Settings → System → **Hub error
-alerts** (admins, the hub): on / off and the two numbers; Settings → Station → Health: **Hub errors**, the rate and
+in `hub.sqlite` (meta "errwatch"), so a redeploy doesn't push a running fault again. Settings → Platform → Alerts → Pushes → **Hub error
+alerts** (admins, the hub): on / off and the two numbers; Settings → Platform → Health: **Hub errors**, the rate and
 the top signatures with their last message (admins only). The access log (`http ...` lines) is not counted.
 
 ### A dongle swapped for a new one
@@ -715,8 +715,8 @@ the gone one was on (`sdr_seen.json`); when that can't tell, each new dongle tha
 
 Pushes go to **topics of our own** on ntfy.sh, never Tapout's: the pre-alert ring topic pages the fire
 crew's phones and the status topic is Tapout's own health feed. The refusal covers a derived **protected set** (the
-`[prealert]` topics, the env topics, the Settings pre-alert topics, plus an admin "Protected" list in Settings > System >
-Push notifications), checked in config, in Settings and by `sizeup/notify.py` before every request against the live set
+`[prealert]` topics, the env topics, the Settings pre-alert topics, plus an admin "Protected" list in Settings >
+Platform > Alerts > Pushes), checked in config, in Settings and by `sizeup/notify.py` before every request against the live set
 (unreadable set: nothing is published). Under the derived set sits a static backstop (`notify.py`
 `PROTECTED_SHA256`, `always_protected()`): the SHA-256 of a few names refused always, whatever was derived (nothing
 yet, Settings unread, a caller that passes no set), in `topic_problem()`, in `publish()` itself, by the Notifier and
@@ -741,7 +741,7 @@ env / the config file is dropped at startup with a log line ("notify: config: ..
 the pair again at every push. The app logs at startup where each kind goes
 ("notify: alerts → topic set (SSM), status → topic set (SSM), intel → off (no intel topic set)"), never the names.
 
-**Settings > System > Push notifications** (admins only) changes each topic, and the ntfy server, without a
+**Settings > Platform > Alerts > Pushes** (admins only) changes each topic, and the ntfy server, without a
 restart: a value set there wins over SSM / the environment, which win over the config file; empty means "use
 that default"; **Turn off** stops that kind's pushes. Each kind shows the topic in effect, where it came from
 (Settings, SSM, config file, shared with the other kind, off), and its last push and result. **Send test push**
@@ -896,8 +896,7 @@ with the token when it is issued ([How station authentication works](#how-statio
 | `SIZEUP_ACCESS_CLIENT_SECRET` | its Client Secret |
 
 The hub's URL is `https://sizeup.actualsecurity.org` unless the repository variable `SIZEUP_HUB_URL` says
-otherwise. With a Bypass policy on `/api/station/` instead of a service token, only `SIZEUP_STATUS_TOKEN` is
-needed.
+otherwise.
 
 ## Auth and security
 
@@ -909,16 +908,14 @@ needed.
 * The station needs `https://` for the hub (plain http only to this machine, for tests) and never
   listens for the hub: no inbound ports, no port forwarding.
 * **Cloudflare Access** in front of the hub's hostname for people (email one-time PIN or the
-  department's identity provider). For `/api/station/*`, choose one:
-  1. **Service token (recommended):** a second Access application on `<host>/api/station/` with a
-     *Service Auth* policy for a service token. The station sends `CF-Access-Client-Id` /
-     `CF-Access-Client-Secret` (`SIZEUP_ACCESS_CLIENT_ID` / `SIZEUP_ACCESS_CLIENT_SECRET`) **and** the
-     bearer token. Two independent gates; nothing reaches the hub without the service token.
-  2. **Bypass:** an Access *Bypass* policy on `<host>/api/station/`. Simpler; the bearer token is
-     then the only gate (rate-limit that path with a Cloudflare WAF rule if you can).
-  Either way the rest of the hostname (UI, CAD API) stays behind Access. Access answering the
-  station with its login page shows up on the station as "hub sent something that isn't JSON: is
-  Cloudflare Access letting the station through?".
+  department's identity provider). `/api/station/*` is an Access application of its own, on
+  `<host>/api/station/`, with a *Service Auth* policy for service tokens. The station sends
+  `CF-Access-Client-Id` / `CF-Access-Client-Secret` (`SIZEUP_ACCESS_CLIENT_ID` /
+  `SIZEUP_ACCESS_CLIENT_SECRET`) **and** the bearer token: two independent gates, and nothing reaches the
+  hub without the service token. No Access *Bypass* policy, on this path or any other: nothing is open
+  without a sign-in or a service token. The rest of the hostname (UI, CAD API) is behind sign-in. Access
+  answering the station with its login page shows up on the station as "hub sent something that isn't
+  JSON: is Cloudflare Access letting the station through?".
 * The hub binds `127.0.0.1` inside the task: only the cloudflared sidecar reaches it.
 * With `access_team` + `access_aud` set, the hub itself also checks every person's Access token
   (below): reaching the origin around Access gets a 401, not the CAD.
@@ -929,8 +926,7 @@ needed.
 A station proves who it is to the hub twice on every request:
 
 1. **At Cloudflare's edge**, with a Cloudflare Access service token (`CF-Access-Client-Id` / `-Secret`). Only
-   Cloudflare checks it; the hub never sees it. Without it nothing reaches the hub (unless `/api/station/` has a
-   Bypass policy, above).
+   Cloudflare checks it; the hub never sees it. Without it nothing reaches the hub.
 2. **At the hub**, with a bearer token (`Authorization: Bearer ...`). The hub turns it into a **station id**,
    and from then on that request acts as that station and no other. Code: `sizeup/cloud/stations.py` (the
    registry, the CLI) and `Hub._principal` in `sizeup/cloud/hub.py`.
@@ -1174,7 +1170,7 @@ station keeps the service token it has.
 
 ### What a leaked token can and cannot do
 
-- **A station's own token** (with the Access service token, or a Bypass policy): it can post as that station:
+- **A station's own token** (with the Access service token): it can post as that station:
   pages and transmissions (which can open a paging incident), state, logs into that station's stream; take the
   station's jobs off the long poll and read the station status. It **cannot** post as any other station (the id is
   checked), sign in to the CAD or read it (that is behind Access for people), or reveal another station's token.
@@ -2283,7 +2279,7 @@ pages it.
 ntfy topic. Don't post to it by hand "to test" either: it pages the crew. Tests use a local fake
 ntfy server only.
 
-**Topics live in the database, not the repo.** Admins set them in Settings > System > Push notifications:
+**Topics live in the database, not the repo.** Admins set them in Settings > Platform > Alerts > Pushes:
 "Pre-alert ring topic" (`prealert_ring`), "Pre-alert status topic" (`prealert_status`) and "Protected" (extra
 topics never published to). Precedence: env `SIZEUP_PREALERT_RING_TOPIC` / `SIZEUP_PREALERT_STATUS_TOPIC`, then
 Settings, then `[prealert]` in the config; a change applies within ~2 s, no restart. Unset: the feed is off (no
@@ -2334,7 +2330,7 @@ its outcome, when, the seconds from ring to outcome and the event number, for re
 [prealert]                       # leave the section out: off
 enabled = true
 server = "https://ntfy.sh"       # SIZEUP_PREALERT_SERVER overrides (a local test server)
-ring_topic = ""                  # set in Settings > System > Push notifications (or env)
+ring_topic = ""                  # set in Settings > Platform > Alerts > Pushes (or env)
 status_topic = ""
 expire_min = 5
 heartbeat_every_min = 360        # Tapout's heartbeat period (6 h)
@@ -2871,7 +2867,7 @@ With `dvr_dir` on storage shared between tasks (EFS: `[roads] dvr_shared = "auto
 `true` / `false` force it), the recording outlives a deploy, so:
 
 - the cameras with video in our **response area** are recorded around the clock (reason `always`), on top of the
-  on-demand ones. The same Settings decide it as for the camera wall (Settings > System, `Roads.area_rows`): inside
+  on-demand ones. The same Settings decide it as for the camera wall (Settings > App > Console > General > Camera wall, `Roads.area_rows`): inside
   our fire districts or within its `margin_m` (1000) of them, its includes, never its excludes, and `[roads]
   dvr_extra_m` (1000) beyond that margin for the ones just outside. **8 cameras** with the defaults in the camera
   lists captured 2026-11-07 (5 with no extra, 7 with 500 m, 15 with 1500 m; `tests/test_dvr_shared.py`'s replay
@@ -2940,8 +2936,8 @@ the toggle on, once.
 county GIS layer, ours by `[cad] monitor_departments`; the county's 2011 polygons put Rye Brook inside
 "PORT CHESTER FD") or within a margin of them (1000 m by default) so the I-95 cameras at interchange 21 and
 the ramp count; down cameras too, flagged. Before the district layer is loaded: our municipal boundaries
-(Port Chester, Rye Brook), else a box around both, and the wall says so. **Settings > System > Camera
-wall** (admins; overrides section `camera_wall`, audited, exported and imported with the rest): the margin,
+(Port Chester, Rye Brook), else a box around both, and the wall says so. **Settings >
+App > Console > General > Camera wall** (admins; overrides section `camera_wall`, audited, exported and imported with the rest): the margin,
 and any camera put on (*Always*) or taken off (*Never*) by hand, with every camera we have listed with
 where it falls. With the cached data on 2026-10-14: **9 cameras** (3 Thruway on I-95, all streaming; 6
 county DPW at King St / Willett Ave / N. Pearl St and Westchester Ave at Purchase St, snapshots every 8 s);
@@ -3934,7 +3930,7 @@ not"*. It is pushed when any of these is true, else not (the card says **No push
   department's radio (below);
 - another department's radio: an open call of ours has other departments on it, or is mutual aid.
 
-The switch: Settings > System > Alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
+The switch: Settings > App > Console > Alerts > Emergency alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
 on by default). Off: every heard mayday is pushed, as before. A mayday not pushed is pushed late, once, when a
 call of ours opens, a unit of ours is put on it, the radio is named or a better transcript names us, an All clear
 given in the meantime notwithstanding (the push says who gave it). With the button and words on one alarm, either rule pushes it.
@@ -3985,7 +3981,7 @@ record.
 ### Emergencies that aren't ours (#514)
 
 An emergency button on someone else's talkgroup is recorded, kept and alarmed as before
-(Settings > System > Alarms, `other`: notice, alarm or off); whether it is pushed:
+(Settings > App > Console > Alerts > Emergency alarms, `other`: notice, alarm or off); whether it is pushed:
 [Which emergency buttons are pushed](#which-emergency-buttons-are-pushed). How loud it is **on screen** is a setting: Settings > Radios > Emergencies
 (admins, audited as Radios; section `radio_emergencies`, key `prominent`).
 
@@ -4255,7 +4251,7 @@ the emergency watch reads the primary feed every 15 s (`[aircraft] alarms = fals
   minute: it **ends** — acknowledged as *"ADS-B: squawk ended (now 1200)"* (or *"no longer reported"*), with an
   *Ended* push; a flicker inside the minute changes nothing. The same aircraft and emergency again within 30
   minutes raises nothing new. At most 6 aircraft alarms an hour (more are logged).
-* **Drill mode** (Settings > System > Alarms) marks it like any other alarm: *DRILL* on the screens, *"DRILL:"*
+* **Drill mode** (Settings > App > Console > Alerts > Emergency alarms) marks it like any other alarm: *DRILL* on the screens, *"DRILL:"*
   and *"not a real emergency"* in the push, priority 3.
 * With exactly one open **Airport** event, the alarm joins it (its chronology).
 * **What it says** (the push; the alarm card shows the same line), always marked as public data (here with the
@@ -4694,7 +4690,7 @@ the like, each exactly placed, with a kind, a label, a note, a level, a priority
 - **The building:** a point inside a county footprint takes its parcel's address key; outside every footprint, the
   nearest one within 30 m; else the call's building; else it is matched by where it is.
 - **Where it shows:** an open incident's points ride on the state push (only the kinds everyone may see); the
-  restricted kinds (the Knox box, gate access: Settings > System > Site notes) are read per person. The map's
+  restricted kinds (the Knox box, gate access: Settings > App > Console > General > Site notes) are read per person. The map's
   *Pre-plan* layer reads a viewport (at most 0.05° a side).
 - `GET /api/cad/preplan?bbox= | incident= | where=` (every point, and `preplan.csv`: admins),
   `POST /api/cad/preplan`, `POST /api/cad/preplan/<id>` (edit, move, delete; restore: admins): dispatchers and admins. Every
@@ -5040,14 +5036,14 @@ with the department):
 
 | what | kept | setting |
 |---|---|---|
-| a clip on no event | **30 days** on the hub (12 h before #414), or its channel's / talkgroup's days | `audio_keep_hours = 720` (`deploy/hub/config.hub.toml`); **Settings > System > Audio retention** (#414) |
+| a clip on no event | **30 days** on the hub (12 h before #414), or its channel's / talkgroup's days | `audio_keep_hours = 720` (`deploy/hub/config.hub.toml`); **Settings > Platform > Storage > Audio retention** (#414) |
 | a clip that is a record: on a CAD event (any link: unit, dispatcher, airport, manual, page), with an alarm, or with the emergency button / an emergency window's keep | **365 days**, or its channel's days if longer | `audio_keep_event_days = 365` (0..400; 0 = forever, in S3 the bucket's 400-day hard max) |
-| a clip whose transcript an admin corrected (`stt_corrections`, below) | a record like the row above, while **Keep corrected clips** is on (the default) | **Settings > System > Transcript corrections** |
+| a clip whose transcript an admin corrected (`stt_corrections`, below) | a record like the row above, while **Keep corrected clips** is on (the default) | **Settings > App > Console > Records > Transcript corrections** |
 | a clip on an incident | its copy in the attachments bucket: until an admin deletes it ([Incident attachments](#incident-attachments-323)), whatever this says | |
 | dispatch audio (with the dispatch log) | forever (unchanged); unused previews as long as the clips (30 days; the task's disk copy a day) | |
 | the size cap `[cloud] audio_max_mb` (500) | the bytes **still in `audio.sqlite`** (all of them without S3): drops the oldest clips **that aren't records** only; records over it are kept and the log says so | |
 
-**Per channel / talkgroup** (#414, Settings > System > Audio retention, admins; `POST
+**Per channel / talkgroup** (#414, Settings > Platform > Storage > Audio retention, admins; `POST
 /api/cad/settings/audio_retention`, audited as System): a default and a number of days (0.5 to 365) for any channel
 (`FG1`, `South 2`, `HPN Tower`) or talkgroup (`tg:307`); a talkgroup's own beats its channel's, which beats the
 default, which beats `audio_keep_hours`. The card lists every channel and talkgroup with clips kept (count, size).
@@ -5070,7 +5066,7 @@ whose audio is gone shows **"Audio expired"** (a dash in place of the play butto
 **A corrected clip is a keeper** (#487, the corrections side of #428; `sizeup/cad/sttfix.py`). An admin corrects a
 transmission's transcript from its "⋯" menu on the Radio page (**Correct transcript**: the words as said, tagged
 spans, Reference). The corrected audio with its text is the speech-to-text training and evaluation set, so while
-**Settings > System > Transcript corrections > Keep corrected clips** is on (the default; `POST
+**Settings > App > Console > Records > Transcript corrections > Keep corrected clips** is on (the default; `POST
 /api/cad/settings/stt_corrections {action: set, key: keep, value}`, admins, audited as System):
 
 - the transmission is **never pruned** from the radio log, whatever its channel's transcript retention
@@ -5240,11 +5236,11 @@ supervisor ([Deploys](#deploys-the-hotcold-handoff)) the app runs only after a t
   the app loads the street lists at once and works the twins out behind the calls (`incident sources: street twins
   worked out in ...`). In those seconds a page and the county's event for one call on such a street may be two cards;
   they become one when the page repeats or the county changes the call's units or location, or closes it.
-  Then it reads the county GIS layers' cache files and indexes the buildings and parcels (`warm_layers`; the log's
-  `warm-up: map layers: 28 ready in ...`): read after the takeover, they took the CPU from the first state and pushes.
-  The app uses each only while its file is still the same, and reads the others itself.
+  It can also read the county GIS layers' cache files and index the buildings and parcels (`warm_layers`), but that is
+  off (`SIZEUP_WARM_LAYERS=1` turns it on). On the hub, 2026-12-28, the first state came 1 to 2 s sooner with it, but
+  the takeover took 24 and 30 s instead of 10 to 14 s: the check of the databases waited for the disk.
 * **In the app, after it serves**: the map caches' restore (whatever the standby didn't bring), the county GIS
-  layers' cache (28 layers, ~50 MB of GeoJSON: the standby's, else read here in small bites, paced so requests keep going), then the providers (roads, road
+  layers' cache (28 layers, ~50 MB of GeoJSON, read in small bites, paced so requests keep going), then the providers (roads, road
   projects, trains, aircraft, weather, the data sources' schedule, the cache mirror): `App._load_layers`. Until a
   layer is read the catalog says `"loading": true` (the Layers box: "loading", asked again every 5 s) and the layer
   answers 503 `{"error":"loading"}` with `Retry-After: 5` and `Cache-Control: no-store`, never an empty layer the

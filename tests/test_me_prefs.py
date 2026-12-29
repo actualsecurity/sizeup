@@ -251,6 +251,8 @@ global.addEventListener = (k, fn) => { (listeners[k] = listeners[k] || []).push(
 global.fire = (k) => { for (const fn of listeners[k] || []) fn(); };
 global.document = { addEventListener() {} };
 global.$ = () => null;                               // (preplan.js: cad.js's, no page here)
+global.listReader = () => ({ ask() {}, forget() {} });     // (ui.js's, loaded before it)
+global.cadNow = () => (typeof cad !== "undefined" && cad ? cad : {});
 global.performance = { now: () => now, clearMeasures() {}, measure() {} };
 const tick = () => new Promise((r) => setImmediate(r));
 async function settle() { for (let i = 0; i < 6; i++) await tick(); }

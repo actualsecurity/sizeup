@@ -7,7 +7,7 @@ What is recorded, on demand only (Dvr.wanted, at most max_cameras at once, in th
   incident  an open CAD event's cameras: the ones just before / at / after it along the road (Roads.cameras_for)
             and any within dvr_near_m as the crow flies
   always    (#322) on shared storage only: every camera with video in our response area, around the clock: the
-            camera wall's area (Settings > System, Roads.area_rows: our fire districts, its margin_m, its include /
+            camera wall's area (Settings > App > Console > General > Camera wall, Roads.area_rows: our fire districts, its margin_m, its include /
             exclude) and up to area_extra_m ([roads] dvr_extra_m) beyond that margin; [roads] dvr_area, a polygon,
             only as an override
   pinned    a dispatcher's "Keep" in the viewer (POST /api/cad/cameras/<id>/dvr/pin): PIN_S (24 h) or until unpinned
@@ -855,7 +855,7 @@ class Dvr:
                       and in_area(self.area, float(c["lat"]), float(c["lon"])))
 
     def _wall_cameras(self) -> list[str]:
-        """The camera wall's area (Roads.area_rows: Settings > System decides it): its included cameras, and in "auto"
+        """The camera wall's area (Roads.area_rows: Settings > App > Console > General > Camera wall decides it): its included cameras, and in "auto"
         those inside our fire districts or within its margin_m plus area_extra_m of them; never an excluded one. Only
         with live video. Worked out again every AREA_EVERY_S (a polygon distance per camera)."""
         now = self.clock()

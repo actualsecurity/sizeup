@@ -85,6 +85,7 @@ def test_after_the_takeover_no_map_cache_is_read_and_no_footprint_indexed(tmp_pa
         save(cfg, l)
     monkeypatch.setattr(overlap, "hub_cfg", lambda tp, **kw: hub_cfg(tp, **{**kw, "gis_layers": LAYERS}))
     start_layers = app_mod.App.start_layers
+    monkeypatch.setenv("SIZEUP_WARM_LAYERS", "1")
     frozen: list[tuple[int, bool]] = []            # (layers read by then, the takeover begun)
     cfg, gate, th, _result, servers, made = overlap._gated(
         tmp_path, monkeypatch, freeze=lambda: frozen.append((len(reads), (tmp_path / "run" / "app-gate").exists())))
@@ -119,6 +120,32 @@ def test_after_the_takeover_no_map_cache_is_read_and_no_footprint_indexed(tmp_pa
         if not gate.exists():
             gate.write_text("run\n")
             made.wait(60)
+        for _app, s in servers:
+            s.shutdown()
+        th.join(20)
+
+
+def test_the_standby_reads_no_map_cache_unless_told_to(tmp_path, monkeypatch, reads):
+    """2026-12-28: reading them ahead doubled the hub's takeover (its check of the databases waited for the disk)."""
+    monkeypatch.delenv("SIZEUP_WARM_LAYERS", raising=False)
+    monkeypatch.setattr(overlap, "hub_cfg", lambda tp, **kw: hub_cfg(tp, **{**kw, "gis_layers": LAYERS}))
+    cfg = hub(tmp_path)
+    for l in LAYERS:
+        save(cfg, l)
+    waiting, wait_gate = threading.Event(), app_mod._wait_gate
+
+    def wait(*a, **k):
+        waiting.set()
+        return wait_gate(*a, **k)
+    monkeypatch.setattr(app_mod, "_wait_gate", wait)
+    frozen: list[int] = []
+    cfg, gate, th, _result, servers, made = overlap._gated(tmp_path, monkeypatch, freeze=lambda: frozen.append(1))
+    try:
+        assert waiting.wait(60)                                   # warm, and waiting for the takeover
+        assert reads == [] and frozen == []
+    finally:
+        gate.write_text("run\n")
+        made.wait(60)
         for _app, s in servers:
             s.shutdown()
         th.join(20)

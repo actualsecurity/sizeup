@@ -59,7 +59,7 @@ never make a channel worse: when in doubt, the running Open stays and Apply isn'
                transmissions' own levels (the "tx_q" shift) don't have that limit
 
 Shift warnings (shifts(); the hub's janitor runs it every 10 min, Health shows the result as "metrics_shift" hints,
-never a push; mutable like the alerts, Settings > System > Push notifications):
+never a push; mutable like the alerts, Settings > Platform > Alerts > Pushes):
 
     after an event (EVENTS: the station's sdr / gain / squelch / unplug / back / on / start, or the Settings audit's
     squelch change to the channel) in the last WARN_S, the AFTER_S after it (from its first SETTLE_S, at least

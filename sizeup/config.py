@@ -266,7 +266,7 @@ class Config:
     prealert_enabled: bool = False
     prealert_server: str = "https://ntfy.sh"
     # The topics are NOT in the repo: unset = that feed is off (Health: "not configured") until an admin sets them in
-    # Settings > System > Push notifications. Env (SIZEUP_PREALERT_RING_TOPIC / _STATUS_TOPIC) overrides Settings,
+    # Settings > Platform > Alerts > Pushes. Env (SIZEUP_PREALERT_RING_TOPIC / _STATUS_TOPIC) overrides Settings,
     # which overrides [prealert] ring_topic / status_topic. sizeup never publishes to them (notify.py protected()).
     prealert_ring_topic: str = ""
     prealert_status_topic: str = ""
@@ -292,7 +292,7 @@ class Config:
     alerts_intel_topic: str = ""
     alerts_intel_topic_source: str = ""
     alerts_ntfy_topic_source: str = ""     # where each came from: "env" (the hub: SSM) | "config" | "" (unset)
-    alerts_status_topic_source: str = ""   # (Settings > System > Push notifications shows it; Settings win over both)
+    alerts_status_topic_source: str = ""   # (Settings > Platform > Alerts > Pushes shows it; Settings win over both)
     alerts_ntfy_server_source: str = "default"
     alerts_ntfy_server: str = "https://ntfy.sh"
     alerts_config_note: str = ""          # an [alerts] value not used as given (logged by the app at start)
@@ -353,7 +353,7 @@ class Config:
     roads_dvr_always: tuple[str, ...] = ()
     roads_dvr_dir: str = ""
     # #322: on shared storage (EFS at dvr_dir) the response area's cameras around the clock and a 12 h window; "auto":
-    # the mount says. Which cameras: the camera wall's area (Settings > System: our fire districts plus its margin_m,
+    # the mount says. Which cameras: the camera wall's area (Settings > App > Console > General > Camera wall: our fire districts plus its margin_m,
     # its include / exclude) and dvr_extra_m beyond that margin; dvr_area: a polygon instead (an override, rarely)
     roads_dvr_shared: str = "auto"                     # auto | on | off
     roads_dvr_area: tuple | None = None                # None: the camera wall's area; () none; a ring of (lon, lat)
@@ -841,7 +841,7 @@ def _prealert(data: dict) -> dict:
     given = [t for t in topics.values() if t]
     if not all(re.fullmatch(r"[-_A-Za-z0-9]{1,64}", t) for t in given) or len({t.lower() for t in given}) != len(given):
         raise ConfigError("prealert.ring_topic / status_topic: two different ntfy topics (letters, digits, - and _), "
-                          "or empty (set them in Settings > System > Push notifications)")
+                          "or empty (set them in Settings > Platform > Alerts > Pushes)")
     try:
         expire, every = float(pa.get("expire_min", 5)), float(pa.get("heartbeat_every_min", HEARTBEAT_EVERY_MIN))
         stale = float(pa["heartbeat_stale_min"]) if "heartbeat_stale_min" in pa else heartbeat_stale_min(every)
@@ -1232,7 +1232,7 @@ def _roads(data: dict) -> dict:
 
 def _dvr_area(raw) -> tuple:
     """[roads] dvr_area: [west, south, east, north], or a polygon [[lon, lat], ...] (3 to 200 points), or [] for none;
-    not given: None (the camera wall's area, Settings > System, governs it). A ring of (lon, lat)."""
+    not given: None (the camera wall's area, Settings > App > Console > General > Camera wall, governs it). A ring of (lon, lat)."""
     if raw is None:
         return None
     bad = ConfigError("roads.dvr_area: [west, south, east, north] or [[lon, lat], ...] (3 to 200 points) in our "

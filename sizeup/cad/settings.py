@@ -37,14 +37,14 @@ Reset to default = drop the override (one item, or a whole section).
                                    -> an entity {places, service, ours?, notes?, aliases?, merged_into?}. Read over the
                                    list, never written into it (sizeup/app.py _apply_named_tones)
     camera_wall                    key "margin_m" -> metres around our fire districts, "include" / "exclude" -> [camera
-                                   ids]: the camera wall's area (#125, Settings > System; sizeup/roads.py Roads.area)
+                                   ids]: the camera wall's area (#125, Settings > App > Console > General; sizeup/roads.py Roads.area)
     notify                         key "alerts" | "status" -> {"topic": name} | {"off": true}, "server" -> the ntfy URL;
                                    "prealert_ring" | "prealert_status" -> {"topic": name} | {"off": true}: the Tapout feed
                                    sizeup SUBSCRIBES to (env SIZEUP_PREALERT_*_TOPIC wins; none set: that feed is off),
                                    "protected" -> {"topics": [names]}: more topics never published to (the subscribed
                                    ones always are). None of these names is in the repo.
                                    the push topics by kind over env / SSM / the config (sizeup/notify.py Pushes;
-                                   Settings > System > Push notifications, admins). Secret by name: never exported,
+                                   Settings > Platform > Alerts > Pushes, admins). Secret by name: never exported,
                                    kept through an import, a fingerprint in the audit log
     atc                            key "identify" -> true | false (default true): ATC talkers on the airband rows, "map" ->
                                    true | false (default true): the talker on the Aircraft map (#252, sizeup/atc_talkers.py;
@@ -52,23 +52,23 @@ Reset to default = drop the override (one item, or a whole section).
     aircraft_area                  key "radius_nm" (3-40), "ceiling_ft" (1,000-18,000 MSL), "watch_ceiling_ft" (1,000-60,000;
                                    0: no limit) -> a number: the Aircraft layer's feed radius, the local / overhead split
                                    and the squawk push ceiling (sizeup/aircraft.py AREA_KEYS; not set: the config's
-                                   [aircraft] radius_nm / ceiling_ft, 18,000; Settings > System > Aircraft area, admins)
+                                   [aircraft] radius_nm / ceiling_ft, 18,000; Settings > App > Console > General > Aircraft area, admins)
     hub_errors                     key "on" -> true | false (default true), "per_signature" / "total" -> a count: the hub's
                                    own error spikes pushed to the status topic (#285, sizeup/errwatch.py; Settings >
-                                   System > Hub error alerts, admins)
+                                   Platform > Alerts > Pushes > Hub error alerts, admins)
     map_display                    key "detail_zoom" | "active_zoom" | "board_detail_zoom" | "board_active_zoom" -> a zoom:
                                    below it an idle / active rig is drawn small on the console's maps / the wall board's
-                                   (#376, sizeup/cad/mapview.py DISPLAY_DEFAULTS; Settings > System > Map display, admins)
+                                   (#376, sizeup/cad/mapview.py DISPLAY_DEFAULTS; Settings > App > Console > General > Map display, admins)
     premise_visibility             key a premise-note category ("medical") -> "dispatcher" | "admin": who may see its notes
-                                   (not set: everyone signed in; #403, sizeup/cad/premise.py; Settings > System > Address
-                                   notes, admins); also a pre-plan point kind ("knox_box", "gate_access": #456,
+                                   (not set: everyone signed in; #403, sizeup/cad/premise.py; Settings >
+                                   App > Console > General > Site notes, admins); also a pre-plan point kind ("knox_box", "gate_access": #456,
                                    sizeup/cad/preplan.py RESTRICTABLE)
     audio_retention                key "_default" | a channel's label ("FG1", "HPN Tower") | "tg:<n>" -> days (0.5 to 365): how
                                    long the hub keeps that channel's clips, the ones already kept too (#414,
-                                   sizeup/audiostore.py keep_days; Settings > System > Audio retention, admins)
+                                   sizeup/audiostore.py keep_days; Settings > Platform > Storage > Audio retention, admins)
     alert_mutes                    key an alert kind (sizeup/cloud/health.py MUTE_KINDS: adsb, whisper, job, trunk,
                                    silent, hub_errors ...) -> {"until": epoch | null (until unmuted)}: shown on Settings >
-                                   Health, not pushed (#340; Settings > System > Push notifications, admins)
+                                   Health, not pushed (#340; Settings > Platform > Alerts > Pushes, admins)
     signal_metrics                 key "margin_db" | "miss_pct" | "shift_db" | "opens_x" | "rate_x" | "cc_drop_pct" -> a
                                    number: the suggested squelch's margin and the shift warnings' thresholds (#606,
                                    sizeup/cloud/metricsinsight.py; Settings > Radios > Signal, admins)
@@ -168,7 +168,7 @@ PAGE_SECTION = {**{s: "lists" for s in LIST_SECTIONS}, "event_class": "lists", "
                 "units": "units", "dispatch_wording": "dispatch", "dispatch_tones": "dispatch", "dispatch": "dispatch",
                 "channels": "radios", "stt": "radios", "places": "lists", "tones": "radios", "alarms": "system",
                 channels_mod.SQUELCH_SECTION: "radios"}
-# The camera wall's area (#125, sizeup/roads.py Roads.area): Settings > System.
+# The camera wall's area (#125, sizeup/roads.py Roads.area): Settings > App > Console > General > Camera wall.
 WALL_SECTION, WALL_KEYS, WALL_MARGIN = "camera_wall", ("margin_m", "include", "exclude"), (0, 5000, 1000)
 PAGE_SECTION[WALL_SECTION] = "system"
 # How often each data source is refreshed (#186, sizeup/datasources.py): Settings > Data sources, audited as System.
@@ -179,7 +179,7 @@ ATC_SECTION, ATC_KEYS = "atc", {"identify": "Identify ATC talkers", "map": "Show
                                  # #257 (sizeup/atc_vocab.py): the sizeup-atc vocabulary refreshed from the operators seen
                                  "vocab": "Refresh the ATC vocabulary from the traffic"}
 PAGE_SECTION[ATC_SECTION] = "system"
-# The Aircraft layer's area (sizeup/aircraft.py AREA_KEYS): Settings > System > Aircraft area, audited as System.
+# The Aircraft layer's area (sizeup/aircraft.py AREA_KEYS): Settings > App > Console > General > Aircraft area, audited as System.
 AREA_SECTION = aircraft_mod.AREA_SECTION
 PAGE_SECTION[AREA_SECTION] = "system"
 # How the hydrants are drawn (#840, sizeup/cad/hydrants.py): Settings > Hydrants, audited as System.
@@ -227,7 +227,7 @@ PAGE_SECTION[FT_SECTION] = "lists"
 # admins, audited as Lists. key "rules" -> [rule], "auto_close" -> true | false (default false).
 NOTIF_SECTION = notif_mod.SECTION
 PAGE_SECTION[NOTIF_SECTION] = "lists"
-# The push topics by kind (sizeup/notify.py Pushes): Settings > System > Push notifications, audited as System.
+# The push topics by kind (sizeup/notify.py Pushes): Settings > Platform > Alerts > Pushes, audited as System.
 NOTIFY_SECTION = "notify"
 PAGE_SECTION[NOTIFY_SECTION] = "system"
 # The dispatch mode (#311, sizeup/cad/automode.py): switched from the header, not a setting: never exported, kept
@@ -242,17 +242,17 @@ KEPT_SECTIONS = (NOTIFY_SECTION, MODE_SECTION, profiles.SECTION)
 # Radio pre-alerts (sizeup/intel, #411): Settings > Platform > Alerts > Intel, audited as System (sizeup/intel/admin.py).
 INTEL_SECTIONS = ("intel", "intel_packs", "intel_rules")
 PAGE_SECTION.update({k: "system" for k in INTEL_SECTIONS})
-# The hub's own error spikes (#285, sizeup/errwatch.py): Settings > System > Hub error alerts, audited as System.
+# The hub's own error spikes (#285, sizeup/errwatch.py): Settings > Platform > Alerts > Pushes > Hub error alerts, audited as System.
 ERR_SECTION = errwatch.SECTION
 PAGE_SECTION[ERR_SECTION] = "system"
-# Health alerts muted (#340, sizeup/cloud/health.py): Settings > System > Push notifications, audited as System.
+# Health alerts muted (#340, sizeup/cloud/health.py): Settings > Platform > Alerts > Pushes, audited as System.
 MUTE_SECTION = health_mod.MUTE_SECTION
 PAGE_SECTION[MUTE_SECTION] = "system"
 MUTE_HOURS_MAX = 24 * 30
-# The rigs' zooms on the maps (#376, sizeup/cad/mapview.py): Settings > System > Map display, audited as System.
+# The rigs' zooms on the maps (#376, sizeup/cad/mapview.py): Settings > App > Console > General > Map display, audited as System.
 MAPD_SECTION = mapview.DISPLAY_SECTION
 PAGE_SECTION[MAPD_SECTION] = "system"
-# Who may see each category of premise notes (#403, sizeup/cad/premise.py): Settings > System > Address notes, admins,
+# Who may see each category of premise notes (#403, sizeup/cad/premise.py): Settings > App > Console > General > Site notes, admins,
 # audited as System. key a category -> "dispatcher" | "admin" (the least standing); not set: everyone signed in.
 PREMISE_SECTION = "premise_visibility"
 PAGE_SECTION[PREMISE_SECTION] = "system"
@@ -332,7 +332,7 @@ def _visibility_keys() -> dict[str, str]:
     from sizeup.cad.premise import CATEGORIES
     return {**CATEGORIES, **{k: f"Pre-plan: {KINDS[k]}" for k in RESTRICTABLE}}
 # How long each channel's / talkgroup's clips are kept on the hub (#414, sizeup/audiostore.py keep_days): Settings >
-# System > Audio retention, admins, audited as System; applies to the clips already kept at the next prune.
+# Platform > Storage > Audio retention, admins, audited as System; applies to the clips already kept at the next prune.
 RET_SECTION = audiostore.RETENTION_SECTION
 PAGE_SECTION[RET_SECTION] = "system"
 # ... and its transcripts and metadata (the CAD's radio log, sizeup/cad/comms.py prune): the same keys, longer by default
@@ -1113,7 +1113,7 @@ class Editor:
         return bool(r) and sourcekeys.is_context(r[0])
 
     def retention_page(self, ov: dict | None = None) -> dict | None:
-        """Settings > System > Audio retention (#414): the defaults and every channel / talkgroup with clips or days of
+        """Settings > Platform > Storage > Audio retention (#414): the defaults and every channel / talkgroup with clips or days of
         its own: clips, bytes, the audio's days and the transcripts' days in effect (talkgroup > channel > default;
         a transcript never shorter than its audio), edited or not; what is kept and what it costs. None where there is
         no audio database (not the hub)."""
@@ -1242,7 +1242,7 @@ class Editor:
         return {**out, "audio_retention": self.retention_page()}
 
     def mutes_page(self, ov: dict | None = None) -> dict:
-        """Settings > System > Push notifications > Mute (#340): each health alert kind, muted or not, until when."""
+        """Settings > Platform > Alerts > Pushes > Mute (#340): each health alert kind, muted or not, until when."""
         now = self.store.clock()
         on = health_mod.active_mutes((self.section(MUTE_SECTION) if ov is None else (ov.get(MUTE_SECTION) or {})), now)
         return {"kinds": [{"key": k, "label": lab, "muted": k in on, "until": on.get(k),
@@ -1301,7 +1301,7 @@ class Editor:
         return {**out, "alert_mutes": self.mutes_page()}
 
     def errors_page(self, ov: dict | None = None) -> dict:
-        """Settings > System > Hub error alerts (#285): the switch and the two thresholds, each with its default."""
+        """Settings > Platform > Alerts > Pushes > Hub error alerts (#285): the switch and the two thresholds, each with its default."""
         e = (self.section(ERR_SECTION) if ov is None else (ov.get(ERR_SECTION) or {}))
         return {k: {"label": errwatch.LABELS[k], "value": e.get(k, d), "default": d, "edited": k in e,
                     **({"min": errwatch.LIMITS[k][0], "max": errwatch.LIMITS[k][1]} if k in errwatch.LIMITS else {})}
@@ -1373,7 +1373,7 @@ class Editor:
         return {**out, "signal_metrics": self.signal_page()}
 
     def mapd_page(self, ov: dict | None = None) -> dict:
-        """Settings > System > Map display (#376): each zoom, its default and whether it is edited."""
+        """Settings > App > Console > General > Map display (#376): each zoom, its default and whether it is edited."""
         e = (self.section(MAPD_SECTION) if ov is None else (ov.get(MAPD_SECTION) or {}))
         z = mapview.display_zooms(e)
         return {k: {"label": mapview.DISPLAY_LABELS[k], "value": z[k], "default": d, "edited": k in e,
@@ -1381,7 +1381,7 @@ class Editor:
                 for k, d in mapview.DISPLAY_DEFAULTS.items()}
 
     def premise_page(self, ov: dict | None = None) -> dict:
-        """Settings > System > Address notes (#403): each category, who may see it (everyone | dispatcher | admin)."""
+        """Settings > App > Console > General > Site notes (#403): each category, who may see it (everyone | dispatcher | admin)."""
         e = (self.section(PREMISE_SECTION) if ov is None else (ov.get(PREMISE_SECTION) or {}))
         return {k: {"label": lab, "value": e.get(k, "everyone"), "edited": k in e, "choices": list(PREMISE_LEVELS)}
                 for k, lab in _visibility_keys().items()}
@@ -1608,7 +1608,7 @@ class Editor:
                                                               "watch_ceiling_ft": aircraft_mod.WATCH_CEILING_FT})
 
     def area_page(self, ov: dict | None = None) -> dict:
-        """Settings > System > Aircraft area: each value, its default (the config's), range and whether it is edited."""
+        """Settings > App > Console > General > Aircraft area: each value, its default (the config's), range and whether it is edited."""
         e = (self.section(AREA_SECTION) if ov is None else (ov.get(AREA_SECTION) or {}))
         d = self._area_defaults()
         return {k: {"label": lab, "value": e.get(k, d[k]), "default": d[k], "edited": k in e,
@@ -4083,7 +4083,7 @@ class Editor:
             raise CadError(f"overrides.{WALL_SECTION}: a camera both included and excluded")
 
     def wall_page(self) -> dict:
-        """Settings > System > Camera wall: the margin, every camera with where it falls (the app's Roads), the edits."""
+        """Settings > App > Console > General > Camera wall: the margin, every camera with where it falls (the app's Roads), the edits."""
         cur = self.wall_values()
         out = {"margin_m": cur.get("margin_m", WALL_MARGIN[2]), "default_margin_m": WALL_MARGIN[2], "max_margin_m": WALL_MARGIN[1],
                "include": list(cur.get("include") or []), "exclude": list(cur.get("exclude") or []), "edited": bool(cur),
@@ -4171,7 +4171,7 @@ class Editor:
             return {"ok": True}
         return self._commit([(DS_SECTION, key, REMOVE if v == default else v)], op, [("system", f"{DS_SECTION}/{key}", old, v)])
 
-    # -- push notifications: the ntfy topics by kind (sizeup/notify.py Pushes; Settings > System, admins) ----------
+    # -- push notifications: the ntfy topics by kind (sizeup/notify.py Pushes; Settings > Platform > Alerts > Pushes) ----------
     # Kept as overrides (section "notify": "alerts" / "status" -> {"topic"} | {"off": true}, "server" -> URL) over the
     # env / SSM / config values; read at every push, so a change takes effect at once. The names are secret (ntfy
     # topics are public by name): never in the export, the audit log (a fingerprint there), the activity or the logs.

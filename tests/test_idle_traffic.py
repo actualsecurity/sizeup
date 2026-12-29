@@ -30,7 +30,7 @@ from tests import test_gis, test_roads
 from tests.test_settings import post
 
 STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
-NODE = shutil.which("node")
+NODE = shutil.which("node") or shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
 
 
 # ---- the state push: sections, deltas, ids ---------------------------------------------------------------------
@@ -524,7 +524,11 @@ global.fetch = (url) => { fetches++; return new Promise((ok) => resolveNext.push
 const input = { value: "", classList: { add() {} }, closest: () => ({}) };
 global.$ = () => input;
 global.cad = { who: null };
-global.renderOperators = () => {}; global.applyRoles = () => {};
+global.renderOperators = () => {}; global.applyRoles = () => {}; global.accessMoved = () => false;
+global.document = { hidden: false };
+const retries = [];                                  // whoami's own timer, fired by hand
+global.setTimeout = (fn, ms) => { const t = { fn, ms }; retries.push(t); return t; };
+global.clearTimeout = (t) => { const i = retries.indexOf(t); if (i >= 0) retries.splice(i, 1); };
 eval(grab(/const whoFetch = [\s\S]*?\n\}\nasync function loadWho\(fresh\) \{[\s\S]*?\n\}\n/));
 const settle = async () => { while (resolveNext.length) resolveNext.shift()(); for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 (async () => {
@@ -535,6 +539,12 @@ const settle = async () => { while (resolveNext.length) resolveNext.shift()(); f
   await loadWho(); await settle(); out.again = fetches;
   const fresh = [loadWho(true), loadWho(true), loadWho()];
   await settle(); await Promise.all(fresh); out.fresh = fetches;
+  out.idle = retries.length;                         // answered: nothing waits to ask again
+  global.fetch = () => { fetches++; return Promise.reject(new Error("no")); };
+  const failed = [loadWho(true), loadWho(true), loadWho(), loadWho(true)];   // four callers, one failed request: one wait
+  await settle(); await Promise.all(failed); out.failed = fetches; out.waits = retries.map((t) => t.ms);
+  retries.shift().fn(); await settle(); out.retried = fetches; out.next = retries.map((t) => t.ms);
+  document.hidden = true; retries.shift().fn(); await settle(); out.hidden = fetches; out.left = retries.length;
   console.log(JSON.stringify(out));
 })();
 """
@@ -546,14 +556,18 @@ def test_whoami_is_one_request_for_every_caller(tmp_path):
     h.write_text(WHO_HARNESS)
     out = json.loads(subprocess.run([NODE, str(h), str(STATIC / "cad.js")], capture_output=True, text=True,
                                     check=True, timeout=30).stdout)
-    assert out == {"boot": 1, "who": "a@b.c", "again": 1, "fresh": 2}   # 4 at once: 1; again: cached; fresh x2: 1 more
+    # 4 at once: 1; again: cached; fresh x2: 1 more. Not answered: one more, after 2 s then 4 s, and none while hidden
+    assert out == {"boot": 1, "who": "a@b.c", "again": 1, "fresh": 2, "idle": 0, "failed": 3, "waits": [2000],
+                   "retried": 4, "next": [4000], "hidden": 4, "left": 0}
 
 
 def test_whoami_is_asked_again_only_on_visibility_a_refusal_or_a_users_change():
     src = (STATIC / "cad.js").read_text()
     assert src.count('fetch("/api/cad/whoami"') == 1
     callers = re.findall(r"^.*loadWho\((?:true)?\).*$", src, re.M)
-    assert len(callers) == 4, callers                     # boot, a 401/403, users_rev moved, the page back in view
+    # boot, a 401/403, users_rev moved, the page back in view, and one of those not answered (never while hidden)
+    assert len(callers) == 5, callers
+    assert "if (!document.hidden) loadWho(true);" in src
     on_state = re.search(r"^function onState\(data\) \{(.*?)^\}", src, re.S | re.M).group(1)
     assert "loadWho(true)" in on_state and "users_rev" in on_state and "changed && cad.who" not in on_state
     assert re.search(r"r\.status === 401 \|\| r\.status === 403\) && cad\.who\) loadWho\(true\)", src)

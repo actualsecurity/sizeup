@@ -95,6 +95,50 @@ CO_HEARD_AFTER = re.compile(rf"\b(residential|residence|commercial)\s+{CO_SAID}\
 CO_HEARD_BEFORE = re.compile(rf"\b{CO_SAID}\s+(alarm|alarms|detector|detectors|activation|condition)\b")
 
 
+# "Number four, Sample Drive": a house number said after "number", a comma (or the number again) before the street.
+# Read only where a new thing is said: at the start, after a sentence or clause end, or after "to" / "at" / "for".
+# "number" after any other word numbers that word ("pole number four", "Engine company number four")
+_HOUSE = rf"(?:\d{{1,5}}|{'|'.join(WORD_NUM)})"
+_RIG_WORD = r"(?:engine|ladder|tower|rescue|squad|truck|battalion|car|chief|ambulance|medic|utility|tanker|brush|unit)s?"
+_NUMBERED = (rf"(?:{_RIG_WORD}|poles?|alarms?|box(?:es)?|buildings?|hydrants?|company|companies|stations?|firehouses?|"
+             r"exits?|apartments?)")
+# a clause that ends in one of those, or in its number or numbers ("engine number one, number four"): after a comma,
+# the number is still its
+_CLAUSE_NUMBERED = re.compile(rf"\b{_NUMBERED}(?: (?:(?:number|and) )?{_HOUSE},?)*,$")
+_NUMBER_SAID = (
+    r"(?:^|(?<=[.,;] )|(?<=\bto )|(?<=\bat )|(?<=\bfor ))"
+    rf"number (?P<n>{_HOUSE})(?:[,.]? (?:number )?(?P=n)\b)*,? "
+    rf"(?=(?:(?!(?:and|at|between|cross|for|on|respond|responding|to|number|{_RIG_WORD})\b)[a-z]+ ){{1,4}}?(?:%s)\b)")
+
+
+def _numbered_house(text: str) -> str:
+    """A normalised page's text with "number four, sample drive" as "4 sample drive" (_NUMBER_SAID)."""
+    def say(m: re.Match) -> str:
+        if _CLAUSE_NUMBERED.search(m.string[:m.start()].rstrip()):
+            return m[0]
+        return f"{WORD_NUM.get(m['n'], m['n'])} "
+    return _number_said().sub(say, text)
+
+
+@lru_cache(maxsize=1)
+def _number_said() -> re.Pattern:
+    return re.compile(_NUMBER_SAID.replace("%s", SUFFIX))          # (SUFFIX is made below)
+
+
+# wires or what carries them, named: "electrical fire" is theirs, else a fire in a building
+_WIRES_NAMED = re.compile(r"\b(?:wires?|power lines?|pole|transformer|manhole|vault|meter outside|car|vehicle|"
+                          r"auto|truck|bus|van)\b")
+
+
+def electrical_fire_as(text: str, words: str) -> str:
+    """A normalised page's text with "electrical fire" said as `words`, unless it names wires, a pole, a transformer
+    (a manhole, a vault, the meter outside, or a vehicle): then as it is. "No electrical fire" is none."""
+    text = re.sub(r"\bno electrical fire\b", " ", text)
+    if _WIRES_NAMED.search(UNIT.sub(" , ", text)):
+        return text
+    return re.sub(r"\belectrical fire\b", words, text)
+
+
 def _landing_number(text: str) -> str:
     """"one sample landing" -> "1 sample landing" (a house number said as a word, before that street)."""
     return re.sub(rf"\b({'|'.join(WORD_NUM)})\s+(?={LANDING}\b)", lambda m: WORD_NUM[m.group(1)] + " ", text)
@@ -925,7 +969,8 @@ def _after_opening(t: str) -> str:
 def addresses(text: str) -> list[str]:
     """Every numbered street address the page's words say, in order, each once ("47473 Sample Ford Avenue ... repeating,
     473 Sampleford Avenue": both). parse() keeps the first."""
-    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _landing_number(_spoken_digits(_norm(text or "")))))
+    t = _numbered_house(_spoken_digits(_norm(text or "")))
+    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _landing_number(t)))
     for p in (UNIT, EMD, TIME_OUT):
         t = p.sub(" , ", t)
     return list(dict.fromkeys(f"{m.group(1)} {_clean_street(m.group(2))}" for m in _addresses_in(t)))
@@ -939,7 +984,7 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     # "16-10-191-22": 60 Control's run number, not engines (the normalising below turns "-" into spaces).
     t = _spoken_digits(_norm(_unit_slash(re.sub(r"\b\d{1,3}(?:\s*-\s*\d{1,3}){3,}(?=\s*[,.])", " , ", text), known)))
     t = re.sub(rf"\b({_YOUR} (?:engine|ladder|tower ladder|rescue)) (?:number|no\.?) (?=\d)", r"\1 ", t)
-    t = engine_address(_landing_number(t))
+    t = engine_address(_landing_number(_numbered_house(t)))
     t = re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", t)          # "42 42 stratton road": a repeat, not two numbers
     t = undouble(t)                                       # "412412 sample road": the repeat run together
     for name, phrases in DEPARTMENTS.items():
@@ -966,10 +1011,14 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     if d.by_kind:                                   # "your Rescue" is a rig too
         tt = re.sub(rf"\b{_YOUR} rescue\b", " , ", tt)
     tt = heard_co(UNIT.sub(" , ", tt))
+    heard_electrical = "electrical fire" in tt
+    tt = electrical_fire_as(tt, "structure fire")
     if d.incident_type == "Unknown" or d.category == "fire" and d.incident_type.startswith("Fire call"):
         for label, cat, phrases in INCIDENT_TYPES:
             hit = next((p for p in phrases if re.search(rf"\b{re.escape(p)}\b", tt)), None)
             if hit:
+                if label == "Structure fire" and heard_electrical and hit not in t:
+                    hit = "electrical fire"                     # (the page's own words: where the place is read from)
                 d.incident_type, d.category, d.type_phrase = label, cat, hit
                 break
     m = TIME_OUT.search(t)

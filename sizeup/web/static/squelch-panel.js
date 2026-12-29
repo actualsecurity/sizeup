@@ -402,7 +402,7 @@ window.SquelchPanel = (() => {
       ["PL est.", "Estimated CTCSS tone per key-up (last hour). none: no tone line heard; unsure: too short, speech or hum. "
         + "FG1 runs PL 100: a key-up without it may be another user or interference"],
       ...(st.sugg ? [["Suggested", "Open suggested from 7 days of this channel's idle quieting (p90 + margin), never above "
-        + "its weak real transmissions. Hover a value for the numbers. Settings > Radios > Signal: the charts"]] : []), ["", ""]]) {
+        + "its weak real transmissions. Hover a value for the numbers. Settings > Platform > Stations > Signal: the charts"]] : []), ["", ""]]) {
       const th = el("th", "", h);
       if (tip) th.title = tip;
       head.append(th);

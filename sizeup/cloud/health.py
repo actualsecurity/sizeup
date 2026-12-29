@@ -162,7 +162,7 @@ has come back FLAP_N (3) times within FLAP_WINDOW_S (1 h)). Back before it settl
 push and no "Recovered"; "Recovered" is pushed only once it has settled (with how often it flapped). A flapping
 episode's push says so. Each alert's own grace (held()) is as before.
 
-Muted (#340, Settings > System > Push notifications, admins): an alert kind (MUTE_KINDS) muted, until a time or until
+Muted (#340, Settings > Platform > Alerts > Pushes, admins): an alert kind (MUTE_KINDS) muted, until a time or until
 unmuted (settings section MUTE_SECTION, kind -> {"until": epoch | null}), is shown on Settings > Station > Health as before,
 marked muted, and not pushed; one pushed before the mute still gets its "Recovered". The hub's own error spikes (sizeup/errwatch.py) are "hub_errors".
 "metrics_shift" (#606, sizeup/cloud/metricsinsight.py: a channel's signal shifted after an event) is a hint, never pushed:
@@ -283,7 +283,7 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
 MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
-# the mute list's hover (Settings > System > Push notifications > Mute alerts)
+# the mute list's hover (Settings > Platform > Alerts > Pushes > Mute alerts)
 MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting its causes (SDR gone, trunk-recorder down, "
                        "P25 trunk silent ...) doesn't mute it: to silence dispatch-lost pushes, mute this. Planned dongle "
                        "work: mute this for the time it takes (two short swaps within 10 min count together)",
@@ -456,7 +456,7 @@ def context_hints(sq: dict | None, tr: dict | None) -> list[dict]:
                             + ("missed" if denied else "may be missed")})
     if ctx and ctx.get("ok") is False:
         out.append({"channel": "PD", "level": "info", "text": f"AWS budget used: ${ctx.get('usd', 0):.2f} / ${ctx.get('limit_usd', 0):g} in "
-                                             f"{ctx.get('month', '')} · on the station's whisper (Settings > Radios)"})
+                                             f"{ctx.get('month', '')} · on the station's whisper (Settings > Platform > Speech-to-text > Channel engines)"})
     return out
 
 
@@ -1137,7 +1137,7 @@ class StationHealth:
             if isinstance(short, (int, float)) and short >= CHATTER_PER_MIN and r.get("state") == "ok":
                 # the squelch opening on noise (sizeup/radio/fm.py): nothing kept, never shown as talking
                 # a traffic channel's Open is set there, and a paging channel's inside its guard (under the pages)
-                fix = ("raise Open in Settings > Radios > Squelch" if r.get("channel_kind") in ("traffic", "paging")
+                fix = ("raise Open in Settings > Platform > Stations > Squelch" if r.get("channel_kind") in ("traffic", "paging")
                        else "noise on the channel: check antenna and dongle")
                 hint = (hint + " · " if hint else "") + f"squelch chattering: {short:g} short opens/min · {fix}"
             chans.append({"label": label, "name": r.get("name") or label, "usual_now_s": usual,
@@ -1355,7 +1355,7 @@ class StationHealth:
             if pct >= 100:
                 out["aws_budget"] = {"severity": "critical", "title": "Amazon Transcribe monthly limit reached",
                                      "text": f"{spent} · AWS channels on the station's whisper until next month or a "
-                                             "higher limit (Settings > Radios)" + (f" · {bud['reserve_text']}"
+                                             "higher limit (Settings > Platform > Speech-to-text > Channel engines)" + (f" · {bud['reserve_text']}"
                                                                                   if bud.get("reserve_text") else ""),
                                      "since": float(bud.get("limit_since") or now)}
         out.update(self._replica_alerts())                       # the hub's own too
@@ -1376,7 +1376,7 @@ class StationHealth:
             out["id_mismatch"] = {
                 "severity": "critical",
                 "title": f"Station rejected: id mismatch (station says {mm['said'] or '?'}, token is {mm['token']})",
-                "text": f"{mm['n']} post(s) refused since {_hhmm(mm['since'])} · Settings > Station > Stations: "
+                "text": f"{mm['n']} post(s) refused since {_hhmm(mm['since'])} · Settings > Platform > Stations: "
                         "enrol the id it says, or set its [station] id to the token's",
                 "since": float(mm["since"])}
         # the hub's station's token refused for another reason now (revoked, unknown, retired): said on "silent"
@@ -1764,7 +1764,7 @@ class StationHealth:
                 **({"urgent": True, "job": job, "cause": "set Off by auto"} if auto else {}),
                 "text": f"{job}: no dongle runs it" + (f" · SDR {d['name']} Off, set by {by}" if d and by else
                                                        f" · SDR {d['name']} Off" if d else "")
-                        + " · our dispatch not heard: pick its job in Settings > Radios"})
+                        + " · our dispatch not heard: pick its job in Settings > Platform > Stations > Receivers"})
 
     def _switch_window(self, m: dict) -> tuple[float, float] | None:
         """The station's update switch (station time): (start, end). Live (the updater "updating" in its phase

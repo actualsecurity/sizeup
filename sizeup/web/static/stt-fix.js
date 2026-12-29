@@ -6,7 +6,7 @@
 //                    GET /api/cad/stt/correction/<id>; POST the same {corrected, domain, tags, reference, based_on} |
 //                    {delete}. The box starts from the text of the engine that produced the row (prefill), and the
 //                    correction records which engine that was (based_on).
-//   SttFix.card()    Settings > System: the counts, "Keep corrected clips" (POST /api/cad/settings/stt_corrections) and
+//   SttFix.card()    Settings > App > Console > Records: the counts, "Keep corrected clips" (POST /api/cad/settings/stt_corrections) and
 //                    the JSONL export (GET /api/cad/stt/corrections, .jsonl)
 //
 // Every node is built with textContent: a transcript is never parsed as markup.
@@ -184,7 +184,7 @@ window.SttFix = (() => {
     UI.dialog.open(ov, { focus: area, onClose: () => ov.remove() });
   }
 
-  // Settings > System (admins): counts and the export; the corrections themselves open from a transmission's menu
+  // Settings > App > Console > Records (admins): counts and the export; the corrections themselves open from a transmission's menu
   function card() {
     const info = el("span", "dim small", "…");
     const a = el("a", "nav", "Export JSONL");

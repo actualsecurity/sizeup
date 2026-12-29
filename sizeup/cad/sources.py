@@ -217,7 +217,8 @@ from sizeup.cad import feedtypes, pagematch, pagenest, pagerequests, runcards
 from sizeup.cad.pagenest import TOWNS_SAID
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError, assumed
-from sizeup.dispatch import SUFFIX, _after_opening, _norm, addresses, highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import (SUFFIX, _after_opening, _norm, addresses, highway, near_marker, other_town, parse, same_marker,
+                             split_joined)
 from sizeup.fence import FencedWrite
 from sizeup.incidents import SPLIT_PAGE_S
 from sizeup import addrunit
@@ -4908,6 +4909,41 @@ class Sources:
                           "c.id != ? LIMIT 1", (inc["id"], exclude or 0)) is not None:
             return None, 1                                   # another page is nested there: two pages, a person looks
         return (inc, [tie, f"{round(abs(lag) / 60)} min from its dispatch"]), 1
+
+    def may_be_a_county_call(self, card: dict) -> bool:
+        """(#1585) This page's new card, its location not confirmed, may yet turn out to be an open county call of ours:
+        one dispatched within STRONG_S of it with no page on it, and nothing the page says that call does not cover.
+        False for anything a person should hear of at once: mayday and any other emergency word the county's type
+        doesn't cover, mutual aid, a second alarm, another town, a card a person has worked on."""
+        iid, ref = card["id"], str(card["source_ref"] or "")
+        if self._touched_page(iid, ref):
+            return False
+        rep = self._report(PAGING, ref.removeprefix("monitor:"))
+        data = json.loads(rep["data"] or "{}") if rep else {}
+        text = " ".join(pagenest.transcript(data.get("lines"))) or str(data.get("text") or "")
+        if not text or pagenest.second_alarm(text) or pagematch.mutual_aid(text, card["type"] or "") \
+                or str(card["type_note"] or "").startswith("mutual aid:") or other_town(_norm(text)):
+            return False
+        at = float(card["created_at"])
+        rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND id != ? AND "
+                            "created_at BETWEEN ? AND ?", (*OPEN, iid, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S))
+        done = self._done_cards()
+        for inc in self._calls_only([r for r in rows if r["id"] not in done]):
+            r = self._best_feed(inc["id"])
+            if r is None:
+                continue
+            d = json.loads(r["data"] or "{}")
+            if d.get("closed") or (d.get("times") or {}).get("in_service") is not None:
+                continue
+            if abs(at - (self._disp(d) or r["first_seen"])) > pagematch.STRONG_S:
+                continue
+            if self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND source = ? UNION ALL "
+                              "SELECT 1 FROM page_merges WHERE into_id = ? AND nested = 1 AND separate_at IS NULL AND "
+                              "card_id != ? LIMIT 1", (inc["id"], PAGING, inc["id"], iid)) is not None:
+                continue                                     # a page is on that call already
+            if not pagenest.emergency(text, inc["type"], inc["subtype"], self._is_unit):
+                return True
+        return False
 
     def _asked_tie(self, inc: dict, d: dict, location: str, rec: dict, placed: bool = True) -> str:
         """The tie a page's requests are (pagematch "asked"): one of a rig's kind at least ("full response" alone is
