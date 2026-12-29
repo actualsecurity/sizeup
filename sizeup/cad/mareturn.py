@@ -26,6 +26,7 @@ from difflib import SequenceMatcher
 
 from sizeup import sourcekeys
 from sizeup.cad.autorelease import unit_key
+from sizeup.cad.grouprelease import REF
 from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.sources import PAGING, county_type
 from sizeup.cad.store import PERSON, CadError
@@ -172,7 +173,8 @@ class MaReturn:
         return [u for u, a in rel.on_call(iid) if (mine is None or u["id"] in mine) and rel.newer(iid, u, a, at)]
 
     def _offered(self, iid: int) -> bool:
-        return self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = ?", (iid, KIND)) is not None
+        return self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = ? AND ref NOT LIKE ?",
+                              (iid, KIND, f"{REF}%")) is not None
 
     def _heard(self, iid: int, source: str, who: str, said: str, at: float, ref: str, sure: bool) -> None:
         """All mutual aid sent back: each time it is said, once. sure: it is this call's; else a person is asked."""
@@ -236,16 +238,24 @@ class MaReturn:
         self._heard(incs[0]["id"], "radio", "60 Control", said, t["start"], tid, street if street is not None else sure)
 
     def pending(self, inc: dict, steps: list[dict]) -> dict | None:
-        """decorate(): the offer still to answer, with the units it would release now. Never raises."""
-        s = next((x for x in steps if x["kind"] == KIND and not x["undone"]), None)
-        if s is None or inc["status"] not in ("pending", "active"):
+        """decorate(): the offer still to answer, with the units it would release now (this one, else a group
+        release's: grouprelease.py). Never raises."""
+        asked = [x for x in steps if x["kind"] == KIND and not x["undone"]]
+        if not asked or inc["status"] not in ("pending", "active"):
             return None
         try:
-            now = self.store.incident(inc["id"])         # (as stored: our own call since, nothing to release)
-            names = [u["name"] for u in self.units(inc["id"], s["at"])] if self.for_us(now) else []
+            group = {r["id"] for r in self.store.q("SELECT id FROM auto_steps WHERE incident_id = ? AND kind = ? AND ref "
+                                                   "LIKE ?", (inc["id"], KIND, f"{REF}%"))}
+            s = next((x for x in asked if x["id"] not in group), None)
+            got = self._offer(inc, s) if s else None
+            return got or next((g for x in asked if x["id"] in group and (g := self.auto.group.pending(inc, x))), None)
         except Exception as e:  # noqa: BLE001 - the console is shown whatever this does
             self.auto.log(f"CAD: mutual aid returned: {type(e).__name__}")
             return None
+
+    def _offer(self, inc: dict, s: dict) -> dict | None:
+        now = self.store.incident(inc["id"])             # (as stored: our own call since, nothing to release)
+        names = [u["name"] for u in self.units(inc["id"], s["at"])] if self.for_us(now) else []
         return dict(s, units=names, text=f"Mutual aid returned: release {', '.join(names)}?") if names else None
 
     def answer(self, iid: int, sid: int, release: bool, operator: str = "") -> dict:
@@ -257,6 +267,8 @@ class MaReturn:
             raise CadError("nothing to release on this event")
         if s["undone_at"] is not None:
             raise CadError("already answered")
+        if s["ref"].startswith(REF):
+            return self.auto.group.answer(iid, s, release, operator)
         L = self.store.lists
         names = []
         if release:
