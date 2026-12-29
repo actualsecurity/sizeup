@@ -210,13 +210,13 @@ class Follow:
                             best[person] = {"incident": r["id"], "acted_at": row["acted_at"], "device": row["device"],
                                             "rig": str(b["rig"]["id"]), "place": b.get("place"), "status": b["status"],
                                             "to": to}
-            kept = self._picks = (key, best, {p: a for p, a in latest.items() if a["to"] == "station"}, declined)
+            kept = self._picks = (key, best, latest, declined)
         return kept[1]
 
     def _stations(self) -> dict[str, dict]:
         """person -> their answer "to the station", where that is the newest word of them coming."""
         self.picks()
-        return self._picks[2]
+        return {p: a for p, a in self._picks[2].items() if a["to"] == "station"}
 
     def elsewhere(self, email: str, unit_id: int) -> bool:
         picks = self.picks()
@@ -743,16 +743,38 @@ class Follow:
         if not self.signs or not self.rigs.enabled():
             return None
         now = self.cad.clock()
-        for person, pick in self._stations().items():
+        self.picks()
+        for person, pick in self._picks[2].items():
             # no rig named (the first tap, "Close", a tile): a tied person's is their own (6.2). Never a chief's car
             rig_id = pick["rig"] or str((self._own_unit(person) or {}).get("id") or "")
             u = self._unit(rig_id)
-            if u is None or u["name"] != unit or now - pick["acted_at"] > rig.FOLLOW_PICK_S:
+            if u is None or u["name"] != unit:
+                continue
+            on = self.rigs.on_call(unit)
+            if on and int(on) not in self._family(pick["incident"]):
+                # their answer for the call the rig is on comes before a newer one to another call
+                mine = self._station_for(person, int(on), rig_id)
+                if mine:
+                    pick = mine
+                elif not pick["rig"]:
+                    continue
+            if pick["to"] != "station" or not pick["rig"] and now - pick["acted_at"] > rig.FOLLOW_PICK_S:
                 continue
             if self.rigs.unit_of(self._email(person)) == unit and self.rigs.phone_of(unit) == pick["device"] \
                     and not self._said_no(person, u["id"], pick["incident"]):
                 return {**pick, "rig": rig_id, "person": person, "unit_id": u["id"]}
         return None
+
+    def _station_for(self, person: str, incident: int, rig_id: str) -> dict | None:
+        """Their standing "to the station" on this call, for that rig or none named, as picks() keeps one."""
+        row = self.responders.standing(incident).get(person)
+        b = row["body"] if row else {}
+        rig_said = str((b.get("rig") or {}).get("id") or "")
+        if (b.get("status") not in ("responding", "arrived") or b.get("to") != "station" or b.get("auto")
+                or rig_said not in ("", rig_id)):
+            return None
+        return {"incident": incident, "acted_at": row["acted_at"], "device": row["device"], "rig": rig_said,
+                "place": b.get("place"), "status": b["status"], "to": "station"}
 
     def duty_at(self, person: str, houses: list, pos: dict) -> bool:
         """The phone's own automatic report has them at this firehouse, and this fix is not far from it."""

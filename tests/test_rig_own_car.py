@@ -515,3 +515,28 @@ def test_not_coming_to_a_newer_call_does_not_bring_the_older_answer_back(hub):
     hub.say(new, PD, to=None, status="not_coming")
     hub.fix(PD)
     assert hub.shown() == [] and "own_car" not in hub.snap(PD)["my_rig"]      # (the rig's own sharing is as it was)
+
+
+@pytest.mark.parametrize("when", ["at_the_firehouse", "just_after_leaving"])
+@pytest.mark.parametrize("named", [True, False])
+def test_an_answer_to_another_call_does_not_take_the_rig_off_the_one_it_is_on(hub, named, when):
+    inc = empty(hub)
+    hub.say(inc, PD, rig=E60 if named else None)
+    county(hub, inc, E60)
+    hub.in_house(PD)
+    new = other(hub)
+    if when == "at_the_firehouse":
+        hub.say(new, PD)
+    key_up(hub)
+    hub.fix(PD, 400)
+    if when == "just_after_leaving":
+        hub.say(new, PD)
+    hub.fix(PD, 700)
+    assert hub.place(E60) == 700 and status_of(hub.cad, E60) == "RS"
+
+
+def test_an_answer_with_the_rig_named_keeps_no_time_limit(hub):
+    inc = empty(hub)
+    hub.say(inc, PD, rig=E60)
+    hub.clock.t += rig.FOLLOW_PICK_S + 1
+    assert hub.f.tied_station(E60) is not None

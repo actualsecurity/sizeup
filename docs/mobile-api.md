@@ -2063,7 +2063,8 @@ leaving without a transmission, or a transmission without the phone leaving, is 
 it replaces nothing: it only settles which phone gives the place and which stands by, as above.
 
 **Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. For them "to the station" need name no rig: with none it is their own (the first
-tap, "Close", a tile), for 60 minutes from the tap (`FOLLOW_PICK_S`), while the rig is in service. An automatic answer
+tap, "Close", a tile), for 60 minutes from the tap (`FOLLOW_PICK_S`; an answer that names the rig has no such limit), while
+the rig is in service. While the rig is on a call, their answer for that call comes before a newer one to another. An automatic answer
 (`auto`) starts nothing. An answer from a lock screen is by hand and the hub can't tell it from one in the app: nothing
 is read at the tap, because the app isn't open, and reading starts when it is next opened within that time. Until that phone
 is the rig its place is used for this rule alone: not on any map and not as the rig's. A tied person is listed among
