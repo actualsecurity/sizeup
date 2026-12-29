@@ -151,6 +151,19 @@ APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assi
                "DELETE FROM app_units WHERE assignment_id = old.id; END")
 
 
+# (a row the app itself took off while only it had put it on: it never was on that call, for automation)
+LEFT_SCHEMA = "CREATE TABLE IF NOT EXISTS app_left (assignment_id INTEGER PRIMARY KEY)"
+LEFT_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_left_gone AFTER DELETE ON assignments BEGIN "
+                "DELETE FROM app_left WHERE assignment_id = old.id; END")
+# (the operator of the app's own writes ends with one of these: the answer's, and "Not in the rig" undoing a step)
+APP_OPS = ("\u00b7 app answer", "\u00b7 app")
+
+
+def app_left(a: str = "a") -> str:
+    """SQL: the assignments row `a` is one the app put on and took off again, nothing else ever saying it was there."""
+    return f"EXISTS (SELECT 1 FROM app_left WHERE assignment_id = {a}.id)"
+
+
 def app_only(a: str = "a") -> str:
     """SQL: the assignments row `a` is one only the app has put on. (No en route or on location time, as assumed():
     a hub without this code, after a rollback, may have moved the unit since.)"""
@@ -654,6 +667,8 @@ class Store:
         # when non-emergency calls began to alert phones: one typed in before that never does (push/sources.py)
         self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('quiet_calls_from', ?)", (str(self.clock()),))
         self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        if "late" not in {r["name"] for r in self.db.execute("PRAGMA table_info(incident_page_emergencies)")}:   # 2026-12-28
+            self.db.execute("ALTER TABLE incident_page_emergencies ADD COLUMN late INTEGER NOT NULL DEFAULT 0")
         self.db.execute(WORKED_SCHEMA)                    # calls a unit of ours was put on
         for ddl in worse_mod.SCHEMA:                      # what each call has turned into (cad/worse.py)
             self.db.execute(ddl)
@@ -666,6 +681,8 @@ class Store:
         self.db.execute(FULL_TRIGGER)
         self.db.execute(APP_SCHEMA)                       # units only the app has put on (chiefcars.py)
         self.db.execute(APP_TRIGGER)
+        self.db.execute(LEFT_SCHEMA)
+        self.db.execute(LEFT_TRIGGER)
         self.db.execute(FIRMED_SCHEMA)
         self.db.execute(FIRMED_TRIGGER)
         self.db.execute(FULL_INDEX)
@@ -1416,11 +1433,84 @@ class Store:
         return True
 
     def _app_confirm(self, db, aid: int, now: float) -> None:
-        """Something other than the app says this unit is on the call: no longer app-only (never cleared again)."""
+        """Something other than the app says this unit is on the call: no longer app-only (never cleared again), and
+        the call was worked."""
         try:
-            db.execute("UPDATE app_units SET confirmed_at = ? WHERE assignment_id = ? AND confirmed_at IS NULL", (now, aid))
+            if db.execute("UPDATE app_units SET confirmed_at = ? WHERE assignment_id = ? AND confirmed_at IS NULL",
+                          (now, aid)).rowcount:
+                r = db.execute("SELECT incident_id AS iid FROM assignments WHERE id = ?", (aid,)).fetchone()
+                if r is not None and not self.notice(r["iid"]):
+                    db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (r["iid"],))
         except sqlite3.Error as e:
             self.log(f"CAD: app unit: {type(e).__name__}")
+
+    def _app_leaves(self, db, aid: int) -> None:
+        """In the app's own write that takes a unit off (before it clears the row): one only it had put on."""
+        db.execute(f"INSERT OR IGNORE INTO app_left (assignment_id) SELECT a.id FROM assignments a WHERE a.id = ? AND "
+                   f"{app_only('a')}", (aid,))
+
+    def app_put_since(self, uid: int, at: float) -> bool:
+        """The app alone has this unit on a call it put it on after `at`."""
+        return self.one(f"SELECT 1 AS x FROM assignments a JOIN app_units p ON p.assignment_id = a.id WHERE a.unit_id = ? "
+                        f"AND a.cleared_at IS NULL AND p.added_at > ? AND {app_only('a')}", (uid, at)) is not None
+
+    def app_heard(self, iid: int, uid: int) -> None:
+        """The county or the radio has a status of this unit on the call: a unit the app put there is confirmed."""
+        r = self.one("SELECT a.id FROM assignments a JOIN app_units p ON p.assignment_id = a.id WHERE a.incident_id = ? "
+                     "AND a.unit_id = ? AND a.cleared_at IS NULL AND p.confirmed_at IS NULL", (iid, uid))
+        if r is not None:
+            with self.tx() as db:
+                self._app_confirm(db, r["id"], self.clock())
+
+    def app_dispatched(self, iid: int, uid: int, t: float | None, operator: str) -> None:
+        """A real dispatch (the console, the county, a page) of a unit the app had already put on the call, which
+        assign() and automation skip as there already: its dispatch time is recorded and it is confirmed."""
+        r = self.one("SELECT a.id, u.name, u.board FROM assignments a JOIN app_units p ON p.assignment_id = a.id "
+                     "JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS "
+                     "NULL AND a.dispatched_at IS NULL", (iid, uid))
+        if r is None:
+            return
+        with self.tx() as db:
+            self._app_dispatched(db, iid, uid, r, t, operator)
+
+    def _app_dispatched(self, db, iid: int, uid: int, r, t: float | None, operator: str) -> None:
+        now = self.clock()
+        db.execute("UPDATE assignments SET dispatched_at = ? WHERE id = ? AND dispatched_at IS NULL", (t or now, r["id"]))
+        self.dispatch_not_after_status(db, r["id"])
+        self._app_confirm(db, r["id"], now)
+        said = self.lists.status_phrase(self.lists.status_for("dispatched"), r["name"], r["board"])
+        self._event(db, iid, "status", f"{r['name']} {said}", operator, uid, now)
+
+    def app_adopt(self, iid: int, uid: int, t: float) -> None:
+        """The full department rule's set has a rig the app already put on: dispatched then, and the rule's from here,
+        as one a person's word made firm (app_firm): a changed answer makes it assumed again, never takes it off."""
+        r = self.one(f"SELECT a.id, u.name, u.board FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
+                     f"a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NULL AND {app_only('a')} AND NOT EXISTS "
+                     "(SELECT 1 FROM full_rigs f WHERE f.assignment_id = a.id)", (iid, uid))
+        if r is None:
+            return
+        now = self.clock()
+        with self.tx() as db:
+            was = db.execute("SELECT old_status, at FROM unit_history WHERE unit_id = ? AND incident_id = ? AND "
+                             "operator LIKE ? ORDER BY id DESC LIMIT 1", (uid, iid, f"%{APP_OPS[0]}")).fetchone()
+            free = self.lists.free_for(r["name"], r["board"])
+            prev = was["old_status"] if was and self.lists.role(was["old_status"]) == "free" else free
+            db.execute("INSERT INTO full_rigs (assignment_id, prev, prev_at, added_at, firm_at) VALUES (?, ?, ?, ?, ?)",
+                       (r["id"], prev, was["at"] if was else now, now, now))
+            db.execute("INSERT OR REPLACE INTO app_firmed (assignment_id, prev) VALUES (?, ?)",
+                       (r["id"], self.lists.status_for("dispatched")))
+            db.execute("UPDATE assignments SET dispatched_at = COALESCE(dispatched_at, ?) WHERE id = ?", (t, r["id"]))
+            self.dispatch_not_after_status(db, r["id"])
+
+    def said_at(self, uid: int, status_at: float) -> float:
+        """Since when the unit's status is anybody's word but the app's. An app write never outranks radio or county
+        news: when it was the last one, the one before it (0: none)."""
+        def apps(x) -> bool:
+            return x["operator"].endswith(APP_OPS)
+        rows = self.q("SELECT at, operator FROM unit_history WHERE unit_id = ? ORDER BY id DESC LIMIT 20", (uid,))
+        if not rows or not apps(rows[0]):
+            return status_at
+        return next((x["at"] for x in rows if not apps(x)), 0.0)
 
     def _app_carry(self, db, iid: int, uid: int, aid: int) -> None:
         """A new assignment row for a unit that had a marked one on this call (an undo): the mark goes with it."""
@@ -1464,6 +1554,7 @@ class Store:
             if was not in L.status_ids or L.role(was) in ("dispatched", "oos"):
                 was = L.status_for("free")
             db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (was, now, r["uid"]))
+            self._app_leaves(db, aid)
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, aid))
             self._event(db, r["iid"], "status", f"{r['name']} off this call, {L.status_phrase(was, r['name'], r['board'])}. "
                         f"{why}", operator, r["uid"], now)
@@ -1501,7 +1592,8 @@ class Store:
                                         (a["id"],)).fetchone() is None:
             return False
         last = db.execute("SELECT f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id WHERE "
-                          "a.incident_id = ? AND a.unit_id = ? ORDER BY a.id DESC LIMIT 1", (iid, u["id"])).fetchone()
+                          f"a.incident_id = ? AND a.unit_id = ? AND NOT {app_left('a')} ORDER BY a.id DESC LIMIT 1",
+                          (iid, u["id"])).fetchone()
         if last is not None and last["off"] == "moved":
             return True
         manual = db.execute("SELECT 1 FROM manual_edits WHERE incident_id = ? AND field = ?",
@@ -1515,7 +1607,7 @@ class Store:
     def full_dropped(self, iid: int, uid: int) -> bool:
         """The unit's latest time on this call was the rule's own, taken off again by automation: it may go back on."""
         r = self.one("SELECT f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id WHERE "
-                     "a.incident_id = ? AND a.unit_id = ? ORDER BY a.id DESC LIMIT 1", (iid, uid))
+                     f"a.incident_id = ? AND a.unit_id = ? AND NOT {app_left('a')} ORDER BY a.id DESC LIMIT 1", (iid, uid))
         return bool(r and r["off"])
 
     def full_off(self, iid: int, uid: int, operator: str, why: str, off: str) -> bool:
@@ -1675,6 +1767,8 @@ class Store:
                     db.execute(f"UPDATE assignments SET {ON_TIMES[role]} = COALESCE({ON_TIMES[role]}, ?) "
                                "WHERE id = ?", (now, a["id"]))
                 if role in ("free", "oos"):
+                    if by == APP:
+                        self._app_leaves(db, a["id"])
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
             text = f"{u['name']} {'cleared' if u['response'] == 'agency' and role == 'free' and status not in L.release_on_close else L.status_phrase(status, u['name'], u['board'])}" \
                 + (f" ({status})" if status in L.third_party_only else "") + (f" ({note})" if note and role == "oos" else "")
@@ -1849,11 +1943,13 @@ class Store:
                         acft_eta: int | None = None, acft_runway: str = "", acft_souls: int | None = None,
                         acft_level: int | None = None, acft_fuel: str = "", acft_cargo: str = "", geo_alts: str = "",
                         place: str = "", place_address: str = "", address_raw: str = "",
-                        location_qualifier: str = "", unit: str = "", address_alert: str = "") -> int:
+                        location_qualifier: str = "", unit: str = "", address_alert: str = "",
+                        heard_at: float | None = None) -> int:
         """ACCEPT EVENT: entered by a person, numbered at once, PENDING until units go (or, a
         non-emergency one, listed under NON-EMERGENCY EVENTS until closed). One from a 60 Control
         page waits as queued, with no number, until someone accepts it. emergency None = from the
-        type (cad_lists.json event_class)."""
+        type (cad_lists.json event_class). heard_at: a page that got here late is dated when it was heard (#1594); its
+        "created" line keeps when the card was made."""
         if source not in SOURCES:
             raise CadError(f"source: one of {', '.join(SOURCES)}")
         if status not in ("queued", "pending"):
@@ -1879,8 +1975,8 @@ class Store:
                 "?, ?, ?)",
                 (number, type, subtype, type_note, int(bool(emergency)), received_via, until_at, priority, address,
                  cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, source_ref,
-                 status, now, now if number else None, acft_type, acft_nature, acft_eta, acft_runway, acft_souls,
-                 acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
+                 status, now if heard_at is None else heard_at, now if number else None, acft_type, acft_nature, acft_eta,
+                 acft_runway, acft_souls, acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
                  location_qualifier, unit, address_alert))
             iid = cur.lastrowid
             worse_mod.first_alert(db, iid, type, subtype, remarks, now)
@@ -2054,21 +2150,33 @@ class Store:
 
     def _merged(self, db, iid: int, into: int, now: float) -> None:
         db.execute("INSERT OR REPLACE INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, into, now))
-        # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now
-        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
-                   f"c.type, c.subtype FROM incidents c, incidents t WHERE c.id = ? AND t.id = ? AND c.emergency AND {QUIET_OPEN}",
-                   (now, iid, into))
-        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
-                   "p.type, p.subtype FROM incident_page_emergencies p, incidents t WHERE p.incident_id = ? AND t.id = ? "
-                   f"AND {QUIET_OPEN}", (now, iid, into))
+        # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now (a page's
+        # that got here late: from when it was heard)
+        folded = self.incident(iid)
+        late = self.made_late(folded)
+        if folded["emergency"]:
+            self.page_emergency(db, into, folded["type"], folded["subtype"], folded["created_at"] if late else now, late)
+        for p in db.execute("SELECT at, type, subtype, late FROM incident_page_emergencies WHERE incident_id = ?", (iid,)).fetchall():
+            self.page_emergency(db, into, p[1], p[2], p[0] if p[3] else now, bool(p[3]))
         card = db.execute("SELECT type, subtype FROM incidents WHERE id = ?", (iid,)).fetchone()
         if card is not None:                         # what the folded card said, the phones heard: not said again
             worse_mod.merged(db, iid, into, card[0], card[1], now)
 
-    def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
-        """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""
-        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, ?, ? "
-                   f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, iid))
+    def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float, late: bool = False) -> None:
+        """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time). late: one
+        that got here long after it was heard (now: when), told to no phone: the next one is the first again (#1594)."""
+        if not late:
+            db.execute("DELETE FROM incident_page_emergencies WHERE incident_id = ? AND late = 1", (iid,))
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype, late) SELECT t.id, ?, ?, ?, ? "
+                   f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, int(late), iid))
+
+    def made_late(self, card: dict) -> bool:
+        """Is this a page's card made long after the page was heard (#1594)? Its created_at is when it was heard, its
+        "created" line when it was made."""
+        if card.get("source") != "60 Control page":
+            return False
+        made = self.one("SELECT MIN(at) AS at FROM events WHERE incident_id = ? AND kind = 'created'", (card["id"],))
+        return bool(made and made["at"]) and made["at"] - card["created_at"] > 60
 
     def page_emergencies(self, ids: list[int]) -> dict[int, dict]:
         """{event id: the emergency page on it} for those of `ids` that have one: recorded (page_emergency, an emergency
@@ -2078,16 +2186,16 @@ class Store:
         if not ids:
             return {}
         given = json.dumps(list(ids))
-        sql = ("SELECT incident_id AS id, at, type, subtype, 0 AS nested FROM incident_page_emergencies "
+        sql = ("SELECT incident_id AS id, at, type, subtype, 0 AS nested, late FROM incident_page_emergencies "
                "WHERE incident_id IN (SELECT value FROM json_each(?))")
         args = [given]
         if self._nests or self.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'page_merges'"):
             self._nests = True                               # (the table is Sources': a store alone has none)
-            sql += (" UNION ALL SELECT m.into_id, c.created_at, c.type, c.subtype, 1 FROM page_merges m JOIN incidents c "
+            sql += (" UNION ALL SELECT m.into_id, c.created_at, c.type, c.subtype, 1, 0 FROM page_merges m JOIN incidents c "
                     "ON c.id = m.card_id WHERE m.nested = 1 AND c.emergency AND m.into_id IN (SELECT value FROM json_each(?))")
             args.append(given)
         out: dict[int, dict] = {}
-        for r in self.q(sql + " ORDER BY nested, at", args):
+        for r in self.q(sql + " ORDER BY late, nested, at", args):     # (a late one hides no newer one)
             out.setdefault(r.pop("id"), r)
         return out
 
@@ -2140,6 +2248,7 @@ class Store:
                         "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,)).fetchall()
         left = self._left_on(db, iid)
         for a in on:
+            self._app_leaves(db, a["id"])            # (one only the app put there: never on it, if it is reopened)
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
         for r in [dict(a, id=a["unit_id"]) for a in on] + [dict(u) for u in left]:
             if L.placeholder(r["name"]):                 # back in quarters once on no other call
@@ -2414,6 +2523,10 @@ class Store:
                 if a is not None and a["incident_id"] == iid:
                     if by == PERSON:
                         self._firm(db, a["id"], now)
+                    if app is None and rule is None and not attach and not status and a["dispatched_at"] is None \
+                            and db.execute("SELECT 1 FROM app_units WHERE assignment_id = ?", (a["id"],)).fetchone():
+                        self._app_dispatched(db, iid, uid, {"id": a["id"], "name": u["name"], "board": u["board"]},
+                                             None, operator)
                     continue
                 if rule is not None and not self._full_may_take(db, iid, u, a, rule):
                     continue
@@ -2427,9 +2540,11 @@ class Store:
                 if a is not None:
                     db.execute(f"UPDATE full_rigs SET off = 'moved' WHERE assignment_id IN (SELECT a.id FROM assignments a "
                                f"WHERE a.id = ? AND {assumed('a')})", (a["id"],))
-                    db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
+                    if by != PERSON:                       # (a move by automation: it may come back)
+                        self._app_leaves(db, a["id"])
                     if app is not None:
                         app.setdefault("cleared", []).append(a["id"])
+                    db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
                     if was is None:
                         self._event(db, a["incident_id"], "status", f"{u['name']} reassigned to another event", operator, uid, now)
                     else:
@@ -2438,7 +2553,7 @@ class Store:
                     left.append(a["incident_id"])
                 cur = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, assigned_at) VALUES (?, ?, ?, ?)",
                                  (iid, uid, None if attach or status else now, now))
-                if self.lists.response(u["name"]) != "agency" and not self.notice(iid):
+                if app is None and self.lists.response(u["name"]) != "agency" and not self.notice(iid):   # (app: once confirmed)
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (iid,))
                 if by == PERSON:
                     hand.append(cur.lastrowid)
@@ -2521,8 +2636,9 @@ class Store:
                             (a["id"], json.dumps(app.get("moving") or []))).fetchone():
             app["number"] = a["number"] or f"#{a['incident_id']}"
             return "busy"
-        for r in db.execute("SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "
-                            "WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NOT NULL", (iid, uid)):
+        for r in db.execute(f"SELECT a.id, f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id "
+                            f"WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NOT NULL AND NOT "
+                            f"{app_left('a')}", (iid, uid)):
             if r["id"] not in app["ours"] and not r["off"]:      # a person, the radio or the county took it off
                 return "removed"
         return None

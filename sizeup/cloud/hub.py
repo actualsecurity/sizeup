@@ -120,6 +120,7 @@ from sizeup.cad.radios import OTHER_P25, fm_system
 from sizeup.audiostore import STT_SRC
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
+from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
@@ -406,6 +407,8 @@ class Hub:
         self._kept = ""                          # ... the rows as written to hub.sqlite
         self._kept_lock = threading.Lock()       # over self.talkgroups and the saved copy together
         self.skew = 0.0                          # hub clock - station clock (s)
+        self.cutoff = CutOff(lambda: str(app.mdb.get("station_clock") or ""),       # (#1594: a page from an outage)
+                             lambda clock: app.mdb.put("station_clock", clock))
         self.boot_id = ""                        # the station's machine boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
         self.errors, self.last_error = 0, ""
@@ -954,6 +957,10 @@ class Hub:
         self.last_state = now
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             self.skew = now - float(d["at"])     # (never NaN: wire.loads reads a bare NaN as None)
+        try:
+            self.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
+        except Exception as e:  # noqa: BLE001 - never in the way of the station's post
+            self.log(f"hub: the station's clock not kept: {type(e).__name__}")
         if isinstance(d.get("boot_id"), str) and d["boot_id"]:
             self.boot_id = d["boot_id"][:64]     # (#927: a reboot since a transmission came is the sweep's evidence)
         proc = d.get("proc")
@@ -1604,6 +1611,7 @@ class HubApp(SecondReading, App):
         self.cad.second_owed = self.second_owed       # (a new page card's alert may wait for it: push/sources.py)
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
+        self.cad.heard_cut_off = self.hub.cutoff.late        # a page from while the station was cut off (#1594)
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > Platform > Storage > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
