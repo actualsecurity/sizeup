@@ -433,6 +433,12 @@ class Follow:
         self._write(("INSERT OR REPLACE INTO responder_follow_own (person, device, doc) VALUES (?, ?, ?)",
                      (*key, json.dumps(mark))))
 
+    def _own_consent(self, key, unit: dict) -> tuple | None:
+        """(sharing, acted_at) of a tied person's own yes or no, said for this tie; None: not asked since."""
+        row = self._one("SELECT sharing, acted_at FROM responder_own_sharing WHERE person = ? AND device = ? AND unit = ?",
+                        (*key, unit["name"]))
+        return None if row is None else (row[0], row[1])
+
     def _own_since(self, person: str, answer: dict) -> float:
         """When they said "to the station": 45 minutes are from that, not from arriving."""
         row = None
@@ -453,7 +459,7 @@ class Follow:
         if (unit is None or self.rigs.phone_of(unit["name"]) != device or answer["rig"] not in ("", str(unit["id"]))
                 or self.cad.lists.role(unit["status"]) == "oos"):
             return None
-        consent = self._consent(key)
+        consent = self._own_consent(key, unit)
         if consent is None or consent[0] != "on":
             return None
         since = self._own_since(person, answer)
@@ -493,7 +499,7 @@ class Follow:
             now = self.cad.clock()
             try:
                 pos = self.rigs._clean(fix, st.unit["name"], now)
-                not_before = max(st.since, self._consent(key)[1],
+                not_before = max(st.since, self._own_consent(key, st.unit)[1],
                                  self.rigs._taps().get(rig.SWITCHED, 0.0)) + rig.EARLY_SLACK_S
                 if pos["at"] < not_before:
                     raise rig.FixRefused("too_old", "taken before this sharing began")
@@ -519,7 +525,7 @@ class Follow:
         self._own_drop(lambda who: who == key)
         answer, mark = self._stations().get(key[0]), self._own_mark(key)
         unit = self._own_unit(key[0]) if answer and answer["device"] == key[1] else None
-        if unit is None or self._consent(key) is None:
+        if unit is None or self._own_consent(key, unit) is None:
             return
         since = self._own_since(key[0], answer)
         if mark and mark.get("since") != since:
@@ -566,9 +572,15 @@ class Follow:
         return self._own_asked(person, device)
 
     def sharing_of(self, person: str, device: str) -> str | None:
-        if not (self._asked(person) or self._own_asked(person, device)):
+        unit = self._own_unit(person)
+        if unit is not None:                        # tied to a rig: their yes about their own car, on its phone
+            if self.rigs.phone_of(unit["name"]) != device:
+                return None
+            consent = self._own_consent((person, device), unit)
+        elif not self._asked(person):
             return None
-        consent = self._consent((person, device))
+        else:
+            consent = self._consent((person, device))
         return "unasked" if consent is None else consent[0]
 
     def consent(self, person: str, device: str, on: bool) -> None:
@@ -576,12 +588,21 @@ class Follow:
             now = self.cad.clock()
             put = ("INSERT OR REPLACE INTO responder_rig_sharing (person, device, sharing, acted_at) "
                    "VALUES (?, ?, ?, ?)")
+            unit = self._own_unit(person)
+            own = unit is not None and self.rigs.phone_of(unit["name"]) == device
+            put_own = ("INSERT OR REPLACE INTO responder_own_sharing (person, device, unit, sharing, acted_at) "
+                       "VALUES (?, ?, ?, ?, ?)")
             if on:
-                if (self._asked(person) or self._own_asked(person, device)) and (self._consent((person, device)) or ("off",))[0] != "on":
+                if own:
+                    if (self._own_consent((person, device), unit) or ("off",))[0] != "on":
+                        self._write((put_own, (person, device, unit["name"], "on", now)))
+                elif unit is None and self._asked(person) and (self._consent((person, device)) or ("off",))[0] != "on":
                     self._write((put, (person, device, "on", now)))
                     self._cars_changed()
                 return
-            self._write((put, (person, device, "off", now)),
+            self._write(("UPDATE responder_own_sharing SET sharing = 'off', acted_at = ? WHERE person = ?", (now, person)),
+                        *([(put_own, (person, device, unit["name"], "off", now))] if own else []),
+                        (put, (person, device, "off", now)),
                         ("UPDATE responder_rig_sharing SET sharing = 'off', acted_at = ? WHERE person = ?", (now, person)),
                         ("DELETE FROM responder_follow WHERE person = ?", (person,)))
             self._own_drop(lambda who: who[0] == person)
@@ -1487,8 +1508,10 @@ class Follow:
     def device_revoked(self, device: str) -> None:
         with self._lock:
             self._drop(lambda who: who[1] == device)
-            if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ?", (device,)):
+            if self._one("SELECT 1 FROM responder_rig_sharing WHERE device = ? UNION ALL SELECT 1 FROM "
+                         "responder_own_sharing WHERE device = ?", (device, device)):
                 self._write(("DELETE FROM responder_rig_sharing WHERE device = ?", (device,)),
+                            ("DELETE FROM responder_own_sharing WHERE device = ?", (device,)),
                             ("DELETE FROM responder_follow_own WHERE device = ?", (device,)),
                             ("DELETE FROM responder_follow WHERE device = ?", (device,)))
                 self._cars_changed()

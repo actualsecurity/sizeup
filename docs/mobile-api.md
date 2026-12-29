@@ -1932,6 +1932,11 @@ theirs could not be listed, and keeps 6.1's screens). Without `on` for that phon
 before this asks the same question, whose words already say "on the way to the firehouse"; nothing is taken as a yes
 that the person did not tap. **Their no takes them off the list and never stops or changes the rig's location.**
 
+**The yes is for this tie alone.** It is kept apart from the rig pick's (person, phone, the unit tied to, yes or no,
+when) and counts only while the person is tied to that unit. A yes said before the tie, to a rig pick or as a chief, or
+for another rig, is not this one: the hub says `unasked` and they are asked again. A tied yes is never a rig pick's once
+the tie goes. A no is written for both. Signing out, revoking the phone and deactivating the person remove both.
+
 **Listed** while all of this holds: their latest standing "responding" or "arrived" on an open call, by hand, is "to the
 station" from the chosen phone, with their own rig or none (the rig shown is theirs; another rig picked is
 `getting_other`, as above); that phone's sharing is `on`; the Settings switch is on; the rig is in service; and there is

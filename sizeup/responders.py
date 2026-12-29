@@ -111,6 +111,10 @@ SCHEMA = (
     # a tied person on the way in their own car (follow.py): seen at the firehouse, or over; ids and times alone
     "CREATE TABLE IF NOT EXISTS responder_follow_own (person TEXT NOT NULL, device TEXT NOT NULL, doc TEXT NOT NULL, "
     "PRIMARY KEY (person, device))",
+    # ... and their yes or no to being shown in it (follow.py): for the rig they were tied to when they said it, and never
+    # the rig pick's yes above
+    "CREATE TABLE IF NOT EXISTS responder_own_sharing (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
+    "sharing TEXT NOT NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
     # who came to a rig's firehouse from away on a call, and when (#1482): times alone, never a place
     "CREATE TABLE IF NOT EXISTS responder_follow_came (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "gone INTEGER NOT NULL, at REAL, noted REAL NOT NULL, PRIMARY KEY (person, unit, incident))",

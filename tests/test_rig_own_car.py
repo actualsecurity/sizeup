@@ -378,3 +378,69 @@ def test_f_changed_back(hub, to):
     got = hub.fix(P1, 2000)
     assert got["unit_id"] == str(uid(hub.cad, CAR)) and got["kept"]
     assert hub.place(CAR) == 2000 and hub.place(E60) is None
+
+
+# -- the yes is for this tie alone ------------------------------------------------------------------------------------
+
+
+def rows(hub, table):
+    return hub.mdb.db.execute(f"SELECT person, device, sharing FROM {table}").fetchall()
+
+
+def retie(hub, email, unit, phone):
+    if not unit:
+        post(hub.cad, action="untie", id=person(hub.cad, email))
+        return
+    post(hub.cad, action="tie", id=person(hub.cad, email), unit=unit)
+    hub.cad.rigs.choose_phone(email, phone)
+
+
+def test_a_yes_from_before_the_tie_never_shows_them(hub):
+    retie(hub, DEE, "", PD)
+    assert hub.share(PD)["rig_sharing"] == "on"                             # asked which rig: a driver's yes
+    retie(hub, DEE, E60, PD)
+    assert hub.snap(PD)["rig_sharing"] == "unasked"
+    inc, out = dee_going(hub, share=False)
+    hub.fix(PD)
+    assert hub.shown() == [] and "own_car" not in hub.snap(PD)["my_rig"]
+
+
+def test_a_chiefs_yes_is_not_the_yes_of_a_rig_tie(hub):
+    post(hub.cad, action="untie", id=person(hub.cad, DEE))
+    post(hub.cad, action="untie", id=person(hub.cad, AVA))
+    retie(hub, AVA, CAR, P1)
+    assert hub.share(P1)["rig_sharing"] == "on"
+    retie(hub, AVA, E60, P1)
+    assert hub.snap(P1)["rig_sharing"] == "unasked"
+
+
+def test_a_tie_moved_to_another_rig_is_asked_again(hub):
+    hub.share(PD)
+    retie(hub, DEE, L31, PD)
+    assert hub.snap(PD)["rig_sharing"] == "unasked"
+    inc = empty(hub)
+    hub.say(inc, PD)
+    hub.fix(PD)
+    assert hub.shown() == []
+    hub.share(PD)
+    hub.fix(PD)
+    assert hub.shown() == [(L31, "on_way", True)]
+
+
+def test_a_tied_yes_is_no_rig_pick_yes_once_the_tie_goes(hub):
+    hub.share(PD)
+    assert rows(hub, "responder_rig_sharing") == []
+    retie(hub, DEE, "", PD)
+    assert hub.snap(PD)["rig_sharing"] == "unasked"
+
+
+def test_a_no_is_written_for_both_and_revoking_removes_both(hub):
+    hub.share(PD)
+    hub.share(PD, on=False)
+    assert [r[2] for r in rows(hub, "responder_own_sharing")] == ["off"]
+    assert [r[2] for r in rows(hub, "responder_rig_sharing")] == ["off"]
+    hub.f.device_revoked(PD)
+    assert rows(hub, "responder_own_sharing") == [] == rows(hub, "responder_rig_sharing")
+    hub.share(PD)
+    hub.f.device_revoked(PD)                                                # also with nothing in the other table
+    assert rows(hub, "responder_own_sharing") == []
