@@ -212,6 +212,7 @@ def test_nothing_is_believed_before_its_files_are_on_the_disk():
     for i in markers:
         assert lines[i - 1].strip().startswith("on_disk "), lines[i]
     assert "on_disk" in _function("save_install_conf")
+    assert 'say "on disk in ' in _function("on_disk")
 
 
 def test_put_leaves_the_whole_file_or_none(tmp_path):

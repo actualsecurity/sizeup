@@ -301,7 +301,13 @@ fi
 
 # A power cut can leave a file that was just written empty, though its name is there. on_disk PATH...: everything written
 # so far on the filesystems of PATH is on the disk, before a marker or a name says that it is.
-on_disk() { sync -f "$@" 2>/dev/null || sync; }
+# (how long it took is logged: on a station that is recording, to be held against its overflow marks)
+on_disk() {
+  local t0
+  t0=$(date +%s%N)
+  sync -f "$@" 2>/dev/null || sync
+  say "on disk in $(( ($(date +%s%N) - t0) / 1000000 )) ms ($(basename "$1"))"
+}
 # put SOURCE TARGET MODE OWNER GROUP: the whole file or none of it
 put() {
   local tmp
