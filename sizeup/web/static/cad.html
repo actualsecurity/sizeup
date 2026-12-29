@@ -836,6 +836,10 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <span id="duty-stale" class="chip resp-stale" title="The hub hasn't answered lately: this may be old" hidden>Not updating</span>
       </div>
       <ol id="duty-list" class="list duty-list"></ol>
+      <div id="area" hidden>
+        <h3 class="duty-sub dim" title="Not on duty, their phone is in the area">In the area<span id="area-n" class="sum"></span></h3>
+        <ol id="area-list" class="list duty-list"></ol>
+      </div>
     </section>
     <h2 class="console-only">Units</h2>
     <div id="units" class="unit-groups console-only"></div>
