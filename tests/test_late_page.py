@@ -160,7 +160,7 @@ def a_clock_kept_without_its_time(s):
 def clock_put_right_and_no_post_has_shown_it(s):
     s.ahead = 30 * MIN
     s.outage(60)
-    s.clock.t += FRESH_S + 1                                             # (its state posts are stuck, its events are not)
+    s.clock.t += 20                                                      # (its state posts are stuck, its events are not)
 
 
 def no_state_post_since(s):
