@@ -5314,7 +5314,7 @@ Tests: `tests/test_fenced_reads.py`, `tests/test_store_tx_robust.py`, `tests/tes
 **Where the time goes** (#264): one log line each, `handoff: drain timing: app … · sync … · litestream … · release
 … (…; N s since SIGTERM)` on the old task, `handoff: takeover timing: plan … · catch-up … · verify … · promote … ·
 litestream … · init-state … · replicated … · listen … · app … · connector …` on the new one, and in the app `warm-up timing:`
-(standby), `startup timing:` (gate to serving, App.__init__'s parts: cad, providers, speech-to-text, hub, …) and
+(standby), `startup timing:` (gate to serving, App.__init__'s parts: cad, providers, speech-to-text, hub, hub rows / pages / clean, …) and
 `stop timing:`.
 
 **What a person sees.** Measured on the first deploys (taskdef 65, 69): about 70 s in all, ~20 s of the old app's
