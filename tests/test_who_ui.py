@@ -191,6 +191,86 @@ def test_a_companys_rigs_are_picked_and_ordered_in_settings(browser, site, width
     pg.context.close()
 
 
+def test_a_rig_picked_outlives_the_last_saves_redraw(browser, site):  # noqa: F811
+    for code in ("E99", "E98"):
+        post(site.cad, "units", action="add", code=code, unit={"kind": "engine"})
+    cid = titled(site)
+    pg = open_page(browser, site, email=CASEY, path="/cad#settings/app/users/titles")
+    add = pg.get_by_label("Example Engine Co.: add rig")
+    button = pg.get_by_role("button", name="Add rig to Example Engine Co.")
+    held = []
+    pg.route("**/api/cad/settings/profiles", lambda r: held.append((r, r.fetch())))     # (saved, its answer held)
+    add.select_option("E98")
+    button.click()
+    pg.wait_for_selector(".s-co-rigs .s-co-rig:text-is('E98')")       # drawn by the state's push, before the answer
+    add.select_option("E99")
+    pg.evaluate("window.before = document.querySelector('.s-co-rigs')")
+    route, answer = held.pop()
+    route.fulfill(response=answer)
+    pg.unroute("**/api/cad/settings/profiles")
+    pg.wait_for_function("document.querySelector('.s-co-rigs') !== window.before")      # the answer's redraw
+    assert add.input_value() == "E99"
+    button.click()
+    pg.wait_for_selector(".s-co-rigs .s-co-rig:text-is('E99')", timeout=10000)
+    assert rigs_stored(site, cid) == ["E98", "E99"]
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_rig_saved_late_leaves_the_focus_where_the_person_put_it(browser, site):  # noqa: F811
+    for code in ("E99", "E98"):
+        post(site.cad, "units", action="add", code=code, unit={"kind": "engine"})
+    titled(site)
+    pg = open_page(browser, site, email=CASEY, path="/cad#settings/app/users/titles")
+    add = pg.get_by_label("Example Engine Co.: add rig")
+    held = []
+    pg.route("**/api/cad/settings/profiles", lambda r: held.append((r, r.fetch())))
+    add.select_option("E98")
+    pg.get_by_role("button", name="Add rig to Example Engine Co.").click()
+    pg.wait_for_selector(".s-co-rigs .s-co-rig:text-is('E98')")
+    add.focus()                                             # on to the next one while the first is being saved
+    pg.evaluate("window.before = document.querySelector('.s-co-rigs')")
+    route, answer = held.pop()
+    route.fulfill(response=answer)
+    pg.wait_for_function("document.querySelector('.s-co-rigs') !== window.before")
+    pg.wait_for_timeout(200)
+    assert pg.evaluate("document.activeElement.getAttribute('aria-label')") == "Example Engine Co.: add rig"
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("then", ["Shift", "another button"])
+def test_a_rig_moved_late_gives_the_focus_back_where_the_person_is(browser, site, then):  # noqa: F811
+    for code in ("E99", "E98", "L99"):
+        post(site.cad, "units", action="add", code=code, unit={"kind": "engine"})
+    cid = titled(site)
+    for code in ("E99", "E98", "L99"):
+        post(site.cad, "profiles", list="companies", action="add_rig", id=cid, rig=code)
+    pg = open_page(browser, site, email=CASEY, path="/cad#settings/app/users/titles")
+    order = lambda: pg.locator(".s-co-rigs .s-co-rig").all_inner_texts()  # noqa: E731
+    up = pg.get_by_role("button", name="Move L99 up")
+    held = []
+    pg.route("**/api/cad/settings/profiles", lambda r: held.append((r, r.fetch())))
+    up.focus()
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelectorAll('.s-co-rigs .s-co-rig')[1]?.textContent === 'L99'")     # (the push)
+    assert order() == ["E99", "L99", "E98"]
+    if then == "Shift":
+        pg.keyboard.press("Shift")
+        want = "Move L99 up"
+    else:
+        want = "Remove E98 from Example Engine Co."
+        pg.get_by_role("button", name=want).focus()
+    pg.evaluate("window.before = document.querySelector('.s-co-rigs')")
+    route, answer = held.pop()
+    route.fulfill(response=answer)
+    pg.wait_for_function("document.querySelector('.s-co-rigs') !== window.before")
+    pg.wait_for_timeout(200)
+    assert pg.evaluate("document.activeElement.getAttribute('aria-label')") == want
+    assert pg.errors == []
+    pg.context.close()
+
+
 def rigs_stored(site, cid):  # noqa: F811
     return next(c for c in site.cad.settings.profile_lists()["companies"] if c["id"] == cid)["rigs"]
 

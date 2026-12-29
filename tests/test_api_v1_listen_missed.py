@@ -250,3 +250,65 @@ def test_said_after_a_hold_was_counted_is_dropped():
     tally.tick(1001.0, lines.append)
     tally.tick(3000.0, lines.append)
     assert len(lines) == 1 and "out of time 1" in lines[0] and "listen left" not in lines[0], lines
+
+
+def listened(rig, said_, at, secs, n):
+    """A listen's sweeps from `at` for `secs`, a stream sent every 100 s of it: rig.t is the listens' clock."""
+    for t in range(at, at + secs + 1, 10):
+        rig.t = float(t)
+        if (t - at) % 100 == 0:
+            rig.listens.tally.put("stream", "westchester", f"s{n}-{t}", False)
+        rig.listens.sweep(rig.cad.live_relay, said_.append)
+
+
+def test_the_count_is_written_once_nobody_listens_however_short(cad):
+    for secs, lines_while_on, minutes in ((300, 0, 7), (2000, 2, None), (20, 0, 2)):
+        rig, said_ = Rig(cad), []
+        listened(rig, said_, 1000, secs, secs)
+        assert len(said_) == lines_while_on, (secs, said_)
+        rig.t += holdstats.SETTLE_S + 1                          # ... and then nobody: the timer's turn
+        rig.listens._idle()
+        assert len(said_) == lines_while_on + 1, (secs, said_)
+        assert all("listen holds, last " in x for x in said_) and (not minutes or f"last {minutes} min" in said_[0]), said_
+        rig.listens._idle()
+        assert len(said_) == lines_while_on + 1                  # nothing left: no line
+
+
+def test_two_short_listens_and_nobody(cad):
+    rig, said_ = Rig(cad), []
+    for n, at in enumerate((1000, 2000)):
+        listened(rig, said_, at, 60, n)
+        rig.t += holdstats.SETTLE_S + 1
+        rig.listens._idle()
+    assert len(said_) == 2 and "since start: county: 2 streams" in said_[1], said_
+    Rig(cad).listens._idle()                                     # nobody ever listened
+    quiet: list = []
+    nobody = Rig(cad)
+    nobody.listens._log = quiet.append
+    nobody.listens._idle()
+    nobody.listens.flush()
+    assert quiet == []
+
+
+def test_the_last_listen_leaving_arms_the_write_and_a_new_one_calls_it_off(cad):
+    air = held(cad)
+    listens, said_ = air.rig.listens, []
+    listens._log, listens.linger_s = said_.append, 30.0
+    listens.gone(next(iter(listens._open.values())))
+    first = listens._linger
+    assert first is not None and first.is_alive()
+    air.rig.open(keys=(COUNTY_TG,))
+    first.join(5)
+    assert listens._linger is None and not first.is_alive() and said_ == []
+    listens.linger_s = 0.05
+    listens.gone(next(iter(listens._open.values())))
+    listens._linger.join(5)
+    assert len(said_) == 1 and "1 with a hold: listen left 1" in said_[0], said_
+
+
+def test_a_hub_handing_over_writes_it_while_a_listen_is_still_open(cad):
+    air = held(cad)
+    said_: list = []
+    air.rig.listens._log = said_.append
+    air.rig.listens.flush()
+    assert len(said_) == 1 and "1 with a hold" in said_[0], said_

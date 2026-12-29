@@ -2240,6 +2240,9 @@ class WebServer:
                 self.httpd.RequestHandlerClass.v1.changes.close()    # the app's streams end; the last batch is written
             if not self.gate.wait_idle(wait_s):
                 print(f"sizeup: {self.gate.inflight} request(s) still in flight after {wait_s:.0f} s: stopping anyway", flush=True)
+            listens = getattr(getattr(self.httpd.RequestHandlerClass.v1, "reads", None), "listens", None)
+            if listens is not None:
+                listens.flush()                  # the count of the listens' holds, in memory: a log line, no waiting
             self.httpd.shutdown()
         threading.Thread(target=run, name="drain", daemon=True).start()
 

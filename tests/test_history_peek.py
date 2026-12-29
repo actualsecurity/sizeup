@@ -16,7 +16,6 @@ SIZEUP_SHOTS=<dir> saves screenshots.
 """
 import json
 import os
-import time
 from pathlib import Path
 
 import pytest
@@ -158,6 +157,20 @@ def test_the_deep_link_opens_over_the_console_and_closing_drops_it(site, browser
     ctx.close()
 
 
+def save(pg, iid):
+    """Save, until the console has taken the answer (it closes the form then: a late one would close the next)."""
+    with pg.expect_response(lambda r: r.url.endswith(f"/api/cad/incident/{iid}") and r.request.method == "POST",
+                            timeout=10000) as answer:
+        pg.click("#edit-save")
+    assert answer.value.ok
+    pg.wait_for_selector("#edit-form", state="hidden")
+
+
+def edit_line(inc, said):
+    """The label of the edit's own line: others may follow it."""
+    return next(e["label"] for e in inc["events"] if e["kind"] == "edit" and said in e["text"])
+
+
 def test_a_closed_call_is_quiet_edited_and_stays_closed(site, browser):  # noqa: F811
     past, now = calls(site)
     ctx, pg = open_page(browser, site, past)
@@ -167,13 +180,10 @@ def test_a_closed_call_is_quiet_edited_and_stays_closed(site, browser):  # noqa:
     pg.click("#d-edit")
     assert pg.evaluate("document.querySelector('#e-quiet-w').hidden") and not pg.evaluate("document.querySelector('#e-closed').hidden")
     pg.fill("#e-cross", "Test Pl")
-    pg.click("#edit-save")
-    deadline = time.time() + 10
-    while site.cad.store.incident(past)["cross_street"] != "Test Pl" and time.time() < deadline:
-        time.sleep(0.1)
+    save(pg, past)
     inc = site.cad.store.full(past)
     assert inc["status"] == "closed" and inc["cross_street"] == "Test Pl"
-    assert (inc["events"][-1]["label"], inc["events"][-1]["kind"]) == ("after close", "edit")
+    assert edit_line(inc, "Test Pl") == "after close"
     # an open call's form: the Quiet edit tick, unticked; ticked, its line is "quiet edit" and the status stays
     pg.evaluate(f"selectIncident({now})")
     pg.wait_for_function(f"cad.sel === {now}")
@@ -182,12 +192,10 @@ def test_a_closed_call_is_quiet_edited_and_stays_closed(site, browser):  # noqa:
     assert not pg.evaluate("document.querySelector('#e-quiet-w').hidden") and not pg.is_checked("#e-quiet")
     pg.check("#e-quiet")
     pg.fill("#e-cross", "Sample St")
-    pg.click("#edit-save")
-    deadline = time.time() + 10
-    while site.cad.store.incident(now)["cross_street"] != "Sample St" and time.time() < deadline:
-        time.sleep(0.1)
+    save(pg, now)
     inc = site.cad.store.full(now)
-    assert inc["status"] == "pending" and inc["events"][-1]["label"] == "quiet edit"
+    assert inc["status"] == "pending" and inc["cross_street"] == "Sample St"
+    assert edit_line(inc, "Sample St") == "quiet edit"
     # the comments box's Everything / the Timeline mark it, muted
     pg.wait_for_function("document.querySelector('#d-events .chip.ev-label, #d-cmts-list .chip.ev-label') || "
                          "(document.querySelector('#d-events-toggle').click(), false)", polling=500)

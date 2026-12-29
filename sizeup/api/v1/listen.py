@@ -95,6 +95,9 @@ class Listens:
         self._building = threading.Lock()      # held while the channel tree is built
         self._swept = -1e9
         self.tally = holdstats.Tally()         # how the holds end, once per transmission for all the listens (#1509)
+        self.linger_s = holdstats.SETTLE_S + 1.0    # ... written this long after the last listen left (no sweep then)
+        self._linger: threading.Timer | None = None
+        self._log = lambda m: None
 
     def sweep(self, relay, log=lambda m: None) -> None:
         """The relay's housekeeping (streams that went quiet end), at most once a second for all the listens together."""
@@ -104,10 +107,25 @@ class Listens:
                 return
             self._swept = now
         relay.sweep()
+        self._log = log
+        self._count_holds(now)
+
+    def _count_holds(self, now: float, last: bool = False) -> None:
         try:
-            self.tally.tick(now, log)
+            self.tally.tick(now, self._log, last)
         except Exception as e:  # noqa: BLE001 - a count, never in a listen's way
-            log(f"api v1: listen holds not counted: {type(e).__name__}")
+            self._log(f"api v1: listen holds not counted: {type(e).__name__}")
+
+    def _idle(self) -> None:
+        """Nobody has listened for linger_s: what the count holds is written."""
+        with self._lock:
+            if self._open:
+                return
+        self._count_holds(self.mono(), last=True)
+
+    def flush(self) -> None:
+        """The hub is closing (web/server.py drain): the process goes before a timer or a sweep would write it."""
+        self._count_holds(self.mono(), last=True)
 
     def count(self) -> int:
         with self._lock:
@@ -224,6 +242,9 @@ class Listens:
                 x.why = "superseded"
                 del self._open[x.id]
             self._open[listen.id] = listen
+            if self._linger is not None:
+                self._linger.cancel()
+                self._linger = None
         self._want(cad, listen)                     # (the new demand before the old goes: the station sees no gap)
         for x in old:
             self._drop(cad, x)
@@ -260,6 +281,13 @@ class Listens:
     def gone(self, listen: Listen) -> None:
         with self._lock:
             self._open.pop(listen.id, None)
+            if self._open or not self.tally.waiting():
+                return
+            if self._linger is not None:
+                self._linger.cancel()
+            self._linger = threading.Timer(self.linger_s, self._idle)
+            self._linger.daemon = True
+            self._linger.start()
 
     # -- what sounds an alert -----------------------------------------------------------------------------------------
     def _sounding(self, reads, principal, features: dict, wait: bool = False) -> list:

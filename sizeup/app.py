@@ -562,8 +562,9 @@ class App:
         self.gaz = gaz if gaz is not None else self._load_gazetteer()
         _mark("gazetteer")
         if self.gaz is not None:           # a town that is also a street of ours needs saying outright (dispatch.py)
-            from sizeup.dispatch import set_local_streets
+            from sizeup.dispatch import set_local_streets, set_town_streets
             streets = self.gaz.streets_by_town()
+            set_town_streets(streets)      # ... and a direction after one of them is the name's or not (dispatch.py)
             set_local_streets(n for t in ("Port Chester", "Rye Brook", "Rye") for n in streets.get(t, ()))
         self.keep_s = cfg.keep_hours * 3600
         self._lock = threading.Lock()
@@ -6981,8 +6982,9 @@ class App:
                                      daemon=True).start()
             log(f"layers: map caches read in {time.monotonic() - t0:.1f} s"
                 + (f" ({restored} restored from S3)" if restored else "") + ("" if on else "; layers stopped meanwhile"))
-            if on:
-                self._start_providers()
+            with self._layers_lock:                 # asked again: a stop since `on` was read finds nothing started after it
+                if on and self._layers_on:
+                    self._start_providers()
 
     def _route_closures(self) -> list[dict]:
         """The road closures and roadwork the routes avoid (#360): asked for only while a rig is going to a call, so
