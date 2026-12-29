@@ -195,7 +195,7 @@ class Follow:
                     for person, row in self.responders.standing(r["id"]).items():
                         b = row["body"]
                         to = b.get("to")
-                        if b["status"] == "not_coming" and not b.get("auto"):
+                        if b["status"] == "not_coming" and not b.get("auto") and self._accepted(person, r["id"]):
                             declined[person] = max(row["acted_at"], declined.get(person, 0.0))
                         if (b["status"] in ("responding", "arrived") and not b.get("auto")
                                 and (person not in latest or row["acted_at"] > latest[person]["acted_at"])):
@@ -212,6 +212,13 @@ class Follow:
                                             "to": to}
             kept = self._picks = (key, best, latest, declined)
         return kept[1]
+
+    def _accepted(self, person: str, incident: int) -> bool:
+        """Did they say by hand they were coming to this call? Only then is their "not coming" a change of mind."""
+        things = list(self.responders._call(incident).since)
+        return self._one(f"SELECT 1 FROM responder_changes WHERE person = ? AND applied = 1 AND thing IN "
+                         f"({','.join('?' * len(things))}) AND json_extract(body, '$.status') IN ('responding', 'arrived') "
+                         "AND json_extract(body, '$.auto') IS NULL", (person, *things)) is not None
 
     def _stations(self) -> dict[str, dict]:
         """person -> their answer "to the station", where that is the newest word of them coming."""

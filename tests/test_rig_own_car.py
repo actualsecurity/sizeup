@@ -540,3 +540,14 @@ def test_an_answer_with_the_rig_named_keeps_no_time_limit(hub):
     hub.say(inc, PD, rig=E60)
     hub.clock.t += rig.FOLLOW_PICK_S + 1
     assert hub.f.tied_station(E60) is not None
+
+
+def test_a_first_no_to_another_call_leaves_them_on_the_list(hub):
+    inc = empty(hub)
+    hub.share(PD)
+    hub.say(inc, PD)
+    hub.clock.t += 30
+    new = other(hub)
+    hub.say(new, PD, to=None, status="not_coming")          # never accepted: already going to the first
+    hub.fix(PD)
+    assert hub.shown() == [(E60, "on_way", True)] and hub.snap(PD)["my_rig"]["own_car"] == "on_way"
