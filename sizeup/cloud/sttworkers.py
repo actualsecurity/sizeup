@@ -148,7 +148,7 @@ COLUMNS = ("id", "name", "hash", "prev_hash", "prev_until", "created", "created_
 REASONS = {
     "no_token": "no worker token (Authorization: Bearer)",
     "token_unknown": "unknown worker token",
-    "token_revoked": "this worker's token was revoked (Settings > Station > STT workers: Rotate issues a new one)",
+    "token_revoked": "this worker's token was revoked (Settings > Platform > Speech-to-text > Workers: Rotate issues a new one)",
 }
 
 
@@ -348,7 +348,7 @@ class WorkerRegistry:
     def set_pool(self, on=None, classes=None, stations=None) -> tuple[dict, dict]:
         old = self.pool_settings()
         if classes is not None:
-            raise WorkerError("classes: gone: a channel's engine decides where its clips go (Settings > Radios > Channels)")
+            raise WorkerError("classes: gone: a channel's engine decides where its clips go (Settings > Platform > Speech-to-text > Channel engines)")
         new = {"on": old["on"], "stations": dict(old["stations"])}
         if on is not None:
             if not isinstance(on, bool):
@@ -837,7 +837,7 @@ class WorkerApi:
                 m = TOKEN.fullmatch(bearer)
                 return self._refuse(e, m.group(1) if m and self.reg.row(m.group(1)) is not None else "")
             if not self.reg.stations_on(sid):
-                return _json(403, {"error": "this station's whisper isn't in the pool (Settings > Station > Stations)",
+                return _json(403, {"error": "this station's whisper isn't in the pool (Settings > Platform > Stations)",
                                    "reason": "stations_off"})
             wid, kind = f"{STATION_PREFIX}{sid}", "station"
             # a station's whisper: only the transcription routes (a route added under /api/station/stt/ is a GPU

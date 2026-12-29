@@ -313,7 +313,7 @@ class Activity:
         if info is None:
             if self.prefs.unknown_seen(self.system.name, tg, now):
                 self.log(f"p25 {self.system.name}: unknown talkgroup seen: {tg} (not in talkgroups.csv; counted in "
-                         "Settings > Radios)")
+                         "Settings > App > Radio > Channels)")
             return
         if self.prefs.tier(tg, self.system.name) == tiers.ACTIVITY:
             self.prefs.seen(tg, system=self.system.name)
@@ -419,7 +419,7 @@ class Runtime:
         rs = self.recorder.status()
         on = self.running(assigned)
         if not on:
-            st.update(state="off", detail="no dongle (Settings > Radios)")
+            st.update(state="off", detail="no dongle (Settings > Platform > Stations > Receivers)")
         elif rs["state"] != "ok":
             st.update(state=rs["state"], detail=no_ids(rs["detail"]))
             if rs.get("hold_until"):

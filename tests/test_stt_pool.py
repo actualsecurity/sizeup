@@ -460,7 +460,8 @@ def row(hub, tid):
 
 
 def send(hub, *events):
-    assert call(hub.url + "/api/station/events", "POST", {"epoch": "e1", "events": list(events)})[0] == 200
+    assert call(hub.url + "/api/station/events", "POST", {"epoch": "e1", "events": list(events)},
+                token=hub.app.cfg.cloud_token)[0] == 200
 
 
 @pytest.fixture

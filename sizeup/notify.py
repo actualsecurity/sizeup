@@ -44,7 +44,7 @@ Only one of alerts / status set: both of those kinds go there (as before the spl
 status pushes. The app logs at startup where each kind goes (Pushes.line(): "topic set (SSM)", "off", never a topic's
 name).
 
-Settings > System > Push notifications (admins only) can change either topic and the server (Pushes, the CAD
+Settings > Platform > Alerts > Pushes (admins only) can change either topic and the server (Pushes, the CAD
 settings' section "notify"): Settings win over env / SSM, which win over the config file; empty = that default;
 Turn off = no pushes of that kind. Read at every send: no restart. A test push ("sizeup test: status topic")
 goes to the topic in effect. The names are shown to admins only: never in the audit log (a fingerprint),
@@ -52,8 +52,8 @@ the activity, the settings export, the status endpoint or the logs.
 
 NEVER a protected topic: the ones sizeup SUBSCRIBES to (Tapout's pre-alert feed, sizeup/prealert.py: one pages the
 fire crew's phones) are only read. No topic name is in the code or the repo: the protected set is DERIVED, every
-topic the app is configured to subscribe to ([prealert] in the config, SIZEUP_PREALERT_*_TOPIC, or Settings > System >
-Push notifications > Phone pre-alert topics), plus the extra ones an admin lists there (Pushes.protected()). topic_problem()
+topic the app is configured to subscribe to ([prealert] in the config, SIZEUP_PREALERT_*_TOPIC, or Settings >
+Platform > Alerts > Pushes > Phone pre-alert topics), plus the extra ones an admin lists there (Pushes.protected()). topic_problem()
 refuses them (and anything that isn't a plain topic name), the config refuses them ([alerts] ntfy_topic), and the Notifier
 refuses them again right before every request is made: a mistake in one place can't page the crew. The match is the
 whole name (case aside): a topic of ours that merely contains one of those names is fine.
@@ -410,7 +410,7 @@ def _done(done, outcome: dict) -> None:
 
 # -- the topics in effect, live (Settings over env / SSM over the config file) ----------------------------------------
 # user, 2026-11-01: "make the topics changeable in settings?". The CAD settings' section "notify" (sizeup/cad/settings.py,
-# Settings > System > Push notifications, admins only): key "alerts" / "status" -> {"topic": name} or {"off": true},
+# Settings > Platform > Alerts > Pushes, admins only): key "alerts" / "status" -> {"topic": name} or {"off": true},
 # "server" -> the ntfy server. Not there: the config's (env / SSM over the file). Read at every send: a change takes
 # effect on the next push, no restart. Never in the settings export (a topic's name is its only secret).
 
@@ -574,7 +574,7 @@ class Pushes:
         return out
 
     def prealert_page(self, ov: dict | None = None) -> dict:
-        """Settings > System > Push notifications, the pre-alert topics (admins: the names): in effect, from where, and
+        """Settings > Platform > Alerts > Pushes, the pre-alert topics (admins: the names): in effect, from where, and
         what Settings holds."""
         ov = self._ov() if ov is None else ov
         eff = self.prealert_topics(ov)
@@ -661,7 +661,7 @@ class Pushes:
         }.get(e["source"], ("no intel topic set", "warn", "Pre-alerts are not pushed (counted held) until intel has a "
                             "topic of its own: never the alerts or status topic"))
         return {"pack": "push", "label": "Intel pushes", "on": True, "level": level, "text": text,
-                "title": title + " (Settings > System > Push notifications, Pre-alerts (intel) topic)"}
+                "title": title + " (Settings > Platform > Alerts > Pushes, Pre-alerts (intel) topic)"}
 
     def line(self) -> str:
         """Where each kind goes, for the log: never a topic's name."""
@@ -716,14 +716,14 @@ class Pushes:
         out = {"at": time.time(), "ok": True, "error": "", "source": e["source"]}
         try:
             self.publish(srv, e["topic"], TEST_TITLE.format(kind=kind),
-                         f"A test push from Settings > System > Push notifications ({LABELS[kind]}). Nothing has happened.",
+                         f"A test push from Settings > Platform > Alerts > Pushes ({LABELS[kind]}). Nothing has happened.",
                          priority=2, tags=("test_tube", "sizeup"), protected=self.protected())
         except NotifyError as x:
             out.update(ok=False, error=str(x))
         self.tests[kind] = out
         return out
 
-    # -- Settings > System > Push notifications (admins only: the names) ------------------------------------------
+    # -- Settings > Platform > Alerts > Pushes (admins only: the names) ------------------------------------------
 
     def page(self) -> dict:
         ov = self._ov()

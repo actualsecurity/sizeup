@@ -335,21 +335,12 @@ def test_at_is_seconds_and_the_hub_takes_milliseconds_for_a_clock_far_ahead(live
     assert abs(live.hub.app.hub.skew) < 5
 
 
-def test_hello_answers_what_its_schema_says(live, tmp_path):
-    for token, kind in (("sz1", "own"), ("shared", "shared")):
-        code, ans = live.call("GET", "/api/station/hello", token=token)
-        assert code == 200 and ans == {"ok": True, "station": c.STATION, "token": kind}
-        conforms("station-hello-answer", ans)
-        assert kind in c.load("station-hello-answer")["properties"]["token"]["x-known"]
+def test_hello_answers_what_its_schema_says(live):
+    code, ans = live.call("GET", "/api/station/hello")
+    assert code == 200 and ans == {"ok": True, "station": c.STATION, "token": "own"}
+    conforms("station-hello-answer", ans)
+    assert ans["token"] in c.load("station-hello-answer")["properties"]["token"]["x-known"]
     assert not live.hub.app.hub.connected()                    # never "seen": the station does not look connected
-    from tests.test_cloud import HubRun, call, hub_cfg
-    fresh = HubRun(hub_cfg(tmp_path / "fresh", cloud_token=c.SHARED))        # a shared token no station has used yet
-    try:
-        code, ans = call(fresh.url + "/api/station/hello", token=c.SHARED)
-        assert code == 200 and ans == {"ok": True, "station": "", "token": "shared"}
-        conforms("station-hello-answer", ans)
-    finally:
-        fresh.close()
 
 
 def events_post_reasons() -> set[str]:
@@ -367,10 +358,10 @@ def events_post_reasons() -> set[str]:
 
 def test_refusals_and_bad_bodies_are_the_error_envelope(live):
     known = c.load("station-error")["properties"]["reason"]["x-known"]
-    # the code's own list of reasons, the three it gives outside that list (the workers' routes:
+    # the code's own list of reasons, the two it gives outside that list (the workers' routes:
     # tests/test_contracts_routes.py), and the events post's, read from the hub's code (Hub._refused_batch's callers;
     # their answers: tests/test_contracts_events_cursor.py)
-    assert set(known) == set(st_mod.REASONS) | {"ingest_off", "stations_off", "gpu_only"} | events_post_reasons()
+    assert set(known) == set(st_mod.REASONS) | {"stations_off", "gpu_only"} | events_post_reasons()
     reg = live.hub.app.hub.stations
     other = reg.add("st-south", "South firehouse")
     state = dict(c.vectors("station-state", "valid"))["with-status.json"]
@@ -395,10 +386,10 @@ def test_refusals_and_bad_bodies_are_the_error_envelope(live):
     code, body = live.call("GET", "/api/station/hello")
     assert code == 401 and body["reason"] == "token_revoked" and c.errors("station-error", body) == []
     from tests.test_cloud import HubRun, call, hub_cfg
-    off = HubRun(hub_cfg(live.tmp / "off", cloud_token=""))            # no token configured, no station added
+    off = HubRun(hub_cfg(live.tmp / "off", cloud_token=""))            # no station added
     try:
-        code, body = call(off.url + "/api/station/hello", token=c.SHARED)
-        assert code == 403 and body["reason"] == "ingest_off" and c.errors("station-error", body) == []
+        code, body = call(off.url + "/api/station/hello", token=c.OWN)
+        assert code == 401 and body["reason"] == "token_unknown" and c.errors("station-error", body) == []
     finally:
         off.close()
 

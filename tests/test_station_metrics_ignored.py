@@ -20,14 +20,14 @@ from sizeup.cloud import sttarrival
 from sizeup.cloud.access import Identity
 from sizeup.cloud.client import HubClient
 from sizeup.cloud.metricstore import MetricsError, MetricStore
-from sizeup.cloud.stations import Refused, StationError, StationRegistry
+from sizeup.cloud.stations import META_LEGACY, Refused, StationError, StationRegistry
 from sizeup.cloud.hubstore import MonitorDb
 from tests.test_cad import make_cad
-from tests.test_cloud import HubRun, hub_cfg
+from tests.test_cloud import HubRun, hub_cfg, token_for
 from tests.test_roles import CASEY, people
+from tests.test_station_rename import old_rename
 from tests.test_signal_insight import DAY, NOW, floor_minutes, transmissions
 
-SHARED = "shared-station-token-0123456789"
 REAL, STRAY = "station-a", "st-stray"
 
 
@@ -39,9 +39,10 @@ class Clock:
         return self.t
 
 
-def setup(tmp_path, legacy=REAL):
-    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), shared=SHARED, legacy_id=legacy, clock=Clock(),
-                          log=lambda m: None)
+def setup(tmp_path, primary=REAL):
+    reg = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), clock=Clock(), log=lambda m: None)
+    if primary:
+        reg.mdb.put(META_LEGACY, primary)                     # the hub's station, as recorded
     store = MetricStore(tmp_path / "metrics.sqlite", log=lambda m: None, clock=Clock())
     store.ignored = reg.metrics_ignored
     return reg, store, mi.Insight(store, clock=lambda: NOW, log=lambda m: None)
@@ -72,26 +73,25 @@ def test_a_revoked_deleted_or_unknown_station_is_ignored_and_the_real_ones_never
     reg, _store, _ins = setup(tmp_path)
     reg.add(STRAY)
     assert not reg.metrics_ignored(STRAY)                     # an active own token: a station like any other
-    assert not reg.metrics_ignored(REAL)                      # the shared token's station
+    assert not reg.metrics_ignored(REAL)                      # the hub's station
     assert reg.metrics_ignored("st-never")                    # none of this hub's stations
     reg.revoke(STRAY)
     assert reg.metrics_ignored(STRAY)
     reg.add("st-own")
     assert not reg.metrics_ignored("st-own")
-    # the shared token's station keeps counting while that token is in use, even with a revoked own token of its id
     reg.add(REAL)
     reg.revoke(REAL)
-    assert not reg.metrics_ignored(REAL)
+    assert reg.metrics_ignored(REAL)                          # the hub's station too, once revoked
 
 
 def test_a_hub_that_knows_no_station_yet_ignores_nothing(tmp_path):
-    reg, _store, _ins = setup(tmp_path, legacy="")
+    reg, _store, _ins = setup(tmp_path, primary="")
     assert not reg.metrics_ignored("anything") and not reg.metrics_ignored("")
 
 
-def test_a_former_id_of_the_shared_tokens_station_still_counts(tmp_path):
+def test_a_former_id_of_the_hubs_station_still_counts(tmp_path):
     reg, _store, _ins = setup(tmp_path)
-    reg.set_shared_id("station-b", "admin@example.org", confirm=True)
+    old_rename(reg, REAL, "station-b")
     assert REAL in reg.aliases()
     assert not reg.metrics_ignored(REAL) and not reg.metrics_ignored("station-b")
 
@@ -218,7 +218,7 @@ def test_forget_station_removes_all_its_rows_in_chunks_and_nothing_else(tmp_path
 
 
 def test_the_hub_ignores_a_revoked_stray_and_the_cards_delete_removes_its_metrics(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id=REAL))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for(REAL)))
     try:
         app = hub.app
         reg, store = app.hub.stations, app.metric_store
@@ -251,29 +251,6 @@ def test_the_card_offers_delete_for_a_revoked_station():
     assert 'action: "delete"' in js and "revoke it first" not in js
 
 
-def test_delete_never_takes_the_shared_tokens_live_station(tmp_path):
-    """The review's probe: after a shared -> own migration attempt, a revoked own token with the shared token's id (or a
-    former id of it) while the shared token is in use: Delete refused, its rows and the paging guard untouched."""
-    reg, store, ins = setup(tmp_path)
-    paging_week(store, REAL)
-    alone = ins.paging_levels("S2")
-    rows = store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0]
-    reg.add(REAL)
-    reg.revoke(REAL)
-    with pytest.raises(StationError, match="shared token's station"):
-        reg.delete(REAL)
-    reg.set_shared_id("station-b", "admin@example.org", confirm=True)      # REAL is now a former id (an alias)
-    with pytest.raises(StationError, match="shared token's station"):
-        reg.delete(REAL)
-    assert reg.row(REAL) is not None and reg.pending_deletions() == []
-    assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0] == rows
-    reg.set_shared_id(REAL, "admin@example.org", confirm=True)
-    assert ins.paging_levels("S2") == alone
-    reg.retire_shared(force=True)                             # the shared token retired: then it's an ordinary revoked one
-    reg.delete(REAL)
-    assert reg.pending_deletions() == [REAL]
-
-
 def test_forget_station_takes_the_exact_id_only(tmp_path):
     _reg, store, _ins = setup(tmp_path)
     stray_burst(store)
@@ -285,7 +262,7 @@ def test_forget_station_takes_the_exact_id_only(tmp_path):
 
 
 def test_a_deletion_cut_short_is_resumed_by_the_janitor_and_blocks_a_re_add_until_then(tmp_path):
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id=REAL))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for(REAL)))
     try:
         app = hub.app
         reg, store = app.hub.stations, app.metric_store
@@ -311,20 +288,6 @@ def test_a_deletion_cut_short_is_resumed_by_the_janitor_and_blocks_a_re_add_unti
         assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0] == 5
     finally:
         hub.close()
-
-
-def test_a_pending_deleted_id_cant_become_the_shared_tokens_station(tmp_path):
-    reg, store, _ins = setup(tmp_path)
-    reg.add(STRAY)
-    stray_burst(store)
-    reg.revoke(STRAY)
-    reg.delete(STRAY)
-    with pytest.raises(StationError, match="still being removed"):
-        reg.set_shared_id(STRAY, "admin@example.org", confirm=True)
-    assert reg.legacy_id() == REAL and reg.metrics_ignored(STRAY)
-    reg.deletion_done(STRAY)
-    reg.set_shared_id(STRAY, "admin@example.org", confirm=True)       # once its rows are gone: an ordinary rename
-    assert reg.legacy_id() == STRAY
 
 
 def test_forget_station_asks_again_before_each_chunk(tmp_path):
@@ -357,7 +320,7 @@ def test_the_janitor_resumes_a_backlog_over_turns(tmp_path, monkeypatch):
     from sizeup.cloud import metricstore as ms
     monkeypatch.setattr(hub_mod, "RESUME_CHUNKS", 1)
     monkeypatch.setattr(ms, "RENAME_CHUNK", 2)
-    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id=REAL))
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=token_for(REAL)))
     try:
         app = hub.app
         reg, store = app.hub.stations, app.metric_store
@@ -397,23 +360,6 @@ def test_pooled_stations_and_a_revoked_stray_at_once(tmp_path):
     assert ins.paging_levels("S2") == alone                   # its weak pages out of the pool: the real ceiling holds
     put(store, "st-once", "S2", [dict(floor[-1], at=NOW - 3 * 3600)])     # an unknown id seen once: nothing either
     assert ins.paging_levels("S2") == alone
-
-
-def test_a_process_without_the_shared_token_still_never_deletes_its_station(tmp_path):
-    """The CLI run without SIZEUP_STATION_TOKEN: its registry has no shared token, but hub.sqlite says the hub's shared
-    token is in use (its last used), so Delete of that token's station (or a former id) is refused there too."""
-    reg, _store, _ins = setup(tmp_path)
-    reg.add(REAL)
-    reg.revoke(REAL)
-    reg.touch(reg.resolve(SHARED))                            # the hub saw the shared token (written to hub.sqlite)
-    cli = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), shared="", legacy_id=REAL, clock=Clock(),
-                          log=lambda m: None)
-    with pytest.raises(StationError, match="shared token's station"):
-        cli.delete(REAL)
-    assert cli.row(REAL) is not None and cli.pending_deletions() == []
-    reg.retire_shared(force=True)                             # retired (the hub): an ordinary revoked station then
-    cli.delete(REAL)
-    assert cli.pending_deletions() == [REAL]
 
 
 def test_a_delete_racing_the_janitors_deletion_done_keeps_both(tmp_path):

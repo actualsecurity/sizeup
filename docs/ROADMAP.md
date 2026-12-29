@@ -84,7 +84,7 @@ itemised. An issue marked "open" is still open after the PR listed for it merged
 | Pre-plan points and site documents on the call's map | #458, #464 | #456, #459 |
 | Units back to Available when their call closes | #236 | #232 |
 | AWS vocabulary phrases shown without their hyphens (on arrival and on read) | #519 | #518 |
-| Pre-alert topics in Settings > System > Push notifications; the protected set derived, fails closed; a static hashed backstop under it; no private names in the repo | #521, #526 | |
+| Pre-alert topics in Settings > Platform > Alerts > Pushes; the protected set derived, fails closed; a static hashed backstop under it; no private names in the repo | #521, #526 | |
 | Page geocoding: cross streets, read-backs, named places; intersection search; proper-case addresses | #181, #214, #388 | #176, #213 |
 | Airport events: FAA Alert 1/2/3, the souls scale | #109 | #105 |
 | Incident view and new call entry: layout, comments, rig tiles, resizable map | #207, #208, #211, #212, #222, #223, #224, #234 | #204, #205, #209, #210, #216 to #221, #231 |

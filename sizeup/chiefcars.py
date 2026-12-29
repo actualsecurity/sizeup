@@ -594,6 +594,17 @@ class ChiefCars:
                 or not (st.mark.get("why") == "their_word" or st.mark.get("yes") or st.mark.get("tap"))):
             return
         cards = self._family(self.responders.calls.family(card)[0])
+        # (`rig_follow`) a word given for another call never confirms this one (#1584): their newest standing answer with
+        # the rig, and the call the phone is in it for, are this call's; else the newer answer moves it, as before
+        if self.follow.following:
+            pick = self.follow.picks().get(person)
+            if st.incident not in cards or pick is None or pick["rig"] != str(uid):
+                return
+            if pick["incident"] not in cards:          # (unless the hub would not put the rig on for the newer answer)
+                newer = self._effective(person, self._standing(pick["incident"]).get(person))
+                kept = self._record(newer, person) if newer else None
+                if kept is None or kept["state"] != "not_put" or kept["why"] == "no_location":   # (that one is retried)
+                    return
         name = self._name(person)
         seq = self._seq(eff)                               # (read before the CAD's lock)
         with self.store.lock:
@@ -646,14 +657,16 @@ class ChiefCars:
         rec = self._record(eff, person)
         call = self.store.one("SELECT status FROM incidents WHERE id = ?", (self.responders.calls.family(iid)[0],))
         closed = call is None or call["status"] not in OPEN
+        # a card nobody has accepted yet takes no unit, but its call isn't over: that is never said of a live one
+        over = "call_over" if call is None or call["status"] not in (*OPEN, "queued") else ""
         if rec is not None:
             if rec["state"] == "not_put":
-                return out(want, "not_put", rec["why"])
+                return out(want, "not_put", over if rec["why"] == "call_over" else rec["why"])
             if rec["state"] == "on" and not self._on(want, cards):
-                return out(want, "not_put", "call_over" if closed else "removed")
+                return out(want, "not_put", over if closed else "removed")
             return out(want, rec["state"])
         if closed:
-            return out(want, "not_put", "call_over")
+            return out(want, "not_put", over)
         scene = want != car and eff["body"].get("to") == "scene"
         if scene and self._on(want, cards):
             return out(want, "on")

@@ -102,7 +102,7 @@ class NewIds:
         rid = rid.upper() if system == "mdc" else rid
         old = reg.get(system, rid)
         if old is not None and (old["unit"] or old["edited"]):
-            raise RadioError(f"{KIND[system]} {rid} is already set ({old['unit'] or 'no rig'}): change it in Settings > Radios")
+            raise RadioError(f"{KIND[system]} {rid} is already set ({old['unit'] or 'no rig'}): change it in Settings > App > Radio > Radio IDs")
         unit = str(body.get("unit") or "").strip()
         label = " ".join(str(body.get("label") or "").split())
         ignore = body.get("ignore") is True

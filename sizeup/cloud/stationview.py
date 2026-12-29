@@ -127,9 +127,9 @@ class StationView:
         return e
 
     def seen(self, sid: str, via: str, accepted: bool = True) -> None:
-        """A request this station's token opened (via: "own" | "shared"). accepted: False for one refused as a second
+        """A request this station's token opened (via: "own"). accepted: False for one refused as a second
         station (multi_station_off)."""
-        if not sid or via not in ("own", "shared"):
+        if not sid or via != "own":
             return
         with self._lock:
             e = self._entry(sid)
@@ -267,23 +267,4 @@ class StationView:
                     with fence_mod.bookkeeping():
                         self.mdb.put(META_BEHIND, json.dumps(saved, sort_keys=True))
                 except Exception:  # noqa: BLE001 - bookkeeping: an id no one posts as is never shown
-                    pass
-
-    def rename(self, old: str, new: str) -> None:
-        """The shared token's station renamed (StationRegistry.set_shared_id): its row, error count and behind clock move
-        to the new id (as the hub's status does), unless the new id has a row of its own."""
-        if not old or not new or old == new:
-            return
-        with self._lock:
-            for d in (self._st, self._errs, self._logs_at, self._batches):
-                if old in d and new not in d:
-                    d[new] = d.pop(old)
-            saved = self._saved()
-            if old in saved and new not in saved:
-                saved[new] = saved.pop(old)
-                try:
-                    from sizeup import fence as fence_mod
-                    with fence_mod.bookkeeping():
-                        self.mdb.put(META_BEHIND, json.dumps(saved, sort_keys=True))
-                except Exception:  # noqa: BLE001 - bookkeeping: the clock starts again at worst
                     pass

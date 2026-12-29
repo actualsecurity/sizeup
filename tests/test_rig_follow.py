@@ -1032,7 +1032,8 @@ def test_a_call_that_does_not_take_the_rig_changes_nothing(tmp_path, who, why):
     sends(hub, who)
     sends(hub, who)
     assert hub.on(second, "E60") is None and hub.on(first, "E60")["id"] == a["id"]
-    assert hub.mine(second, me[0])["why"] == why and served(hub)
+    # (a queued card isn't over: the person is told only that the rig isn't on it)
+    assert hub.mine(second, me[0]).get("why") == (why if why == "too_late" else None) and served(hub)
     assert me[0] in {i["person"]["id"] for i in hub.r.responders(first["id"], *me)["items"]}
     assert hub.on(first, "E60") and status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute")
 

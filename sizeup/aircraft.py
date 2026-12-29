@@ -179,9 +179,9 @@ ELEV_FT = 439.0
 RUNWAY_ENDS = (("16/34", "16", 41.07555312, -73.71330558), ("16/34", "34", 41.06000083, -73.70140237),
                ("11/29", "11", 41.06705197, -73.71576050), ("11/29", "29", 41.06442797, -73.69999812))
 
-RADIUS_NM = 15.0              # the defaults of Settings > System > Aircraft area (and [aircraft] radius_nm / ceiling_ft);
+RADIUS_NM = 15.0              # the defaults of Settings > App > Console > General > Aircraft area (and [aircraft] radius_nm / ceiling_ft);
 CEILING_FT = 6000.0           # what runs is the layer's radius_nm / ceiling_ft / watch_ceiling_ft (AircraftLayer.apply_area)
-# Settings > System > Aircraft area (section "aircraft_area", sizeup/cad/settings.py): the feed is asked for radius_nm
+# Settings > App > Console > General > Aircraft area (section "aircraft_area", sizeup/cad/settings.py): the feed is asked for radius_nm
 # around HPN; inside it, below ceiling_ft (MSL) is local ("low") traffic, above it overhead (small, light grey, no label),
 # and the emergency watch alarms below watch_ceiling_ft (0 = no limit). Allowed (min, max) per key; 0 also for the watch.
 AREA_SECTION = "aircraft_area"
@@ -2120,7 +2120,7 @@ class AircraftLayer:
                    primary=getattr(cfg, "aircraft_primary", ""), prefer=tuple(getattr(cfg, "aircraft_prefer", ()) or ()))
 
     def apply_area(self, over: dict | None) -> None:
-        """Settings > System > Aircraft area, live: over = the edited values ({} / None: the config's). The feeds are asked
+        """Settings > App > Console > General > Aircraft area, live: over = the edited values ({} / None: the config's). The feeds are asked
         again at once when the radius changed; the phase memory and the watch read the new values from the next picture."""
         over = over or {}
         v = dict(self.default_area)

@@ -6,7 +6,8 @@ The hub's RSS crept ~8 MB/h until the kernel killed it (2026-11-30). This says w
 - Off until an admin starts it: tracemalloc slows allocation and holds its own traces. One frame per allocation (the
   line that allocated), and it stops itself after MAX_ON_S.
 - A snapshot is diffed against the one before: the TOP lines by bytes grown, and object types by count grown
-  (gc.get_objects, by type name). Only file:line, type names and numbers: never an object's contents.
+  (gc.get_objects, by type name; not what the standby read ahead: gc.freeze in app.py). Only file:line, type names and
+  numbers: never an object's contents.
 - The container's memory (cgroup) with it, so a diff reads against what the kernel counts.
 """
 

@@ -807,7 +807,7 @@ class Tests:
         t = self.active
         if t is not None:
             if sdr == t["sdr"]:
-                self.stop(f"SDR {t['sdr_name']} was switched in Settings > Radios")
+                self.stop(f"SDR {t['sdr_name']} was switched in Settings > Platform > Stations > Receivers")
                 back = f"{t['was']} comes back on it" if t["was"] != OFF else "it goes back to Off"
                 return f"reception test stopped: SDR {t['sdr_name']} was lent to it; {back} (not switched to {mode})"
             rt = self._rt(t["system"])
@@ -960,7 +960,7 @@ class Tests:
                 return f"keep_min: 0 to {KEEP_MIN_MAX:g}"
             running = [m for m in app.assign.values() if m in rt.system.jobs]
             if running:
-                return f"{label} already runs on a dongle ({', '.join(running)}): its numbers are in Settings > Radios"
+                return f"{label} already runs on a dongle ({', '.join(running)}): its numbers are in Settings > Platform > Stations > Signal"
             sdr = str(o.get("sdr") or "")
             row = next((d for d in self.dongles() if d["serial"] == sdr), None)
             if row is None:
@@ -1453,7 +1453,10 @@ class Tests:
         were before the test. (A kill or a power cut: recover() at the next start.)"""
         self._stop.set()
         t = self.active
+        why = "sizeup stopped during the test (an update or a restart)"
         if t is not None:
+            # how it ends, said first: a tick() or _begin() that sees the cancel before we have the lock ends it as this too
+            t.setdefault("ending", ["interrupted", why])
             t.setdefault("cancel", "sizeup stopped")
             p = self._sweep_proc
             if p is not None:
@@ -1464,7 +1467,7 @@ class Tests:
         try:
             with self._lock:
                 if self.active is not None:
-                    self._finish("interrupted", "sizeup stopped during the test (an update or a restart)")
+                    self._finish("interrupted", why)
         except Exception as e:  # noqa: BLE001 - the marker stays: recover() at the next start
             self.log(f"reception test: not ended at the stop: {errkind(e)}")
         for rt in self.probes.values():

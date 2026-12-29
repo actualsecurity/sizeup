@@ -702,6 +702,7 @@ def test_the_script_draws_the_plan_under_the_points_and_uploads_with_its_header(
 
 NODE_HARNESS = r"""
 global.window = global;
+global.listReader = () => ({ ask() {}, forget() {} });     // (ui.js's, loaded before it)
 require(process.argv[2]);
 const D = window.PreplanDocs;
 const out = {};

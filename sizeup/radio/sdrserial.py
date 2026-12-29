@@ -563,7 +563,7 @@ def plan_refs(refs: list[Ref], which: str, old: str, new: str, target: tuple, ot
                      f"model): nothing is changed. If they meant {j}, nothing to do. If they meant this one (#{idx}, "
                      f"{product}), set after the rename:")
         lines += [f"    {r.where}: {r.fix}" for r in conf]
-        lines += [f"    {r.where}: pick {r.fix} on the station page (Radios) or the hub's Settings > Radios"
+        lines += [f"    {r.where}: pick {r.fix} on the station page (Radios) or the hub's Settings > Platform > Stations > Receivers"
                   for r in own]
     return "\n".join(lines)
 

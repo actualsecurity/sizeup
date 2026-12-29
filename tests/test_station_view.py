@@ -140,37 +140,9 @@ def test_rows_are_bounded():
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
     monkeypatch.setenv("SIZEUP_BUILD", HUB_BUILD)
-    h = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="t"))
+    h = HubRun(hub_cfg(tmp_path))
     yield h
     h.close()
-
-
-def test_the_existing_station_moves_to_its_own_token_and_is_never_refused_in_between(hub):
-    """No lockout: on the shared token (as today), its own token added (the row says it's still on shared), on its
-    own, the shared one retired. Every post in between is taken."""
-    reg = hub.app.hub.stations
-    body = {"at": 1.0, "status": status(id="t", version={"build": HUB_BUILD})}
-    assert call(hub.url + "/api/station/state", "POST", body)[0] == 200
-    own = reg.add("t", "Test")
-    assert call(hub.url + "/api/station/state", "POST", body)[0] == 200       # still on the shared token: taken
-    row = reg.panel(hub.app.hub.station_live)["stations"][0]
-    assert row["live"]["via"] == "shared" and row["live"]["state"] == "online" and row["live"]["primary"] is True
-    assert row["live"]["build"] == HUB_BUILD and row["live"]["hub_build"] == HUB_BUILD
-    assert call(hub.url + "/api/station/state", "POST", body, token=own)[0] == 200
-    assert reg.panel(hub.app.hub.station_live)["stations"][0]["live"]["via"] == "own"
-    reg.retire_shared("casey", force=True)
-    assert call(hub.url + "/api/station/state", "POST", body, token=own)[0] == 200
-    assert call(hub.url + "/api/station/state", "POST", body)[1]["reason"] == "token_retired"
-
-
-def test_the_shared_token_works_until_an_admin_retires_it(hub):
-    reg = hub.app.hub.stations
-    reg.add("t")
-    for _ in range(3):
-        assert call(hub.url + "/api/station/jobs?wait=0")[0] == 200
-    assert reg.retired() is None                                      # nothing retires it but an admin
-    with pytest.raises(st_mod.StationError):
-        reg.retire_shared("casey")                                    # in use: asks first (force)
 
 
 def test_a_second_station_gets_a_row_and_nothing_else(hub):
@@ -197,16 +169,15 @@ def test_a_second_station_gets_a_row_and_nothing_else(hub):
 def test_failed_auth_is_limited_per_client_and_never_refuses_a_good_token(hub):
     logs: list[str] = []
     hub.app.hub.log = logs.append
-    own = hub.app.hub.stations.add("t")
+    own = hub.app.hub.stations.rotate("t")
     bad = "sz1.t." + "Q" * 43
     url = hub.url + "/api/station/hello"
     codes = [post(url, None, bad, ip="198.51.100.7")[0] for _ in range(st_mod.FAIL_MAX + 5)]
     assert codes[:st_mod.FAIL_MAX] == [401] * st_mod.FAIL_MAX and set(codes[st_mod.FAIL_MAX:]) == {429}
     code, out = post(url, None, bad, ip="198.51.100.7")
     assert code == 429 and out["reason"] == "rate_limited" and "token" not in out["error"]
-    # the same client with a good token, the shared one or its own: served
+    # the same client with a good token: served
     assert post(url, None, own, ip="198.51.100.7") == (200, {"ok": True, "station": "t", "token": "own"})
-    assert post(url, None, TOKEN, ip="198.51.100.7")[0] == 200
     assert post(url, None, bad, ip="203.0.113.9")[0] == 401           # another client: its own count
     assert all(bad not in m and own.split(".")[2] not in m for m in logs)
     assert len([m for m in logs if "refused" in m]) == 1               # once an hour per reason, the limited not at all
@@ -217,7 +188,7 @@ def test_no_token_or_hash_in_the_panel_or_the_log(hub):
     hub.app.hub.log = logs.append
     reg = hub.app.hub.stations
     reg.log = logs.append
-    own = reg.add("t", "Test")
+    own = TOKEN                                      # the station's, and a new one it hasn't used yet
     new = reg.rotate("t")
     for tok in (own, new):
         assert call(hub.url + "/api/station/state", "POST", {"at": 1.0, "status": status(id="t")}, token=tok)[0] == 200
@@ -234,22 +205,10 @@ def test_no_token_or_hash_in_the_panel_or_the_log(hub):
     assert new not in text and own not in text and row["hash"] not in text
 
 
-def test_a_rename_of_the_shared_tokens_station_moves_its_row(hub):
-    """Set id (the shared token's station renamed): the row, its errors and its behind clock follow, as its status does;
-    stations_view lists it under the new id only."""
-    body = {"at": 1.0, "status": status(id="t", version={"build": OLD_BUILD})}
-    assert call(hub.url + "/api/station/state", "POST", body)[0] == 200
-    hub.app.hub.view.log_lines("t", [[int(__import__("time").time() * 1000), "sizeup", "error", "x"]], "b1")
-    hub.app.hub.stations.set_shared_id("st-renamed", by="casey", confirm=True)
-    rows = hub.app.hub.stations_view()
-    assert set(rows) == {"st-renamed"} and rows["st-renamed"]["build"] == OLD_BUILD
-    assert rows["st-renamed"]["errors_1h"] == 1 and rows["st-renamed"]["state"] == "online"
-    assert json.loads(hub.app.mdb.get(sv.META_BEHIND))["st-renamed"]["run"] == OLD_BUILD
-
-
 def test_rotate_ends_the_old_token_only_once_the_station_itself_posts_on_the_new_one(hub):
     reg = hub.app.hub.stations
-    old = reg.add("t")
+    old = reg.rotate("t")
+    reg.settle(reg.resolve(old))
     new = reg.rotate("t")
     assert call(hub.url + "/api/station/hello", token=new)[0] == 200          # an admin trying the new token
     assert call(hub.url + "/api/station/jobs?wait=0", token=old)[0] == 200    # the station, still on the old one

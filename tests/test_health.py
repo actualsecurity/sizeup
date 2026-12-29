@@ -451,7 +451,7 @@ def test_status_token_is_read_only_and_the_panel_needs_no_station_token(tmp_path
                              ("/api/station/jobs?wait=0", "GET"), ("/api/station/hello", "GET")):
             assert call(hub.url + path, method, {} if method == "POST" else None, token=st_tok)[0] == 401, path
         # the station reports: the status says so
-        assert call(hub.url + "/api/station/state", "POST", {"at": 1, "status": station_status(build="")})[0] == 200
+        assert call(hub.url + "/api/station/state", "POST", {"at": 1, "status": station_status(build="", id="t")})[0] == 200
         code, body = call(url, token=st_tok)
         assert body["station"]["reported"] and body["station"]["connected"]
         # the panel: a person's page (no Access configured here: open like the rest of the CAD API)
@@ -491,7 +491,7 @@ def test_only_an_admin_sees_station_health_and_it_is_never_in_the_state_push(key
     h = access_hub
     people(h.app.cad)
     as_ = lambda email: {"Cf-Access-Jwt-Assertion": jwt(keys[0], email=email)}
-    st = station_status()
+    st = station_status(id="t")
     st["sdr"]["sdrs"][1]["present"] = False                        # SDR 102 unplugged: a critical alert at once
     assert call(h.url + "/api/station/state", "POST", {"at": 1, "status": st})[0] == 200
     h.app.health.tick()

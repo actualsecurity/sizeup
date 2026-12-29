@@ -3,7 +3,7 @@
    jobs (and its place in its antenna group) to the new one; Not now: asked again in 6 h. When the pairing can't tell
    which new dongle is the gone one's, a Use button per new dongle. Admins answer (POST /api/sdr-replace, audited); anyone
    else, and the wall board, see the question and nothing to press. Nothing ever moves without an answer (the optional
-   auto-replace for Fire/EMS 15 and paging is Settings > Radios > Receivers). */
+   auto-replace for Fire/EMS 15 and paging is Settings > Platform > Stations > Receivers). */
 "use strict";
 (function () {
   "use strict";

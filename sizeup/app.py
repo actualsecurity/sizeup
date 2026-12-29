@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import gc
 import select as select_mod
 import json
 import math
@@ -240,6 +241,7 @@ def make_providers(cfg: Config, gaz) -> dict:
     """The map's data providers (constructed, not started: App.start_layers starts them), each having read its cache
     from the state dir. The county GIS layers' own cache (~50 MB) is read later, in the background (_load_layers)."""
     from sizeup.aircraft import AircraftLayer
+    from sizeup.cad.footprints import LAYER, PARCELS, index_layer
     from sizeup.gis import Gis
     from sizeup.roadgraph import RoadGraph
     from sizeup.roadprojects import RoadProjects
@@ -248,7 +250,9 @@ def make_providers(cfg: Config, gaz) -> dict:
     from sizeup.vessels import VesselLayer
     from sizeup.weather import Weather
     roads = Roads.from_config(cfg, log=log)
-    return {"roads": roads, "gis": Gis.from_config(cfg, log=log, load=False),
+    gis = Gis.from_config(cfg, log=log, load=False)
+    gis.indexers = {LAYER: index_layer, PARCELS: index_layer}
+    return {"roads": roads, "gis": gis,
             "roadwork": RoadProjects.from_config(cfg, roads=roads, gaz=gaz, log=log),
             "trains": Trains.from_config(cfg, log=log),
             "aircraft": AircraftLayer.from_config(cfg, log=log, devices=lambda: sdr_lookup.devices(cfg.rtl_fm)),
@@ -318,6 +322,27 @@ def warm_matching(cfg: Config, stop: Callable[[], bool] = lambda: False) -> str:
     except Exception as e:  # noqa: BLE001 - the app builds what isn't here
         return f"incomplete ({type(e).__name__})"
     return f"ready in {time.monotonic() - t0:.1f} s"
+
+
+def warm_layers(cfg: Config, stop: Callable[[], bool] = lambda: False) -> str:
+    """The county GIS layers' cache files (~50 MB) read and indexed while the hub stands by, after "warm" as
+    warm_matching(): read after the takeover, they slowed the first state and the first pushes. _load_layers puts them in,
+    each only while its file is the same, and reads what is missing. For the log: how it went."""
+    gis = (_WARM.get("providers") or {}).get("gis")
+    if gis is None or not gis.configured:
+        return "nothing (no layers)"
+
+    def pace() -> None:
+        if stop():
+            raise _TakenOver
+    t0 = time.monotonic()
+    try:
+        n = gis.read_ahead(pace)
+    except _TakenOver:
+        return f"cut short by the takeover after {time.monotonic() - t0:.1f} s"
+    except Exception as e:  # noqa: BLE001 - the app reads what isn't here
+        return f"incomplete ({type(e).__name__})"
+    return f"{n} ready in {time.monotonic() - t0:.1f} s"
 
 
 def renamed_overrides(ov: dict, kinds: dict) -> dict:
@@ -537,8 +562,9 @@ class App:
         self.gaz = gaz if gaz is not None else self._load_gazetteer()
         _mark("gazetteer")
         if self.gaz is not None:           # a town that is also a street of ours needs saying outright (dispatch.py)
-            from sizeup.dispatch import set_local_streets
+            from sizeup.dispatch import set_local_streets, set_town_streets
             streets = self.gaz.streets_by_town()
+            set_town_streets(streets)      # ... and a direction after one of them is the name's or not (dispatch.py)
             set_local_streets(n for t in ("Port Chester", "Rye Brook", "Rye") for n in streets.get(t, ()))
         self.keep_s = cfg.keep_hours * 3600
         self._lock = threading.Lock()
@@ -651,7 +677,7 @@ class App:
         self._unpark_unparkable()
         if self._groups_problem:               # never silently: the dongles run unlocked until the groups are saved
             log(f"sdr: CRITICAL antenna groups dropped: {self._groups_problem}; every dongle runs unlocked until "
-                "they are saved again (Settings > Radios > Receivers)")
+                "they are saved again (Settings > Platform > Stations > Receivers)")
         self._own: dict[str, str] = {}        # a grouped dongle standing in for another's job: its own (saved instead)
         self._gseen: dict[str, tuple[bool, float]] = {}   # each grouped dongle: usable at the last look, since when
         self._gusable: dict[str, bool] = {}   # ... as the plan takes it (a change counts once held GROUP_HOLD_S)
@@ -893,7 +919,7 @@ class App:
         self.gis = prov["gis"]                     # its cache (28 layers, ~50 MB) read in _load_layers
         # The camera wall's area (#125): our fire districts from the county layer, the Settings edits
         # ("camera_wall": margin, include, exclude), our departments for the municipal fallback; Settings >
-        # System shows every camera with where it falls (cad.camera_area).
+        # App > Console > General > Camera wall shows every camera with where it falls (cad.camera_area).
         self.roads.gis = self.gis
         self.cad.gis = self.gis                    # pre-plan points: the building footprint a point is in (#456)
         self.gis.overlays["hydrants"] = self.cad.hydrants   # the department's hydrant data over the county's (#799)
@@ -1015,7 +1041,7 @@ class App:
         # Pushes (sizeup/notify.py Pushes, [alerts]): our own ntfy topics by kind: the emergency alarms
         # (sizeup/cad/alarms.py, #128, aircraft squawks too) to the alerts topic; station health and Amazon
         # Transcribe (sizeup/cloud/health.py, the hub) to the status topic. Only one set: both go there.
-        # Settings > System > Push notifications (the CAD settings' "notify") win over env / SSM over the file,
+        # Settings > Platform > Alerts > Pushes (the CAD settings' "notify") win over env / SSM over the file,
         # looked up at every push: a change there needs no restart.
         from sizeup import notify
         env_is = "ssm" if cfg.cloud_role == "hub" else "env"      # the hub's env comes from SSM (deploy/aws/taskdef.json)
@@ -1106,7 +1132,7 @@ class App:
         self.cad.alarms.on_clear = self._all_clear_sent
         # An aircraft emergency near HPN (a 7500 / 7600 / 7700 squawk, #155) raises the same alarm and push, on the
         # CAD of record only (a station forwarding to the hub leaves it to the hub).
-        self.cad.aircraft_layer = self.aircraft      # Settings > System > Aircraft area, live (sizeup/cad/settings.py)
+        self.cad.aircraft_layer = self.aircraft      # Settings > App > Console > General > Aircraft area, live (sizeup/cad/settings.py)
         self.aircraft.apply_area(getattr(self.cad, "aircraft_area_over", None))
         # #1070: the alarm and the intel airport pack's squawk event (sizeup/intel/airport.py wire_squawks): a squawk
         # ALWAYS pages by some path: the intel push when it is the push and went out ("intel" mode, Settings'
@@ -1802,7 +1828,7 @@ class App:
                         cont=bool(seg.cont and not decoded[0]), tones=bool(decoded[0] or decoded[1]))
         if not self.channel_pref(ch.label)["record"]:   # Settings > Radios: not recorded (receiver keeps running)
             log(f"{ch.label}: {assemble(ch.label, ch.mhz, seg, self.plan, *decoded).kind} not recorded "
-                "(Record is off in Settings > Radios)")
+                "(Record is off in Settings > Platform > Speech-to-text > Channel engines)")
             return
         done, touched = self.pagehold.add(ch.label, ch.mhz, seg, decoded)
         if seg.split and touched and not touched[0][1]:
@@ -4089,7 +4115,7 @@ class App:
                 self.aws.channel_respell[k] = lambda t: respell(t, self.pd_vocab.state()["respell"])
             if self.pd_vocab.ready():
                 self._pd_vocab_ready(self.pd_vocab.name)
-        log(f"speech-to-text: Amazon Transcribe streaming ({reg}) for the channels set to AWS in Settings > Radios")
+        log(f"speech-to-text: Amazon Transcribe streaming ({reg}) for the channels set to AWS in Settings > Platform > Speech-to-text > Channel engines")
 
     def _atc_view(self, view, now) -> None:
         """A new Aircraft layer picture on the CAD of record: to the ATC talkers, and a look at the vocabulary (#257)."""
@@ -5557,7 +5583,7 @@ class App:
             why = (self._locked(m, sd) or self._parked(m)) if m != OFF_MODE else ""
             if why and self.fire_job(m):
                 log(f"sdr: CRITICAL {self._sdr_tag(sd)} runs {m} against the antenna groups ({why}): kept running; "
-                    "fix the group in Settings > Radios > Receivers")
+                    "fix the group in Settings > Platform > Stations > Receivers")
             elif why:
                 log(f"sdr: {self._sdr_tag(sd)}: {m} not started: {why}")
                 self.assign[sd] = OFF_MODE
@@ -6956,8 +6982,9 @@ class App:
                                      daemon=True).start()
             log(f"layers: map caches read in {time.monotonic() - t0:.1f} s"
                 + (f" ({restored} restored from S3)" if restored else "") + ("" if on else "; layers stopped meanwhile"))
-            if on:
-                self._start_providers()
+            with self._layers_lock:                 # asked again: a stop since `on` was read finds nothing started after it
+                if on and self._layers_on:
+                    self._start_providers()
 
     def _route_closures(self) -> list[dict]:
         """The road closures and roadwork the routes avoid (#360): asked for only while a rig is going to a call, so
@@ -7572,7 +7599,7 @@ def run_gated(cfg: Config, gate: Path) -> int:
     write until the supervisor says so through the gate file (and the lease file says the lock is ours):
 
         (standby)  prewarm(): imports, the gazetteer, the map providers and their caches, the ATC rules; "warm"; then
-                   warm_matching() until the gate says something; then wait
+                   warm_matching() (and warm_layers(), off) until the gate says something; then wait
         "init"     the takeover: the databases promoted and Litestream already replicating each (the supervisor
                    confirmed it: docs/cloud.md "Replicate before migrate"). --init-state's work, here (no new Python
                    to start): the migrations; the answer ("ok" / "error: ...") in <gate>.answer; then wait while the
@@ -7588,6 +7615,14 @@ def run_gated(cfg: Config, gate: Path) -> int:
     _answer_gate(gate, "warm")
     log(warm.line("waiting for the takeover"))
     log(f"warm-up: street twins and address points: {warm_matching(cfg, lambda: bool(_gate_says(gate)))}")
+    # Off: on the hub (2026-12-28) the two starts that read the layers ahead took 24 and 30 s to take over, the 23 before
+    # them 10 to 14 s: the check of the databases waited for the disk. The app reads the layers once it serves.
+    if os.environ.get("SIZEUP_WARM_LAYERS") == "1":
+        log(f"warm-up: map layers: {warm_layers(cfg, lambda: bool(_gate_says(gate)))}")
+        # What was read ahead (hundreds of MB) stays: out of the collector's sight, or its next full pass goes over all of
+        # it and stops every thread for about half a second, just between the gate and the CAD serving. Not gc.collect():
+        # that is the same stop, and a takeover can come during it.
+        gc.freeze()
     said = _wait_gate(gate, ("init", "run"))
     t = Phases("startup")
     fence = Fence.from_env(log=log)

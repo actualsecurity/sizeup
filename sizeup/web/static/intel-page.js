@@ -63,7 +63,7 @@ window.IntelPage = (() => {
   const DECIDED = { rules: "Rules", model: "Model", both: "Rules + model" };
   const STATUS = { open: "open", ended: "ended", expired: "expired", dismissed: "dismissed" };
   const PREC = { address: "address", intersection: "corner", block: "block", landmark: "place", street: "street", town: "town" };
-  const tz = () => (window.cad && cad.scene && cad.scene.timezone) || "America/New_York";
+  const tz = () => (cadNow().scene && cadNow().scene.timezone) || "America/New_York";
   const when = (unix) => (unix ? new Intl.DateTimeFormat("en-US", { timeZone: tz(), month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(unix * 1000)).replace(",", "") : "");
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
@@ -365,7 +365,7 @@ window.IntelPage = (() => {
     const pl = e.place
       ? cell("loc", e.confirmed || town ? e.place : `${e.place} ?`, el("span", "dim small", ` · ${PREC[e.precision] || e.precision}`))
       : cell("loc dim", "unplaced");
-    if (town) pl.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > Radios)";
+    if (town) pl.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > App > Radio > Radio IDs)";
     else if (e.place && !e.confirmed) pl.title = "Unconfirmed";
     const said = (e.talkers || {}).line;
     if (said) pl.append(el("div", "dim small", said));

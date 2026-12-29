@@ -52,12 +52,11 @@ runs on a bare Linux box with Python + numpy.
                                  (sw1...), never a station's; claim / audio / extend / complete / release; logs
     GET  /api/station/status     read only, for the deploy check (tools/deploy_check.py): the hub's build, the
                                  station's version and last update, the health alerts (sizeup/cloud/health.py).
-                                 The station token or the status token, which opens nothing else; not "seen"
+                                 A station's token or its status token, which opens nothing else; not "seen"
 
-Every request needs `Authorization: Bearer <token>`: a station's own token (sz1.<id>.<secret>) or the shared
-SIZEUP_STATION_TOKEN, which is one station (sizeup/cloud/stations.py; docs/cloud.md "How station authentication
-works"). _principal turns it into the station id it proves before any body is read, and the id a payload names must be
-that one (STATION_ROUTES: every route here). With no token configured and no station added the hub refuses them all.
+Every request needs `Authorization: Bearer <token>`: a station's own token (sz1.<id>.<secret>;
+sizeup/cloud/stations.py; docs/cloud.md "How station authentication works"). _principal turns it into the station id it proves before any body is read, and the id a payload names must be
+that one (STATION_ROUTES: every route here).
 Jobs (the station only connects out):
     tts    the dispatch voice when the station makes it: [dispatch] tts_engine = "polly" (the
            default here) is rendered on the hub itself (sizeup/polly.py) and comes here only when
@@ -120,6 +119,7 @@ from sizeup.cad.radios import OTHER_P25, fm_system
 from sizeup.audiostore import STT_SRC
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
+from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
@@ -372,7 +372,6 @@ class RemoteLive:
 class Hub:
     def __init__(self, app: HubApp, cfg, log: Callable[[str], None] = print):
         self.app, self.log = app, log
-        self.token = cfg.cloud_token
         self.offline_s = cfg.cloud_offline_s
         self.own_voice = cfg.dispatch_tts_engine == "polly"   # the dispatch voice is the hub's (Polly), not the station's
         self.started = time.time()
@@ -382,12 +381,9 @@ class Hub:
         self.last_seen: float | None = None
         self.last_state: float | None = None     # the station's last state post (station health: "silent")
         self.status_at: float | None = None      # ... the last one with its status (the catch-up's word on whisper)
-        self.status_token = status_token(self.token, getattr(cfg, "cloud_status_token", ""))
-        # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use) and the
-        # shared token above as one station
-        self.stations = StationRegistry(app.mdb, self.token, getattr(cfg, "cloud_status_token", ""),
-                                        getattr(cfg, "cloud_legacy_station_id", ""), log=log)
-        self.stations.on_rename = self._station_renamed
+        self.status_token = getattr(cfg, "cloud_status_token", "")   # [cloud] status_token: a read-only bearer
+        # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use)
+        self.stations = StationRegistry(app.mdb, self.status_token, log=log)
         self.stations.on_delete = self._station_deleted
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
@@ -406,6 +402,8 @@ class Hub:
         self._kept = ""                          # ... the rows as written to hub.sqlite
         self._kept_lock = threading.Lock()       # over self.talkgroups and the saved copy together
         self.skew = 0.0                          # hub clock - station clock (s)
+        self.cutoff = CutOff(lambda: str(app.mdb.get("station_clock") or ""),       # (#1594: a page from an outage)
+                             lambda clock: app.mdb.put("station_clock", clock))
         self.boot_id = ""                        # the station's machine boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
         self.errors, self.last_error = 0, ""
@@ -482,9 +480,10 @@ class Hub:
         now = time.time()
         name = _part(self.status, "name", str) or "the station"
         reg = getattr(self, "stations", None)
-        if not (reg.ingest_on() if reg is not None else self.token):
-            return {"state": "down", "word": "no token",
-                    "detail": "no station token configured on the hub (SIZEUP_STATION_TOKEN): the station can't connect"}
+        if reg is not None and not reg.any():
+            none = "no station has been added" if not reg.rows() else "every station token is revoked"
+            return {"state": "down", "word": "no station",
+                    "detail": f"{none} (Settings > Platform > Stations): nothing can connect"}
         if self.connected():
             ago = 0 if self.polling else int(now - (self.last_seen or now))
             q = (_part(self.status, "outbox") or {}).get("pending")
@@ -577,8 +576,8 @@ class Hub:
     def call(self, kind: str, args: dict, timeout: float) -> dict:
         """Run a job on the station and wait for its answer. StationOffline when it isn't connected
         (at once: no waiting on a station that isn't there) or didn't answer in time."""
-        if not self.stations.ingest_on():
-            raise StationOffline("no station token configured on the hub")
+        if not self.stations.any():
+            raise StationOffline("no station has a token (Settings > Platform > Stations)")
         if not self.connected():
             raise StationOffline(f"station offline since {_hhmm(self.last_seen)}" if self.last_seen
                                  else "no station connected")
@@ -655,19 +654,15 @@ class Hub:
 
     def _principal(self, headers, read_only: bool = False) -> Principal | tuple[int, bytes, str]:
         """Who this request is (sizeup/cloud/stations.py), from its bearer alone, before any body is read; else the
-        refusal: 401 {error, reason} (logged once per reason and station, never the token), or 403 with no token
-        configured and no station added. read_only: GET /api/station/status, where a status token counts too."""
-        if not self.stations.ingest_on():
-            return _json(403, {"error": "station ingest is off: no station token configured on the hub "
-                                        "(SIZEUP_STATION_TOKEN) and no station added (Settings > Station > Stations)",
-                               "reason": "ingest_off"})
+        refusal: 401 {error, reason} (logged once per reason and station, never the token). read_only: GET
+        /api/station/status, where a status token counts too."""
         h = (headers.get("Authorization") or "").strip()
         given = h[7:].strip() if h[:7].lower() == "bearer " else ""
         try:
             return self.stations.resolve(given, read_only)
         except Refused as e:
             # (counted only once refused: a valid token is never limited, sizeup/cloud/stations.py FailLimit; a known
-            # station's revoked / retired token always gets its reason, so the station says what to do)
+            # station's revoked token always gets its reason, so the station says what to do)
             if e.reason in ("no_token", "token_unknown") and \
                     self.fails.failed((headers.get("CF-Connecting-IP") or "").strip()[:64] or "-"):
                 return _json(429, {"error": "too many refused requests: wait a minute", "reason": "rate_limited"})
@@ -700,7 +695,7 @@ class Hub:
         if said:
             self.stations.mismatched(said, p.id)
         self.stations.refused(p.id, "id_mismatch" if said else "multi_station_off", said)
-        e = Refused("multi_station_off", f"it takes {self.stations.legacy_id()}, not {p.id}")
+        e = Refused("multi_station_off", f"it takes {self.stations.primary_id()}, not {p.id}")
         now = time.time()
         if now - self._refused_said.get((e.reason, p.id), 0.0) >= REFUSAL_LOG_S:
             self._refused_said[(e.reason, p.id)] = now
@@ -739,8 +734,8 @@ class Hub:
         """Every station the hub knows now: id -> its row (station_live). The one read accessor for the Stations card
         (#1069); multi-station's per-station state (#1071 H1) replaces what is behind it, keeping this shape."""
         ids = [r["id"] for r in self.stations.rows()]
-        legacy = self.stations.legacy_id()
-        ids += [legacy] if legacy and legacy not in ids else []
+        primary = self.stations.primary_id()
+        ids += [primary] if primary and primary not in ids else []
         return {sid: self.station_live(sid) for sid in ids}
 
     def station_live(self, sid: str) -> dict:
@@ -748,7 +743,7 @@ class Hub:
         until multi-station: seen, its posts refused) | never (not seen since the hub started)."""
         out = self.view.row(sid, self.build)
         now = time.time()
-        if sid and sid == self.stations.legacy_id():
+        if sid and sid == self.stations.primary_id():
             up = self.connected()
             out["primary"] = True
         else:
@@ -769,21 +764,9 @@ class Hub:
         except Refused as e:
             said = re.sub(r"[^A-Za-z0-9_.-]", "?", claimed[:40]) if isinstance(claimed, str) else ""
             if e.reason == "id_mismatch":
-                self.stations.mismatched(said, p.id or "the shared one")
+                self.stations.mismatched(said, p.id)
                 self.stations.refused(p.id, "id_mismatch", said)      # its row on the Stations card, counted
-            raise Refused(e.reason, f"the token is {p.id or 'the shared one'}, the request says {said}") from None
-
-    def _station_renamed(self, old: str, new: str) -> None:
-        """The shared token's station renamed (StationRegistry.set_shared_id): what the hub keys by the id moves with
-        it. Its status now (the next post says so too); the station's signal metrics in the background, never on the
-        admin's request (HubApp.apply_station_renames: chunked, from the renames kept in hub.sqlite). Its CloudWatch
-        streams are named per id and day: new ones get the new id, the old ones stay in the group the Logs view reads."""
-        if isinstance(self.status, dict) and self.status.get("id") == old:
-            self.status = dict(self.status, id=new)
-        self.view.rename(old, new)                 # its row on the Stations card (#1069)
-        move = getattr(self.app, "apply_station_renames", None)
-        if move is not None:
-            threading.Thread(target=move, name="station-rename", daemon=True).start()
+            raise Refused(e.reason, f"the token is {p.id}, the request says {said}") from None
 
     def _station_deleted(self, sid: str) -> None:
         """A revoked station deleted (#1113, StationRegistry.delete): its row on the Stations card goes; its signal metrics
@@ -815,7 +798,7 @@ class Hub:
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
             fence_mod.refuse(f"{method} {path}")
-        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.primary(p):
+        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
             # one station until multi-station (per-station state, cursors, jobs: design A2-A4): a second one would
             # reset the outbox cursor, overwrite the status and take the first one's jobs. Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
@@ -898,7 +881,7 @@ class Hub:
         return _json(200, self.relay.ingest(d, sid))
 
     def station_of(self, bearer: str) -> str | None:
-        """The station id a station's own token (or the shared one) proves, None when it proves none: a station's
+        """The station id a station's token proves, None when it proves none: a station's
         whisper claims pool jobs as "station:<id>" (#639 phase 2). Never a status token."""
         try:
             p = self.stations.resolve(bearer)
@@ -954,6 +937,10 @@ class Hub:
         self.last_state = now
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             self.skew = now - float(d["at"])     # (never NaN: wire.loads reads a bare NaN as None)
+        try:
+            self.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
+        except Exception as e:  # noqa: BLE001 - never in the way of the station's post
+            self.log(f"hub: the station's clock not kept: {type(e).__name__}")
         if isinstance(d.get("boot_id"), str) and d["boot_id"]:
             self.boot_id = d["boot_id"][:64]     # (#927: a reboot since a transmission came is the sweep's evidence)
         proc = d.get("proc")
@@ -979,7 +966,7 @@ class Hub:
                     self.view.observe(who, st, self.skew, self.build)     # its row on the Stations card (#1069)
                 except Exception as e:  # noqa: BLE001 - a display row, never in the way of the station's post
                     self.log(f"hub: station {who}: row not updated: {type(e).__name__}")
-            if p is not None and (p.via == "shared" or (p.via == "own" and p.id == self.stations.legacy_id())):
+            if p is not None and p.via == "own" and p.id == self.stations.primary_id():
                 self.stations.reconfigured(claimed, st.get("config_id"))   # posting as the current id from its config
             tgs = st.pop("talkgroups", None)
             if isinstance(tgs, list):
@@ -1424,7 +1411,7 @@ class HubApp(SecondReading, App):
         hub = getattr(self, "hub", None)
         reg = getattr(hub, "stations", None)
         try:
-            return reg.legacy_id() if reg is not None else ""
+            return reg.primary_id() if reg is not None else ""
         except Exception:  # noqa: BLE001 - none known
             return ""
 
@@ -1564,7 +1551,7 @@ class HubApp(SecondReading, App):
         self.error_watch = errwatch.ErrorWatch(notifier, settings=lambda: self.cad.settings.section(errwatch.SECTION), log=log,
                                                click=f"{pub}/cad#settings/platform/health/health" if pub else "", db=self.mdb,
                                                muted=lambda: self.health.muted("hub_errors"))
-        # an alert kind muted in Settings > System > Push notifications (#340): shown on Health, not pushed
+        # an alert kind muted in Settings > Platform > Alerts > Pushes (#340): shown on Health, not pushed
         from sizeup.cloud.health import MUTE_SECTION
         self.health.mutes = lambda: self.cad.settings.section(MUTE_SECTION)
         self.health.errors = self.error_watch
@@ -1576,7 +1563,7 @@ class HubApp(SecondReading, App):
             rw_state = Path(os.environ.get("SIZEUP_RUN_DIR", "/tmp/sizeup-run")) / replicawatch.STATE_FILE
             self.health.replicas = lambda: replicawatch.read_state(rw_state)
         if not notifier.enabled:
-            log("health: no push for station alerts (no status or alerts topic in effect): Settings > Station > Health and log only")
+            log("health: no push for station alerts (no status or alerts topic in effect): Settings > Platform > Health and log only")
         self.live = self.hub.live                      # main() sets on_change to push the display
         self.cad.live = self.live.state
         self.cad.live_talkers = self.live.heard
@@ -1601,9 +1588,11 @@ class HubApp(SecondReading, App):
         # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
         self.cad.clip_audio = lambda cid: self.audio.get(cid, strict=True) if self.has_clip(cid) else None
         self.cad.station_here = self.hub.connected
+        self.cad.second_owed = self.second_owed       # (a new page card's alert may wait for it: push/sources.py)
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
-        self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > System > Audio retention (#414)
+        self.cad.heard_cut_off = self.hub.cutoff.late        # a page from while the station was cut off (#1594)
+        self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > Platform > Storage > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
         self.cad.comms.audio_default_days = cfg.audio_keep_hours / 24     # transcripts never before their audio (#414)
@@ -1632,7 +1621,7 @@ class HubApp(SecondReading, App):
         from sizeup.cloud.cwlogs import SECTION as LOGS_SECTION, StationLogs
         from sizeup import logscrub, procenv
         procenv.register_secrets()                      # the hub's own secrets in its environment: never in a log row
-        logscrub.secret(self.hub.token, self.hub.status_token)
+        logscrub.secret(self.hub.status_token)
         self.station_logs = StationLogs(settings=lambda: self.cad.settings.section(LOGS_SECTION),
                                         station_status=lambda: self.hub.status, log=log)
         self.cad.station_logs = self.station_logs
@@ -2391,7 +2380,7 @@ class HubApp(SecondReading, App):
             if now - seen >= PENDING_FLAG_S:
                 self._pending_seen.pop(p.id, None)
                 self._aws_give_up(p, "page", f"no text from the station's speech-to-text in {PENDING_FLAG_S / 60:.0f} min "
-                                             "(it may be behind: Settings > Station > Health); it comes up if it arrives",
+                                             "(it may be behind: Settings > Platform > Health); it comes up if it arrives",
                                   model="speech-to-text")
                 n += 1
         return n
@@ -4705,14 +4694,14 @@ class HubApp(SecondReading, App):
         return ok
 
     def audio_keep(self):
-        """The retention per channel / talkgroup (sizeup/audiostore.py Retention): Settings > System > Audio retention
+        """The retention per channel / talkgroup (sizeup/audiostore.py Retention): Settings > Platform > Storage > Audio retention
         (#414), read now, over [storage] audio_keep_hours."""
         from sizeup import audiostore
         return audiostore.Retention(self.cad.settings.section(audiostore.RETENTION_SECTION), self.cfg.audio_keep_hours / 24)
 
     def _audio_retention(self, now: float, background: bool = False) -> int:
         """The audio retention (docs/cloud.md "Audio retention", #251, #46, #414): a clip goes once older than its
-        channel's or talkgroup's retention (Settings > System > Audio retention, else [storage] audio_keep_hours; read at
+        channel's or talkgroup's retention (Settings > Platform > Storage > Audio retention, else [storage] audio_keep_hours; read at
         each pass, so a change applies to the clips already kept), but the ones on a CAD event, with an alarm or an
         emergency (Comms.kept_for_events), not before audio_keep_event_days either (0 = forever; their copy in the
         incident attachments is kept a year whatever this says); the size cap drops only clips that aren't a record.
@@ -4879,9 +4868,9 @@ class HubApp(SecondReading, App):
         return self.memwatch
 
     def apply_station_renames(self) -> int:
-        """The shared token's renames (hub.sqlite meta "station_renames", StationRegistry.moves) applied to the station's
+        """Renames not yet moved (hub.sqlite meta "station_renames", StationRegistry.moves) applied to the station's
         signal metrics: each former id's rows from before its rename moved to the id it is now (a later row under it is
-        another station's), in chunks, never on an admin's request. Run after a rename, at the janitor's turn, and once
+        another station's), in chunks, never on an admin's request. Run at the janitor's turn, and once
         the store settles (a takeover restores a copy that may be from before a rename: metrics.sqlite isn't
         replicated). The janitor's rollups wait while it runs (_renaming). Moved anything: a copy goes up soon. The
         rows moved."""
@@ -4923,7 +4912,7 @@ class HubApp(SecondReading, App):
                 n = store.forget_station(sid, max_chunks=max_chunks)
             except fence_mod.FencedWrite:
                 return 0                           # not the leader: the next one's janitor resumes it
-            except MetricsError as e:              # counted again (an admin made it the shared token's id): kept
+            except MetricsError as e:              # counted again (it is the hub's station now): kept
                 self.hub.log(f"stations: {sid}: station metrics kept: {e}")
                 reg.deletion_done(sid)
                 return 0
@@ -5005,6 +4994,7 @@ class HubApp(SecondReading, App):
 
     def start(self) -> HubApp:
         self.migrate_engines()                    # (#896: the engine selector's one-time migration, audited)
+        self.hub.stations.record_primary()        # (the leader only; else at its first station request)
         threading.Thread(target=self._hub_janitor, name="hub-janitor", daemon=True).start()
         threading.Thread(target=self._audio_uploader, name="audio-uploader", daemon=True).start()
         threading.Thread(target=self._metrics_backup, name="metrics-backup", daemon=True).start()

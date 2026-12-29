@@ -22,7 +22,7 @@ call's key, or none.
 
 Surfacing: an open incident's points ride on the state push (Cad.state: "preplan" on each open incident: only the
 kinds everyone may see, a few small rows), its building's and, when the call or the point has no building key, those
-within addrkey.GROUP_M ("nearby"). Restricted kinds (VISIBLE_TO / Settings > System > Address notes, the same setting
+within addrkey.GROUP_M ("nearby"). Restricted kinds (VISIBLE_TO / Settings > App > Console > General > Site notes, the same setting
 as premise notes: RESTRICTABLE) never ride the push: GET /api/cad/preplan?incident=<id> per person. The map's
 "Pre-plan" layer reads a viewport (GET ?bbox=, at most BBOX_MAX_DEG a side, ETag on the write generation and the
 reader's standing). A list of every point and the CSV are admins'.
@@ -54,7 +54,7 @@ KINDS = {"knox_box": "Knox box", "fdc": "FDC", "standpipe_riser": "Standpipe ris
          "hazmat_storage": "Hazmat storage", "solar_disconnect": "Solar disconnect", "stairs": "Stairs",
          "entrance": "Entrance", "electrical_room": "Electrical room", "utility_room": "Utility room",
          "standpipe_connection": "Standpipe connection", "hazard": "Hazard", "other": "Other"}
-# The kinds an admin may keep to some roles (Settings > System > Address notes: the premise_visibility setting, beside
+# The kinds an admin may keep to some roles (Settings > App > Console > General > Site notes: the premise_visibility setting, beside
 # the note categories): where the keys are, and the gate codes.
 RESTRICTABLE = ("knox_box", "gate_access")
 VISIBLE_TO: dict[str, str] = {}      # the default before any edit: everyone signed in

@@ -63,7 +63,7 @@ from .localaddr import fraction_of, fractions_in
 from .gazetteer import (CROSS_MARKERS, MUNI_PHRASES, MUNI_PRIOR, NOT_HOUSE_NUMBER_AFTER, STREET_STOP, Gazetteer,
                         Match, _latlon, _xy)
 from .commonwords import COMMON_WORDS
-from .normalize import BOUNDARY, TYPE_ABBRS, spaceless, tokenize
+from .normalize import BOUNDARY, DIRECTION_WORDS, DIRECTIONS, TYPE_ABBRS, spaceless, street_key, tokenize
 
 DISTRICT = ("Port Chester", "Rye Brook")    # PCFD's district: always in for a page with our tones
 CONFIRM = 0.75                # the lowest score a confirmed location has
@@ -592,6 +592,7 @@ class PageLocator:
 
     def _addresses(self, tokens: list[str]) -> list[tuple[int, int, str, list[str], bool]]:
         """Every "number + street" said: (start, end, house number, street words, typed)."""
+        from sizeup.dispatch import direction_belongs
         out = []
         for k in range(len(tokens)):
             num = self._house_number(tokens, k)
@@ -606,8 +607,15 @@ class PageLocator:
                 words.append(w)
                 j += 1
                 if w in TYPE_ABBRS and len(words) > 1:
+                    if w not in WAY_TYPES and j < len(tokens) and tokens[j] in DIRECTION_WORDS \
+                            and (j + 1 >= len(tokens) or tokens[j + 1] == BOUNDARY or tokens[j + 1] in AFTER_DIRECTION
+                                 or len(tokens[j]) > 1 and direction_belongs(
+                                     " ".join(words), tokens[j], _said_after(tokens, j + 1),
+                                     " ".join(t for t in tokens if t != BOUNDARY))):
+                        words.append(tokens[j])                   # "Sample St North": part of the name
                     break
-            typed = len(words) > 1 and words[-1] in TYPE_ABBRS
+            typed = len(words) > 1 and (words[-1] in TYPE_ABBRS
+                                        or words[-1] in DIRECTION_WORDS and words[-2] in TYPE_ABBRS)
             if not typed:
                 words = words[:3]
             if not words or len(spaceless(words)) < 4:
@@ -1044,6 +1052,9 @@ class PageLocator:
             if len(alts) == 4:
                 break
         ok, why = self._confirm(best, rest, groups, prm)
+        said = set().union(*(_said_directions(words) for *_, words, typed in addrs if typed), set())
+        if ok and said and best.match.street and not said & _name_directions(best.match.street):
+            ok, why = False, "the direction said is not part of this street on the map"
         return PageGeo(best, ok, alts, crosses_heard, why)
 
     @staticmethod
@@ -1076,6 +1087,38 @@ class PageLocator:
             if _dist(r.match.lat, r.match.lon, b.match.lat, b.match.lon) > prm["rival_m"]:
                 return False, f"two readings fit: {b.match.label} and {r.match.label}"
         return True, ""
+
+
+# a road's direction after its type is the way of travel; and what may follow a direction that ends a street's name
+WAY_TYPES = frozenset({"hwy", "pkwy", "expy", "way", "pike", "tpke"})
+AFTER_DIRECTION = frozenset("apartment apt unit suite floor fl cross between corner off near for time".split())
+
+
+def _said_after(tokens: list[str], i: int) -> str:
+    """The words from tokens[i] up to the next stop, a space in front (dispatch.direction_belongs)."""
+    out = []
+    for t in tokens[i:i + 6]:
+        if t == BOUNDARY:
+            break
+        out.append(t)
+    return "".join(f" {t}" for t in out)
+
+
+def _said_directions(words: list[str]) -> set[str]:
+    """The direction a said street ends in ("sample st north"), as a letter. One before the name is not read here:
+    it may be part of the name heard apart ("West Chester Ave")."""
+    if len(words) > 2 and words[-1] in DIRECTION_WORDS and words[-2] in TYPE_ABBRS:
+        return {DIRECTION_WORDS[words[-1]]}
+    return set()
+
+
+def _name_directions(street: str) -> set[str]:
+    """The directions a street of the map is named with ("N Sample St", "Sample St N"), as letters."""
+    t = street_key(street).split()
+    got = {t[0]} if len(t) > 1 and t[1] not in TYPE_ABBRS else set()
+    if len(t) > 2:
+        got.add(t[-1])
+    return got & set(DIRECTIONS)
 
 
 def _dist(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

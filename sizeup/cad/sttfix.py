@@ -21,7 +21,7 @@ single-writer fence is not held (sizeup/fence.py, sizeup/web/server.py Gate): le
 other admin edit.
 
 Retention: a correction makes its clip a KEEPER. The corrected audio with its text is the training asset, so while
-Settings > System > Transcript corrections > "Keep corrected clips" is on (the default; section "stt_corrections",
+Settings > App > Console > Records > Transcript corrections > "Keep corrected clips" is on (the default; section "stt_corrections",
 key "keep") a corrected transmission is never pruned from the radio log (Comms.prune) and its audio is a record,
 kept the way a clip on a CAD event is (Comms.kept_for_events: the hub's audio retention, [storage]
 audio_keep_event_days). Off: the transmission and its audio go by their channel's retention again, and the
@@ -169,7 +169,7 @@ class SttCorrections:
                     self.store.db.execute("ALTER TABLE stt_corrections ADD COLUMN based_on TEXT NOT NULL DEFAULT ''")
 
     def keep(self) -> bool:
-        """Settings > System > Transcript corrections > Keep corrected clips (default on): see the module doc."""
+        """Settings > App > Console > Records > Transcript corrections > Keep corrected clips (default on): see the module doc."""
         return self.cad.comms.corrections_kept()
 
     def settings_op(self, action: str, body: dict, op: str) -> dict:
@@ -235,7 +235,7 @@ class SttCorrections:
                 "domain": domain_of(r), "correction": out, "domains": list(DOMAINS), "tag_kinds": list(TAG_KINDS)}
 
     def counts(self) -> dict:
-        """GET /api/cad/stt/corrections: how many, how many references, per domain (Settings > System)."""
+        """GET /api/cad/stt/corrections: how many, how many references, per domain (Settings > App > Console > Records)."""
         visible = "" if sourcekeys.may_see_context() else f"AND t.system IN {sourcekeys.OURS_SQL}"
         rows = self.store.q(f"SELECT c.domain, COUNT(*) AS n, SUM(c.reference) AS ref, MAX(c.at) AS last FROM stt_corrections c "
                             f"JOIN radio_traffic t ON t.id = c.traffic_id WHERE 1 {visible} GROUP BY c.domain")
