@@ -568,7 +568,7 @@ def _slow_stop_app(tmp_path, monkeypatch, wait_s):
     app.whisper.state = "ok"
     log, waited = [], []
     real = app._stt_settle
-    monkeypatch.setattr(app, "_stt_settle", lambda *a: waited.append(1) or real(wait_s))
+    monkeypatch.setattr(app, "_stt_settle", lambda held, *a: waited.append(1) or real(held, wait_s))
     rx = SimpleNamespace(channel=SimpleNamespace(label="South 2"), on_stop=lambda: None, drain=lambda left: True)
     rx.stop = lambda: (log.append(("radio off", time.monotonic())), rx.on_stop())
     app.receivers = [rx]
@@ -615,12 +615,35 @@ def test_a_stop_with_nothing_urgent_waiting_turns_the_radios_off_at_once(tmp_pat
     assert log[0][1] - t0 < 2.0 and log[1][3]["saved"] == 1
 
 
-def test_a_stop_goes_on_when_the_wait_for_whisper_breaks(tmp_path, monkeypatch):
-    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 0.1)
-    monkeypatch.setattr(app, "_stt_settle", lambda *a: 1 / 0)
+def test_a_stop_goes_on_when_the_wait_for_whisper_breaks_and_loses_no_clip_taken_out(tmp_path, monkeypatch):
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 5.0)
+    monkeypatch.setattr(app.stt, "busy", lambda *a: 1 / 0)         # after the lower classes were taken out
     app.stt.submit(_clip(1), np.zeros(1600, np.float32), URGENT, "tg:307")
+    app.stt.submit(_clip(2), np.zeros(1600, np.float32), LOW, "tg:383")
     app.stop()
-    assert [x[0] for x in log] == ["radio off", "handed over"] and log[1][3]["saved"] == 1
+    assert [x[0] for x in log] == ["radio off", "handed over"] and log[1][3]["saved"] == 2
+
+
+def test_a_page_in_its_continuation_window_at_the_stop_is_finished_and_read_before_the_radios_go_off(
+        tmp_path, monkeypatch):
+    """The watcher that finishes such pages ends with the stop: the wait does it, at its time, not after the wait."""
+    from sizeup.radio.page import Page
+    app, _rx, log, _w = _slow_stop_app(tmp_path, monkeypatch, 5.0)
+    page = Page("South2-1", "South 2", 46.0, 100.0, 110.0, "voice", audio=np.zeros(1600, np.float32))
+    due = time.time() + 0.5
+    app.pagehold.held["South 2"] = (page, due)
+    monkeypatch.setattr(app.pagehold, "due", lambda now, busy: [app.pagehold.held.pop("South 2")[0]]
+                        if app.pagehold.held and now >= due else [])
+    done, read = [], threading.Event()
+    # its text takes whisper a moment: the stop waits for that too
+    monkeypatch.setattr(app, "_page_done", lambda p: (done.append((p.id, time.monotonic())),
+                                                      threading.Timer(0.4, read.set).start()))
+    monkeypatch.setattr(app.stt, "busy", lambda *a: int(bool(done) and not read.is_set()))
+    t0 = time.monotonic()
+    app.stop()
+    off = log[0][1]
+    assert [i for i, _t in done] == ["South2-1"] and 0.4 <= done[0][1] - t0 < 3.0
+    assert read.is_set() and off - done[0][1] >= 0.35 and off - t0 < 4.5
 
 
 def test_a_stopping_station_hands_pre_alert_clips_over_only_to_an_idle_gpu_and_saves_the_rest(tmp_path):

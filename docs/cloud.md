@@ -1914,7 +1914,7 @@ It re-checks right after a claim, and hands the job back if its own work came. W
 `transcript_pending: "pool"`:
 - A context clip, when its own queue is 60 s behind and the hub says a worker elsewhere could take a clip that long now.
 - A clip it would shed, under the same condition. Otherwise it is skipped here as before; there is never a round trip back to the sender.
-- First, at a stop, pages and Fire/EMS clips still waiting get up to 8 s with the station's whisper while the radios still
+- First, at a stop, pages (one in its continuation window too) and Fire/EMS clips still waiting get up to 8 s with the station's whisper while the radios still
   receive (`App._stt_settle`, #1623). Once the FM and airband receivers are off, nothing waits for whisper any more.
 - What it stops with (`App._stt_handoff`, #712's stop path). Pre-alert classes go only when the hub said lately that a GPU worker is idle and quick, one clip per such worker. Anything else goes while there is room. The rest is saved to `stt-queue.json` (written with fsync, and an unreadable one is kept as `.bad`). The next start queues it again at its own class, alerts as ever; a saved clip that already has its text is skipped. **A clip saved at stop reaches the hub only after the station restarts.**
 

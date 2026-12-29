@@ -7169,11 +7169,11 @@ class App:
         self.catchup.stop()
         if isinstance(getattr(self, "stt_terms", None), stt_terms.TermStore):
             self.stt_terms.stop()
+        held: list = []                        # (filled as it goes: an error in the wait loses none of them)
         try:                                   # (#1623) whisper's seconds first, the radios still on: no silence for them
-            held = self._stt_settle()
+            self._stt_settle(held)
         except Exception as e:  # noqa: BLE001 - never in the way of stopping
             log(f"speech-to-text: waiting at stop: {type(e).__name__}: {e}")
-            held = []
         self.cad.stop_voice()                # dispatch voices still rendering get a moment (#426); the rest: the next start's
         self.reception.shutdown()              # (#410) a running reception test ends here: its dongle back on its job
         self.attachments.stop()
@@ -7236,20 +7236,29 @@ class App:
         self.stop_layers()
         self.store.flush()                     # (#927: a fill whisper finished while it stopped, on disk too)
 
-    def _stt_settle(self, wait_s: float = STOP_URGENT_S) -> list:
+    def _stt_settle(self, held: list, wait_s: float = STOP_URGENT_S) -> None:
         """Stopping, step 1 (#1623), while the radios still receive: pages and Fire/EMS clips (URGENT) waiting get wait_s
-        with whisper (when it is up), with the one in flight. Every other clip, also one that comes meanwhile, is taken
-        out so that it doesn't use those seconds. -> the ones taken out, for _stt_handoff (what is URGENT and not done
-        stays in the queue: it takes that itself)."""
+        with whisper (when it is up), with the one in flight and a page still in its continuation window (_watch_fm, which
+        finishes those, has ended by now: done here). Every other clip, also one that comes meanwhile, is taken out so that
+        it doesn't use those seconds, and added to held for _stt_handoff (what is URGENT and not done stays in the queue:
+        it takes that itself)."""
         stt = self.stt
         if not hasattr(stt, "withdraw") or not hasattr(stt, "stop"):
-            return []
+            return
         end = time.monotonic() + wait_s
-        held: list = []
         while True:
-            held += [x for p in CLASS_NAMES if p != URGENT for x in stt.withdraw(p)]
-            if getattr(self.whisper, "state", "") != "ok" or not stt.busy() or time.monotonic() >= end:
-                return held
+            for p in CLASS_NAMES:
+                if p != URGENT:
+                    held += stt.withdraw(p)
+            if getattr(self.whisper, "state", "") != "ok" or time.monotonic() >= end:
+                return
+            for step in (self._watch_fm_once, self._release_pages):
+                try:
+                    step()
+                except Exception as e:  # noqa: BLE001 - the clips waiting still get their seconds
+                    log(f"stopping: {step.__name__}: {type(e).__name__}: {e}")
+            if not stt.busy() and not self.pagehold.held:
+                return
             time.sleep(0.1)
 
     def _stt_handoff(self, wait_s: float = STOP_URGENT_S, mark_s: float = STOP_MARK_S, held: list | None = None) -> dict:
@@ -7275,7 +7284,8 @@ class App:
         if not hasattr(stt, "withdraw") or not hasattr(stt, "stop"):
             return {}
         if held is None:
-            held = self._stt_settle(wait_s)
+            held = []
+            self._stt_settle(held, wait_s)
         cur = stt.stop(0.0)
         items = stt.withdraw(URGENT) + sorted(                 # (best class first, the longest waiting first within it)
             held + [x for p in CLASS_NAMES if p != URGENT for x in stt.withdraw(p)], key=lambda x: (x[0], x[4] or 0.0))
