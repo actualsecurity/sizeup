@@ -101,7 +101,8 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                (but accept) is undone with one click (POST /api/cad/incident/<id>/auto-undo {step}), which marks the
                unit (or the close) as a person's
     released   (#1385; the rules in full: autorelease.py) a unit comes off by itself, each its own step with its undo, when
-               its own radio, another rig of ours or 60 Control by name says it goes back in service; when the county
+               its own radio, another rig of ours or 60 Control by name says it goes back in service, or all other
+               units are sent back with none named (grouprelease.py); when the county
                gives its in-service time or takes it off the list (seen twice, 25 s apart; never from an empty list);
                and, on a call that is mutual aid for us, when all mutual aid is sent back (mareturn.py) and it hasn't
                arrived: one on location or staging is asked instead, "Mutual aid returned: release R40?". Also a unit a
@@ -135,6 +136,7 @@ import re
 
 from sizeup.cad.autorelease import ASK, TIMED, AutoRelease
 from sizeup.cad.fulldept import FullDept
+from sizeup.cad.grouprelease import GroupRelease
 from sizeup.cad.mareturn import MaReturn
 from sizeup.cad.sources import FEED_SOURCE, PAGING, county_ended, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
@@ -251,6 +253,7 @@ class AutoDispatch:
         self.full = FullDept(self)
         self.ma = MaReturn(self)
         self.rel = AutoRelease(self)
+        self.group = GroupRelease(self)
         hints = getattr(cad, "hints", None)
         if hints is not None:                            # a call's operating channel, for that call's units
             hints.channel_units = self.rel.channel_units
@@ -901,13 +904,25 @@ class AutoDispatch:
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
 
     def on_radio_text(self, tid: str) -> None:
-        """A transcript: 60 Control sending all mutual aid back (mareturn.py). Never raises."""
+        """A transcript: 60 Control sending all mutual aid back (mareturn.py), and every other unit sent back with
+        none named (grouprelease.py). Never raises."""
         try:
             with self._lock:
                 if self.mode() == "60control":
                     self.ma.on_radio(tid)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: mutual aid returned: {type(e).__name__}")
+        try:
+            with self._lock:
+                if self.mode() == "60control":
+                    self.group.on_radio(tid)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: group release: {type(e).__name__}")
+
+    def _after_back(self, iid: int) -> None:
+        """A unit back on its call by the radio (grouprelease.py)."""
+        self.store.staffed(iid, "Radio · auto")
+        self.cad.radiolog.units_soon(iid)
 
     def ma_return(self, iid: int, sid: int, release: bool, operator: str = "") -> dict:
         """POST /api/cad/incident/<id>/ma-return: the offered release taken or dismissed."""
