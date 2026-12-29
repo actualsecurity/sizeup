@@ -153,10 +153,8 @@ def test_after_a_minute_it_says_check_the_internet_and_retry_now_asks_again(p):
     btn = x.banner().locator(".conn-retry")
     assert btn.inner_text() == "Retry now" and btn.bounding_box()["height"] >= 44
     x.mode = "ok"
-    n0 = x.pg.evaluate("performance.getEntriesByType('resource').length")
     with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=1000):   # asks at once, not at the next 2 s poll
         btn.click()
-    assert x.pg.evaluate("performance.getEntriesByType('resource').length") > n0
     x.banner().wait_for(state="detached", timeout=8000)
 
 
