@@ -89,7 +89,7 @@ from sizeup.cloud.aircraftlink import AircraftForwarder
 from sizeup.cloud.adapters import request_reset
 from sizeup.cloud.autoupdate import Watch
 from sizeup.cloud.clockreport import ClockReport
-from sizeup.cloud.client import REFUSED_HINT, REJECTED, Backoff, HubClient, HubError
+from sizeup.cloud.client import BLOCKED, BLOCKED_SAID, REFUSED_HINT, REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
 from sizeup.cloud.metrics import MetricsLink
@@ -812,21 +812,22 @@ class StationLink:
     def _fail(self, e: Exception) -> None:
         refused = isinstance(e, HubError) and e.status in (401, 409, 429) \
             and str(e).startswith("hub refused this station")
+        blocked = isinstance(e, HubError) and e.reason == BLOCKED      # (Cloudflare, not the hub: an outage, no refusal)
         with self._lock:
             first = self.error_since is None
             self.last_error = str(e)[:400 if refused else 200]
             self.error_since = self.error_since or time.time()
             # the hub refusing this station's token (revoked, unknown, another id): said when it starts, even in the
             # middle of an outage, and again when the reason changes (sizeup/cloud/client.py REFUSED_HINT)
-            again = refused and str(e) != getattr(self, "_refused_said", "")
-            if refused:
+            again = (refused or blocked) and str(e) != getattr(self, "_refused_said", "")
+            if refused or blocked:
                 self._refused_said = str(e)
         if first or again:                 # the error's type and status (its text stays in the status row); a refusal:
             reason = getattr(e, "reason", "") if refused else ""     # its reason only when it is one we know (our word
             known = reason in REFUSED_HINT                            # and our hint: no text of the hub's in the log)
             self.log(f"hub link: {errkind(e)}" + (f" ({errkind(e.__cause__)})" if e.__cause__ is not None else "")
                      + (f": hub refused this station ({reason if known else 'refused'})" if refused else "")
-                     + (f" · {REFUSED_HINT[reason]}" if known else ""))
+                     + (f" · {REFUSED_HINT[reason]}" if known else "") + (f": {BLOCKED_SAID}" if blocked else ""))
 
     def connected(self) -> bool:
         return self.last_ok is not None and time.time() - self.last_ok < CONNECTED_S and self.error_since is None

@@ -35,7 +35,7 @@ from typing import Callable
 
 from sizeup import tz
 from sizeup.cloud.autoupdate import Watch
-from sizeup.cloud.client import HubClient, HubError
+from sizeup.cloud.client import BLOCKED, HubClient, HubError
 from sizeup.cloud.outbox import Outbox, open_outbox
 from sizeup.cloud.station import StationLink
 from sizeup.config import hub_url_problem
@@ -452,6 +452,8 @@ class StationMode:
             try:
                 c.request("GET", "/api/station/hello", timeout=10.0)
             except HubError as e:
+                if e.reason == BLOCKED:
+                    return {"ok": False, "status": e.status, "text": str(e)}
                 if e.status == 401:
                     return {"ok": False, "status": 401, "text": "The hub refused the token (not the same as the hub's)"}
                 if e.status == 403:
