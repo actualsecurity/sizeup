@@ -727,6 +727,7 @@
   .duty-who, .duty-at { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .duty-who { flex: 0 1 auto; font-weight: 700; }
   .duty-at { flex: 1 1 0; }
+  .duty-sub { margin-block: var(--s-1) 0; font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .duty-end { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
   /* rank and qualifications after a name (#1342): the name stays whole; the place shortens, the titles wrap */
   .who-title, .who-unit { white-space: nowrap; }
