@@ -346,6 +346,13 @@ def test_only_the_chosen_disk_is_written(monkeypatch, tmp_path, path, boot, root
     assert ran[-3][:5] == ("nixos-install", "--root", str(tmp_path / "mnt"), "--system", "/nix/store/invented")
 
 
+def test_a_failed_install_shows_the_kernels_last_words(monkeypatch):
+    out = "".join(f"line {i} {'x' * 300}\n" for i in range(40))
+    monkeypatch.setattr(ask.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout=out))
+    said = ask.kernel_said().splitlines()
+    assert len(said) == 8 and said[-1].startswith("  line 39 ") and max(map(len, said)) <= 152
+
+
 def test_every_program_the_stick_calls_is_on_it():
     """(A service's path on NixOS holds what is named, and nothing else but the five of systemd's default.)"""
     where = {"udevadm": "systemd", "systemctl": "systemd", "sgdisk": "gptfdisk", "mkfs.vfat": "dosfstools", "mkfs.ext4": "e2fsprogs",

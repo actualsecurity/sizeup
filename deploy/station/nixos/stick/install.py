@@ -161,6 +161,12 @@ def run(*argv: str) -> None:
     subprocess.run(argv, check=True, stdin=subprocess.DEVNULL)
 
 
+def kernel_said(lines: int = 8) -> str:
+    """The end of the kernel's messages: why a disk or a mount failed is only there."""
+    out = subprocess.run(["dmesg", "--notime"], capture_output=True, text=True, errors="replace", check=False).stdout
+    return "\n".join("  " + ln[:150] for ln in out.splitlines()[-lines:])
+
+
 def install(disk: str, station: str) -> None:
     """Erase the disk, two partitions (machine.nix finds them by their names), the station, its boot loader."""
     boot, root = partitions(disk)
@@ -173,9 +179,9 @@ def install(disk: str, station: str) -> None:
     run("mkfs.vfat", "-F", "32", "-n", "SIZEUPBOOT", boot)
     run("mkfs.ext4", "-q", "-F", "-L", "sizeup", root)
     TARGET.mkdir(exist_ok=True)
-    run("mount", root, str(TARGET))
+    run("mount", "-t", "ext4", root, str(TARGET))
     (TARGET / "boot").mkdir()
-    run("mount", "-o", "umask=0077", boot, str(TARGET / "boot"))
+    run("mount", "-t", "vfat", "-o", "umask=0077", boot, str(TARGET / "boot"))
     run("nixos-install", "--root", str(TARGET), "--system", station, "--no-root-passwd", "--no-channel-copy")
     run("sync")
     run("umount", "-R", str(TARGET))
@@ -219,7 +225,7 @@ def main() -> int:
     try:
         install(disk["path"], station)
     except (subprocess.CalledProcessError, OSError) as e:
-        say(f"\n  It did not work: {e}\n  Take a photo of this screen. It asks again in a minute.  sizeup-usb: failed")
+        say(f"\n  The computer's last messages:\n{kernel_said()}\n\n  It did not work: {e}\n  Take a photo of this screen. It asks again in a minute.  sizeup-usb: failed")
         time.sleep(60)
         return 1
     say("\n  Installed. TAKE THE USB STICK OUT, then press Enter.\nsizeup-usb: installed")
