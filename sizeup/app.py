@@ -562,8 +562,9 @@ class App:
         self.gaz = gaz if gaz is not None else self._load_gazetteer()
         _mark("gazetteer")
         if self.gaz is not None:           # a town that is also a street of ours needs saying outright (dispatch.py)
-            from sizeup.dispatch import set_local_streets
+            from sizeup.dispatch import set_local_streets, set_town_streets
             streets = self.gaz.streets_by_town()
+            set_town_streets(streets)      # ... and a direction after one of them is the name's or not (dispatch.py)
             set_local_streets(n for t in ("Port Chester", "Rye Brook", "Rye") for n in streets.get(t, ()))
         self.keep_s = cfg.keep_hours * 3600
         self._lock = threading.Lock()
