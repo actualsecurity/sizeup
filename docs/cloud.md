@@ -847,6 +847,8 @@ queue):
   finishes first (about 7 min). If your run fails or you cancel it, start a new one: the runs that made way deployed
   nothing. Use Run workflow again, not Re-run: a re-run keeps the old commit (the guard stops it when something newer
   runs).
+* **When a roll fails** ("Roll the ECS service" red), the commit doesn't count as deployed, so each waiting run tries it
+  again. Pause and cancel the waiting runs until main is good.
 * **The guard reads ECS, not the run history.** Before anything is built, `pick --guard` reads what ECS runs (the
   service's PRIMARY deployment → task definition → the hub image's sha tag) and lets the deploy go on only if the
   picked commit is that one or a descendant of it, by git ancestry (GitHub's compare API). So an older commit never
