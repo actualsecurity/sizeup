@@ -95,6 +95,9 @@ def test_each_kind_of_network_trouble_is_told_apart():
     assert diagnose(all="clock")[0] == "clock"
     assert diagnose(all="name")[0] == "dns"
     assert diagnose(all="blocked")[0] == "no-internet"
+    code, words = diagnose(actualsecurity="challenge")
+    assert code == "challenge" and "Cloudflare is blocking this station" in words
+    assert diagnose(actualsecurity="challenge", nixos="blocked")[0] == "blocked"
     for _, words in (diagnose(all="certificate"), diagnose(all="blocked"), diagnose(portal=True),
                      diagnose(nixos="blocked")):
         assert len(words) <= 110
@@ -130,6 +133,26 @@ def test_the_probe_says_certificate_not_blocked(monkeypatch):
     for code, want in ((19, "certificate"), (20, "certificate"), (9, "clock"), (10, "clock")):
         monkeypatch.setattr(net.ssl, "create_default_context", lambda code=code: Context(code))
         assert net.probe("example.invalid", 443) == want
+
+
+@pytest.mark.parametrize("answer,want", [
+    (b"HTTP/1.1 403 Forbidden\r\nCF-Mitigated: challenge\r\nContent-Type: text/html\r\n\r\n<html>", True),
+    (b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n\r\ncf-mitigated: challenge\r\n", False),     # in the page's text
+    (b"HTTP/1.1 401 Unauthorized\r\n\r\n{}", False), (b"", False)])
+def test_a_bot_challenge_is_read_from_the_answers_header(answer, want):
+    class Tls:
+        sent, left = b"", answer
+
+        def sendall(self, data):
+            self.sent += data
+
+        def recv(self, n):                      # (a header cut in two)
+            part, self.left = self.left[:30], self.left[30:]
+            return part
+
+    t = Tls()
+    assert net.challenged(t) is want
+    assert t.sent.startswith(b"GET /api/station/hello HTTP/1.1\r\nHost: ") and b"Authorization" not in t.sent
 
 
 @pytest.fixture

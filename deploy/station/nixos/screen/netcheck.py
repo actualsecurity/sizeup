@@ -27,7 +27,8 @@ TRIAL = Path("/var/lib/sizeup-net/trial.json")
 CHRONY = Path("/var/lib/sizeup-net/site.sources")
 CHECK_URL = "http://connectivity-check.ubuntu.com/"      # answers 204, unless a sign-in page sits in the way
 # what a running station needs; the hub first
-HOSTS = (("sizeup.actualsecurity.org", 443), ("cache.nixos.org", 443))
+HUB = "sizeup.actualsecurity.org"
+HOSTS = ((HUB, 443), ("cache.nixos.org", 443))
 
 
 def read(path: Path) -> str:
@@ -84,13 +85,29 @@ def portal() -> bool:
         return False                                     # not reachable is not a sign-in page
 
 
+def challenged(tls) -> bool:
+    """Asked as the station asks, without its keys (whatever else is answered is fine): is it a challenge for browsers?"""
+    try:
+        tls.sendall(f"GET /api/station/hello HTTP/1.1\r\nHost: {HUB}\r\nUser-Agent: sizeup station\r\n"
+                    "Accept: application/json\r\nConnection: close\r\n\r\n".encode())
+        head = b""
+        while b"\r\n\r\n" not in head and len(head) < 32768 and (part := tls.recv(4096)):
+            head += part
+    except OSError:
+        return False
+    lines = head.split(b"\r\n\r\n")[0].lower().split(b"\r\n")
+    return any(name.strip() == b"cf-mitigated" and value.strip() == b"challenge"
+               for name, _, value in (ln.partition(b":") for ln in lines))
+
+
 def probe(host: str, port: int) -> str:
-    """ok | name | blocked | certificate | clock"""
+    """ok | name | blocked | certificate | clock | challenge (Cloudflare's bot protection answers, not the hub)"""
     try:
         with socket.create_connection((host, port), timeout=8) as s:
             if port == 443:
-                with ssl.create_default_context().wrap_socket(s, server_hostname=host):
-                    pass
+                with ssl.create_default_context().wrap_socket(s, server_hostname=host) as t:
+                    if host == HUB and challenged(t):
+                        return "challenge"
         return "ok"
     except socket.gaierror:
         return "name"
@@ -116,7 +133,9 @@ def diagnose(card_list: list[dict], portal_there, probe_one) -> tuple[str, str]:
         for host, got in results.items():
             if got == code:
                 return code, words.format(host)
-    bad = [host for host, got in results.items() if got != "ok"]
+    bad = [host for host, got in results.items() if got not in ("ok", "challenge")]
+    if not bad and "challenge" in results.values():
+        return "challenge", "Cloudflare is blocking this station (bot protection): tell the sizeup admin"
     if not bad:
         return "", ""
     if len(bad) == len(HOSTS):
@@ -212,7 +231,7 @@ def works() -> bool:
     while True:
         time.sleep(5)
         code, _ = check()
-        if code in ("", "portal", "certificate", "clock", "blocked"):
+        if code in ("", "portal", "certificate", "clock", "blocked", "challenge"):
             return True
         if time.monotonic() > end:
             return False
