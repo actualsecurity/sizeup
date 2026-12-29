@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import json
 import re
+import socket
+import ssl
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
 import pytest
 
 from sizeup import dvr as dvr_mod
+from sizeup import errwatch, hlsseg
 from sizeup.cad.api import CadApi, needs
 from sizeup.dvr import Dvr
 from tests.test_cad import make_cad
@@ -400,3 +404,146 @@ def test_scrubbing_seeks_while_dragging_from_segments_the_browser_may_keep(tmp_p
     assert "viewer.dvrStarting !== go" in body                                          # a Live tap cancels a start
     live = ml[ml.index("  function startLive(id) {"):]
     assert live.index("viewer.hls.destroy()") < live.index("new Hls(")                   # one player at a time
+
+
+# -- #1608: a source that stops answering is not the hub's error ------------------------------------------------------
+
+HOST = "cams.example.test"
+A, B, OK = "1ne01240n", "1cw00710e", "1ne01370s"
+
+
+def outage(tmp_path, pins=(A, OK)):
+    """The cameras' streams on an invented host; down[cid] = the exception its fetches raise (or an answer)."""
+    r, d, f, clock = setup(tmp_path)
+    d.mono = lambda: clock.t
+    listed = r.camera
+
+    def camera(cid):
+        c = listed(cid)
+        return c and {**c, "video": re.sub(r"//[^/]+/", f"//{HOST}/", c.get("video") or "")}
+    r.camera = camera
+    down: dict = {}
+
+    def fetch(url, timeout, limit):
+        for cid, how in down.items():
+            if url.startswith(camera(cid)["video"].rsplit("/", 1)[0] + "/"):
+                if isinstance(how, Exception):
+                    if isinstance(getattr(how, "reason", None), TimeoutError):
+                        clock.t += 6                                      # as long as the real wait
+                    raise how
+                return how
+        origin = re.match(r"https?://[^/]+", listed(OK)["video"])[0]       # (the Origin knows the fixtures' host)
+        return f(re.sub(r"https?://[^/]+", origin, url), timeout, limit)
+    r.fetch = fetch
+    d.pins = set(pins)
+    return r, d, f, clock, down
+
+
+def errors(lines):
+    return [m for m in lines if errwatch.classify(m)]
+
+
+def timed_out():
+    return URLError(TimeoutError("The read operation timed out"))
+
+
+def test_a_source_that_stops_answering_is_one_line_and_one_when_it_is_back(tmp_path):
+    r, d, f, clock, down = outage(tmp_path)
+    step(d, f, clock, 3)
+    down[A] = timed_out()
+    step(d, f, clock, 150)                                                  # ten minutes
+    lines = [m for m in d.logs if "answering" in m]
+    assert lines == [f"dvr: {A}: {HOST} stopped answering (master: no answer)"]
+    assert not errors(d.logs) and not any("no stream" in m for m in d.logs)
+    down.clear()
+    step(d, f, clock, 25)
+    back = [m for m in d.logs if "answering again" in m]
+    assert len(back) == 1 and re.fullmatch(rf"dvr: {A}: {HOST} answering again \(1\d min lost(, second try)?\)", back[0])
+    assert not errors(d.logs)
+    (lost,) = d.panel()["lost"]
+    assert lost["id"] == A and 10 <= lost["min"] <= 16
+    clock.t += 25 * 3600
+    assert d.panel()["lost"] == []
+
+
+def test_several_cameras_of_one_host_are_one_line(tmp_path):
+    r, d, f, clock, down = outage(tmp_path, pins=(A, B, OK))
+    step(d, f, clock, 3)
+    down[A] = down[B] = timed_out()
+    step(d, f, clock, 30)
+    (line,) = [m for m in d.logs if "stopped answering" in m]
+    assert line.startswith(f"dvr: {HOST} stopped answering for 2 cameras: ") and A in line and B in line
+    assert not errors(d.logs)
+
+
+@pytest.mark.parametrize("how", [
+    URLError(socket.gaierror(8, "nodename nor servname provided")), URLError(ssl.SSLError("certificate verify failed")),
+    URLError(OSError(101, "Network is unreachable")), HTTPError("u", 403, "Forbidden", None, None),
+    (200, {}, b"<html>not a playlist</html>")])
+def test_a_failure_that_may_be_ours_stays_an_error_while_others_record(tmp_path, how):
+    r, d, f, clock, down = outage(tmp_path)
+    step(d, f, clock, 3)
+    down[A], d._cams[A]["chunk"] = how, ""                                  # from its master playlist on
+    step(d, f, clock, 30)
+    assert len(errors(d.logs)) >= 3 and all(f"{A}: no stream (master from {HOST}" in m for m in errors(d.logs))
+    assert not any("answering" in m for m in d.logs)
+
+
+def test_when_no_camera_records_every_try_is_an_error(tmp_path):
+    r, d, f, clock, down = outage(tmp_path, pins=(A, B, OK))
+    step(d, f, clock, 3)
+    down.update({c: timed_out() for c in (A, B, OK)})                       # the hub's network: timeouts all round
+    step(d, f, clock, 75)
+    assert not any("answering" in m for m in d.logs)
+    assert len(errors(d.logs)) > 15
+    down.pop(A), down.pop(B), down.pop(OK)
+    step(d, f, clock, 20)
+    down.update({c: timed_out() for c in (A, B, OK)})                       # one camera alone, too
+    n = len(errors(d.logs))
+    d.pins = {A}
+    step(d, f, clock, 40)
+    assert len(errors(d.logs)) > n
+
+
+def test_an_unexpected_exception_is_still_an_error(tmp_path):
+    r, d, f, clock, down = outage(tmp_path)
+    down[A] = KeyError("x")
+    step(d, f, clock)
+    assert any(m == f"dvr: {A}: KeyError: 'x'" for m in errors(d.logs))
+
+
+def test_the_wait_is_a_minute_for_a_camera_recorded_lately_and_a_hosts_cameras_spread(tmp_path):
+    r, d, f, clock, down = outage(tmp_path, pins=(A, B, OK))
+    step(d, f, clock, 3)
+    down[A] = down[B] = timed_out()
+    waits, apart = [], []
+    for _ in range(200):
+        step(d, f, clock)
+        a, b = d._cams[A].get("retry_at"), d._cams[B].get("retry_at")
+        if a and b and d._cams[A]["fails"] > 6:
+            waits += [a - clock.t, b - clock.t]
+            apart.append(a != b)
+    assert max(waits) <= 60 and any(apart)
+    clock.t += 3600                                                         # nothing of it for an hour: 5 min
+    step(d, f, clock, 100)
+    assert d._cams[A]["retry_at"] - clock.t > 60 or d._cams[A]["fails"] == 0
+
+
+def no_video() -> bytes:
+    """A segment whose tables name a video stream that has not one packet."""
+    body = segment(gop(8))
+    vpid, _ = hlsseg._streams(body)
+    return b"".join(body[i:i + 188] for i in range(0, len(body), 188)
+                    if ((body[i + 1] & 0x1F) << 8 | body[i + 2]) != vpid)
+
+
+def test_a_restarted_streams_first_segment_without_video_is_asked_once_and_not_logged(tmp_path):
+    r, d, f, clock = setup(tmp_path)
+    f.segs["media_w9_1.ts"] = [no_video()] * 4
+    c: dict = {}
+    for _ in range(2):
+        assert d._fetch_own(CAM, c, "https://cams.example.test/a/", "media_w9_1.ts", 1) is None
+    assert sum(u.endswith("media_w9_1.ts") for u in f.urls) == 1 and d.logs == []
+    f.segs["media_w9_7.ts"] = [no_video()] * 2                              # any other one: twice, and its line
+    assert d._fetch_own(CAM, c, "https://cams.example.test/a/", "media_w9_7.ts", 7) is None
+    assert d.logs == [f"dvr: {CAM}: media_w9_7.ts not kept (no video in the segment)"]

@@ -243,6 +243,7 @@ const StationHealth = (() => {
         + `${dv.first_check_min} min, then less often up to every ${dv.check_min} min, and a real recording round once a day; back on its own when it answers`;
       const rows = [["Recording", `${dv.recording} of ${dv.max}` + (dv.stopped ? ` · ${dv.stopped}` : ""), dv.stopped ? "hl-bad" : ""]];
       for (const p of dv.parked || []) rows.push(["Parked", `${p.id} · ${p.why} since ${day(p.since)} · next check ${hm(p.next)}`, "hl-warn"]);
+      if ((dv.lost || []).length) rows.push([`Lost since ${day(dv.lost_since)}`, dv.lost.map((x) => `${x.id} ${x.min} min`).join(" · "), ""]);
       const box = dl(rows);
       box.querySelectorAll("dd.hl-warn").forEach((x, i) => {
         const p = dv.parked[i];

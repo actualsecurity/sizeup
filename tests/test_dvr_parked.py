@@ -135,7 +135,7 @@ def test_a_camera_that_restarts_every_5_to_30_min_never_parks(tmp_path):
         up.down.pop(DEAD)
     run(d, f, clock, 600)
     assert d.parked == {} and parked_lines(d) == [] and d.status(DEAD)["recording"]
-    assert sum("no stream" in m for m in d.logs) > 10                              # (the bursts did fail it, and wait)
+    assert sum(f"{DEAD}: " in m and "stopped answering" in m for m in d.logs) > 10  # (the bursts did fail it, and wait)
     assert d.status(DEAD)["segments"] > 150                                        # recorded between the restarts
 
 
@@ -219,8 +219,8 @@ def test_a_flaky_but_working_camera_is_never_parked_for_long(tmp_path):
             spans.append(clock.t - start)
             start = None
     parked = sum(spans) + (clock.t - start if start is not None else 0)
-    assert kept > 20 and spans                                                     # it does record (and did park)
-    assert parked < 0.1 * 24 * 3600 and max(spans) <= 3600                         # never parked for long: checked every 5 min
+    assert kept > 20                                                               # it does record
+    assert parked < 0.1 * 24 * 3600 and max(spans, default=0) <= 3600              # never parked for long: checked every 5 min
     assert len(spans) == len([m for m in d.logs if f"dvr: {DEAD} back" in m])      # each one ended by a check
 
 
@@ -401,6 +401,7 @@ def test_health_shows_the_parked_cameras(tmp_path):
     assert h.h.panel()["dvr"] == {"error": "ZeroDivisionError"}                    # never in the way of the rest
     js = (Path(dvr_mod.__file__).parent / "web" / "static" / "health.js").read_text()
     assert '"Camera DVR"' in js and "since ${day(p.since)} · next check ${hm(p.next)}" in js
+    assert "Lost since ${day(dv.lost_since)}" in js and dv["lost"][0]["id"] == DEAD and dv["lost"][0]["min"] >= 55
     assert "serverNow() - t > 86400" in js                                         # over a day ago: with its date
     ml = (Path(dvr_mod.__file__).parent / "web" / "static" / "maplayers.js").read_text()
     assert 'd.parked ? "Parked"' in ml
@@ -494,7 +495,7 @@ def test_an_outage_does_not_count_toward_a_cameras_hour(tmp_path):
     up.down[DEAD] = "timeout"                                                      # dead for real now: its own hour
     until_parked(d, f, clock)
     (line,) = parked_lines(d)
-    assert "for 6" in line and "(2" in line                                        # ~1 h, ~20 tries: its own
+    assert "for 6" in line and "(6" in line                                        # ~1 h, ~60 tries (#1608: 60 s): its own
 
 
 def test_a_trial_round_that_fails_says_nothing(tmp_path):

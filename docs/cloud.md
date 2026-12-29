@@ -2753,7 +2753,9 @@ CAD store's meta `dvr_pins`, so a deploy keeps them); the ones someone is watchi
 (30) after. Snapshot-only cameras (the county's) are not recorded. Eight workers record side by side, each camera
 on its own 4 s cadence (measured: 12 cameras keep up with no gaps). A camera's own session never goes through the
 live viewers' segment cache. A chunklist that fails is asked again at once with a new session; three failures in
-a row, the camera waits (15 s doubling to 5 min). A stream whose sequence starts over is carried on.
+a row, the camera waits (15 s doubling to 5 min; to 60 s for one recorded in the last hour). A source that stops
+answering while other cameras record is one line when it stops and one when it is back, not a hub error (#1608);
+Settings > Station > Health shows the minutes lost per camera. A stream whose sequence starts over is carried on.
 
 A rolling window per camera (`dvr_window_min`, 120), a cap over all (`dvr_max_gb`, 6) and 3 GB of disk always
 left free, made room for before each write: the oldest go first; when nothing more can go, recording stops and
