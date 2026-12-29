@@ -1342,11 +1342,13 @@ airband (not every key-up there is posted), for a key-up over 30 s before the la
 (its recording comes with `from_s`). It rests on the recording being named as soon as its row is written (#1514).
 
 **Counted** (`sizeup/api/v1/holdstats.py`), to see on real traffic whether a channel is held for nothing, whether or not
-the app reads the lines: once per transmission however many listen, the hub log gets at most one line per 15 minutes,
-`api v1: listen holds, ...`, per system: streams first sent and how many had a hold; how the holds ended (the best of
-the listens'; "recording named" is the line, the phone's fetch comes on top) with the median, 95 % and longest seconds
-from the later one's key-up; and recordings that came after time ran out. No radio IDs, names or refs. It counts only
-while somebody listens, and a restart starts over.
+the app reads the lines: once per transmission however many listen, the hub log gets, while somebody listens on, at most
+one line per 15 minutes, `api v1: listen holds, ...`, per system: streams first sent and how many had a hold; how the
+holds ended (the best of the listens'; "recording named" is the line, the phone's fetch comes on top) with the median,
+95 % and longest seconds from the later one's key-up; and recordings that came after time ran out. No radio IDs, names
+or refs. When nobody listens any more, what has been counted is written about 90 s later, however short the time; a
+deploy writes it as the hub drains. A restart for any other reason loses what was not yet written, and the totals start
+over.
 
 #### Cost and limits
 
