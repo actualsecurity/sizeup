@@ -4364,8 +4364,10 @@ gauge_station = "8516945"        # Kings Point (the gauge)
 
 `sizeup/attachments.py`: what is attached to an incident is kept the same way whatever its kind, in a private S3
 bucket (`SIZEUP_ATTACHMENTS_BUCKET`, sizeup-aws `14-dvr-storage.sh`: Block Public Access, SSE-S3, versioning, TLS
-only, Object Lock in governance mode for 365 days, lifecycle: expire after 365 days), under
-`attachments/<incident id>/<attachment id>/`, for a year:
+only, Object Lock in governance mode for 365 days; lifecycle, sizeup-aws `19-incident-audio-forever.sh`: only objects
+tagged `keep=1y` expire, and the hub tags none, so S3 removes nothing on its own), under
+`attachments/<incident id>/<attachment id>/`. Radio audio stays until an admin deletes it (#440); camera clips are
+listed and played for a year.
 
 - **camera**: a range of a DVR recording (at most 60 min, within what is recorded), saved by a dispatcher or admin
   (`POST /api/cad/cameras/<id>/dvr/clip {from, to, incident_id, note}`): the recorded segments concatenated as they
@@ -4376,7 +4378,20 @@ only, Object Lock in governance mode for 365 days, lifecycle: expire after 365 d
   `audio.wav`, `transmission.json` (transcript and the alternative one, talker, radio ID, rig, channel, talkgroup)
   and `manifest.json`. Once per incident and transmission (a deleted one is never copied again). A failed copy is
   tried again after 60 s doubling to an hour; S3's own trouble (network, 5xx, 403) never counts, a refusal counts
-  (5 at most); a round stops at its first failure. Kept a year whatever `audio.sqlite`'s retention.
+  (5 at most); a round stops at its first failure. However old the transmission; with no live clip left, the audio is
+  taken from another incident's copy (a merge, a later link).
+
+**How long radio audio is kept** (#440): a copy on an incident never expires (`expires_at` 0), whatever
+`audio.sqlite`'s retention, and it plays in the incident and the radio log (`/api/audio/<id>.wav`) once the live clip
+is gone. A person taking a transmission off an incident deletes nothing: the copy gets a date, a year from when it was
+saved and 30 days from the unlink at least; linked again, it is kept for good again. Links dropped by the app itself
+(a merge, re-linking, an operating channel taken off) leave the copy kept. Copies from before #440 are set the same
+way by the first sweep. **Delete audio** on the incident (platform admins, asked first;
+`POST /api/cad/incident/<id>/audio/delete`): that incident's radio copies (and those of the incidents merged into it)
+and live clips, for good, audited; a transmission another incident still has (a copy there that isn't deleted, or on it
+and not deleted there) keeps its live clip and that copy, and the answer says which; transcripts, camera clips and
+another system's audio stay.
+Another P25 system's audio is never copied and follows its own retention.
 
 Every PUT has SSE, Content-MD5 and the SHA-256 checksum. The CAD store has the record (`attachments`: kind, source,
 range, sha256 of every object, who and when, note, status) and the audit (`attachment_audit`: attach, view,
@@ -4951,7 +4966,7 @@ with the department):
 | a clip on no event | **30 days** on the hub (12 h before #414), or its channel's / talkgroup's days | `audio_keep_hours = 720` (`deploy/hub/config.hub.toml`); **Settings > Platform > Storage > Audio retention** (#414) |
 | a clip that is a record: on a CAD event (any link: unit, dispatcher, airport, manual, page), with an alarm, or with the emergency button / an emergency window's keep | **365 days**, or its channel's days if longer | `audio_keep_event_days = 365` (0..400; 0 = forever, in S3 the bucket's 400-day hard max) |
 | a clip whose transcript an admin corrected (`stt_corrections`, below) | a record like the row above, while **Keep corrected clips** is on (the default) | **Settings > App > Console > Records > Transcript corrections** |
-| a clip attached to an incident | its copy in the attachments bucket: a year ([Incident attachments](#incident-attachments-323)), whatever this says | |
+| a clip on an incident | its copy in the attachments bucket: until an admin deletes it ([Incident attachments](#incident-attachments-323)), whatever this says | |
 | dispatch audio (with the dispatch log) | forever (unchanged); unused previews as long as the clips (30 days; the task's disk copy a day) | |
 | the size cap `[cloud] audio_max_mb` (500) | the bytes **still in `audio.sqlite`** (all of them without S3): drops the oldest clips **that aren't records** only; records over it are kept and the log says so | |
 
@@ -5076,7 +5091,7 @@ the bytes in `audio.sqlite` (`SIZEUP_AUDIO_DIR=<folder>` puts them in a local fo
 * **The bucket's lifecycle**: a **hard max of 400 days** on `audio/clip/`. Settings allows at most 365 days per
   channel, and `[storage] audio_keep_event_days` at most 400 (the config refuses more); `0` (forever) is forever in
   `audio.sqlite` only: in S3 the lifecycle still ends it at 400 days, and the hub says so at start (the incident's
-  attachments are kept a year in their own bucket). Dispatch audio has none (kept with the dispatch log; its orphans
+  copy is kept until an admin deletes it, in its own bucket). Dispatch audio has none (kept with the dispatch log; its orphans
   stay: the sweep never touches them). Incomplete uploads aborted after a day. No cheaper storage class: at ~50 KB a clip,
   Standard-IA's 128 KB minimum and 30-day minimum would cost more than they save.
 * **The migration**: the rows from before #414 are the uploader's backlog, moved by the leader only, throttled as
@@ -5649,7 +5664,7 @@ account's own values). Each is run by hand, once unless noted, and is safe to ru
 | 16 | `16-adapter-password.sh` | changes an adapter credential (any time) | the same |
 | 17 | `17-adapter-rotate-key.sh` | rotates the station's access key, in two runs (any time) | the same |
 | 18 | `18-audio-storage.sh` | the audio bucket, its lifecycle, the task role's policy | [Audio in S3](#audio-in-s3-414) |
-| 19 | `19-incident-audio-forever.sh` | the attachments bucket's lifecycle by a `keep` tag, and tagging for the task role | not used by this tree yet: attachments here are kept a year |
+| 19 | `19-incident-audio-forever.sh` | the attachments bucket's lifecycle by a `keep` tag, and tagging for the task role | [Incident attachments](#incident-attachments-323): radio audio stays until an admin deletes it |
 | 20 | `20-hub-password-write.sh` | lets the hub write (never read) the adapter's password | Settings > Station > Adapter (`sizeup/cloud/adapterpass.py`, #465) |
 | 21 | `21-google-maps-key.sh` | a street-view browser key into SSM | not used by this tree yet |
 | 22 | `22-preplan-docs.sh` | changes nothing: checks the backups bucket is fit for site documents | [Pre-plan points and site documents](#pre-plan-points-and-site-documents-456-459) |

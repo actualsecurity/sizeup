@@ -343,6 +343,8 @@ GET  /api/cad/attachments/<id>            one attachment; .../index.m3u8 (a came
                                           .../<n>.ts (its segments, from S3), .../audio.wav (a radio one; audited),
                                           .../download (one .ts or .wav; audited). Anyone signed in; never public
 POST /api/cad/attachments/<id>/delete     {}  admins only: the objects deleted, the row and its audit kept
+POST /api/cad/incident/<id>/audio/delete  {}  platform admins: the incident's radio audio (saved copies and live
+                                          recordings) for good, audited; transcripts and camera clips stay
 POST /api/cad/datasources/<key>/refresh   {operator?}  Refresh now: runs in the background, the answer at once
                                           ({ok, source: the row, running}); 429 {error} when refused (refreshing already,
                                           too soon after the last, or the source is resting); admins; in the person's
@@ -588,6 +590,7 @@ DVR_PIN = re.compile(r"/api/cad/cameras/([A-Za-z0-9_.:-]{1,64})/dvr/pin")      #
 DVR_CLIP = re.compile(r"/api/cad/cameras/([A-Za-z0-9_.:-]{1,64})/dvr/clip")    # a camera clip on an event (#323)
 ATTACHMENT = re.compile(r"/api/cad/attachments/([0-9a-f]{16})(?:/(index\.m3u8|(\d{1,6})\.ts|audio\.wav|download|delete))?")
 STT_CORRECTION = re.compile(r"/api/cad/stt/correction/([A-Za-z0-9_.:-]{1,120})")     # a hand-corrected transcript
+INCIDENT_AUDIO_DELETE = re.compile(r"/api/cad/incident/(\d{1,9})/audio/delete")
 INCIDENT_ATTACHMENTS = re.compile(r"/api/cad/incident/(\d{1,9})/(attachments|attachments/audit|export\.zip)")
 DS_READERS = ("platform_admin", "app_admin", "dispatcher")      # who may see Settings > Data sources (#186)
 # The GETs only an admin may read (with a verified sign-in, like WRITES): path -> why, in the 403. The rest of the
@@ -676,6 +679,7 @@ WRITES = (
     (DVR_PIN, "dispatch"),                                                  # keep recording a camera (#277)
     (DVR_CLIP, "dispatch"),                                                 # save a camera clip on an event (#323)
     (ATTACHMENT, "platform"),                                               # delete an event's attachment (#323): evidence
+    (INCIDENT_AUDIO_DELETE, "platform"),                                    # delete an incident's radio audio (#440): evidence
     (re.compile(r"/api/(?:talkgroup|talkgroup-group)"), "body"),            # Main (app); record / tier / transcribe / alerts (platform)
     (re.compile(r"/api/mode"), "platform"),                                 # the station's radio mode (server.py)
     (re.compile(r"/api/retranscribe"), "platform"),                         # STT spend
@@ -1034,6 +1038,8 @@ DOES = (
     (ATTACHMENT, lambda m, b, o, c: (f"Deleted the {(o.get('attachment') or {}).get('kind', '')} attachment {m.group(1)} from "
                                      f"{_number(c, (o.get('attachment') or {}).get('incident_id')) or 'an event'}",
                                      _number(c, (o.get("attachment") or {}).get("incident_id")))),
+    (INCIDENT_AUDIO_DELETE, lambda m, b, o, c: (f"Deleted the radio audio of {_number(c, m.group(1)) or 'an event'}",
+                                                _number(c, m.group(1)))),
     (DATASOURCE, lambda m, b, o, c: (f"Refreshed data source: {_clip((o.get('source') or {}).get('name') or unquote(m.group(1)), 60)}", "")),
     (re.compile(r"/api/cad/perf/profile"), lambda m, b, o, c: (f"Profiled the hub's CPU ({_clip(b.get('seconds'), 6)} s)", "")),
     (re.compile(r"/api/cad/perf/mem"), lambda m, b, o, c: (f"Hub memory tracing: {_clip(b.get('do'), 8)}", "")),
@@ -2136,6 +2142,9 @@ class CadApi:
         if m := DVR_CLIP.fullmatch(path):
             return {"ok": True, "attachment": self._attach_call(lambda a: a.save_camera(m.group(1), body,
                                                                                          str(body.get("operator") or "")))}
+        if m := INCIDENT_AUDIO_DELETE.fullmatch(path):
+            return {"ok": True, **self._attach_call(
+                lambda a: a.delete_audio(int(m.group(1)), str(body.get("operator") or "")))}
         if (m := ATTACHMENT.fullmatch(path)) and m.group(2) == "delete":
             return {"ok": True, "attachment": self._attach_call(lambda a: a.delete(m.group(1), str(body.get("operator") or "")))}
         return None
