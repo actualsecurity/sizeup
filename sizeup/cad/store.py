@@ -1849,11 +1849,13 @@ class Store:
                         acft_eta: int | None = None, acft_runway: str = "", acft_souls: int | None = None,
                         acft_level: int | None = None, acft_fuel: str = "", acft_cargo: str = "", geo_alts: str = "",
                         place: str = "", place_address: str = "", address_raw: str = "",
-                        location_qualifier: str = "", unit: str = "", address_alert: str = "") -> int:
+                        location_qualifier: str = "", unit: str = "", address_alert: str = "",
+                        heard_at: float | None = None) -> int:
         """ACCEPT EVENT: entered by a person, numbered at once, PENDING until units go (or, a
         non-emergency one, listed under NON-EMERGENCY EVENTS until closed). One from a 60 Control
         page waits as queued, with no number, until someone accepts it. emergency None = from the
-        type (cad_lists.json event_class)."""
+        type (cad_lists.json event_class). heard_at: a page that got here late is dated when it was heard (#1594); its
+        "created" line keeps when the card was made."""
         if source not in SOURCES:
             raise CadError(f"source: one of {', '.join(SOURCES)}")
         if status not in ("queued", "pending"):
@@ -1879,8 +1881,8 @@ class Store:
                 "?, ?, ?)",
                 (number, type, subtype, type_note, int(bool(emergency)), received_via, until_at, priority, address,
                  cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, source_ref,
-                 status, now, now if number else None, acft_type, acft_nature, acft_eta, acft_runway, acft_souls,
-                 acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
+                 status, now if heard_at is None else heard_at, now if number else None, acft_type, acft_nature, acft_eta,
+                 acft_runway, acft_souls, acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
                  location_qualifier, unit, address_alert))
             iid = cur.lastrowid
             worse_mod.first_alert(db, iid, type, subtype, remarks, now)

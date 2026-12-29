@@ -56,7 +56,8 @@ from sizeup.cad.feed import Feed
 from sizeup.cad.newids import NewIds
 from sizeup.cad.oos import OosNotices
 from sizeup.cad.statushints import StatusHints
-from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, proper_case, same_place, two_streets
+from sizeup.cad.sources import (MATCH_WINDOW_S, PAGING, PAGING_RANK, Sources, _dur, _hm, match_address, proper_case,
+                                same_place, two_streets)
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
@@ -98,6 +99,9 @@ VOICE_BUSY = "Voice not rendered — too many dispatches waiting for theirs: tex
 VOICE_STOPPING = "Voice not rendered — the hub was stopping: text only"
 VOICE_LATE = "Voice too late: text only"
 VOICE_SLOW = "Voice too slow: text only"
+# a page heard longer before it got here than PAGE_LATE_S (a station cut off, its backlog) is no new dispatch: as a
+# county call first seen late. Longer than PAGE_LATE_MAX_S: no outage, a wrong clock, so it is taken as new
+PAGE_LATE_S, PAGE_LATE_MAX_S = MATCH_WINDOW_S, 7 * 86400.0
 VOICE_STALE_S = 45.0     # a voice not started this long after its dispatch is not rendered (it would play stale)
 VOICE_BUDGET_S = 25.0    # one render, at most: Polly's retries plus the station's 20 s can't hold the queue longer
 MAX_UNITS = 30
@@ -411,6 +415,8 @@ class Cad:
         # the hub's: the station's last status (None: none yet) and its clock's distance from ours (#1394)
         self.station_report: Callable[[], dict | None] | None = None
         self.station_skew: Callable[[], float] | None = None
+        # ... and whether that is measured yet (the hub: not before the station's first post). None: one machine, one clock
+        self.station_clock_known: Callable[[], bool] | None = None
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -3343,6 +3349,7 @@ class Cad:
             # for it, else makes its own at once (never held), noted "possibly the same as" a near one it may not join.
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
                     "towns": list(towns), "lines": lines}
+            late = self._page_late(inc)
             how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):   # a finished call: its line and clip only
@@ -3356,7 +3363,7 @@ class Cad:
                 except Exception as e:  # noqa: BLE001 - the monitor goes on
                     self.log(f"CAD: Alert 1 page: {errkind(e)}")
                 return None
-            iid = self._create_from_page(data)
+            iid = self._create_from_page(data, late)
             # another address than a recent card's (closed too), not clearly another call (IncidentStore.on_page): noted on both
             near = self.page_card(inc.near, []) if getattr(inc, "near", "") else None
             if near and near["status"] in ("queued", "pending", "active", "closed") and all(x["id"] != near["id"] for x in got):
@@ -3568,7 +3575,8 @@ class Cad:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
                 if urgent:
-                    self.store.page_emergency(db, iid, card.get("type") or "", card.get("subtype") or "", self.clock())
+                    self.store.page_emergency(db, iid, card.get("type") or "", card.get("subtype") or "",
+                                              card["created_at"] if self._card_late(card) else self.clock())   # (old: no sound)
         cross = (card.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):
@@ -3630,7 +3638,8 @@ class Cad:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
                 if urgent:
-                    self.store.page_emergency(db, iid, f.get("type") or "", f.get("subtype") or "", self.clock())
+                    self.store.page_emergency(db, iid, f.get("type") or "", f.get("subtype") or "",
+                                              self._page_late(inc) or self.clock())             # (old: no sound)
         cross = (f.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):          # a person's location: theirs, cross too
@@ -3706,14 +3715,40 @@ class Cad:
                         "confidence": m["confidence"], "confirmed": True}, address
         return ({} if not theirs["agrees"] else geo), address
 
-    def _create_from_page(self, data: dict) -> int:
-        """A page's queued event (from_monitor's fields)."""
+    def _page_late(self, inc) -> float | None:
+        """When a page was heard, on this machine's clock, if that is over PAGE_LATE_S ago (#1594: the backlog of a
+        station that was cut off); else None: it alerts as any page. Also None whenever the time can't be trusted (the
+        station's clock not compared yet, or a time no outage explains): two alerts are better than none."""
+        try:
+            if self.station_clock_known is not None and not self.station_clock_known():
+                return None
+            skew = float(self.station_skew() or 0.0) if self.station_skew is not None else 0.0
+            heard = float(max(inc.page_starts or [inc.opened])) + skew       # (its newest page)
+            return heard if PAGE_LATE_S < self.clock() - heard <= PAGE_LATE_MAX_S else None
+        except Exception as e:  # noqa: BLE001 - never a reason to keep an alert back
+            self.log(f"CAD: a page's age: {errkind(e)}")
+            return None
+
+    def _card_late(self, card: dict) -> bool:
+        """Was this page's card made late (_page_late)? Its "created" line is when it was made, created_at when heard."""
+        made = self.store.one("SELECT MIN(at) AS at FROM events WHERE incident_id = ? AND kind = 'created'", (card["id"],))
+        return bool(made and made["at"]) and made["at"] - card["created_at"] > PAGE_LATE_S
+
+    def _create_from_page(self, data: dict, late: float | None = None) -> int:
+        """A page's queued event (from_monitor's fields). late: when it was heard, if that is long ago (_page_late): the
+        card is dated then, so its alert is past its time, and it says so."""
         f, ref = data["f"], data["ref"]
         old = self.store.by_source_ref(ref)
         if old is not None:
             return old["id"]
         via = "60 CONTROL" if "60 CONTROL" in self.lists.received_codes else ""
-        iid = self.store.create_incident(**f, received_via=via, source="60 Control page", source_ref=ref, status="queued")
+        iid = self.store.create_incident(**f, received_via=via, source="60 Control page", source_ref=ref, status="queued",
+                                         heard_at=late)
+        if late is not None:
+            now = self.clock()
+            with self.store.tx() as db:
+                self.store._event(db, iid, "tones", f"60 Control page heard {_hm(late)}, first seen {_dur(now - late)} later: "
+                                  "no phone alert", "Paging", at=now)
         self.log(f"CAD: from 60 Control: event {iid} queued ({'a location' if f['address'] else 'no location'})")   # (never its
         # type or address: logs go to CloudWatch, and an EMS type is a medical detail)
         self.comms.link_pages(iid, data.get("pages") or [])   # its page plays from the event (#64)

@@ -2370,6 +2370,9 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   is acceptable; a delay is not. A feed's new event does the same unless it attaches. An event already closed (or in
   service) when first seen is recorded and never makes an incident. One first seen more than 20 min after its dispatch
   but still open (an outage, a first run) makes its incident, noted "first seen N after its dispatch".
+  A 60 Control page heard more than 20 min before it got here (a station cut off, its backlog, #1594) makes its card the
+  same way: dated when it was heard, noted "first seen N later", no phone alert. Measured on the hub's clock; it alerts as
+  any page when the station's clock isn't compared yet, or the time is over 7 days off.
 - **Health:** a feed reports `ok`, `backing_off`, `failing` or `stale`, and a feed with no report for 3 min counts as
   stale (by the hub's clock). Paging is healthy while the station is connected. The first healthy tier is the acting primary. The console
   pill shows it (`County feed · backing off · Paging primary`), and so does Settings > Station > Health. Hysteresis: a feed shown

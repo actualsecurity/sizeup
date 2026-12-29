@@ -5218,7 +5218,9 @@ class Sources:
         be shown inside it. One that could be two calls now is decided: full, for good."""
         with self._lock:
             for p in self.store.q("SELECT * FROM incidents WHERE status = 'queued' AND source = ? AND id != ? AND "
-                                  "created_at >= ?", (PAGE_SOURCE, iid, self.clock() - pagenest.ARRIVE_S)):
+                                  "(created_at >= ? OR EXISTS (SELECT 1 FROM events e WHERE e.incident_id = incidents.id "
+                                  "AND e.kind = 'created' AND e.at >= ?))",         # (a late page's is dated when heard)
+                                  (PAGE_SOURCE, iid, self.clock() - pagenest.ARRIVE_S, self.clock() - pagenest.ARRIVE_S)):
                 if self._full(p["id"]) or self._has_feed(p["id"]) or self._touched_page(p["id"], p["source_ref"]) or \
                         self.store.one("SELECT 1 AS x FROM page_merges WHERE card_id = ? AND nested = 1", (p["id"],)):
                     continue
