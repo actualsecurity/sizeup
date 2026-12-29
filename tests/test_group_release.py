@@ -727,16 +727,37 @@ def test_the_unit_ordered_on_stays(rig, words):
     assert on_call(rig, iid) == ["E58", "E61"]
 
 
-@pytest.mark.parametrize("words,stays", [("Rescue 40, continue in.", "R40"), ("61 continue in.", "E61"),
-                                         ("Hold Engine 60.", "E60"), ("Have the rescue continue in.", "R40")])
+@pytest.mark.parametrize("words,stays", [("Rescue 40, continue in.", "R40"), ("Engine 61, continue in.", "E61"),
+                                         ("Have Engine 61 continue in.", "E61"), ("Hold Engine 60.", "E60"),
+                                         ("Engine 60 hold, you're needed.", "E60")])
 def test_ordered_on_just_after_goes_back(rig, words, stays):
     iid = call(rig)
     back(rig, 200)
     assert on_call(rig, iid) == ["E58"]
     ctl(rig, 3, 230, words)
     assert on_call(rig, iid) == sorted(["E58", stays])
-    back(rig, 300, n=4)
-    assert stays in on_call(rig, iid)
+    back(rig, 300, n=4)                                    # no person's word: a later release takes it off again
+    assert on_call(rig, iid) == ["E58"]
+
+
+@pytest.mark.parametrize("who,words", [
+    ("", "Engine 5 proceed to Invented Road."), ("9905", "Engine 5 continuing in."),
+    ("9903", "Rescue 3 to 60 Control, we are remaining on location."), ("", "60 Control to Greenwich Engine 2, continue in."),
+    ("", "60 Control to Greenwich Engine 61, continue in."), ("", "Engine 61 proceed to Invented Road."),
+    ("E61", "Engine 61 proceeding back in service."), ("E61", "Engine 61 continuing back in service."),
+    ("R40", "Copy, we only need a minute, returning."), ("", "Engine 61, continue in service."),
+    ("", "Copy, all units continuing to headquarters."), ("", "All units continue to quarters."),
+    ("", "Returning units continue available."), ("", "Harrison units continue in."),
+    ("", "Have the rescue continue in."), ("", "61 continue in."), ("E58", "Engine 61, continue in."),
+])
+def test_what_puts_nobody_back(rig, who, words):
+    iid = call(rig)
+    back(rig, 200)
+    if who:
+        line(rig, 3, 230, words, rig_=who)
+    else:
+        ctl(rig, 3, 230, words)
+    assert on_call(rig, iid) == ["E58"]
 
 
 def test_ordered_on_just_after_leaves_the_question(rig):

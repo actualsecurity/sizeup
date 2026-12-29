@@ -22,7 +22,8 @@ service". Our units still on their way come off that call. A unit wrongly taken 
              nothing. Two calls: asked on each
     keeps    every line on the channel from CONFIRM_S before the words until it acts: an order to continue, proceed
              or come in (orders()) keeps the unit it names; one for anything else ("the rescue", "the aerial") is asked.
-             One heard after it, within CONFIRM_S, puts that unit back
+             From 60 Control, within CONFIRM_S after it, a continue order or a hold for a unit it took off, named
+             cleanly, puts that unit back
     takes    units of ours dispatched or responding, assumed ones too; never one on location or staging, the speaker,
              any unit named in the words or around them (by number where somebody holds, stays or is the "only" one),
              any of a kind named, one a person moved since or just before, one put back after such a release, one that
@@ -34,8 +35,10 @@ service". Our units still on their way come off that call. A unit wrongly taken 
              to be meant, or a line just before keeps or needs someone and names nobody. One open question per call
     back on  within BACK_S of it, a unit that says responding or on location (not to quarters) goes back on; so does the
              speaker, when its own words are read after 60 Control's; so does every one, when 60 Control takes the words
-             back within CONFIRM_S (a bare "correction, disregard", or "all units continue in" whatever else is said,
-             unless to another command or with a unit that isn't ours), and a later release may take those off again.
+             back within CONFIRM_S (a bare "correction, disregard", or "all units continue in" / "responding" / "to the
+             scene"), and a later release may take those off again, as it may the ones put back by an order or a hold.
+             Neither, from a sentence that also says service, quarters, available, returning or clear, or names another
+             command, department or town
              From a card folded into another since, it goes on the card that was kept
 
 Only in 60 Control mode, on a tracked call: each unit its own step with its undo, as every other release
@@ -137,12 +140,20 @@ _GO_ON = (r"(?:(?:all|other|remaining|the)\s+)*units\s+(?:are\s+)?(?:to\s+)?(?:c
 _RETRACT = rf"(?:disregard(?:\s+(?:that|my))?(?:\s+last)?|correction|cancel\s+that|{_GO_ON})"
 _BARE = re.compile(rf"{_UNFILL}*+(?:{_RETRACT}(?![\w'])[\s-]*)?{_UNFILL}*+", re.I)
 _ABOUT_IT = _words_re(rf"disregard|correction|cancel\s+that|{_GO_ON}")
-# "units continue ...": the release taken back, whatever else is said (not "continue to go back", "continue in service")
-_ALL_ON = _words_re(r"units[\s,]+(?:(?:are|can|may|will|should)\s+)?(?:to\s+)?continu(?:e|ing)(?![\w'])"
-                    r"(?!\s+(?:back|in\s+service|(?:to\s+)?(?:go|return|head|be|clear)(?![\w'])))")
+# 60 Control's "all units continue in": the release taken back (the units the subject, nothing else in the clause)
+_ALL_ON = re.compile(r"(?:^|[.;!,:])\s*(?:(?:okay|ok|copy|and|also|(?:(?:60|sixty)\s+)?control|sixty)[\s-]+)*"
+                     r"(?:(?:all|the|other|remaining)\s+)*units[\s,]+(?:(?:are|can|may|will|should)\s+)?(?:to\s+)?continu(?:e|ing)"
+                     r"(?:\s+(?:in|responding|(?:in\s+)?(?:in)?to\s+the\s+scene))?(?=\s*(?:$|[.;!,:]))", re.I)
+# a sentence that says one of these keeps and takes back nothing
+_GOING = _words_re(r"service|(?:head)?quarters|hq|available|return\w*|clear\w*")
 # an order to come on (not "continue to ventilate", "continue overhauling")
 _ORDER = _words_re(r"continu(?:e|es|ed|ing)(?!\s+(?:to\s+(?!the\s+scene|respond|come)\w|(?!responding|coming)\w+ing(?![\w'])))|"
                    r"proceed(?:s|ing)?|come\s+in|keep\s+coming|(?:in)?to\s+the\s+scene")
+# a continue order or a hold, for the units named right before it (or "hold @")
+_GROUP = r"(?:@(?:[\s,]|&|and(?![\w']))*+)+"
+_KEEP_ON = re.compile(rf"{_GROUP}(?:(?:received|copy|to|can|may|is|are|should|will|just|please|now|also|you|have)(?![\w'])[\s,]*)*"
+                      rf"(?:(?:{_ORDER.pattern})|(?:hold|stay|remain)\w*)(?!\s+to(?![\w'])(?!\s+the\s+scene))|"
+                      rf"(?<![\w'])(?:hold|keep)\w*\s+{_GROUP}", re.I)
 # whom an order is for: our units and bare numbers right before it
 _FOR = re.compile(r"(?:(?<![\w:])(?:@|\d{1,3})(?![\w:])(?:\s*(?:,|and|&))?\s*)+"
                   r"(?:(?:[\s,:-]|(?:to|can|may|is|are|should|will|just|please|now|also)(?![\w']))*+)$", re.I)
@@ -163,11 +174,14 @@ def _masked(text: str, named) -> str:
     return "".join([*out, text[last:]])
 
 
-def taken_back(text: str, phrases) -> bool:
-    """Words about the release itself: "units continue", unless a unit that isn't ours is named; or nothing but a
-    correction. A "correction" or "disregard" to somebody, or with anything else of its own, is about something else."""
-    if _ALL_ON.search(text):
-        return not _KIND_NUMBER.search(_masked(text, phrases.named(text)))
+def taken_back(text: str, phrases, foreign=None) -> bool:
+    """Words about the release itself: "all units continue in", or nothing but a correction. A "correction" or
+    "disregard" to somebody, or with anything else of its own, is about something else. foreign(sentence): it names
+    another town."""
+    for sentence in _SENTENCE.split(" ".join(str(text or "").split())):
+        if _ALL_ON.search(sentence) and not _GOING.search(sentence) and not (foreign and foreign(sentence)) \
+                and not _KIND_NUMBER.search(_masked(sentence, phrases.named(sentence))):
+            return True
     return bool(_ABOUT_IT.search(text)) and all(_BARE.fullmatch(c) for c in _clauses(text))
 
 
@@ -178,8 +192,8 @@ def _digits(text: str) -> str:
                        else str({**_TEENS, **_ONES}[m[3].lower()]), text)
 
 
-def orders(text: str, phrases, stays: bool = False) -> tuple[set[str], set[str], set[str], bool]:
-    """The sentences ordering a unit to come on (stays: or to hold or stay): (our units named in them, the bare
+def orders(text: str, phrases) -> tuple[set[str], set[str], set[str], bool]:
+    """The sentences ordering a unit to come on: (our units named in them, the bare
     numbers there, the kinds said but in a unit's name, whether one is for somebody we can't tell)."""
     codes: set[str] = set()
     numbers: set[str] = set()
@@ -189,7 +203,7 @@ def orders(text: str, phrases, stays: bool = False) -> tuple[set[str], set[str],
         named = phrases.named(sentence)
         masked = _digits(_masked(sentence, named))
         found = list(_ORDER.finditer(masked))
-        if not found and not (stays and _STAYS.search(_ALARM.sub(" ", sentence))):
+        if not found:
             continue
         codes |= {c for _, _, c in named}
         numbers |= set(re.findall(r"(?<![\w:])\d{1,3}(?![\w:])", masked))
@@ -381,7 +395,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         outcomes = {outcome, *(self._read(r)[0] for r in units)}
         if "no" in outcomes:
             return                                       # the stricter of 60 Control's line and the unit's
-        if any(r["dispatcher"] and taken_back(self._text(r), P)
+        if any(r["dispatcher"] and taken_back(self._text(r), P, self._foreign)
                for r in self._around(t, t["start"], t["start"] + CONFIRM_S)):
             return                                       # taken back before this was read
         keep = {who for r in units if (who := self._speaker(r))}
@@ -430,18 +444,18 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
 
     def _took_back(self, t: dict) -> bool:
         """60 Control's line was about an earlier release of these words, not about what is said after it."""
-        return bool(t["dispatcher"]) and taken_back(self._text(t), self.cad.hints.phrases) and self.store.one(
+        return bool(t["dispatcher"]) and taken_back(self._text(t), self.cad.hints.phrases, self._foreign) and self.store.one(
             "SELECT 1 AS x FROM auto_group WHERE at >= ? AND at < ?", (t["start"] - CONFIRM_S, t["start"])) is not None
 
     def _taken_back(self, t: dict) -> None:
         """60 Control takes its words back: what they took off goes back on, their question goes."""
         text = self._text(t)
-        if not taken_back(text, self.cad.hints.phrases):
+        if not taken_back(text, self.cad.hints.phrases, self._foreign):
             return
         col = "talkgroup" if t["talkgroup"] is not None else "channel"
         for g in self.store.q(f"SELECT DISTINCT g.ref, g.incident_id FROM auto_group g JOIN radio_traffic r ON 'group:' || r.id = g.ref "
                               f"WHERE r.{col} = ? AND g.at < ? AND g.at >= ?", (t[col], t["start"], t["start"] - CONFIRM_S)):
-            if self._elsewhere(g["incident_id"], [t]):
+            if self._elsewhere(g["incident_id"], [text]):
                 continue                                 # to another command: its units
             for s in self.store.q("SELECT * FROM auto_steps WHERE ref = ? AND undone_at IS NULL ORDER BY id", (g["ref"],)):
                 if s["kind"] == "status":
@@ -452,23 +466,32 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                                    (self.clock(), TAKEN, s["id"]))
 
     def _kept_after(self, t: dict) -> None:
-        """A unit ordered on, or to hold, just after (or just before, read late) words that took it off: back on."""
-        codes, numbers, kinds, _ = orders(self._text(t), self.cad.hints.phrases, stays=True)
-        if not (codes or numbers or kinds) or _HOME.search(self._text(t)):
+        """60 Control's continue order or hold for a unit that words just before (or just after, read late) took off,
+        named cleanly: back on."""
+        if not t["dispatcher"]:
             return
         col = "talkgroup" if t["talkgroup"] is not None else "channel"
         for g in self.store.q(f"SELECT g.incident_id, g.ref, g.keep FROM auto_group g JOIN radio_traffic r ON 'group:' || "
                               f"r.id = g.ref WHERE r.{col} = ? AND r.id != ? AND g.at >= ? AND g.at <= ?",
                               (t[col], t["id"], t["start"] - CONFIRM_S, t["start"] + CONFIRM_S)):
-            also = codes | {f"kind:{k}" for k in kinds} | {f"#{n}" for n in numbers}
+            codes: set[str] = set()
+            for sentence in _SENTENCE.split(" ".join(self._text(t).split())):
+                if _GOING.search(sentence) or self._foreign(sentence) or self._elsewhere(g["incident_id"], [sentence]):
+                    continue
+                named = self.cad.hints.phrases.named(sentence)
+                masked = _masked(sentence, named)
+                for m in _KEEP_ON.finditer(masked):
+                    first = masked[:m.start()].count("@")
+                    codes |= {c for _, _, c in named[first:first + m[0].count("@")]}
+            if not codes:
+                continue
             with self.store.tx() as db:                  # an open question leaves them out too
                 db.execute("UPDATE auto_group SET keep = ? WHERE incident_id = ? AND ref = ?",
-                           (json.dumps(sorted(also | set(json.loads(g["keep"])))), g["incident_id"], g["ref"]))
-            for x in self.store.q("SELECT s.*, u.kind AS unit_kind FROM auto_steps s JOIN units u ON u.id = s.unit_id "
-                                  "WHERE s.ref = ? AND s.incident_id = ? AND s.kind = 'status' AND s.undone_at IS NULL",
-                                  (g["ref"], g["incident_id"])):
-                if x["unit"] in codes or re.sub(r"\D", "", x["unit"]) in numbers or x["unit_kind"] in kinds:
-                    self._put_back(x)
+                           (json.dumps(sorted(codes | set(json.loads(g["keep"])))), g["incident_id"], g["ref"]))
+            for x in self.store.q("SELECT * FROM auto_steps WHERE ref = ? AND incident_id = ? AND kind = 'status' AND "
+                                  "undone_at IS NULL", (g["ref"], g["incident_id"])):
+                if x["unit"] in codes:
+                    self._put_back(x, TAKEN)
 
     def _put_back(self, s: dict, operator: str = "Radio · auto") -> bool:
         """One released unit back on its call, as a person's undo would, but left to the automation."""
@@ -503,7 +526,15 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             "b.id AND k.incident_id = l.incident_id AND k.why IN ('unit', 'dispatcher') WHERE a.id = l.traffic_id))",
             (tid, *whys))}
 
-    def _elsewhere(self, iid: int, lines: list[dict]) -> bool:
+    def _foreign(self, text: str) -> bool:
+        """Another town named (its department's units, then)."""
+        L = self.store.lists
+        towns = {*(a for a, town in L.geo_town_aliases.items() if town.lower() not in _TOWNS),
+                 *(town.lower() for town in L.geo_town_order)} - set(_TOWNS)
+        text = re.sub("|".join(_TOWNS), " ", text.lower())
+        return any(re.search(rf"(?<![\w']){re.escape(a)}(?![\w'])", text) for a in towns)
+
+    def _elsewhere(self, iid: int, texts: list[str]) -> bool:
         """A command or a department named that isn't this call's."""
         inc = self.store.incident(iid)
         ours = [inc.get(k) for k in ("address", "address_raw", "place", "place_address", "cross_street")]
@@ -511,8 +542,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                                                        "ON o.id = a.outside_id WHERE a.incident_id = ? AND a.removed_at "
                                                        "IS NULL", (iid,))]
         known = set(re.findall(r"[a-z]+", " ".join(str(x or "") for x in [*ours, *_TOWNS]).lower()))
-        for r in lines:
-            text = self._text(r)
+        for text in texts:
             for two in _COMMAND.findall(_masked(text, self.cad.hints.phrases.named(text))):
                 words = two.lower().split()
                 if words[-1] not in _NO_NAME and not words[-1].isdigit() and not known & (set(words) - _NO_NAME):
@@ -629,7 +659,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             if not r["dispatcher"] and rigs and who not in here and not {_key(x) for x in rigs} & theirs:
                 continue
             text = self._text(r)
-            if _ALL_ON.search(text) and self._elsewhere(iid, [r]):
+            if _ORDER.search(text) and self._elsewhere(iid, [text]):
                 continue
             codes, numbers, kinds, unknown = orders(text, self.cad.hints.phrases)
             mine = {re.sub(r"\D", "", c): c for c in here}
@@ -643,7 +673,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
         ref = f"{REF}{t['id']}"
         for iid in calls:
             if not self.auto.tracked(iid) or self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND "
-                                                            "ref = ?", (iid, ref)) or self._elsewhere(iid, [t, *units]):
+                                                            "ref = ?", (iid, ref)) or self._elsewhere(iid, [self._text(r) for r in [t, *units]]):
                 continue
             more, unsure = self._ordered(iid, [t, *lines])
             stay = keep | more
