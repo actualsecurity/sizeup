@@ -346,6 +346,17 @@ def test_only_the_chosen_disk_is_written(monkeypatch, tmp_path, path, boot, root
     assert ran[-3][:5] == ("nixos-install", "--root", str(tmp_path / "mnt"), "--system", "/nix/store/invented")
 
 
+def test_every_program_the_stick_calls_is_on_it():
+    """(A service's path on NixOS holds what is named, and nothing else but the five of systemd's default.)"""
+    where = {"udevadm": "systemd", "systemctl": "systemd", "sgdisk": "gptfdisk", "mkfs.vfat": "dosfstools", "mkfs.ext4": "e2fsprogs",
+             "nixos-install": "nixos-install", "sync": "coreutils",
+             **dict.fromkeys(("lsblk", "wipefs", "blockdev", "mount", "umount", "dmesg"), "util-linux")}
+    called = set(re.findall(r'\brun\(\[?"([^"]+)"', (NIXOS / "stick" / "install.py").read_text()))
+    assert called and not called - set(where), called - set(where)
+    path = re.search(r"path = \[(.*?)\];", (NIXOS / "stick" / "stick.nix").read_text(), re.S)[1].replace("pkgs.", "").split()
+    assert {where[c] for c in called} - set(path) <= {"coreutils"}
+
+
 def test_the_labels_are_the_ones_the_system_looks_for():
     machine, install = (NIXOS / "machine.nix").read_text(), (NIXOS / "stick" / "install.py").read_text()
     for label in ("SIZEUPBOOT", "sizeup"):

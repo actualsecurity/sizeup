@@ -168,7 +168,7 @@ def install(disk: str, station: str) -> None:
     run("wipefs", "--all", "--force", disk)
     run("sgdisk", "--zap-all", disk)
     run("sgdisk", "-n1:1M:+1G", "-t1:ef00", "-c1:sizeup-boot", "-n2:0:0", "-t2:8300", "-c2:sizeup", disk)
-    subprocess.run(["partprobe", disk], check=False, capture_output=True)
+    subprocess.run(["blockdev", "--rereadpt", disk], check=False, capture_output=True)
     run("udevadm", "settle", "--timeout=60")
     run("mkfs.vfat", "-F", "32", "-n", "SIZEUPBOOT", boot)
     run("mkfs.ext4", "-q", "-F", "-L", "sizeup", root)

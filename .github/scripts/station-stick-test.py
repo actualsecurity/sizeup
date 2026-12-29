@@ -294,7 +294,11 @@ def install(a: argparse.Namespace, disks: list[tuple[Path, str]]) -> None:
             m.type("erase\n")
         m.wait_serial("sizeup-usb: chosen /dev/", 60)
         began = time.monotonic()
-        m.wait_serial("sizeup-usb: installed", 1500)
+        text = m.wait_serial("sizeup-usb: (installed|failed)", 1500)
+        if "sizeup-usb: failed" in text:
+            m.shot("failed")
+            print(text[-4000:])
+            raise SystemExit("the install failed")
         log(f"installed in {time.monotonic() - began:.0f} s")
         m.shot("installed")
         assert refused(SSH_FWD), "something answers on port 22 while installing"
@@ -325,7 +329,7 @@ def assert_system(m: Machine) -> None:
         m.run(f"! systemctl start {t}.target")
     m.run("! systemctl cat sshd.service && ! command -v sshd")
     m.run("test \"$(cat /sys/module/usbcore/parameters/usbfs_memory_mb)\" = 0")
-    m.run("lsmod | grep -q dvb_usb_rtl28xxu && exit 1; true")
+    m.run("! lsmod | grep -q dvb_usb_rtl28xxu")
 
 
 def assert_ports(m: Machine) -> None:
