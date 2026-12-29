@@ -190,10 +190,10 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
                (alert_incident) when nothing else matches, the same rules after that (a feed's fields win, 60 Control
                mode tracks it); never one naming another aircraft (a type or a tail both said: other_aircraft, #380)
     incoming   pre-alerts never make an incident: a "possible incoming" notice for INCOMING_S, when it is worth one
-               (#1624): on the 60 Control feed's talkgroups, 60 Control calling the department or a headquarters of ours
-               (never a unit) to open an exchange, or announcing a page to us, while no call of ours is pending or active
-               and never a release; on a paging channel, an announced page ("incoming additional alarm", "stand by for a
-               page"). Kept KEEP_EVENTS_S for the Intel page (sizeup/intel/prerows.py)
+               (#1624): an announced page naming us ("incoming additional alarm", "stand by for a page"), whoever says it
+               and whenever; else, on the 60 Control feed's talkgroups, 60 Control calling the department or a
+               headquarters of ours (never a unit) to open an exchange, never a release, and only while no call of ours
+               opened in the last CALL_OPEN_S is pending or active (notices aren't calls). Kept KEEP_EVENTS_S for the Intel page (sizeup/intel/prerows.py)
                (the phone pre-alert has its own list)
 """
 
@@ -388,7 +388,8 @@ INCOMING = re.compile(r"\b(?:incoming|stand\s*-?\s*by\s+for|standby\s+for)\b[^.?
                       r"\b(?:about|going)\s+to\s+(?:be\s+)?(?:page|paged|tone|toned)\b", re.I)
 
 
-# units sent back to service: never a possible incoming
+CALL_OPEN_S = 6 * 3600.0           # a call opened longer ago than this, left Pending or Active, silences no plain call
+# units sent back to service: never a possible incoming from a plain call
 RELEASE = re.compile(r"\bin[\s-]+service\b|\breleased\b", re.I)
 
 
@@ -6071,26 +6072,24 @@ class Sources:
         if not why:
             return None
         ann = INCOMING.search(t["text"])
-        if not ann and not t["dispatcher"]:
-            return None
-        opening = not (t["call_id"] and t["turn"] is not None and self.store.one(
-            "SELECT 1 AS x FROM radio_traffic WHERE call_id = ? AND turn < ? LIMIT 1", (t["call_id"], t["turn"])))
-        if t["talkgroup"] is None:                           # a paging channel
-            if not ann:
-                if not opening:
-                    return None                              # dispatch answering, not opening the call
-                busy = {r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                                                        "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
-                                                        f"AND i.status IN ('pending', 'active') AND NOT {assumed('a')}")}
+        if not ann:                                          # plain "calling us"; an announced page is always kept
+            if not t["dispatcher"]:
+                return None
+            if t["call_id"] and t["turn"] is not None and self.store.one(
+                    "SELECT 1 AS x FROM radio_traffic WHERE call_id = ? AND turn < ? LIMIT 1", (t["call_id"], t["turn"])):
+                return None                                  # dispatch answering, not opening the call
+            if t["talkgroup"] is None:                       # a paging channel
+                busy = {r["name"] for r in self.store.q(
+                    "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id JOIN incidents i ON i.id = "
+                    f"a.incident_id WHERE a.cleared_at IS NULL AND i.status IN ('pending', 'active') AND NOT {assumed('a')}")}
                 if why in busy:
                     return None                              # a unit already on a call: traffic about it
-        else:                                                # 60 Control's talkgroups (#1624)
-            if not t["dispatcher"] or not opening or RELEASE.search(t["text"]):
-                return None
-            why = feed.matcher.calls_dept(t["text"]) or (why if ann and why not in feed.matcher.codes else "")
-            if not why or any(not self.store.notice(r["id"]) for r in
-                              self.store.q("SELECT id FROM incidents WHERE status IN ('pending', 'active')")):
-                return None                                  # not to the department, or said during a call of ours
+            else:                                            # 60 Control's talkgroups (#1624)
+                why = "" if RELEASE.search(t["text"]) else feed.matcher.calls_dept(t["text"])
+                if not why or any(not self.store.notice(r["id"]) for r in self.store.q(
+                        "SELECT id FROM incidents WHERE status IN ('pending', 'active') AND created_at >= ?",
+                        (t["start"] - CALL_OPEN_S,))):
+                    return None                              # not to the department, or said during a call of ours
         said = t["text"].strip()
         text = ("" if ann else f"Calling {why}: ") + (said if len(said) <= 140 else said[:139] + "…")
         with self.store.tx() as db:
