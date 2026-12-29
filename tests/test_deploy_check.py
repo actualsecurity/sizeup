@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -407,6 +408,137 @@ def test_pick_main_writes_the_output_and_says_why(monkeypatch, tmp_path, capsys)
     assert dc.main(["pick", "--repo", REPO, "--sha", "abc1234"]) == 2
 
 
+T0 = 1_800_000_000.0
+
+
+class Merges(FakeGitHub):
+    """GitHub over time (minutes after T0): tests = {commit: (merged, ended, conclusion)}, by_hand = (from, until) a deploy
+    by hand waits, down = (from, until) GitHub doesn't answer. Sleeping moves the clock."""
+
+    hand_down = False
+
+    def __init__(self, tests, by_hand=None, down=None, **kw):
+        super().__init__(C, **kw)
+        self.tests, self.by_hand, self.down, self.now, self.said = tests, by_hand, down, T0, []
+
+    def at(self, span):
+        return bool(span) and span[0] <= (self.now - T0) / 60 < span[1]
+
+    def iso(self, minutes):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 + minutes * 60))
+
+    def __call__(self, path):
+        if self.at(self.down):
+            raise dc.GitHubError("HTTP 502")
+        if "event=workflow_dispatch" in path:
+            assert path == f"repos/{REPO}/actions/workflows/deploy.yml/runs?branch=main&event=workflow_dispatch&per_page=10"
+            if self.hand_down:
+                raise dc.GitHubError("HTTP 502")
+            return {"workflow_runs": [{"id": 76, "status": "completed"}, {"id": 75, "status": "in_progress"}]     # (a lag)
+                    + ([{"id": 77, "status": "pending"}] if self.at(self.by_hand) else [])}
+        if "test.yml/runs" in path:
+            m, runs = (self.now - T0) / 60, []
+            for i, (s, (merged, ended, how)) in enumerate(self.tests.items()):
+                if merged <= m:
+                    done = ended <= m
+                    runs.append({"id": i, "head_sha": s, "status": "completed" if done else "in_progress",
+                                 "conclusion": how if done else None, "created_at": self.iso(merged), "run_started_at": self.iso(merged),
+                                 "updated_at": self.iso(ended if done else m)})
+            return {"workflow_runs": runs[::-1]}
+        return super().__call__(path)
+
+    def pick(self, sha, at, hold=20, run_id="5"):
+        """((commit, why), the minute it was decided)."""
+        self.now = T0 + at * 60
+
+        def sleep(s):
+            assert s > 0
+            self.now += s
+        got = dc.pick_held(self, REPO, sha, hold * 60, run_id=run_id, clock=lambda: self.now, sleep=sleep, out=self.said.append)
+        return got, round((self.now - T0) / 60, 1)
+
+
+def test_a_group_of_merges_is_one_deploy():
+    """2026-12-28 (#1600): seven merges in 19 minutes restarted the hub three times."""
+    gh = Merges({C[0]: (0, 37, "failure"), C[1]: (0.2, 46, "success"), C[2]: (0.4, 46, "failure"), C[3]: (0.6, 47, "failure"),
+                 C[4]: (2, 48, "success"), C[5]: (5, 52, "failure"), C[6]: (19, 59, "success")})
+    (sha, why), at = gh.pick(C[1], 46)
+    assert sha == C[6] and "5 commit(s) after" in why and 59 <= at <= 59.5
+    assert "To deploy now: Actions > deploy > Run workflow" in gh.said[0]
+    gh.deploys = [(5, "success", C[6], True)]
+    (sha, why), at = gh.pick(C[4], 66, run_id="6")                       # the others' own runs: nothing left to do
+    assert sha == "" and "already deployed" in why and at == 66
+
+
+@pytest.mark.parametrize("how", ["failure", "cancelled", "timed_out"])
+def test_the_wait_ends_at_once_when_the_newer_run_fails(how):
+    (sha, _why), at = Merges({C[1]: (0, 40, "success"), C[2]: (5, 44, how)}).pick(C[1], 40)
+    assert sha == C[1] and 44 <= at <= 44.5
+
+
+def test_the_wait_has_a_hard_limit_from_when_the_tests_passed():
+    slow = {C[1]: (0, 40, "success"), C[2]: (5, 300, "success")}
+    (sha, _why), at = Merges(slow).pick(C[1], 40)
+    assert (sha, at) == (C[1], 60)
+    assert Merges(slow).pick(C[1], 52)[1] == 60                          # time in the queue counts
+    assert Merges(slow).pick(C[1], 75)[1] == 75
+    # merging on and on: only what merged within the limit after the first is waited for (C[4]: 24 min after)
+    (sha, _why), at = Merges({s: (6 * i, 40 + 6 * i, "success") for i, s in enumerate(C)}).pick(C[0], 40)
+    assert (sha, at) == (C[3], 58)
+
+
+def test_nothing_to_wait_for_deploys_at_once():
+    assert Merges({C[1]: (0, 40, "success")}).pick(C[1], 40)[1] == 40
+    # merged so much later that its tests can't end in time; or an older commit's run
+    assert Merges({C[1]: (0, 40, "success"), C[2]: (21, 61, "success")}).pick(C[1], 40)[1] == 40
+    assert Merges({C[0]: (0, 90, "success"), C[1]: (1, 40, "success")}).pick(C[1], 40)[0][0] == C[1]
+    gh = Merges({C[2]: (5, 45, "success")})                              # its own run isn't listed: no times to go by
+    assert gh.pick(C[1], 40)[0][0] == C[1] and gh.now == T0 + 2400
+
+
+def test_a_deploy_by_hand_gets_the_queue_at_once():
+    slow = {C[1]: (0, 40, "success"), C[2]: (5, 300, "success")}
+    (sha, why), at = Merges(slow, by_hand=(43, 999)).pick(C[1], 40)
+    assert sha == "" and "made way for a deploy by hand (run 77)" in why and 43 <= at <= 43.5
+    assert Merges(slow, by_hand=(43, 999)).pick(C[1], 40, run_id="77")[1] == 60      # (itself never counts)
+
+
+def test_a_deploy_by_hand_goes_before_an_automatic_one_that_has_nothing_to_wait_for(monkeypatch, tmp_path, capsys):
+    gh = Merges({C[1]: (0, 40, "success")}, by_hand=(0, 999))
+    assert gh.pick(C[1], 75)[0][0] == ""                                 # past its limit too
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setattr(dc, "github_get", lambda token: gh)
+    assert dc.main(["pick", "--repo", REPO, "--sha", C[1], "--run-id", "5", "--hold", "20"]) == 0
+    said = capsys.readouterr().out                                       # a warning: if that one fails, nothing went out
+    assert "::warning title=Not deploying::" in said and "start it again" in said
+    gh.hand_down = True                                                  # can't tell: the deploy goes on
+    assert gh.pick(C[1], 40) == ((C[1], gh.pick(C[1], 40)[0][1]), 40)
+
+
+def test_a_deploy_by_hand_keeps_its_place_and_a_rerun_of_one_is_guarded():
+    wf = workflow("deploy.yml")
+    assert wf["concurrency"]["queue"] == "max" and wf["concurrency"]["cancel-in-progress"] is False
+    guard = next(s for s in wf["jobs"]["deploy"]["steps"] if s.get("name") == "Nothing newer is deployed")
+    assert guard["if"] == "github.event_name != 'workflow_dispatch' || github.run_attempt > 1"
+
+
+def test_github_failing_during_the_wait_never_loses_the_deploy():
+    slow = {C[1]: (0, 40, "success"), C[2]: (5, 50, "success")}
+    assert Merges(slow, down=(42, 45)).pick(C[1], 40)[0][0] == C[2]      # back in time: the newer one after all
+    (sha, _why), at = Merges(slow, down=(42, 999)).pick(C[1], 40)
+    assert (sha, at) == (C[1], 60)                                       # the guard still checks it against ECS
+    with pytest.raises(dc.GitHubError):                                  # nothing known yet: red, as before
+        Merges(slow, down=(0, 999)).pick(C[1], 40)
+
+
+def test_the_pick_job_has_time_for_its_wait():
+    import re
+    job = workflow("deploy.yml")["jobs"]["pick"]
+    hold = float(re.search(r"--hold (\d+)", job["steps"][-1]["run"]).group(1))
+    assert 0 < hold <= 25 and job["timeout-minutes"] >= hold + 10
+
+
 def test_the_deploy_workflow_picks_first_and_names_the_job_after_the_commit():
     wf = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
     assert 'python3 tools/deploy_check.py pick --repo "$GITHUB_REPOSITORY" --sha "$TESTED"' in wf
@@ -505,7 +637,7 @@ def test_paused_pick_warns_and_deploys_nothing_and_by_hand_still_deploys(tmp_pat
     for unpaused in ("", "false"):
         said, out, calls = pick_step(tmp_path, GITHUB_EVENT_NAME="workflow_run", DEPLOY_PAUSED=unpaused)
         assert "paused" not in said and out == "sha=PICKED\n"
-        assert calls == f'python3 tools/deploy_check.py pick --repo {REPO} --sha {C[3]} --run-id 5\n'
+        assert calls == f'python3 tools/deploy_check.py pick --repo {REPO} --sha {C[3]} --run-id 5 --hold 20\n'
 
 
 class FakeResponse:
