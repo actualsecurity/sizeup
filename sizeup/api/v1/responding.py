@@ -40,6 +40,7 @@ class ResponderService:
         self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
         self.cars = None                 # chiefcars.ChiefCars, with `chief_cars`
         self.manning = None              # manning.Manning, with `manning`
+        self.shows_area: Callable[[], bool] = lambda: False      # the `area` flag, with its store
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
         self._acks: tuple[list, int, dict] | None = None     # (the incidents and ack_rev it was made from, notice_acks)
@@ -54,11 +55,13 @@ class ResponderService:
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
         looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or
-        device id, no email, nothing of "in the area". Made
-        once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
+        device id, no email. With `area` on, who is in the area and not on duty, by the same names and nothing else
+        (#1602). Made once for every console until an answer, duty or the area changes, the CAD's rev moves or
+        CONSOLE_FRESH_S passes."""
         r = self.responders
+        area = self.shows_area()
         key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S),
-               None if self.manning is None else self.manning.version)
+               None if self.manning is None else self.manning.version, r.area_stamp() if area else None)
         kept = self._console
         if kept is None or kept[0] != key:
             ids = [x["id"] for x in self.cad.store.q(
@@ -67,7 +70,8 @@ class ResponderService:
             duty = [{**_name(x["person"]), "place": x["place"]["name"] if x["place"] else None,
                      "since": x["since"], "until": x["until"]} for x in r.on_duty()[0]]
             manned = {} if self.manning is None else {"manning": self.manning.console()}
-            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids)), **manned})
+            near = {"area": [_name(p) for p in r.in_area_off_duty()]} if area else {}
+            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids)), **manned, **near})
         out = kept[1]
         if asked is not None and str(asked) not in out["calls"]:
             out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}

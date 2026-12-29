@@ -96,6 +96,7 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
                             department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]))
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     service.consoled = answers
+    service.shows_area = lambda: responders.blob is not None and switches.allows("area")
     cad.responders = service
     if answers and switches.allows("response_location"):        # location from the rig choice (#1380)
         follow = cad.follow = cad.rigs.choice = Follow(responders, cad)

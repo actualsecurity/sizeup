@@ -47,11 +47,12 @@ GET  /api/cad/places/map                  the maps' Common places layer: the dep
                                           GeoJSON, one point per spot (a site at its primary, all its addresses);
                                           ETag (304), the state's places_rev moves with them; read only: viewers too
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
-                                          {duty: [{name, callsign, place, since, until}], calls: {<id>: {counts, items:
-                                          [{name, callsign, status, to, eta_at, at, station, rig}]}}}: the open calls
-                                          (and `call`, a closed one) with an answer; signed in, active; ETag (304). With
-                                          profiles on, a person in either also has company {id, name}, rank {id, short,
-                                          name} and quals [the same], each only where there is one
+                                          {duty: [{name, callsign, place, since, until}], area: [{name, callsign}],
+                                          calls: {<id>: {counts, items: [{name, callsign, status, to, eta_at, at,
+                                          station, rig}]}}} (area: in the area and not on duty; only with `area` on):
+                                          the open calls (and `call`, a closed one) with an answer; signed in, active;
+                                          ETag (304). With profiles on, each person also has company {id, name}, rank
+                                          {id, short, name} and quals [the same], each only where there is one
 GET  /api/cad/rigs/people                 only on a hub with location from the rig choice on (else 404; whoami says
                                           "rig_people"): {people: [...]}, who is on the way to a firehouse or at one, as
                                           GET /api/v1/rigs gives them (#1405, sizeup/follow.py); signed in, active; never
