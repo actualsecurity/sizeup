@@ -44,7 +44,7 @@ fault that is still going again before its hour is up.
 
 A one-off error (or a few) is never a notice: it shows on Settings > Station > Health with the rest.
 
-Settings > System > Hub error alerts (the CAD settings' SECTION, admins): on / off, K and the total. Read at every
+Settings > Platform > Alerts > Pushes > Hub error alerts (the CAD settings' SECTION, admins): on / off, K and the total. Read at every
 tick: no restart. Off: still counted for Settings > Station > Health, nothing pushed.
 """
 
@@ -198,7 +198,7 @@ class ErrorWatch:
     def __init__(self, notifier=None, settings: Callable[[], dict] | None = None, clock: Callable[[], float] = time.time,
                  log: Callable[[str], None] = print, click: str = "", db=None, muted: Callable[[], bool] | None = None):
         self.notifier, self.settings, self.clock, self.log, self.click = notifier, settings or (lambda: {}), clock, log, click
-        self.muted = muted or (lambda: False)            # muted in Settings > System > Push notifications (#340)
+        self.muted = muted or (lambda: False)            # muted in Settings > Platform > Alerts > Pushes (#340)
         self.db = db
         self.sigs: dict[tuple, _Sig] = {}
         self.times: deque = deque(maxlen=MAX_ALL)       # every error line in the last WINDOW_S: (at, signature)
@@ -417,7 +417,7 @@ class ErrorWatch:
                 top = max(self.sigs.values(), key=lambda x: len(x.times), default=None)
                 title = f"Hub errors: {_fmt(n5)} in 5 min" + (
                     f" · top {self._name(top)} ×{_fmt(len(top.times))}" if top is not None and top.times else "")
-                out.append((title, f"More than {_fmt(limit)} error lines in 5 min. Details: Settings > Station > Health."))
+                out.append((title, f"More than {_fmt(limit)} error lines in 5 min. Details: Settings > Platform > Health."))
             # back to normal: every pushed signature at or under K (a trickle is normal), the total under its own
             calm = [s for s in self.sigs.values() if s.alerting and now - s.over_at >= QUIET_S]
             loud = [s for s in self.sigs.values() if s.alerting and now - s.over_at < QUIET_S]
@@ -453,7 +453,7 @@ class ErrorWatch:
 
     def _spike(self, sig: _Sig, now: float, k: int) -> tuple[str, str]:
         title = f"Hub errors: {self._name(sig)} ×{_fmt(sig.count)} in {_dur(now - sig.first)} · since {tz.hhmm(sig.first)}"
-        return title, f"{_fmt(len(sig.times))} in the last 5 min (more than {k}). Details: Settings > Station > Health."
+        return title, f"{_fmt(len(sig.times))} in the last 5 min (more than {k}). Details: Settings > Platform > Health."
 
     def run(self, stop: threading.Event) -> None:
         """The hub-errors thread: reads the queued lines every DRAIN_S, decides every TICK_S."""

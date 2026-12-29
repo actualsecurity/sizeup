@@ -89,11 +89,11 @@ NOTES = "Notes"          # the /comms "channel" of event notes tagged with a uni
 ACTIVITY_RADIOS_S = 7 * 24 * 3600    # radio_activity: which radios keyed is kept this long (the counts longer)
 ACTIVITY_KEEP_S = 90 * 24 * 3600     # radio_activity: its per-minute counts kept this long
 # Transmissions on no event: their transcripts and metadata kept a year by default (90 days before #414), per channel /
-# talkgroup in Settings > System > Audio retention ("transcript_retention"), never shorter than their audio
+# talkgroup in Settings > Platform > Storage > Audio retention ("transcript_retention"), never shorter than their audio
 # ("audio_retention"); linked ones: always; a record (an emergency, a keep, an alarm) as long as the audio bucket keeps
 # any clip (its lifecycle hard max; [storage] audio_keep_event_days is at most that).
 # A hand-corrected transmission (sizeup/cad/sttfix.py: stt_corrections) is a keeper: never pruned here, and its audio a
-# record like a clip on a CAD event (kept_for_events), while Settings > System > Transcript corrections > Keep corrected
+# record like a clip on a CAD event (kept_for_events), while Settings > App > Console > Records > Transcript corrections > Keep corrected
 # clips is on (the default): the corrected audio with its text is the speech-to-text training set.
 CORRECTIONS_SECTION, CORRECTIONS_KEEP = "stt_corrections", "keep"
 # A noted radio intel event's transmissions (sizeup/intel/notes.py: intel_notes) are keepers too while the note exists:
@@ -1257,7 +1257,7 @@ class Comms:
     PRUNE_BATCH = 500
 
     def policies(self):
-        """(the transcripts' retention, the audio's) from Settings > System > Audio retention (#414,
+        """(the transcripts' retention, the audio's) from Settings > Platform > Storage > Audio retention (#414,
         sizeup/audiostore.py): the transcripts default KEEP_UNLINKED_S, the audio the hub's default."""
         from sizeup import audiostore
         a_default = self.audio_default_days if self.audio_default_days is not None else audiostore.RETENTION_DAYS[1]

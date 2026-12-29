@@ -139,7 +139,7 @@ const StationsCard = (() => {
     ].filter(Boolean).join("\n")) : cell("—", "dim", (lv.caps || []).length ? `Caps: ${lv.caps.join(", ")}` : ""));
     out.push(lv.errors_1h === null || lv.errors_1h === undefined
       ? cell("—", "dim", "No logs from it in the last hour (shipping off?)")
-      : cell(String(lv.errors_1h), "t" + (lv.errors_1h ? " hl-warn" : ""), "Error lines in its logs, last hour (Settings > Station > Logs)"));
+      : cell(String(lv.errors_1h), "t" + (lv.errors_1h ? " hl-warn" : ""), "Error lines in its logs, last hour (Settings > Platform > Health > Logs)"));
     return out;
   }
 

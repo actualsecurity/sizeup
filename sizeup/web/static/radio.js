@@ -94,7 +94,7 @@ window.Radio = (() => {
       const t = el("span", "page-dept" + (x.ours ? " ours" : "") + (name ? "" : " unk") + (conflict ? " conflict" : ""));
       t.append(el("span", "", name ? pairName(x, true) : "Unknown"), el("span", "mono", pairTones(x)));
       t.title = name ? `${name}: ${pairTones(x)} Hz` : `${pairTones(x)} Hz: no department has this code yet`;
-      if (conflict) t.title += "\nConflict: this pair is under each of these in the tone book (Settings > Radios > Tones)";
+      if (conflict) t.title += "\nConflict: this pair is under each of these in the tone book (Settings > App > Radio > Tones)";
       return t;
     });
   }

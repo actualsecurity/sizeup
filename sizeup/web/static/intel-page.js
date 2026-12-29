@@ -365,7 +365,7 @@ window.IntelPage = (() => {
     const pl = e.place
       ? cell("loc", e.confirmed || town ? e.place : `${e.place} ?`, el("span", "dim small", ` · ${PREC[e.precision] || e.precision}`))
       : cell("loc dim", "unplaced");
-    if (town) pl.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > Radios)";
+    if (town) pl.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > App > Radio > Radio IDs)";
     else if (e.place && !e.confirmed) pl.title = "Unconfirmed";
     const said = (e.talkers || {}).line;
     if (said) pl.append(el("div", "dim small", said));

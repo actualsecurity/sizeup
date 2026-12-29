@@ -286,7 +286,7 @@ class Cad:
         self._state: tuple[int, dict] | None = None
         self.firehouses = mapview.load_firehouses()          # the maps' stations (a unit's home station is one)
         self.eta = eta.Params()                              # the ETA estimates' settings (Settings > Dispatch)
-        self.map_display = mapview.display_zooms()           # the rigs' zooms on the maps (Settings > System, #376)
+        self.map_display = mapview.display_zooms()           # the rigs' zooms on the maps (Settings > App > Console > General > Map display, #376)
         self.em_prominent = list(settings_mod.EM_DEFAULT)    # the Radio page's loud emergencies (Settings > Radios)
         self.radio_folders: dict | None = None               # the Radio page's folders (#607): None the default
         self.radio_views: list | None = None                 # ... and its views (radioviews.py): None the coded ones
@@ -388,7 +388,7 @@ class Cad:
         # The emergency button and a mayday heard on our fire channels (sizeup/cad/alarms.py, #128): the app feeds it
         # transmissions on the CAD of record; every console and wall board shows them until acknowledged.
         self.alarms = Alarms(self, lambda m: self.log(m))
-        self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > System > Push notifications
+        self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > Platform > Alerts > Pushes
         # Set by the app: who is transmitting now (sizeup/radio/live.py) and whether a clip's audio is still kept.
         self.live: Callable[[], list[dict]] = lambda: []
         # live audio from the key-up (#986, sizeup/cloud/liveaudio.py Relay.state): the hub's; None elsewhere (no section)
@@ -502,7 +502,7 @@ class Cad:
         self.radio_ctx = None
         # The tone book's names for PCFD and Rye Brook ("Port Chester · Fire", #122): their pages are queued. The app sets it.
         self.monitor_names: set[str] = set()
-        # Settings > System > Camera wall (#125): every camera with where it falls in our area (sizeup/roads.py
+        # Settings > App > Console > General > Camera wall (#125): every camera with where it falls in our area (sizeup/roads.py
         # Roads.settings_rows); the app sets it. None: no highway layers here.
         self.camera_area: Callable[[], dict] | None = None
         # The camera DVR's pins (#277, sizeup/dvr.py Dvr.pin(cid, on) -> its status); the app sets it.

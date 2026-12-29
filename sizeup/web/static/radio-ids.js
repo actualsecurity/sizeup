@@ -85,7 +85,7 @@
     save.type = "submit";
     const ign = el("button", "mini quiet", "Ignore");
     ign.type = "button";
-    ign.title = "Not one of ours: stop asking (Settings > Radios can change it later)";
+    ign.title = "Not one of ours: stop asking (Settings > App > Radio > Radio IDs can change it later)";
     form.append(unit, who, save, ign);
     form.addEventListener("submit", (e) => {
       e.preventDefault();

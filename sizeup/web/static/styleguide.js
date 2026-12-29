@@ -1,4 +1,4 @@
-// The living style guide (/cad#styleguide; Settings > System links it, admins only, not in the main nav):
+// The living style guide (/cad#styleguide; Settings > Platform > Access links it, admins only, not in the main nav):
 // the tokens and every component of style.css in every state, drawn with the same classes and helpers
 // the views use, so a change to the look shows here first. Uses cad.js's helpers (el, statusChip, L ...).
 "use strict";

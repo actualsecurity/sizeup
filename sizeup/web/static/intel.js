@@ -65,7 +65,7 @@ window.IntelCard = (() => {
     head.append(el("b", "aa-title", [e.pack_label, e.label, e.town].filter(Boolean).join(" · ")), conf);
     li.append(head);
     const loc = el("div", "aa-loc" + (e.confirmed || e.precision === "town" ? "" : " approx"), where(e));     // (a town: no "?")
-    if (e.precision === "town") loc.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > Radios)";
+    if (e.precision === "town") loc.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > App > Radio > Radio IDs)";
     else if (!e.confirmed && e.place) loc.title = ["Unconfirmed", e.basis, ...(e.alts || []).map((a) => `or ${a.label}`)].filter(Boolean).join("\n");
     li.append(loc);
     if (e.talkers && e.talkers.line) li.append(el("div", "aa-src", e.talkers.line));    // who said it, who answered
