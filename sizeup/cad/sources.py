@@ -385,9 +385,11 @@ def _house_no(w: str) -> bool:
     """A word that is a house number: '12', '12A', or a building's range ('14-16': sizeup/geo/houserange.py)."""
     return bool(HOUSE_NO.fullmatch(w)) and ("-" not in w or houserange.parse_number(w) is not None)
 # A transmission announcing a page or an alarm to come (a pre-alert: never an incident)
-INCOMING = re.compile(r"\b(?:incoming|stand\s*-?\s*by\s+for|standby\s+for)\b[^.?!]{0,40}?\b(?:alarm|page|tones?|call|"
-                      r"assignment|box)\b|\b(?:additional|second|2nd|third|3rd|fourth|4th)\s+alarm\b|"
-                      r"\b(?:about|going)\s+to\s+(?:be\s+)?(?:page|paged|tone|toned)\b", re.I)
+_TO_COME = (r"\b(?:incoming|stand\s*-?\s*by\s+for|standby\s+for)\b[^.?!]{0,40}?\b(?:alarm|page|tones?|call|"
+            r"assignment|box)\b|\b(?:about|going)\s+to\s+(?:be\s+)?(?:page|paged|tone|toned)\b")
+INCOMING = re.compile(_TO_COME + r"|\b(?:additional|second|2nd|third|3rd|fourth|4th)\s+alarm\b", re.I)
+# ... with no name of ours: only words that say one is coming ("transmit a second alarm" is anybody's request)
+TO_COME = re.compile(_TO_COME, re.I)
 
 
 CALL_OPEN_S = 6 * 3600.0           # a call opened longer ago than this, left Pending or Active, silences no plain call
@@ -6073,7 +6075,7 @@ class Sources:
         why = feed.matcher.match(t["text"], short=not page)       # a page: by its tones, never "PC ..." (PC Rye EMS's)
         ann = INCOMING.search(t["text"])
         if ann and t["talkgroup"] is not None:                    # 60 Control announcing: no name of ours needed
-            if not why and feed.matcher.another_department(t["text"]):
+            if not why and (not TO_COME.search(t["text"]) or feed.matcher.another_department(t["text"])):
                 return None
         elif not why:
             return None

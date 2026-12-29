@@ -783,6 +783,8 @@ def test_an_announced_page_is_a_notice_during_a_call_of_ours_and_from_anyone(tmp
     ("Arrivals units, stand by for an additional assignment", True),             # no name of ours at all
     ("Stand by for another alarm", True),
     ("Stand by for an additional alarm at 5 Harrison Avenue", True),             # a street, not the town
+    ("Command to 60 Control, transmit a second alarm", False),                   # anybody's request, none of it ours
+    ("Port Chester command to 60 Control, transmit a second alarm", True),
     ("Harrison, stand by for an additional alarm", False),
     ("Rye Fire Department, stand by for another alarm", False),
     ("Engine 12, stand by for an additional assignment", False),
