@@ -2897,6 +2897,8 @@ class Cad:
         transmission's menu. An auto link removed stays removed (comms.py radio_link_exclusions)."""
         inc = self.store.incident(iid)
         r = self.comms.unlink(_text(body, "traffic_id", 200, required=True), iid, _text(body, "operator", OPERATOR_MAX))
+        if r.get("unlinked") and self.attachments is not None:
+            self.attachments.unlinked(body["traffic_id"], iid)
         if r.get("error"):
             raise CadError(r["error"])
         return dict(r, incident_id=iid, number=inc["number"])

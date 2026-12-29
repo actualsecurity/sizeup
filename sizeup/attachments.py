@@ -62,7 +62,9 @@ from sizeup.sourcekeys import OURS_SQL, is_context
 from sizeup import aws
 from sizeup.fence import bookkeeping
 
-RETENTION_S = 365 * 86400
+RETENTION_S = 365 * 86400        # a camera clip; a radio one a person has taken off its incident
+NEVER = 0.0                      # expires_at of a radio copy on an incident: until an admin deletes it (#440)
+UNLINKED_S = 30 * 86400          # taken off by a person: never gone sooner than this after
 MAX_CLIP_S = 3600.0               # a camera clip, at most
 EDGE_S = 1.0                      # a range may start / end this far past what is recorded
 PART_BYTES = 8 * 1024 * 1024      # a camera clip's parts, at most (a bigger single segment is a part of its own)
@@ -110,6 +112,7 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE INDEX IF NOT EXISTS attachments_incident ON attachments(incident_id, start);
 CREATE UNIQUE INDEX IF NOT EXISTS attachments_radio ON attachments(incident_id, ref) WHERE kind = 'radio';
+CREATE INDEX IF NOT EXISTS attachments_radio_ref ON attachments(ref) WHERE kind = 'radio';
 CREATE TABLE IF NOT EXISTS attachment_audit (
   id INTEGER PRIMARY KEY,
   at REAL NOT NULL,
@@ -311,6 +314,9 @@ class Attachments:
         self.dvr: Callable[[], object] = lambda: None
         self.camera: Callable[[str], dict | None] = lambda cid: None
         self.audio: Callable[[str], bytes | None] = lambda tid: None
+        # the live recordings of these transmissions deleted (delete_audio): (those that had one and now have none, how
+        # many are still there)
+        self.drop_audio: Callable[[list[str]], tuple[list[str], int]] = lambda tids: ([], 0)
         self._pool = ThreadPoolExecutor(max_workers=SAVERS, thread_name_prefix="attach")
         self._seen: dict[tuple[str, str], float] = {}     # (who, id) -> when a view was last audited
         self._mu = threading.Lock()
@@ -333,7 +339,8 @@ class Attachments:
         bucket = os.environ.get("SIZEUP_ATTACHMENTS_BUCKET", "").strip()
         s3 = S3(bucket) if bucket else None
         att = cls(store, s3, log=log, prefix=os.environ.get("SIZEUP_ATTACHMENTS_PREFIX", "attachments"), may_write=may_write)
-        log(f"attachments: s3://{bucket}/{att.prefix}/, kept {RETENTION_S // 86400} days" if s3 is not None
+        log(f"attachments: s3://{bucket}/{att.prefix}/, radio audio until an admin deletes it, camera clips "
+            f"{RETENTION_S // 86400} days" if s3 is not None
             else f"attachments: {NOT_CONFIGURED}: nothing is copied")
         return att
 
@@ -555,9 +562,9 @@ class Attachments:
             "SELECT l.traffic_id AS tid, l.incident_id AS iid, l.why, l.unit FROM radio_links l "
             "JOIN radio_traffic t ON t.id = l.traffic_id JOIN incidents i ON i.id = l.incident_id "
             "LEFT JOIN attachments a ON a.kind = 'radio' AND a.incident_id = l.incident_id AND a.ref = l.traffic_id "
-            f"WHERE t.system IN {OURS_SQL} AND t.end < ? AND t.end > ? AND (a.id IS NULL OR (a.status = 'failed' AND a.tries < ? "
+            f"WHERE t.system IN {OURS_SQL} AND t.end < ? AND (a.id IS NULL OR (a.status = 'failed' AND a.tries < ? "
             "AND COALESCE(a.retry_at, 0) <= ?)) ORDER BY t.start LIMIT ?",
-            (now - SETTLE_S, now - RETENTION_S, TRIES, now, limit))
+            (now - SETTLE_S, TRIES, now, limit))
         n = 0
         for x in todo:
             if self._stop.is_set() or not self.may_write():
@@ -596,7 +603,7 @@ class Attachments:
                     "INSERT INTO attachments (id, incident_id, kind, source, source_name, talkgroup, ref, start, end, status, "
                     "created_at, created_by, expires_at) VALUES (?, ?, 'radio', ?, ?, ?, ?, ?, ?, 'saving', ?, ?, ?)",
                     (aid, inc["id"], t["channel"], t["talker"] or t["rig"] or t["radio_id"] or "", t["talkgroup"], tid,
-                     t["start"], t["end"], now, by, now + RETENTION_S))
+                     t["start"], t["end"], now, by, NEVER))
             else:
                 aid = old["id"]
                 self.store.db.execute("UPDATE attachments SET status = 'saving' WHERE id = ?", (aid,))
@@ -606,7 +613,7 @@ class Attachments:
                                            "alt_model", "emergency", "id_note", "mhz", "tones", "voice", "id_says")}
             meta["start_iso"], meta["end_iso"] = iso(t["start"]), iso(t["end"])
             objects = []
-            wav = self.audio(tid)
+            wav = self.audio(tid) or self.clip(tid)     # (the live clip gone: another incident's copy, a merge)
             if wav:
                 key = self.key(inc["id"], aid, "audio.wav")
                 self._wrote(aid, key, s3.put(key, wav, "audio/wav"))
@@ -619,7 +626,7 @@ class Attachments:
                         "source": {"transmission": tid, "channel": t["channel"], "talkgroup": t["talkgroup"],
                                    "talker": t["talker"], "radio_id": t["radio_id"], "rig": t["rig"]},
                         "from": iso(t["start"]), "to": iso(t["end"]), "created_by": by, "created_at": iso(now),
-                        "note": "", "expires_at": iso(now + RETENTION_S), "audio": bool(wav),
+                        "note": "", "expires_at": None, "audio": bool(wav),
                         "objects": [{k: o[k] for k in ("name", "bytes", "sha256")} for o in objects]}
             objects.append(self._put_manifest(inc["id"], aid, manifest))
             self._set(aid, status="stored", bytes=sum(o["bytes"] for o in objects[:-1]), objects=json.dumps(objects),
@@ -637,6 +644,112 @@ class Attachments:
         self.audit("attach", aid, inc["id"], by, f"radio {tid} on {t['channel']} at {iso(t['start'])}"
                    + ("" if wav else " (no audio)"))
         return "copied"
+
+    # -- an incident's radio audio (#440) ----------------------------------------------------------------------------
+
+    def unlinked(self, tid: str, iid: int) -> None:
+        """A person took a transmission off an incident: its copy goes back to the ordinary year from when it was
+        saved, and is there for UNLINKED_S more at least. Nothing is deleted here."""
+        with self.store.lock:
+            self.store.db.execute("UPDATE attachments SET expires_at = MAX(created_at + ?, ?) WHERE kind = 'radio' AND "
+                                  "ref = ? AND incident_id = ? AND status != 'deleted'",
+                                  (RETENTION_S, self.clock() + UNLINKED_S, tid, int(iid)))
+
+    def has(self, tid: str) -> bool:
+        """Some incident's copy of this transmission has its audio: it plays when the live clip is gone."""
+        return self.s3 is not None and bool(self.store.q(
+            "SELECT 1 FROM attachments WHERE kind = 'radio' AND ref = ? AND status = 'stored' "
+            "AND objects LIKE '%\"audio.wav\"%' LIMIT 1", (tid,)))
+
+    def clip(self, tid: str) -> bytes | None:
+        """That audio. None: there is no copy of it; OSError: it can't be read now."""
+        if self.s3 is None:
+            return None
+        for r in self.store.q("SELECT objects FROM attachments WHERE kind = 'radio' AND ref = ? AND status = 'stored'",
+                              (tid,)):
+            o = next((o for o in json.loads(r["objects"]) if o["name"] == "audio.wav"), None)
+            if o is not None:
+                try:
+                    return self.s3.get(o["key"])
+                except aws.AwsError as e:
+                    raise OSError(str(e)) from None
+        return None
+
+    def delete_audio(self, iid: int, operator: str) -> dict:
+        """A platform admin's (sizeup/cad/api.py): the radio audio of one incident, its copies (and those of the
+        incidents merged into it) and the live clips, for good, audited. A transmission another incident still has
+        keeps its live clip and that one's copy: an incident has it while it keeps a copy that isn't deleted, or it is
+        on it and its audio wasn't deleted there. Another P25 system's clip, transcripts and camera clips stay.
+        "said": what happened, for the person. It fails part way: asked again, it deletes what is left."""
+        self._need()
+        inc = self._incident(iid)
+        iid, now = inc["id"], self.clock()
+        with self.store.lock:
+            db = self.store.db
+            merged = self._merged_into(db, iid)
+            # (with what the incidents merged into this one still have: a person's link stays on a merged page card)
+            linked, refs, own = {}, set(), set()
+            for on in (iid, *sorted(merged)):
+                linked.update({r[0]: r for r in db.execute(
+                    "SELECT t.id, t.channel, t.talkgroup, t.start, t.end FROM radio_links l JOIN radio_traffic t "
+                    f"ON t.id = l.traffic_id WHERE l.incident_id = ? AND t.system IN {OURS_SQL}", (on,)).fetchall()})
+                had = {r[0] for r in db.execute("SELECT ref FROM attachments WHERE kind = 'radio' AND incident_id = ?",
+                                                (on,)).fetchall()}
+                refs |= had
+                if on == iid:
+                    own = had
+            tids = sorted(refs | set(linked))
+            copies, spoke, also = [], set(), {}           # (spoke: a copy with audio; also: kept on another)
+            for t in tids:
+                rows = db.execute("SELECT id, incident_id, status, objects FROM attachments WHERE kind = 'radio' AND "
+                                  "ref = ?", (t,)).fetchall()
+                gone = {r[1] for r in rows if r[2] == "deleted"}
+                keeps = {r[1] for r in rows if r[2] != "deleted"}
+                keeps |= {r[0] for r in db.execute("SELECT incident_id FROM radio_links WHERE traffic_id = ?",
+                                                   (t,)).fetchall()} - gone
+                if keeps - merged - {iid}:
+                    also[t] = keeps - merged - {iid}
+                for aid, on, status, objects in rows:
+                    if status != "deleted" and (on == iid or on in merged):
+                        copies.append((aid, status))
+                        if '"audio.wav"' in objects:
+                            spoke.add(t)
+            if any(status == "saving" for _, status in copies):
+                raise AttachError("audio is still being saved: try again in a moment")
+            for t in set(linked) - own:           # never copied yet, and now never
+                x = linked[t]
+                db.execute("INSERT INTO attachments (id, incident_id, kind, source, talkgroup, ref, start, end, status, "
+                           "created_at, expires_at, deleted_at, deleted_by) VALUES (?, ?, 'radio', ?, ?, ?, ?, ?, "
+                           "'deleted', ?, 0, ?, ?)", (self._new_id(), iid, x[1], x[2], t, x[3], x[4], now, now, operator))
+        for aid, _ in copies:
+            self.delete(aid, operator, expired=True)
+        live = sorted(set(linked) - set(also))     # (one a person took off keeps its live clip)
+        recorded, left = self.drop_audio(live)
+        if left:
+            raise AttachError(f"{left} recordings not deleted yet: try again in a moment")
+        n = len((spoke | set(recorded)) - set(also))
+        said = f"Radio audio of {n} transmission{'' if n == 1 else 's'} deleted" if n else "No radio audio deleted"
+        if also:
+            on = sorted({i for x in also.values() for i in x})
+            names = ", ".join(self._incident(i).get("number") or f"#{i}" for i in on)
+            said += f"; {len(also)} still on {names}, kept there"
+        self.audit("delete", "", iid, operator, f"radio audio of the incident: {len(copies)} saved copies, "
+                                                f"{len(recorded)} live recordings. {said}")
+        return {"copies": len(copies), "recordings": len(recorded), "shared": len(also), "said": said}
+
+    @staticmethod
+    def _merged_into(db, iid: int) -> set[int]:
+        """The incidents merged into this one, and into those (a merge undone is no longer recorded)."""
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'incident_merges'").fetchone():
+            return set()
+        out: set[int] = set()
+        todo = [iid]
+        while todo:
+            for r in db.execute("SELECT incident_id FROM incident_merges WHERE into_id = ?", (todo.pop(),)).fetchall():
+                if r[0] != iid and r[0] not in out:
+                    out.add(r[0])
+                    todo.append(r[0])
+        return out
 
     # -- housekeeping -----------------------------------------------------------------------------------------------
 
@@ -670,12 +783,21 @@ class Attachments:
 
     def sweep(self) -> None:
         """A "saving" row left by a task that went away: failed (a radio one is tried again; a camera one, by resume() on
-        the next leader); past a year: expired (S3's lifecycle removes the objects)."""
+        the next leader). A radio copy of a transmission on its incident never expires (#440: the rows from before
+        that, and one linked again, are set so here). Past its date (a camera clip a year old, a radio copy a person
+        took off its incident): expired."""
         now = self.clock()
         with self.store.lock:
             self.store.db.execute("UPDATE attachments SET status = 'failed', error = 'interrupted (a deploy?)', "
                                   "tries = tries + 1 WHERE status = 'saving' AND created_at < ?", (now - SAVING_STALE_S,))
-            self.store.db.execute("UPDATE attachments SET status = 'expired' WHERE status = 'stored' AND expires_at < ?", (now,))
+            if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'radio_links'").fetchone():
+                self.store.db.execute(
+                    "UPDATE attachments SET expires_at = 0, status = CASE status WHEN 'expired' THEN 'stored' ELSE status "
+                    "END, tries = CASE status WHEN 'failed' THEN 0 ELSE tries END WHERE kind = 'radio' AND expires_at != 0 "
+                    "AND status != 'deleted' AND EXISTS (SELECT 1 FROM radio_links l WHERE l.traffic_id = attachments.ref "
+                    "AND l.incident_id = attachments.incident_id)")
+            self.store.db.execute("UPDATE attachments SET status = 'expired' WHERE status = 'stored' AND expires_at > 0 "
+                                  "AND expires_at < ?", (now,))
 
     def start(self) -> Attachments:
         if self.s3 is not None and (self._thread is None or not self._thread.is_alive()):
@@ -716,7 +838,7 @@ class Attachments:
 
     # -- delete -------------------------------------------------------------------------------------------------------
 
-    def delete(self, aid: str, operator: str) -> dict:
+    def delete(self, aid: str, operator: str, expired: bool = False) -> dict:
         """Admins only (sizeup/cad/api.py): every version written for it deleted past its governance lock (the only
         caller of S3.delete_version), the row kept as "deleted", the audit with every object's sha256. A delete that
         fails part way: audited, the row as it was (asked again, it deletes what is left)."""
@@ -724,7 +846,7 @@ class Attachments:
         r = self.row(aid)
         if r is None:
             raise AttachError(f"no attachment {aid}")
-        if r["status"] in ("deleted", "expired"):
+        if r["status"] == "deleted" or (r["status"] == "expired" and not expired):
             raise AttachError(f"attachment {aid} is {r['status']} already")
         if r["status"] == "saving":
             raise AttachError(f"attachment {aid} is still being saved: delete it once it is stored or failed")

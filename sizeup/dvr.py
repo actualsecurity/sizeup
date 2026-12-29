@@ -33,7 +33,13 @@ workers record the cameras side by side. Segments are keyed by the stream's medi
 across sessions), so neither a new session nor the two sources ever double one; a counter that starts over
 (the origin restarted) is carried on from the last key, and that offset is kept in the state (#597, below), so a restart
 or a handover carries on with it. A chunklist that fails is asked again at once with a new
-session; only after repeated failures does the camera wait (15 s doubling to SESSION_RETRY_S). Its time: when it first appears in the
+session; only after repeated failures does the camera wait (15 s doubling to SESSION_RETRY_S, to RECENT_RETRY_S for
+one recorded within RECENT_S; a little less for each, so a host's cameras don't come back in the same second).
+
+A source that stops answering (a timeout, a dropped or refused connection, 404 or 5xx) while another camera records is
+not a hub error (#1608): one line when it stops and one when it is back with the minutes lost, one for a host when
+several of its cameras go together, neither with an exception's name (errwatch). Every other failure, and any failure
+while nothing else records, is a line per try with the exception's name, as an error. Its time: when it first appears in the
 chunklist (Wowza lists a segment once it is whole), less the durations of those after it, carried on from the one
 before when they follow each other, as far as that is possible (#597: between the earliest and the latest it can have
 begun, so the timeline stays within a round of the clock). A segment whose time span is recorded already is never
@@ -89,13 +95,14 @@ import re
 import shutil
 import threading
 import time
+import zlib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from sizeup import hlsseg, httpkeep
 from sizeup.dvrstate import STATE_FILE, TOKEN, DvrState
@@ -112,6 +119,11 @@ TICK_S = 4.0                         # each recorded camera's chunklist: this of
 GAP_S = 1.5                          # segments further apart than this: a discontinuity in the playlist
 SESSION_RETRY_S = 300.0              # a camera whose stream keeps failing: asked at most this seldom
 FAILS_BEFORE_WAIT = 3
+RECENT_S = 3600.0                    # (#1608) a camera recorded within this ...
+RECENT_RETRY_S = 60.0                # ... is asked again at most this long after a failure
+OTHERS_NOW_S = 30.0                  # (#1608) a source's failure is its own only while another camera kept a segment this recently
+SAY_AFTER_S = 10.0                   # (#1608) its line waits this long for the same host's other cameras
+LOST_S = 24 * 3600.0                 # (#1608) Health: the minutes lost over this long
 SEQ_RE = re.compile(r"_(\d{1,12})\.ts$")
 FILE_RE = re.compile(r"(\d{1,15})_(\d{10,16})_(\d{1,9})(?:_(\d{1,12}))?(_n)?\.ts")   # key, start (ms), duration (ms),
 #   bytes (#322: the index read without a stat), _n: a new stream (#320); the older forms without either still read
@@ -360,6 +372,9 @@ class Dvr:
         self._back: set[str] = set()              # unparked since the last tick's "recording" line (said already)
         self._parked_lock = threading.Lock()      # PARKED_FILE: one writer at a time
         self._seg_at: dict[str, float] = {}       # cid -> its last segment kept (mono): another camera records (#550)
+        self._born = self.clock()                 # (#1608) the minutes lost are counted from here
+        self._lost: dict[str, list] = {}          # cid -> [[from, to or None]]: no stream (wall clock)
+        self._notes: list[tuple] = []             # (mono, "down" / "back", host, cid, detail): lines waiting (_say)
         self._load_parked()
         self.mono: Callable[[], float] = time.monotonic
         self._free_read: tuple[float, int, int] | None = None   # (when, free bytes, total_bytes() then): _free_after
@@ -882,7 +897,7 @@ class Dvr:
 
     def _own_list(self, cid: str, cam: dict, c: dict, now: float) -> str | None:
         """This recorder's own session's chunklist: its master playlist asked once (again when a chunklist fails,
-        at once); a camera that keeps failing waits, 15 s doubling to SESSION_RETRY_S."""
+        at once); a camera that keeps failing waits, 15 s doubling to SESSION_RETRY_S (RECENT_RETRY_S when recorded lately)."""
         if c.get("retry_at") and now < c["retry_at"]:
             return None
         base = cam["video"].rsplit("/", 1)[0] + "/"
@@ -901,13 +916,15 @@ class Dvr:
                 code, _, body = self._get(base + c["chunk"], 10.0, 1 << 20)
                 if code != 200:
                     raise ValueError(f"HTTP {code}")
-                self._good(c)
+                c["try"] = attempt
+                self._good(cid, c)
                 return body.decode(errors="replace")
             except (HTTPError, URLError, OSError, ValueError) as e:
                 c["chunk"] = ""
                 why = f"{type(e).__name__}: {e}"
                 gone = master and (getattr(e, "code", None) == 404 or code == 404)
                 short = _short(e, code)
+                theirs, asked = _no_answer(e, code), "master" if master else "list"
         if cid in self.parked:                            # (#550) a parked camera's trial round: quietly, as it was
             return None
         # (#550) failing since (monotonic; streak: its rounds); a master playlist that is a 404 every time since: gone,
@@ -916,6 +933,7 @@ class Dvr:
         # its own hour (fails, the wait between tries, counts on as before)
         m = self.mono()
         c["fails"] = c.get("fails", 0) + 1
+        c.setdefault("down", now)
         if not self._others_recording(cid):
             c["streak"], c["fail_since"] = 0, m
             c.pop("gone_since", None)
@@ -930,9 +948,21 @@ class Dvr:
             self._park(cid, c, short, now - (m - since), now)
             return None
         if c["fails"] >= FAILS_BEFORE_WAIT:
-            wait_s = min(SESSION_RETRY_S, 15.0 * 2 ** (c["fails"] - FAILS_BEFORE_WAIT))
+            end = c.get("end")
+            cap = RECENT_RETRY_S if end is not None and now - end <= RECENT_S else SESSION_RETRY_S
+            wait_s = min(cap, 15.0 * 2 ** (c["fails"] - FAILS_BEFORE_WAIT))
+            if c["fails"] > FAILS_BEFORE_WAIT:            # (#1608: a host's cameras, not all in the same second)
+                wait_s *= 1 - (zlib.crc32(cid.encode()) % 16) / 64
             c["retry_at"] = now + wait_s
-            self.log(f"dvr: {cid}: no stream ({why}); {c['fails']} failures, trying again in {wait_s:.0f} s")
+            self._lose(cid, c["down"])
+            host = urlsplit(cam["video"]).hostname or "?"
+            if not (theirs and self._others_recording(cid, OTHERS_NOW_S)):       # ours, or it may be: an error
+                self.log(f"dvr: {cid}: no stream ({asked} from {host}: {why}); {c['fails']} failures, "
+                         f"trying again in {wait_s:.0f} s")
+            elif not c.get("said"):
+                c["said"] = host
+                with self._lock:
+                    self._notes.append((self.mono(), "down", host, cid, f"{asked}: {short}"))
         return None
 
     def _get(self, url: str, timeout: float, limit: int) -> tuple[int, dict, bytes]:
@@ -955,6 +985,8 @@ class Dvr:
     def _fetch_own(self, cid: str, c: dict, base: str, name: str, seq: int | None) -> bytes | None:
         """A segment for the recording only (never into the live viewers' cache): fetched, checked (carrying on from
         the one before), repaired; None when it isn't MPEG-TS twice or has no picture left (a hole, never a bad copy)."""
+        if c.get("no_video") == base + name:              # (#1608: asked once)
+            return None
         for attempt in (1, 2):
             try:
                 code, _, body = self._get(base + name, 10.0, 4 * 1024 * 1024)
@@ -967,6 +999,9 @@ class Dvr:
                     c["hstate"] = (seq, info["state"])
                 return hlsseg.repair(body, info)
             except hlsseg.Bad as e:
+                if seq == 1 and str(e) == "no video in the segment":
+                    c["no_video"] = base + name           # (#1608) a restarted stream's first: nothing in it
+                    return None
                 if "no picture" in str(e):
                     if cid not in self.parked:            # (#550: a parked camera's trial round, quietly)
                         self.log(f"dvr: {cid}: {name}: nothing to show, a hole")
@@ -998,7 +1033,7 @@ class Dvr:
             return 0
         base, text, live = got
         if live:
-            self._good(c)                                  # (#550) the viewers' copy works: not failing
+            self._good(cid, c)                             # (#550) the viewers' copy works: not failing
 
         first, items = _chunklist(text)
         if not items:
@@ -1077,7 +1112,7 @@ class Dvr:
                 c["src"], c["seq"] = base, seqs[k]
                 c.pop("restarted", None)
                 n += 1
-                self._good(c)                                  # (#550) a segment kept: not failing, and recording
+                self._good(cid, c)                             # (#550) a segment kept: not failing, and recording
                 with self._lock:
                     self._seg_at[cid] = self.mono()
         return n
@@ -1113,6 +1148,8 @@ class Dvr:
                 self.log(f"dvr: recording {', '.join(f'{c} ({'/'.join(wanted[c])})' for c in sorted(added))}")
             if gone:
                 self.log(f"dvr: stopped {', '.join(sorted(gone))} (the recording stays for its window)")
+                for cid in gone:
+                    self._forget_down(cid)
             self.roads._changed()                              # the map's "rec" marks
         if self.stopped and not self._room(1 << 20):
             return 0                                           # no room: nothing fetched (status says why)
@@ -1134,6 +1171,7 @@ class Dvr:
                 if self._stop.is_set():
                     break
                 n += self._record_safe(cid)
+        self._say()
         self.evict()
         return n
 
@@ -1318,18 +1356,64 @@ class Dvr:
     # In memory: "due" / "round_due" on the monotonic clock (self.mono); "since", "at", "checked", "next", "round" are
     # wall-clock times, for Health and PARKED_FILE only.
 
-    def _good(self, c: dict) -> None:
+    def _good(self, cid: str, c: dict) -> None:
         """A round that worked (its own chunklist, the live viewers' copy, or a segment kept): failing no more."""
+        down, host, attempt = c.pop("down", None), c.pop("said", None), c.pop("try", 1)
+        if down is not None:
+            now = self.clock()
+            self._lose(cid, down, now)
+            if host:
+                again = ", second try" if attempt == 2 else ""
+                with self._lock:
+                    self._notes.append((self.mono(), "back", host, cid, f"{(now - down) / 60:.0f} min lost{again}"))
         c["fails"], c["retry_at"] = 0, 0.0
         for k in ("streak", "fail_since", "gone_since"):
             c.pop(k, None)
 
-    def _others_recording(self, cid: str) -> bool:
-        """Another camera kept a segment within PARK_OTHERS_S: the hub's own network and DNS work, so this one's
+    def _lose(self, cid: str, start: float, end: float | None = None) -> None:
+        """No stream from start to end (None: still none), for Health."""
+        with self._lock:
+            spans = self._lost.setdefault(cid, [])
+            if spans and spans[-1][1] is None:
+                spans[-1][1] = end
+            elif not spans or spans[-1][0] != start:
+                spans.append([start, end])
+
+    def _forget_down(self, cid: str) -> None:
+        """A camera no longer recorded (not wanted, not listed, back from parked): its outage ends here, no line."""
+        with self._lock:
+            c = self._cams.get(cid)
+            if c is not None:
+                c.pop("said", None)
+                if c.pop("down", None) is not None:
+                    spans = self._lost.get(cid)
+                    if spans and spans[-1][1] is None:
+                        spans[-1][1] = self.clock()
+
+    def _say(self) -> None:
+        """(#1608) The outage lines due: a host's cameras that stopped (or came back) together on one line."""
+        m = self.mono()
+        with self._lock:
+            groups: dict[tuple, list] = {}
+            for note in self._notes:
+                groups.setdefault((note[1], note[2]), []).append(note)
+            due = [g for g in groups.values() if m - g[0][0] >= SAY_AFTER_S]
+            said = {id(n) for g in due for n in g}
+            self._notes = [n for n in self._notes if id(n) not in said]
+        for g in due:
+            _, kind, host, cid, detail = g[0]
+            what = "stopped answering" if kind == "down" else "answering again"
+            if len(g) == 1:
+                self.log(f"dvr: {cid}: {host} {what} ({detail})")
+            else:
+                self.log(f"dvr: {host} {what} for {len(g)} cameras: " + ", ".join(f"{n[3]} ({n[4]})" for n in g))
+
+    def _others_recording(self, cid: str, within: float = PARK_OTHERS_S) -> bool:
+        """Another camera kept a segment within PARK_OTHERS_S (or `within`): the hub's own network and DNS work, so this one's
         failures are its own (a hub outage, or a provider-wide 404, never parks every camera)."""
         m = self.mono()
         with self._lock:
-            return any(m - t <= PARK_OTHERS_S for k, t in self._seg_at.items() if k != cid)
+            return any(m - t <= within for k, t in self._seg_at.items() if k != cid)
 
     def _due(self, p: dict, wait: float) -> None:
         """Its next check in wait seconds (and the wait it is on: doubling from SESSION_RETRY_S to PARK_CHECK_S)."""
@@ -1353,7 +1437,7 @@ class Dvr:
                                     "round": now + PARK_ROUND_S, "round_due": self.mono() + PARK_ROUND_S}
             self._due(p, SESSION_RETRY_S)
             self._back.discard(cid)
-            for k in ("chunk", "retry_at", "fails", "streak", "fail_since", "gone_since"):
+            for k in ("chunk", "retry_at", "fails", "streak", "fail_since", "gone_since", "said"):
                 c.pop(k, None)
         self.log(f"dvr: {cid} parked: {why or 'no stream'} for {(now - since) / 60:.0f} min ({n} tries); looked at "
                  f"again in {SESSION_RETRY_S / 60:.0f} min, then up to every {PARK_CHECK_S / 60:.0f} min, its slot free meanwhile")
@@ -1368,7 +1452,8 @@ class Dvr:
             self._back.add(cid)
             c = self._cams.get(cid)
             if c is not None:
-                self._good(c)
+                self._forget_down(cid)                     # (its own "back" line below)
+                self._good(cid, c)
                 c.pop("chunk", None)
         self.log(f"dvr: {cid} back ({how}) after {(self.clock() - p['at']) / 3600:.1f} h parked: recording when wanted")
         self._save_parked()
@@ -1392,6 +1477,7 @@ class Dvr:
                     continue
                 if cam is None or not cam.get("video"):
                     self.parked.pop(cid)
+                    self._forget_down(cid)
                 elif new != cid and CAM_RE.fullmatch(new):
                     self.parked.pop(cid)
                     self.parked.setdefault(new, p)
@@ -1548,7 +1634,15 @@ class Dvr:
             parked = sorted(({"id": cid, **{k: v for k, v in p.items() if k not in ("due", "round_due")}}
                              for cid, p in self.parked.items()), key=lambda x: x["since"])
             n = len(self._wanted)
-        return {"recording": 0 if self.stopped else n, "max": self.max_cameras, "stopped": self.stopped,
+            now = self.clock()
+            lost = []
+            for cid, spans in self._lost.items():
+                spans[:] = [s for s in spans if s[1] is None or s[1] > now - LOST_S]
+                secs = sum((now if b is None else b) - max(a, now - LOST_S) for a, b in spans)
+                if secs >= 60:
+                    lost.append({"id": cid, "min": round(secs / 60)})
+        return {"lost": sorted(lost, key=lambda x: -x["min"]), "lost_since": max(self._born, now - LOST_S),
+                "recording": 0 if self.stopped else n, "max": self.max_cameras, "stopped": self.stopped,
                 "parked": parked, "check_min": PARK_CHECK_S / 60, "park_min": PARK_AFTER_S / 60,
                 "park_404_min": PARK_404_S / 60, "first_check_min": SESSION_RETRY_S / 60}
 
@@ -1704,6 +1798,16 @@ def _name(key: int, t0: float, dur: float, size: int, brk: bool = False) -> str:
     """A segment's file name: its key, start and duration (ms) and size (so the index is read without a stat), and
     "_n" when it starts a new stream (#320)."""
     return f"{key}_{int(t0 * 1000)}_{int(dur * 1000)}_{int(size)}{'_n' if brk else ''}.ts"
+
+
+def _no_answer(e: BaseException, code: int | None) -> bool:
+    """(#1608) The source didn't answer, or says it has no stream: a timeout, a dropped or refused connection, a 404 or
+    5xx. Never a name not found, TLS, a refusal of us (401, 403, 429) or an answer we can't read."""
+    n = getattr(e, "code", None) or code
+    if isinstance(n, int) and n != 200:
+        return n == 404 or 500 <= n < 600
+    reason = getattr(e, "reason", e)
+    return isinstance(reason, (TimeoutError, ConnectionError))
 
 
 def _short(e: BaseException, code: int | None) -> str:

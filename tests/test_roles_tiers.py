@@ -137,6 +137,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/cameras/c1/dvr/pin", {}, "dispatch"),
     ("/api/cad/cameras/c1/dvr/clip", {}, "dispatch"),
     ("/api/cad/attachments/0123456789abcdef/delete", {}, "platform"),
+    ("/api/cad/incident/7/audio/delete", {}, "platform"),
     ("/api/talkgroup", {"main": True}, "app"),
     ("/api/talkgroup", {"record": True}, "platform"),
     ("/api/talkgroup-group", {"main": True}, "app"),

@@ -414,6 +414,26 @@ def silence(pg, how, on=True):
             s.dispatchEvent(new Event("input", { bubbles: true })); }""", 0 if on else 80)
 
 
+def watch_plays(pg, rid, muting=False):
+    """Every play of rid's clip in this page: window.plays counts them, window.clip is its element; muting: muted in
+    the first one's own play() call, so at its start however slow the machine (a click from here could land after a
+    short clip had played out, then heard and rightly not owed)."""
+    pg.evaluate("""([rid, muting]) => { window.plays = 0; const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () { const r = play.call(this);
+            if (this.src.includes(rid)) { window.clip = this;
+                if (!window.plays++ && muting) document.querySelector("#lp-mute").click(); }
+            return r; }; }""", [rid, muting])
+
+
+def silence_near_end(pg, how, left=0.1):
+    """Muted with the clip left s from its end: moved there and muted in one step of the page. Waiting for that moment
+    from here missed it on a loaded machine."""
+    pg.evaluate("""([how, left]) => { window.clip.currentTime = window.clip.duration - left;
+        if (how === "mute") document.querySelector("#lp-mute").click();
+        else { const s = document.getElementById("lp-vol"); s.value = "0";
+            s.dispatchEvent(new Event("input", { bubbles: true })); } }""", [how, left])
+
+
 def never_plays(pg, rid, seconds=2.0):
     end = time.time() + seconds
     while time.time() < end:
@@ -471,14 +491,15 @@ def test_a_clip_heard_before_the_mute_never_plays_again(browser, site, how, when
     air = Air()
     pg = open_console(browser, site, air)
     listen_on(pg)
-    air.heard("fg-1", "fm:FG1", "fire", True, 2.0, "FG1")
+    watch_plays(pg, "fg-1")
+    air.heard("fg-1", "fm:FG1", "fire", True, 6.0 if when == "end" else 2.0, "FG1")
     push(pg)
     if when == "end":
-        wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.t > 1.82")
+        wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.t > 0.2")
+        silence_near_end(pg, how)
     else:
-        wait(pg, "() => LivePlayer.debug.playing === 'fg-1'")
-        wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
-    silence(pg, how)
+        wait(pg, "() => window.plays === 1 && !LivePlayer.debug.playing", timeout=8000)
+        silence(pg, how)
     wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
     assert pg.evaluate("() => LivePlayer.mutedOwed") == []
     silence(pg, how, on=False)
@@ -703,12 +724,12 @@ def test_a_mute_shorter_than_max_age_lets_nothing_owed_go(browser, site):  # noq
     air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL, "max_age": 10}}}
     pg = open_console(browser, site, air)
     listen_on(pg)
+    watch_plays(pg, "pd-1", muting=True)               # muted at its start: owed whole, already 8+ s old
     air.heard("pd-1", "p25:westchester:2222", "police", False, 1.0, "PD Main", talkgroup=2222, start=time.time() - 8)
     push(pg)
-    wait(pg, "() => LivePlayer.debug.playing === 'pd-1'")
-    silence(pg, "mute")                                # muted at its start: owed whole, already 8+ s old
     wait(pg, "() => LivePlayer.mutedOwed.length === 1", timeout=8000)
     pg.wait_for_timeout(2500)                          # past Max age from its end by now; the mute ~4 s: short
     silence(pg, "mute", on=False)
-    wait(pg, "() => LivePlayer.debug.playing === 'pd-1'", timeout=5000)
+    wait(pg, "() => window.plays === 2", timeout=5000)  # played again (a 1 s clip: "playing now" can be missed)
+    assert pg.evaluate("() => LivePlayer.mutedOwed") == []
     assert not pg.errors, pg.errors

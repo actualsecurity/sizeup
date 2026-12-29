@@ -418,7 +418,13 @@ def test_expired_and_interrupted_rows_are_swept(tmp_path):
     clock.t += att_mod.RETENTION_S + 1
     a.sweep()
     st = {r["id"]: r["status"] for r in a.list(inc["id"], deleted=True)}
-    assert st["00000000000000aa"] == "failed" and sorted(st.values()) == ["expired", "failed"]
+    assert st["00000000000000aa"] == "failed" and sorted(st.values()) == ["failed", "stored"]   # on it: kept (#440)
+    a.unlinked("FG1-2", inc["id"])                                          # taken off: a date again
+    with c.store.lock:
+        c.store.db.execute("DELETE FROM radio_links")
+    clock.t += att_mod.UNLINKED_S + 1
+    a.sweep()
+    assert sorted(r["status"] for r in a.list(inc["id"], deleted=True)) == ["expired", "failed"]
 
 
 def test_the_server_streams_a_download_and_closes_it(tmp_path):

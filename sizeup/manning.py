@@ -251,7 +251,8 @@ class Manning:
         out: dict = {}
         lifted = []
         for person, unit, at in rows:
-            if last.get(person, 0.0) > at or (auto.get(person) or {}).get("changed", 0.0) > at:
+            own = auto.get(person) or {}
+            if last.get(person, 0.0) > at or own.get("changed", 0.0) > at and own["changed"] != own.get("quiet"):
                 lifted.append((person, unit))
             else:
                 out.setdefault(person, set()).add(unit)
@@ -469,11 +470,8 @@ class Manning:
                 people[person]["not_in"] = units_
 
         ends: list[float] = []
-        duty = {}
-        for item in r.on_duty()[0]:
-            duty[item["person"]["id"]] = item["place"]["id"] if item["place"] else None
-            if item["until"] is not None:
-                ends.append(item["until"])
+        duty, duty_ends = r.counted_duty()
+        ends += duty_ends
         area = set()
         if r.blob is not None:
             state = self._area_state(now, ends) if self.area else None
@@ -485,7 +483,6 @@ class Manning:
                     if value and value["inside"]:
                         area.add(person)
                         ends.append(value["at"] + R.AREA_S)
-            ends += [rec["until"] for rec in (r._cache[0]["auto"].values() if r._cache else ())]
         codes = {str(u["id"]): u["name"] for u in units}
         answers = self._answers(codes, now, ends)
         got = manning(units, people, duty, area, answers, now)

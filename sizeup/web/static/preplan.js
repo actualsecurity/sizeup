@@ -699,6 +699,13 @@ window.Preplan = (() => {
     loadSearch();
     if (window.PreplanDocs) PreplanDocs.search(st.search.where, searchMap);     // its site documents (#459)
   }
+  // the map was made after the page: what is drawn goes on it. Nothing is emptied or read again: a person saw the
+  // building's points go while it was, and a read that then failed left them gone
+  function remap(where) {
+    if (!st.search || st.search.where !== (where || "").trim()) return search(where);
+    renderSearch(true);
+    if (window.PreplanDocs) PreplanDocs.remap();
+  }
   // Site information's one map (bldg-edit.js)
   function searchMap() {
     const s = state(), map = window.BldgEdit && BldgEdit.state.map;
@@ -822,5 +829,5 @@ window.Preplan = (() => {
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.edit && !ev.defaultPrevented) { ev.preventDefault(); cancelEdit(); } });
   if ($("#sv-pp-add")) $("#sv-pp-add").addEventListener("click", searchAdd);
   const editing = () => !!st.edit;                      // placing or moving a point: the map is the editor's
-  return { ...api_, card, search, closeSearch, edit, cancelEdit, editing, syncSite, cancelSite, listPoints, listRow, searchMap };
+  return { ...api_, card, search, remap, closeSearch, edit, cancelEdit, editing, syncSite, cancelSite, listPoints, listRow, searchMap };
 })();

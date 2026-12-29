@@ -30,7 +30,8 @@ Each trunk-recorder stream (one transmission of a wanted talkgroup, followed by 
                 holds. One that isn't a contract sid (SID) is never announced.
     meta        kind "p25", key = source = "p25:<system>:<tg>", system, channel (the talkgroup's label), talkgroup,
                 start (start_time_ms / 1000), provisional false, emergency (from the first post, contract #1037)
-    announced   (lane.admit) only after ANNOUNCE_S of voice (20 ms blocks over VOICE_DBFS): a kerchunk or
+    announced   (lane.admit) only after ANNOUNCE_S of voice (20 ms blocks over VOICE_DBFS), or FAINT_S of sound over
+                FAINT_DBFS (#1598: a talker whose radio comes in low is speech too, and its clip plays it): a kerchunk or
                 a stream with no voice at all (an encrypted Phase 2 call decodes to silence) never is. What came before
                 is held (HOLD_S at most) and goes as the first chunks.
     quiet_s     (#1494) in the meta when a start was left out over HOLD_S and nothing was said in it (_was_quiet): chunk 0
@@ -100,7 +101,7 @@ again, a cut one under a new sid). trunk-recorder is never waited for: the kerne
 datagrams on Linux), and if the reader falls behind the patch's sendto fails and is counted there.
 
 Counts (stats(), the station's live_audio state; an hourly line, no talkgroup and no radio ID): datagrams, bad ones,
-streams announced, never announced (silent), refused, ended by reason, started late by reason.
+streams announced (on faint sound), never announced (with a little sound), refused, ended by reason, started late by reason.
 
 Late starts (#1494): a stream whose first audio goes over LATE_S after its transmission began (by the clock, or in its own
 audio) is said with the reason that has the most of it (LATE_WHY) and how long its channel had been wanted:
@@ -153,6 +154,12 @@ BLOCK_S = 0.02                  # the level is judged per 20 ms
 SILENT_DBFS = -50.0             # the AGC: a block under this is silence (a vocoder's silence frames decode to ~0)
 VOICE_DBFS = -45.0              # announcing: a 20 ms block over this is voice (= p25.NO_VOICE_DBFS, has_voice: a stream
                                 # announced is never a no-voice key-up the ingest merges into a neighbour's clip)
+# (#1598) decoded speech is about -38 dBFS, a low talker's -50 and less (the clip's gain, +22 dB as a rule, goes to +37): under
+# VOICE_DBFS from start to end. Longer than p25.SHORT_TURN_S, so it is never a fragment the ingest merges into a neighbour
+FAINT_DBFS, FAINT_S = -56.0, 0.32
+PEAK_DB = 5.0                   # (LowVoice) no block goes further over TARGET than this
+VARIES_DB = 2.0                 # ... and a sound whose loud blocks aren't this far over its median is a steady noise, no voice
+LIFT_DB = 3.0                   # ... the lift goes up this much per block at most (down at once)
 HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
 IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
 AGAIN_S = 0.25                  # a stream refused for a phone's standing is offered again this often (#1291)
@@ -207,6 +214,7 @@ AB_HELD = 3                     # streams held for the live A/B at once (radio/l
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,79}")    # contracts/schemas/station-live: a stream's sid
 _SILENT = 10 ** (SILENT_DBFS / 20)
 _VOICE = 10 ** (VOICE_DBFS / 20)
+_FAINT = 10 ** (FAINT_DBFS / 20)
 
 
 def recorded(prefs, system: str, tg: int) -> bool:
@@ -250,8 +258,8 @@ def systems_of(recorder_dir: str | Path, p25_systems=(), county: str = sourcekey
     return out
 
 
-def voiced(pcm: np.ndarray, rate: int = trlive.RATE) -> int:
-    """Samples in 20 ms blocks (the last may be short) whose level is over VOICE_DBFS."""
+def voiced(pcm: np.ndarray, rate: int = trlive.RATE, over: float = _VOICE) -> int:
+    """Samples in 20 ms blocks (the last may be short) whose level is over VOICE_DBFS (or `over`, an RMS)."""
     if not len(pcm):
         return 0
     b = max(1, int(rate * BLOCK_S))
@@ -259,9 +267,14 @@ def voiced(pcm: np.ndarray, rate: int = trlive.RATE) -> int:
     n = 0
     for i in range(0, len(x), b):
         blk = x[i:i + b]
-        if np.sqrt(np.mean(blk * blk)) >= _VOICE:
+        if np.sqrt(np.mean(blk * blk)) >= over:
             n += len(blk)
     return n
+
+
+def heard(voice: int, faint: int, rate: int) -> bool:
+    """Enough of it to be somebody talking: samples over VOICE_DBFS, or over FAINT_DBFS (#1598)."""
+    return voice >= int(ANNOUNCE_S * rate) or faint >= int(FAINT_S * rate)
 
 
 def _level_bins(x: np.ndarray, block: int = BLOCK) -> tuple[np.ndarray, np.ndarray]:
@@ -407,6 +420,46 @@ class P25Voice(Voice):
         self._g1 = 10 ** (self.gain_db / 20)
 
 
+class LowVoice(P25Voice):
+    """The gain of a stream begun on faint sound (#1598): a talker whose radio comes in low, or a noise before a usual one,
+    not known yet. P25Voice's gain, and over it a lift to what the sound so far asks for (the clip's measure), so a low
+    talker is about as loud as in the clip (at the talkgroup's gain it is 15 dB under it, and no clip plays after it). A
+    usual talker's first word is measured with the rest and ends the lift, and the noise in a pause doesn't bring it back;
+    a steady noise gets none. No block goes over PEAK_DB above TARGET: the ones in hand are looked at and the gain is down
+    before they are played (nothing waits), as a loud word finds the gain still where the sound before it had it."""
+
+    def __init__(self, gain: float, offset_db: float = 0.0, spread_db: float = SPREAD_DB):
+        super().__init__(gain, offset_db, spread_db)
+        self._lift: float | None = None         # dB, at the end of the last piece
+        self._varies = False                    # it has varied as a voice does: from then on it may be one
+
+    def gains(self, y: np.ndarray) -> np.ndarray:
+        if not len(y):
+            return super().gains(y)
+        g = super().gains(y)                    # (counts them: speech() and _n have them now, but for a part of a block)
+        k = np.arange(0, max(len(y) - BLOCK // 2, 1), BLOCK)       # (a leftover under half a block, 10 ms, is
+        if len(y) < BLOCK // 2:                                    # measured with the next piece, not capped)
+            return g * 10 ** ((self._lift or 0.0) / 20)
+        ends = np.append(k[1:], len(y))
+        full = np.minimum(ends, k + BLOCK)
+        e = 10 * np.log10(np.add.reduceat(y[:full[-1]] ** 2, k) / (full - k) + 1e-24)
+        n, level, _a = self.speech()
+        c = np.cumsum(self._n)
+        top, mid = (LEVEL_LO + int(np.searchsorted(c, x)) / 2 for x in (c[-1] - 2.5, c[-1] / 2))    # (the third loudest)
+        self._varies = self._varies or (n > 0 and top >= max(FAINT_DBFS, mid + VARIES_DB))
+        aim = TARGET_DB + self.offset_db
+        near = np.maximum(e, np.append(e[1:], e[-1]))        # (each block and the next: down before it, not in it)
+        now = 20 * np.log10(g[k])
+        want = min(aim - level, GAIN_DB[1]) if self._varies else -math.inf
+        up = np.minimum(np.maximum(now, want), aim + PEAK_DB - near) - now
+        was = float(up[0]) if self._lift is None else self._lift
+        lift = [was]
+        for u in up.tolist():
+            lift.append(min(u, lift[-1] + LIFT_DB))
+        self._lift = lift[-1]
+        return g * 10 ** (np.interp(np.arange(1, len(y) + 1), np.append(0, ends), lift) / 20)
+
+
 def write_want(run_dir: str | Path, tgs: dict[str, list[int]], until: float) -> None:
     """live_want.json, atomically: a temp file in the same directory, fsync, os.replace."""
     d = Path(run_dir)
@@ -439,7 +492,8 @@ class _St:
     announced: bool = False
     refused: bool = False           # the lane refused or cut it: nothing more encoded
     done: bool = False              # ended by the station (no longer wanted): its later datagrams are ignored
-    voiced: int = 0                 # non-silent samples seen
+    voiced: int = 0                 # samples over VOICE_DBFS seen before it was announced
+    faint: int = 0                  # ... over FAINT_DBFS (#1598)
     held: list = field(default_factory=list)       # [(offset, int16 array)] before it is announced
     seq: int = 0
     voice: P25Voice | None = None
@@ -498,7 +552,8 @@ class LiveP25:
         self._report_at = 0.0
         self._reported: dict = {}
         self.counts = {"datagrams": 0, "bad": 0, "errors": 0, "orphans": 0, "starts": 0, "unwanted": 0,
-                       "announced": 0, "never_announced": 0, "refused": 0, "cut": 0, "chunks": 0, "gaps": 0,
+                       "announced": 0, "announced_faint": 0, "never_announced": 0,
+                       "never_faint": 0, "refused": 0, "cut": 0, "chunks": 0, "gaps": 0,
                        "overlaps": 0, "closed": 0, "closed_lost": 0, "want_writes": 0, "want_errors": 0,
                        "other_rate": 0, "close_gap": 0, "close_cut": 0}
         self.ends = {"normal": 0, "encrypted": 0, "ignored": 0, "dropped": 0, "unwanted": 0, "idle": 0,
@@ -786,6 +841,7 @@ class LiveP25:
         pcm = np.frombuffer(a.pcm, "<i2")
         if not st.announced:
             st.voiced += voiced(pcm, st.start.rate)
+            st.faint += voiced(pcm, st.start.rate, _FAINT)
             st.held.append((a.offset, pcm))
             excess = sum(len(x) for _o, x in st.held) - int(HOLD_S * st.start.rate)
             while excess > 0 and st.held:
@@ -797,7 +853,7 @@ class LiveP25:
                 else:
                     st.held[0] = (o + excess, x[excess:])
                     excess = 0
-            if st.voiced >= int(ANNOUNCE_S * st.start.rate):
+            if heard(st.voiced, st.faint, st.start.rate):
                 self._announce(st)
             return
         if not self._wanted(st):
@@ -840,13 +896,15 @@ class LiveP25:
             st.again = st.again or st.phones or bool(getattr(self.sink, "blames_phones", lambda: False)())
             self.counts["refused"] += 1
             return
-        st.announced, st.voice = True, P25Voice(*self.gains.mean(st.key, "p25", SPREAD_DB))
-        st.voice.prime(np.concatenate([x for _o, x in held]) / 32768.0)
+        first, faint = np.concatenate([x for _o, x in held]) / 32768.0, st.voiced < int(ANNOUNCE_S * d.rate)
+        st.announced, st.voice = True, (LowVoice if faint else P25Voice)(*self.gains.mean(st.key, "p25", SPREAD_DB))
+        st.voice.prime(first)
         try:
             st.codec = CODEC_PCM16 if self.codec() == CODEC_PCM16 else CODEC
         except Exception:  # noqa: BLE001 - never breaks the receiver
             st.codec = CODEC
         self.counts["announced"] += 1
+        self.counts["announced_faint"] += faint
         self._sids[d.sid] = self._sids.get(d.sid, 0) + 1
         while len(self._sids) > SIDS_KEPT:
             del self._sids[next(iter(self._sids))]
@@ -965,7 +1023,7 @@ class LiveP25:
             return
         if not st.announced:
             if not st.refused:
-                self.counts["never_announced"] += 1  # a kerchunk, or no voice at all
+                self._not_announced(st)              # a kerchunk, or no voice at all
             return
         if st.refused:
             return
@@ -1024,7 +1082,12 @@ class LiveP25:
         if st.announced and not st.refused and not st.done:
             self._lane_end(st, "lost", reason)
         elif not st.announced and not st.skip and not st.refused:
-            self.counts["never_announced"] += 1
+            self._not_announced(st)
+
+    def _not_announced(self, st: _St) -> None:
+        self.counts["never_announced"] += 1
+        if st.faint:                                 # (#1598) some sound in it, too little to start on
+            self.counts["never_faint"] += 1
 
     def sweep(self) -> None:
         """Streams with no datagram for IDLE_S (their end lost): ended lost. A closed one: with no hand-off hook, ended
@@ -1071,12 +1134,12 @@ class LiveP25:
     def learn(self, system: str, tg: int, cid: str, audio: np.ndarray, gain: float | None, rate: int = 16000) -> None:
         """App: the clip cid was made from this decoded transmission (its own WAV: what the live tap sends) with this gain
         (stt.radio_voice_gain's). Kept as the talkgroup's, with its speech's level at that gain over TARGET (the clip's
-        peak limit; what is under the clip's band). One that would not have been announced teaches nothing. Never raises."""
+        peak limit; what is under the clip's band). One with no usual talker's voice in it teaches nothing. Never raises."""
         try:
             if not gain or gain <= 0 or system not in self.by_key:
                 return
             x = np.asarray(audio, np.float64)[::max(1, rate // OUT_RATE)]
-            if voiced(x * 32768.0) < int(ANNOUNCE_S * OUT_RATE):
+            if voiced(x * 32768.0) < int(ANNOUNCE_S * OUT_RATE):      # (a low talker neither: LowVoice doesn't need it)
                 return
             v = P25Voice(gain)
             v.prime(x)
@@ -1106,7 +1169,8 @@ class LiveP25:
         ends = ", ".join(f"{d[f'end_{k}']} {k}" for k in self.ends if d[f"end_{k}"]) or "none"
         late = ", ".join(f"{d[f'late_{k}']} {v}" for k, v in LATE_WHY.items() if d[f"late_{k}"])
         self.log(f"p25 live: last hour: {d['datagrams']} datagrams ({d['bad']} bad), {d['announced']} streams "
-                 f"announced, {d['never_announced']} never announced (silent), {d['refused']} refused; ended: {ends}"
+                 f"announced ({d['announced_faint']} on faint sound), {d['never_announced']} never announced "
+                 f"({d['never_faint']} with a little sound, the rest silent), {d['refused']} refused; ended: {ends}"
                  + (f"; started over {LATE_S:g} s late: {late}" if late else "")
                  + (f"; first sound {delays[len(delays) // 2]:.2f} s after the key-up, slowest {delays[-1]:.2f} s" if delays else "")
                  + (f"; {d['never_live']} never live" if d["never_live"] else "") + (f"; the lane: {lane}" if lane else ""))

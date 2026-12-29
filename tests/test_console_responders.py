@@ -337,6 +337,33 @@ def test_who_is_coming_is_above_on_duty_for_any_kind_of_call(browser, site):
     pg.context.close()
 
 
+def test_people_in_the_area_are_listed_under_on_duty_by_name(browser, site):
+    """The hub's `area` list (people in the area who are not on duty), put into its answer here."""
+    site.duty(place="st1")
+    near = [{"name": LONG, "callsign": "", "rank": LT, "quals": [ECC, RCC]}, {"name": "<b>Casey</b>", "callsign": "2399"}]
+    pg = open_page(browser, site, width=1101, height=900)
+    pg.wait_for_selector("#duty-list .duty-row")
+    assert not pg.is_visible("#area")                                # no list from the hub: nothing said
+    now = {"area": near}
+
+    def answer(route):
+        route.fulfill(json={**site.read(JORDAN), **now})
+    pg.route(lambda url: MAP in url, answer)
+    pg.wait_for_selector("#area:visible .duty-row")
+    assert pg.locator("#area-list .duty-row").count() == 2 and pg.inner_text("#area h3") == "In the area · 2"
+    assert pg.inner_text("#area-list .titled .duty-who") == LONG and "LT ECC RCC" in pg.inner_text("#area-list")
+    assert "<b>Casey</b>" in pg.inner_text("#area-list") and pg.locator("#area-list b b").count() == 0
+    assert pg.inner_text("#duty-n") == "· 1" and pg.locator("#duty-list .duty-row").count() == 1
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    pg.click("#duty-toggle")                                         # folded with On duty, which then says how many
+    assert not pg.is_visible("#area") and pg.inner_text("#duty-n") == "· 1 · 2 in the area"
+    pg.click("#duty-toggle")
+    now["area"] = []
+    pg.wait_for_function("document.querySelector('#area').hidden")
+    assert pg.errors == []
+    pg.context.close()
+
+
 def test_a_closed_call_shows_its_answers(browser, site):
     a = site.call()
     site.answer(a)
