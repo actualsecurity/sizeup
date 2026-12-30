@@ -377,13 +377,13 @@ class Talking:
     def _calls(self) -> list[Call]:
         """The open calls automation works. A few reads however many there are (this runs on the sweep)."""
         L, ours = self.store.lists, self.auto._ours()
-        rows = self.store.q("SELECT i.id, i.created_at, i.type, i.emergency, i.address, i.address_raw, i.place, "
+        rows = self.store.look("SELECT i.id, i.created_at, i.type, i.emergency, i.address, i.address_raw, i.place, "
                             "i.place_address, i.cross_street, a.paged_at, (SELECT MIN(x.dispatched_at) FROM assignments x "
                             "WHERE x.incident_id = i.id) AS first FROM incidents i JOIN auto_incidents a ON "
                             "a.incident_id = i.id WHERE i.status IN ('pending', 'active') AND a.tracked_at IS NOT NULL "
                             "ORDER BY i.id")
         listed: dict[int, set] = {}
-        for s in self.store.q("SELECT incident_id, data FROM source_reports WHERE source != ? AND merged_into = '' AND "
+        for s in self.store.look("SELECT incident_id, data FROM source_reports WHERE source != ? AND merged_into = '' AND "
                               "incident_id IN (SELECT value FROM json_each(?))",
                               (PAGING, json.dumps([r["id"] for r in rows]))):
             listed.setdefault(s["incident_id"], set()).update(
@@ -413,7 +413,7 @@ class Talking:
         until = max(r.put_at for r in rigs) + AUTO_S + ASK_S + ANSWER_S
         tgs, names = self._channels(calls)
         out = []
-        for r in self.store.q("SELECT * FROM radio_traffic WHERE start >= ? AND start <= ? ORDER BY start",
+        for r in self.store.look("SELECT * FROM radio_traffic WHERE start >= ? AND start <= ? ORDER BY start",
                               (since, until)):
             tg = r["talkgroup"]
             if (tg not in tgs if tg is not None else r["channel"] not in names) or sourcekeys.is_context(r):
@@ -431,7 +431,7 @@ class Talking:
         L, codes = self.store.lists, self.cad.hints.phrases.codes
         began = {c.id: c.at for c in calls}
         out = []
-        for a in self.store.q(f"SELECT a.id, a.incident_id, a.unit_id, a.assigned_at, a.dispatched_at, a.enroute_at, "
+        for a in self.store.look(f"SELECT a.id, a.incident_id, a.unit_id, a.assigned_at, a.dispatched_at, a.enroute_at, "
                               f"a.onscene_at, u.name, u.status, {assumed('a')} AS assumed, (SELECT MAX(x.cleared_at) "
                               "FROM assignments x WHERE x.unit_id = a.unit_id) AS left_at, EXISTS (SELECT 1 FROM "
                               "auto_talking t WHERE t.assignment_id = a.id) AS done FROM assignments a JOIN units u ON "
@@ -486,6 +486,9 @@ class Talking:
             if tied and not tied & set(got.calls):
                 continue                                # another call's, for a reason of its own
             u = self.store.unit(a["unit_id"])
+            if u["status"] != a["status"]:
+                self._due = 0.0                         # (changed since it was read: looked at again)
+                continue
             if got.action == "ask":
                 self._ask(got, u, a)
             else:
