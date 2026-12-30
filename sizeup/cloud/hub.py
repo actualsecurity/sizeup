@@ -2095,7 +2095,7 @@ class HubApp(SecondReading, App):
 
     def _aws_done(self, job, text: str, conf) -> None:
         if job.proof:
-            self._mayday_heard(job.id, text, channels_model())
+            self._mayday_heard(job.id, text, channels_model(), "aws")
             return self.sync()
         if job.second:
             self._second_got(job.id, text, conf, "aws", channels_model(), job.vocab_v)
@@ -2213,7 +2213,7 @@ class HubApp(SecondReading, App):
         a retext event); a station that can't: "transcription failed", said on the transmission. Timed out on a
         channel that isn't a priority one: AWS's late answer is awaited instead (_whisper_fallback)."""
         if job.proof:
-            return self._mayday_next(job.id)
+            return self._mayday_next(job.id, "aws")
         if job.second:
             return self._second_aws_failed(job.id, why)
         if job.catchup:                            # a shed clip caught up: still skipped, a failed try on its row
@@ -2910,7 +2910,7 @@ class HubApp(SecondReading, App):
     def _mayday_steps(self, tid: str, info: dict) -> list:
         return [self._mayday_gpu, *super()._mayday_steps(tid, info)]
 
-    def _mayday_gpu(self, tid: str, info: dict) -> bool:
+    def _mayday_gpu(self, tid: str, info: dict):
         """A model a ready GPU worker has loaded and that didn't write the text, ahead of the queue (URGENT). A GPU
         busy with a background clip refuses it for a moment: tried again, briefly, before AWS."""
         writer = sttpool.model_id(info["model"].split(" (")[0])
@@ -2923,21 +2923,23 @@ class HubApp(SecondReading, App):
 
         def done(job: sttpool.Job, res: dict) -> None:
             if self._model_id(res.get("model")) == writer:      # (the model is a preference: the first again is no
-                self._mayday_next(tid)                          # second opinion)
+                self._mayday_next(tid, "gpu")                   # second opinion)
             else:
                 self._mayday_heard(tid, str(res.get("text") or ""),
-                                   sttpool.model_label(str(res.get("model") or ""), job.worker, "gpu"))
+                                   sttpool.model_label(str(res.get("model") or ""), job.worker, "gpu"), "gpu")
             self.sync()
         job = sttpool.Job(f"{tid}~alarm", URGENT, info["key"], "traffic", len(pcm) / 8000.0, audio_wait=True,
                           audio=self._pool_audio_of(tid, None, pcm), on_done=done,
-                          on_fallback=lambda job, why: self._mayday_next(tid), forced=True, gpu_only=True,
+                          on_fallback=lambda job, why: self._mayday_next(tid, "gpu"), forced=True, gpu_only=True,
                           avoid=frozenset(self._guard_avoid()), extra={"clip": tid})
         self._pool_models(job, item, info["key"])
         job.model = model
         for again in range(4):
             if self.sttpool.submit(job):
-                self.cad.alarms.expect(tid, proof.GPU_WAIT_S)
-                return True
+                silent = threading.Timer(proof.GPU_WAIT_S, self._mayday_next, (tid,))   # (AWS beside it then)
+                silent.daemon = True
+                silent.start()
+                return "gpu"
             if again == 3 or self._stopping.wait(0.5):
                 break
         return False

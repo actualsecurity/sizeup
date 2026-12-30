@@ -23,7 +23,7 @@
 "use strict";
 
 window.Alarm = (() => {
-  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], top: 0, more: 0, noticesMore: 0, all: null, allSig: "", gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
+  const st = { possible: [], put: new Set(), lapse: 0, ctx: null, timer: null, open: [], notices: [], windows: [], held: [], top: 0, more: 0, noticesMore: 0, all: null, allSig: "", gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
                busy: new Set(), playing: null, audio: null, overlay: null, strip: null, pill: null };
 
   function mk(tag, cls, text) {
@@ -312,15 +312,41 @@ window.Alarm = (() => {
     if (st.playing === a.id && st.audio) {
       st.audio.pause();
       st.playing = null;
-      b.textContent = "Replay";
+      b.textContent = b.dataset.label || "Replay";
       return;
     }
     if (st.audio) st.audio.pause();
     st.audio = new Audio(`/api/audio/${encodeURIComponent(a.traffic_id)}.wav`);
     st.playing = a.id;
     b.textContent = "Stop";
-    st.audio.addEventListener("ended", () => { st.playing = null; b.textContent = "Replay"; });
-    st.audio.play().catch((e) => { st.playing = null; b.textContent = "Replay"; UI.toast(`Can't play: ${e.message}`, "alert"); });
+    const label = b.dataset.label || "Replay";
+    st.audio.addEventListener("ended", () => { st.playing = null; b.textContent = label; });
+    st.audio.play().catch((e) => { st.playing = null; b.textContent = label; UI.toast(`Can't play: ${e.message}`, "alert"); });
+  }
+
+  // a mayday one model heard and a second read as something else (#1664): a silent line, no alarm
+  async function dismiss(p) {
+    st.put.add(p.id);
+    try {
+      await api("POST", `/api/cad/possible-mayday/${p.id}/dismiss`, {});
+    } catch (e) {
+      st.put.delete(p.id);
+      UI.toast(`Not dismissed: ${e.message}`, "alert");
+    }
+    update();
+  }
+  function possibleRow(p) {
+    const r = mk("div", "alarm-notice alarm-possible");
+    r.append(mk("b", "", "Possible mayday, not confirmed"), mk("span", "", ` ${p.who} on ${ch(p)} at ${hms(p.at)}`),
+      mk("span", "dim", `“${p.text}” · 2nd: “${p.second}”`), mk("span", "spacer"));
+    if (p.has_clip) {
+      const key = `p${p.id}`;
+      const b = btn(st.playing === key ? "Stop" : "Play", "sm", (x) => replay({ id: key, traffic_id: p.traffic_id }, x));
+      b.dataset.label = "Play";
+      r.append(b);
+    }
+    if (dispatcher()) r.append(btn("Dismiss", "sm", () => dismiss(p)));
+    return r;
   }
 
   // "N more": the state lists only so many; every unacknowledged one is asked for, and again as the list changes
@@ -403,13 +429,14 @@ window.Alarm = (() => {
     return b;
   }
 
-  // a held mayday's row can stay for hours: the page moves down by the strip's height while one is there, so it covers
+  // a held mayday's row can stay for hours (a "possible mayday" line for minutes): the page moves down by the strip's height while one is there, so it covers
   // nothing (the New call button is right under the header)
   function fit() {
     if (!document.documentElement) return;                      // (a test's stand-in document)
     const hdr = document.querySelector("body > header");         // under the header as tall as it is (a phone's wraps)
     if (hdr) document.documentElement.style.setProperty("--alarm-top", `${hdr.offsetHeight}px`);
-    const h = st.strip && !st.strip.hidden && st.strip.querySelector(".alarm-held") ? st.strip.offsetHeight : 0;
+    const h = st.strip && !st.strip.hidden && st.strip.querySelector(".alarm-held, .alarm-possible")
+      ? st.strip.offsetHeight : 0;
     document.documentElement.style.setProperty("--alarm-held-h", `${h}px`);
   }
 
@@ -480,7 +507,7 @@ window.Alarm = (() => {
     const held = st.held.filter((a) => !open.some((x) => x.id === a.id)).reverse();      // the newest on top
     const shownIds = new Set([...open, ...ns, ...held].map((a) => a.id));
     const ws = st.windows.filter((w) => !shownIds.has(w.alarm_id) && !ns.some((a) => windowOf(a) === w));
-    st.strip.hidden = (!ns.length && !ws.length && !held.length) || open.length > 0;
+    st.strip.hidden = (!ns.length && !ws.length && !held.length && !st.possible.length) || open.length > 0;
     const heldRow = (a) => {
       const r = mk("div", "alarm-notice alarm-held");
       if (a.text) r.title = `“${a.text}”`;
@@ -535,6 +562,8 @@ window.Alarm = (() => {
       return r;
     };
     const rows = [
+      ...st.possible.map((p) => ({ key: `p${p.id}`, make: () => possibleRow(p),
+        sig: JSON.stringify([p, ch(p), st.playing === `p${p.id}`, dispatcher()]) })),
       ...ns.map((a) => ({ key: `n${a.id}`, make: () => noticeRow(a),
         sig: JSON.stringify([a, ch(a), (windowOf(a) || {}).until, st.busy.has(a.id), dispatcher()]) })),
       ...ws.map((w) => ({ key: `w${w.talkgroup}`, make: () => windowRow(w),
@@ -598,6 +627,10 @@ window.Alarm = (() => {
     st.windows = (s.windows || []).filter((w) => !st.cleared.has(w.alarm_id) && !w.quiet);
     // (only briefly: a state from before the All clear; should the hub ever lose it, the row comes back)
     st.held = (s.held || []).filter((a) => Date.now() - (st.gone.get(a.id) || 0) > 15000);
+    const now = typeof serverNow === "function" ? serverNow() : Date.now() / 1000;
+    st.possible = (s.possible || []).filter((p) => !st.put.has(p.id) && p.until > now);
+    clearTimeout(st.lapse);                              // (the state isn't pushed for a line's time running out)
+    if (st.possible.length) st.lapse = setTimeout(update, (Math.min(...st.possible.map((p) => p.until)) - now) * 1000 + 500);
     st.known = new Map([...(s.recent || []), ...st.notices, ...st.held, ...st.open].map((a) => [a.id, a]));
     for (const a of s.recent || []) {
       if (st.seen && st.seen.has(a.id) && !st.acked.has(a.id)) {

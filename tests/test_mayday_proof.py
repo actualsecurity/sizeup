@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import math
+import time
 
 import pytest
 
@@ -130,8 +131,7 @@ def test_a_second_reading_of_something_else_is_quiet_until_a_button(tmp_path):
 def test_no_answer_raises_marked_not_confirmed_then_a_late_yes_clears_it(tmp_path):
     cad, clock, _, said = setup(tmp_path)
     cad.alarms.on_traffic(one())
-    cad.alarms.expect("t1", proof.GPU_WAIT_S)
-    clock.t += proof.GPU_WAIT_S - 0.1
+    clock.t += proof.WAIT_S - 0.1
     cad.alarms.settle()
     assert rows(cad) == []
     clock.t += 0.2
@@ -203,7 +203,7 @@ def test_the_intel_pre_alert_from_the_same_words_is_held_and_listed(tmp_path):
     assert "possible mayday, not confirmed" in ev.note and "1412." in ev.note
 
 
-def test_the_hub_asks_the_gpus_other_model(tmp_path):
+def test_the_hub_asks_the_gpus_other_model_then_aws_beside_it(tmp_path, monkeypatch):
     from sizeup.cloud.hub import HubApp
     from sizeup.incidents import Traffic
     from tests.test_cloud import HubRun, hub_cfg
@@ -219,8 +219,16 @@ def test_the_hub_asks_the_gpus_other_model(tmp_path):
         app._catchup_pcm = lambda *a: __import__("numpy").zeros(8000, "int16")
         app.cad.alarms.second = lambda tid, text, model="": got.append((tid, text, model))
         app._set_alt = lambda *a: None
+        aws = []
+        app._mayday_left["t1"] = ({}, [lambda tid, info: aws.append(tid) or "aws"], set())
         info = {"model": "first (GPU g)", "source": "Fire/EMS 15", "talkgroup": 307, "key": "tg:307"}
-        assert app._mayday_gpu("t1", info)                  # (refused once: tried again)
+        monkeypatch.setattr(proof, "GPU_WAIT_S", 0.05)
+        assert app._mayday_gpu("t1", info) == "gpu"         # (refused once: tried again)
+        for _ in range(200):                                # silent: AWS is asked beside it
+            if aws:
+                break
+            time.sleep(0.01)
+        assert aws == ["t1"]
         job, = jobs
         assert (job.model, job.cls, job.gpu_only, job.forced) == ("ggml-other.bin", -2, True, True)
         job.worker = "g"
@@ -237,3 +245,55 @@ def test_the_writers_own_model_reading_it_again_is_no_answer(tmp_path):
     cad.alarms.on_traffic(one(text="1412.", replaced=True))
     cad.alarms.on_traffic(one(text="mayday mayday"))
     assert rows(cad) == [] and said == []
+
+
+def pushed(cad):
+    got = []
+    cad.alarms.on_push = lambda a, d: got.append(a["id"])
+    return got
+
+
+def test_a_late_answer_settles_an_alarm_raised_at_eight_seconds(tmp_path):
+    cad, clock, _, _ = setup(tmp_path)
+    sent = pushed(cad)
+    cad.alarms.on_traffic(one("t1"))
+    cad.alarms.on_traffic(one("t2", at=END + 200))
+    clock.t += 210
+    cad.alarms.settle()
+    assert [r[:2] for r in rows(cad)] == [("t1", 1), ("t2", 1)] and len(sent) == 2
+    cad.alarms.second("t1", "mayday", "large (GPU g)")             # confirmed, told once only
+    cad.alarms.second("t2", "Let me see 1415.", "large (GPU g)")   # read as a time: ended, and says why
+    a, b = cad.store.q("SELECT * FROM alarms ORDER BY id")
+    assert (a["unconfirmed"], a["clear_at"]) == (0, None) and len(sent) == 2
+    assert b["clear_by"] == "new transcript: no mayday"
+    assert cad.alarms.possible(clock.t) == []                      # (it was an alarm: its All clear says it)
+
+
+def test_a_late_answer_never_ends_an_acknowledged_one_or_a_consoles(tmp_path):
+    cad, clock, _, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one("t1"))
+    cad.alarms.on_traffic(one("t2", "Mayday.", "60 Control", "", at=END + 200))
+    clock.t += 210
+    cad.alarms.settle()
+    cad.alarms.acknowledge(cad.store.q("SELECT id FROM alarms ORDER BY id")[0]["id"], {"operator": "Test"})
+    for tid in ("t1", "t2"):
+        cad.alarms.second(tid, "1412.", "large (GPU g)")
+    assert [r["clear_at"] for r in cad.store.q("SELECT clear_at FROM alarms")] == [None, None]
+
+
+@pytest.mark.parametrize("unit, rig, lines", [("Sample P1", "E1", 1), ("", "", 1), ("60 Control", "", 0)])
+def test_a_cleared_single_mention_from_a_radio_leaves_a_silent_line(tmp_path, unit, rig, lines):
+    cad, clock, _, _ = setup(tmp_path)
+    sent = pushed(cad)
+    changed = []
+    cad.alarms.on_change = lambda: changed.append(1)
+    cad.alarms.on_traffic(one(text="Mayday, 1412.", unit=unit, rig=rig))
+    cad.alarms.second("t1", "1412.", "large (GPU g)")
+    got = cad.state()["alarms"]
+    assert got["open"] == [] and sent == [] and changed and len(got["possible"]) == lines
+    if lines:
+        p, = got["possible"]
+        assert (p["text"], p["second"]) == ("Mayday, 1412.", "1412.")
+        assert cad.alarms.possible(clock.t + 601) == []            # (some minutes)
+        cad.possible_dismiss(p["id"], {})
+        assert cad.state()["alarms"]["possible"] == []

@@ -25,7 +25,7 @@ itself. With the button near, the word twice, a second transmission with alarm w
 Else it is kept aside (table mayday_checks: not an alarm, so nothing shows, pushes or touches a call) and `ask_second`
 has another model transcribe the clip: it hears it, the alarm is raised at the time it was said; its text reads as
 something else (proof.reading), nothing but the Intel page's "possible mayday, not confirmed". With no answer in time
-(proof.GPU_WAIT_S, WAIT_S) it is raised marked "not confirmed"
+(proof.WAIT_S from the text) it is raised marked "not confirmed"
 (`unconfirmed`), but for 60 Control's own console saying a time or an acknowledgement. A check left pending by a restart
 or a handover is settled by the new leader at once. Later proof takes the mark off; another model's new transcript
 that reads as something else ends an alarm still unconfirmed and unacknowledged.
@@ -165,6 +165,7 @@ RECHECK_S = 5.0                            # an alarm not pushed yet is looked a
 SETTLE_S = 0.5                             # ... and a mayday waiting for its second model this often (#1664)
 WORD_GONE = "new transcript: no mayday"    # who cleared an unconfirmed alarm a new transcript took the word from
 UNCONFIRMED = " (not confirmed)"
+POSSIBLE_S, POSSIBLE_MAX = 600.0, 5        # how long, and how many, "possible mayday" lines
 SAME_S = 0.5                               # two transmissions starting this close are two copies of one
 CHECK_STATS_S = 30 * 86400                 # Health's second looks
 # Alarms.push_decision's reasons. Push:
@@ -251,10 +252,10 @@ CREATE TABLE IF NOT EXISTS mayday_checks (    -- #1664: a heard mayday that need
   model TEXT NOT NULL DEFAULT '',       -- which wrote its text
   second TEXT NOT NULL DEFAULT '',
   second_model TEXT NOT NULL DEFAULT '',
-  due REAL NOT NULL,                    -- the second model's answer is waited for until then
   state TEXT NOT NULL,                  -- pending | raised | quiet
   reason TEXT NOT NULL DEFAULT '',      -- proof.py's
-  decided_at REAL
+  decided_at REAL,
+  dismissed INTEGER NOT NULL DEFAULT 0  -- its "possible mayday" line, put away
 );
 CREATE INDEX IF NOT EXISTS mayday_checks_state ON mayday_checks(state, at);
 """
@@ -1159,9 +1160,9 @@ class Alarms:
             return v                                   # (proof at once: no check)
         if chk is None:
             with self.store.tx() as db:
-                db.execute("INSERT INTO mayday_checks (traffic_id, at, channel, created_at, due, t, model, state) VALUES "
-                           "(?, ?, ?, ?, ?, ?, ?, 'pending')",
-                           (tid, start, self.channel_key(t), now, now + proof.WAIT_S, json.dumps(t),
+                db.execute("INSERT INTO mayday_checks (traffic_id, at, channel, created_at, t, model, state) VALUES "
+                           "(?, ?, ?, ?, ?, ?, 'pending')",
+                           (tid, start, self.channel_key(t), now, json.dumps(t),
                             str(t.get("model") or "")))
         if v.action == proof.RAISE:                    # (the alarm's insert marks it raised)
             with self.store.tx() as db:
@@ -1185,6 +1186,7 @@ class Alarms:
         self._set_check(tid, "quiet", reason, second, model)
         self.log(f"alarms: {tid}: possible mayday, not confirmed ({reason}): no alarm")
         todo.append(lambda: self.on_proof(tid, "quiet", second or "", model))
+        todo.append(lambda: self.on_change())
 
     def _answered(self, chk: dict, t: dict, text: str, heard: list, todo: list) -> None:
         """A pending check's transmission again, without the alarm words (under our lock): another model's text is the
@@ -1230,13 +1232,13 @@ class Alarms:
         self.on_proof(a["traffic_id"], "confirmed", "", "")
         self.on_change()
 
-    def _word_gone(self, aid: int) -> None:
+    def _word_gone(self, aid: int, second: str = "", model: str = "") -> None:
         a = self.get(aid)
         if a["clear_at"] or a["ack_at"] or not a["unconfirmed"]:
             return
         self.all_clear(aid, {"operator": WORD_GONE})
-        self._set_check(a["traffic_id"], "quiet", proof.NO_WORDS)
-        self.on_proof(a["traffic_id"], "quiet", "", "")
+        self._set_check(a["traffic_id"], "quiet", proof.NOT_HEARD if second else proof.NO_WORDS, second, model)
+        self.on_proof(a["traffic_id"], "quiet", second, model)
 
     def _proof_for_others(self, tid: str, t: dict, at: float, button: bool, words: bool) -> None:
         """This transmission (a button, or alarm words) is proof for others near it on the channel, or the radio's."""
@@ -1270,12 +1272,6 @@ class Alarms:
         if not asked:
             self.second(tid, None)
 
-    def expect(self, tid: str, seconds: float) -> None:
-        """A second model has just taken the clip: its answer is waited for this long."""
-        with self.store.tx() as db:
-            db.execute("UPDATE mayday_checks SET due = ? WHERE traffic_id = ? AND state = 'pending'",
-                       (self.clock() + seconds, tid))
-
     def second(self, tid: str, text: str | None, model: str = "") -> None:
         """Another model's words for a transmission (the one ask_second asked, or any that came): None, none will
         come. Words that neither say it nor read as something else are no answer (the asker says None for them)."""
@@ -1297,6 +1293,8 @@ class Alarms:
                 a = self.store.one("SELECT id FROM alarms WHERE traffic_id = ? AND unconfirmed = 1", (tid,))
                 if a is not None and yes:
                     todo.append(lambda: self._confirm(a["id"]))
+                elif a is not None and text is not None and self._who(t) != proof.CONSOLE:   # (it reads as else)
+                    todo.append(lambda: self._word_gone(a["id"], text, model))
             elif chk["state"] == "quiet":
                 if yes:                                # (late, and it heard it: raised all the same)
                     raise_ = (True, proof.HEARD, ("quiet",))
@@ -1349,7 +1347,7 @@ class Alarms:
         cfg = None
         for chk in self.store.q("SELECT * FROM mayday_checks WHERE state = 'pending' ORDER BY at"):
             tid = chk["traffic_id"]
-            if tid in self._raising or (tid in self._asked and now < float(chk["due"])):
+            if tid in self._raising or (tid in self._asked and now - float(chk["created_at"]) < proof.WAIT_S):
                 continue
             try:
                 cfg = cfg or self.config()
@@ -1364,6 +1362,39 @@ class Alarms:
                     job()
             except Exception as e:  # noqa: BLE001 - tried again
                 self.log(f"alarms: {tid}: mayday check: {type(e).__name__}")
+
+    @staticmethod
+    def _who(t: dict) -> str:
+        return proof.who_said(str(t.get("rig") or ""), str(t.get("unit") or ""))
+
+    def possible(self, now: float) -> list[dict]:
+        """The console's silent lines: a single mention from a rig's or an unknown radio that a second model cleared,
+        for POSSIBLE_S, until dismissed. Never an alarm: no sound, no push, nothing on a call."""
+        rows = self.store.q("SELECT c.rowid AS id, c.traffic_id, c.at, c.t, c.second, c.decided_at FROM mayday_checks c "
+                            "WHERE c.state = 'quiet' AND c.dismissed = 0 AND c.decided_at >= ? AND NOT EXISTS "
+                            "(SELECT 1 FROM alarms a WHERE a.traffic_id = c.traffic_id) ORDER BY c.at DESC LIMIT ?",
+                            (now - POSSIBLE_S, POSSIBLE_MAX))
+        out = []
+        for r in rows:
+            t = json.loads(r["t"])
+            if self._who(t) == proof.CONSOLE:
+                continue
+            try:
+                clip = bool(self.cad.has_clip(r["traffic_id"]))
+            except Exception:  # noqa: BLE001
+                clip = False
+            out.append({"id": r["id"], "traffic_id": r["traffic_id"], "at": r["at"], "until": r["decided_at"] + POSSIBLE_S,
+                        "who": who(t), "channel": str(t.get("source") or ""), "talkgroup": t.get("talkgroup"),
+                        "text": str(t.get("text") or ""), "second": r["second"], "has_clip": clip})
+        return out
+
+    def dismiss_possible(self, pid: int, body: dict) -> dict:
+        with self.store.tx() as db:
+            n = db.execute("UPDATE mayday_checks SET dismissed = 1 WHERE rowid = ?", (pid,)).rowcount
+        if not n:
+            raise CadError("no such possible mayday", 404)
+        self.on_change()
+        return {"id": pid}
 
     def standing(self, tid: str) -> str:
         """A transmission's heard mayday: "confirmed", "unconfirmed" (not yet, not at all, or raised marked so), or ""
@@ -2242,8 +2273,9 @@ class Alarms:
     def watch(self, stop: threading.Event, active: Callable[[], bool] = lambda: True) -> None:
         """settle every SETTLE_S and recheck every RECHECK_S until stop (the app's "alarm-recheck" thread; active: the
         CAD of record)."""
-        n, every = 0, max(1, round(RECHECK_S / SETTLE_S))
-        while not stop.wait(SETTLE_S):
+        step = min(SETTLE_S, RECHECK_S)
+        n, every = 0, max(1, round(RECHECK_S / step))
+        while not stop.wait(step):
             n += 1
             try:
                 if active():
@@ -2436,6 +2468,7 @@ class Alarms:
                                  key=lambda a: (a["at"], a["id"])),
                 "held": self._rows(f"a.ack_at IS NOT NULL AND {held_until_clear('a')}", (), HELD_MAX,
                                    "a.at DESC, a.id DESC")[::-1],       # the newest HELD_MAX, oldest first
+                "possible": self.possible(now),
                 "windows": windows}
 
     def _open(self, limit: int = OPEN_MAX) -> tuple[list[dict], int]:

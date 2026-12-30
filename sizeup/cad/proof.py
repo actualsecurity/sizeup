@@ -28,9 +28,10 @@ from sizeup import stt_quality, stt_time
 from sizeup.cad import statushints
 from sizeup.cad.radios import is_dispatcher
 
-# How long a second model is waited for, at most. Measured over 7 days, a clip handed over to its text (p50 / p90 /
-# p99): the other model on the same GPU 0.8 / 1.1 / 1.4 s, Amazon Transcribe 4.9 / 7.3 / 27 s (the station's whisper is
-# far too slow to be asked). The GPU gets GPU_WAIT_S, twice its p99; AWS, asked only when the GPU is away or refuses, 8.
+# The whole wait for a second model, from the text's arrival. Measured over 7 days, a clip handed over to its text (p50 /
+# p90 / p99): the other model on the same GPU 0.8 / 1.1 / 1.4 s, Amazon Transcribe 4.9 / 7.3 / 27 s (the station's
+# whisper is far too slow to be asked). A GPU silent for GPU_WAIT_S (twice its p99) has AWS asked beside it, with the
+# rest of the 8.
 WAIT_S = 8.0
 GPU_WAIT_S = 3.0
 OTHER_S = 60.0               # a second transmission with alarm words this near on the channel is proof

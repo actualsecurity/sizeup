@@ -2433,26 +2433,33 @@ class App:
         steps = [] if self.forwarding() else self._mayday_steps(tid, info)
         if not steps:
             return False
-        self._mayday_left[tid] = (info, steps)
+        self._mayday_left[tid] = (info, steps, set())     # (the engines to try, those asked and not yet answered)
         threading.Thread(target=self._mayday_next, args=(tid,), name="mayday-check", daemon=True).start()
         return True
 
     def _mayday_steps(self, tid: str, info: dict) -> list:
-        """The ways to another model than the one that wrote the text, the quickest first: each step(tid, info) is True
-        when asked. (The station's whisper is too slow to be one.)"""
+        """The ways to another model than the one that wrote the text, the quickest first: each step(tid, info) is the
+        engine's name when asked. (The station's whisper is too slow to be one.)"""
         return [self._mayday_aws] if stt_quality.engine_of(info["model"]) != "aws" and self.aws is not None else []
 
-    def _mayday_next(self, tid: str) -> None:
-        """The next engine for a check's clip; none left: the alarms settle it with no second answer."""
-        info, steps = self._mayday_left.get(tid, ({}, []))
+    def _mayday_next(self, tid: str, gone: str = "") -> None:
+        """The next engine for a check's clip (gone: the one that just failed); none left and none still out: the
+        alarms settle it with no second answer."""
+        left = self._mayday_left.get(tid)
+        if left is None:
+            return
+        info, steps, out = left
+        out.discard(gone)
         while steps:
             step = steps.pop(0)
             try:
-                if step(tid, info):
+                if name := step(tid, info):
+                    out.add(name)
                     return
             except Exception as e:  # noqa: BLE001 - the next one
                 log(f"mayday check {tid}: {type(e).__name__}")
-        self._mayday_none(tid)
+        if not out:
+            self._mayday_none(tid)
 
     def _mayday_none(self, tid: str) -> None:
         self._mayday_left.pop(tid, None)
@@ -2461,24 +2468,25 @@ class App:
         except Exception as e:  # noqa: BLE001 - settle() does it when the wait is over
             log(f"mayday check {tid}: {type(e).__name__}")
 
-    def _mayday_heard(self, tid: str, text: str, model: str) -> None:
-        """The second model's words: to the alarms, and kept beside the text."""
-        self._mayday_left.pop(tid, None)
+    def _mayday_heard(self, tid: str, text: str, model: str, name: str) -> None:
+        """A second model's words: to the alarms (which settle on them, late ones too), and kept beside the text."""
         self.cad.alarms.second(tid, text, model)        # (nothing to go on: ignored there, and said below)
         item = self._find(tid)[0]
-        if proof.reading(text, self.cad.alarms.config()["keywords"], getattr(item, "end", None)) == proof.UNCLEAR:
-            self._mayday_none(tid)
+        if proof.reading(text, self.cad.alarms.config()["keywords"], getattr(item, "end", None)) != proof.UNCLEAR:
+            self._mayday_left.pop(tid, None)
+        elif (left := self._mayday_left.get(tid)) is not None:
+            left[1].clear()                             # (it answered: no other is asked, one already out is waited for)
+            self._mayday_next(tid, name)
         if text.strip():
             self._set_alt(tid, text, model)
 
-    def _mayday_aws(self, tid: str, info: dict) -> bool:
+    def _mayday_aws(self, tid: str, info: dict):
         pcm = self._catchup_pcm(tid, info["key"], info["source"])
         if pcm is None or not self.aws.available(info["key"])[0]:
             return False
-        self.cad.alarms.expect(tid, proof.WAIT_S)
         # a stream of its own: never behind the channel's own transmissions
         self.aws.submit(info["key"], AwsJob("traffic", tid, info["key"], proof=True), pcm, lane="mayday")
-        return True
+        return "aws"
 
     def _mayday_proof(self, tid: str, how: str, text: str, model: str) -> None:
         self.cad.intel.mayday(tid, how, text)
@@ -4544,7 +4552,7 @@ class App:
 
     def _aws_done(self, job: AwsJob, text: str, conf: float | None) -> None:
         if job.proof:
-            return self._mayday_heard(job.id, text, channels_model())
+            return self._mayday_heard(job.id, text, channels_model(), "aws")
         status = "done" if text else "no_speech"
         if job.rerun:
             changed = self._retext(job.id, text, status, conf, channels_model(), why="AWS Transcribe re-run",
@@ -4564,7 +4572,7 @@ class App:
     def _aws_failed(self, job: AwsJob, why: str) -> None:
         """Never dropped: the local model takes it ("both": the local text simply stays)."""
         if job.proof:
-            return self._mayday_next(job.id)
+            return self._mayday_next(job.id, "aws")
         if job.catchup:                       # still skipped: a failed try on its row, the catch-up tries it again later
             log(f"aws transcribe: catch-up {job.id}: {why}: left skipped")
             return self._rerun_finish(job.id, f"failed: AWS: {why[:80]}")
@@ -4607,7 +4615,7 @@ class App:
         (late)"), next to whisper's, like a "both" channel; only when the fallback found no text at all (the
         item says "transcription failed") does it become the text. Nothing said: dropped."""
         if job.proof:                          # (a late yes still raises)
-            return self._mayday_heard(job.id, text, channels_model()) if text else None
+            return self._mayday_heard(job.id, text, channels_model(), "aws") if text else None
         if not text:
             log(f"aws transcribe: {job.kind} {job.id}: a late answer with no words: dropped")
             return

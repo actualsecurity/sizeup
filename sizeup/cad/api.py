@@ -318,6 +318,7 @@ GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarm
                                           recent, drill, all: {open, notices} (every unacknowledged one), settings: {keywords, channels, other, drill, defaults, edited, push}, history}
 POST /api/cad/alarm/<id>/ack              {operator?}  an emergency alarm (or notice) seen: who and when, in the linked
                                           event's chronology too; dispatchers and admins (viewers see it, can't)
+POST /api/cad/possible-mayday/<id>/dismiss   a "possible mayday, not confirmed" line put away (state alarms.possible)
 POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its button's window ends
                                           (the talkgroup and radio no longer kept with Record off); acknowledges it
                                           too; in the chronology; dispatchers and admins
@@ -584,6 +585,7 @@ INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")               
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
 NOTICE_ACK = re.compile(r"/api/cad/notice/(\d{1,9})/acknowledge")        # a notice seen: one's own (#1349)
 ALARM_CLEAR = re.compile(r"/api/cad/alarm/(\d{1,9})/clear")
+POSSIBLE_DISMISS = re.compile(r"/api/cad/possible-mayday/(\d{1,9})/dismiss")   # its line put away (#1664)
 REMINDER_ACK = re.compile(r"/api/cad/reminders/ack")                             # a reminder OK'd (reminders.py)
 DISPATCH_MODE = re.compile(r"/api/cad/dispatch-mode")
 DATASOURCE = re.compile(r"/api/cad/datasources/([A-Za-z0-9_.:%-]{1,200})/refresh")
@@ -650,6 +652,7 @@ WRITES = (
     (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
+    (POSSIBLE_DISMISS, "dispatch"),                                         # a "possible mayday" line put away
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
     (re.compile(r"/api/cad/radio-id"), "dispatch"),                          # who a new FG1 radio is (#163)
     (BUILDINGS, "app"),                                                     # the department's own buildings (#1181)
@@ -994,6 +997,7 @@ DOES = (
     (NOTICE_ACK, lambda m, b, o, c: (f"Acknowledged notice {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (ALARM_ACK, lambda m, b, o, c: (f"Acknowledged the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
                                     f"on {o.get('channel', '')}".rstrip(), o.get("incident_number") or "")),
+    (POSSIBLE_DISMISS, lambda m, b, o, c: ("Dismissed a possible mayday, not confirmed", "")),
     (REMINDER_ACK, lambda m, b, o, c: None if o.get("already") else (f"Reminder OK: {_clip(o.get('text'), 60)}",
                                                                       o.get("incident_number") or "")),
     (ALARM_CLEAR, lambda m, b, o, c: (f"All clear on the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
@@ -2092,6 +2096,8 @@ class CadApi:
             return (ia.dismiss if m.group(2) == "dismiss" else ia.feedback)(int(m.group(1)), body)
         if m := ALARM_ACK.fullmatch(path):
             return c.alarm_ack(int(m.group(1)), body)
+        if m := POSSIBLE_DISMISS.fullmatch(path):
+            return c.possible_dismiss(int(m.group(1)), body)
         if m := ALARM_CLEAR.fullmatch(path):
             return c.alarm_clear(int(m.group(1)), body)
         if REMINDER_ACK.fullmatch(path):

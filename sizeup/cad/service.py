@@ -938,6 +938,9 @@ class Cad:
     def alarm_ack(self, aid: int, body: dict) -> dict:
         return self.alarms.acknowledge(aid, body)
 
+    def possible_dismiss(self, pid: int, body: dict) -> dict:
+        return self.alarms.dismiss_possible(pid, body)
+
     def alarm_clear(self, aid: int, body: dict) -> dict:
         return self.alarms.all_clear(aid, body)
 
