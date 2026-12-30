@@ -3864,11 +3864,20 @@ class Sources:
                     tuple(dict.fromkeys(names)))
 
     def open_calls(self) -> list:
+        import dataclasses
         self._towns()
         rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))})", OPEN)
         nested = {r["card_id"] for r in self.store.q("SELECT card_id FROM page_merges WHERE nested = 1")}
         done = self._done_cards()
-        return [self._open_call(r) for r in self._calls_only(rows) if r["id"] not in done and r["id"] not in nested]
+        out = []
+        for r in self._calls_only(rows):
+            if r["id"] in done or r["id"] in nested:
+                continue
+            call, best = self._open_call(r), self._best_feed(r["id"])
+            # with a feed down or silent, or the event off its list, nobody can say the county has nothing newer
+            live = best is not None and self._feed_fresh(best["source"]) and self._live_feed(r["id"])
+            out.append(dataclasses.replace(call, county=live))
+        return out
 
     def later_choice(self, at: float, location: str, data: dict, exclude: int | None = None) -> int | None:
         """The county call this page is part of by its place (laterpage.page_call). 60 Control dispatching only."""

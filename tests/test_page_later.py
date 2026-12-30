@@ -108,6 +108,7 @@ def lines(rig, iid):
 def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
     rig, a = scene(tmp_path)
     rig.at(1800)
+    rig.poll()
     before = phone_title(rig, a).raised
     got = rig.page("p2", later(where), fresh=True)
     assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
@@ -120,6 +121,7 @@ def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
 def test_a_worse_later_page_raises_the_type_and_says_upgrade(tmp_path):
     rig, a = scene(tmp_path)
     rig.at(1800)
+    rig.poll()
     rig.page("p2", later(what="structure fire"), fresh=True)
     assert rig.cad.store.incident(a)["type"] == "STRU" and phone_title(rig, a).title.startswith("Upgrade: ")
 
@@ -127,6 +129,7 @@ def test_a_worse_later_page_raises_the_type_and_says_upgrade(tmp_path):
 def test_pcfd_dispatching_asks_as_before(tmp_path):
     rig, a = scene(tmp_path, mode="pcfd")
     rig.at(1800)
+    rig.poll()
     rig.page("p2", later(), fresh=True)
     assert len(calls(rig)) == 2
 
@@ -135,12 +138,14 @@ def test_pcfd_dispatching_asks_as_before(tmp_path):
 def test_the_countys_own_event_takes_the_page_and_its_rigs(tmp_path, twice):
     rig, a = scene(tmp_path)
     rig.at(1800)
+    rig.poll()
     had = rigs(rig, a)
     rig.page("p2", later(), fresh=True)
     if twice:
         rig.cad.from_monitor(rig.monitor.incidents[-1])
     assert "L31" in rigs(rig, a)
     rig.at(1900)
+    rig.poll()
     b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
     assert b != a and sorted(i["id"] for i in calls(rig)) == [a, b]
     assert "L31" in rigs(rig, b) and rigs(rig, a) == had and not worse(rig, a)
@@ -154,8 +159,10 @@ def test_the_countys_own_event_takes_the_page_and_its_rigs(tmp_path, twice):
 def test_the_countys_event_first_then_the_page_takes_that_one(tmp_path):
     rig, a = scene(tmp_path)
     rig.at(1800)
+    rig.poll()
     b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1780)
     rig.at(2200)                                                        # past the older same-call window
+    rig.poll()
     got = rig.page("p2", later(), fresh=True)
     assert got["id"] == b and "L31" in rigs(rig, b) and "L31" not in rigs(rig, a)
 
@@ -163,6 +170,7 @@ def test_the_countys_event_first_then_the_page_takes_that_one(tmp_path):
 def test_the_split_happens_after_a_restart(tmp_path):
     rig, a = scene(tmp_path)
     rig.at(1800)
+    rig.poll()
     rig.page("p2", later(), fresh=True)
     again = Whole(tmp_path)
     again.clock.t = rig.clock.t + 100
@@ -187,12 +195,14 @@ def test_a_refused_announcement_after_the_retype_still_sounds_and_separates(tmp_
         raise RuntimeError("the write was refused")
 
     rig.at(600)
+    rig.poll()
     before = phone_title(rig, a).raised
     monkeypatch.setattr(worse_mod, "record", fail)
     rig.page("p2", f"Port Chester, upgrade of your last alarm, a full department response, 47 Sampleford Avenue, {said}.",
              fresh=True)
     monkeypatch.setattr(worse_mod, "record", real)
     rig.at(605)
+    rig.poll()
     rig.cad.from_monitor(rig.monitor.incidents[-1])
     assert any(x.startswith("Upgraded ") for x in lines(rig, a)) and phone_title(rig, a).raised >= before
     assert worse(rig, a)["label"].startswith("Upgrade")
@@ -200,3 +210,10 @@ def test_a_refused_announcement_after_the_retype_still_sounds_and_separates(tmp_
     rig.cad.sources.unmerge_page(card, "JD")
     now = rig.cad.store.incident(a)
     assert (now["type"], now["subtype"], now["emergency"]) == (was["type"], was["subtype"], was["emergency"])
+
+
+def test_a_feed_that_is_down_joins_nothing(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)                                                        # no report from the feed for 30 minutes
+    rig.page("p2", later(), fresh=True)
+    assert len(calls(rig)) == 2
