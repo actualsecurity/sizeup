@@ -25,6 +25,7 @@
     before = [ "boot-complete.target" ];
     after = [ "sizeup-station.service" "boot.mount" ];
     path = [ pkgs.systemd ];
+    restartIfChanged = false;                                  # asked once per start of the PC, never by an update's switch
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;

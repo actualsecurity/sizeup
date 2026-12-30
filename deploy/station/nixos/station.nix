@@ -146,7 +146,7 @@ in
       wants = [ "network-online.target" ];
       restartIfChanged = false;
       unitConfig.X-StopOnRemoval = false;
-      path = [ config.nix.package config.systemd.package pkgs.coreutils pkgs.git pkgs.openssh pkgs.gnutar pkgs.util-linux ];
+      path = [ config.nix.package config.systemd.package pkgs.coreutils pkgs.git pkgs.openssh pkgs.gnutar pkgs.util-linux pkgs.openssl ];
       environment.HOME = "/root";
       serviceConfig = {
         Type = "oneshot";
@@ -162,6 +162,7 @@ in
       wantedBy = [ "timers.target" ];
       timerConfig = { OnBootSec = "5min"; OnUnitInactiveSec = "15min"; AccuracySec = "1min"; };
     };
+    nix.settings.allowed-users = [ "root" ];                   # nothing else here installs anything
     environment.etc."sizeup-build".text = cfg.build + "\n";
     environment.etc."sizeup-release".source = release;
     environment.etc."sizeup-builds.json".source = ./builds.json;

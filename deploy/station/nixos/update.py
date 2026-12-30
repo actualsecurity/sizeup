@@ -5,8 +5,8 @@ when to switch are used here as they are), but downloads the whole finished syst
              (.github/workflows/station-builds.yml), and the key that signs them. No url: no updates, and it says so.
     which    URL/builds/<commit>.json: {"build", "n", "urgent", "runs": {ARCH: hash}, "systems": {ARCH: /nix/store/...}}.
              n: how many commits main had; urgent: the n of the newest one with a "Station-Update: now" line; runs: the
-             same for two commits that change nothing a station runs. Not signed, and needn't be: what it names is, and
-             has its commit in it, which must be the one the hub runs.
+             same for two commits that change nothing a station runs. Signed (<commit>.json.sig, sign.py): nix lets
+             everything named after its own content pass without a signature, so what it names is only as good as the note.
     get      nix-store --realise: only what this disk doesn't have, each path refused without a valid signature
     check    that system's own sizeup loads this station's config and makes its databases, its programs start
     moment   autoupdate.py: never while a page, a carrier or a dispatch of ours is on
@@ -25,9 +25,11 @@ The way back to an older system never needs the network: the last KEEP_SYSTEMS a
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import subprocess
@@ -47,7 +49,10 @@ PROFILE = Path("/nix/var/nix/profiles/system")
 RUNNING = Path("/run/current-system")
 BOOTED = Path("/run/booted-system")
 NEXT = Path("/nix/var/nix/gcroots/sizeup-next")               # what is downloaded and not yet switched to is kept
-SYSTEM = re.compile(r"/nix/store/([0-9a-z]{32}-nixos-system-[A-Za-z0-9._+-]{1,150})")
+SYSTEM = re.compile(r"/nix/store/([0-9a-z]{32}-nixos-system-[A-Za-z0-9._+-]{1,150})(?<!\.drv)")
+PUBLIC = bytes.fromhex("302a300506032b6570032100")            # what openssl wants before a key's 32 public bytes
+ROOM = 4 * 1024**3                                           # less than this free on the disk: old downloads go first
+CUTS = 3                                                     # a switch cut off this often (a power cut each time?): enough
 OPT_ADAPTER = Path("/opt/sizeup/adapter")                    # the adapter that runs here, if this station has it
 KEEP_SYSTEMS = 3
 NO_PLACE = "this build doesn't say where updates come from"
@@ -70,6 +75,7 @@ class NixUpdater(base.Updater):
             self.url = self.key = ""
         self.arch = f"{platform.machine()}-linux"
         self._pointers: dict[str, dict] = {}
+        self._bad = False                                    # the system being left failed
 
     # -- the outside world (tests replace these) ---------------------------------------------------------
 
@@ -81,7 +87,8 @@ class NixUpdater(base.Updater):
             raise base.StepError(f"{Path(argv[0]).name}: {type(e).__name__}: {e}"[:300]) from None
         lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
         if r.returncode not in ok:
-            raise base.StepError(f"{Path(argv[0]).name}: {lines[-1][:250] if lines else f'exit {r.returncode}'}")
+            said = [ln[:250] for ln in lines if "signature" in ln][-1:] + [ln[:250] for ln in lines[-1:]]
+            raise base.StepError(f"{Path(argv[0]).name}: {'; '.join(dict.fromkeys(said)) or f'exit {r.returncode}'}")
         return "\n".join(lines[-40:])
 
     def fetch(self, url: str) -> bytes:
@@ -94,6 +101,23 @@ class NixUpdater(base.Updater):
             raise base.StepError(f"the storage says {e.code}") from None
         except (OSError, ValueError) as e:
             raise base.StepError(f"can't reach the storage ({getattr(e, 'reason', e)})") from None
+
+    def signed(self, data: bytes, sig: bytes) -> None:
+        """StepError unless this is signed with the key of this station's own system."""
+        try:
+            public = base64.b64decode(self.key.partition(":")[2], validate=True)
+            if len(public) != 32:
+                raise ValueError
+        except ValueError:
+            raise base.StepError("this build's key for updates can't be read") from None
+        with tempfile.TemporaryDirectory(prefix="sizeup-note.") as d:
+            for name, content in (("key", PUBLIC + public), ("data", data), ("sig", sig)):
+                (Path(d) / name).write_bytes(content)
+            try:
+                self.command(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", f"{d}/key",
+                              "-in", f"{d}/data", "-sigfile", f"{d}/sig"], timeout=60)
+            except base.StepError:
+                raise base.StepError("the storage's note isn't signed with our key") from None
 
     # -- systems instead of releases: a system's name is its directory in the store -----------------------------
 
@@ -158,8 +182,9 @@ class NixUpdater(base.Updater):
 
     def build_wheels(self, rel: Path, src: Path, out: Path) -> None:
         """As the sizeup user, from what the system has: nothing is fetched, so an adapter that needs more is refused."""
-        for p in (src.parent, out, src, *src.rglob("*")):
-            shutil.chown(p, base.SVC_USER, base.SVC_USER)
+        pw = pwd.getpwnam(base.SVC_USER)
+        for p in (*src.rglob("*"), src, out, src.parent):     # (never what a link points at; the way in last)
+            os.lchown(p, pw.pw_uid, pw.pw_gid)
         try:
             self.command([str(HERE / "build-python"), "-m", "pip", "wheel", "-q", "--no-index", "--no-build-isolation", "--no-deps",
                           "--no-cache-dir", "--disable-pip-version-check", "-w", str(out), str(src)],
@@ -191,6 +216,7 @@ class NixUpdater(base.Updater):
             got = self.self_check(rel, dist, tmp)
             (tmp / base.ADAPTER_FILE).write_text(json.dumps({"repo": ad["repo"], "ref": ad["ref"], "commit": commit, "dist": dist,
                                                              "at": self.clock(), **got}, indent=1, sort_keys=True) + "\n")
+            os.sync()                                        # (a power cut never leaves a half one that looks whole)
             os.replace(tmp, to)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -225,6 +251,14 @@ class NixUpdater(base.Updater):
     def change_adapter(self, st: dict, name: str, build: str, ad: dict | None, commit: str) -> int:
         """The adapter at commit (none), sizeup's build the same. Every word about it stays on the station (autoupdate.py)."""
         t0, tag = self.clock(), f"adapter change on {base.short(build)}"
+        have = self.release_adapter(name)
+        if ad is not None and have and have["commit"] == commit:          # another name for the same: nothing to restart for
+            file = self.adapter_link / base.ADAPTER_FILE
+            tmp = file.with_name(".new")
+            tmp.write_text(json.dumps(dict(have, repo=ad["repo"], ref=ad["ref"]), indent=1, sort_keys=True) + "\n")
+            os.replace(tmp, file)
+            self.save(st, state="current", current=build)
+            return 0
         old = Path(os.path.realpath(self.adapter_link)) if self.adapter_link.exists() else None
         last = {"at": t0, "from": build, "to": build, "adapter": commit[:12]}
         to = None
@@ -242,35 +276,55 @@ class NixUpdater(base.Updater):
         if not go:
             return 0
         last["switch_at"] = round(self.clock(), 1)
+        self.save(st, adapter_switch={"old": old.name if old else "", "new": commit}, last=last)
         try:
             self.point_adapter(to)
             why = self.healthy(build)
         except base.StepError as e:
             why = str(e)[:300]
         if why:
-            if commit:
-                self.adapter_failed(st, commit, why, build)
-            try:
-                self.point_adapter(old)
-                back = self.healthy(build)
-            except base.StepError as e:
-                back = str(e)[:300]
-            self.result(f"{tag}: FAILED ({base.public(why)}): as it was: {'ok' if not back else 'FAILED TOO: ' + back}")
-            self.save(st, state="current", current=build, last=dict(last, result="rolled back" if not back else "rollback failed", why=why))
+            self.adapter_back(st, build, tag, why)
             return 1
         for d in self.adapters.glob("*") if self.adapters.is_dir() else []:
             if d not in (to, old):
                 shutil.rmtree(d, ignore_errors=True)
         self.result(f"{tag}: ok in {self.clock() - t0:.0f} s; went: {how['why']}")
-        self.save(st, state="current", current=build, last=dict(last, result="ok", why=""))
+        self.save(st, state="current", current=build, last=dict(last, result="ok", why=""), adapter_switch=None)
         return 0
+
+    def adapter_back(self, st: dict, build: str, tag: str, why: str) -> None:
+        """The adapter before this change again, whatever the disk says to writing that down."""
+        sw = st.get("adapter_switch") if isinstance(st.get("adapter_switch"), dict) else {}
+        old = self.adapters / str(sw["old"]) if base.FULL_SHA.fullmatch(str(sw.get("old") or "")) else None
+        try:
+            self.point_adapter(old)
+            back = self.healthy(build)
+        except (base.StepError, OSError) as e:
+            back = str(e)[:300]
+        if sw.get("new"):
+            self.adapter_failed(st, str(sw["new"]), why, build)
+        self.result(f"{tag}: FAILED ({base.public(why)}): as it was: {'ok' if not back else 'FAILED TOO: ' + back}")
+        last = st["last"] if isinstance(st.get("last"), dict) else {}
+        self.save(st, state="current", current=build, adapter_switch=None if not back else sw,
+                  last=dict(last, result="rolled back" if not back else "rollback failed", why=why))
+
+    def adapter_cut_off(self, st: dict) -> None:
+        """A run that changed the adapter was cut off (a power cut): does sizeup answer with it?"""
+        build = self.current()[1]
+        if why := self.healthy(build):
+            self.adapter_back(st, build, f"adapter change on {base.short(build)}", f"cut off; then {why}")
+        else:
+            self.save(st, adapter_switch=None)
 
     # -- which build ---------------------------------------------------------------------------------------------
 
     def pointer(self, sha: str) -> dict:
         if sha not in self._pointers:
             try:
-                d = json.loads(self.fetch(f"{self.url}/builds/{sha}.json"))
+                url = f"{self.url}/builds/{sha}.json"
+                data = self.fetch(url)
+                self.signed(data, self.fetch(f"{url}.sig"))
+                d = json.loads(data)
                 system = d["systems"][self.arch]
                 if d["build"] != sha or not SYSTEM.fullmatch(system):
                     raise ValueError("it names another build")
@@ -303,14 +357,20 @@ class NixUpdater(base.Updater):
         """That build's system on this disk, checked: its name."""
         path = self.pointer(sha)["system"]
         name = Path(path).name
+        if self.free() < ROOM:
+            self.note("auto-update: little room on the disk: clearing old downloads first")
+            self.command(["nix-store", "--gc"], timeout=3600)
         self.command(["nix-store", "--realise", path, "--add-root", str(self.keep), "--option", "substituters", self.url,
                       "--option", "trusted-public-keys", self.key, "--option", "require-sigs", "true",
                       "--option", "narinfo-cache-negative-ttl", "0",
-                      "--option", "narinfo-cache-positive-ttl", "0"], timeout=2 * 3600)
+                      "--option", "narinfo-cache-positive-ttl", "0", "--option", "fsync-store-paths", "true"], timeout=2 * 3600)
         if self.build_of(name) != sha:
             raise base.StepError(f"the system the storage names isn't build {base.short(sha)}", base.PREFLIGHT_EXIT)
         self.preflight(self.store / name)
         return name
+
+    def free(self) -> int:
+        return shutil.disk_usage(self.store).free
 
     def preflight(self, system: Path) -> None:
         """The new system's own programs, on this station's config, as the sizeup user: nothing of the running one touched."""
@@ -341,14 +401,26 @@ class NixUpdater(base.Updater):
         system = self.store / name
         if not (system / "bin/switch-to-configuration").exists():
             raise base.StepError(f"{name} isn't on this disk any more")
-        self.command(["nix-env", "--profile", str(self.profile), "--set", str(system)])
+        self.keep_only(name, leaving if self._bad else "")
         tool, restart = str(system / "bin/switch-to-configuration"), self.needs_restart(name)
         # (4: some service didn't start, any service. Whether sizeup did is asked next, in healthy())
         said = self.command([tool, "boot" if restart else "switch"], timeout=900, ok=(0, 4))
         self.note(said)
         if restart:
             self.note("auto-update: another kernel: restarting this PC")
+            try:
+                self.save(self.load(), asked_restart=self.build_of(name))
+            except OSError as e:                             # (a full disk: the restart matters more)
+                self.note(f"auto-update: {e}")
             self.restart()
+
+    def keep_only(self, name: str, without: str = "") -> None:
+        """System NAME is the newest; one that failed (without) is nothing to go back to: out of the list of systems, and
+        so out of the boot menu once that is written."""
+        self.command(["nix-env", "--profile", str(self.profile), "--set", str(self.store / name)])
+        gone = [str(n) for n, was in self.generations() if was == without and was != name]
+        if gone:
+            self.command(["nix-env", "--profile", str(self.profile), "--delete-generations", *gone])
 
     def restart(self) -> None:
         self.command(["systemctl", "reboot"])
@@ -360,8 +432,15 @@ class NixUpdater(base.Updater):
         what runs then must not try sha again."""
         self._failed(st, sha, why)
         last = st["last"] if isinstance(st.get("last"), dict) else {}
-        self.save(st, state="failed", hold=None, last=dict(last, result="rolled back", why=why))
-        return self._switch_back(name, leaving)
+        try:
+            self.save(st, state="failed", hold=None, last=dict(last, result="rolled back", why=why))
+        except OSError as e:                                 # (a full disk: going back matters more)
+            self.note(f"auto-update: {e}")
+        self._bad = True
+        try:
+            return self._switch_back(name, leaving)
+        finally:
+            self._bad = False
 
     def _interrupted(self, st: dict) -> None:
         """The run before this one was cut off while it updated: by the restart of the PC it asked for, or a power cut."""
@@ -380,14 +459,22 @@ class NixUpdater(base.Updater):
             self.result(f"{tag}: FAILED after a restart of the PC ({why}): back on {base.short(self.build_of(frm))}: "
                         + ("ok" if not back else f"FAILED TOO: {back}"))
             self.save(st, last=dict(last, result="rolled back" if not back else "rollback failed", why=why))
-        elif st.get("phase") == "switch" and to and self.history()[-1:] != [name]:
-            # the newest system isn't the one that runs: the boot loader went back to this one
-            why = "it did not come up after a restart of the PC"
-            self._failed(st, to, why)
-            self.result(f"{tag}: {why}: back on {base.short(build)}")
-            self.save(st, state="failed", current=build, last=dict(last, result="rolled back", why=why))
-            try:
-                self.command(["nix-env", "--profile", str(self.profile), "--set", str(self.store / name)])
+        elif st.get("phase") == "switch" and to:
+            # it was to run and doesn't. Started and given up by the boot loader; or cut off before it ever was started
+            tried = base.same_build(st.get("asked_restart"), to)
+            cuts = int(st.get("cuts") or 0) + 1 if not tried else CUTS
+            why = "it did not come up after a restart of the PC" if tried else f"cut off {CUTS} times while it switched"
+            if cuts >= CUTS:
+                self._failed(st, to, why)
+                self.result(f"{tag}: {why}: back on {base.short(build)}")
+                self.save(st, state="failed", current=build, cuts=None, last=dict(last, result="rolled back", why=why))
+            else:
+                self.note(f"auto-update: {tag}: cut off: still on {base.short(build)}, trying again")
+                self.save(st, state="current", current=build, cuts=cuts)
+            try:                                             # the list of systems and the boot menu say what runs
+                bad = [was for _, was in self.generations() if cuts >= CUTS and base.same_build(self.build_of(was), to)]
+                self.keep_only(name, bad[0] if bad else "")
+                self.command([str(self.store / name / "bin/switch-to-configuration"), "boot"], timeout=900, ok=(0, 4))
             except base.StepError as e:
                 self.note(f"auto-update: {e}")
         else:
@@ -426,8 +513,10 @@ class NixUpdater(base.Updater):
 
     def _run(self) -> int:
         self._pointers = {}
+        st = self.load()
+        if st.get("adapter_switch"):
+            self.adapter_cut_off(st)
         if not self.url:
-            st = self.load()
             if st.get("paused") != NO_PLACE:
                 self.save(st, state="paused", paused=NO_PLACE, current=self.current()[1])
                 self.note(f"auto-update: off: {NO_PLACE}")
@@ -455,8 +544,10 @@ class NixUpdater(base.Updater):
             self.save(st, state="current", current=build, hub=want, paused="", pending=None,
                       last=dict(last, result="no runtime change", why="", seconds=0))
             return 0
-        self.save(st, state="updating", phase="build", to=want, hub=want, paused="", **{"from": name})
+        self.save(st, state="updating", phase="build", to=want, hub=want, paused="", asked_restart=None, **{"from": name})
         n = self._attempt(st, want)
+        if n > base.MAX_STAGES:                              # (each try ended this whole program: out of memory, say)
+            return self._not_built(st, base.StepError("each try was cut off"), tag, want, build, n, False, last)
         self.note(f"auto-update: {tag}: downloading (try {n} of {base.MAX_STAGES})")
         try:
             target = self.get(want)
@@ -484,7 +575,7 @@ class NixUpdater(base.Updater):
             self.result(f"{tag}: ok in {secs:.0f} s (downloaded {staged:.0f} s, waited {base._mins(how['waited'])}; went: "
                         f"{how['why']}; web back {up:.0f} s after the switch"
                         + (f", radios {radios:.0f} s" if radios is not None else "") + ")")
-            self.save(st, state="current", current=want, hub=want, pending=None,
+            self.save(st, state="current", current=want, hub=want, pending=None, cuts=None,
                       last=dict(last, result="ok", why="", seconds=round(secs), staged_s=round(staged),
                                 waited_s=round(how["waited"]), went=how["why"][:200], up_s=round(up, 1),
                                 radios_s=None if radios is None else round(radios, 1)))

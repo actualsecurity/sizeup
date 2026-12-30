@@ -36,8 +36,9 @@ pkgs.testers.runNixOSTest {
     }).config.system.build.toplevel;
   };
   nodes.builds = { nodes, ... }: {
-    virtualisation = { memorySize = 2048; diskSize = 4096; additionalPaths = [ nodes.machine.system.build.second nodes.machine.system.build.third key ]; };
+    virtualisation = { memorySize = 3072; cores = 4; diskSize = 12288; additionalPaths = [ nodes.machine.system.build.second nodes.machine.system.build.third key ]; };
     networking.firewall.allowedTCPPorts = [ 8080 ];
+    environment.systemPackages = [ pkgs.openssl pkgs.python3 ];
     systemd.tmpfiles.rules = [ "d /srv/builds 0755 root root -" ];
     systemd.services.storage = {
       wantedBy = [ "multi-user.target" ];
@@ -52,16 +53,17 @@ pkgs.testers.runNixOSTest {
     NIX = "nix --extra-experimental-features nix-command"
     KEPT = ["sizeup-trunk-recorder", "sizeup-whisper", "sizeup-adsb"]
 
-    def publish(sha, n, sign=True):
-        """What the workflow does, for the paths a station of this test doesn't have."""
-        have = set(machine.succeed("nix-store -qR /run/current-system").split())
-        new = [p for p in builds.succeed(f"nix-store -qR {SYSTEMS[sha]}").split() if p not in have]
-        print(f"{len(new)} new paths")
+    def publish(sha, n, sign=True, sign_note=True):
+        """What the workflow does."""
         if sign:
-            builds.succeed(f"{NIX} store sign -k ${key}/secret {' '.join(new)}")
-        builds.succeed(f"{NIX} copy --no-recursive --no-check-sigs --to 'file:///srv?compression=zstd' {' '.join(new)}")
+            builds.succeed(f"{NIX} store sign -r -k ${key}/secret {SYSTEMS[sha]}")
+        builds.succeed(f"{NIX} copy --no-check-sigs --to 'file:///srv?compression=none' {SYSTEMS[sha]} >&2", timeout=900)
         note = {"build": sha, "n": n, "urgent": 0, "runs": {"x86_64-linux": sha}, "systems": {"x86_64-linux": SYSTEMS[sha]}}
-        builds.succeed(f"echo '{json.dumps(note)}' > /srv/builds/{sha}.json")
+        builds.succeed(f"rm -f /srv/builds/{sha}.json*; echo '{json.dumps(note)}' > /srv/builds/{sha}.json")
+        if sign_note:
+            builds.succeed(f"python3 ${./sign.py} ${key}/secret /srv/builds/{sha}.json")
+        else:
+            builds.succeed(f"head -c 64 /dev/zero > /srv/builds/{sha}.json.sig")
 
     def update(sha):
         """What sizeup does when the hub says which build it runs."""
@@ -87,15 +89,20 @@ pkgs.testers.runNixOSTest {
     builds.wait_for_unit("storage.service")
     machine.wait_until_succeeds("curl -fsS http://builds:8080/", timeout=60)
     runs("${first}")
-    machine.succeed("mkdir -p /run/sizeup")
+    # (the stick's nixos-install does this on a real one)
+    machine.succeed("nix-env --profile /nix/var/nix/profiles/system --set $(readlink -f /run/current-system)")
 
     with subtest("a build that isn't there yet"):
         update("${second}")
         runs("${first}")
         assert state()["state"] == "behind" and not state().get("failed"), state()
 
-    with subtest("one without a signature is refused"):
+    with subtest("nothing without our signature: neither the note nor what it names"):
         machine.fail(f"test -e {SYSTEMS['${second}']}")
+        publish("${second}", 2, sign=False, sign_note=False)
+        update("${second}")
+        runs("${first}")
+        machine.succeed("journalctl -u sizeup-update | grep 'signed with our key'")
         publish("${second}", 2, sign=False)
         update("${second}")
         runs("${first}")
@@ -103,7 +110,7 @@ pkgs.testers.runNixOSTest {
         assert "signature" in state()["last"]["why"], state()
 
     with subtest("the hub's build, P25 and speech to text left running"):
-        builds.succeed("rm -rf /srv/*.narinfo /srv/nar")
+        builds.succeed("rm -rf /srv/*.narinfo /srv/nar")         # (else a copy leaves the unsigned ones as they are)
         publish("${second}", 2)
         machine.succeed("rm -f /var/lib/sizeup-update/state.json; echo '# mine' >> /etc/sizeup/config.toml")
         before = pids()

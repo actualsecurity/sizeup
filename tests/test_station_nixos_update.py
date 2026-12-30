@@ -45,7 +45,7 @@ def pc(update, tmp_path):
             place = tmp_path / "builds.json"
             if not place.exists():
                 place.write_text(json.dumps({"url": "https://builds.example/", "key": "k:1"}))
-            self.t = getattr(self, "t", 10_000.0)
+            self.t, self.made = 10_000.0, 0
             super().__init__(
                 autoupdate.Paths(opt=tmp_path / "opt", want=tmp_path / "run/update-wanted", work=tmp_path / "work",
                                  state=tmp_path / "state.json", log=tmp_path / "log", install_conf=tmp_path / "install.conf",
@@ -54,6 +54,7 @@ def pc(update, tmp_path):
                 running=tmp_path / "current-system", booted=tmp_path / "booted-system", keep=tmp_path / "keep",
                 settle_s=0.0, clock=lambda: self.t, sleep=self.wait, out=lambda line: self.lines.append(line))
             self.lines, self.ran, self.storage, self.sick, self.checks = [], [], {}, set(), None
+            self.forged, self.room = False, 10 * update.ROOM
             self.arch = "x86_64-linux"
 
         def wait(self, s):
@@ -79,7 +80,9 @@ def pc(update, tmp_path):
             link.symlink_to(self.store / name)
 
         def generation(self, name):
-            self.point(self.profile.with_name(f"system-{len(self.generations()) + 1}-link"), name)
+            if self.history()[-1:] != [name]:
+                self.made += 1
+                self.point(self.profile.with_name(f"system-{self.made}-link"), name)
 
         def start(self, sha):
             name = self.system(sha)
@@ -88,14 +91,24 @@ def pc(update, tmp_path):
             self.point(self.booted, name)
 
         def fetch(self, url):
-            if url not in self.storage:
+            if url.removesuffix(".sig") not in self.storage:
                 raise update.NotThere("not built yet")
-            return json.dumps(self.storage[url]).encode()
+            return json.dumps(self.storage[url.removesuffix(".sig")]).encode()
+
+        def signed(self, data, sig):
+            if self.forged:
+                raise autoupdate.StepError("the storage's note isn't signed with our key")
+
+        def free(self):
+            return self.room
 
         def command(self, argv, timeout=600, ok=(0,), **kw):
             self.ran.append([Path(argv[0]).name, *argv[1:]])
             if "--set" in argv:
                 self.generation(Path(argv[-1]).name)
+            elif "--delete-generations" in argv:
+                for n in argv[argv.index("--delete-generations") + 1:]:
+                    self.profile.with_name(f"system-{n}-link").unlink()
             elif argv[-1] == "switch":
                 self.point(self.running, Path(argv[0]).parents[1].name)
             elif argv[:2] == ["systemctl", "reboot"]:
@@ -168,7 +181,14 @@ def test_a_system_that_is_not_the_hubs_build_is_refused(pc):
     assert pc.run() == 1 and pc.current()[1] == A and not pc.did("--set") and B in pc.load()["failed"]
 
 
-@pytest.mark.parametrize("path", ["/etc/passwd", "/nix/store/../../etc/x", "--option", f"/nix/store/{'d' * 32}-bash-5"])
+def test_a_note_without_our_signature_is_not_used(pc):
+    pc.system(B, n=2)
+    pc.forged = True
+    pc.wants(B)
+    assert pc.run() == 1 and pc.ran == [] and "signed" in "".join(pc.lines)
+
+
+@pytest.mark.parametrize("path", [f"/nix/store/{'d' * 32}-nixos-system-x.drv", "/etc/passwd", "/nix/store/../../etc/x", "--option", f"/nix/store/{'d' * 32}-bash-5"])
 def test_a_note_that_names_anything_else_is_not_used(pc, path):
     pc.system(B, n=2)
     pc.storage[f"https://builds.example/builds/{B}.json"]["systems"] = {"x86_64-linux": path}
@@ -233,8 +253,55 @@ def test_a_new_kernel_with_a_sick_sizeup_restarts_twice_and_never_again(pc):
 def test_a_power_cut_before_the_switch_tries_again(pc):
     pc.system(B, n=2)
     pc.wants(B)
-    pc.save({}, state="updating", phase="switch", to=B, **{"from": pc.current()[0]})
-    assert pc.run() == 0 and pc.current()[1] == B
+    a = pc.current()[0]
+    pc.save({}, state="updating", phase="switch", to=B, **{"from": a})
+    pc.generation(f"{'b' * 32}-nixos-system-sizeup-station-26.11")           # it was made the newest, and not more
+    assert pc.run() == 0 and pc.current()[1] == B and not pc.load().get("failed")
+
+
+def test_cut_off_again_and_again_is_given_up(pc):
+    b, a = pc.system(B, n=2), pc.current()[0]
+    pc.wants(B)
+    pc._run()                                                                # (the boot menu names what runs each time)
+    pc.boots(a)
+    st = {"cuts": 2}
+    pc.save(st, state="updating", phase="switch", to=B, **{"from": a})
+    pc.ran.clear()
+    pc.run()
+    assert B in pc.load()["failed"] and b not in pc.history() and pc.history()[-1] == a
+    assert pc.ran[-1] == ["switch-to-configuration", "boot"]
+
+
+def test_a_failed_system_is_nothing_to_go_back_to(pc):
+    b = pc.system(B, n=2)
+    pc.sick = {B}
+    pc.wants(B)
+    pc.run()
+    assert b not in pc.history()                                             # and so not in the boot menu either
+
+
+def test_a_full_disk_never_stops_the_way_back(pc):
+    pc.system(B, n=2)
+    pc.sick = {B}
+    pc.wants(B)
+    save, full = pc.save, []
+
+    def fills_up(st, **kw):
+        if pc.current()[1] == B:
+            full.append(1)
+            raise OSError(28, "No space left on device")
+        return save(st, **kw)
+
+    pc.save = fills_up
+    assert pc.run() == 1 and full and pc.current()[1] == A
+
+
+def test_little_room_is_cleared_before_a_download(pc):
+    pc.system(B, n=2)
+    pc.room = 1
+    pc.wants(B)
+    pc.run()
+    assert pc.ran[0] == ["nix-store", "--gc"] and "--realise" in pc.ran[1]
 
 
 def test_back_by_hand(pc):
@@ -272,9 +339,7 @@ def test_old_systems_leave_the_disk_and_the_running_one_stays(pc):
         pc.system(sha, n=i)
         pc.wants(sha)
         assert pc.run() == 0
-    gone = [c for c in pc.ran if "--delete-generations" in c]
-    names = dict(pc.generations())
-    assert gone and all(names[int(n)] != pc.current()[0] for c in gone for n in c[4:])
+    assert len(pc.releases()) == 3 and pc.history()[-1] == pc.current()[0]
     assert pc.did("--gc")
 
 
@@ -357,6 +422,46 @@ def test_an_adapter_that_would_replace_something_is_refused(adapter, files):
     assert adapter.release_adapter("") is None and not adapter.did("restart") and adapter.load()["adapter"]["failed"]
 
 
+def test_a_power_cut_while_a_bad_adapter_starts(adapter, update):
+    adapter.run()
+    adapter.at, adapter.broken = "2" * 40, {"2" * 40}
+
+    def cut(sha):
+        raise KeyboardInterrupt
+
+    healthy, adapter.healthy = adapter.healthy, cut
+    with pytest.raises(KeyboardInterrupt):
+        adapter.run()
+    assert adapter.release_adapter("")["commit"] == "2" * 40
+    adapter.healthy = healthy
+    adapter.run()
+    assert adapter.release_adapter("")["commit"] == "1" * 40 and "2" * 40 in adapter.load()["adapter"]["failed"]
+    assert not adapter.load().get("adapter_switch")
+
+
+def test_another_name_for_the_same_adapter_restarts_nothing(adapter):
+    adapter.run()
+    adapter.ran.clear()
+    adapter.adapter = lambda: dict(AD, repo="git@github.com:example/moved.git")
+    adapter.run()
+    adapter.run()
+    assert adapter.ran == [] and adapter.release_adapter("")["repo"].endswith("moved.git")
+
+
+def test_the_builder_owns_no_file_a_link_points_at(update, pc, tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    (work / "src").mkdir(parents=True)
+    (work / "out").mkdir()
+    (tmp_path / "root").write_text("x")
+    (work / "src/link").symlink_to(tmp_path / "root")
+    owned = []
+    monkeypatch.setattr(update.pwd, "getpwnam", lambda n: type("P", (), {"pw_uid": 1, "pw_gid": 1}))
+    monkeypatch.setattr(update.os, "lchown", lambda p, u, g: owned.append(p))
+    monkeypatch.setattr(update.os, "chown", lambda *a, **k: 1 / 0)
+    pc.build_wheels(tmp_path, work / "src", work / "out")
+    assert owned[-1] == work and work / "src/link" in owned
+
+
 def test_the_log_for_the_public_never_names_the_adapter(adapter):
     adapter.run()
     assert "example" not in json.dumps(adapter.load()["last"])
@@ -373,3 +478,38 @@ def test_a_second_reader_needs_a_word(update, monkeypatch, tmp_path, capsys):
     assert update.main(["adapter", "setup"], ask=lambda q: "yes") == 2 and "Nothing changed" in capsys.readouterr().out
     assert update.main(["adapter", "setup"], ask=lambda q: "OFF") == 0
     assert update.main(["adapter", "status"], ask=lambda q: 1 / 0) == 0
+
+
+# -- our signature, for real ---------------------------------------------------------------------------------------------
+
+def test_a_note_is_signed_and_checked(update, tmp_path, monkeypatch):
+    import base64
+    import os
+    import subprocess
+
+    folder = next((d for d in ("/opt/homebrew/opt/openssl@3/bin", "/usr/bin")
+                   if Path(d, "openssl").exists() and b"OpenSSL 3" in subprocess.run([f"{d}/openssl", "version"], capture_output=True).stdout), None)
+    if folder is None:
+        pytest.skip("needs openssl 3")
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-outform", "DER", "-out", tmp_path / "k"], check=True, capture_output=True)
+    public = subprocess.run(["openssl", "pkey", "-inform", "DER", "-in", tmp_path / "k", "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout[-32:]
+    seed = (tmp_path / "k").read_bytes()[16:48]
+    (tmp_path / "key").write_text("test-1:" + base64.b64encode(seed + public).decode())
+    (tmp_path / "note").write_text("{}")
+    subprocess.run([sys.executable, NIXOS / "sign.py", tmp_path / "key", tmp_path / "note"], check=True)
+    sig = (tmp_path / "note.sig").read_bytes()
+    (tmp_path / "place").write_text(json.dumps({"url": "https://x", "key": "test-1:" + base64.b64encode(public).decode()}))
+    u = update.NixUpdater(place=tmp_path / "place")
+    u.signed(b"{}", sig)
+    for data, s in ((b"{ }", sig), (b"{}", b"\0" * 64), (b"{}", b"")):
+        with pytest.raises(autoupdate.StepError, match="isn't signed with our key"):
+            u.signed(data, s)
+
+
+def test_the_check_after_a_start_asks_at_the_stations_own_port(tmp_path):
+    spec = importlib.util.spec_from_file_location("nixos_good", NIXOS / "good.py")
+    good = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(good)
+    (tmp_path / "c").write_text("[web]\nport = 8099\n")
+    assert good.port(tmp_path / "c") == 8099 and good.port(tmp_path / "none") == 8090

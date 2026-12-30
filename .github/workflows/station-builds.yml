@@ -1,7 +1,7 @@
 name: station-builds
 
 # Every commit of main as a finished, signed station system in our storage, for the stations to take (deploy/station/nixos/
-# update.py). Off until the storage exists (sizeup-aws step 41 sets the variable). Tested first: one that doesn't start in
+# update.py). Off until the storage exists (sizeup-aws step 41 sets the variable) and builds.json names it. Tested first: one that doesn't start in
 # a virtual machine is never offered.
 on:
   push:
@@ -25,28 +25,31 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
           fetch-depth: 0
+      # Nothing from GitHub's shared cache in here: any workflow can fill that, and what this job builds gets signed. What we
+      # compiled before comes from our own storage, and only with our signature.
+      - id: ours
+        run: |
+          jq -er '"substituters=" + .url, "keys=" + .key' deploy/station/nixos/builds.json >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
         with:
           extra_nix_config: |
             system-features = kvm nixos-test benchmark big-parallel
-            extra-substituters = https://${{ vars.STATION_BUILDS_BUCKET }}.s3.amazonaws.com
+            extra-substituters = ${{ steps.ours.outputs.substituters }}
+            extra-trusted-public-keys = ${{ steps.ours.outputs.keys }}
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
-        with:
-          path: ~/station-programs
-          key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
       - name: build and test
         run: |
-          nix build --print-build-logs --out-link "$RUNNER_TEMP/system" --extra-substituters "file://$HOME/station-programs?trusted=1" \
-            ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
-          nix build --no-link --print-build-logs ./deploy/station/nixos#checks.x86_64-linux.station
-      - uses: aws-actions/configure-aws-credentials@v4
+          nix build --print-build-logs --out-link "$RUNNER_TEMP/system" ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
+          for test in station updates; do
+            nix build --no-link --print-build-logs "./deploy/station/nixos#checks.x86_64-linux.$test"
+          done
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a   # v4
         with:
           role-to-assume: ${{ vars.STATION_BUILDS_ROLE }}
           aws-region: us-east-1
@@ -58,12 +61,14 @@ jobs:
           (umask 077; printf '%s' "$KEY" > "$RUNNER_TEMP/key")
           trap 'rm -f "$RUNNER_TEMP/key"' EXIT
           public=$(nix key convert-secret-to-public < "$RUNNER_TEMP/key")
-          jq -e --arg k "$public" '.key == $k or .key == ""' deploy/station/nixos/builds.json ||
+          jq -e --arg k "$public" '.key == $k' deploy/station/nixos/builds.json ||
             { echo "::error::builds.json names another key: stations would refuse this build"; exit 1; }
           system=$(readlink -f "$RUNNER_TEMP/system")
           nix copy --to "s3://$BUCKET?region=us-east-1&compression=zstd&secret-key=$RUNNER_TEMP/key" "$system"
           runs=$(nix eval --raw ./deploy/station/nixos#runs.x86_64-linux)
           python3 .github/scripts/station-build-note.py "$system" "$runs" > "$RUNNER_TEMP/note.json"
           cat "$RUNNER_TEMP/note.json"
+          python3 deploy/station/nixos/sign.py "$RUNNER_TEMP/key" "$RUNNER_TEMP/note.json"
           # the note last: a station only ever sees a build that is there completely
+          aws s3 cp --only-show-errors "$RUNNER_TEMP/note.json.sig" "s3://$BUCKET/builds/$GITHUB_SHA.json.sig"
           aws s3 cp --only-show-errors --content-type application/json "$RUNNER_TEMP/note.json" "s3://$BUCKET/builds/$GITHUB_SHA.json"

@@ -30,7 +30,8 @@ restarts when the program it runs, or its own file, changed.
 GitHub builds and tests every commit of main once, signs it and puts it in our storage
 (`.github/workflows/station-builds.yml`). A station takes the one the hub runs:
 
-1. It downloads only what its disk doesn't have. Anything without our signature is refused.
+1. It downloads only what its disk doesn't have. Anything without our signature is refused: the note that names
+   the build (`sign.py`) and the build itself.
 2. It checks the new build with its own settings, beside the running one.
 3. It waits for the same quiet moment as every station: never during a page or one of our calls just dispatched.
 4. It switches. Only what changed is restarted; another kernel restarts the PC.

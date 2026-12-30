@@ -13,18 +13,26 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.request
 from pathlib import Path
 
-HEALTHZ = "http://127.0.0.1:8091/healthz"
+CONFIG = Path("/etc/sizeup/config.toml")
 ENTRIES = Path("/boot/loader/entries")
 COUNTING = Path("/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f")
 COUNT = re.compile(r"\+(\d+)(?:-\d+)?(?=\.conf$)")            # nixos-generation-7+2-1.conf: 2 starts left, 1 used
 
 
+def port(config: Path = CONFIG) -> int:
+    try:
+        return int(tomllib.loads(config.read_text())["web"]["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 8090                                          # (sizeup/config.py's default)
+
+
 def answers() -> bool:
     try:
-        with urllib.request.urlopen(HEALTHZ, timeout=5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port()}/healthz", timeout=5) as r:
             return r.status == 200
     except OSError:
         return False
