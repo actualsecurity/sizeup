@@ -560,7 +560,12 @@ class Hub:
         with self._taking:
             was = self._primary
             if self.stations.primary_id() != sid:            # (it changed again since this request was let in)
-                return self._state_of(Principal(sid, "own"))
+                me = self._state_of(Principal(sid, "own"))
+                if not me.epoch:                             # (first heard of since the hub started: its own cursor)
+                    with self._ingest:
+                        me.epoch, me.seq = self._load_cursor(sid) if self.app.mdb.get(CURSOR_OF) == sid else \
+                            self._cursor_row(sid) or ("", 0)
+                return me
             if was.id == sid or not was.id and sid not in self._others or was.id in self._former(sid):
                 # the same station: known by its id now, renamed, or added again after a delete (its outbox may be too)
                 if not was.id:

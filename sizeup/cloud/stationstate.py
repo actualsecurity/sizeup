@@ -117,8 +117,9 @@ class StationState:
         was, skew = _d(self.update.get("u")), float(self.update.get("skew") or 0.0)
         cut = {"began": was["since"] + skew, "ended": None, "last": was["last"]} if health.switching(was) else \
             self.update.get("cut")
-        if cut is None or health.switching(u) or u["last"] != cut["last"]:
+        if cut is None or health.switching(u) or u["last"].get("at") is not None and u["last"] != cut["last"]:
             return None                          # (under way again; or that switch's own result, or a later attempt's)
+        # (a `last` that says nothing, the updater's file not read after the restart, is no result: the old one may follow)
         if cut["ended"] is None and u["since"] is not None and u["state"] != "updating":
             cut = dict(cut, ended=u["since"] + self.skew)
         return cut

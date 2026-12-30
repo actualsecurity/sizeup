@@ -152,6 +152,22 @@ def test_another_station_as_the_primary_starts_from_its_own_cursor(tmp_path, res
     h.close()
 
 
+def test_let_in_as_the_primary_and_replaced_before_its_first_post_since_a_restart(tmp_path):
+    h = run(tmp_path)
+    enrol(h.app.hub.stations, B, primary=False)
+    primary(h, "st-b")
+    events(h, [1, 2, 3], token=B)
+    primary(h, "t")
+    events(h, [1], token=token_for("t"))
+    h = again(h, tmp_path)
+    me = h.app.hub._take("st-b")                             # (t is the primary again: two changes within one request)
+    assert (me.epoch, me.seq) == ("e1", 3) and h.app.hub.is_primary(me) is False
+    primary(h, "st-b")
+    n = len(h.applied)
+    assert events(h, [2, 3, 4], token=B)[1]["acked"] == 4 and h.applied[n:] == [4]
+    h.close()
+
+
 def in_flight(h, sid: str, path: str, post: dict, between) -> tuple[int, dict]:
     """A post that was let in, and between() done before its body is read."""
     def body(_max):
@@ -535,6 +551,18 @@ def test_an_update_that_restarts_the_whole_pc(tmp_path):
                                                 "result": "rolled back"}, failed={NEW: {"at": now, "why": "no radio"}})
     assert u["result"] == "rolled_back" and u["failed"][NEW]["why"] == "no radio"
     h.close()
+
+
+def test_an_update_not_read_after_the_restart_is_no_result(hub):
+    """The updater's file can't be read for a moment: its empty word, then the old `last` again."""
+    now = time.time()
+    before = {"at": now - 9000, "switch_at": now - 8900, "seconds": 200.0, "result": "ok"}
+    upd(hub, state="updating", phase="switch", since=now - 60, last=before)
+    assert upd(hub)["result"] is None
+    assert upd(hub, state="current", since=now - 5, last=before)["result"] is None
+    assert upd(hub)["result"] is None
+    assert upd(hub, state="current", since=now - 5, last=before)["result"] is None
+    assert upd(hub, state="current", since=now, last=dict(before, at=now - 1))["result"] == "ok"
 
 
 def test_while_it_builds_no_switch_has_begun(hub):
