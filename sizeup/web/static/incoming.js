@@ -3,7 +3,8 @@
 //   Incoming.pill(node, s)          the header: the primary feed's health and the acting primary when it isn't it
 //                                   ("County feed · backing off · Paging primary"); hidden with no feed
 //   Incoming.column(list, s, deps)  "Possible incoming" at the top of the 60 Control column (the board: above its feed):
-//                                   radio pre-alerts. Never an incident
+//                                   radio pre-alerts. Never an incident. A card opens
+//                                   its page (/cad#prealert/radio/<id>)
 //   Incoming.notify(s)              the pre-alert chime per new notice (radio.js alert settings)
 //   Incoming.facts(node, inc, deps) the incident view: its feed event, jurisdiction and run numbers (inc.feed), and
 //                                   "Use <feed>'s type / location" where a person set it and the feed says otherwise
@@ -49,8 +50,11 @@ window.Incoming = (() => {
       li.dataset.key = x.id;
       li.title = `${x.source}: ${x.text}`;
       if (window.Icon) li.append(Icon("bell"));
-      const what = el("span", "pa-what");
-      what.append(el("b", "pa-t", "Possible incoming"), el("span", "pa-src", `${x.source} · ${deps.time(x.at)} · ${x.text}`));
+      // the link to its page (prealert.js): the notice's own number, after the state's "r"
+      const said = [el("b", "pa-t", "Possible incoming"), el("span", "pa-src", `${x.source} · ${deps.time(x.at)} · ${x.text}`)];
+      let what;
+      if (window.PreAlert) what = PreAlert.words(li, `radio/${x.id.slice(1)}`, deps.readonly, ...said);
+      else { what = el("span", "pa-what"); what.append(...said); }
       const age = el("span", "pa-age");
       if (window.PreAlert) PreAlert.ticking(age, x.at);          // prealert.js ticks it
       li.append(what, age);

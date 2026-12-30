@@ -6,6 +6,7 @@ database under tmp_path. Nothing reaches AWS."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import socket
@@ -23,9 +24,14 @@ from sizeup.cachesync import CacheMirror
 from sizeup.fence import Fence
 from sizeup.timing import Phases
 from tests.test_cloud import free_port, hub_cfg
-from tests.test_handoff import DBS, ENDLESS_LEASE, Task, World, finish, health, until
+from tests.test_handoff import DBS, ENDLESS_LEASE, World, finish, health, until
+from tests.test_handoff import Task as ShortLeaseTask
 
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+# No test here is about a lease running out: every hand-over is a release. So no lease can, however long a renew or the
+# whole process stalls (the short test lease lasts 0.6 s after a renew, and a runner that stalled fenced the leader)
+Task = functools.partial(ShortLeaseTask, lease=ENDLESS_LEASE)
 
 
 def soon(fn, timeout=10.0) -> bool:
@@ -152,12 +158,13 @@ def test_a_bad_image_whose_app_keeps_dying_never_gets_the_leader_stopped(world, 
 # -- never zero connectors ------------------------------------------------------------------------------------------
 
 def test_the_old_connector_stays_up_until_the_new_leader_serves_never_none_between(world, tmp_path):
-    a = Task(world, "A", tmp_path).start()
+    # nothing here may depend on the runner's speed: no SIGKILL deadline or app wait is near
+    a = Task(world, "A", tmp_path, STOP_TIMEOUT_S=600.0).start()
     until(lambda: a.sup.role == "active")
     world.build_delay["B"] = 1.0                                         # B's app answers "updating" a while first
-    b = Task(world, "B", tmp_path, APP_READY_S=5.0).start()
+    b = Task(world, "B", tmp_path, APP_READY_S=60.0, INIT_S=60.0).start()
     until(lambda: b.sup.role == "standby" and b.sup.warm())
-    a.sup.t["OVERLAP_S"] = handoff.OVERLAP_S      # the real cap (bounded by FAST's STOP_TIMEOUT_S: ECS's SIGKILL)
+    a.sup.t["OVERLAP_S"] = handoff.OVERLAP_S      # the real cap
     with Connectors(a, b) as seen:
         a.sup.on_term()
         until(lambda: b.sup.role == "active", what="B active")
@@ -173,12 +180,12 @@ def test_the_old_connector_stays_up_until_the_new_leader_serves_never_none_betwe
 
 
 def test_the_new_connector_starts_while_the_app_is_still_being_built(world, tmp_path):
-    # nothing here may depend on the runner's speed: no lease runs out, A's overlap has no end of its own, and B's
-    # build is held until everything about "still being built" has been looked at
-    a = Task(world, "A", tmp_path, lease=ENDLESS_LEASE, OVERLAP_S=600.0, STOP_TIMEOUT_S=600.0).start()
+    # nothing here may depend on the runner's speed: A's overlap has no end of its own, and B's build is held until
+    # everything about "still being built" has been looked at
+    a = Task(world, "A", tmp_path, OVERLAP_S=600.0, STOP_TIMEOUT_S=600.0).start()
     until(lambda: a.sup.role == "active")
     world.build_delay["B"] = float("inf")
-    b = Task(world, "B", tmp_path, lease=ENDLESS_LEASE, APP_READY_S=60.0, INIT_S=60.0).start()
+    b = Task(world, "B", tmp_path, APP_READY_S=60.0, INIT_S=60.0).start()
     until(lambda: b.sup.role == "standby" and b.sup.warm())
     a.sup.on_term()
     until(lambda: b.leader_file.exists(), what="B's leader file")
