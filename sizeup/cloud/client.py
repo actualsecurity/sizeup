@@ -27,6 +27,17 @@ REFUSED_HINT = {
     "rate_limited": "too many refused requests from here: check SIZEUP_STATION_TOKEN (sizeup-station secrets)",
 }
 
+# Cloudflare's bot protection answered, not the hub (#1595): a challenge only a browser can pass. Neither the token nor the
+# service token is at fault; it is tried again like any outage.
+BLOCKED = "bot_protection"
+BLOCKED_SAID = ("Cloudflare is blocking this station (bot protection). Its keys are not the problem: an admin must let "
+                "/api/station/ through in Cloudflare")
+
+
+def blocked(r) -> bool:
+    """This answer is Cloudflare's challenge (its header cf-mitigated)."""
+    return r.status in (403, 429, 503) and (r.getheader("cf-mitigated") or "").strip().lower() == "challenge"
+
 
 def _plain(o):
     """json.dumps' default: a numpy scalar as its Python value, anything else as its text."""
@@ -178,6 +189,8 @@ class HubClient:
             raise HubError(f"can't reach the hub: {type(e).__name__}: {e}") from e
         if not 200 <= r.status < 300:
             self.close()
+            if blocked(r):
+                raise HubError(BLOCKED_SAID, r.status, retry_after(r.getheader("Retry-After")), BLOCKED)
             raise HubError(f"hub said {r.status}", r.status, retry_after(r.getheader("Retry-After")))
         return raw
 
@@ -213,6 +226,8 @@ class HubClient:
                 self.close()
             if not 200 <= r.status < 300:
                 self.close()
+                if blocked(r):
+                    raise HubError(BLOCKED_SAID, r.status, retry_after(r.getheader("Retry-After")), BLOCKED)
                 reason, doc = "", None
                 try:
                     doc = loads(raw)

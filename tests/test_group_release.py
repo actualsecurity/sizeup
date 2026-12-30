@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from sizeup.cad.feed import load_cfg
-from sizeup.cad.grouprelease import group_words, read, taken_back
+from sizeup.cad.grouprelease import group_words, kept, read, taken_back, town_names
 from sizeup.cad.lists import load
 from sizeup.cad.statushints import Phrases
 from tests.test_auto_release import WHO, by_hand, control, own_call, says, steps, undo
@@ -802,3 +802,73 @@ def test_a_unit_from_a_folded_card_goes_back_on_the_kept_one(rig):
     assert "E61" not in on_call(rig, kept)
     line(rig, 3, 240, "Engine 61 responding.", rig_="E61")
     assert "E61" in on_call(rig, kept)
+
+
+# -- towns between, and "on service" ----------------------------------------------------------------------------------
+
+TOWNS = town_names(load())
+BOTH = "All Port Chester Rye Brook units go on service."
+HEARD = f"Okay, all Port Chester Rye Brook units go on service. {BOTH[:-1]} at seventeen hundred."
+
+
+@pytest.mark.parametrize("outcome,text", [
+    ("go", HEARD), ("go", BOTH), ("go", "All units go on service at 1708."), ("go", "All units going on service."),
+    ("go", "All other units going back on service at seventeen hundred."), ("go", "All units back on service."),
+    ("go", "All Port Chester units in service."), ("go", "Remaining Rye Brook units can return at 1708."),
+    ("go", "All Harrison and Rye Brook units go in service."),
+    ("ask", "All units go on service for lunch."), ("ask", "All Rye Brook units go on service, have the rescue continue."),
+    ("no", "All Harrison units go on service."), ("no", "All Rye units go back in service."),
+    ("no", "All Town of Mamaroneck units go on service."), ("no", "All Rye Brook units go on service, stand by."),
+    ("no", "Can all Port Chester units go on service?"), (None, "All units on scene."), (None, "All units on the air."),
+    (None, "All units go on scene."),
+])
+def test_towns_and_on_service(outcome, text):
+    assert read(text, P, TOWNS)[0] == outcome
+
+
+@pytest.mark.parametrize("answer", [HEARD, "Okay, all units go on service at 1708."])
+def test_said_on_service_by_60_control_goes_by_itself(rig, answer):
+    iid = call(rig)
+    line(rig, 1, 200, "Engine 58 to 60 control. Alarm has been reset and holding. All units go back in service.",
+         rig_="E58")
+    ctl(rig, 2, 208, answer)
+    assert on_call(rig, iid) == ["E58"] and release(rig, iid) is None
+
+
+@pytest.mark.parametrize("words,left", [("All Port Chester units go on service.", ["E14", "E58"]),
+                                        ("All Rye Brook units go on service.", ["E58", "E60"]),
+                                        (BOTH, ["E58"]), ("All Harrison units go on service.", ["E14", "E58", "E60"])])
+def test_only_the_towns_named(rig, words, left):
+    iid = call(rig, ("E58", "E60", "E14"))
+    back(rig, 200, said=words)
+    assert on_call(rig, iid) == left and release(rig, iid) is None
+
+
+def test_the_lines_disagreeing_on_the_town_take_only_what_both_say(rig):
+    iid = call(rig, ("E58", "E60", "E14"))
+    back(rig, 200, words="All Rye Brook units go back in service.", said="All Port Chester units go on service.")
+    assert on_call(rig, iid) == ["E14", "E58", "E60"]
+
+
+def test_a_town_told_to_remain_just_before_limits_nothing(rig):
+    iid = call(rig, ("E58", "E60", "E14"))
+    line(rig, 1, 180, "All Rye Brook units remain.", rig_="E58")
+    back(rig, 200, n=2)
+    assert on_call(rig, iid) == ["E14", "E58", "E60"] and release(rig, iid)
+
+
+@pytest.mark.parametrize("rye", ["Rye Brook", "Ry Brook", "Rybrook", "Ryebrook", "Rye-Brook"])
+@pytest.mark.parametrize("port", ["Port Chester", "Portchester", "Porchester", "Por Chester", "Fort Chester",
+                                  "Fortchester", "Forchester", "Port-Chester"])
+def test_our_towns_misheard(rye, port):
+    line_ = f"Okay, all {rye} {port} units go on service. All {rye} {port} units go on service at seventeen hundred."
+    assert read(line_, P, TOWNS)[0] == "go" and f"{rye} {port}" in read(line_, P, TOWNS)[1]
+    assert kept(line_, P, TOWNS) == {"only:port chester", "only:rye brook"}
+    assert read(f"All {port} units in service.", P, TOWNS)[0] == "go"
+    assert kept(f"The balance of {port} can return.", P, TOWNS) == {"only:port chester"}
+
+
+def test_a_misheard_town_of_ours_on_a_call(rig):
+    iid = call(rig, ("E58", "E60", "E14"))
+    back(rig, 200, said="All Rybrook units go on service.")
+    assert on_call(rig, iid) == ["E58", "E60"]

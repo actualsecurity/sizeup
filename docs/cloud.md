@@ -925,6 +925,10 @@ otherwise.
   without a sign-in or a service token. The rest of the hostname (UI, CAD API) is behind sign-in. Access
   answering the station with its login page shows up on the station as "hub sent something that isn't
   JSON: is Cloudflare Access letting the station through?".
+* **Cloudflare's bot protection** comes before Access and answers a program with a challenge only a browser passes (403,
+  header `cf-mitigated: challenge`), whatever its tokens. `/api/station/*` must be left out of it. A station that meets
+  it says "Cloudflare is blocking this station (bot protection)" in its log, on its page and in `sizeup-station doctor`,
+  goes on recording and tries again as in any outage.
 * The hub binds `127.0.0.1` inside the task: only the cloudflared sidecar reaches it.
 * With `access_team` + `access_aud` set, the hub itself also checks every person's Access token
   (below): reaching the origin around Access gets a 401, not the CAD.
@@ -1914,6 +1918,8 @@ It re-checks right after a claim, and hands the job back if its own work came. W
 `transcript_pending: "pool"`:
 - A context clip, when its own queue is 60 s behind and the hub says a worker elsewhere could take a clip that long now.
 - A clip it would shed, under the same condition. Otherwise it is skipped here as before; there is never a round trip back to the sender.
+- First, at a stop, pages (one in its continuation window too) and Fire/EMS clips still waiting get up to 8 s with the station's whisper while the radios still
+  receive (`App._stt_settle`, #1623). Once the FM and airband receivers are off, nothing waits for whisper any more.
 - What it stops with (`App._stt_handoff`, #712's stop path). Pre-alert classes go only when the hub said lately that a GPU worker is idle and quick, one clip per such worker. Anything else goes while there is room. The rest is saved to `stt-queue.json` (written with fsync, and an unreadable one is kept as `.bad`). The next start queues it again at its own class, alerts as ever; a saved clip that already has its text is skipped. **A clip saved at stop reaches the hub only after the station restarts.**
 
   The clip whisper is on gets 3 s. If whisper finishes it before the exit, its text goes up first and the hub keeps that one: a transmission is applied once.
@@ -2480,7 +2486,7 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
     it is returning, in service or available, one 60 Control clears by name, ones still dispatched or responding when
   "all units" (or "all others", "the remaining units", "the balance", "everybody else") are said to go back, return, be in
-  service, clear, available or 10-8 by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
+  service, clear, available, 10-8 or going "on service" by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
   a unit named, the radio log or the call's own channel ties it to the call (`grouprelease.py`; never the speaker, a unit
   named or a kind of unit named; an order to continue or come in keeps that unit, before or just after; by itself only when those words end their sentence with nobody tasked or checked, else
   asked; nothing for a question, a condition, a check of a place or people, or another command), one the feed gives an in-service time or
@@ -5353,7 +5359,7 @@ Tests: `tests/test_fenced_reads.py`, `tests/test_store_tx_robust.py`, `tests/tes
 **Where the time goes** (#264): one log line each, `handoff: drain timing: app … · sync … · litestream … · release
 … (…; N s since SIGTERM)` on the old task, `handoff: takeover timing: plan … · catch-up … · verify … · promote … ·
 litestream … · init-state … · replicated … · listen … · app … · connector …` on the new one, and in the app `warm-up timing:`
-(standby), `startup timing:` (gate to serving, App.__init__'s parts: cad, providers, speech-to-text, hub, …) and
+(standby), `startup timing:` (gate to serving, App.__init__'s parts: cad, providers, speech-to-text, hub, hub rows / pages / clean, …) and
 `stop timing:`.
 
 **What a person sees.** Measured on the first deploys (taskdef 65, 69): about 70 s in all, ~20 s of the old app's

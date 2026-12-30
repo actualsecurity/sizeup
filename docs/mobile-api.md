@@ -1767,10 +1767,11 @@ feature, or with an older hub or app, the choice works as today.
 | `PUT /api/v1/me/rig/position`, `.../rig/phone` | unchanged requests; `phase` and `ask` in what comes back |
 | `GET /api/v1/rigs` | optional `people`: who is on the way or at a firehouse |
 
-**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1 only: they are not
-asked, never listed and never stand for another rig.
+**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1: they never stand
+for another rig. On their way to the firehouse they can be shown in their own car, with their own yes (below).
 
-**Consent.** `rig_sharing` is in the snapshot only for those people, `unasked` from the start, before any pick. The app
+**Consent.** `rig_sharing` is in the snapshot only for those people (and a tied person's chosen phone,
+[below](#a-tied-person-on-their-way-in-their-own-car)), `unasked` from the start, before any pick. The app
 asks once, up front, on its Calls screen in a quiet moment ("Share your location while responding?"), and says what is
 shared, when, and who sees it: never on a call's page, and not while a call of ours is open. After that it is changed
 only in the app's settings.
@@ -1920,6 +1921,45 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
 
+#### A tied person on their way, in their own car
+
+Somebody tied to a rig (6.1's tie; not a chief's car, which is 10.3's) who answers "to the station" is shown on the way
+exactly as somebody who picked a rig: in `people`, `on_way` with the place, `at_firehouse` without one.
+
+**Consent of its own.** Being shown in one's own car is more than the rig's location, so it takes its own yes: the same
+`rig_sharing` and `PUT /api/v1/me/rig/sharing`. **Only the chosen rig phone is given `rig_sharing`** (another phone of
+theirs could not be listed, and keeps 6.1's screens). Without `on` for that phone everything is as in 6.1. An app from
+before this asks the same question, whose words already say "on the way to the firehouse"; nothing is taken as a yes
+that the person did not tap. **Their no takes them off the list and never stops or changes the rig's location.**
+
+**The yes is for this tie alone.** It is kept apart from the rig pick's (person, phone, the unit tied to, yes or no,
+when) and counts only while the person is tied to that unit. A yes said before the tie, to a rig pick or as a chief, or
+for another rig, is not this one: the hub says `unasked` and they are asked again. A tied yes is never a rig pick's once
+the tie goes. Untying or moving the tie removes it, so tying the same unit again asks again. A no is written for both. Signing out, revoking the phone and deactivating the person remove both.
+
+**Listed** while all of this holds: their latest standing "responding" or "arrived" on an open call, by hand, is "to the
+station" from the chosen phone, with their own rig or none (the rig shown is theirs; another rig picked is
+`getting_other`, as above); that phone's sharing is `on`; the Settings switch is on; the rig is in service; and there is
+a firehouse (the answer's `place`, else the rig's station). Fixes count only from taken after the answer, the yes and
+the switch. `at_firehouse` is two fixes there, or their `arrived`.
+
+**Off the list** once they are in the rig (the phone counts for it under 6.1, or "I'm in the rig" tapped after it was
+seen at the firehouse), once it has left the firehouse, on "Not in the rig", when the answer no longer stands (not
+coming, to the scene, withdrawn, the call closed, another rig), on a newer "not coming" to a call they had said they were coming to (a first no to a call they never
+accepted changes nothing), and 45 minutes (`FOLLOW_ON_WAY_S`) after the "to the
+station" tap.
+
+**What the app is told.** `my_rig` says `sharing_own_car: true` to that phone, so the app knows its switch is not
+the rig's: a no stops nothing but the showing, also while the hub can't be reached. `my_rig` and each position answer
+carry `own_car` (`on_way` or `at_firehouse`) while they
+are shown, with `my_rig.place`. `share` is then true for the chosen phone also while the unit does not share, so the app
+sends; the answer's response carries that `my_rig`. `kept` stays about the rig's place alone. The app says "You're
+shown on your way".
+
+**The place** is held apart, as for anybody on the way: in memory, never in `Cad.positions`, and it reaches no
+recommendation, status, route or time. Kept in `hub.sqlite`: that this answer's phone was seen at the firehouse, or
+that the showing is over; ids and times, never a place.
+
 #### In the rig until they aren't (#1401)
 
 A crew takes a rig out (a drill, fuel, errands), or is on one call and is sent to another. The
@@ -1984,8 +2024,10 @@ rig's place.
 as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
 the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
 the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
-radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it;
-one only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
+radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it,
+except one the app itself put on as Dispatched (their own or another's pick to the station) with nothing said of it
+since: "with the rig" is their word, and it goes to Responding once their phone is in it, still app-only.
+One only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
 anyone else has said the rig is there. "Not in the rig" or a changed answer by hand takes off what the app put on.
 
 **From one call to the next it is one step.** With the same rig on another call, what the app put on leaves the first
@@ -2021,9 +2063,13 @@ All three also make the rig responding, when nothing else has. A tap alone gives
 leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
 it replaces nothing: it only settles which phone gives the place and which stands by, as above.
 
-**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
-is the rig its place is used for this rule alone: not on any map, not as the rig's, and a tied person is never listed
-among people on the way. It is kept as every other place is (memory only, never written).
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. For them "to the station" need name no rig: with none it is their own (the first
+tap, "Close", a tile), for 60 minutes from the tap (`FOLLOW_PICK_S`; an answer that names the rig has no such limit), while
+the rig is in service. While the rig is on a call, their answer for that call comes before a newer one to another. An automatic answer
+(`auto`) starts nothing. An answer from a lock screen is by hand and the hub can't tell it from one in the app: nothing
+is read at the tap, because the app isn't open, and reading starts when it is next opened within that time. Until that phone
+is the rig its place is used for this rule alone: not on any map and not as the rig's. A tied person is listed among
+people on the way only with their own yes ([above](#a-tied-person-on-their-way-in-their-own-car)). It is kept as every other place is (memory only, never written).
 
 **At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
 accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
@@ -2918,7 +2964,8 @@ dispatch, keys no transmitter and raises no push.
   the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
   may be taken, as by anyone.
 - **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
-  status until that phone is `in_rig`. A status is never set back.
+  status until that phone is `in_rig`. A rig the app put on as Dispatched, with nothing said of it since, also goes to
+  Responding on "Responding with the rig" (#1401) once the phone is in it. A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
 - **A person, the radio or the county decide afterwards.** Once any of them has taken it off this call, the app never
   puts it back on this call (`removed`).

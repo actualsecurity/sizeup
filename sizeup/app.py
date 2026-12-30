@@ -181,7 +181,8 @@ PROMOTE_CACHE_S = 5.0             # the CAD of record's promoted talkgroups (siz
 AIRBAND_FIRST: set[str] = set()   # ... and the airband channels (HPN ATC, #233: the pre-alerts), filled by App
 ATC_CEILING_FT = 10000   # the station's own ADS-B: aircraft above this aren't talking to HPN Tower (the ATC prompt, #257)
 CATCHUP_BATCH_MAX = 10     # catch_up(): at most this many shed clips a call (sizeup/sttcatchup.py)
-STOP_URGENT_S = 8.0        # stopping: pages and Fire/EMS clips still waiting get this long with whisper (App._stt_handoff)
+STOP_URGENT_S = 8.0        # stopping: pages and Fire/EMS clips still waiting get this long with whisper (App._stt_settle)
+STOP_WATCH_S = 2.0         # ... a page its watcher is finishing just then: this long, inside those seconds (App._watch_fm)
 STOP_MARK_S = 10.0         # ... and the clips still waiting then are marked within this long (TimeoutStopSec is 45 s)
 CATCHUP_QUEUED_S = 1800.0  # a page queued (nobody took it yet) this recently is an open event: the catch-up waits
 CATCHUP_PAUSE_MAX_S = 12 * 3600.0   # an open event or alarm created or updated longer ago than this no longer pauses it
@@ -1168,6 +1169,7 @@ class App:
         self.cad.datasources = self.datasources
         self._fm_live: dict[str, dict] = {}
         self._stopping = threading.Event()
+        self._fm_watcher: threading.Thread | None = None      # _watch_fm's, while started
         _mark("atc + data sources")
         self._backfill()
         _mark("backfill")
@@ -1945,7 +1947,10 @@ class App:
             # isn't finished until it has been added to it)
             return r is not None and ((r.squelch.open and r.squelch.continuing) or r.pending(label))
         for page in self.pagehold.due(time.time() if now is None else now, busy):
-            self._page_done(page)
+            try:                       # (due() took them all out: one that fails must not take the others with it)
+                self._page_done(page)
+            except Exception as e:
+                log(f"page hold: {page.label} page not finalised: {type(e).__name__}: {e}")
 
     def _page_heard(self, page: Page) -> bool:
         """A page just off the air (here, or on the hub from the station). False = tones only:
@@ -6886,7 +6891,8 @@ class App:
         self.attachments.start()                  # linked transmissions copied to the attachments bucket (#323)
         self.cad.preplan_docs.start()             # site documents: objects no document names, swept (#459)
         threading.Thread(target=self.cad.place_index, name="places", daemon=True).start()   # built before the first "@"
-        threading.Thread(target=self._watch_fm, name="talking", daemon=True).start()
+        self._fm_watcher = threading.Thread(target=self._watch_fm, name="talking", daemon=True)
+        self._fm_watcher.start()
         self._started_mono = time.monotonic()     # (#703) stalls count only NOAUDIO_GRACE_S after this
         if self.shared:
             self.reception.recover()          # (#410) a test that never ended: its dongle starts on its own job
@@ -7169,6 +7175,11 @@ class App:
         self.catchup.stop()
         if isinstance(getattr(self, "stt_terms", None), stt_terms.TermStore):
             self.stt_terms.stop()
+        held: list = []                        # (filled as it goes: an error in the wait loses none of them)
+        try:                                   # (#1623) whisper's seconds first, the radios still on: no silence for them
+            self._stt_settle(held)
+        except Exception as e:  # noqa: BLE001 - never in the way of stopping
+            log(f"speech-to-text: waiting at stop: {type(e).__name__}: {e}")
         self.cad.stop_voice()                # dispatch voices still rendering get a moment (#426); the rest: the next start's
         self.reception.shutdown()              # (#410) a running reception test ends here: its dongle back on its job
         self.attachments.stop()
@@ -7207,7 +7218,7 @@ class App:
         for sd in list(self.assign):
             claims.release(sd)
         try:
-            self._stt_handoff()                # (before the outbox closes: nothing waiting for whisper is lost on a restart)
+            self._stt_handoff(held=held)       # (before the outbox closes: nothing waiting for whisper is lost on a restart)
         except Exception as e:  # noqa: BLE001 - never in the way of stopping
             log(f"speech-to-text: handing over at stop: {type(e).__name__}: {e}")
         self.store.flush()                     # (a coalesced save still waiting: on disk before the exit)
@@ -7231,15 +7242,43 @@ class App:
         self.stop_layers()
         self.store.flush()                     # (#927: a fill whisper finished while it stopped, on disk too)
 
-    def _stt_handoff(self, wait_s: float = STOP_URGENT_S, mark_s: float = STOP_MARK_S) -> dict:
+    def _stt_settle(self, held: list, wait_s: float = STOP_URGENT_S) -> None:
+        """Stopping, step 1 (#1623), while the radios still receive: pages and Fire/EMS clips (URGENT) waiting get wait_s
+        with whisper (when it is up), with the one in flight and a page still in its continuation window (_watch_fm, which
+        finishes those, ends with the stop: the one it is at gets STOP_WATCH_S, the rest are done here). Every other clip, also one that comes meanwhile, is taken out so that
+        it doesn't use those seconds, and added to held for _stt_handoff (what is URGENT and not done stays in the queue:
+        it takes that itself)."""
+        stt = self.stt
+        if not hasattr(stt, "withdraw") or not hasattr(stt, "stop"):
+            return
+        end = time.monotonic() + wait_s
+        if self._fm_watcher is not None and self._fm_watcher.is_alive():
+            self._fm_watcher.join(STOP_WATCH_S)     # (a page it took out of the hold is in neither the hold nor the queue)
+        while True:
+            for p in CLASS_NAMES:
+                if p != URGENT:
+                    held += stt.withdraw(p)
+            if getattr(self.whisper, "state", "") != "ok" or time.monotonic() >= end:
+                return
+            for step in (self._watch_fm_once, self._release_pages):
+                try:
+                    step()
+                except Exception as e:  # noqa: BLE001 - the clips waiting still get their seconds
+                    log(f"stopping: {step.__name__}: {type(e).__name__}: {e}")
+            if not stt.busy() and not self.pagehold.held:
+                return
+            time.sleep(0.1)
+
+    def _stt_handoff(self, wait_s: float = STOP_URGENT_S, mark_s: float = STOP_MARK_S, held: list | None = None) -> dict:
         """Stopping (an update's restart, a reboot): the whisper queue (sizeup/stt.py) lives in memory only, so a clip
         still in it would be lost without a trace (no row here, nothing on the hub: a transmission's event goes up only
         once it is transcribed). The radios are stopped by now, so nothing new comes. Through the queue's public API
         (Transcriber.withdraw / stop):
-            1. every clip waiting is taken out; pages and Fire/EMS clips (URGENT) first get wait_s with whisper (when it
-               is up), with the one in flight; then whisper takes nothing more (stop) and the one still on it, if any,
-               is handed on too (its text, if whisper still gives it before the exit, goes up first: the hub keeps the
-               first text of a transmission, so there is never a second)
+            1. every clip waiting is taken out; pages and Fire/EMS clips (URGENT) got their seconds with whisper before
+               the radios stopped (held: what _stt_settle took out; None: it is done here, for wait_s). Whisper takes
+               nothing more (stop) and the one still on it, if any, is handed on too (its text, if whisper still gives
+               it before the exit, goes up first: the hub keeps the first text of a transmission, so there is never a
+               second). What the radios' own stop queued (a page cut off, the last transmission) is not waited for
             2. each transmission or page then goes to the hub's pool (#639 phase 2) when the hub, heard lately, has a
                worker for it now (a pre-alert class: an idle quick GPU worker; any other: room elsewhere), through the
                outbox, which outlives the restart; otherwise it is saved (stt-queue.json beside clips/, fsync'd) and
@@ -7252,13 +7291,12 @@ class App:
         stt = self.stt
         if not hasattr(stt, "withdraw") or not hasattr(stt, "stop"):
             return {}
-        t0 = time.monotonic()
-        items = [x for p in CLASS_NAMES if p != URGENT for x in stt.withdraw(p)]
-        if getattr(self.whisper, "state", "") == "ok":
-            while stt.busy() and time.monotonic() - t0 < wait_s:
-                time.sleep(0.1)
+        if held is None:
+            held = []
+            self._stt_settle(held, wait_s)
         cur = stt.stop(0.0)
-        items = stt.withdraw(URGENT) + items
+        items = stt.withdraw(URGENT) + sorted(                 # (best class first, the longest waiting first within it)
+            held + [x for p in CLASS_NAMES if p != URGENT for x in stt.withdraw(p)], key=lambda x: (x[0], x[4] or 0.0))
         if cur is not None:
             items.insert(0, (*cur, None))
         n = {"waiting": len(items), "skipped": 0, "pages": 0, "reruns": 0, "catchup": 0, "unmarked": 0,

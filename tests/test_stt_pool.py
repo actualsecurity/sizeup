@@ -766,7 +766,8 @@ def test_with_aws_out_too_a_lost_job_goes_to_the_stations_whisper_never_dropped(
         assert wait(lambda: any(t["id"] == tid and t["text"] == "whisper heard this"
                                 for t in all_traffic(hub.get("/api/state"))), 30)
         assert hub.app.sttpool.stats()["fallbacks"]["lease"] == 1
-        assert [r["engine"] for r in hub.app.stt_runs.of(tid)] == ["station-whisper"]
+        # the run's row is written after the text is on the screen (the hub: the text first, then its bookkeeping)
+        assert wait(lambda: [r["engine"] for r in hub.app.stt_runs.of(tid)] == ["station-whisper"], 10), hub.app.stt_runs.of(tid)
     finally:
         w.close()
         if st is not None:
