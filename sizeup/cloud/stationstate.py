@@ -160,12 +160,14 @@ class StationState:
         now = time.time() if now is None else now
         st = self.status if isinstance(self.status, dict) else None
         primary = self.hub.is_primary(self)
+        now_its = st is not None and self.status_of == (self.boot_id, self.proc)     # (else from before it started again)
         out = {"id": self.id, "primary": primary,
                "connected": self.connected(self.hub.offline_s), "last_seen": self.last_seen,
-               "last_state": self.last_state, "build": _s(_d(_d(st).get("version")).get("build"), 40) or None,
+               "last_state": self.last_state,
+               "build": (_s(_d(_d(st).get("version")).get("build"), 40) or None) if now_its else None,
                "boot_id": self.boot_id or None, "proc": self.proc or None, "reported": self.last_state is not None,
                "jobs": None, "dongles": None, "update": self._update_view(), "busy": self._live() or None}
-        if st is None or self.status_of != (self.boot_id, self.proc):       # (its status is from before it started again)
+        if not now_its:
             return out
         try:
             out["jobs"], out["dongles"] = self._jobs(st, now, primary)

@@ -456,12 +456,14 @@ def test_a_talker_and_a_page_since_the_last_status_are_busy(hub):
 
 @pytest.mark.parametrize("new", [{"proc": "p2", "boot_id": "b1"}, {"proc": "p1", "boot_id": "b2"}])
 def test_a_status_from_before_it_started_again_says_nothing(hub, new):
-    post = {"at": time.time(), "proc": "p1", "boot_id": "b1", "status": status(id="t", hold={"hard": []}, **running())}
+    post = {"at": time.time(), "proc": "p1", "boot_id": "b1",
+            "status": status(id="t", hold={"hard": []}, version={"build": "a" * 40}, **running())}
     call(hub.url + STATE, "POST", post)
     me = hub.app.hub.station("t")
-    assert me.turn()["jobs"] and me.turn()["busy"] == []
+    assert me.turn()["jobs"] and me.turn()["busy"] == [] and me.turn()["build"] == "a" * 40
     call(hub.url + STATE, "POST", {"at": time.time(), **new})
     t = me.turn()
+    assert t["build"] is None                                # (the build it ran before: this one may be the new)
     assert t["reported"] and t["jobs"] is t["dongles"] is t["busy"] is None
     call(hub.url + STATE, "POST", dict(post, **new))
     assert me.turn()["jobs"]
