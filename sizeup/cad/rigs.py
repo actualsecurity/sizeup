@@ -424,6 +424,8 @@ class Rigs:
             tap = self.choice.tied_tap(unit)           # "Responding with the rig" (#1401): its first place decides
             if tap is not None:
                 return Sharing(True, "on_call", tap["acted_at"] + FOLLOW_ANSWER_S)
+            if tap := self.choice.tied_waiting(unit):  # ... near, and then the rig's radio (#1656)
+                return Sharing(True, "on_call", tap["acted_at"] + FOLLOW_PICK_S)
         return got
 
     def arrived(self, unit_id: int, cleared_at: float) -> bool:
@@ -801,17 +803,29 @@ class Rigs:
         return dict(pos)
 
     def _with_rig(self, row: dict, device: str, tap: dict, pos: dict) -> float:
-        """The first place after a tied person's "Responding with the rig": near, and the phone is the rig, which goes
-        on the call if nobody has put it there. -> the earliest this fix may have been taken."""
+        """The first place after a tied person's "Responding with the rig": near, and the phone waits for the rig's
+        radio (rig_in). -> the earliest this fix may have been taken."""
         taps = self._taps()
         not_before = max(tap["acted_at"], taps.get(str(row["id"]), 0.0), taps.get(SWITCHED, 0.0)) + EARLY_SLACK_S
         if pos["at"] < not_before:
             return not_before
         unit, uid = row["rig_unit"], tap["unit_id"]
-        if not self.choice.near(pos, tap["incident"]):
-            self._mark_put(uid, {"who": row["id"], "device": device, "unit": unit, "counts": False,
-                                 "refused": "too_far", "tap": tap["acted_at"], "at": self.cad.clock()})
-            return not_before
+        key = (tap["person"], device)
+        if not self.choice.waiting(key, uid, tap["acted_at"]):
+            if not self.choice.near(pos, tap["incident"]):
+                self._mark_put(uid, {"who": row["id"], "device": device, "unit": unit, "counts": False,
+                                     "refused": "too_far", "tap": tap["acted_at"], "at": self.cad.clock()})
+                return not_before
+            self.choice.wait(key, uid, tap["acted_at"])
+        self.rig_in(row, device, tap)
+        return not_before
+
+    def rig_in(self, row: dict, device: str, tap: dict) -> None:
+        """Once the rig's radio has been heard (#1656): the waiting tied phone is the rig, which goes on the call if
+        nobody has put it there."""
+        unit, uid = row["rig_unit"], tap["unit_id"]
+        if self.choice.heard(tap["incident"], unit, tap["acted_at"]) is None:
+            return
 
         def mark() -> None:
             a = self._assignment(uid)
@@ -832,7 +846,7 @@ class Rigs:
                                      "refused": "not_on_call", "tap": tap["acted_at"], "at": self.cad.clock()})
             else:
                 mark()                                  # (as the board has it now)
-        return not_before
+        self.choice.paired((tap["person"], device), tap["acted_at"])
 
     def _proof(self, unit: str, row: dict, pos: dict) -> None:
         """The phone's last known place, taken before this sharing began (`rig_signs`): that it was at the rig's
