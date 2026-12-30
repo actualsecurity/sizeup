@@ -201,7 +201,7 @@ def draw(fix: dict, prev: State | None, g=None, buildings=lambda lat, lon: (), l
         more = {}
         if moving:
             reach = min(AHEAD_M, speed * mapview.POSITION_HORIZON_S * 1.5 + 30.0)
-            line = _walk(g, e, forward, _along(g, e, i, forward, p), g.street_keys(e), reach, facing)
+            line = _walk(g, e, forward, _along(g, e, i, forward, p), g.street_keys(e), reach, facing, clear=True)
             ahead, h = [], facing
             for k, q in enumerate(line):
                 if k + 1 < len(line) and metres(q, line[k + 1]) > 0.5:

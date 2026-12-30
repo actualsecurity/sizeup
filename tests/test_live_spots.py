@@ -94,6 +94,40 @@ def test_moving_it_keeps_its_lane_and_the_street_ahead_follows_the_street():
     assert sp.metres(spot["ahead"][0], spot["ahead"][-1]) > 100
 
 
+def ahead_of(*ways):
+    """The street ahead of a rig at (1, 0) heading east on Sample Street, in a town of these (points, name)."""
+    w = Ways()
+    for pts, name in ways:
+        w.add([at(*p) for p in pts], name=name)
+    spot, _ = ls.draw(fix(1.5, 0, speed=20.0, heading=90.0), None, w.graph())
+    return spot["ahead"]
+
+
+def reaches(line, i):
+    return max(p[0] for p in line) == pytest.approx(at(i, 0)[0], abs=1e-5)
+
+
+WEST = ([(0, 0), (2, 0)], "Sample Street")
+
+
+def test_ahead_goes_on_over_a_crossing_on_the_same_street():
+    line = ahead_of(WEST, ([(2, 0), (6, 0)], "Sample Street"), ([(2, -2), (2, 0), (2, 2)], "Example Avenue"))
+    assert at(2, 0)[0] < max(p[0] for p in line) and all(abs(south(p)) < 2 for p in line)
+
+
+def test_ahead_ends_at_a_t():
+    assert reaches(ahead_of(WEST, ([(2, -2), (2, 0), (2, 2)], "Example Avenue")), 2)
+
+
+def test_ahead_ends_at_a_fork_into_two_other_streets():
+    assert reaches(ahead_of(WEST, ([(2, 0), (5, 0.6)], "Example Avenue"), ([(2, 0), (5, -0.6)], "Other Road")), 2)
+
+
+def test_ahead_goes_on_where_the_street_only_changes_its_name():
+    line = ahead_of(WEST, ([(2, 0), (6, 0)], "Other Road"))
+    assert max(p[0] for p in line) > at(3, 0)[0]
+
+
 def test_driving_it_does_not_jump_to_the_cross_street_or_the_parallel_one():
     _, st = draw(fix(3, 0, speed=12.0, heading=90.0))
     spot, st = draw(fix(3.93, 0.3, 4, speed=12.0, heading=90.0), st)     # 6 m from the avenue, 26 m from its street

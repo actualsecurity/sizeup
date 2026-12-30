@@ -298,15 +298,16 @@ window.CadMap = (() => {
   function straight(fix, dt) {
     const v = (fix.gs || 0) * KT_MS;
     if (!(v >= MIN_MS) || typeof fix.trk !== "number") return null;
-    if (fix.path && fix.path.length > 1) return alongPath(fix.path, v * dt);   // #1661: along the street, not off it
+    if (fix.path) return alongPath(fix, v * dt);              // #1661: along the street, not off it
     const d = v * dt, h = fix.trk * Math.PI / 180, R = 6371008.8;
     return { lon: fix.lon + (d * Math.sin(h)) / (R * Math.cos(fix.lat * Math.PI / 180)) * 180 / Math.PI,
              lat: fix.lat + (d * Math.cos(h)) / R * 180 / Math.PI, rot: fix.trk };
   }
   // d metres along the street ahead (held at its end), turned to it
-  function alongPath(path, d) {
-    const g = geoOf({ coords: path }), p = pointAt(g, Math.min(d, g.cum[g.cum.length - 1]));
-    return { lon: p.ll[0], lat: p.ll[1], rot: p.brg === null ? 0 : p.brg };
+  function alongPath(fix, d) {
+    if (fix.path.length < 2) return null;                     // nowhere clear to go: held
+    const g = geoOf({ coords: fix.path }), p = pointAt(g, Math.min(d, g.cum[g.cum.length - 1]));
+    return { lon: p.ll[0], lat: p.ll[1], rot: p.brg === null ? fix.trk : p.brg };
   }
   // SNAP_S 10: a miss up to 10 s of its travel is closed by slowing or speeding it, not jumped (a rig's fixes are sparse)
   const glide = window.Glide ? Glide.follower(straight, { horizonS: HORIZON_S, staleS: STALE_S, SNAP_S: 10 }) : null;
