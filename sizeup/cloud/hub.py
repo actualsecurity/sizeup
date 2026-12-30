@@ -111,7 +111,7 @@ from typing import Callable
 from sizeup import channels, sourcekeys, stt_quality, stt_terms, tiers
 from sizeup import tz, updatenotice
 from sizeup import app as app_mod
-from sizeup.cad import proof
+from sizeup.cad import alarms, proof
 from sizeup import fence as fence_mod
 from sizeup.app import (AIRBAND_FIRST, CLIP_ID, PENDING_CAP, RENAMED, STATION_AWS, STATION_WHISPER, STT_FIRST,
                         WHISPER_FALLBACK_STATION, App, AwsJob, channels_model, traffic_key)
@@ -2915,7 +2915,8 @@ class HubApp(SecondReading, App):
         busy with a background clip refuses it for a moment: tried again, briefly, before AWS."""
         writer = sttpool.model_id(info["model"].split(" (")[0])
         loaded = [m for w in list(self.sttpool.workers.values()) if w.kind == "gpu" for m in w.models]
-        model = next((m for m in loaded if sttpool.model_id(m) != writer), "")
+        model = next((m for m in loaded if sttpool.model_id(m) != writer
+                      and not alarms.WEAK_MODEL.search(sttpool.model_id(m))), "")
         item = self._find(tid)[0]
         pcm = self._catchup_pcm(tid, info["key"], info["source"]) if model and item is not None else None
         if pcm is None:

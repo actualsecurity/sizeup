@@ -23,12 +23,13 @@
 Proof for a heard mayday (#1664, sizeup/cad/proof.py: the table). One alarm word in one model's text raises nothing by
 itself. With the button near, the word twice, a second transmission with alarm words, or a drill, it alarms at once.
 Else it is kept aside (table mayday_checks: not an alarm, so nothing shows, pushes or touches a call) and `ask_second`
-has another model transcribe the clip: it hears it, the alarm is raised at the time it was said; its text reads as
-something else (proof.reading), nothing but the Intel page's "possible mayday, not confirmed". With no answer in time
+has another model transcribe the clip: it hears it, the alarm is raised at the time it was said; both texts are bare
+(proof.clears), nothing but the Intel page's "possible mayday, not confirmed". With no answer in time
 (proof.WAIT_S from the text) it is raised marked "not confirmed"
 (`unconfirmed`), but for 60 Control's own console saying a time or an acknowledgement. A check left pending by a restart
 or a handover is settled by the new leader at once. Later proof takes the mark off; another model's new transcript
-that reads as something else ends an alarm still unconfirmed and unacknowledged.
+bare by the same rule ends an alarm still unconfirmed, unacknowledged, on no call and
+without other proof. The station's whisper and small models only ever confirm.
 
 One alarm per transmission (its traffic id): a later transcript (Amazon Transcribe after the station's
 early flag, a re-run) updates the same alarm, never raises another. A transmission that ended more than
@@ -166,6 +167,7 @@ SETTLE_S = 0.5                             # ... and a mayday waiting for its se
 WORD_GONE = "new transcript: no mayday"    # who cleared an unconfirmed alarm a new transcript took the word from
 UNCONFIRMED = " (not confirmed)"
 POSSIBLE_S, POSSIBLE_MAX = 600.0, 5        # how long, and how many, "possible mayday" lines
+WEAK_MODEL = re.compile(r"tiny|base|small")
 SAME_S = 0.5                               # two transmissions starting this close are two copies of one
 CHECK_STATS_S = 30 * 86400                 # Health's second looks
 # Alarms.push_decision's reasons. Push:
@@ -412,6 +414,13 @@ def _model_name(model: str) -> str:
 def other_model(a: str, b: str) -> bool:
     """Two row labels name two different models (not known: no)."""
     return bool(_model_name(a) and _model_name(b)) and _model_name(a) != _model_name(b)
+
+
+def may_clear(model: str, writer: str) -> bool:
+    """A second text that can clear a mention, or end an alarm: another model we would ask (the GPU's other one, AWS).
+    Never the station's whisper or a small one: those can only confirm."""
+    return (other_model(model, writer) and stt_quality.engine_of(model) != "station-whisper"
+            and not WEAK_MODEL.search(_model_name(model)))
 
 
 def _hms(at: float | None) -> str:
@@ -1131,11 +1140,9 @@ class Alarms:
 
     @staticmethod
     def _second_of(t: dict) -> str | None:
-        """The other engine's words already with this transmission ("both"), when they are words."""
+        """The other engine's words already with this transmission ("both")."""
         text = str(t.get("alt") or "")
-        if not text or not other_model(t.get("alt_model"), t.get("model")) or stt_quality.assess(text):
-            return None
-        return text
+        return text if text and other_model(t.get("alt_model"), t.get("model")) else None
 
     def _prove(self, t: dict, tid: str, text: str, cfg: dict, now: float, todo: list) -> proof.Verdict:
         """One transmission's alarm words, not yet an alarm (under our lock): raise now, or kept in mayday_checks."""
@@ -1149,6 +1156,10 @@ class Alarms:
         args = dict(text=said, keywords=cfg["keywords"], end=float(t.get("end") or start), who=proof.who_said(str(t.get("rig") or ""), str(t.get("unit") or "")),
                     button_near=self._button_near(t, start),
                     others=self._others((tid, str(t.get("alarm_key") or tid)), t, start), drill=bool(cfg["drill"]))
+        if second and not proof.hears(second, cfg["keywords"]) and not (      # (nothing to go on: still asked)
+                may_clear(second_model, chk["model"] if chk else str(t.get("model") or ""))
+                and proof.clears(said, second, cfg["keywords"], args["who"], args["end"])):
+            second = None
         if chk is not None and chk["state"] == "quiet":
             v = proof.decide(second=second, waited_s=float("inf"), **args)
             if v.confirmed:                            # (a later yes, or later proof)
@@ -1193,13 +1204,16 @@ class Alarms:
         second answer; its own model's is none."""
         tid = chk["traffic_id"]
         second, model = self._second_of(t), str(t.get("alt_model") or "")
-        if text and other_model(t.get("model"), chk["model"]) and not stt_quality.assess(text):
+        if text and other_model(t.get("model"), chk["model"]):
             second, model = text, str(t.get("model") or "")
-        if heard:
-            return
-        keywords, end = self.config()["keywords"], float(t.get("end") or chk["at"])
-        if second and proof.reading(second, keywords, end) == proof.ELSE:
+        if not heard and second and self._clears(chk, second, model):
             self._quiet_check(tid, proof.NOT_HEARD, second, model, todo)
+
+    def _clears(self, chk: dict, second: str, model: str) -> bool:
+        """proof.clears, against the words first heard, by a model whose word counts for that."""
+        t = json.loads(chk["t"])
+        return may_clear(model, chk["model"]) and proof.clears(
+            str(t.get("text") or ""), second, self.config()["keywords"], self._who(t), float(t.get("end") or chk["at"]))
 
     def _later(self, a: dict, t: dict, text: str, emergency: bool, cfg: dict, todo: list) -> None:
         """An unconfirmed alarm's transmission again (under our lock): proof takes the mark off; a new transcript
@@ -1212,10 +1226,8 @@ class Alarms:
                 or (second and proof.hears(second, cfg["keywords"]))
                 or (other_model(t.get("model"), first) and proof.hears(text, cfg["keywords"]))):
             todo.append(lambda: self._confirm(aid))
-        elif (text and t.get("replaced") and other_model(t.get("model"), first)     # (never the writer's own re-run)
-              and proof.reading(text, cfg["keywords"], float(t.get("end") or a["at"])) == proof.ELSE
-              and not a["emergency"] and not a["ack_at"] and not a["clear_at"]):
-            todo.append(lambda: self._word_gone(aid))
+        elif text and t.get("replaced"):
+            todo.append(lambda: self._word_gone(aid, text, str(t.get("model") or "")))
 
     def _confirm(self, aid: int) -> None:
         with self._lock:
@@ -1232,12 +1244,21 @@ class Alarms:
         self.on_proof(a["traffic_id"], "confirmed", "", "")
         self.on_change()
 
-    def _word_gone(self, aid: int, second: str = "", model: str = "") -> None:
+    def _word_gone(self, aid: int, second: str, model: str) -> None:
+        """A late second text ends a sounding, unconfirmed alarm: by the same both-bare rule only, and never one a
+        person has in hand, a call was changed for, or that has other proof."""
         a = self.get(aid)
-        if a["clear_at"] or a["ack_at"] or not a["unconfirmed"]:
+        if a["clear_at"] or a["ack_at"] or a["incident_id"] or a["emergency"] or not a["unconfirmed"]:
+            return
+        chk = self._check_of(a["traffic_id"])
+        if chk is None or not self._clears(chk, second, model):
+            return
+        t = json.loads(chk["t"])
+        tids = (a["traffic_id"], str(t.get("alarm_key") or a["traffic_id"]))
+        if self._others(tids, t, float(chk["at"])) or self._button_near(t, float(chk["at"])):
             return
         self.all_clear(aid, {"operator": WORD_GONE})
-        self._set_check(a["traffic_id"], "quiet", proof.NOT_HEARD if second else proof.NO_WORDS, second, model)
+        self._set_check(a["traffic_id"], "quiet", proof.NOT_HEARD, second, model)
         self.on_proof(a["traffic_id"], "quiet", second, model)
 
     def _proof_for_others(self, tid: str, t: dict, at: float, button: bool, words: bool) -> None:
@@ -1272,28 +1293,28 @@ class Alarms:
         if not asked:
             self.second(tid, None)
 
-    def second(self, tid: str, text: str | None, model: str = "") -> None:
+    def second(self, tid: str, text: str | None, model: str = "") -> bool:
         """Another model's words for a transmission (the one ask_second asked, or any that came): None, none will
-        come. Words that neither say it nor read as something else are no answer (the asker says None for them)."""
+        come. False: they settle nothing (garbled, the writer's own model, or one that may only confirm)."""
         cfg = self.config()
         todo: list = []
         raise_ = None
         with self._lock:
             chk = self._check_of(tid)
             if chk is None or not self.store.may_write():
-                return
-            if text is not None and not other_model(model, chk["model"]) and _model_name(chk["model"]):
-                return
-            t = json.loads(chk["t"])
-            got = proof.reading(text or "", cfg["keywords"], float(t.get("end") or chk["at"]))
-            if text is not None and got == proof.UNCLEAR:
-                return
-            yes = got == proof.ALARM
+                return True
+            if text is not None and _model_name(chk["model"]) and not other_model(model, chk["model"]):
+                return False                           # (the writer's own reading: no second one)
+            yes = text is not None and proof.hears(text, cfg["keywords"])
+            clear = text is not None and not yes and self._clears(chk, text, model)
+            if text is not None and not yes and not clear and not (       # (a waiting one hears other words: it alarms)
+                    chk["state"] == "pending" and may_clear(model, chk["model"]) and proof.words_of(text)):
+                return False
             if chk["state"] == "raised":
                 a = self.store.one("SELECT id FROM alarms WHERE traffic_id = ? AND unconfirmed = 1", (tid,))
                 if a is not None and yes:
                     todo.append(lambda: self._confirm(a["id"]))
-                elif a is not None and text is not None and self._who(t) != proof.CONSOLE:   # (it reads as else)
+                elif a is not None and clear:
                     todo.append(lambda: self._word_gone(a["id"], text, model))
             elif chk["state"] == "quiet":
                 if yes:                                # (late, and it heard it: raised all the same)
@@ -1312,6 +1333,7 @@ class Alarms:
             self._raise_check(tid, *raise_)
         for job in todo:
             job()
+        return True
 
     def _decide_check(self, chk: dict, cfg: dict, second: str | None, waited: float) -> proof.Verdict:
         t = json.loads(chk["t"])
@@ -1350,18 +1372,22 @@ class Alarms:
             if tid in self._raising or (tid in self._asked and now - float(chk["created_at"]) < proof.WAIT_S):
                 continue
             try:
-                cfg = cfg or self.config()
-                v = self._decide_check(chk, cfg, None, float("inf"))
-                if v.action == proof.RAISE:
-                    self._raise_check(tid, v.confirmed, v.reason, ("pending",))
-                    continue
-                todo: list = []
-                with self._lock:
-                    self._quiet_check(tid, v.reason, None, "", todo)
-                for job in todo:
-                    job()
+                try:
+                    cfg = cfg or self.config()
+                    v = self._decide_check(chk, cfg, None, float("inf"))
+                    if v.action != proof.RAISE:
+                        todo: list = []
+                        with self._lock:
+                            self._quiet_check(tid, v.reason, None, "", todo)
+                        for job in todo:
+                            job()
+                        continue
+                except Exception as e:  # noqa: BLE001 - never pending for ever: it alarms
+                    self.log(f"alarms: {tid}: mayday check: {type(e).__name__}")
+                    v = proof.Verdict(proof.RAISE, proof.NO_ANSWER)
+                self._raise_check(tid, v.confirmed, v.reason, ("pending",))
             except Exception as e:  # noqa: BLE001 - tried again
-                self.log(f"alarms: {tid}: mayday check: {type(e).__name__}")
+                self.log(f"alarms: {tid}: mayday alarm: {type(e).__name__}")
 
     @staticmethod
     def _who(t: dict) -> str:

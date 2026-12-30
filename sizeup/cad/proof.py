@@ -8,15 +8,19 @@ replay over kept transcripts does too). In doubt it raises, marked "not confirme
     alarm words twice in the transmission       raise   confirmed
     alarm words in another transmission         raise   confirmed   (the channel, OTHER_S either side)
     a second model hears alarm words            raise   confirmed
-    ... reads as something else (reading())     quiet
+    ... BOTH texts are bare (clears())          quiet
     no answer yet, under WAIT_S                 wait
-    no answer: 60 Control, a time / ack only    quiet
+    no answer (none, or garbled): 60 Control,
+      a time / ack only beside the word         quiet
     no answer: anything else                    raise   NOT confirmed
 
-No second model to ask is "no answer" at once (waited: inf). So is a second text that is neither: short clips are often
-wrong in any model, so "it didn't say mayday" alone clears nothing. It must positively read as something else: a time
-that fits the clock (a few filler words beside it), an acknowledgement, a status phrase. Empty, garbled or anything
-else: no answer. The model that wrote the text reading the clip again is no second answer, for or against."""
+No second model to ask is "no answer" at once (waited: inf). So is any other second text: short noisy clips are often
+wrong in any model, so only this clears a single mention (everything not named here alarms):
+    the first text     the alarm word, and beside it nothing but a time, an acknowledgement and closed filler
+    the second text    nothing but a time that fits the clock, plus closed filler; for 60 Control's console also a bare
+                       acknowledgement (never for a rig's or an unknown radio: noise is easily heard as "okay" / "copy")
+Whole text: one word left over and it is not bare. The model that wrote the text reading the clip again is no second
+answer, for or against."""
 
 from __future__ import annotations
 
@@ -25,7 +29,6 @@ import re
 from typing import NamedTuple, Sequence
 
 from sizeup import stt_quality, stt_time
-from sizeup.cad import statushints
 from sizeup.cad.radios import is_dispatcher
 
 # The whole wait for a second model, from the text's arrival. Measured over 7 days, a clip handed over to its text (p50 /
@@ -42,17 +45,13 @@ RIG, CONSOLE, UNKNOWN = "rig", "console", "unknown"
 # the reasons
 DRILL, BUTTON, REPEATED, OTHER_TX = "drill", "button", "repeated", "second_transmission"
 HEARD, NOT_HEARD, ASKING = "second_model", "second_reads_else", "asking"
-ALARM, ELSE, UNCLEAR = "alarm", "else", "unclear"          # what a second text reads as
 CONSOLE_BARE, NO_ANSWER, NO_WORDS = "console_time", "no_answer", "no_words"
 
-# what may stand beside the word in a read-back that says nothing: a time, or an acknowledgement
-_NUMBERS = frozenset("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
-                     "sixteen seventeen eighteen nineteen twenty thirty forty fifty oh hundred".split())
-_ACKS = frozenset("copy copied roger received ok okay affirmative affirm".split())
-FILLER_MAX = 4               # words beside a fitting time ("let me see 1438") that still read as a time said
-_AROUND = frozenset("time hours hrs at the is that's it's a am pm 60 control sixty".split())
-# words that keep a second text from clearing anything: it may be the same call, misheard
-_DISTRESS = re.compile(r"\b(?:may|help|trapped|down|emergency|urgent|lost|missing|fire ?fighter)\b", re.I)
+# What may stand beside the word, or a time, in a bare text: these exact phrases, and no other word
+_FILLER = ("let me see", "the time is", "time is", "the time", "time", "hours", "hrs", "at", "sixty control", "60 control",
+           "control", "received")
+_ACKS = ("copy", "copied", "received", "roger", "okay", "ok", "affirmative", "affirm", "10-4", "10 4")
+_WORD = re.compile(r"\d+(?:[:.,\-]\d+)*|[^\W\d_]+(?:'[^\W\d_]+)*")      # (any script: nothing is skipped over)
 
 
 class Verdict(NamedTuple):
@@ -62,7 +61,7 @@ class Verdict(NamedTuple):
 
 
 def _matches(words: list[str], keywords) -> list[tuple[int, int, int]]:
-    """(first word, last word, mentions) of the alarm phrases in the words, none counted twice."""
+    """(first word, mentions, the words matched) of the alarm phrases in the words, none counted twice."""
     from sizeup.cad.alarms import _match_at, phrase_items
     found = []
     for phrase in keywords:
@@ -72,11 +71,11 @@ def _matches(words: list[str], keywords) -> list[tuple[int, int, int]]:
         for i in range(len(words)):
             got = _match_at(words, i, items) if items else None
             if got:
-                found.append((i, got[-1], twice))
+                found.append((i, got[-1], twice, got))
     out, end = [], -1
-    for a, b, n in sorted(found, key=lambda m: (m[0], -m[1])):
+    for a, b, n, got in sorted(found, key=lambda m: (m[0], -m[1])):
         if a > end:
-            out.append((a, b, n))
+            out.append((a, n, got))
             end = b
     return out
 
@@ -84,7 +83,7 @@ def _matches(words: list[str], keywords) -> list[tuple[int, int, int]]:
 def mentions(text: str, keywords: Sequence[str]) -> int:
     """How often the text says an alarm word ("mayday, mayday": 2)."""
     from sizeup.cad.alarms import tokens
-    return sum(n for _a, _b, n in _matches([w for w, _s, _e in tokens(text)], keywords))
+    return sum(n for _a, n, _got in _matches([w for w, _s, _e in tokens(text)], keywords))
 
 
 def hears(text: str, keywords: Sequence[str]) -> bool:
@@ -92,35 +91,58 @@ def hears(text: str, keywords: Sequence[str]) -> bool:
     return mentions(text, keywords) > 0 or mentions(text, ["may day"]) > 0
 
 
-def bare(text: str, keywords: Sequence[str]) -> bool:
-    """Beside the alarm word there is nothing but a time or an acknowledgement (and there is one)."""
-    from sizeup.cad.alarms import tokens
-    words = [w for w, _s, _e in tokens(text)]
-    said = {i for a, b, _n in _matches(words, keywords) for i in range(a, b + 1)}
-    rest = [w for i, w in enumerate(words) if i not in said]
-    core = [w for w in rest if w.isdigit() or w in _NUMBERS or w in _ACKS]
-    return bool(core) and all(w.isdigit() or w in _NUMBERS or w in _ACKS or w in _AROUND for w in rest)
+def _left(text: str, keywords: Sequence[str], acks: bool) -> tuple[list[str], bool]:
+    """The words left once the alarm words, the closed filler and (acks) the acknowledgements are taken out, and whether
+    one of those was said."""
+    words = _WORD.findall(str(text or "").lower())
+    said = {i for _a, _n, got in _matches(words, keywords) for i in got}
+    words = [w for i, w in enumerate(words) if i not in said]
+    drop = [(p.split(), False) for p in _FILLER] + ([(p.split(), True) for p in _ACKS] if acks else [])
+    drop.sort(key=lambda d: (-len(d[0]), not d[1]))                  # longest first
+    left, acked, i = [], False, 0
+    while i < len(words):
+        hit = next(((p, a) for p, a in drop if words[i:i + len(p)] == p), None)
+        if hit is None:
+            left.append(words[i])
+            i += 1
+        else:
+            acked = acked or hit[1] or (acks and " ".join(hit[0]) in _ACKS)
+            i += len(hit[0])
+    return left, acked
 
 
-def reading(second: str, keywords: Sequence[str], end: float | None = None) -> str:
-    """A second model's text: alarm (it heard it) | else (positively something else) | unclear (no answer).
-    end: the clip's, for the time said in it (stt_time)."""
-    from sizeup.cad.alarms import tokens
-    text = str(second or "").strip()
-    if not text:
-        return UNCLEAR
-    if hears(text, keywords):
-        return ALARM
-    if stt_quality.assess(text) or _DISTRESS.search(text):
-        return UNCLEAR
-    words = [w for w, _s, _e in tokens(text)]
-    said_time = (end is not None and stt_time.check(text, end).result == stt_time.MATCH
-                 and sum(not (w.isdigit() or w in _NUMBERS) for w in words) <= FILLER_MAX)
-    if said_time or (
-            statushints.ACK.search(text) and all(w.isdigit() or w in _NUMBERS or w in _ACKS or w in _AROUND
-                                                 for w in words)) or any(rx.search(text) for _i, rx in statushints.PHRASES):
-        return ELSE
-    return UNCLEAR
+def _time(words: list[str], end: float | None) -> bool:
+    """These words are, all of them, one time of day that fits the clock at `end`."""
+    if end is None or not words:
+        return False
+    atoms = [stt_time._atom(w, 0, 0) for w in words]
+    if any(a is None for a in atoms):
+        return False
+    got = stt_time.check(" ".join(words), end)
+    return got.result == stt_time.MATCH and int(got.said) in [hhmm for hhmm, _shape in stt_time._parse(atoms)]
+
+
+def first_bare(text: str, keywords: Sequence[str], end: float | None = None) -> bool:
+    """Beside the alarm word: nothing but a time, an acknowledgement and closed filler."""
+    left, _acked = _left(text, keywords, acks=True)
+    return not left or _time(left, end)
+
+
+def second_bare(text: str, keywords: Sequence[str], who: str, end: float | None = None) -> bool:
+    """A second text that says nothing else happened: a fitting time, or (60 Control) a bare acknowledgement."""
+    left, acked = _left(text, keywords, acks=who == CONSOLE)
+    return _time(left, end) if left else who == CONSOLE and acked
+
+
+def clears(first: str, second: str, keywords: Sequence[str], who: str, end: float | None = None) -> bool:
+    """The only way a second model's text clears a single mention: both bare."""
+    return (not hears(second, keywords) and mentions(first, keywords) == 1 and first_bare(first, keywords, end)
+            and second_bare(second, keywords, who, end))
+
+
+def words_of(second: str | None) -> bool:
+    """A second text with words to go by (not empty, not garbled)."""
+    return bool(str(second or "").strip()) and not stt_quality.assess(str(second))
 
 
 def who_said(rig: str, unit: str) -> str:
@@ -144,12 +166,14 @@ def decide(text: str, keywords: Sequence[str], who: str, button_near: bool = Fal
         if yes:
             return Verdict(RAISE, reason, True)
     if second and second.strip():
-        got = reading(second, keywords, end)
-        if got != UNCLEAR:
-            return Verdict(RAISE, HEARD, True) if got == ALARM else Verdict(QUIET, NOT_HEARD)
+        if hears(second, keywords):
+            return Verdict(RAISE, HEARD, True)
+        if clears(text, second, keywords, who, end):
+            return Verdict(QUIET, NOT_HEARD)
         waited_s = math.inf                                          # (answered, with nothing to go on)
     if waited_s < wait_s and not math.isinf(waited_s):
         return Verdict(WAIT, ASKING)
-    if who == CONSOLE and n == 1 and bare(text, keywords):
+    left, acked = _left(text, keywords, acks=True)
+    if who == CONSOLE and n == 1 and (_time(left, end) if left else acked) and not words_of(second):
         return Verdict(QUIET, CONSOLE_BARE)
     return Verdict(RAISE, NO_ANSWER)

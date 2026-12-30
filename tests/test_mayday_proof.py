@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import datetime
 import math
+import random
 import time
+
+import numpy
 
 import pytest
 
@@ -14,6 +17,7 @@ from sizeup.cad.alarms import KEYWORDS
 from sizeup.tz import TZ
 from tests.test_alarms import tx
 from tests.test_cad import make_cad
+from tests.test_cloud import HubRun, hub_cfg
 
 END = datetime.datetime(2030, 3, 5, 14, 12, 20, tzinfo=TZ).timestamp()      # said at 14:12
 INF = math.inf
@@ -35,17 +39,16 @@ def D(text, who="rig", **kw):
     ("Mayday, 1412.", "console", {"second": "Mayday 1412"}, ("raise", "second_model", True)),
     ("Mayday.", "rig", {"second": "may day I'm on the second floor"}, ("raise", "second_model", True)),
     ("Mayday, 1412.", "console", {"second": "1412."}, ("quiet", "second_reads_else", False)),
-    ("Mayday, 1412.", "console", {"second": "Let me see 1412."}, ("quiet", "second_reads_else", False)),
-    ("Mayday.", "rig", {"second": "Emergency fourteen twelve"}, ("raise", "no_answer", False)),
-    ("Mayday.", "rig", {"second": "we are on the third floor and cannot see 1412"}, ("raise", "no_answer", False)),
     ("Mayday.", "rig", {"second": "Fourteen twelve."}, ("quiet", "second_reads_else", False)),
-    ("Mayday.", "rig", {"second": "Copy, received."}, ("quiet", "second_reads_else", False)),
-    ("Mayday.", "rig", {"second": "Engine 1 on location"}, ("quiet", "second_reads_else", False)),
-    # ... saying something that is nothing to go on: as no answer
+    ("Mayday.", "console", {"second": "Copy, received."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "rig", {"second": "Copy, received."}, ("raise", "no_answer", False)),
+    ("Mayday.", "rig", {"second": "Engine 1 on location"}, ("raise", "no_answer", False)),
     ("Mayday.", "rig", {"second": "the of a window"}, ("raise", "no_answer", False)),
-    ("Mayday.", "rig", {"second": "help, I'm down, on location"}, ("raise", "no_answer", False)),
     ("Mayday.", "rig", {"second": "0312"}, ("raise", "no_answer", False)),          # (a time that doesn't fit)
-    ("Mayday, 1412.", "console", {"second": "uh"}, ("quiet", "console_time", False)),
+    ("Mayday.", "rig", {"second": "1412 1412"}, ("raise", "no_answer", False)),
+    ("Mayday, 1412.", "console", {"second": "help we are trapped"}, ("raise", "no_answer", False)),
+    ("Mayday, 1412.", "console", {"second": ""}, ("wait", "asking", False)),
+    ("Mayday, 1412.", "console", {"second": "", "waited_s": INF}, ("quiet", "console_time", False)),
     # waiting, then no answer
     ("Mayday.", "rig", {"waited_s": 2.9}, ("wait", "asking", False)),
     ("Mayday.", "rig", {"waited_s": proof.WAIT_S}, ("raise", "no_answer", False)),
@@ -297,3 +300,141 @@ def test_a_cleared_single_mention_from_a_radio_leaves_a_silent_line(tmp_path, un
         assert cad.alarms.possible(clock.t + 601) == []            # (some minutes)
         cad.possible_dismiss(p["id"], {})
         assert cad.state()["alarms"]["possible"] == []
+
+
+# -- what may clear a mayday (the review's sentences) -----------------------------------------------------------------
+
+MUST_ALARM = ["we're out of air, 1412", "stuck in basement 1412", "can't get out 1412", "my air is gone 1412",
+              "roof collapsed 1412", "man made it 1412", "made a on the scene", "Copy.", "Okay.", "Received.",
+              "Lieutenant, we can't get out of the basement, we're on location", "on location", "Copy 1412",
+              "1412 help", "помогите 1412", "1412 no"]
+PAIRS = [("Mayday, Engine 61 is trapped in the basement, out of air.", "in the basement on location"),
+         ("Mayday, we're stuck in the basement, out of air.", "stuck in basement 1412"),
+         ("Mayday, we're stuck in the basement, out of air.", "1412."), ("Mayday, Engine 61.", "1412."),
+         ("Mayday, out of air, 1412", "Let me see 1412.")]
+CONSOLE_QUIET = [(a, b) for a in ("Mayday, 1412.", "Mayday, fourteen twelve.")
+                 for b in ("1412.", "14:12", "Time is 14 12.", "1412 hours, 60 Control.", "Copy 1412", "Let me see 1412.",
+                           "Received.", "Fourteen twelve.")]
+
+
+@pytest.mark.parametrize("who", ["rig", "unknown"])
+@pytest.mark.parametrize("second", MUST_ALARM)
+def test_a_second_text_that_is_not_bare_never_clears(who, second):
+    for first in ("Mayday.", "Mayday, 1412."):
+        assert D(first, who, second=second).action == "raise", (first, second)
+
+
+@pytest.mark.parametrize("who", ["rig", "unknown", "console"])
+@pytest.mark.parametrize("first, second", PAIRS)
+def test_a_first_text_that_is_not_bare_is_never_cleared(who, first, second):
+    assert D(first, who, second=second).action == "raise"
+
+
+@pytest.mark.parametrize("first, second", CONSOLE_QUIET)
+def test_a_consoles_read_back_is_quiet(first, second):
+    assert D(first, "console", second=second).action == "quiet"
+
+
+@pytest.mark.parametrize("who", ["rig", "unknown", "console"])
+def test_any_word_added_to_either_text_never_clears(who):
+    rnd = random.Random(1664)
+    words = ["air", "stuck", "basement", "roof", "gone", "we", "out", "engine", "on", "location", "no", "not", "down",
+             "fire", "help", "the", "a", "me", "see", "is", "sixty", "zzz", "qq", "ayuda", "floor", "lost", "go"]
+    base = [("Mayday, 1412.", "1412."), ("Mayday.", "Let me see 1412."), ("Mayday, 1412.", "Time is 14 12.")]
+    for _ in range(1500):
+        first, second = rnd.choice(base)
+        parts = [first.split(), second.split()]
+        which = rnd.randrange(2)
+        for _n in range(rnd.randint(1, 3)):
+            parts[which].insert(rnd.randrange(len(parts[which]) + 1), rnd.choice(words))
+        a, b = " ".join(parts[0]), " ".join(parts[1])
+        extra = set(a.lower().split() + b.lower().split()) - set((first + " " + second).lower().split())
+        v = D(a, who, second=b)
+        if extra <= {"the", "a", "me", "see", "is", "sixty"} and v.action == "quiet":
+            continue                               # (pieces of the closed phrases can make one up: "the time")
+        assert v.action == "raise", (a, b)
+
+
+@pytest.mark.parametrize("model", ["base.en (station a)", "small.en", "large (station a)", "tiny (GPU g)"])
+def test_the_stations_or_a_small_models_text_only_confirms(tmp_path, model):
+    cad, _, _, said = setup(tmp_path)
+    cad.alarms.on_traffic(one(model="first (GPU g)"))
+    assert cad.alarms.second("t1", "1412.", model) is False and said == [] and rows(cad) == []
+    cad.alarms.second("t1", "mayday", model)
+    assert rows(cad) == [("t1", 0, END - 2)]
+
+
+def test_a_late_answer_leaves_one_on_a_call_or_with_other_proof(tmp_path):
+    cad, clock, _, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one("t1"))
+    clock.t += 10
+    cad.alarms.settle()
+    cad.store.db.execute("UPDATE alarms SET incident_id = 7")
+    cad.alarms.second("t1", "1412.", "large (GPU g)")
+    assert cad.store.q("SELECT clear_at FROM alarms")[0]["clear_at"] is None
+
+
+def test_a_failure_after_the_wait_alarms(tmp_path, monkeypatch):
+    cad, clock, _, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    monkeypatch.setattr(cad.alarms, "_decide_check", lambda *a: 1 / 0)
+    clock.t += proof.WAIT_S + 1
+    cad.alarms.settle()
+    assert rows(cad) == [("t1", 1, END - 2)]
+
+
+def test_a_takeover_on_a_running_hub_settles_the_pending_one(tmp_path):
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        alarms = hub.app.cad.alarms
+        alarms.ask_second = lambda tid, info: True
+        alarms.on_traffic(dict(tx("FG1-9", "Mayday.", rig="E1"), model="first"))
+        alarms._asked.clear()                              # (asked by the leader that is gone)
+        store = hub.app.cad.store
+        real, store.may_write = store.may_write, lambda: False
+        time.sleep(1.5)
+        assert store.q("SELECT * FROM alarms") == []       # (a standby: nothing)
+        t0, store.may_write = time.monotonic(), real
+        while not store.q("SELECT * FROM alarms") and time.monotonic() - t0 < 10:
+            time.sleep(0.05)
+        assert store.q("SELECT unconfirmed FROM alarms")[0]["unconfirmed"] == 1 and time.monotonic() - t0 < 5
+    finally:
+        hub.close()
+
+
+class FakeAws:
+    def __init__(self):
+        self.sent = []
+
+    def available(self, channel=None):
+        return True, ""
+
+    def submit(self, channel, job, pcm, lane=""):
+        self.sent.append((job, lane))
+
+
+@pytest.mark.parametrize("answer, alarmed", [("1412.", False), ("mayday", True), (None, True), ("", True)])
+def test_the_aws_second_read(tmp_path, answer, alarmed):
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        app = hub.app
+        real_aws, app.aws = app.aws, FakeAws()
+        app._catchup_pcm = lambda *a: numpy.zeros(8000, "int16")
+        app.sttpool.workers = {}                           # (no GPU: AWS)
+        at = time.time() - 3
+        said = time.strftime("%H%M", time.localtime(at + 3))
+        app.cad.alarms.on_traffic(dict(tx("FG1-8", "Mayday.", rig="E1", at=at), model="first (GPU g)"))
+        for _ in range(500):
+            if app.aws.sent:
+                break
+            time.sleep(0.01)
+        (job, lane), = app.aws.sent
+        assert (job.proof, job.id, lane) == (True, "FG1-8", "mayday")
+        if answer is None:
+            app._aws_failed(job, "no")
+        else:
+            app._aws_done(job, said if answer == "1412." else answer, None)
+        assert bool(app.cad.store.q("SELECT * FROM alarms")) is alarmed
+        app.aws = real_aws
+    finally:
+        hub.close()

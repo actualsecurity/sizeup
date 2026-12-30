@@ -2470,11 +2470,9 @@ class App:
 
     def _mayday_heard(self, tid: str, text: str, model: str, name: str) -> None:
         """A second model's words: to the alarms (which settle on them, late ones too), and kept beside the text."""
-        self.cad.alarms.second(tid, text, model)        # (nothing to go on: ignored there, and said below)
-        item = self._find(tid)[0]
-        if proof.reading(text, self.cad.alarms.config()["keywords"], getattr(item, "end", None)) != proof.UNCLEAR:
+        if self.cad.alarms.second(tid, text, model):
             self._mayday_left.pop(tid, None)
-        elif (left := self._mayday_left.get(tid)) is not None:
+        elif (left := self._mayday_left.get(tid)) is not None:       # (nothing to go on)
             left[1].clear()                             # (it answered: no other is asked, one already out is waited for)
             self._mayday_next(tid, name)
         if text.strip():
