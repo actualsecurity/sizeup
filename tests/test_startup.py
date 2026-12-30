@@ -257,6 +257,17 @@ def test_a_clip_linked_while_the_retention_looks_is_never_deleted(tmp_path):
     assert n == 1 and audio.has("late") and not audio.has("loose")
 
 
+@pytest.mark.parametrize("close", [lambda s: s.shutdown(), lambda s: s.db.close()], ids=["shutdown", "db.close"])
+def test_after_a_look_a_closed_store_leaves_no_wal(tmp_path, close):
+    """--init-state writes before Litestream replicates: a WAL left behind there is a hazard (test_startup_writes)."""
+    c = cad(tmp_path, Clock())
+    c.store.meta_put("k", "one")
+    assert c.store.look("SELECT value FROM meta")
+    path = Path(c.store.path)
+    close(c.store)
+    assert [p.name for p in path.parent.glob(path.name + "-*")] == []
+
+
 def test_a_look_leaves_nothing_open_that_holds_the_backups_checkpoint_back(tmp_path):
     c = cad(tmp_path, Clock())
     c.store.meta_put("k", "one")

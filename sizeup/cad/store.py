@@ -50,6 +50,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -612,6 +613,8 @@ class Store:
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
         self._look, self._look_shut, self._look_lock = None, False, threading.Lock()       # look()'s own connection
+        end = weakref.WeakMethod(self._look_end)          # (weak: a store dropped unclosed is still freed at once)
+        self.db.before_close = lambda: (fn := end()) and fn()
         # state_rev: what the console's state is built from (Cad.state): it moves with rev (and with every `rev += 1`
         # anywhere), except for a transaction that said its write is no part of that state (quiet_for_state(): a
         # transmission on no incident and not in the 60 Control feed), so such a write rebuilds nothing
@@ -1136,13 +1139,17 @@ class Store:
                 return False
         return _Tx()
 
-    def shutdown(self) -> None:
-        """The connection closed, under the lock (no write is cut off halfway). Again: nothing. (Not close(): that one
-        closes an incident.)"""
-        with self._look_lock:                          # first: the writer's close stays the last one (its checkpoint)
+    def _look_end(self) -> None:
+        """look()'s connection closed for good, before the writer (however that is closed): the writer's close is then
+        the file's last one, which checkpoints and removes the WAL. A takeover's --init-state counts on it."""
+        with self._look_lock:
             look, self._look, self._look_shut = self._look, None, True
             if look is not None:
                 look.close()
+
+    def shutdown(self) -> None:
+        """The connection closed, under the lock (no write is cut off halfway). Again: nothing. (Not close(): that one
+        closes an incident.)"""
         with self.lock:
             if not self._closed:
                 self._closed = True
