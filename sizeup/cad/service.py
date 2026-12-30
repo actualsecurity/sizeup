@@ -3325,6 +3325,7 @@ class Cad:
         upgrade = how == upgrade_mod.UPGRADE
         if upgrade:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
+        self._page_worse(into, inc, f)          # news that makes it worse sounds too ("not breathing"): before the merge
         self.sources.join_upgrade(card, into)
         if upgrade:
             self._page_enrich(into, inc, f, lines)

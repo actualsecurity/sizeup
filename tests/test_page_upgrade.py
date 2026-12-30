@@ -291,3 +291,10 @@ def test_a_second_page_at_the_same_address_without_the_phrase_asks_in_the_call(t
     assert state_inc(rig, p)["nested_in"]["into"] == a
     q = rig.page("p3", "Port Chester, 49 Sampleford Avenue, water condition.", fresh=True)["id"]
     assert not state_inc(rig, q).get("nested_in")
+
+
+def test_news_that_makes_it_worse_still_sounds(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    rig.page("p2", "Port Chester, update on your last alarm, the occupant is not breathing.", fresh=True)
+    assert [i["id"] for i in calls(rig)] == [a] and worse(rig, a)["label"] == "Not breathing"

@@ -4078,6 +4078,7 @@ class Sources:
         call), or the airport alert level's (alert_incident, as page() does: #369), and its own is still queued, made by it and untouched by anyone, its report moves there and its own is
         dismissed: one card ("attached", that id). Otherwise each one it may be the same as is noted, once
         ("possibly", n noted)."""
+        from sizeup.cad import upgrade
         units = list(units or [])
         rec = dict(data, location=location, units=units, at=at)
         with self._lock:
@@ -4089,7 +4090,12 @@ class Sources:
             location = rec["location"] = self._reading(at, location, units, typ, data, exclude=iid)
             said, choice = self.upgrade_choice(at, location, rec, exclude=iid)
             full = self.store.one("SELECT why FROM page_full WHERE card_id = ?", (iid,))
-            if (said and choice.join is not None and choice.join not in self._separated(iid)
+            # a card an earlier, plain page made (the monitor took both for one call) is that call: it moves only onto
+            # the county's at the address said
+            first = (data.get("words") or [""])[0]
+            sure = upgrade.read_upgrade(first) == upgrade.UPGRADE or (
+                choice is not None and choice.why == "the address" and self._has_feed(choice.join))
+            if (said and choice.join is not None and sure and choice.join not in self._separated(iid)
                     and (full is None or full["why"] != pagenest.SEPARATED)
                     and not self._touched_page(iid, data.get("ref") or "")):
                 self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
