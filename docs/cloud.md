@@ -1494,7 +1494,9 @@ wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"
   N streams announced (N on faint sound), N never announced (N with a little sound, the rest silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
   `p25 live: a stream started N s late: <reason> (N s); wanted for N s`, a line per reason a minute at most: a quiet start; a
   faint one (speech under the announce level); the tap gave it late; the lane refused it first; its audio came late; its
-  first POST was slow or failed. One the lane refused and never took: `p25 live: a transmission of N s never went live:
+  first POST was slow or failed. One of a second or more in which too little was heard to start: `p25 live: a transmission
+  of N s not announced: N s of it came, loudest N dBFS, N s over -45, N s over -56` (before any gain; little of it came: its
+  audio got lost on the way, not too faint), one a minute at most. One the lane refused and never took: `p25 live: a transmission of N s never went live:
   <reason>; a phones' key; N up; over N s later` (how long the lane went on refusing after it; FM and airband: `<label>: live
   wanted, no stream: ...` with the same). The lane itself: `live lane: slow uplink: a POST took N s (N KB of audio, N
   streams); phones' streams held off for N s`, `live lane: slow uplink over after N s: ...`, `live lane: a stream let in never went

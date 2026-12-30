@@ -1023,3 +1023,43 @@ def test_the_hourly_line_tells_faint_from_silent(run_dir):  # noqa: F811
         feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x), d_end(A_HI | n, len(x))])
     rx.report()
     assert "1 streams announced (1 on faint sound), 2 never announced (1 with a little sound, the rest silent)" in said[-1]
+
+
+def test_a_transmission_not_announced_says_how_loud_it_was_and_how_much_of_it_came(run_dir):  # noqa: F811
+    """#1598: one with clear voice in its recording never went live, and nothing told a faint one from lost audio."""
+    clock = [1000.0]
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    rx.mono = lambda: clock[0]
+    said, rx.log = [], lambda m: said.append(m)
+
+    def one(n, x, keep=None):
+        b = blocks(A_HI | n, x)
+        feed(rx, [d_start(sid=A_HI | n, k=n), *(b if keep is None else b[:keep]), d_end(A_HI | n, len(x))])
+        rx._flush_notes()
+        clock[0] += livep25.LATE_LOG_S + 1
+        out, said[:] = [m for m in said if "not announced" in m], []
+        return out
+    (faint,) = one(1, said_in(quiet(3.0), 0.5, 280, -48.0))
+    assert "a transmission of 3.0 s not announced: 3.0 s of it came, loudest -4" in faint
+    assert "0.00 s over -45" in faint and "s over -56" in faint and "0.00 s over -56" not in faint
+    (lost,) = one(2, talk(3.0, -30, seed=5), keep=0)                # loud, but none of it arrived
+    assert lost.endswith("3.0 s not announced: 0.0 s of it came")
+    assert one(3, quiet(0.6)) == []                                 # a kerchunk: nothing to say
+    assert one(4, talk(2.0, -38, seed=6)) == []                     # went live
+    assert rx.counts["announced"] == 1
+    # one the tap itself stopped sending (encrypted, not wanted any more): its audio wasn't lost
+    for n, reason in ((5, 1), (6, 2)):
+        feed(rx, [d_start(sid=A_HI | n, k=n), d_end(A_HI | n, 24000, reason)])
+    # joined 5 s in: what came is measured against what could have come
+    feed(rx, [d_start(sid=A_HI | 7, k=7, offset=40000), *blocks(A_HI | 7, quiet(1.5), at=40000), d_end(A_HI | 7, 52000)])
+    rx._flush_notes()
+    (joined,) = [m for m in said if "not announced" in m]
+    assert "1.5 s not announced: 1.5 s of it came, silent" in joined
+    assert rx.counts["never_announced"] == 6
+    assert "307" not in faint + lost and str(KEY) not in faint + lost
+
+
+def test_the_loudest_block_counts_a_short_last_one_and_the_level_judged():
+    x = np.concatenate([quiet(0.18), np.full(80, 3277, "<i2")])
+    assert livep25.loudest(x) == pytest.approx(0.1, rel=0.01) and livep25.loudest(x[:0]) == 0.0
+    assert livep25.voiced(x[-80:]) == 80 and livep25.loudest(x[-80:]) >= livep25._VOICE
