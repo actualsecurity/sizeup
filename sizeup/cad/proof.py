@@ -19,7 +19,8 @@ wrong in any model, so only this clears a single mention (everything not named h
                        a rig's or an unknown radio               60 Control's console
     the first text     the alarm word, a time that fits and      the alarm word, and nothing but a time that fits,
                        closed filler; never the word alone       an acknowledgement and closed filler
-    the second text    a time that fits and closed filler        the same, or a bare acknowledgement
+    the second text    a time that fits and closed filler        the same, or a bare acknowledgement (not when the
+                                                                 first is the word alone)
 An acknowledgement ("copy", "okay", "received") never clears a rig's or an unknown radio, in either text: noise is
 easily heard as one. So their "Mayday." with no time beside it always alarms.
 Whole text: one word left over and it is not bare. The model that wrote the text reading the clip again is no second
@@ -138,9 +139,13 @@ def second_bare(text: str, keywords: Sequence[str], who: str, end: float | None 
 
 
 def clears(first: str, second: str, keywords: Sequence[str], who: str, end: float | None = None) -> bool:
-    """The only way a second model's text clears a single mention: both bare."""
+    """The only way a second model's text clears a single mention: both bare. The console's word with nothing beside it
+    needs the time from the second: "copy" is no proof against it."""
+    left, acked = _left(first, keywords, acks=who == CONSOLE)
+    alone = not left and not acked
     return (not hears(second, keywords) and mentions(first, keywords) == 1 and first_bare(first, keywords, who, end)
-            and second_bare(second, keywords, who, end))
+            and second_bare(second, keywords, who, end)
+            and not (alone and not _left(second, keywords, acks=who == CONSOLE)[0]))
 
 
 def words_of(second: str | None) -> bool:

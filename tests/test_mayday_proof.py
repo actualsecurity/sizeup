@@ -41,7 +41,10 @@ def D(text, who="rig", **kw):
     ("Mayday, 1412.", "console", {"second": "1412."}, ("quiet", "second_reads_else", False)),
     ("Mayday, 1412.", "rig", {"second": "Fourteen twelve."}, ("quiet", "second_reads_else", False)),
     ("Mayday.", "rig", {"second": "Fourteen twelve."}, ("raise", "no_answer", False)),
-    ("Mayday.", "console", {"second": "Copy, received."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "console", {"second": "Copy, received."}, ("raise", "no_answer", False)),   # (no time: no proof)
+    ("Mayday.", "console", {"second": "1412."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "console", {"second": "Copy 1412"}, ("quiet", "second_reads_else", False)),
+    ("Mayday, 1412.", "console", {"second": "Copy, received."}, ("quiet", "second_reads_else", False)),
     ("Mayday.", "rig", {"second": "Copy, received."}, ("raise", "no_answer", False)),
     ("Mayday.", "rig", {"second": "Engine 1 on location"}, ("raise", "no_answer", False)),
     ("Mayday.", "rig", {"second": "the of a window"}, ("raise", "no_answer", False)),

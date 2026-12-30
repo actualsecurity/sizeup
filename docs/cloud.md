@@ -3879,7 +3879,7 @@ with no answer, 60 Control saying the word beside only a time or an acknowledgem
 | what each text may hold | a rig's or an unknown radio | 60 Control's console |
 |---|---|---|
 | the first | the word, a time that fits, closed filler; never the word alone | the word, and only a time, an acknowledgement, closed filler |
-| the second | a time that fits, closed filler | the same, or a bare acknowledgement |
+| the second | a time that fits, closed filler | the same, or a bare acknowledgement (not when the first is the word alone) |
 
 "Every alarm" and "always pushed" below are about a mayday that was raised.
 
