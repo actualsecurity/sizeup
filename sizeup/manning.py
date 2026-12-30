@@ -482,7 +482,6 @@ class Manning:
                     value = r._value(consents.get(person), entry)
                     if value and value["inside"]:
                         area.add(person)
-                        ends.append(value["at"] + R.AREA_S)
         codes = {str(u["id"]): u["name"] for u in units}
         answers = self._answers(codes, now, ends)
         got = manning(units, people, duty, area, answers, now)

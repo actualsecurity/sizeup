@@ -267,14 +267,14 @@ def test_two_open_calls_and_a_pick_that_outlasts_a_not_coming_elsewhere(hub):
     assert states(hub) == {"E60": "coming"}
 
 
-def test_an_answer_and_the_area_run_out(hub):
+def test_an_answer_runs_out_and_the_area_does_not(hub):
     ava, ben = hub.member("Ava Sample", "E60"), hub.member("Ben Sample", "E61")
     inc = hub.call()
     hub.answer(ava, inc, to="station", place=hub.house, rig=str(uid(hub.cad, "E60")))
     hub.in_area(ben)
     assert states(hub) == {"E60": "coming", "E61": "could_be"}
     hub.clock.t += max(R.RESPONDING_S, R.AREA_S)
-    assert states(hub) == {}
+    assert states(hub) == {"E61": "could_be"}
 
 
 def test_a_returning_rig_shows_nothing_for_an_hour_and_one_that_never_set_out_is_not_returning(hub):
@@ -746,19 +746,13 @@ def test_a_report_that_only_confirms_does_not_rebuild_the_website_answer(hub, ha
     assert hub.r.version() == version and hub.service.console() is before
 
 
-def test_a_silent_phone_stops_counting_and_a_duty_by_hand_does_not(hub, monkeypatch):
-    monkeypatch.setattr(R, "DUTY_COUNTS_S", 3600.0)             # counts for less long than it is shown
+def test_a_silent_phone_goes_on_counting(hub):
     ava, ben = drivers(hub, Ava="E60", Ben="E61")
     arrives(hub, ava)
     hub.duty(ben)
     later(hub, R.ARRIVE_S)
     assert hub.units(ben)["E60"]["manning"]["state"] == "manned"
-    later(hub, 3600)
-    assert hub.units(ben)["E60"]["manning"] == {"state": "could_be", "area": 1, "crew": 1}
-    assert ava.id in [x["person"]["id"] for x in hub.r.duty(ben.id, ben.phone)["items"]]       # still shown
-    assert hub.units(ben)["E61"]["manning"]["state"] == "manned"
-    arrives(hub, ava, ago=3900)
-    later(hub, 2)
+    later(hub, 23 * 3600)
     assert hub.units(ben)["E60"]["manning"]["state"] == "manned"
 
 
@@ -771,13 +765,13 @@ def test_the_website_lists_who_is_in_the_area_and_not_on_duty(hub):
     hub.duty(ben)
     hub.turn()
     got = hub.service.console()
-    assert got["area"] == [{"name": "Ava Sample", "callsign": ""}]
+    assert [(x["name"], x["heard_at"] <= hub.clock()) for x in got["area"]] == [("Ava Sample", True)]
     assert [x["name"] for x in got["duty"]] == ["Ben Sample"]
     hub.r.set_sharing(ava.id, ava.phone, {"sharing": "paused", "seq": hub.next(), "age_s": 0})
     assert hub.service.console()["area"] == []
     hub.in_area(cy)
     assert [x["name"] for x in hub.service.console()["area"]] == ["Cy Sample"]
-    hub.clock.t += R.AREA_S
-    assert hub.service.console()["area"] == []
+    hub.clock.t += 7 * 86400                                    # (Ben's tap has run out; in the area does not)
+    assert [x["name"] for x in hub.service.console()["area"]] == ["Ben Sample", "Cy Sample"]
     hub.flags["area"] = False
     assert "area" not in hub.service.console()

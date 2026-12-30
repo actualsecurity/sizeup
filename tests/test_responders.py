@@ -557,19 +557,20 @@ def test_a_folded_duplicate_reads_with_the_kept_call(tmp_path):
 
 # -- in the area ---------------------------------------------------------------------------------------------------
 
-def test_area_opt_in_report_and_expiry(hub):
+def test_area_opt_in_report_and_no_expiry(hub):
     with pytest.raises(R.AreaOff):
         hub.report()
     assert hub.share()["current"] == {"sharing": "on", "this_device": True, "inside": None, "reported_at": None,
                                       "expires_at": None, "updated_at": T0}
     res = hub.report(age=60)
-    assert res["current"]["inside"] is True and res["current"]["expires_at"] == T0 - 60 + R.AREA_S
+    assert res["current"]["inside"] is True and res["current"]["expires_at"] is None
     assert hub.inside() == ["Val"]
     hub.report(False)
     assert hub.inside() == []
     hub.report()
-    hub.clock.t = T0 + R.AREA_S
-    assert hub.inside() == [] and hub.r.area(hub.id["val"], "p1")["mine"]["inside"] is None
+    hub.clock.t = T0 + 30 * R.AREA_S
+    assert hub.inside() == ["Val"] and hub.r.area(hub.id["val"], "p1")["mine"]["inside"] is True
+    hub.report(False)
     assert hub.report(age=R.AREA_S)["result"] == "superseded" and hub.inside() == []
 
 
@@ -863,13 +864,13 @@ def test_only_this_switch_ons_value_from_this_phone_counts(hub, over):
     assert hub.inside() == []
 
 
-def test_an_expired_value_is_dropped_at_the_next_write(hub):
+def test_an_old_value_stays_at_the_next_write(hub):
     hub.share()
     hub.share(who="casey", phone="c1")
     hub.report()
     hub.clock.t += R.AREA_S
     hub.report(who="casey", phone="c1")
-    assert set(json.loads(hub.blob.data)["people"]) == {hub.id["casey"]}
+    assert set(json.loads(hub.blob.data)["people"]) == {hub.id["val"], hub.id["casey"]}
 
 
 def test_the_cached_copy_is_read_again(hub):

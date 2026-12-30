@@ -3070,12 +3070,12 @@ began (`now - for_s`).
 
 | What | Rule |
 |---|---|
-| Going on | 2 minutes after arriving (5 until the admin found that too long at a firehouse), still at it. `since` is the arrival; `place` the firehouse; `until` 12 h after the phone's last word that it is there (below) |
+| Going on | 2 minutes after arriving (5 until the admin found that too long at a firehouse), still at it. `since` is the arrival; `place` the firehouse; no end: `until` is null (below) |
 | A short visit | left less than 2 minutes after arriving: the duty ends at once, or never starts |
-| Leaving | the duty ends 30 minutes after leaving (`until` says so at once); back inside that, it carries on |
-| A department call | while a call of ours is open during those 30 minutes, they count from its close; never more than 4 h after leaving |
-| Another firehouse | after 2 minutes there, the place changes; `since` stays; `until` follows the phone's last word there |
-| Silence | it ends 12 h after the phone's last word that it is there; while the phone goes on saying so it stays, past 24 h too; a word after that puts them on again |
+| Leaving | the duty ends 2 minutes after leaving (`until` says so at once, to the person; it was 30 until 2026-12-29); back inside that, it carries on |
+| A department call | while a call of ours is open during that time, the duty ends 30 minutes after its close, so a crew driving back stays on; never more than 4 h after leaving |
+| Another firehouse | after 2 minutes there, the place changes. `since` stays only if the duty was still running (a department call held it); else it ended 2 minutes after leaving and this is a new one |
+| Silence | ends nothing: it stays until the phone says it left. Others see when the phone was last heard (`heard_at`) |
 | A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
 | Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
 
@@ -3089,15 +3089,21 @@ back".)
 
 **How a duty by location ends** (the duty is the person's on the list, and the rig's in 10.6):
 
-- **Leaving:** 30 minutes after, later while a department call is open (the table).
-- **Silence:** 12 h after the phone last said it is at that firehouse.
-- **Paused or off:** at once.
+- **Leaving:** 2 minutes after, from when the phone says it left; 30 minutes after the close of a department call
+  that was open then (the table).
+- **Paused or off**, the phone revoked, the person deactivated: at once.
 - **"Off duty" by hand:** at once, and off until they have left and come back.
 
-**Two limits after silence (#1602).** A silent phone reads the same as a person still there, so each has its own constant
-in `sizeup/responders.py`: how long they **count** for a manned rig (`DUTY_COUNTS_S`) and how long they are **shown** on
-duty (`DUTY_SHOWN_S`), the first at most the second. Both are 12 h until the admin decides. "The phone's last word" is
-when it found what its newest report with `at` says; a report without `at` does not move it. Others are never told it.
+**Nothing ends by time (2026-12-29).** A duty by location, the firehouse kept beside a duty by hand, and in or out all
+stand until the phone says otherwise or one of the above. There were two limits of 12 h after silence (#1602); both are
+gone. So a phone that is dead, out of reach, force-quit, or that missed its own leaving **stays on duty and counts for a
+manned rig** until it says otherwise or somebody taps. In place of the limit, the duty and area lists carry `heard_at`,
+the time of the phone's newest report and nothing else, for a screen to say when it was long ago. (A report without
+`at` moves it too.) An "out" counts however late it arrives; an "in" found 12 h ago or more turns nothing on.
+
+A hub from before this requires a number in a stored record's `until`, so a record of somebody still there goes on
+carrying 12 h after the phone's last word; this hub reads `until` only once they have left. After a rollback the old
+limits apply again.
 
 **What makes a phone that stays put say anything** (read from the app's code, 2026-12-28; not tried on a phone):
 
@@ -3114,7 +3120,7 @@ when it found what its newest report with `at` says; a report without `at` does 
   drop any of them; a refresh may come hours later or never. Whether iOS gives a position in a background wake is not
   verified on a real phone.
 
-So a quiet night can mean no word for more than 12 h from somebody still there, who then drops off. The hub sends no
+So a quiet night can mean no word for many hours from somebody still there; they stay on. The hub sends no
 silent push today. One would be the only way to ask a still phone to speak (hub work, not built; iOS allows a few an
 hour at most).
 
@@ -3205,15 +3211,15 @@ stays, for a client built before this.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
   its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off. A new
   phone taking over the sharing ends an automatic duty until that phone reports a stay itself.
-- **Age and expiry.** A value expires 12 h after it was found. The phone confirms it when it can run, which iOS does
-  not promise (10.3, "What makes a phone that stays put say anything"), so a working phone that stays put can still
-  expire. A phone that is dead or has no signal keeps its last value, with its age, until then.
+- **Age.** A value does not expire (2026-12-29; it was 12 h). The phone confirms it when it can run, which iOS does
+  not promise (10.3, "What makes a phone that stays put say anything"). A phone that is dead or has no signal keeps its
+  last value, and the lists say when it was last heard.
 - **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
-  not sent, and the others may still see the old value until it arrives or expires.
+  not sent, and the others see the old value until it arrives.
 - **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it
   after a force-quit, or after a restart until the phone is unlocked and the app has run. Not verified on a phone.
-- **What others see:** only who is in. Out, paused, off and expired are the same: not listed. When a person was found
-  there (`reported_at`, `expires_at`) is told to that person only.
+- **What others see:** who is in, and when each one's phone was last heard (`heard_at`). Out, paused and off are
+  the same: not listed. `reported_at` is told to that person only.
 - **Kept:** the current value only (in or out, the firehouse and since when), overwritten. No audit row, no change-log entry, and the value is never in
   `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, it is one S3 object
   overwritten in place, in a bucket with versioning off (the handler's PR must check it). The choice to
@@ -3221,7 +3227,7 @@ stays, for a client built before this.
 - **What this does not hide:** access logs, the hub's and Cloudflare's, show that a phone called the route and when,
   which can hint at a crossing. They do not show in or out.
 - **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
-  refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
+  refetches when it comes to the foreground.
 - **Switch:** its own feature flag, `area`, apart from `responders`.
 - **Area circles.** The hub works them out: it takes the smallest municipal boundary (else fire district) around the
   first firehouse of its list and covers it with what is left of the 20 after the firehouses, each circle reaching at
@@ -3398,15 +3404,15 @@ unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-
 **On duty and near** (decided 2026-12-27): the driver of a primary unit mans it from any of our firehouses, not only the
 rig's own, and from no firehouse ("Not at a firehouse") while the area (10.4) has them in. Only their phone says that:
 with sharing off or paused, gone quiet, or the `area` flag off, such a duty is `could_be`. An automatic duty is always at
-a firehouse, and stands there for its 30 minutes after leaving, so it mans the rig that long.
+a firehouse, and stands there for its 2 minutes after leaving, so it mans the rig that long.
 
 **Location counts as a tap does (#1602).** An automatic duty, from the moment it begins, mans what a duty tapped at that
 firehouse would. So does a phone at a firehouse beside a duty by hand that says **no firehouse**: the list keeps what the
 person said, and here they are at the firehouse (for `crew`, the only rig on their list there, and a station answer), by
-the same times as an automatic duty (2 minutes there, 30 after leaving, the call hold, the limit after silence). When
+the same times as an automatic duty (2 minutes there, 2 after leaving, the call hold). When
 they tapped plays no part: a new tap that still says no firehouse keeps it, and one that names a firehouse, or "off", ends
-it. A duty by hand that names a firehouse stands as said. A duty by location silent for
-longer than `DUTY_COUNTS_S` counts as no duty here, though it may still be listed: they are then like anyone in the area.
+it. A duty by hand that names a firehouse stands as said. Silence ends none of this, and a silent
+phone's duty counts like any other.
 
 **A chief's own car is `manned` whenever its chief is in the area** (10.4), on duty or not, and also while they are on
 their way to the station for it (decided 2026-12-27). It then has no `area`, and no `by` unless somebody mans it in
@@ -3484,7 +3490,7 @@ sent only when the result differs. The first change goes out at once; what follo
 back and sent as one at the end of those 10 s. An app showing Units refetches `GET /api/v1/units` with `If-None-Match`
 at once. One that is not showing them waits a random 0 to 5 s, or refetches when it next shows them; and every app on
 coming to the foreground. `Unit.rev` does not cover `manning`, so no `unit` change is logged and apps without it are
-not woken; the list's `ETag` and the snapshot's `rev` do. Duty that runs out, or an area left or expired, takes it off
+not woken; the list's `ETag` and the snapshot's `rev` do. Duty that runs out, or an area left, takes it off
 by the hub's timer, with no action. An app with no live stream hides `manning` from a list fetched more than 5 minutes
 ago. Duty is read as the duty list has it, so an automatic one still counts for the time it stays listed after the
 person leaves (10.3): taking it off sooner would tell when they left. While the area can't be read the rest is worked
@@ -3546,7 +3552,7 @@ Tracked as a checklist in #556.
   built in the app.**
 - **D5** Location privacy: opt-in, response-only, retention (suggested: positions purged at clear, status kept with the
   incident). **Decided 2026-12-24:** no position from a member's phone at all. "In the area" is opt-in in or out only,
-  expires after 12 h, keeps the current value in one overwritten S3 object and no history
+  keeps the current value in one overwritten S3 object and no history
   ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Status answers and duty are kept 1 year. **Since 2026-12-25** the
   phone also says which firehouse it is at, and duty follows from it (§10.3, automatic duty).
 - **D6** Who may enroll a device: everyone with a sign-in, or per role? Devices per person (suggested limit: 3)?
