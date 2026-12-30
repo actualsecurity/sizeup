@@ -239,6 +239,54 @@ def test_look_sees_what_is_committed_never_writes_and_closes_with_the_store(tmp_
         c.store.look(ask)
 
 
+def test_a_clip_linked_while_the_retention_looks_is_never_deleted(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    for tid in ("late", "loose"):
+        c.record_traffic(tx(tid, clock.t))
+    audio = AudioDb(tmp_path / "audio.sqlite")
+    for tid in ("late", "loose"):
+        audio.put(tid, b"x" * 100, "clip", at=clock.t - 90 * 86400)
+
+    def kept(ids):                                                        # the look, then a person keeps one
+        got = c.comms.kept_for_events(ids)
+        with c.store.tx() as db:
+            db.execute("UPDATE radio_traffic SET emergency = 1 WHERE id = 'late'")
+        return got
+    n = audio.prune_clips(clock.t - 30 * 86400, kept=kept, confirm=lambda ids: c.comms.kept_for_events(ids, sure=True))
+    assert n == 1 and audio.has("late") and not audio.has("loose")
+
+
+def test_a_look_leaves_nothing_open_that_holds_the_backups_checkpoint_back(tmp_path):
+    c = cad(tmp_path, Clock())
+    c.store.meta_put("k", "one")
+    assert c.store.look("SELECT value FROM meta")
+    c.store.meta_put("k", "two")
+    busy, *_ = c.store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    assert busy == 0
+
+
+def test_the_first_clean_up_comes_before_the_next_restart_of_a_busy_day(tmp_path, monkeypatch):
+    """Deploys can come 7 min apart: a first pass 10 min on would never run."""
+    from sizeup.cloud import hub as hub_mod
+    monkeypatch.setattr(gis_mod.Gis, "_run", lambda self: None)
+    app = make_app(hub_cfg(tmp_path, gis_layers=()))
+    waits, passes = [], []
+    try:
+        class Stop:
+            def wait(self, s):
+                waits.append(s)
+                return len(waits) > 2
+        monkeypatch.setattr(app, "_clean_hub", lambda background=False: passes.append(background))
+        with monkeypatch.context() as m:
+            m.setattr(app, "_stopping", Stop())
+            app._hub_janitor()
+    finally:
+        app.stop()
+    assert waits == [hub_mod.JANITOR_FIRST_S, 600.0, 600.0] and hub_mod.JANITOR_FIRST_S <= 300
+    assert passes == [True, True]
+
+
 def test_a_hub_start_leaves_the_audio_retention_to_the_janitor(tmp_path, monkeypatch):
     from sizeup.cloud.hub import HubApp
     monkeypatch.setattr(gis_mod.Gis, "_run", lambda self: None)

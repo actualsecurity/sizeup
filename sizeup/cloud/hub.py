@@ -196,6 +196,9 @@ UNCLEAR_TRIED_MAX = 5000      # clips an unclear transcript was asked again of a
 UNCLEAR_AWS_SHARE = 0.9       # ... of AWS only while its pool has spent under this share of its monthly limit
 
 
+JANITOR_FIRST_S = 120.0       # the clean-up's first pass after a start, then every 10 min: before the next deploy of many
+
+
 class StationOffline(RuntimeError):
     pass
 
@@ -1620,7 +1623,7 @@ class HubApp(SecondReading, App):
         for p in list(self.pages):                     # pages from before #64: rows in Radio too
             self._page_to_cad(p, replace=False)
         app_mod._mark("hub pages")
-        self._clean_hub(audio=False)                   # (the audio's retention: the janitor's first pass, 10 min on)
+        self._clean_hub(audio=False)                   # (the audio's retention: the janitor's first pass, JANITOR_FIRST_S on)
         app_mod._mark("hub clean")
         # where the hub's CPU goes (#425, sizeup/perf.py): by thread, always on; a profile on demand; a log line an hour
         from sizeup.perf import Perf
@@ -4748,7 +4751,7 @@ class HubApp(SecondReading, App):
                                    context_max_bytes=int(cfg.context_audio_max_mb * 1024 * 1024),
                                    kept_older_than=(now - days * 86400) if days else None, batch=cfg.audio_prune_batch,
                                    pause_s=0.05 if background else 0.0, max_rows=None if quiet else 10 * cfg.audio_prune_batch,
-                                   policy=policy, now=now)
+                                   policy=policy, now=now, confirm=lambda ids: comms.kept_for_events(ids, sure=True))
         try:                                      # the transcripts and metadata: their own retention, never before the audio
             self.cad.comms.prune(pause_s=0.02 if background else 0.0)
         except Exception as e:  # noqa: BLE001 (the radio log's prune never stops the audio's)
@@ -4983,7 +4986,9 @@ class HubApp(SecondReading, App):
                 self.hub.log(f"stt runs: backup error: {type(e).__name__}: {e}")
 
     def _hub_janitor(self) -> None:
-        while not self._stopping.wait(600):
+        wait = JANITOR_FIRST_S
+        while not self._stopping.wait(wait):
+            wait = 600.0
             t0 = time.monotonic()
             try:
                 self._clean_hub(background=True)

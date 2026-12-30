@@ -1363,28 +1363,29 @@ class Comms:
         self._trim_changes()
         return n
 
-    def kept_for_events(self, ids: list[str]) -> set[str]:
+    def kept_for_events(self, ids: list[str], sure: bool = False) -> set[str]:
         """Of these clip ids, the ones whose audio is a record (the hub's audio retention, #251): on a CAD event
         (radio_links, any why but an unconfirmed mention / fireground one, #311), with an alarm, or with the emergency button or an emergency window's keep;
-        or hand-corrected (corrections_kept: the training set's audio), or a noted intel event's (NOTED)."""
+        or hand-corrected (corrections_kept: the training set's audio), or a noted intel event's (NOTED).
+        sure: read on the store's own connection, so a write under way is waited for (a few ids, just before a delete)."""
         out: set[str] = set()
+        look = self.store.q if sure else self.store.look
+        alarms = bool(look("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alarms'"))    # (a CAD without it yet)
         fixed = self.corrections_kept()
         # read once, not per 500 ids: with thousands of notes that was most of a pass (7 of 10 s measured)
-        noted = {r["value"] for r in self.store.look(NOTED)} if self.noted_kept() else set()
+        noted = {r["value"] for r in look(NOTED)} if self.noted_kept() else set()
         for k in range(0, len(ids), 500):
             chunk = list(ids[k:k + 500])
             marks = ",".join("?" * len(chunk))
             sql = (f"SELECT l.traffic_id AS id FROM radio_links l WHERE l.traffic_id IN ({marks}) AND {SURE_LINK} "
                    f"UNION SELECT id FROM radio_traffic WHERE id IN ({marks}) AND (emergency = 1 OR kept != '')")
-            out.update(r["id"] for r in self.store.look(sql, chunk * 2))
+            out.update(r["id"] for r in look(sql, chunk * 2))
             if fixed:
-                out.update(r["id"] for r in self.store.look(
+                out.update(r["id"] for r in look(
                     f"SELECT traffic_id AS id FROM stt_corrections WHERE traffic_id IN ({marks})", chunk))
             out.update(noted.intersection(chunk))
-            try:
-                out.update(r["id"] for r in self.store.look(f"SELECT traffic_id AS id FROM alarms WHERE traffic_id IN ({marks})", chunk))
-            except Exception:  # (a CAD without the alarms table yet)
-                pass
+            if alarms:
+                out.update(r["id"] for r in look(f"SELECT traffic_id AS id FROM alarms WHERE traffic_id IN ({marks})", chunk))
         return out
 
     def retag_pages(self, match, is_ours) -> int:
