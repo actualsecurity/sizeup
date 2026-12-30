@@ -3281,12 +3281,15 @@ class Cad:
         dispatched even where a person took one off. Its own new card needs no second alert."""
         try:
             cur = self.store.incident(iid)
+            # the page whose own card this is (its alert is the card's own): that one only
+            made_by = str((list(getattr(inc, "pages", None) or []) or [""])[0])
             first = (list(getattr(inc, "page_text", None) or []) or [""])[0]
-            own = card is None and cur["source_ref"] == f"monitor:{inc.id}" \
+            own_card = card is None and cur["source_ref"] == f"monitor:{inc.id}" \
                 and upgrade_mod.read_upgrade(first) == upgrade_mod.UPGRADE
             for page, text, start in owed:
                 if worse_mod.upgrade_read(self.store, page):
                     continue
+                own = own_card and page == made_by
                 if own or self.clock() - start > worse_mod.FRESH_S:
                     worse_mod.upgrade_seen(self.store, page, iid, own=own)
                     continue
@@ -3327,7 +3330,7 @@ class Cad:
         upgrade = how == upgrade_mod.UPGRADE
         if upgrade:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
-        self._page_worse(into, inc, f)          # news that makes it worse sounds too ("not breathing"): before the merge
+        self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
         self.sources.join_upgrade(card, into)
         if upgrade:
             self._page_enrich(into, inc, f, lines)
@@ -3711,10 +3714,10 @@ class Cad:
         """The latest page is a stand-by or relocation one that doesn't say this call's address (cad/worse.py)."""
         return worse_mod.elsewhere((list(getattr(inc, "page_text", None) or []) or [""])[-1], card)
 
-    def _page_worse(self, iid: int, inc, f: dict) -> None:
+    def _page_worse(self, iid: int, inc, f: dict, card: int | None = None) -> None:
         """A page's words on an open call: announced when they make it worse (cad/worse.py)."""
         try:
-            worse_mod.on_page(self, iid, inc, f)
+            worse_mod.on_page(self, iid, inc, f, card=card)
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does

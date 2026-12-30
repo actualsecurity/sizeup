@@ -364,3 +364,60 @@ def test_an_upgrade_with_no_call_to_put_it_on_is_pushed_as_an_upgrade(tmp_path, 
 def test_a_plain_page_card_is_not_pushed_as_an_upgrade(tmp_path):
     rig, a = scene(tmp_path)
     assert not phone_title(rig, a).title.startswith("Upgrade")
+
+
+# -- the independent review's findings ---------------------------------------------------------------------------------
+
+
+SECOND = "Port Chester, upgrade of your last alarm, transmit a second alarm, {where}, structure fire. Time out 1442."
+
+
+def test_a_second_upgrade_within_minutes_still_sounds_when_it_is_worse(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(90)
+    rig.page("p2", up().replace("structure fire", "commercial alarm"))          # one monitor incident
+    first = phone_title(rig, a).raised
+    rig.at(180)
+    rig.page("p3", SECOND.format(where="47 Sampleford Avenue"))
+    assert phone_title(rig, a).raised > first
+    assert rig.cad.store.incident(a)["type"] == "STRU" and "2nd alarm" in worse(rig, a)["label"]
+
+
+def test_an_upgrades_own_card_hears_the_next_upgrade(tmp_path):
+    rig, _ = scene(tmp_path, first=False)
+    rig.at(480)
+    card = rig.page("p2", up("12 Modelton Street").replace("structure fire", "commercial alarm"), fresh=True)["id"]
+    first = phone_title(rig, card).raised
+    rig.at(600)
+    assert rig.page("p3", SECOND.format(where="12 Modelton Street"))["id"] == card        # one monitor incident
+    assert phone_title(rig, card).raised > first and "2nd alarm" in worse(rig, card)["label"]
+
+
+def test_separate_puts_the_type_back_after_worse_news(tmp_path):
+    rig, a = scene(tmp_path)
+    was = rig.cad.store.incident(a)
+    rig.at(480)
+    rig.page("p2", "Port Chester, update on your last alarm, the occupant is not breathing.", fresh=True)
+    assert rig.cad.store.incident(a)["type"] == "ALS"
+    card = rig.cad.store.q("SELECT card_id FROM page_merges WHERE into_id = ?", (a,))[0]["card_id"]
+    rig.cad.sources.unmerge_page(card, "JD")
+    now = rig.cad.store.incident(a)
+    assert (now["type"], now["subtype"], now["emergency"]) == (was["type"], was["subtype"], was["emergency"])
+    assert not worse(rig, a)
+
+
+def test_an_alert_lost_to_a_failed_write_sounds_on_the_next_reading(tmp_path, monkeypatch):
+    from sizeup.cad import worse as worse_mod
+    rig, a = scene(tmp_path)
+    real = worse_mod.record
+
+    def fail(*args, **kw):
+        raise RuntimeError("the write was refused")
+
+    monkeypatch.setattr(worse_mod, "record", fail)
+    rig.at(480)
+    rig.page("p2", up().replace("structure fire", "commercial alarm"), fresh=True)
+    assert not worse(rig, a)
+    monkeypatch.setattr(worse_mod, "record", real)
+    rig.cad.from_monitor(rig.monitor.incidents[-1])
+    assert worse(rig, a)["label"].startswith("Upgrade")

@@ -458,8 +458,12 @@ def upgrade_read(store, page_id: str) -> bool:
 def upgrade_seen(store, page_id: str, iid: int, own: bool = False) -> None:
     """Acted on, with no alert of its own (its own new card, an old page). own: iid is a card this page made."""
     with store.tx() as db:
-        db.execute("INSERT OR IGNORE INTO page_upgrades (page_id, incident_id, at, own) VALUES (?, ?, ?, ?)",
-                   (str(page_id), iid, store.clock(), int(own)))
+        _mark(db, page_id, iid, store.clock(), own)
+
+
+def _mark(db, page_id: str, iid: int, at: float, own: bool = False) -> None:
+    db.execute("INSERT OR IGNORE INTO page_upgrades (page_id, incident_id, at, own) VALUES (?, ?, ?, ?)",
+               (str(page_id), iid, at, int(own)))
 
 
 def upgrade_cards(store, ids: list[int]) -> set[int]:
@@ -476,17 +480,18 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
     store = cad.store
     if upgrade_read(store, page_id):
         return
-    upgrade_seen(store, page_id, iid)
     inc = store.incident(iid)
     now = store.clock()
     if inc["status"] not in OPEN or store.notice(iid):
+        upgrade_seen(store, page_id, iid)
         return
-    if store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
-                 "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
-        return                                             # the page sent out again
     step = UPGRADE + str(page_id)
     said = f"Upgrade: {what}" if what else "Upgrade"
     found = newly(store, inc, word_steps(text, inc["type"], inc["subtype"]), inc["type"], "radio")
+    if not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
+                               "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
+        upgrade_seen(store, page_id, iid)                  # the page sent out again, nothing worse in it
+        return
     fields: dict = {}
     if not _hand_typed(store, cad.sources, inc):
         to = follow(inc["type"], inc["subtype"], found)
@@ -513,6 +518,7 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
             if card is not None:
                 db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND at = ? AND told = 1",
                            (card, iid, now))
+        _mark(db, page_id, iid, now)                       # with the announcement: a refused write leaves it owed
 
 
 def told(store, ids: list[int], phone: bool = False) -> dict[int, dict]:
@@ -573,8 +579,9 @@ def undo(cad, inc: dict, step: dict, operator: str) -> None:
                    (store.clock(), iid, at))
 
 
-def on_page(cad, iid: int, incident, f: dict) -> None:
-    """A page's words on an open call (incident: the monitor's; f: the page's own fields). Each page once."""
+def on_page(cad, iid: int, incident, f: dict, card: int | None = None) -> None:
+    """A page's words on an open call (incident: the monitor's; f: the page's own fields). Each page once. card: the
+    page's own card being put on the call (its Undo takes back what these words did)."""
     store = cad.store
     inc = store.incident(iid)
     now = store.clock()
@@ -594,6 +601,25 @@ def on_page(cad, iid: int, incident, f: dict) -> None:
                     found[step] = said
     said = f.get("subtype") or "" if f.get("type") == "STRU" else ""
     apply(cad, inc, found, "radio", "Paging", said=said)
+    if card is not None:
+        _from_card(store, inc, card, found)
+
+
+def _from_card(store, before: dict, card: int, found: dict) -> None:
+    """The steps just announced and the type change they made are the card's (unmerge takes them off)."""
+    iid = before["id"]
+    after = store.incident(iid)
+    with store.tx() as db:
+        for step in found:
+            db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND step = ? AND told = 1 AND src IS NULL",
+                       (card, iid, step))
+        if [after["type"], after["subtype"], after["emergency"]] != [before["type"], before["subtype"], before["emergency"]]:
+            now = json.dumps([after["type"], after["subtype"]])
+            if not db.execute("UPDATE incident_worse_follow SET after = ? WHERE card_id = ? AND into_id = ?",
+                              (now, card, iid)).rowcount:
+                db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES "
+                           "(?, ?, ?, ?)", (card, iid, json.dumps([before["type"], before["subtype"], before["emergency"],
+                                                                   before["type_note"]]), now))
 
 
 def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -> None:
