@@ -3,7 +3,7 @@ name: station-nixos
 # The station as a NixOS build (deploy/station/nixos/): its programs, then the whole machine in a virtual machine.
 on:
   push:
-    branches: [main, feat/station-nixos]
+    branches: [main]
     paths: &paths
       - "deploy/station/**"
       - "deploy/trunk-recorder/**"
@@ -46,6 +46,11 @@ jobs:
         with:
           path: ~/station-programs
           key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
+      - name: every build and test below can be read (a mistake shows here, not after an hour)
+        run: |
+          for what in checks.x86_64-linux.station checks.x86_64-linux.updates packages.x86_64-linux.stick packages.x86_64-linux.stick-for-tests; do
+            nix eval --raw "./deploy/station/nixos#$what.drvPath"; echo
+          done
       - name: the programs
         run: |
           cd deploy/station/nixos
