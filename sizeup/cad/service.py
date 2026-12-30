@@ -362,6 +362,7 @@ class Cad:
         # Incident sources, ranked (#297, sizeup/cad/sources.py): external CAD feeds first, the paging decoder the backup;
         # which may make an incident, whose fields win, the possible-incoming notices. The app starts its ticker.
         self.sources = Sources(self, clock=clock, log=log)
+        self.store.feed_aliases = self.sources.feed_unit_aliases
         # Dispatch modes (#311, sizeup/cad/automode.py): 60 Control dispatching moves a feed's incident through the call
         # by itself (accept, units, statuses, close), PCFD dispatching leaves it queued. The per-incident radio log in
         # both (sizeup/cad/radiolog.py): transmissions naming its units, address or place, or on its fireground channel.

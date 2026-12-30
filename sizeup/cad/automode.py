@@ -1698,7 +1698,7 @@ class AutoDispatch:
             a = self._on_here(card, uid)
             if a is not None and self.store.one(
                     "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = 'enroute' AND who IN "
-                    "('talker', 'named') AND outcome != 'dismissed' AND heard_at >= ? AND "
+                    "('talker', 'named') AND outcome NOT IN ('dismissed', 'unplaced') AND heard_at >= ? AND "
                     "(incident_id IS NULL OR incident_id = ?)", (uid, a["assigned_at"], card)):
                 return True
             for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),

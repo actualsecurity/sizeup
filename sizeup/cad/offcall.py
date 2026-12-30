@@ -12,6 +12,9 @@ units: as before. The decisions take plain values; the reads are all from stored
 
 from __future__ import annotations
 
+import json
+import re
+
 from sizeup.cad import profiles
 from sizeup.cad.lists import HOME_DEPARTMENT
 
@@ -63,18 +66,56 @@ def heard(rows, uid: int, since: float) -> float | None:
                 (uid, since, *HEARD, CALLED))[0]["at"]
 
 
-def went(rows, uid: int, iid: int) -> bool:
+def alone(rows, lists, uid: int, iid: int, aliases: dict) -> bool:
+    """Was it the only rig on this call for its whole length: no other of ours put on it or listed by the county, then
+    or since, and no other department's. A chief's car of ours, a placeholder and a department entry are no rig.
+    aliases: the feed's {code: our unit}. A listed code nobody knows is some other rig."""
+    from sizeup.cad.sources import is_placeholder      # (sources imports the store, which imports this)
+    if not rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outside_assignments'", ()) or rows(
+            "SELECT 1 FROM outside_assignments WHERE incident_id = ? AND removed_at IS NULL", (iid,)):
+        return False
+
+    def rig(u) -> bool:
+        return u["id"] != uid and not lists.placeholder(u["name"]) and not (
+            u["kind"] == "chief" and lists.department_of(u["name"]) == HOME_DEPARTMENT)
+
+    if any(rig(u) for u in rows("SELECT u.* FROM assignments a JOIN units u ON u.id = a.unit_id "
+                                "WHERE a.incident_id = ?", (iid,))):
+        return False
+    same = {_code(k): _code(v) for k, v in aliases.items()}
+    no_rig = {_code(n) for u in rows("SELECT * FROM units", ()) if not rig(u) for n in (u["name"], u["spoken"])}
+    return all(is_placeholder(n) or same.get(_code(n), _code(n)) in no_rig
+               for r in _county(rows, iid) for n in r.get("units") or [])
+
+
+def _county(rows, iid: int) -> list[dict]:
+    """The CAD feeds' reports of this call, as last seen (sources.py)."""
+    if not rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_reports'", ()):
+        return []
+    return [json.loads(r["data"] or "{}") for r in
+            rows("SELECT data FROM source_reports WHERE incident_id = ? AND source != 'paging'", (iid,))]
+
+
+def _code(s) -> str:
+    return re.sub(r"[\s-]+", "", str(s or "")).upper() or "?"            # (automode._key)
+
+
+def went(rows, lists, uid: int, iid: int, aliases: dict) -> bool:
     """A responding or on location time on this call, from anybody (the app's answer stamps none), a status of a rig
-    that has gone which stamps none, or heard out on the radio since the call was opened."""
+    that has gone which stamps none, or heard out on the radio since the call was opened; the county's time for the call
+    itself counts when it was the only rig there."""
     if rows("SELECT 1 FROM assignments WHERE unit_id = ? AND incident_id = ? AND (enroute_at IS NOT NULL OR "
             "onscene_at IS NOT NULL) UNION ALL SELECT 1 FROM unit_history WHERE unit_id = ? AND incident_id = ? "
             f"AND new_status IN ({','.join('?' * len(WENT_TOO))})", (uid, iid, uid, iid, *WENT_TOO)):
+        return True
+    if any((r.get("times") or {}).get(k) is not None for r in _county(rows, iid) for k in ("responding", "on_location")) \
+            and alone(rows, lists, uid, iid, aliases):
         return True
     call = rows("SELECT created_at FROM incidents WHERE id = ?", (iid,))
     return bool(call) and heard(rows, uid, call[0]["created_at"]) is not None
 
 
-def out_from(rows, lists, uid: int, iid: int, app_ops: tuple) -> bool:
+def out_from(rows, lists, uid: int, iid: int, app_ops: tuple, aliases: dict) -> bool:
     """Was it already out when it was put on this call: it went to the one before (or was responding, on scene) and has
     not been free since."""
     first = rows("SELECT MIN(id) AS id FROM unit_history WHERE unit_id = ? AND incident_id = ?", (uid, iid))[0]["id"]
@@ -85,7 +126,7 @@ def out_from(rows, lists, uid: int, iid: int, app_ops: tuple) -> bool:
             return False
         if (role in ("enroute", "onscene") or h["new_status"] in WENT_TOO) and not h["operator"].endswith(app_ops):
             return True
-        if h["incident_id"] not in (None, iid) and went(rows, uid, h["incident_id"]):
+        if h["incident_id"] not in (None, iid) and went(rows, lists, uid, h["incident_id"], aliases):
             return True
     return False
 

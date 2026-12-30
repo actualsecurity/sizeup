@@ -635,6 +635,7 @@ class Store:
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
         self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
+        self.feed_aliases = lambda: {}      # the CAD feeds' {code: our unit} (service.py, offcall.alone)
         self._back = None                 # (what to_quarters last looked at, when to look again)
         self._old_hand: dict = {}         # unit_history id -> a person's? (offcall.is_hand, rows from before unit_hand)
         self._migrate()
@@ -1247,7 +1248,8 @@ class Store:
         u = dict(db.execute("SELECT * FROM units WHERE id = ?", (uid,)).fetchone())
         free, q = L.free_for(u["name"], u["board"]), self._quarters_for(u)
         rows = self._rows(db)
-        if not q or iid is None or offcall.went(rows, uid, iid) or offcall.out_from(rows, L, uid, iid, APP_OPS):
+        if not q or iid is None or offcall.went(rows, L, uid, iid, self.feed_aliases()) or offcall.out_from(
+                rows, L, uid, iid, APP_OPS, self.feed_aliases()):
             return free, False
         hand, out = "", False
         h = offcall.before(self._rows(db), L, uid, iid)
@@ -1256,7 +1258,7 @@ class Store:
                 hand = h["new_status"]
             else:
                 out = (h["new_status"] == free and h["incident_id"] not in (None, iid)
-                       and now - h["at"] < (self.back_s() or offcall.AWAY_S) and offcall.went(rows, uid, h["incident_id"]))
+                       and now - h["at"] < (self.back_s() or offcall.AWAY_S) and offcall.went(rows, L, uid, h["incident_id"], self.feed_aliases()))
         return offcall.left_to(False, free, q, hand, out)
 
     def _hand_back(self, db, uid: int, iid: int, status: str) -> bool:

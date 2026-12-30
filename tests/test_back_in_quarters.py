@@ -3,7 +3,9 @@ import pytest
 
 from sizeup.cad import offcall, rigs
 from sizeup.cad.service import Cad, Settings
+from tests.test_dispatch_modes import AutoRig
 from tests.test_group_release import line, rig  # noqa: F401 (the fixture)
+from tests.test_incident_sources import T0
 from tests.test_radios import Clock, _event_with, cad, uid
 
 HOUR = 3600.0
@@ -312,3 +314,45 @@ def test_a_rig_that_never_went_is_not_shared_as_on_its_way_back(tmp_path):
     clock.t += 900                                   # on it long, never responding
     close(c, a["id"])
     assert c.rigs.sharing("E60").reason == "in_quarters"
+
+
+# -- the county's time for the call itself ----------------------------------------------------------------------
+
+
+@pytest.mark.hand_dispatch_gate
+@pytest.mark.parametrize("listed, also, word, got", [
+    ((), "", "on_location", "AV"),                # one rig of ours, start to end: it went
+    ((), "", "responding", "AV"),
+    ((), "", "dispatched", "AQ"),                 # no en route or on scene time at all
+    (("M7",), "", "on_location", "AQ"),           # beside another department's
+    ((), "E62", "on_location", "AQ"),             # another of ours was on it earlier
+    (("E62",), "", "on_location", "AQ"),          # ... or the county lists one nobody put on
+])
+def test_the_calls_own_time_is_the_one_rigs(tmp_path, listed, also, word, got):
+    r = AutoRig(tmp_path)
+    if "E62" in listed:
+        r.mode("pcfd")
+    r.created(units=listed)
+    iid = r.incidents()[0]["id"]
+    if r.inc()["status"] == "queued":
+        r.cad.accept(iid, {"operator": "Lt. Test"})
+    if also:
+        r.put_on(iid, also)
+        r.at(30)
+        set_status(r.cad, also, "AV")
+    r.at(60)
+    r.put_on(iid, "E60")
+    r.at(300)
+    r.change(times={"dispatched": T0, word: T0 + 200})
+    close(r.cad, iid)
+    assert status(r.cad, "E60") == got
+
+
+def test_a_status_heard_on_no_call_is_shown_nowhere_and_kept_a_day(rig):
+    kept = lambda: [r["traffic_id"] for r in rig.cad.store.q("SELECT traffic_id FROM status_hints ORDER BY heard_at")]
+    for i in rig.cad.store.q("SELECT id FROM incidents WHERE status != 'closed'"):
+        close(rig.cad, i["id"])
+    line(rig, 1, 2 * HOUR, "Engine 60 on location", rig_="E60")
+    assert len(kept()) == 1 and rig.cad.status_hints() == [] and b"E60" not in rig.cad.hints.csv()
+    line(rig, 2, 27 * HOUR, "Engine 60 on location", rig_="E60")
+    assert len(kept()) == 1
