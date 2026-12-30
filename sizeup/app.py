@@ -4973,15 +4973,21 @@ class App:
         except OSError:
             pass
 
+    def _duplicates(self, devs: list[tuple[int, str, str]]) -> dict[str, list[tuple[int, str]]]:
+        """sdr.duplicates, less the ones "without a serial" that only didn't answer just now (#1633): a dongle of ours is
+        missing from this list while the kernel has it (/sys)."""
+        dup = sdr_lookup.duplicates(devs)
+        if "" in dup and (self.assign.keys() & usbreset.ports().keys()) - {s for _i, _p, s in devs}:
+            del dup[""]
+        return dup
+
     def usb(self, devs: list[tuple[int, str, str]] | None = None) -> dict:
         """The dongles on USB now and the serials two or more of them share: {"devices": [{index, product, serial}],
         "duplicates": [{serial, indexes, products, name, job, text}]} (the station's health, Settings > Radios)."""
         devs = sdr_lookup.devices(self.cfg.rtl_fm) if devs is None else devs
         self._note_products(devs)
         dups = []
-        for serial, entries in sdr_lookup.duplicates(devs).items():
-            if not serial and usbreset.ports().keys() - {s for _i, _p, s in devs}:
-                continue        # (#1633) dongles that didn't answer just now, not ones without a serial: /sys has theirs
+        for serial, entries in self._duplicates(devs).items():
             dups.append({"serial": serial, "indexes": [i for i, _p in entries], "products": [p for _i, p in entries],
                          "name": self.sdr_name(serial), "job": self.assign.get(serial, OFF_MODE),
                          "rename": sdr_lookup.rename_index(serial, entries, self._products),
@@ -4998,7 +5004,7 @@ class App:
 
     def _watch_ambiguous(self, devs: list[tuple[int, str, str]]) -> list[str]:
         """Log each serial that turns ambiguous (once) and each that is unique again; the ones unique again."""
-        now = {s: sdr_lookup.duplicate_text(s, e, self._products) for s, e in sdr_lookup.duplicates(devs).items()}
+        now = {s: sdr_lookup.duplicate_text(s, e, self._products) for s, e in self._duplicates(devs).items()}
         for s, text in now.items():
             if s not in self._ambiguous:
                 job = self.assign.get(s, OFF_MODE)
@@ -6716,7 +6722,7 @@ class App:
         """(#1633) A dongle missing from librtlsdr's list, which asks each one for its serial over USB and leaves out one
         that can't answer just then (the PC busy for some seconds): not gone while the kernel has it (/sys: what it read
         when the dongle was plugged in; a dongle pulled out leaves it at once) and its job, if any, runs. False without
-        /sys (not Linux). For the status and its alert only: nothing is opened or moved by it.
+        /sys (not Linux). For the status and its alert: no job is moved by it.
         The county's trunk-recorder being up isn't enough (it can stay up on a stuck dongle): it must decode, a dip of
         STILL_HERE_DIP_S aside. Another P25 system's dongles never count: two can share one trunk-recorder, whose state
         doesn't say which of them is stuck."""
@@ -6730,9 +6736,9 @@ class App:
             return False
         if job != P25_MODE:
             return True                 # (its receiver is down after a few seconds without audio)
-        cc = r.cc.status()
+        cc = r.cc.status()              # (it logs a rate every 3 s; "rate" None: none for 15 s, or none yet)
         low = cc["low_since"]
-        return cc["silent_since"] is None and (low is None or r.cc.clock() - low <= STILL_HERE_DIP_S)
+        return cc["rate"] is not None and (low is None or r.cc.clock() - low <= STILL_HERE_DIP_S)
 
     def sdr(self) -> dict | None:
         if not self.shared:

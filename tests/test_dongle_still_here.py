@@ -9,6 +9,9 @@ import sizeup.app as appmod
 from tests.test_antenna_groups import P25, grouped, rig  # noqa: F401 - rig: the fixture
 
 
+RATE = "[2030-01-01 00:00:00.000000] (info)   [county] Control Channel Message Decode Rate: {}/sec"
+
+
 @pytest.fixture
 def st(rig, monkeypatch):  # noqa: F811
     """The station with its dongles' jobs up; kernel: what /sys has."""
@@ -56,6 +59,7 @@ def test_the_countys_dongle_goes_by_its_recorder(st, monkeypatch):
     state = {"state": "ok"}
     monkeypatch.setattr(app.recorder, "status", lambda: dict(state))
     monkeypatch.setattr(app.recorder, "on", lambda: "uhf-a")
+    app.recorder.cc.feed(RATE.format(40))
     assert here(app, "uhf-a")
     state["state"] = "absent"
     assert not here(app, "uhf-a")
@@ -85,15 +89,27 @@ def test_a_recorder_that_is_up_but_decodes_nothing_does_not_hide_its_dongle(st, 
     drop(plugged, "uhf-a")
     monkeypatch.setattr(app.recorder, "status", lambda: {"state": "ok"})
     monkeypatch.setattr(app.recorder, "on", lambda: "uhf-a")
-    now = app.recorder.cc.clock()
-    monkeypatch.setattr(app.recorder.cc, "clock", lambda: now)
-    cc = {"low_since": now - 5.0, "silent_since": None}
-    monkeypatch.setattr(app.recorder.cc, "status", lambda: dict(cc))
-    assert here(app, "uhf-a")                                       # a short dip
-    cc["low_since"] = now - appmod.STILL_HERE_DIP_S - 1.0
-    assert not here(app, "uhf-a")                                   # 0/s for longer: stuck
-    cc.update(low_since=None, silent_since=now - 60.0)
-    assert not here(app, "uhf-a")                                   # no rate logged at all any more
+    cc, t = app.recorder.cc, [1000.0]
+    monkeypatch.setattr(cc, "clock", lambda: t[0])
+    monkeypatch.setattr(cc, "mono", lambda: t[0])
+
+    def lines(rate, secs):
+        """Its rate lines, one every 3 s; the seconds until the dongle counted as gone (None: it never did)."""
+        for i in range(0, secs, 3):
+            t[0] += 3.0
+            if rate is not None:
+                cc.feed(RATE.format(rate))
+            if not here(app, "uhf-a"):
+                return i + 3
+        return None
+
+    assert not here(app, "uhf-a")                   # nothing logged since this process started: not known to decode
+    assert lines(40, 30) is None
+    assert lines(0, 12) is None and lines(40, 6) is None            # a short dip
+    assert lines(0, 60) in (18, 21)                                 # 0/s for longer: stuck
+    assert lines(40, 9) is None
+    assert lines(None, 60) == 18                                    # no line at all any more
+    assert lines(None, 60) == 3                                     # and it stays so
 
 
 def test_another_p25_systems_dongle_is_reported_as_before(rig, monkeypatch):  # noqa: F811
@@ -111,7 +127,9 @@ def test_two_dongles_that_did_not_answer_are_not_two_without_a_serial(st):
     app, plugged, kernel = st
     plugged[:] = [(i, p, "" if s in ("uhf-b", "uhf-c") else s) for i, p, s in plugged]
     assert app.sdr()["duplicates"] == [] and app.usb()["duplicates"] == []
+    assert app._watch_ambiguous(list(plugged)) == [] and not app._ambiguous      # nor logged as such
     del kernel["uhf-b"], kernel["uhf-c"]                            # two that really have none
+    kernel["net-adapter"] = "1-2"                                   # another device of that maker says nothing about them
     assert [d["serial"] for d in app.sdr()["duplicates"]] == [""]
 
 
