@@ -163,6 +163,7 @@ SDR_WATCH_S = 3.0          # [radio] auto_assign: how often the plugged-in dongl
 SDR_FAILING_RESTARTS = 3   # an auto job that has restarted this often and is down: logged once, left as is
 SEEN_WRITE_S = 600.0       # sdr_seen.json (each dongle's last sight): written this often when nothing else changed
 SDR_SETTLE_S = 60.0        # after startup, Off dongles wait this long for the ones that had jobs (USB attach order)
+STILL_HERE_DIP_S = 15.0    # (#1633) a dongle missing from USB's list: the county's control channel lost this long is stuck
 GROUP_HOLD_S = 10.0        # antenna groups: a dongle gone (or back) this long before its job moves (or comes back)
 GROUP_RETRY_S = 60.0       # ... a stand-in that didn't start: that dongle isn't tried again for this long
 GROUP_FLAP_S = 1800.0      # ... gone again this soon after it came back: a flapping dongle, and its next return
@@ -4979,6 +4980,8 @@ class App:
         self._note_products(devs)
         dups = []
         for serial, entries in sdr_lookup.duplicates(devs).items():
+            if not serial and usbreset.ports().keys() - {s for _i, _p, s in devs}:
+                continue        # (#1633) dongles that didn't answer just now, not ones without a serial: /sys has theirs
             dups.append({"serial": serial, "indexes": [i for i, _p in entries], "products": [p for _i, p in entries],
                          "name": self.sdr_name(serial), "job": self.assign.get(serial, OFF_MODE),
                          "rename": sdr_lookup.rename_index(serial, entries, self._products),
@@ -6713,15 +6716,23 @@ class App:
         """(#1633) A dongle missing from librtlsdr's list, which asks each one for its serial over USB and leaves out one
         that can't answer just then (the PC busy for some seconds): not gone while the kernel has it (/sys: what it read
         when the dongle was plugged in; a dongle pulled out leaves it at once) and its job, if any, runs. False without
-        /sys (not Linux). For the status and its alert only: nothing is opened or moved by it."""
+        /sys (not Linux). For the status and its alert only: nothing is opened or moved by it.
+        The county's trunk-recorder being up isn't enough (it can stay up on a stuck dongle): it must decode, a dip of
+        STILL_HERE_DIP_S aside. Another P25 system's dongles never count: two can share one trunk-recorder, whose state
+        doesn't say which of them is stuck."""
         if sd not in usbreset.ports():
             return False
         job = self.assign.get(sd, OFF_MODE)
         if job == OFF_MODE:
             return True
-        r = self.recorder if job == P25_MODE else self._sys_jobs[job][0].recorder if job in self._sys_jobs \
-            else self._receiver(job)
-        return r is not None and self._program_on(job) == sd and r.status().get("state") == "ok"
+        r = self.recorder if job == P25_MODE else None if job in self._sys_jobs else self._receiver(job)
+        if r is None or self._program_on(job) != sd or r.status().get("state") != "ok":
+            return False
+        if job != P25_MODE:
+            return True                 # (its receiver is down after a few seconds without audio)
+        cc = r.cc.status()
+        low = cc["low_since"]
+        return cc["silent_since"] is None and (low is None or r.cc.clock() - low <= STILL_HERE_DIP_S)
 
     def sdr(self) -> dict | None:
         if not self.shared:

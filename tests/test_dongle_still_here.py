@@ -78,3 +78,44 @@ def test_an_idle_dongle_the_kernel_has_is_not_gone(st):
     assert app._still_here("uhf-c")                 # (listed in the config: a row of its own in the status)
     del _kernel["uhf-c"]
     assert not app._still_here("uhf-c")
+
+
+def test_a_recorder_that_is_up_but_decodes_nothing_does_not_hide_its_dongle(st, monkeypatch):
+    app, plugged, _kernel = st
+    drop(plugged, "uhf-a")
+    monkeypatch.setattr(app.recorder, "status", lambda: {"state": "ok"})
+    monkeypatch.setattr(app.recorder, "on", lambda: "uhf-a")
+    now = app.recorder.cc.clock()
+    monkeypatch.setattr(app.recorder.cc, "clock", lambda: now)
+    cc = {"low_since": now - 5.0, "silent_since": None}
+    monkeypatch.setattr(app.recorder.cc, "status", lambda: dict(cc))
+    assert here(app, "uhf-a")                                       # a short dip
+    cc["low_since"] = now - appmod.STILL_HERE_DIP_S - 1.0
+    assert not here(app, "uhf-a")                                   # 0/s for longer: stuck
+    cc.update(low_since=None, silent_since=now - 60.0)
+    assert not here(app, "uhf-a")                                   # no rate logged at all any more
+
+
+def test_another_p25_systems_dongle_is_reported_as_before(rig, monkeypatch):  # noqa: F811
+    plugged, _logs, make = rig
+    app = grouped(make)
+    sd = app._program_on("MRRS 770") or next(s for s, j in app.assign.items() if j == "MRRS 770")
+    monkeypatch.setattr(appmod.usbreset, "ports", lambda: {sd: "1-1"})
+    monkeypatch.setattr(app, "_program_on", lambda job: sd)
+    monkeypatch.setattr(app._sys_jobs["MRRS 770"][0].recorder, "status", lambda: {"state": "ok"})
+    drop(plugged, sd)
+    assert not app._still_here(sd)
+
+
+def test_two_dongles_that_did_not_answer_are_not_two_without_a_serial(st):
+    app, plugged, kernel = st
+    plugged[:] = [(i, p, "" if s in ("uhf-b", "uhf-c") else s) for i, p, s in plugged]
+    assert app.sdr()["duplicates"] == [] and app.usb()["duplicates"] == []
+    del kernel["uhf-b"], kernel["uhf-c"]                            # two that really have none
+    assert [d["serial"] for d in app.sdr()["duplicates"]] == [""]
+
+
+def test_two_dongles_with_one_real_serial_are_still_reported(st):
+    app, plugged, _kernel = st
+    plugged[:] = [(i, p, "uhf-b" if s == "uhf-c" else s) for i, p, s in plugged]
+    assert [d["serial"] for d in app.sdr()["duplicates"]] == ["uhf-b"]
