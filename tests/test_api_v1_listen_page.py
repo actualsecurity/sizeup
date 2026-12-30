@@ -118,6 +118,22 @@ def test_record_turned_off_closes_it_with_no_names(monkeypatch):
     assert end["ended"] and end["departments"] == []
 
 
+def test_a_page_state_that_fails_takes_no_sound_away_and_is_logged_once(monkeypatch):
+    rig, said = Rig(monkeypatch), []
+    rig.reads.log = said.append
+
+    def broken():
+        raise KeyError("Example")
+    rig.cad.paging = broken
+    it = iter(rig.open()[1])
+    next(it)
+    for seq, sid in enumerate(("s1", "s2")):
+        rig.t += 1.0
+        rig.ingest(sid, "fm:FG1", end="dropped")
+        assert "audio" in [g["type"] for g in lines(next(it))]
+    assert [m for m in said if "page" in m] == ["api v1: listen page not said: KeyError"]
+
+
 def test_the_listen_needs_nothing_of_the_cad_package():
     tree = ast.parse(Path(listenpage.__file__).read_text())
     names = [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
