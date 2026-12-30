@@ -1892,8 +1892,10 @@ class Store:
             if inc[0]["status"] not in ("pending", "active"):
                 raise CadError("that call isn't open")
             self.assign(incident_id, [uid], operator, by=by)
-            if status == L.status_for("dispatched"):
+            if status == L.status_for("dispatched") and not (by == PERSON and u["incident_id"] == incident_id
+                                                             and u["status"] != status):
                 return self.unit(uid)                       # assign() already set and logged it
+                # (a person's, on a rig already on the call: assign() left its status, so it is set below)
         else:
             with self.tx() as db:
                 a = db.execute("SELECT a.id, a.incident_id FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL",

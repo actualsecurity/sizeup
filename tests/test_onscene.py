@@ -9,7 +9,7 @@ from sizeup.cad.talking import Line, Reach, Riding, expected_s, further_exchange
 from tests.test_auto_release import by_hand, control, says, steps, undo
 from tests.test_group_release import ASKS, BACK, back, questions
 from tests.test_incident_sources import T0
-from tests.test_talking import ANSWER, GARBLE, P, call, rig, state, talk  # noqa: F401 - rig: a fixture
+from tests.test_talking import ANSWER, GARBLE, P, WHO, call, rig, state, talk  # noqa: F401 - rig: a fixture
 
 pytestmark = pytest.mark.hand_dispatch_gate
 
@@ -299,3 +299,11 @@ def test_a_person_setting_it_back_clears_the_on_scene_time(rig):
     assert onscene(rig, iid) == ("OL", False, T0 + 900)
     [row] = [r for r in export._incidents(rig.cad.store, False) if r["id"] == iid]
     assert row["t_onscene"] == T0 + 900
+
+
+def test_dispatched_picked_on_the_same_call_takes_the_on_scene_guess_back(rig):
+    iid = gone(rig)
+    talk(rig, 300, n=3)
+    rig.at(330)
+    rig.cad.unit_status(rig.uid("E61"), {"status": "DP", "incident_id": iid, **WHO})
+    assert onscene(rig, iid) == ("DP", False, None)

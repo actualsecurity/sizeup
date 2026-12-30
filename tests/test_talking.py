@@ -467,3 +467,26 @@ def test_a_person_setting_it_back_clears_the_time(rig):
     rig.at(500)
     by_hand(rig, "E61", "RS")
     assert state(rig, "E61", iid) == ("RS", False, T0 + 500)
+
+
+@pytest.mark.parametrize("how", ["hand", "county"])
+def test_putting_it_on_its_call_again_withdraws_the_other_calls_question(rig, how):
+    a, b = calls(rig)
+    talk(rig, 100)
+    assert asks(rig, a) == ["E61"] and asks(rig, b) == ["E61"]
+    rig.at(200)
+    if how == "hand":
+        rig.cad.unit_status(rig.uid("E61"), {"status": "DP", "incident_id": a, **WHO})
+    else:
+        rig.county(units=("E63",), eid="A1", location="12 Invented Avenue")
+        rig.county(units=("E61", "E63"), eid="A1", location="12 Invented Avenue")
+    assert rig.cad.store.unit(rig.uid("E61"))["incident_id"] == a
+    assert asks(rig, b) == [] and asks(rig, a) == ["E61"]
+
+
+def test_a_person_picking_dispatched_on_the_same_call_takes_the_guess_back(rig):
+    iid = call(rig)
+    talk(rig, 100)
+    rig.at(130)
+    rig.cad.unit_status(rig.uid("E61"), {"status": "DP", "incident_id": iid, **WHO})
+    assert state(rig, "E61", iid) == ("DP", False, None)

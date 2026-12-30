@@ -940,6 +940,20 @@ class Talking:
             "ELSE EXISTS (SELECT 1 FROM auto_talking t WHERE t.assignment_id = a.id AND t.step_id IS NULL AND "
             "? || t.traffic_id = s.ref) END", (KIND, len(SCENE_REF), SCENE_REF, REF))
 
+    def reaffirmed(self, iid: int | None, names: list[str], operator: str = "") -> None:
+        """A person put these rigs on this call again, or the county newly lists them on it: a rig on it is no longer
+        asked whether it is responding to another."""
+        ids = [r["id"] for r in self.store.q(
+            "SELECT s.id FROM auto_steps s JOIN assignments a ON a.unit_id = s.unit_id AND a.cleared_at IS NULL "
+            "JOIN units u ON u.id = s.unit_id WHERE s.kind = ? AND s.undone_at IS NULL AND substr(s.ref, 1, ?) != ? "
+            "AND a.incident_id = ? AND s.incident_id != ? AND u.name IN (SELECT value FROM json_each(?))",
+            (KIND, len(SCENE_REF), SCENE_REF, iid, iid, json.dumps(names)))]
+        if not ids:
+            return
+        with self.store.tx() as db:
+            db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id IN (SELECT value FROM json_each(?))",
+                       (self.clock(), operator, json.dumps(ids)))
+
     def decorate(self, incs: list[dict]) -> None:
         """inc["auto"]["responding_asks"] = [{id, unit, text}]; an assignment shown unconfirmed: "unconfirmed"."""
         marked = {m["assignment_id"] for t in ("auto_talking", "auto_onscene") for m in self._live(t)}

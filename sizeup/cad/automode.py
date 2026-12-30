@@ -426,6 +426,7 @@ class AutoDispatch:
 
     def mark_units(self, iid: int | None, names, operator: str = "") -> None:
         self.mark(iid, [f"unit:{n}" for n in names if n], operator)
+        self.talking.reaffirmed(iid, [n for n in names if n], operator)
 
     def _manual(self, iid: int, field: str) -> bool:
         return self.store.one("SELECT 1 AS x FROM manual_edits WHERE incident_id = ? AND field = ?", (iid, field)) is not None
@@ -1221,6 +1222,8 @@ class AutoDispatch:
         if u["incident_id"] == iid and not ph:
             self.store.full_firm(iid, u["id"])           # listed or named: really on it
             self.store.app_dispatched(iid, u["id"], t, op)
+            if again:
+                self.talking.reaffirmed(iid, [u["name"]], op)
         sent = sent or (self.rel.sent_again(iid, u) if again else "")    # after its release (autorelease.py)
         if (self._manual(iid, f"unit:{u['name']}") and not sent) or u["incident_id"] == iid:
             return u["incident_id"] == iid
