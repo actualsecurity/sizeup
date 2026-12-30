@@ -4370,6 +4370,12 @@ function unitGroups() {
   return groups;
 }
 
+// Its status on the call is by the radio's sound alone (talking.py): the board says so too.
+function unsureRig(u) {
+  const inc = u.incident_id && incidents().find((i) => i.id === u.incident_id);
+  return !!inc && (inc.assignments || []).some((a) => a.name === u.name && !a.cleared_at && a.unconfirmed);
+}
+
 function renderUnits() {
   const box = $("#units");
   const groups = unitGroups();
@@ -4416,7 +4422,7 @@ function renderUnits() {
         talkSig(u.name), window.Responding ? Responding.manSig(u.id) : "",
         cad.ask && cad.ask.uid === u.id && cad.ask.where === "board" ? cad.ask.status : null, cad.listSig.length,
         cad.pick && cad.pick.uid === u.id ? cad.pick.status : null, !BOARD && onMap(u.name),
-        cad.openUnit === u.id ? [cad.sel, (u.incident_ids || []).join(), u.incident_id] : null]),
+        cad.openUnit === u.id ? [cad.sel, (u.incident_ids || []).join(), u.incident_id] : null, unsureRig(u)]),
       make: () => {
         const li = el("li", "urow item");
         hoverRig(li);
@@ -4470,6 +4476,11 @@ function renderUnits() {
         if (!BOARD && onMap(u.name)) head.append(followBtn(u.name));
         const ust = el("span", "ust");                                        // the status and its time: one piece (#205)
         ust.append(lighter(statusChip(u.status, agencySet(u) ? statusLabel(u, u.status) : undefined), u), since(el("span", "ut"), u.status_at, true));   // compact, exact on hover (#209)
+        if (unsureRig(u)) {
+          const q = el("span", "auto-src unsure", "?");
+          q.title = "Unconfirmed: talked with 60 Control, words not understood";
+          ust.append(q);
+        }
         head.append(el("span", "spacer"), ust);
         const man = window.Responding && Responding.mark(u);              // manned (#1441): beside the status
         if (man) ust.before(man);

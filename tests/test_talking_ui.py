@@ -73,6 +73,8 @@ def test_the_unconfirmed_mark(browser, site):  # noqa: F811
     mark = pg.locator(".auto-src.unsure", has_text="unconfirmed")
     mark.first.wait_for()
     assert "words not understood" in mark.first.get_attribute("title")
+    board = pg.locator("#units li.urow", has_text="E61").locator(".auto-src.unsure", has_text="?")
+    board.first.wait_for()                                   # the unit board says it too
     shot(pg, "talking-2-unconfirmed")
     site.cad.auto.talking.confirm(iid, site.cad.store.one("SELECT id FROM units WHERE name = 'E61'")["id"])
     site.cad.unit_status(site.cad.store.one("SELECT id FROM units WHERE name = 'E63'")["id"],
