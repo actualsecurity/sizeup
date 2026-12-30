@@ -967,7 +967,7 @@ with `409` reason `multi_station_off`, logged once an hour, and shown on Setting
 card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more.
 
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
-coverage alerts' own decision), its update, and what it is busy with (`status.hold`). What isn't known is null, never
+coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
 "working" or "idle".
 
 Kept in `hub.sqlite` meta: `station_cursor:<id>` (`[epoch, seq]`) with, for the primary, `station_epoch` /

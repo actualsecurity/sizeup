@@ -1050,15 +1050,20 @@
         },
         "hold": {
           "title": "What a restart would cut off",
-          "description": "From #1071 H1 on: what the updater never switches during (sizeup/cloud/stationmode.py station_hold, its hard list), in words, and pages still in the outbox. Empty: nothing. A station before it, or one that can't tell, sends none: not known, never nothing.",
+          "description": "From #1071 H1 on: what the updater never switches during (sizeup/cloud/stationmode.py station_hold, its hard list), in words, and pages still in the outbox, with the parts of that which couldn't be read. Nothing to cut off only when both lists are empty: an empty `hard` beside an `unread` part is not known. A station before it, or one that can tell none of it, sends no `hold`: not known, never nothing.",
           "x-complete": true,
           "type": "object",
-          "required": ["hard"],
+          "required": ["hard", "unread"],
           "properties": {
             "hard": {
               "type": "array",
               "items": { "type": "string" },
               "description": "One entry each: `page on <channels>`, `carrier open on <channels>`, `event of ours dispatched N min ago`, `emergency window open`, `N talking`, `N page / Fire-EMS clip(s) waiting for speech-to-text`, `N page(s) not at the hub yet`."
+            },
+            "unread": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The parts that couldn't be read just now: `pages`, `dispatches`, `emergency windows`, `radios`, `talkers`, `speech-to-text`, `outbox`. What `hard` does say still holds."
             }
           }
         },

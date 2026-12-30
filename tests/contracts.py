@@ -656,10 +656,10 @@ class Live:
         self._apps: list = []
         real = h._state
 
-        def state(raw, p=None):
+        def state(raw, *who):
             if state_delay_s:
                 time.sleep(state_delay_s)
-            code, body, ctype = real(raw, p)
+            code, body, ctype = real(raw, *who)
             if code == 200 and (self.answer_with or answer_without):
                 d = {k: v for k, v in json.loads(body).items() if k not in answer_without}
                 body = json.dumps(dict(d, **(self.answer_with or {})), separators=(",", ":")).encode()

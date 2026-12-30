@@ -1230,14 +1230,20 @@ class StationLink:
         return out
 
     def hold(self) -> dict | None:
-        """{hard}: what the updater never switches during (stationmode.py station_hold), and a page the hub hasn't taken
-        yet; None when it can't be told."""
+        """{hard: what the updater never switches during (stationmode.py station_hold), and a page the hub hasn't taken
+        yet; unread: the parts of that which couldn't be read}; None when none of it can be told."""
         from sizeup.cloud.stationmode import station_hold       # (it imports this module)
+        unread: list[str] = []
         try:
-            hard, n = list(station_hold(self.app)["hard"]), self.outbox.waiting("page")
+            hard = list(station_hold(self.app, unread)["hard"])
         except Exception:  # noqa: BLE001 - a report: never in the way of the status itself
             return None
-        return {"hard": hard + ([f"{n} page(s) not at the hub yet"] if n else [])}
+        try:
+            if n := self.outbox._waiting("page"):
+                hard.append(f"{n} page(s) not at the hub yet")
+        except Exception:  # noqa: BLE001
+            unread.append("outbox")
+        return {"hard": hard, "unread": unread}
 
     def _state(self) -> None:
         client = self._client(10.0)

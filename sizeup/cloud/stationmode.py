@@ -70,33 +70,37 @@ def _hhmm(t: float | None) -> str:
     return tz.hhmm(t, "")
 
 
-def station_hold(app) -> dict:
+def station_hold(app, unread: list | None = None) -> dict:
     """What a restart would cut off now, for the auto-updater (sizeup/cloud/autoupdate.py moment()): {hard: what it
     never switches during until its ceiling (a page coming in or held for its continuation, an emergency event of
     ours dispatched in the last DISPATCH_S, an emergency window open, a carrier open, someone talking, a page or
     Fire/EMS clip waiting for speech-to-text), stt: transcriptions queued or running and re-runs pending (it prefers
     a moment with few), said: those in words}. Each part that can't be read counts as nothing: never a reason to
-    wait for ever (the updater's ceiling holds anyway)."""
+    wait for ever (the updater's ceiling holds anyway). unread: gets the name of each part of hard that couldn't be
+    read (the hub is told: StationLink.hold); what is returned is the same either way."""
+    unread = [] if unread is None else unread
     hard, said = [], []
     try:
         pages = [p for p in app.paging_state() if not p.get("ended")]
     except Exception:  # noqa: BLE001
+        unread.append("pages")
         pages = []
     held = getattr(getattr(app, "pagehold", None), "held", None) or {}
     chans = sorted({str(p.get("channel") or "?") for p in pages} | {str(k) for k in held})
     if chans:
         hard.append("page on " + ", ".join(chans))
-    age = dispatched_ago(app)
+    age = dispatched_ago(app, unread)
     if age is not None:
         hard.append(f"event of ours dispatched {int(age // 60)} min ago")
     try:
         if app.cad.alarms.windows.state(time.time()):
             hard.append("emergency window open")
     except Exception:  # noqa: BLE001
-        pass
+        unread.append("emergency windows")
     try:
         rows = app.radio_status()
     except Exception:  # noqa: BLE001 - a status that can't be read is not a reason to wait
+        unread.append("radios")
         rows = []
     opened = [str(r.get("label")) for r in rows if r.get("open")]
     if opened:
@@ -104,6 +108,7 @@ def station_hold(app) -> dict:
     try:
         talking = app.live.state() if getattr(app, "live", None) is not None else []
     except Exception:  # noqa: BLE001
+        unread.append("talkers")
         talking = []
     if talking:
         hard.append(f"{len(talking)} talking")
@@ -111,6 +116,7 @@ def station_hold(app) -> dict:
     try:
         urgent = int((stt.stats() or {}).get("urgent") or 0) if stt is not None and hasattr(stt, "stats") else 0
     except Exception:  # noqa: BLE001
+        unread.append("speech-to-text")
         urgent = 0
     if urgent:
         hard.append(f"{urgent} page / Fire-EMS clip(s) waiting for speech-to-text")
@@ -126,7 +132,7 @@ def station_hold(app) -> dict:
         said.append(f"{rerun} re-run(s) pending")
     return {"hard": hard, "stt": int(n) + rerun, "said": said}
 
-def dispatched_ago(app) -> float | None:
+def dispatched_ago(app, unread: list | None = None) -> float | None:
     """Seconds since the newest emergency event still open was created, within DISPATCH_S (None: none). (The station's
     CAD has the events of its own pages and feeds: there is no "ours" column to narrow it by.)"""
     try:
@@ -134,6 +140,8 @@ def dispatched_ago(app) -> float | None:
         r = app.cad.store.one("SELECT MAX(created_at) AS t FROM incidents WHERE emergency = 1 AND status IN "
                               "('queued', 'pending', 'active') AND created_at >= ?", (now - DISPATCH_S,))
     except Exception:  # noqa: BLE001 - no CAD here (or not readable): nothing dispatched as far as it knows
+        if unread is not None:
+            unread.append("dispatches")
         return None
     t = (r or {}).get("t")
     return max(0.0, now - float(t)) if isinstance(t, (int, float)) else None

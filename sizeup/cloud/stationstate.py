@@ -15,9 +15,12 @@ epoch seconds. What isn't known is null: a reader must never take null for "work
     dongles     {name: {ok, why}}; one that is Off is null (nothing says whether it would run). Null before a status
     update      {active, state, phase, to, from, hold, failed, began, ended, result}, from the station's updater; kept in
                 hub.sqlite, so a takeover in the middle of a switch still knows of it
-    busy        [{what, key}] a restart would cut off now, [] nothing, null not known (an older station)
+    busy        [{what, key}] a restart would cut off now, [] nothing, null not known (an older station, or parts of it
+                that couldn't be read and nothing in the others): its status' hold, and its live talkers and pages
 
-A status older than the hub's offline time says nothing about now: working, ok and busy are null then."""
+A status older than the hub's offline time says nothing about now: working and ok are null then, and busy unless someone
+talks. One from before the station started again (another proc or boot_id since) says nothing at all: jobs and dongles are
+null until the next."""
 
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ import time
 from collections import OrderedDict
 
 from sizeup import sourcekeys
-from sizeup.cloud import health
+from sizeup.cloud import health, statusshape
 
 # the updater's states (sizeup/cloud/autoupdate.py): an attempt under way or not. "waiting" is an older updater's, which
 # switches by itself; "deferred" is staged and waiting for its moment, nothing being switched. Any other: not known
@@ -37,7 +40,6 @@ ACTIVE = {"updating": True, "waiting": True, "current": False, "behind": False, 
 RESULTS = {"ok": "ok", "rolled back": "rolled_back", "rolled back by hand": "rolled_back", "rollback failed": "failed",
            **dict.fromkeys(("refused", "no fetch", "preflight failed", "build failed", "build failed, will retry",
                             "adapter not built", "no runtime change"), "none")}
-SAME_SWITCH_S = 5.0          # an attempt's switch_at this close to the switch seen under way: that switch
 
 
 def _num(v) -> float | None:
@@ -82,9 +84,10 @@ class StationState:
         # the events it couldn't apply lately, {(epoch, seq): {seq, type, reason, error}}: listed again on a retry
         self._rejections: OrderedDict[tuple[str, int], dict] = OrderedDict()
         self.chan_push = {"busy": False, "at": 0.0, "error": "", "again": False}     # HubApp.channels_check
-        # its updater's last word: {u: the fields turn() reads as it said them, skew: the clock's then, cut: [began,
-        # ended] of a switch seen under way that no attempt has reported on (hub time)}
+        # its updater's last word: {u: the fields turn() reads as it said them, skew: the clock's then, cut: {began,
+        # ended (hub time), last (the attempt before it, as said)} of a switch seen under way without a result yet}
         self.update: dict = {}
+        self.status_of = ("", "")                # (boot_id, proc) of the process its status is from
         self.update_kept = True                  # ... as written to hub.sqlite
 
     def connected(self, offline_s: float) -> bool:
@@ -107,19 +110,17 @@ class StationState:
         if u != self.update.get("u"):
             self.update, self.update_kept = {"u": u, "skew": self.skew, "cut": self._cut(u)}, False
 
-    def _cut(self, u: dict) -> list | None:
+    def _cut(self, u: dict) -> dict | None:
         """A switch the hub saw under way and that the station's updater came back from without a result (its whole PC
-        restarted: `last` is still the attempt before): [began, ended], until an attempt says more."""
+        restarted): `last` is still the attempt before it, until an attempt says more. Told by the station's own words
+        alone: its times then and now may be of two clocks (a late post, a clock put right)."""
         was, skew = _d(self.update.get("u")), float(self.update.get("skew") or 0.0)
-        cut = [was["since"] + skew, None] if health.switching(was) else self.update.get("cut")
-        if cut is None or health.switching(u):
-            return None
-        began, at = health.switch_began(u, u["last"]), u["last"]["at"]
-        if (began is not None and began + self.skew >= cut[0] - SAME_SWITCH_S) or \
-                (at is not None and at + self.skew > cut[0]):
-            return None                          # (that attempt's own result, or a later one's)
-        if cut[1] is None and u["since"] is not None and u["state"] != "updating":
-            cut = [cut[0], u["since"] + self.skew]
+        cut = {"began": was["since"] + skew, "ended": None, "last": was["last"]} if health.switching(was) else \
+            self.update.get("cut")
+        if cut is None or health.switching(u) or u["last"] != cut["last"]:
+            return None                          # (under way again; or that switch's own result, or a later attempt's)
+        if cut["ended"] is None and u["since"] is not None and u["state"] != "updating":
+            cut = dict(cut, ended=u["since"] + self.skew)
         return cut
 
     def load_update(self, raw: str) -> None:
@@ -128,7 +129,8 @@ class StationState:
         except ValueError:
             return
         if isinstance(d, dict) and all(isinstance(_d(d.get("u")).get(k), dict) for k in ("last", "failed")):
-            self.update = d
+            cut = d.get("cut")
+            self.update = dict(d, cut=cut if isinstance(cut, dict) and {"began", "ended", "last"} <= set(cut) else None)
 
     def _update_view(self) -> dict:
         u, skew = _d(self.update.get("u")), float(self.update.get("skew") or 0.0)
@@ -137,13 +139,15 @@ class StationState:
         def at(t):
             return t + skew if t is not None else None
         state = u.get("state")
-        began, ended, result = health.switch_began(u, last), None, None
-        if state != "updating":
+        began = ended = result = None
+        if ACTIVE.get(state):                    # (building: nothing is switched yet, and `last` is the attempt before)
+            began = at(u["since"]) if health.switching(u) else None
+        elif (cut := self.update.get("cut")) is not None:
+            began, ended = cut["began"], cut["ended"]
+        elif (began := at(health.switch_began(u, last))) is not None:
+            ended = at(health.switch_ended(last))
+        if not ACTIVE.get(state) and self.update.get("cut") is None:
             result = RESULTS.get(last.get("result"))
-            ended = health.switch_ended(last) if began is not None else None
-        began, ended = at(began), at(ended)
-        if (cut := self.update.get("cut")) is not None:
-            (began, ended), result = cut, None
         return {"active": ACTIVE.get(state), "state": state, "phase": u.get("phase") if state == "updating" else None,
                 "to": u.get("to"), "from": u.get("from"),
                 "hold": dict(hold, since=at(hold["since"]), until=at(hold["until"])) if hold else None,
@@ -160,14 +164,14 @@ class StationState:
                "connected": self.connected(self.hub.offline_s), "last_seen": self.last_seen,
                "last_state": self.last_state, "build": _s(_d(_d(st).get("version")).get("build"), 40) or None,
                "boot_id": self.boot_id or None, "proc": self.proc or None, "reported": self.last_state is not None,
-               "jobs": None, "dongles": None, "update": self._update_view(), "busy": None}
-        if st is None:
+               "jobs": None, "dongles": None, "update": self._update_view(), "busy": self._live() or None}
+        if st is None or self.status_of != (self.boot_id, self.proc):       # (its status is from before it started again)
             return out
         try:
             out["jobs"], out["dongles"] = self._jobs(st, now, primary)
-            out["busy"] = self._busy(st)
+            hold = self._hold(st)
         except Exception as e:  # noqa: BLE001 - a status it can't read says nothing (never "working")
-            out.update(jobs=None, dongles=None, busy=None)
+            out.update(jobs=None, dongles=None)
             self.hub.log(f"hub: station {self.id}: its turn not read: {type(e).__name__}")
             return out
         old = now - (self.status_at or 0.0)
@@ -177,7 +181,9 @@ class StationState:
                 j.update(working=None, why=why)
             for d in out["dongles"].values():
                 d.update(ok=None, why=why)
-            out["busy"] = None
+            hold = None
+        if hold is not None:
+            out["busy"] = hold + [x for x in out["busy"] or [] if x not in hold]
         return out
 
     def _jobs(self, st: dict, now: float, primary: bool) -> tuple[dict, dict]:
@@ -264,11 +270,26 @@ class StationState:
             return f"p25:{r.get('system') or sourcekeys.COUNTY}"
         return f"airband:{label}" if r.get("am") else f"fm:{label}" if r.get("mhz") else ""
 
-    def _busy(self, st: dict) -> list[dict] | None:
+    def _live(self) -> list[dict]:
+        """Its talkers and pages going out now (RemoteLive): posted as they change, so newer than its status."""
+        out = []
+        for p in self.live.paging_state():
+            if not p.get("ended"):
+                name = str(p.get("channel") or "?")
+                out.append({"what": f"page on {name}"[:200], "key": f"fm:{name}" if p.get("channel") else None})
+        for e in self.live.state():
+            if not e.get("ended"):
+                key = statusshape.talker_channel(e) or None
+                out.append({"what": f"talking on {e.get('channel') or key or '?'}"[:200], "key": key})
+        return [x for i, x in enumerate(out) if x not in out[:i]]
+
+    def _hold(self, st: dict) -> list[dict] | None:
         """status.hold.hard (stationmode.py station_hold, and a page still in its outbox), one entry per channel where it
-        names some."""
-        hard = _d(st.get("hold")).get("hard")
-        if not isinstance(hard, list) or not all(isinstance(x, str) for x in hard):
+        names some; None when it isn't known: none said, or nothing in it but parts that couldn't be read."""
+        hold = _d(st.get("hold"))
+        hard = hold.get("hard")
+        if not isinstance(hard, list) or not all(isinstance(x, str) for x in hard) or \
+                not hard and hold.get("unread", []) != []:
             return None
         keys = {r["label"]: k for r in _rows(st.get("radios")) if (k := self._key(r))}
         out = []

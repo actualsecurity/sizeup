@@ -498,7 +498,7 @@ class Hub:
 
     def station_states(self) -> list[StationState]:
         """Every station's, the primary's first."""
-        with self._lock:
+        with self._lock:                         # (a deleted one stays behind in _others: a batch of its may be under way)
             return [m for m in (self._primary, *self._others.values()) if m.id and not m.deleted]
 
     def taken(self) -> list[StationState]:
@@ -521,20 +521,22 @@ class Hub:
         try:
             epoch, seq = json.loads(self.app.mdb.get(CURSOR_KEY + sid) or "null")
             return str(epoch), int(seq)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     def _load_cursor(self, sid: str) -> tuple[str, int]:
         """The primary's cursor (epoch, seq) from hub.sqlite. Every batch writes it twice in one statement
         (_save_cursor): under the station's id, and in station_epoch / station_seq, all that a build before this has. So
-        those two are the truth for the hub's station (after a rollback they are ahead of its own row), except when this
-        build wrote them for another station: then its own row, or from the start."""
+        those two are the truth for the hub's station (after a rollback they are ahead of its own row; of one epoch, the
+        higher seq), except when this build wrote them for another station: then its own row, or from the start. (Not
+        told apart: a station an older build renamed while this one was rolled back. A rename is no longer made.)"""
         mdb = self.app.mdb
         old = (mdb.get("station_epoch"), int(mdb.get("station_seq", "0") or 0))
         of = mdb.get(CURSOR_OF)
         if of and of != sid and self._cursor_row(of) == old and of not in self._former(sid):
             return self._cursor_row(sid) or ("", 0)
-        return old
+        row = self._cursor_row(sid) if sid else None
+        return row if row is not None and row[0] == old[0] and row[1] > old[1] else old
 
     def _former(self, sid: str) -> list[str]:
         """The primary's ids from before a rename: the same station, unless one has a token of its own now."""
@@ -542,7 +544,10 @@ class Hub:
 
     def _save_cursor(self, me: StationState) -> None:
         own = {CURSOR_KEY + me.id: json.dumps([me.epoch, me.seq])} if me.id else {}
-        old = {"station_epoch": me.epoch, "station_seq": str(me.seq), CURSOR_OF: me.id} if me is self._primary else {}
+        # (the older builds' keys go with the row they are labelled with: a batch that was under way when another station
+        # became the primary moves both, never the row alone)
+        mine = me is self._primary or bool(me.id) and self.app.mdb.get(CURSOR_OF) == me.id
+        old = {"station_epoch": me.epoch, "station_seq": str(me.seq), CURSOR_OF: me.id} if mine else {}
         if own or old:
             self.app.mdb.put_all({**own, **old})
 
@@ -554,7 +559,9 @@ class Hub:
             return me
         with self._taking:
             was = self._primary
-            if was.id == sid or not was.id or was.id in self._former(sid):
+            if self.stations.primary_id() != sid:            # (it changed again since this request was let in)
+                return self._state_of(Principal(sid, "own"))
+            if was.id == sid or not was.id and sid not in self._others or was.id in self._former(sid):
                 # the same station: known by its id now, renamed, or added again after a delete (its outbox may be too)
                 if not was.id:
                     with self._ingest:
@@ -562,20 +569,21 @@ class Hub:
                     was.load_update(self.app.mdb.get(UPDATE_KEY + sid))
                 elif was.id != sid:              # (a rename: the cursor in memory is the newest there is)
                     was.update_kept = False
-                was.id, was.deleted = sid, False
+                was.id, was.deleted = sid, was.deleted and self.stations.row(sid) is None
                 with self._lock:
                     self._others.pop(sid, None)
                 return was
             me = self._state_of(Principal(sid, "own"))
             with self._ingest:                   # (never beside a batch that is moving a cursor)
                 me.epoch, me.seq = self._load_cursor(sid)
+            me.deleted, me._kept = me.deleted and self.stations.row(sid) is None, ""     # (the saved talkgroup rows may be another station's: written again)
             me.live.on_change = was.live.on_change
             if getattr(self.app, "live", None) is was.live:
                 self.app.live = me.live
             with self._lock:
                 self._others.pop(sid, None)
                 self._primary = me
-                if not was.deleted and was.id:
+                if was.id:
                     self._others[was.id] = was
             self.log(f"stations: {sid} is the hub's station now")
             return me
@@ -859,10 +867,12 @@ class Hub:
         for k in ("boot_id", "proc"):
             if isinstance(d.get(k), str) and d[k]:
                 setattr(me, k, d[k][:64])
+        me.deleted = self.stations.row(sid) is None      # (deleted while this post was on its way; or added again)
         if st is not None:
             if isinstance(st.get("talkgroups"), list):
-                me.talkgroups = st["talkgroups"]
+                self._take_talkgroups(st["talkgroups"], me)
             me.status, me.status_at = {**{k: v for k, v in st.items() if k != "talkgroups"}, "id": sid}, now
+            me.status_of = (me.boot_id, me.proc)
             me.take_update(me.status)
         return me
 
@@ -912,9 +922,11 @@ class Hub:
         with a new outbox has a new epoch)."""
         self.view.forget(sid)
         with self._lock:
-            me = self._others.pop(sid, None) or (self._primary if self._primary.id == sid else None)
+            me = self._primary if self._primary.id == sid else self._others.get(sid)
         if me is not None:
-            me.deleted, me.update = True, {}
+            me.deleted, me.update, me.update_kept = True, {}, True
+            if me is not self._primary:
+                me.status = me.status_at = me.last_state = None
         try:
             with fence_mod.bookkeeping():
                 self.stations.forget_meta(UPDATE_KEY + sid, f"station_clock:{sid}")
@@ -965,9 +977,9 @@ class Hub:
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query, me)
             if method == "POST" and path == "/api/station/events":
-                return self._with_want(self._events(body(MAX_EVENTS_BODY), p))
+                return self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
             if method == "POST" and path == "/api/station/state":
-                return self._with_want(self._state(body(MAX_STATE_BODY), p))
+                return self._with_want(self._state(body(MAX_STATE_BODY), p, me))
             if method == "POST" and path == "/api/station/aircraft":
                 return self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
             if method == "POST" and path == "/api/station/vessels":
@@ -1053,14 +1065,16 @@ class Hub:
                 me.polling -= 1            # (not "seen" now: a poll that ran out on a dead connection proves nothing)
         return _json(200, {"jobs": jobs})
 
-    def _state(self, raw: bytes | None, p: Principal | None = None) -> tuple[int, bytes, str]:
-        """p: who sent it (handle passes it always; None only from a caller in this process, e.g. a test)."""
+    def _state(self, raw: bytes | None, p: Principal | None = None,
+               me: StationState | None = None) -> tuple[int, bytes, str]:
+        """p: who sent it, me: its state as this request was let in (handle passes both always: looked up again by id,
+        a station deleted since would get a new one; None only from a caller in this process, e.g. a test)."""
         if raw is None:
             return _json(413, {"error": "too large"})
         d = wire.loads(raw or b"{}")
         if not isinstance(d, dict):
             raise ValueError("a JSON object")
-        me = self._state_of(p)
+        me = me or self._state_of(p)
         mine = me is self._primary               # (what is the hub's own, not the station's, goes by the primary's word)
         claimed = d["status"].get("id") if isinstance(d.get("status"), dict) else None
         sid = self._claim(p, claimed) if p is not None else ""
@@ -1121,9 +1135,9 @@ class Hub:
             tgs = st.pop("talkgroups", None)
             if isinstance(tgs, list):
                 self._take_talkgroups(tgs, me)
-            me.status, me.status_at, me.status_refused = st, now, None
+            me.status, me.status_at, me.status_refused, me.status_of = st, now, None, (me.boot_id, me.proc)
             me.take_update(st)
-            if me.id and not me.update_kept:
+            if me.id and not me.update_kept and not me.deleted:
                 try:
                     self.app.mdb.put(UPDATE_KEY + me.id, json.dumps(me.update, separators=(",", ":")))
                     me.update_kept = True
@@ -1394,8 +1408,9 @@ class Hub:
             self.log(f"hub: refused a batch of the station's events: {code} {reason}" + (f" ({what})" if what else ""))
         return _json(code, {"error": error, "reason": reason, **extra})
 
-    def _events(self, raw: bytes | None, p: Principal | None = None) -> tuple[int, bytes, str]:
-        """p: who sent it (handle passes it always; None only from a caller in this process, e.g. a test).
+    def _events(self, raw: bytes | None, p: Principal | None = None,
+                me: StationState | None = None) -> tuple[int, bytes, str]:
+        """p, me: who sent it and its state, as in _state().
 
         -> 200 {ok, acked, applied, rejected?: [{i, seq, type, reason, error}]}: each event it couldn't parse
         ("malformed") or apply ("apply_failed") is skipped, never blocking the ones behind it, and listed (by its index
@@ -1416,7 +1431,7 @@ class Hub:
                                        what=self._batch_what(raw, d))
         if p is not None:
             self._claim(p, d.get("station"))
-        me = self._state_of(p)                   # (its own cursor; _ingest: one station's batch at a time, as ever)
+        me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
         epoch = str(d.get("epoch") or "")[:40]
         rejected: list[dict] = []
         events: list[tuple[int, int, dict]] = []
