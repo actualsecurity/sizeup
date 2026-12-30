@@ -635,7 +635,8 @@ class Store:
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
         self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
-        self._back = None                 # (what back_in_quarters last looked at, when to look again)
+        self._back = None                 # (what to_quarters last looked at, when to look again)
+        self._old_hand: dict = {}         # unit_history id -> a person's? (offcall.is_hand, rows from before unit_hand)
         self._migrate()
 
     def _migrate(self) -> None:
@@ -1248,9 +1249,9 @@ class Store:
         if not q or iid is None or offcall.went(db, uid, iid):
             return free, False
         hand, out = "", False
-        h = offcall.before(db, L, uid, iid)
+        h = offcall.before(self._rows(db), L, uid, iid)
         if h is not None:
-            if offcall.is_hand(self._rows(db), h, APP_OPS):
+            if offcall.is_hand(self._rows(db), h, APP_OPS, self._old_hand):
                 hand = h["new_status"]
             else:
                 out = (h["new_status"] == free and h["incident_id"] not in (None, iid)
@@ -1259,13 +1260,20 @@ class Store:
 
     def _hand_back(self, db, uid: int, iid: int, status: str) -> bool:
         """Is status, restored as it was before this call, one a person had set?"""
-        h = offcall.before(db, self.lists, uid, iid)
-        return h is not None and h["new_status"] == status and offcall.is_hand(self._rows(db), h, APP_OPS)
+        h = offcall.before(self._rows(db), self.lists, uid, iid)
+        return h is not None and h["new_status"] == status and offcall.is_hand(self._rows(db), h, APP_OPS, self._old_hand)
+
+    def _know_hand(self, iid: int) -> None:
+        """Before a close's transaction: the slow answers _leaving will want (older rows), on the look() connection."""
+        for a in self.look("SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,)):
+            h = offcall.before(self.look, self.lists, a["unit_id"], iid)
+            if h is not None:
+                offcall.is_hand(self.look, h, APP_OPS, self._old_hand)
 
     def status_by_hand(self, uid: int) -> bool:
         """Is the unit's latest status one a person set (not a release, not automation)?"""
         h = self.one("SELECT * FROM unit_history WHERE unit_id = ? ORDER BY id DESC LIMIT 1", (uid,))
-        return h is not None and offcall.is_hand(self.q, h, APP_OPS)
+        return h is not None and offcall.is_hand(self.q, h, APP_OPS, self._old_hand)
 
     def to_quarters(self, trips: dict | None = None) -> list[str]:
         """Rigs of ours Available long enough after automation released them, or whose device is at the firehouse
@@ -1290,7 +1298,7 @@ class Store:
             if not q:
                 continue
             hand = offcall.is_hand(self.look, {"id": u["hid"], "unit_id": u["id"], "at": u["set_at"], "operator": u["set_by"]},
-                                    APP_OPS)
+                                    APP_OPS, self._old_hand)
             cleared = trips.get(u["id"])
             if offcall.due(u["status_at"], now, back_s, cleared is not None and cleared == u["clear"], hand,
                             hand and u["set_at"] != u["clear"]):
@@ -1304,7 +1312,8 @@ class Store:
                                   (q, now, u["id"], u["status"], u["status_at"])).rowcount:
                         self._history(db, u["id"], u["status"], q, None, offcall.OP, now)
                         out.append(u["name"])
-        self._back = ((self.state_rev, *key[1:]), later)
+        # (the key from before the look: a release committed since, by any thread, is looked at next time)
+        self._back = (key, later)
         return out
 
     # -- units ------------------------------------------------------------------------------------
@@ -2467,6 +2476,7 @@ class Store:
         if disposition not in self.lists.disposition_codes:
             raise CadError(f"disposition: {disposition!r} is not one of the dispositions")
         now = self.clock()
+        self._know_hand(iid)
         with self.tx() as db:
             self.close_in(db, iid, disposition, operator, now)
         return self.incident(iid)

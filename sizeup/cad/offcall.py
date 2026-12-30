@@ -57,27 +57,35 @@ def went(db, uid: int, iid: int) -> bool:
                       f"AND new_status IN ({','.join('?' * len(WENT_TOO))})", (uid, iid, uid, iid, *WENT_TOO)).fetchone() is not None
 
 
-def before(db, lists, uid: int, iid: int):
+def before(rows, lists, uid: int, iid: int):
     """The unit_history row of the plain free status it had before it was first put on this call, or None."""
-    first = db.execute("SELECT MIN(id) FROM unit_history WHERE unit_id = ? AND incident_id = ?", (uid, iid)).fetchone()[0]
+    first = rows("SELECT MIN(id) AS id FROM unit_history WHERE unit_id = ? AND incident_id = ?", (uid, iid))[0]["id"]
     if first is None:
         return None
-    for h in db.execute("SELECT * FROM unit_history WHERE unit_id = ? AND id < ? ORDER BY id DESC LIMIT 20", (uid, first)):
+    for h in rows("SELECT * FROM unit_history WHERE unit_id = ? AND id < ? ORDER BY id DESC LIMIT 20", (uid, first)):
         if lists.role(h["new_status"]) == "free" and not lists.call_bound(h["new_status"]):
             return h
     return None
 
 
-def is_hand(rows, h, app_ops: tuple) -> bool:
+def is_hand(rows, h, app_ops: tuple, known: dict) -> bool:
     """Did a person set this unit_history row's status (not a release with a close, not automation)? rows(sql, args): the
-    read, on the caller's connection."""
+    read, on the caller's connection. known: history id -> the answer for an older row (it never changes, and finding
+    its unit line reads the whole events table)."""
     since = rows("SELECT value FROM meta WHERE key = ?", (SINCE_KEY,))
     if not since or h["at"] >= float(since[0]["value"]):
         if rows("SELECT 1 FROM unit_hand WHERE history_id = ?", (h["id"],)):
             return True
         if since:
             return False
-    # an older row: a person's own status writes a unit line at the same instant; a close writes none for the unit
+    if h["id"] not in known:
+        known[h["id"]] = _said_by_person(rows, h, app_ops)
+    return known[h["id"]]
+
+
+def _said_by_person(rows, h, app_ops: tuple) -> bool:
+    """A row from before unit_hand: a person's own status writes a unit line at the same instant; a close writes none
+    for the unit."""
     op = h["operator"]
     if op in ("", "sizeup", "automation") or op.endswith(("· auto", *app_ops)):
         return False

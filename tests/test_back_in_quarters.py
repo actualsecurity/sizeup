@@ -190,6 +190,46 @@ def test_released_before_the_update(tmp_path):
     assert c.to_quarters() == ["E60"]
 
 
+def test_a_release_while_the_sweep_is_looking_is_seen_next_time(tmp_path, monkeypatch):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E61"], clock)
+    set_status(c, "E61", "RS")
+    real = c.store.look
+
+    def look(sql, args=()):
+        got = real(sql, args)
+        if "AS set_at" in sql:                       # the sweep has read: now the release commits
+            monkeypatch.setattr(c.store, "look", real)
+            close(c, a["id"])
+        return got
+
+    monkeypatch.setattr(c.store, "look", look)
+    assert c.to_quarters() == [] and status(c, "E61") == "AV"
+    clock.t += HOUR
+    assert c.to_quarters() == ["E61"]
+
+
+def test_an_older_rows_answer_is_asked_once(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    set_status(c, "E62", "AV")
+    clock.t += 10
+    with c.store.tx() as db:
+        db.execute("DELETE FROM unit_hand")
+        db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(clock.t), offcall.SINCE_KEY))
+    asked = []
+
+    def rows(sql, args=()):
+        asked.append(sql)
+        return c.store.q(sql, args)
+
+    h = c.store.one("SELECT * FROM unit_history ORDER BY id DESC LIMIT 1")
+    known: dict = {}
+    assert offcall.is_hand(rows, h, (), known) and offcall.is_hand(rows, h, (), known)
+    assert sum("FROM events" in s for s in asked) == 1
+
+
 def test_arrived_at_the_firehouse(tmp_path):
     clock = Clock()
     c = cad(tmp_path, clock)
