@@ -103,8 +103,6 @@ def _street_only(page: Page, call: Open) -> bool:
 
 def near_place(page: Page, call: Open) -> bool:
     """A few numbers away on the same street, or on a cross street of the call."""
-    from sizeup.cad.sources import Sources
-    from sizeup.dispatch import SUFFIX
     mine = _key(page.said)
     if not mine or mine[0] != "addr":
         return False
@@ -116,8 +114,8 @@ def near_place(page: Page, call: Open) -> bool:
         if a and b and abs(int(a) - int(b)) <= FEW_NUMBERS and _one_street(mine, k):
             return True
     for cross in re.split(r"\s+and\s+|\s*[/&]\s*", str(call.crosses or "").lower()):
-        words = frozenset(re.findall(r"[a-z0-9]+", re.sub(rf"\b(?:{SUFFIX})\b\.?", " ", cross)))
-        if words and Sources._like_street(mine[4], words):
+        k = _key(f"1 {cross.strip()}") if cross.strip() else None
+        if k and k[0] == "addr" and _one_street(mine, k):
             return True
     return False
 
@@ -132,7 +130,7 @@ def page_call(page: Page, calls: Sequence[Open], theirs: bool = False) -> Join |
     (a card of its own, "Same call?")."""
     if theirs or never_joins(page.text):
         return None
-    county = [c for c in calls if c.county]
+    county = [c for c in calls if c.county and c.dispatched <= page.at + AROUND_S]   # (never one begun since)
     same = [c for c in county if same_place(page, c)]
     if not same:
         there = [c for c in county if _street_only(page, c)]

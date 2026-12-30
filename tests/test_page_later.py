@@ -217,3 +217,15 @@ def test_a_feed_that_is_down_joins_nothing(tmp_path):
     rig.at(1800)                                                        # no report from the feed for 30 minutes
     rig.page("p2", later(), fresh=True)
     assert len(calls(rig)) == 2
+
+
+def test_the_countys_event_listing_the_rig_itself_gets_it_once(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(), fresh=True)
+    rig.at(1900)
+    b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", ("L31",), typ="SERVICE/WATER", dt=1860)
+    assert "L31" in rigs(rig, b) and "L31" not in rigs(rig, a) and "E60" in rigs(rig, a)
+    on = rig.cad.store.q("SELECT unit_id FROM assignments WHERE cleared_at IS NULL")
+    assert len(on) == len({r["unit_id"] for r in on})
