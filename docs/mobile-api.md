@@ -1266,6 +1266,17 @@ one only once the stream has sent 2 s of sound past them. Analog: the newest to 
 matching can't give stays as the last one said, also when a second radio nothing names speaks in the same stream. The
 hub keeps who has talked for 2 minutes, in memory, from what the station already posts.
 
+#### Who is being paged
+
+While a page goes out on a picked paging channel, a `page` line `{type, id, channel, departments: [{name, ours}], ours,
+ended}` says which departments' tones have been heard so far: the facts of the console's live strip, in its words. Sent
+when the first is heard, when one is added or corrected, and at the page's end; a listen opened in the middle of a page
+is told at once. `name` is the department as the console shows it (`(heard)` dropped, `(est.)` kept, several places as
+`+N`, a pair under two names as `A / B`); a pair nobody knows is `unknown` and its tones. Each name once, in the order
+heard. A channel whose Record is turned off, or that leaves the listen, gets a last line with `ended` and no
+departments. It is read from what the station already posts, in memory, on the listen's own turn: no new wait, no
+database read. It is for the screen only: no alert or push comes from it.
+
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
 Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
