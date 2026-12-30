@@ -134,6 +134,13 @@ class MonitorDb:
             self.db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                             (key, value))
 
+    def put_all(self, values: dict[str, str]) -> None:
+        """Several keys in one statement: all of them written, or none."""
+        with self._lock:
+            self.db.execute("INSERT INTO meta (key, value) VALUES " + ", ".join(["(?, ?)"] * len(values))
+                            + " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            [x for kv in values.items() for x in kv])
+
     # -- (#868) speech-to-text champion changes ----------------------------------------------------------------------
 
     def champion_add(self, at: float, channel: str, key: str, old: str, new: str, why: str, by: str = "",

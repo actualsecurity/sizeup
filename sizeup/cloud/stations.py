@@ -59,7 +59,7 @@ effect at the next request too. Last used: in memory, written at most every TOUC
 execute-command): every change refuses unless this task holds the leader's lease now (leader_problem: the supervisor's
 <SIZEUP_RUN_DIR>/lease.json; --no-lease only on a hub without the supervisor), and writes the Settings audit too.
 
-Until multi-station (per-station state, outbox cursors, jobs: design A2-A4) the hub takes ONE station, the primary
+Until multi-station (#1071 H3) the hub takes ONE station, the primary
 (primary_id): another station's events, state, jobs, aircraft and vessels are refused (409, reason
 "multi_station_off") and shown on Health. Its hello, status and logs (its own stream) still go through. The record is
 hub.sqlite meta "station_legacy_id" (the key's name is from the shared token this hub once had, and an older build
@@ -283,7 +283,8 @@ class StationRegistry:
         v = self.mdb.get(META_ALIASES, "")
         return [a for a in v.split("\n") if a] if v else []
 
-    def _forget_meta(self, *keys: str) -> None:
+    def forget_meta(self, *keys: str) -> None:
+        """hub.sqlite meta keys gone."""
         with self.mdb._lock:
             for k in keys:
                 self.mdb.db.execute("DELETE FROM meta WHERE key = ?", (k,))
@@ -338,7 +339,7 @@ class StationRegistry:
             if now - self._reconf_since < ALIAS_DROP_S:
                 return
             dropped = self.aliases()
-            self._forget_meta(META_ALIASES)
+            self.forget_meta(META_ALIASES)
             self._reconf_since = None
         self.log(f"stations: {cur} is reconfigured: {', '.join(dropped)} no longer taken from it")
 
@@ -595,7 +596,7 @@ class StationRegistry:
                                                        "pending": True}})
         if sid == self.mdb.get(META_LEGACY, ""):
             with self._lock:
-                self._forget_meta(META_LEGACY, META_ALIASES)
+                self.forget_meta(META_LEGACY, META_ALIASES)
         self._used.pop(sid, None)
         self._written.pop(sid, None)
         self.forget(sid)
