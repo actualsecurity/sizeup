@@ -3374,8 +3374,8 @@ left with them, whatever its status says yet. A **returning** one has none until
 than the in-quarters one, cleared less than an hour before (as long as
 [6.1](#61-rig-location-from-a-phone-1285) follows a way back) off a call it went on (an en route or on location time, or
 staging, out at or cancelled en route; the app's own word stamps none), one dispatched again meanwhile included. It is
-back sooner once it has been in quarters since that clear, or once somebody who was with it on that call (answered to
-the scene with it, or in it) is found by their phone at its firehouse, there since after the clear.
+back sooner once it has been in quarters since that clear: not by the status that comes with the clear or the call's
+close, by the app's own word, or one that a later status puts it out again from.
 
 **The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired

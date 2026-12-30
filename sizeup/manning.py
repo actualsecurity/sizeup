@@ -15,6 +15,7 @@ from sizeup import responders as R
 from sizeup.cad import driverlists, profiles
 from sizeup.cad import rigs as rig
 from sizeup.cad.fulldept import UNMANNED
+from sizeup.cad.quarters import back_in_quarters
 from sizeup.fence import FencedWrite
 
 WORK_EVERY_S = 1.0           # worked out at once on a change, then at most this often
@@ -24,12 +25,6 @@ AREA_RETRY_S = 10.0          # the area couldn't be read: the rest is worked out
 # "Not in the rig", by whoever said it: ours, written by not_in() alone
 NOT_IN = ("CREATE TABLE IF NOT EXISTS responder_not_in (person TEXT NOT NULL, unit TEXT NOT NULL, at REAL NOT NULL, "
           "PRIMARY KEY (person, unit))")
-# Who was in a rig on a call, as Follow's mark had it: the mark is gone once the trip is over
-RODE = ("CREATE TABLE IF NOT EXISTS manning_rode (person TEXT NOT NULL, unit TEXT NOT NULL, call INTEGER NOT NULL, "
-        "at REAL NOT NULL, PRIMARY KEY (person, unit, call))")
-# A rig found back by a phone at its firehouse: kept, as that person may leave again
-BACK = ("CREATE TABLE IF NOT EXISTS manning_back (unit INTEGER NOT NULL, cleared_at REAL NOT NULL, at REAL NOT NULL, "
-        "PRIMARY KEY (unit, cleared_at))")
 # Statuses of a rig that has gone which stamp no time: staging, out at, cancelled en route
 WENT_TOO = ("ST", "OA", "CE")
 
@@ -270,79 +265,28 @@ class Manning:
 
     # -- the way back -----------------------------------------------------------------------------------------------
 
-    def _rode(self, now: float) -> set:
-        """(person, unit id, call) of everyone Follow has had in a rig lately, noted while its mark still says so."""
-        r = self.responders
-        had = set(r._rows("SELECT person, unit, call FROM manning_rode WHERE at >= ?", (now - R.KEEP_S,)))
-        new = []
-        for person, doc in r._rows("SELECT person, doc FROM responder_follow"):
-            mark = json.loads(doc)
-            if mark.get("in_rig") is True and (row := (person, str(mark["unit"]), mark["call"])) not in had:
-                new.append(row)
-        if new:
-            with r._tx() as db:
-                db.execute(RODE)
-                db.execute("DELETE FROM manning_rode WHERE at < ?", (now - R.KEEP_S,))
-                db.executemany("INSERT OR REPLACE INTO manning_rode VALUES (?, ?, ?, ?)", [(*x, now) for x in new])
-        return had | set(new)
-
-    def _with(self, unit: int, call: int, rode: set) -> set:
-        """Who said they were with this rig on this call: answered to the scene with it, or in it. Not one who has
-        said otherwise since."""
-        r = self.responders
-        cards = {int(t[5:]) for t in r._call(call).since}          # the cards that are one call with it
-        marks = ",".join("?" * len(cards))
-        out = {p for p, u, c in rode if u == str(unit) and c in cards}
-        for person, text in r._rows(f"SELECT person, body FROM responder_changes WHERE applied = 1 AND thing IN "
-                                    f"({marks}) ORDER BY id", [f"call:{c}" for c in cards]):
-            body = json.loads(text)
-            status, picked = body.get("status"), str((body.get("rig") or {}).get("id") or "")
-            if status in ("responding", "arrived") and body.get("to") == "scene" and picked == str(unit):
-                out.add(person)
-            elif status == "not_coming" or status == "responding" and (body.get("to") == "station"
-                                                                       or picked != str(unit)):
-                out.discard(person)
-        return out - {p for p, in r._rows(f"SELECT person FROM responder_follow_no WHERE unit = ? AND incident IN "
-                                          f"({marks})", (str(unit), *cards))}
-
-    def _way_back(self, phones: dict, house_of: dict, now: float) -> tuple[dict[int, dict], set]:
+    def _way_back(self, now: float) -> tuple[dict[int, dict], set]:
         """(unit id -> the clear it is on its way back from; the units with a clear in the hour that are on none). Only
-        a rig something says went is on its way. It is back once in quarters, or once somebody who was with it on that
-        call is found at its firehouse by their phone, there since after the clear."""
-        lists, quarters = self.store.lists, self.cad.eta.quarters_status
-        rows = self.store.manning_clears(now - rig.RETURN_MAX_S, [s for s in WENT_TOO if s in lists.status_ids],
-                                         quarters, rig.TAKEN_BACK_S)
-        rode = self._rode(now)
-        if not rows:
-            return {}, set()
-        r = self.responders
-        found = {(u, c): at for u, c, at in r._rows("SELECT unit, cleared_at, at FROM manning_back")}
-
-        def over(clear: dict, by: float) -> bool:
-            back = found.get((clear["unit_id"], clear["cleared_at"]))
-            return any(t is not None and t <= by for t in (clear["housed"], back))
-
+        a rig something says went is on its way, and it is back once in quarters (cad/quarters.py)."""
+        lists, since = self.store.lists, now - rig.RETURN_MAX_S
+        rows = self.store.manning_clears(since, [s for s in WENT_TOO if s in lists.status_ids], rig.TAKEN_BACK_S)
+        history: dict[int, list] = {}
+        if any(r["went"] for r in rows):
+            for h in self.store.manning_history(since):
+                history.setdefault(h["unit_id"], []).append(h)
+        quarters = self.cad.eta.quarters_status
         out: dict[int, dict] = {}
         for row in rows:
             uid = row["unit_id"]
             before = out.get(uid)
-            if before is not None and over(before, row["assigned_at"]):
+            if before is not None and before["housed"] is not None and before["housed"] <= row["assigned_at"]:
                 del out[uid]
                 before = None
             if row["went"] or before is not None:        # (dispatched again before it was back: from this one now)
+                row["housed"] = back_in_quarters(history.get(uid, []), row["incident_id"], row["cleared_at"],
+                                                 row["closed_at"], quarters, lists)
                 out[uid] = row
-        for uid, clear in list(out.items()):
-            if over(clear, now):
-                del out[uid]
-                continue
-            house = house_of.get(uid)
-            there = {p for p, (h, since) in phones.items() if h == house and since > clear["cleared_at"]} if house else set()
-            if there and there & self._with(uid, clear["incident_id"], rode):
-                with r._tx() as db:
-                    db.execute(BACK)
-                    db.execute("DELETE FROM manning_back WHERE cleared_at < ?", (now - R.KEEP_S,))
-                    db.execute("INSERT OR IGNORE INTO manning_back VALUES (?, ?, ?)", (uid, clear["cleared_at"], now))
-                del out[uid]
+        out = {uid: row for uid, row in out.items() if row["housed"] is None}
         return out, {row["unit_id"] for row in rows} - set(out)
 
     # -- the area ---------------------------------------------------------------------------------------------------
@@ -434,14 +378,14 @@ class Manning:
         area = r._cache[0]["n"] if r._cache is not None else None      # (the area object's count of writes)
         return (self.store.rev, r.version(), area, self._area_reads, hash(sharing), hash(marks), hash(no))
 
-    def _units(self, house_of: dict, people: list[dict], counted: set, phones: dict, now: float) -> list[dict]:
+    def _units(self, house_of: dict, people: list[dict], counted: set, now: float) -> list[dict]:
         lists = self.store.lists
         all_ = self.store.units()
         tied = {r["rig_unit"] for r in people if r["rig_unit"]} | counted   # (a chief's car may be set, not tied)
         ours = driverlists.ours(all_, lists.unit_kinds)
         cars = [u for u in all_ if u["kind"] == "chief" and u["board"] != "" and u["response"] == "fire"
                 and not u["placeholder"] and u["name"] in tied]
-        back, home = self._way_back(phones, {u["id"]: house_of.get(u["station"]) for u in [*ours, *cars]}, now)
+        back, home = self._way_back(now)
         quarters = self.cad.eta.quarters_status
         out = []
         self._cleared = []
@@ -526,23 +470,7 @@ class Manning:
         drivers = {q["id"] for q in have["quals"] if q.get("driver") is True}
         # (with profiles off no company or set unit is read: only the tie counts)
         counted = self.counted(self.store, have["companies"], rows)
-        ends: list[float] = []
-        area, phones = set(), {}                         # phones: id -> (the firehouse it is at, since when)
-        if r.blob is not None:
-            state = self._area_state(now, ends) if self.area else None
-            if state is not None:
-                consents = {p: {"sharing": sh, "device": d, "gen": g} for p, sh, d, g in
-                            r._rows("SELECT person, sharing, device, gen FROM responder_sharing")}
-                for person, entry in state["people"].items():
-                    value = r._value(consents.get(person), entry)
-                    if not value:
-                        continue
-                    if value.get("house"):
-                        phones[person] = (value["house"], value["house_since"])
-                    if value["inside"]:
-                        area.add(person)
-                        ends.append(value["at"] + R.AREA_S)
-        units = self._units(sites, rows, set(counted.values()), phones, now)
+        units = self._units(sites, rows, set(counted.values()), now)
         cars = {u["name"] for u in units if u["car"]}
         people, ours = {}, None
         for row in rows:
@@ -564,8 +492,20 @@ class Manning:
             if person in people:
                 people[person]["not_in"] = units_
 
+        ends: list[float] = []
         duty, duty_ends = r.counted_duty()
         ends += duty_ends
+        area = set()
+        if r.blob is not None:
+            state = self._area_state(now, ends) if self.area else None
+            if state is not None:
+                consents = {p: {"sharing": sh, "device": d, "gen": g} for p, sh, d, g in
+                            r._rows("SELECT person, sharing, device, gen FROM responder_sharing")}
+                for person, entry in state["people"].items():
+                    value = r._value(consents.get(person), entry)
+                    if value and value["inside"]:
+                        area.add(person)
+                        ends.append(value["at"] + R.AREA_S)
         codes = {str(u["id"]): u["name"] for u in units}
         answers = self._answers(codes, now, ends)
         got = manning(units, people, duty, area, answers, now)
