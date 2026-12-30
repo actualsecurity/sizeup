@@ -386,7 +386,8 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
     line_to: [lon, lat] | None, station, home_line (the line is to its station: thin)}; a "returning" one on its way home
     also has returning_from (the call's number), return_ll (the call's point) and cleared_at (routes.py: its way home
     by road, #453); a "position"
-    one also has its fix's at, age (s), stale, and heading / speed / source when the fix has them."""
+    one also has its fix's at, age (s), stale, and heading / speed / source when the fix has them, and run (true)
+    while responding or returning."""
     if is_placeholder(unit, lists):
         return None                                  # a department placeholder (DPT239): not apparatus, never drawn
     fire = is_fire(unit) if fire is None else fire
@@ -410,6 +411,8 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
         # no "age" for a sign-in's fix: it would change the pushed map every second (the page works it out from "at")
         if fix.get("source") != RIG_LOGIN:
             extra["age"] = round(max(0.0, now - fix["at"]), 1)
+        if look == "responding" or (look == "available" and loc["on_road"]):
+            extra["run"] = True                          # #1661: responding or returning: fire engine red on the maps
         return dict(spec, place="position", group=f"unit:{unit['name']}", lon=loc["ll"][0], lat=loc["ll"][1],
                     line_to=inc_ll if going else None, at=fix["at"], stale=stale_position(fix, now), **extra)
     if incident is not None and inc_ll is not None and not held and (role == "onscene" or station is None or not fire):

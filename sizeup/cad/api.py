@@ -1499,7 +1499,7 @@ class CadApi:
             ok = False
         if not ok:
             return _json(403, {"error": f"{rbac.TITLE['active']}: who is on the way"})
-        body = json.dumps({"people": follow.people()}, separators=(",", ":")).encode()
+        body = json.dumps({"people": self.cad.street_people(follow.people())}, separators=(",", ":")).encode()
         return 200, body, JSON, {"Cache-Control": "no-store"}
 
     def _responders(self, service, query: str, who) -> tuple:
