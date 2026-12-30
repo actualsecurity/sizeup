@@ -933,7 +933,7 @@ async function separateIncident(iid) {
 }
 // The attention mark on a call that just turned worse (cad/worse.py), until it is opened or WORSE_MARK_S passes.
 const WORSE_MARK_S = 300;
-const worseText = (w) => (w.label.startsWith("Upgrade") ? w.label : `Now: ${w.label}`);
+const worseText = (w) => (/^Up(grade|date)\b/.test(w.label) ? w.label : `Now: ${w.label}`);
 // A page put on this call by itself as its upgrade (#1650): one tap takes it apart (the merge's undo).
 function upgradeRow(u) {
   const row = el("div", "qs q-merge"), b = el("button", "sm", "Separate page");

@@ -297,7 +297,10 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             title = _line(f"Upgrade: {title}", TITLE_MAX)
         if now_is and not ended:
             said = now_is["label"]
-            title = _line(said if said.startswith("Upgrade") else f"Now: {said}", TITLE_MAX)
+            head = said.split(",")[0]
+            if head in ("Upgrade", "Update"):                    # a page that joined by its place: the call's type
+                said = f"{head}: {title}"
+            title = _line(said if said.startswith(("Upgrade", "Update:")) else f"Now: {said}", TITLE_MAX)
         if ended:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)

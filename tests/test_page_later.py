@@ -1,0 +1,171 @@
+"""#1665: in 60 Control dispatching a page at the place of an open county call is that call's (laterpage.page_call), and
+moves to the county's own event for it should one show (own_event). Synthetic only: made-up streets, names and times."""
+
+from __future__ import annotations
+
+import pytest
+
+from sizeup.cad import sources as src
+from sizeup.cad.laterpage import Join, Open, Page, own_event, page_call
+from tests.test_incident_sources import Rig
+from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, worse
+from tests.test_street_only import feed_event
+
+
+@pytest.fixture(autouse=True)
+def streets():
+    old, unindexed = src.STREETS, src._UNINDEXED
+    src.set_streets(MAP)
+    yield
+    src.STREETS, src._UNINDEXED = old, unindexed
+
+
+def call(i, address="44 SAMPLEFORD AVE", disp=0.0, county=True, units=("E60",), crosses="", names=()):
+    return Open(i, (address,), disp, county, frozenset(units), crosses, names)
+
+
+def page(said="44 Sampleford Avenue", at=1800.0, text="", units=()):
+    return Page(said, at, text, frozenset(units))
+
+
+@pytest.mark.parametrize("p,others,want", [
+    (page(), [], Join(1, "same")),
+    (page(at=6 * 3600.0), [], Join(1, "same")),                          # however long it has run
+    (page("4 Sampleford Avenue"), [], Join(1, "same")),                  # a digit short
+    (page("444 Sampleford Avenue"), [], Join(1, "same")),                # a digit over
+    (page("Sampleford Avenue"), [], Join(1, "same")),                    # no number, the only call there
+    (page("Sampleford Avenue"), [call(2, "9 SAMPLEFORD AVE", units=())], None),
+    (page("48 Sampleford Avenue"), [], Join(1, "near")),                 # nothing else of ours open
+    (page("48 Sampleford Avenue"), [call(2, "12 MODELTON ST", units=("L31",))], None),
+    (page("48 Sampleford Avenue", units=("E60",)), [call(2, "12 MODELTON ST", units=("L31",))], Join(1, "near")),
+    (page("312 Sampleford Avenue"), [], None),                           # really elsewhere
+    (page("12 Modelton Street"), [], None),
+    (page(text="we have a second call at 44 Sampleford Avenue"), [], None),
+    (page(text="44 Sampleford Avenue has been canceled"), [], None),
+])
+def test_page_call(p, others, want):
+    assert page_call(p, [call(1), *others]) == want
+
+
+def test_page_call_leaves_the_rest_alone():
+    assert page_call(page(), [call(1)], theirs=True) is None
+    assert page_call(page(), [call(1, county=False)]) is None              # a call only we know: asked
+    named = call(1, "9 MODELTON ST : @SPECIMEN COURT", names=("SPECIMEN COURT",))
+    assert page_call(page("12 Patternwood Avenue", text="at Specimen Court, building B"), [named]) == Join(1, "same")
+    cross = call(1, crosses="Modelton St and Specimen Pl")
+    assert page_call(page("7 Modelton Street"), [cross]) == Join(1, "near")
+    two = [call(1), call(2, disp=1700.0)]
+    assert page_call(page(), two) == Join(2, "same")                       # the one dispatched around the page
+    assert page_call(page(at=9000.0), two) is None
+
+
+def test_own_event():
+    old = call(1)
+    assert own_event(page(), old, call(2, disp=1850.0))
+    assert not own_event(page(), old, call(2, disp=4000.0))                # not around the page
+    assert not own_event(page(), old, call(2, "12 MODELTON ST", disp=1850.0))
+    assert not own_event(page(), call(1, disp=1790.0), call(2, disp=2200.0))   # the joined call fits it better
+
+
+# -- the whole path ------------------------------------------------------------------------------------------------------
+
+
+class Whole(Rig):
+    """A feed's report goes the whole way, as at the station: the dispatch mode's part too."""
+
+    def sink(self, kind, d):
+        self.sent.append((kind, d))
+        self.cad.source_event(d) if kind == "source_event" else self.cad.sources.apply(kind, d)
+
+
+def scene(tmp_path, mode="60control"):
+    rig = Whole(tmp_path)
+    rig.cad.auto.set_mode(mode, "test")
+    a = feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ="ALARM/COMM")
+    rig.at(30)
+    rig.page("p1", FIRST)
+    return rig, a
+
+
+LATER = "Port Chester Fire Department, {units}{where}, {what}. Time out 1500."
+
+
+def later(where="47 Sampleford Avenue", what="water condition", units="Ladder 31, "):
+    return LATER.format(where=where, what=what, units=units)
+
+
+def rigs(rig, iid):
+    return {r["name"] for r in rig.cad.store.q(
+        "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at "
+        "IS NULL", (iid,))}
+
+
+def lines(rig, iid):
+    return [e["text"] for e in rig.cad.store.q("SELECT text FROM events WHERE incident_id = ? ORDER BY id", (iid,))]
+
+
+@pytest.mark.parametrize("where", ["47 Sampleford Avenue", "4 Sampleford Avenue", "Sampleford Avenue"])
+def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    before = phone_title(rig, a).raised
+    got = rig.page("p2", later(where), fresh=True)
+    assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
+    alert = phone_title(rig, a)
+    assert alert.raised > before and alert.title.startswith("Update: Alarm") and alert.body == "47 Sampleford Ave"
+    assert "L31" in rigs(rig, a) and worse(rig, a)["label"] == "Update"
+    assert any(x.startswith("Updated ") for x in lines(rig, a))
+
+
+def test_a_worse_later_page_raises_the_type_and_says_upgrade(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.page("p2", later(what="structure fire"), fresh=True)
+    assert rig.cad.store.incident(a)["type"] == "STRU" and phone_title(rig, a).title.startswith("Upgrade: ")
+
+
+def test_pcfd_dispatching_asks_as_before(tmp_path):
+    rig, a = scene(tmp_path, mode="pcfd")
+    rig.at(1800)
+    rig.page("p2", later(), fresh=True)
+    assert len(calls(rig)) == 2
+
+
+@pytest.mark.parametrize("twice", [False, True])
+def test_the_countys_own_event_takes_the_page_and_its_rigs(tmp_path, twice):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    had = rigs(rig, a)
+    rig.page("p2", later(), fresh=True)
+    if twice:
+        rig.cad.from_monitor(rig.monitor.incidents[-1])
+    assert "L31" in rigs(rig, a)
+    rig.at(1900)
+    b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
+    assert b != a and sorted(i["id"] for i in calls(rig)) == [a, b]
+    assert "L31" in rigs(rig, b) and rigs(rig, a) == had and not worse(rig, a)
+    alert = phone_title(rig, b)
+    assert not alert.told_only and not alert.merged_into
+    assert any("has its own event" in x for x in lines(rig, a))
+    rig.cad.from_monitor(rig.monitor.incidents[-1])                     # read again: the new call's
+    assert sorted(i["id"] for i in calls(rig)) == [a, b] and "L31" not in rigs(rig, a) and not worse(rig, a)
+
+
+def test_the_countys_event_first_then_the_page_takes_that_one(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1780)
+    rig.at(2200)                                                        # past the older same-call window
+    got = rig.page("p2", later(), fresh=True)
+    assert got["id"] == b and "L31" in rigs(rig, b) and "L31" not in rigs(rig, a)
+
+
+def test_the_split_happens_after_a_restart(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.page("p2", later(), fresh=True)
+    again = Whole(tmp_path)
+    again.clock.t = rig.clock.t + 100
+    again.feed.events = rig.feed.events
+    b = feed_event(again, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
+    assert b != a and "L31" in rigs(again, b) and "L31" not in rigs(again, a)

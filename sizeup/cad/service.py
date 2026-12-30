@@ -384,6 +384,7 @@ class Cad:
         # Full department or specific units (#370, sizeup/cad/scope.py): from the page, then the feed
         self.scope = Scope(self)
         self.sources.on_page_moved = self.scope.move
+        self.sources.on_call_reported = self._split_joined
         self.sources.on_page_swept = self._page_swept       # ... and enriches it as a page that joined does
         # FG1 radio IDs nobody has named yet (#163): "Radio 1234 (MDC) on FG1: who is this?" on the console.
         self.newids = NewIds(self)
@@ -3327,8 +3328,12 @@ class Cad:
                       owed: list[tuple[str, str, float]]) -> None:
         """The page's card put on the call it is about: an upgrade sounds it again, with its scope and rigs; news only
         puts the page there. One call of sources._lock from the card's making: no alert for a new call."""
-        upgrade = how == upgrade_mod.UPGRADE
-        if upgrade:
+        later = how == "later"
+        upgrade = how == upgrade_mod.UPGRADE or later
+        before = self._open_rigs(into) if later else set()
+        if later:
+            self._page_again(into, inc, card)
+        elif upgrade:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
         self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
         self.sources.join_upgrade(card, into)
@@ -3344,6 +3349,49 @@ class Cad:
                     if x not in have:
                         self.store._event(db, into, "tones", x, "Paging", at=self.clock())
         self.sources.upgrade_applied(card, into)
+        if later:
+            page = self.sources.later_page(at, f["address_raw"] or f["address"],
+                                           {"words": inc.page_text, "units": inc.units})
+            self.sources.record_join(card, into, page, sorted(self._open_rigs(into) - before))
+
+    def _open_rigs(self, iid: int) -> set[int]:
+        return {r["unit_id"] for r in self.store.q(
+            "SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,))}
+
+    def _page_again(self, iid: int, inc, card: int) -> None:
+        """A page put on a call by its place (#1665): it always sounds, "Update", or "Upgrade" when it says more is
+        wanted."""
+        try:
+            page, text = str(inc.pages[-1]), str(inc.page_text[-1])
+            full = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
+            worse_mod.upgraded(self, iid, page, text, "", card, head="Upgrade" if full else "Update", always=True)
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: later page: {type(e).__name__}")
+
+    def _split_joined(self, iid: int) -> None:
+        """A county event that turns out to be the own event of a page put on another call (#1665): the page and the
+        rigs it brought move to it. It sounds as the new call it is."""
+        for r in self.sources.own_events(iid):
+            card, was = r["card_id"], r["into_id"]
+            held = {x["unit_id"]: x for x in self.store.q(
+                "SELECT a.unit_id, u.status, u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
+                "a.incident_id = ? AND a.cleared_at IS NULL", (was,))}
+            self.sources.split_join(card, was, iid)
+            d = json.loads(r["page"])
+            still = self._open_rigs(was)
+            for uid in json.loads(r["rigs"]):
+                if uid not in held or uid not in still:          # cleared since, by a person or the county
+                    continue
+                try:
+                    self.store.assign(iid, [uid], "Paging · auto", by="page")
+                    if held[uid]["status"] != self.lists.status_for("dispatched") \
+                            and not self.lists.placeholder(held[uid]["name"]):
+                        self.store.set_unit_status(uid, held[uid]["status"], "Paging · auto")
+                except CadError as e:
+                    self.log(f"CAD: page split: a rig stays ({type(e).__name__})")
+            self.auto.on_page(iid, d["units"], r["at"], named=True)
 
     def _from_monitor(self, inc, notes: list[str]) -> dict | None:
         """A monitor incident (60 Control page) for one of our departments -> a queued CAD event,
@@ -3460,7 +3508,7 @@ class Cad:
             owed = self._upgrades_owed(inc)
             with self.sources._lock:                      # (a card put on its call at once: never seen as a new call)
                 how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
-                if how in (upgrade_mod.UPGRADE, upgrade_mod.NEWS):
+                if how in (upgrade_mod.UPGRADE, upgrade_mod.NEWS, "later"):
                     card = self._create_from_page(data, late)
                     self.sources.created_by_page(str(inc.id), card, [])
                     self._join_upgrade(how, got, card, inc, f, lines, at, owed)
@@ -3497,7 +3545,7 @@ class Cad:
             with self.sources._lock:
                 how, got = self.sources.rematch_page(str(inc.id), old["id"], at, f["address_raw"] or heard,
                                                      list(inc.units or []), data)
-                if how in (upgrade_mod.UPGRADE, upgrade_mod.NEWS):
+                if how in (upgrade_mod.UPGRADE, upgrade_mod.NEWS, "later"):
                     self._join_upgrade(how, got, old["id"], inc, f, lines, at, owed)
                     return self.store.incident(got)
             if how == "attached":

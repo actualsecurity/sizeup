@@ -435,7 +435,10 @@ def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, a
                    "(?, ?, ?, ?, 1, ?, ?)", (iid, step, at, said, int(phone), at if phone else None))
     text = f"Now: {said}"
     if any(k.startswith(UPGRADE) for k in fresh):
-        text = f"Upgraded {_hm(at)}: {said.removeprefix('Upgrade: ')}"
+        word, _, rest = said.partition(": ")
+        if not rest:
+            word, _, rest = said.partition(", ")
+        text = f"{'Updated' if word == 'Update' else 'Upgraded'} {_hm(at)}" + (f": {rest}" if rest else "")
     store._event(db, iid, "auto" if by else "edit", text, operator, at=at)
     eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     if by and db.execute("SELECT 1 FROM sqlite_master WHERE name = 'auto_steps'").fetchone():
@@ -473,7 +476,8 @@ def upgrade_cards(store, ids: list[int]) -> set[int]:
         (json.dumps(list(ids)),))}
 
 
-def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None) -> None:
+def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None, head: str = "Upgrade",
+             always: bool = False) -> None:
     """A page says the open call grew ("upgrade of your last alarm"): it sounds again, saying so (the console, the
     phones: as a call that got worse), once per page. what: "full department response", the rigs named, or "". card:
     the page's own card being put on the call (its Undo takes the announcement back)."""
@@ -486,9 +490,10 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
         upgrade_seen(store, page_id, iid)
         return
     step = UPGRADE + str(page_id)
-    said = f"Upgrade: {what}" if what else "Upgrade"
     found = newly(store, inc, word_steps(text, inc["type"], inc["subtype"]), inc["type"], "radio")
-    if not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
+    head = "Upgrade" if found else head
+    said = f"{head}: {what}" if what else head
+    if not always and not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
                                "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
         upgrade_seen(store, page_id, iid)                  # the page sent out again, nothing worse in it
         return
@@ -507,7 +512,7 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
             db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES (?, ?, ?, ?)",
                        (card, iid, json.dumps([inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]),
                         json.dumps([after["type"], after["subtype"]])))
-        if just and not found:                             # one alert: the one standing says upgrade too
+        if just and not found and not always:                             # one alert: the one standing says upgrade too
             seen(db, iid, {**found, step: said}, now, src=card)
             db.execute("UPDATE incident_worse SET label = label || ', upgrade' WHERE incident_id = ? AND told = 1 AND "
                        "undone_at IS NULL AND phone_at >= ?", (iid, now - SAME_MOMENT_S))

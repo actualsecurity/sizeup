@@ -1,0 +1,140 @@
+"""60 Control dispatching (#1665): a page at the place of a call the county has open is that call's, whatever its type
+and however long it has run; the call sounds again. Should the county then show an event of its own for the page, the
+page moves there (own_event). Pure functions: what joins, and what moves. sizeup/cad/sources.py does it.
+
+    page_call   "same" place: the address (a house number doubled, or a digit short or over), the named place or
+                complex, or the street with no number and one call there
+                "near": the same street a few numbers away, or a cross street of the call; only when the page names
+                rigs already on it, or nothing else of ours is open
+    own_event   the county's later event at the page's place, dispatched around the page"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+AROUND_S = 10 * 60.0        # a county event dispatched this close to a page, either side, may be the page's own
+FEW_NUMBERS = 10            # house numbers this far apart on one street are close by
+
+# the page says it is another call ("transmit a second alarm" is the same one growing), or is no call to join
+_SEPARATE = re.compile(r"\b(?:(?:a )?(?:second|2nd|another|new|separate|different) (?:call|incident|run|job)\b|"
+                       r"additional alarm at\b)", re.I)
+_NEVER = re.compile(r"\b(?:cancel(?:l?ed|ling)?|disregard|stand(?:ing)? ?by|relocat\w+)\b", re.I)
+
+
+@dataclass(frozen=True)
+class Page:
+    said: str                             # its address as heard
+    at: float
+    text: str = ""                        # its words
+    units: frozenset = frozenset()        # the rigs it names
+
+
+@dataclass(frozen=True)
+class Open:
+    """A call that is open now."""
+    id: int
+    addresses: tuple[str, ...]            # every way its place is written
+    dispatched: float
+    county: bool                          # a CAD feed has it (else only we know it: asked, never joined)
+    units: frozenset = frozenset()        # rigs on it
+    crosses: str = ""                     # its cross streets as written
+    names: tuple[str, ...] = ()           # its named place or complex
+
+
+@dataclass(frozen=True)
+class Join:
+    id: int
+    tier: str                             # "same" | "near"
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).split())
+
+
+def _key(address: str):
+    from sizeup.cad.sources import place_key
+    return place_key(address)
+
+
+def same_place(page: Page, call: Open) -> bool:
+    """The page's place is the call's: its address (number doubled, or one digit off), or the call's named place."""
+    from sizeup.cad.fuzzy import misread
+    from sizeup.cad.sources import Sources, _towns_agree
+    from sizeup.cad.upgrade import fit
+    mine = _key(page.said)
+    for address in call.addresses:
+        if not address or not _towns_agree(page.said, address):
+            continue
+        if fit(page.said, address) == "same":
+            return True
+        theirs = _key(address)
+        if mine and theirs and mine[0] == theirs[0] == "addr" and Sources._like_street(mine[4], theirs[4]) \
+                and misread(mine[1], theirs[1]):
+            return True
+    words = f" {_plain(page.said)} {_plain(page.text)} "
+    return any(len(n) >= 6 and f" {n} " in words for n in map(_plain, call.names))
+
+
+def _street_only(page: Page, call: Open) -> bool:
+    from sizeup.cad.sources import Sources, _towns_agree
+    mine = _key(page.said)
+    if not mine or mine[0] != "addr" or mine[1] or not mine[3]:         # a street with its suffix, no number
+        return False
+    return any((k := _key(a)) and k[0] == "addr" and Sources._like_street(mine[4], k[4])
+               and _towns_agree(page.said, a) for a in call.addresses if a)
+
+
+def near_place(page: Page, call: Open) -> bool:
+    """A few numbers away on the same street, or on a cross street of the call."""
+    from sizeup.cad.sources import Sources, _towns_agree
+    from sizeup.dispatch import SUFFIX
+    mine = _key(page.said)
+    if not mine or mine[0] != "addr":
+        return False
+    for address in call.addresses:
+        k = _key(address)
+        if not k or k[0] != "addr" or not _towns_agree(page.said, address):
+            continue
+        a, b = re.sub(r"\D", "", mine[1] or ""), re.sub(r"\D", "", k[1] or "")
+        if a and b and abs(int(a) - int(b)) <= FEW_NUMBERS and Sources._like_street(mine[4], k[4]):
+            return True
+    for cross in re.split(r"\s+and\s+|\s*[/&]\s*", str(call.crosses or "").lower()):
+        words = frozenset(re.findall(r"[a-z0-9]+", re.sub(rf"\b(?:{SUFFIX})\b\.?", " ", cross)))
+        if words and Sources._like_street(mine[4], words):
+            return True
+    return False
+
+
+def never_joins(text: str) -> bool:
+    """The page says it is another call, or cancels or stands somebody by."""
+    return bool(_SEPARATE.search(text or "") or _NEVER.search(text or ""))
+
+
+def page_call(page: Page, calls: Sequence[Open], theirs: bool = False) -> Join | None:
+    """The open county call a page is part of. theirs: another town's or department's page. None: the older rules
+    (a card of its own, "Same call?")."""
+    if theirs or never_joins(page.text):
+        return None
+    county = [c for c in calls if c.county]
+    same = [c for c in county if same_place(page, c)]
+    if not same:
+        there = [c for c in county if _street_only(page, c)]
+        same = there if len(there) == 1 else []
+    if len(same) > 1:                                      # two there: the one dispatched around the page
+        same = [c for c in same if abs(page.at - c.dispatched) <= AROUND_S]
+        if len(same) != 1:
+            return None
+    if same:
+        return Join(same[0].id, "same")
+    near = [c for c in county if near_place(page, c) and (page.units & c.units or len(calls) == 1)]
+    return Join(near[0].id, "near") if len(near) == 1 else None
+
+
+def own_event(page: Page, joined: Open, event: Open) -> bool:
+    """A county event that came after the page joined a call: the page's own. At the page's place, dispatched around
+    the page, and closer to it than the joined call was."""
+    return (event.county and event.id != joined.id and abs(page.at - event.dispatched) <= AROUND_S
+            and abs(page.at - event.dispatched) < abs(page.at - joined.dispatched)
+            and not never_joins(page.text) and same_place(page, event))
