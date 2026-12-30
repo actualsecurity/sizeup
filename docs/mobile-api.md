@@ -3129,7 +3129,7 @@ that word, so that nobody standing in the firehouse drops off and comes on again
   was never put on that call: the 30 minutes alone.
 - **Back** is the in-quarters status (by radio, a person or the county) dated after the rig rolled to that call (en route or on scene; one only put on it was never out), or
   its chosen phone being at its station. "Available" or "in service" alone is not back, and neither is the status that
-  comes with the call's close (#453), the full department rule's or the app's own.
+  comes with the call's close (#453), the full department rule's, the app's own or the back-in-quarters timer's (an estimate).
 - **Corrected or undone:** a later status that puts the rig back on the call, or elsewhere without a new call, takes
   the return back and the person is on again, until the call's own 30 minutes.
 - **Not known today:** a county release that leaves a rig in quarters before the close reads as back though it may

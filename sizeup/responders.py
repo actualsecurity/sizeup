@@ -83,6 +83,9 @@ FOR_MAX_S = 7 * 86400.0             # how long ago a report may say a stay or an
 ARRIVE_S = 120.0                    # automatic duty (#1275): on this long after arriving at a firehouse
 SILENT_S = 6 * 3600.0             # a phone not heard this long: "Off duty" by another ends its "in the area" too
 LEAVE_S = 120.0                     # ... off this long after leaving
+# The operator of the hub's back-in-quarters timer (offcall.OP in sizeup/cad/offcall.py, #1674): an estimate, the rig may
+# still be out, so it never says a rig is back
+TIMER_OP = "Back in quarters · auto"
 AFTER_CALL_S = 1800.0               # ... after a department call, this long after its close: a crew driving back stays on
 HOLD_S = 4 * 3600.0                 # ... held while a department call is open, at most this long after leaving
 SAME_S = 120.0                      # two reports' times this close are one arrival (for_s is worked out per send)
@@ -270,7 +273,8 @@ class CadCalls:
         """When their rig for this call was back at its firehouse after going out on it; None: not known. rig: the unit
         their answer names, else "": the one their account is tied to. Back: the in-quarters status dated after it went
         out, as long as nothing has taken it back, or its phone's place (home_at). Not the status that comes with the
-        call's close (the rig is still on the road then: #453), nor the full department rule's or the app's own."""
+        call's close (the rig is still on the road then: #453), the full department rule's, the app's own or the
+        back-in-quarters timer's (TIMER_OP)."""
         if rig:
             unit = next((u for u in ours if str(u["id"]) == rig), None)
         else:
@@ -302,6 +306,8 @@ class CadCalls:
                 "EXISTS (SELECT 1 FROM full_rigs f JOIN assignments x ON x.id = f.assignment_id WHERE f.taken_at = h.at "
                 "AND x.unit_id = h.unit_id) ORDER BY id", (unit["id"], went)):
             if r["new_status"] == quarters:
+                if r["operator"] == TIMER_OP:
+                    continue
                 released = any(abs(r["at"] - c) <= QUARTERS_GRACE_S for c in closes)
                 if back is None and not released and not r["operator"].endswith(APP_OPS):
                     back = r["at"]

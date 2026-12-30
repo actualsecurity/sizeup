@@ -292,3 +292,66 @@ def test_a_release_made_by_a_close_is_no_return_after_a_reopening_either(hub):
     hub.status(hub.home)                                        # a real return, after the reopening
     hub.wait(10)
     assert hub.mine()["until"] == hub.clock() - 10 + 2 * MIN
+
+
+TIMER = "Back in quarters · auto"          # the hub's back-in-quarters timer (sizeup/cad/offcall.py, #1674)
+
+
+def timer(hub, rig="E60"):
+    hub.cad.unit_status(uid(hub.cad, rig), {"status": hub.home, "operator": TIMER})
+
+
+def test_the_timer_alone_is_not_the_rig_back(hub):
+    iid, left = gone(hub)
+    closed = hub.close(iid)
+    hub.wait(5 * MIN)
+    timer(hub)
+    hub.wait(5 * MIN)
+    assert hub.mine()["on"] and hub.mine()["until"] == closed + 30 * MIN
+
+
+@pytest.mark.parametrize("by", ["Radio · auto", "60 Control"])
+@pytest.mark.parametrize("timer_first", [True, False])
+def test_a_real_in_quarters_beside_the_timer_gives_its_own_time(hub, by, timer_first):
+    iid, left = gone(hub)
+    if timer_first:
+        timer(hub)
+        hub.wait(20)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.home, "operator": by})
+    back = hub.clock()
+    hub.wait(20)
+    if not timer_first:
+        timer(hub)
+        hub.wait(20)
+    assert hub.mine()["until"] == back + 2 * MIN
+
+
+def test_the_rigs_device_home_counts_beside_a_timer_row(hub):
+    iid, left = gone(hub)
+    closed = hub.close(iid)
+    home = closed + MIN
+    hub.cad.rigs.home_at = lambda unit, cleared: home
+    hub.wait(2 * MIN)
+    timer(hub)
+    hub.wait(10)
+    assert hub.mine()["until"] == home + 2 * MIN
+
+
+@pytest.mark.parametrize("off_first", [True, False])
+def test_a_rig_that_never_went_is_not_back_when_released_to_quarters(hub, off_first):
+    """The release itself can set At quarters, under the closer's name (#1674)."""
+    arrived(hub)
+    hub.wait(H)
+    iid = call(hub.cad, "E60")["id"]
+    hub.wait(30)
+    hub.picks(iid)
+    hub.at("", inside=False)
+    hub.wait(10 * MIN)
+    if off_first:
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.home, "operator": "x"})
+        hub.wait(10 * MIN)
+    closed = hub.close(iid)
+    if not off_first:
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.home, "operator": "x"})
+    hub.wait(10 * MIN)
+    assert hub.mine()["on"] and hub.mine()["until"] == closed + 30 * MIN
