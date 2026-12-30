@@ -6709,6 +6709,20 @@ class App:
         log(f"talkgroup group {group} ({n}): record={record} main={main}")
         return None
 
+    def _still_here(self, sd: str) -> bool:
+        """(#1633) A dongle missing from librtlsdr's list, which asks each one for its serial over USB and leaves out one
+        that can't answer just then (the PC busy for some seconds): not gone while the kernel has it (/sys: what it read
+        when the dongle was plugged in; a dongle pulled out leaves it at once) and its job, if any, runs. False without
+        /sys (not Linux). For the status and its alert only: nothing is opened or moved by it."""
+        if sd not in usbreset.ports():
+            return False
+        job = self.assign.get(sd, OFF_MODE)
+        if job == OFF_MODE:
+            return True
+        r = self.recorder if job == P25_MODE else self._sys_jobs[job][0].recorder if job in self._sys_jobs \
+            else self._receiver(job)
+        return r is not None and self._program_on(job) == sd and r.status().get("state") == "ok"
+
     def sdr(self) -> dict | None:
         if not self.shared:
             return None
@@ -6723,7 +6737,7 @@ class App:
                 "switching": self.switching, "adsb": self.adsb_row(plugged),
                 "duplicates": usb["duplicates"],          # two dongles, one serial (#242): Settings > Radios shows the fix
                 "sdrs": [{"serial": sd, "name": self.sdr_name(sd), "product": plugged.get(sd, ""),
-                          "mode": self.assign.get(sd, OFF_MODE), "present": sd in plugged,
+                          "mode": self.assign.get(sd, OFF_MODE), "present": sd in plugged or self._still_here(sd),
                           "ambiguous": self._ambiguity(sd, devs),   # "" or why nothing of ours opens it now
                           "set_by": self.set_by.get(sd),       # "person", "auto" or None (a default / unknown)
                           "lent": self.reception.lent_row(sd),  # (#410) lent to a reception test: {paused, owed}

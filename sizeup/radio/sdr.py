@@ -20,15 +20,11 @@ import time
 from pathlib import Path
 
 CACHE_S = 3.0
-# (#1633) a dongle still counted whose serial can't be read just then (the PC busy for some seconds) is still plugged in:
-AGAIN_S = (0.05, 0.1)       # ... read again after these waits
-KEEP_S = 30.0               # ... then listed as it was for this long after its serial was last read
 
 _lock = threading.Lock()
 _lib: ctypes.CDLL | None = None
 _lib_tried = False
 _cache: tuple[float, list[tuple[int, str, str]]] = (0.0, [])
-_read: dict[str, tuple[str, float]] = {}     # serial -> (product, when it was last read)
 
 
 def _load(rtl_fm: str = "") -> ctypes.CDLL | None:
@@ -49,62 +45,24 @@ def _load(rtl_fm: str = "") -> ctypes.CDLL | None:
     return None
 
 
-def _strings(lib, i: int) -> tuple[str, str] | None:
-    """(product, serial) of the dongle at this index; None: they can't be read now."""
-    m, p, s = (ctypes.create_string_buffer(256) for _ in range(3))
-    if lib.rtlsdr_get_device_usb_strings(i, m, p, s) != 0:
-        return None
-    return p.value.decode(errors="replace"), s.value.decode(errors="replace")
-
-
-def _listed(lib) -> tuple[list[tuple[int, str, str]], list[int]]:
-    """(the dongles read now, the indexes that are there but couldn't be read). The count needs no serial, so a dongle
-    pulled out lowers it and is never among the second."""
-    got = {i: _strings(lib, i) for i in range(int(lib.rtlsdr_get_device_count()))}
-    for wait in AGAIN_S:
-        failed = [i for i, x in got.items() if x is None]
-        if not failed or _read.keys() <= {x[1] for x in got.values() if x is not None}:
-            break                       # (none we knew is missing: one that can never be read isn't waited for)
-        time.sleep(wait)
-        got.update({i: _strings(lib, i) for i in failed})
-    return [(i, *x) for i, x in got.items() if x is not None], [i for i, x in got.items() if x is None]
-
-
-def _kept(out: list[tuple[int, str, str]], failed: list[int]) -> list[tuple[int, str, str]]:
-    """The dongles known a moment ago that must be the unread ones, as they were. None when more of them are missing than
-    are unread (one was pulled out as well: which one can't be told)."""
-    now, here = time.monotonic(), {s for _i, _p, s in out}
-    for s in [s for s, (_p, at) in _read.items() if s not in here and now - at > KEEP_S]:
-        del _read[s]                    # unread for too long: gone
-    missing = [s for s in _read if s not in here]
-    if len(missing) > len(failed):
-        if not failed:
-            for s in missing:           # pulled out
-                del _read[s]
-        missing = []
-    _read.update({s: (p, now) for _i, p, s in out})
-    return [(i, _read[s][0], s) for i, s in zip(failed, missing, strict=False)]
-
-
 def devices(rtl_fm: str = "", fresh: bool = False) -> list[tuple[int, str, str]]:
-    """[(index, product, serial)] of the dongles plugged in now (cached a few seconds). fresh: asked now, and only what
-    could be read (what opens a dongle by its index never goes by a remembered one); else one whose serial can't be read
-    for a moment is still in it (#1633)."""
+    """[(index, product, serial)] of the dongles plugged in now (cached a few seconds)."""
     global _cache
     with _lock:
         if not fresh and time.monotonic() - _cache[0] < CACHE_S:
             return list(_cache[1])
         lib = _load(rtl_fm)
         out: list[tuple[int, str, str]] = []
-        kept: list[tuple[int, str, str]] = []
         if lib is not None:
             try:
-                out, failed = _listed(lib)
-                kept = _kept(out, failed)
+                for i in range(int(lib.rtlsdr_get_device_count())):
+                    m, p, s = (ctypes.create_string_buffer(256) for _ in range(3))
+                    if lib.rtlsdr_get_device_usb_strings(i, m, p, s) == 0:
+                        out.append((i, p.value.decode(errors="replace"), s.value.decode(errors="replace")))
             except Exception:
                 out = []
-        _cache = (time.monotonic(), sorted(out + kept))
-        return list(out) if fresh else list(_cache[1])
+        _cache = (time.monotonic(), out)
+        return list(out)
 
 
 def resolve(serial: str, rtl_fm: str = "") -> int | None:
