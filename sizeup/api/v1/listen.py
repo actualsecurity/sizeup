@@ -21,13 +21,14 @@ import time
 from sizeup import sourcekeys
 from sizeup.cloud import liveaudio
 
-from . import audio, holdstats, listenclips, missed, paging, talkers
+from . import audio, holdstats, listenclips, listenpage, missed, paging, talkers
 from .errors import error
 from .paging import BadRequest
 
 LEASE_S, KEEP_EVERY_S = liveaudio.PHONE_LEASE_S, 4.0
 PER_DEVICE, PER_PERSON, TOTAL = 1, 2, 60       # apart from the consoles' listeners (liveaudio.MAX_LISTENERS)
 MAX_S = 4 * 3600.0
+PAGES_SAID_S = 60.0                            # a page line that can't be made: logged at most this often
 TREE_S = 2.0                                   # the channel tree (names, ours), built this often for every listen together
 PIECE_BYTES = 64 * 1024                        # the most written at once: a backlog goes in pieces, each with its own time
 QUIET_LINE_S = 5.0                             # an empty line when there is nothing to say
@@ -77,6 +78,7 @@ class Listen:
         self.sent: listenclips.Sent | None = None   # ... and, asked for recordings, what it has had
         self.named: dict[str, tuple] = {}      # sid -> (the talker's time, the unit) last said of it
         self.weighed: dict[str, tuple] = {}    # sid -> what its talker was last picked from: not again until it changes
+        self.pages = listenpage.Pages()        # what it has been told of the pages going out
         self.holds = missed.Holds()            # ... and, asked for recordings, what was said to be coming (#1509)
         self.opened = 0.0                      # when (the hub's clock): nothing keyed before it is held for
 
@@ -98,6 +100,7 @@ class Listens:
         self.linger_s = holdstats.SETTLE_S + 1.0    # ... written this long after the last listen left (no sweep then)
         self._linger: threading.Timer | None = None
         self._log = lambda m: None
+        self.pages_failed = -1e9               # when a page line that couldn't be made was last logged
 
     def sweep(self, relay, log=lambda m: None) -> None:
         """The relay's housekeeping (streams that went quiet end), at most once a second for all the listens together."""
@@ -422,6 +425,7 @@ class Body:
                         self.seen.add((kind, ident))
                         out.append((None, _line({"type": "alert", "kind": kind, "id": ident, "at": at})))
             first = False
+            out += self._pages()
             rows = None                        # (#1394) read before the streams are followed: a row's stream is older
             new = listen.sent is not None and (look or fresh.news != seen)      # a row just written, or one awaited
             look = False
@@ -462,6 +466,23 @@ class Body:
             elif mono() - wrote >= QUIET_LINE_S:
                 wrote = mono()
                 yield b"\n"
+
+    def _pages(self) -> list:
+        """The `page` lines due now (listenpage.py): from the hub's memory, so asked on every turn of the loop. They
+        are words on a screen: whatever goes wrong making them, the sound goes on."""
+        try:
+            state, told = getattr(self.cad, "paging", None), self.listen.pages
+            pages = state() if state is not None else []
+            if not pages and not told.told:
+                return []
+            mine = self.listen.channels
+            channels = {c: mine[c] for c in told.channels(pages) if c in mine and self._recorded(c)}
+            return [(channel, _line(line)) for channel, line in told.due(pages, channels)]
+        except Exception as e:  # noqa: BLE001
+            if self.listens.mono() - self.listens.pages_failed >= PAGES_SAID_S:
+                self.listens.pages_failed = self.listens.mono()
+                self.reads.log(f"api v1: listen page not said: {type(e).__name__}")
+            return []
 
     def _follow(self, relay, channels: dict, marks: dict, told: set) -> list:
         """(relay.cond held) The streams' news for this listen, noted as air time it now has (#1394)."""

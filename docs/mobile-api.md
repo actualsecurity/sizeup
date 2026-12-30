@@ -1266,6 +1266,17 @@ one only once the stream has sent 2 s of sound past them. Analog: the newest to 
 matching can't give stays as the last one said, also when a second radio nothing names speaks in the same stream. The
 hub keeps who has talked for 2 minutes, in memory, from what the station already posts.
 
+#### Who is being paged
+
+While a page goes out on a picked paging channel, a `page` line `{type, id, channel, departments: [{name, ours}], ours,
+ended}` says which departments' tones have been heard so far: the facts of the console's live strip, in its words. Sent
+when the first is heard, when one is added or corrected, and at the page's end; a listen opened in the middle of a page
+is told at once. `name` is the department as the console shows it (`(heard)` dropped, `(est.)` kept, several places as
+`+N`, a pair under two names as `A / B`); a pair nobody knows is `unknown` and its tones. Each name once, in the order
+heard. A channel whose Record is turned off, or that leaves the listen, gets a last line with `ended` and no
+departments. It is read from what the station already posts, in memory, on the listen's own turn: no new wait, no
+database read. It is for the screen only: no alert or push comes from it.
+
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
 Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
@@ -3415,8 +3426,11 @@ full department rule too), and also while it is **unmanned**: its members on dut
 and this is where who is there for it shows. It never changes the status. From Responding on it shows its status only,
 as in every other status and out of service. A rig somebody is in (`in_rig`, or "Responding with the rig", #1401) has
 left with them, whatever its status says yet. A **returning** one has none until it is back: in a free status other
-than the in-quarters one, cleared off a call less than an hour before (as long as
-[6.1](#61-rig-location-from-a-phone-1285) follows a way back), one dispatched again meanwhile included.
+than the in-quarters one, cleared less than an hour before (as long as
+[6.1](#61-rig-location-from-a-phone-1285) follows a way back) off a call it went on (an en route or on location time, or
+staging, out at or cancelled en route; the app's own word stamps none), one dispatched again meanwhile included. It is
+back sooner once it has been in quarters since that clear: not by the status that comes with the clear or the call's
+close, by the app's own word, or one that a later status puts it out again from.
 
 **The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired

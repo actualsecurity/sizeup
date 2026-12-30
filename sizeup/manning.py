@@ -15,7 +15,7 @@ from sizeup import responders as R
 from sizeup.cad import driverlists, profiles
 from sizeup.cad import rigs as rig
 from sizeup.cad.fulldept import UNMANNED
-from sizeup.cad.store import app_only
+from sizeup.cad.quarters import back_in_quarters
 from sizeup.fence import FencedWrite
 
 WORK_EVERY_S = 1.0           # worked out at once on a change, then at most this often
@@ -25,6 +25,8 @@ AREA_RETRY_S = 10.0          # the area couldn't be read: the rest is worked out
 # "Not in the rig", by whoever said it: ours, written by not_in() alone
 NOT_IN = ("CREATE TABLE IF NOT EXISTS responder_not_in (person TEXT NOT NULL, unit TEXT NOT NULL, at REAL NOT NULL, "
           "PRIMARY KEY (person, unit))")
+# Statuses of a rig that has gone which stamp no time: staging, out at, cancelled en route
+WENT_TOO = ("ST", "OA", "CE")
 
 
 def _qualified(p: dict, code: str) -> bool:
@@ -261,6 +263,32 @@ class Manning:
                 db.executemany("DELETE FROM responder_not_in WHERE person = ? AND unit = ?", lifted)
         return out
 
+    # -- the way back -----------------------------------------------------------------------------------------------
+
+    def _way_back(self, now: float) -> tuple[dict[int, dict], set]:
+        """(unit id -> the clear it is on its way back from; the units with a clear in the hour that are on none). Only
+        a rig something says went is on its way, and it is back once in quarters (cad/quarters.py)."""
+        lists, since = self.store.lists, now - rig.RETURN_MAX_S
+        rows = self.store.manning_clears(since, [s for s in WENT_TOO if s in lists.status_ids], rig.TAKEN_BACK_S)
+        history: dict[int, list] = {}
+        if any(r["went"] for r in rows):
+            for h in self.store.manning_history(since):
+                history.setdefault(h["unit_id"], []).append(h)
+        quarters = self.cad.eta.quarters_status
+        out: dict[int, dict] = {}
+        for row in rows:
+            uid = row["unit_id"]
+            before = out.get(uid)
+            if before is not None and before["housed"] is not None and before["housed"] <= row["assigned_at"]:
+                del out[uid]
+                before = None
+            if row["went"] or before is not None:        # (dispatched again before it was back: from this one now)
+                row["housed"] = back_in_quarters(history.get(uid, []), row["incident_id"], row["cleared_at"],
+                                                 row["closed_at"], quarters, lists)
+                out[uid] = row
+        out = {uid: row for uid, row in out.items() if row["housed"] is None}
+        return out, {row["unit_id"] for row in rows} - set(out)
+
     # -- the area ---------------------------------------------------------------------------------------------------
 
     def _area_state(self, now: float, ends: list) -> dict | None:
@@ -357,20 +385,15 @@ class Manning:
         ours = driverlists.ours(all_, lists.unit_kinds)
         cars = [u for u in all_ if u["kind"] == "chief" and u["board"] != "" and u["response"] == "fire"
                 and not u["placeholder"] and u["name"] in tied]
-        back = self.store.last_clears(now - rig.RETURN_MAX_S)
-        # (one only the app put on, taken off again soon with no time of its own, never left: "Not in the rig" after
-        # "Responding with the rig")
-        for r in self.store.q(f"SELECT a.unit_id, a.cleared_at FROM assignments a WHERE a.cleared_at >= ? AND "
-                              f"{app_only('a')} AND a.enroute_at IS NULL AND a.onscene_at IS NULL AND "
-                              "a.cleared_at - a.assigned_at <= ?", (now - rig.RETURN_MAX_S, rig.TAKEN_BACK_S)):
-            if r["unit_id"] in back and back[r["unit_id"]]["cleared_at"] == r["cleared_at"]:
-                del back[r["unit_id"]]
+        back, home = self._way_back(now)
         quarters = self.cad.eta.quarters_status
         out = []
         self._cleared = []
         for u in [*ours, *cars]:
             role = lists.role(u["status"])
             oos = role == "oos" and u["status"] != UNMANNED
+            if u["id"] in home:                          # (whatever was seen of it before)
+                self._away.pop(u["id"], None)
             returning = role == "free" and u["status"] != quarters and not u["incident_ids"] and u["id"] in back
             if returning:
                 self._away[u["id"]] = back[u["id"]]["cleared_at"] + rig.RETURN_MAX_S
