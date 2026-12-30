@@ -486,3 +486,65 @@ def test_a_transcript_that_loops_is_read_in_bounded_time(loop):
     P.find("Engine 60 returning " + loop * 200 + "x")
     P.cleared("Engine 60 " + loop * 200 + "x")
     assert time.process_time() - t < 1.5
+
+
+# -- a unit's number in words (#1654) -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,intent,units", [
+    ("Tower ladder two on location", "onscene", ["TL2"]),
+    ("Two three nine four is responding", "enroute", ["2394"]),
+    ("Twenty-three ninety-four responding", "enroute", ["2394"]),
+    ("Two, three, nine, two responding", "enroute", ["2392"]),
+    ("Engine fourteen on scene", "onscene", ["E14"]),
+    ("Engine sixty-four back in service", "free", ["E64"]),
+    ("Engine six, three en route", "enroute", ["E63"]),
+    ("Rescue forty returning", "free", ["R40"]),
+    ("sixty control, Engine six one on location", "onscene", ["E61"]),
+    ("Sixty, twenty-three ninety-one responding", "enroute", ["2391"]),
+    ("Engine sixty-two and Engine sixty-four on location", "onscene", ["E62", "E64"]),
+])
+def test_phrases_with_the_number_in_words(text, intent, units):
+    assert said(text) == [(intent, units, "unit")]
+    f = P.find(text)[0]
+    assert f.said in text and f.phrase in text.lower() and text[f.at:].lower().startswith(f.phrase)
+
+
+@pytest.mark.parametrize("text,number", [
+    ("Six four on location", "64"), ("Sixty-four on scene", "64"), ("ten four, six four on location", "64"),
+    ("Two three nine zero on location", "2390"),
+])
+def test_a_bare_number_in_words_is_the_talkers_own_or_nothing(text, number):
+    f = P.find(text)[-1]
+    assert (f.lead, f.number, f.units) == ("number", number, [])
+
+
+@pytest.mark.parametrize("text", [
+    "two responding", "Sixty on location", "two oh five South Street", "sixty four King Street",
+    "at sixteen twelve", "at twenty three ninety one", "box two three nine one", "route six four",
+    "Engine two, two people", "Engine six, two patients", "six four people", "twelve minutes",
+    "Tower ladder two hundred feet", "Engine sixty 4", "Engine six more", "a lot of two", "ten four", "ten fourteen",
+    "Engine one ninety one", "Engine sixty four hundred",
+])
+def test_number_words_that_are_no_unit(text):
+    assert P.in_digits(text)[0] == text and P.named(text) == []
+
+
+def test_a_count_after_a_comma_is_not_part_of_the_number():
+    assert [c for _, _, c in P.named("Ladder thirty, one more, Engine sixty-four, two patients")] == ["L30", "E64"]
+
+
+def test_number_words_keep_their_places_in_the_text():
+    text = "Ladder thirty, one patient. Engine six four, Ladder thirty-one on location."
+    assert [(text[a:b], c) for a, b, c in P.named(text)] == [
+        ("Ladder thirty", "L30"), ("Engine six four", "E64"), ("Ladder thirty-one", "L31")]
+    f = P.find(text)[-1]
+    assert (f.units, f.addressee, f.said) == (["L31"], ["E64"], "Ladder thirty-one on location.")
+
+
+def test_releases_and_repairs_read_numbers_in_words():
+    assert [f.units for f in P.cleared("Rescue forty. You can go back in service.")] == [["R40"]]
+    assert [f.said for f in P.cleared("Engine six four, you can go back in service.")] == [
+        "Engine six four, you can go back in service"]
+    fixed, fixes = P.repair("Engine six one on vacation.")
+    assert fixed == "Engine six one on location." and fixes[0]["at"] == P.find(fixed)[0].at
