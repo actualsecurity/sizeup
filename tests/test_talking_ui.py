@@ -54,7 +54,7 @@ def test_asked_on_two_calls_one_tap(browser, site):  # noqa: F811
     rows = [pg.locator(f"li.qi[data-key='{i}'] .auto-close", has_text="E61 responding?") for i in (a, b)]
     for row in rows:
         row.wait_for()
-    pg.click(f"li.qi[data-key='{b}']")
+    pg.click(f"li.qi[data-key='{b}']", position={"x": 20, "y": 12})   # (its middle holds the answer button)
     pg.locator("#d-release", has_text="E61 responding?").wait_for()
     shot(pg, "talking-1-ask")
     rows[1].get_by_role("button", name="E61 responding to this call").click()
