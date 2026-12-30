@@ -55,8 +55,8 @@ ROOM = 4 * 1024**3                                           # less than this fr
 ADAPTER_DIR = re.compile(r"[0-9a-f]{40}-[a-z0-9_.]{1,20}")
 NO_NETWORK = "no network with it"
 REACH_S, REACH_BOOT_S = 120.0, 600.0                         # how long the storage may not be reachable after a switch, a restart
+NET_TRIES, NET_WAIT_S = 3, 3600.0                            # an outage looks the same: such a build gets this many tries, this far apart
 CUTS = 3                                                     # a switch cut off this often (a power cut each time?): enough
-OPT_ADAPTER = Path("/opt/sizeup/adapter-for")                # an adapter for each build here, if this station has it
 KEEP_SYSTEMS = 3
 NO_PLACE = "this build doesn't say where updates come from"
 STARTS_WITH = ("kernel", "initrd", "kernel-modules", "kernel-params")          # another one: only a restart uses it
@@ -114,13 +114,18 @@ class NixUpdater(base.Updater):
         except ValueError:
             raise base.StepError("this build's key for updates can't be read") from None
         with tempfile.TemporaryDirectory(prefix="sizeup-note.") as d:
-            for name, content in (("key", PUBLIC + public), ("data", data), ("sig", sig)):
+            for name, content in (("key", PUBLIC + public), ("data", data)):
                 (Path(d) / name).write_bytes(content)
-            try:
-                self.command(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", f"{d}/key",
-                              "-in", f"{d}/data", "-sigfile", f"{d}/sig"], timeout=60)
-            except base.StepError:
-                raise base.StepError("the storage's note isn't signed with our key") from None
+            # (64 bytes each: while the key changes there are two, the old key's and the new one's)
+            for one in [sig[i:i + 64] for i in range(0, min(len(sig), 256), 64)]:
+                (Path(d) / "sig").write_bytes(one)
+                try:
+                    self.command(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", f"{d}/key",
+                                  "-in", f"{d}/data", "-sigfile", f"{d}/sig"], timeout=60)
+                    return
+                except base.StepError:
+                    pass
+        raise base.StepError("the storage's note isn't signed with our key")
 
     # -- systems instead of releases: a system's name is its directory in the store -----------------------------
 
@@ -211,9 +216,10 @@ class NixUpdater(base.Updater):
 
     def without_adapter(self, st: dict, sha: str, why: str) -> str:
         """sizeup doesn't come up on build sha: once more without its adapter, before the build is blamed."""
-        have = self.release_adapter("")
+        have, link = self.release_adapter(""), self.adapter_link(self.release_of(""))
         if have is None:
             return why
+        old = Path(os.path.realpath(link))
         self.note(f"auto-update: {base.short(sha)} didn't come up: trying it without the adapter")
         try:
             self.point_adapter(None)
@@ -222,6 +228,11 @@ class NixUpdater(base.Updater):
             still = str(e)[:300]
         if not still:
             self.adapter_failed(st, str(have["commit"]), why, sha)
+            return ""
+        try:                                                 # not its fault. (the system before this may have the same sizeup)
+            self.point_adapter(old)
+        except (base.StepError, OSError) as e:
+            self.note(f"auto-update: the adapter isn't back: {e}")
         return still
 
     def tidy_adapters(self) -> None:
@@ -356,6 +367,9 @@ class NixUpdater(base.Updater):
         if why:
             self.adapter_back(st, build, tag, why)
             return 1
+        if to is None:                                       # taken off this station: going back to a system doesn't bring it back
+            for p in (self.p.opt / "adapter-for").glob("*"):
+                p.unlink(missing_ok=True)
         self.tidy_adapters()
         self.result(f"{tag}: ok in {self.clock() - t0:.0f} s; went: {how['why']}")
         self.save(st, state="current", current=build, last=dict(last, result="ok", why=""), adapter_switch=None)
@@ -366,6 +380,11 @@ class NixUpdater(base.Updater):
         answer with that one either, something else is wrong, and more restarts (each a log-on) don't help."""
         sw = st.get("adapter_switch") if isinstance(st.get("adapter_switch"), dict) else {}
         old = self.adapters / str(sw["old"]) if ADAPTER_DIR.fullmatch(str(sw.get("old") or "")) else None
+        try:
+            self.link_adapter(self.release_of(""), old)
+        except OSError as e:                                 # (a full disk: nothing changed yet; the next run tries this again)
+            self.note(f"auto-update: {tag}: {why}; the one before can't be put back yet: {e}")
+            return
         try:
             self.point_adapter(old)
             back = self.healthy(build)
@@ -449,11 +468,16 @@ class NixUpdater(base.Updater):
             url, key = str(d["url"]).rstrip("/"), str(d["key"])
             if (url, key) == (self.url, self.key):
                 return
-            data = self.fetch(f"{url}/builds/{sha}.json")
-            self.signed(data, self.fetch(f"{url}/builds/{sha}.json.sig"), key)
+            if not url.startswith("https://"):
+                raise ValueError("no place")
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise base.StepError(f"it would never find updates again ({type(e).__name__}: {e})"[:300], base.PREFLIGHT_EXIT) from None
+        data, sig = self.fetch(f"{url}/builds/{sha}.json"), self.fetch(f"{url}/builds/{sha}.json.sig")  # (not there now: tried again)
+        try:
+            self.signed(data, sig, key)
             if json.loads(data)["build"] != sha:
                 raise ValueError("another build")
-        except (base.StepError, OSError, ValueError, KeyError, TypeError) as e:
+        except (base.StepError, ValueError, KeyError, TypeError) as e:
             raise base.StepError(f"it would never find updates again ({type(e).__name__}: {e})"[:300], base.PREFLIGHT_EXIT) from None
 
     def reaches(self, sha: str, wait: float) -> bool:
@@ -540,6 +564,9 @@ class NixUpdater(base.Updater):
         """Back to system NAME; "" when it answers. sha is on record as failed BEFORE the switch: it may restart the PC, and
         what runs then must not try sha again."""
         self._failed(st, sha, why)
+        if why == NO_NETWORK:
+            seen = st.get("no_network") if isinstance(st.get("no_network"), dict) else {}
+            st["no_network"] = {sha: int(seen.get(sha) or 0) + 1}
         last = st["last"] if isinstance(st.get("last"), dict) else {}
         try:
             self.save(st, state="failed", hold=None, last=dict(last, result="rolled back", why=why))
@@ -550,6 +577,15 @@ class NixUpdater(base.Updater):
             return self._switch_back(name, leaving)
         finally:
             self._bad = False
+
+    def another_try(self, st: dict) -> None:
+        """A build that was left because the network was gone: that may have been an outage. Tried again, NET_TRIES in all."""
+        seen = st.get("no_network") if isinstance(st.get("no_network"), dict) else {}
+        for sha, n in seen.items():
+            f = (st.get("failed") or {}).get(sha) or {}
+            if f.get("why") == NO_NETWORK and n < NET_TRIES and not 0 <= self.clock() - float(f.get("at") or 0) < NET_WAIT_S:
+                st["failed"].pop(sha)
+                self.save(st)
 
     def _interrupted(self, st: dict) -> None:
         """The run before this one was cut off while it updated: by the restart of the PC it asked for, or a power cut."""
@@ -631,6 +667,7 @@ class NixUpdater(base.Updater):
                 self.save(st, state="paused", paused=NO_PLACE, current=self.current()[1])
                 self.note(f"auto-update: off: {NO_PLACE}")
             return self.adapter_check(st, *self.current())   # (it has its own repo)
+        self.another_try(st)
         return super()._run()
 
     def update(self, st: dict, name: str, build: str, want: str, adapter=None) -> int:
@@ -693,12 +730,10 @@ class NixUpdater(base.Updater):
             self.prune()
             return 0
         back = self._back(st, want, why, name, target)
-        again = why == NO_NETWORK and not back and not self.reaches(want, 0.0)       # (nor with the old one: not its fault)
-        if again:
-            st["failed"].pop(want, None)
+        again = why == NO_NETWORK and st["no_network"][want] < NET_TRIES
         self.result(f"{tag}: FAILED ({why}): back on {base.short(build)}: {'ok' if not back else 'FAILED TOO: ' + back}; "
-                    + ("no network now either: trying again" if again else f"not trying {base.short(want)} again until the hub moves on"))
-        self.save(st, state="behind" if again else "failed", current=self.current()[1] or build,
+                    + (f"trying it again in {NET_WAIT_S / 60:.0f} min" if again else f"not trying {base.short(want)} again until the hub moves on"))
+        self.save(st, state="failed", current=self.current()[1] or build,
                   last=dict(last, result="rolled back" if not back else "rollback failed",
                             why=why + ("" if not back else f"; going back: {back}"), seconds=round(self.clock() - t0)))
         return 1
@@ -716,9 +751,11 @@ Type OFF to go on: """
 
 
 def main(argv: list[str], ask=input) -> int:
-    if argv[:2] == ["adapter", "setup"] and not (any(OPT_ADAPTER.glob("*")) or ask(ONE_READER).strip() == "OFF"):
-        print("Nothing changed.")
-        return 2
+    if argv[:2] == ["adapter", "setup"]:
+        mine = NixUpdater().adapter()                        # (set up here already, and not removed since: no question)
+        if (not mine or mine["why"]) and ask(ONE_READER).strip() != "OFF":
+            print("Nothing changed.")
+            return 2
     base.Updater = NixUpdater                                # (its command line: run, now, status, doctor, on, off, rollback, adapter)
     return base.main(argv)
 

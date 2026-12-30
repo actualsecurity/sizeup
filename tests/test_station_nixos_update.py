@@ -302,7 +302,7 @@ def test_a_build_with_which_the_network_is_gone_goes_back(pc):
     assert B in pc.load()["failed"] and "network" in pc.load()["last"]["why"]
 
 
-def test_a_network_that_is_gone_anyway_is_not_the_builds_fault(pc):
+def test_an_outage_during_the_switch_costs_an_hour_not_the_build(pc, update):
     pc.system(B, n=2)
     pc.wants(B)
     activate = pc.activate
@@ -312,9 +312,40 @@ def test_a_network_that_is_gone_anyway_is_not_the_builds_fault(pc):
         activate(*a, **k)
 
     pc.activate = cable_out
-    assert pc.run() == 1 and pc.current()[1] == A and not pc.load().get("failed")
+    assert pc.run() == 1 and pc.current()[1] == A
     pc.offline, pc.activate = set(), activate
+    pc.t += 900
+    assert pc.run() == 0 and pc.current()[1] == A                             # (not at once: no loop)
+    pc.t += update.NET_WAIT_S
     assert pc.run() == 0 and pc.current()[1] == B
+
+
+def test_a_build_that_breaks_the_network_is_given_up(pc, update):
+    pc.system(B, n=2)
+    pc.offline = {B}
+    pc.wants(B)
+    for _ in range(40):
+        pc.run()
+        pc.t += 900
+    assert len(pc.did("switch")) == 2 * update.NET_TRIES                      # there and back
+    assert pc.current()[1] == A and B in pc.load()["failed"]
+
+
+def test_an_outage_after_a_restart_of_the_pc_is_no_ban(pc, update):
+    name = pc.system(B, kernel="2", n=2)
+    pc.wants(B)
+    with pytest.raises(Restarted):
+        pc.run()
+    pc.boots(name)
+    pc.offline = {A, B}
+    with pytest.raises(Restarted):                                           # back, with another restart
+        pc.run()
+    pc.boots(pc.history()[-1])
+    pc.offline = set()
+    assert pc.run() == 0 and pc.current()[1] == A
+    pc.t += update.NET_WAIT_S
+    with pytest.raises(Restarted):
+        pc.run()
 
 
 @pytest.mark.parametrize("place, taken", [({"url": "", "key": ""}, False), ({"url": "https://typo.example", "key": "k:1"}, False),
@@ -325,7 +356,8 @@ def test_a_build_must_find_itself_where_it_looks_for_updates(pc, place, taken):
     pc.storage[f"https://new.example/builds/{B}.json"] = pc.storage[f"https://builds.example/builds/{B}.json"]
     pc.wants(B)
     pc.run()
-    assert (pc.current()[1] == B) is taken and bool(pc.load().get("failed")) is not taken
+    assert (pc.current()[1] == B) is taken
+    assert bool(pc.load().get("failed")) is (place.get("url") in ("", None))         # (not there yet: tried again)
 
 
 def test_a_full_disk_never_stops_the_way_back(pc):
@@ -559,6 +591,48 @@ def test_when_nothing_comes_up_the_adapter_is_put_back_once(adapter):
     assert len(adapter.did("restart")) == n and adapter.release_adapter("")["commit"] == "1" * 40
 
 
+def test_a_sick_build_leaves_the_adapter_to_the_one_before(adapter):
+    adapter.run()
+    name = adapter.system(B, n=2)                                            # another kernel, say: sizeup itself is the same
+    (adapter.store / name / "etc/sizeup-release").unlink()
+    (adapter.store / name / "etc/sizeup-release").symlink_to(adapter.release_of(""))
+    adapter.sick = {B}
+    adapter.wants(B)
+    adapter.run()
+    assert adapter.current()[1] == A and adapter.release_adapter("")["commit"] == "1" * 40
+    assert not adapter.load()["adapter"]["failed"]
+
+
+def test_a_removed_adapter_does_not_come_back(adapter):
+    adapter.run()
+    adapter.system(B, n=2)
+    adapter.wants(B)
+    adapter.run()
+    adapter.adapter = lambda: {}
+    adapter.run()
+    assert adapter.release_adapter("") is None
+    adapter.rollback()
+    assert adapter.current()[1] == A and adapter.release_adapter("") is None
+
+
+def test_the_way_back_to_the_last_adapter_waits_for_room(adapter):
+    adapter.run()
+    adapter.at, adapter.broken = "2" * 40, {"2" * 40}
+    link = adapter.link_adapter
+
+    def full(rel, to):
+        if to is not None and to.name.startswith("1"):
+            raise OSError("no space left on device")
+        link(rel, to)
+
+    adapter.link_adapter = full
+    adapter.run()
+    assert adapter.release_adapter("")["commit"] == "2" * 40
+    adapter.link_adapter = link
+    adapter.run()
+    assert adapter.release_adapter("")["commit"] == "1" * 40 and not adapter.load().get("adapter_switch")
+
+
 def test_adapters_no_build_has_leave_the_disk(adapter):
     adapter.run()
     adapter.at = "2" * 40
@@ -577,11 +651,13 @@ def test_a_station_without_one_has_no_adapter(pc):
 
 
 def test_a_second_reader_needs_a_word(update, monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(update, "OPT_ADAPTER", tmp_path / "none")
     monkeypatch.setattr(autoupdate, "main", lambda argv: 0)
+    monkeypatch.setattr(update.NixUpdater, "adapter", lambda self: {})
     assert update.main(["adapter", "setup"], ask=lambda q: "yes") == 2 and "Nothing changed" in capsys.readouterr().out
     assert update.main(["adapter", "setup"], ask=lambda q: "OFF") == 0
     assert update.main(["adapter", "status"], ask=lambda q: 1 / 0) == 0
+    monkeypatch.setattr(update.NixUpdater, "adapter", lambda self: dict(AD))         # it reads here already
+    assert update.main(["adapter", "setup"], ask=lambda q: 1 / 0) == 0
 
 
 # -- our signature, for real ---------------------------------------------------------------------------------------------
@@ -606,6 +682,7 @@ def test_a_note_is_signed_and_checked(update, tmp_path, monkeypatch):
     (tmp_path / "place").write_text(json.dumps({"url": "https://x", "key": "test-1:" + base64.b64encode(public).decode()}))
     u = update.NixUpdater(place=tmp_path / "place")
     u.signed(b"{}", sig)
+    u.signed(b"{}", b"\1" * 64 + sig)                                         # another key's too, while it changes
     for data, s in ((b"{ }", sig), (b"{}", b"\0" * 64), (b"{}", b"")):
         with pytest.raises(autoupdate.StepError, match="isn't signed with our key"):
             u.signed(data, s)

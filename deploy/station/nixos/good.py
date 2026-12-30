@@ -57,7 +57,7 @@ def another(mine: str, entries: Path = ENTRIES) -> bool:
 
 
 def main() -> int:
-    end = time.monotonic() + float(os.environ.get("SIZEUP_GOOD_WAIT_S", "300"))
+    end = time.monotonic() + float(os.environ.get("SIZEUP_GOOD_WAIT_S", "720"))     # (update.py has its turn first: station.nix)
     while time.monotonic() < end:
         if answers():
             print("sizeup answers: this system is good")

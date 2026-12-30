@@ -157,9 +157,10 @@ in
       };
     };
     systemd.paths.sizeup-update = { wantedBy = [ "paths.target" ]; pathConfig.PathChanged = "/run/sizeup/update-wanted"; };
+    # (after a start with another kernel it decides within 8 min, before good.py restarts the PC: the adapter may be to blame)
     systemd.timers.sizeup-update = {
       wantedBy = [ "timers.target" ];
-      timerConfig = { OnBootSec = "5min"; OnUnitInactiveSec = "15min"; AccuracySec = "1min"; };
+      timerConfig = { OnBootSec = "4min"; OnUnitInactiveSec = "15min"; AccuracySec = "1min"; };
     };
     system.switch.enable = lib.mkForce true;                   # how update.py changes systems (left out of test machines)
     nix.settings.allowed-users = [ "root" ];                   # nothing else here installs anything
