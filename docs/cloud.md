@@ -2511,6 +2511,11 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     More than 10 minutes after the rig was on the call, or when the call it means isn't clear, it is asked ("E61
     responding?"). The place said picks between calls. A rig put on a call later gets its earlier exchanges since the
     page on the call's radio log, and the same rule over them. Undo holds; a person's change wins.
+  - **On scene from talking** (#1614, same module, its own switch, on): a Responding rig whose own radio talks with
+    60 Control again, once half the drive to the call has passed (the maps' road estimate, or a live fix at the call),
+    goes On scene at that time, "unconfirmed". Its own words saying "location" with no other unit named need no
+    answer; too early for the drive, they are asked ("E61 on scene?"). A live fix alone sets nothing. A release of
+    all other units asks about an unconfirmed one, and the export counts no unconfirmed on-scene time.
 - **A person wins:** a unit a person touches on an incident (marked before the change), and an incident a person reopens,
   are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`), but for a release newer than what
   the person did with the unit (above).
