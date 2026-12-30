@@ -3363,6 +3363,10 @@ class Cad:
         wanted."""
         try:
             page, text = str(inc.pages[-1]), str(inc.page_text[-1])
+            start = (list(getattr(inc, "page_starts", None) or []) or [inc.opened])[-1]
+            if self.clock() - start > worse_mod.FRESH_S:      # heard late: on the call, and no news
+                worse_mod.upgrade_seen(self.store, page, iid)
+                return
             full = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
             worse_mod.upgraded(self, iid, page, text, "", card, head="Upgrade" if full else "Update", always=True)
         except FencedWrite:
