@@ -325,6 +325,7 @@ case "$cmd" in
     fi
     exit 0 ;;
   update)
+    [ ! -e /etc/sizeup-build ] || exec "$0" autoupdate now     # (NixOS: the finished system the hub's build has)
     need_root update "$@"
     if updater_running; then
       updater_busy

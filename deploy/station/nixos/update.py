@@ -1,0 +1,362 @@
+"""Updates of a NixOS station: it follows the hub's build like every station (sizeup/cloud/autoupdate.py, whose rules for
+when to switch are used here as they are), but downloads the whole finished system instead of building a release.
+
+    where    /etc/sizeup-builds.json (part of the system): {"url", "key"}: the storage GitHub puts every build of main in
+             (.github/workflows/station-builds.yml), and the key that signs them. No url: no updates, and it says so.
+    which    URL/builds/<commit>.json: {"build", "n", "urgent", "runs": {ARCH: hash}, "systems": {ARCH: /nix/store/...}}.
+             n: how many commits main had; urgent: the n of the newest one with a "Station-Update: now" line; runs: the
+             same for two commits that change nothing a station runs. Not signed, and needn't be: what it names is, and
+             has its commit in it, which must be the one the hub runs.
+    get      nix-store --realise: only what this disk doesn't have, each path refused without a valid signature
+    check    that system's own sizeup loads this station's config and makes its databases, its programs start
+    moment   autoupdate.py: never while a page, a carrier or a dispatch of ours is on
+    switch   the system's own switch-to-configuration: only services whose text changed are restarted. Another kernel (or
+             what it starts with) needs a restart of the PC, at that same moment
+    or back  sizeup must answer with the new build, else the system before is switched to again. After a restart of the PC
+             the boot loader does that: a new system has three starts to prove itself (good.py)
+
+The way back to an older system never needs the network: the last KEEP_SYSTEMS are on the disk. Standard library only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autoupdate as base  # noqa: E402
+
+PLACE = Path("/etc/sizeup-builds.json")
+STORE = Path("/nix/store")
+PROFILE = Path("/nix/var/nix/profiles/system")
+RUNNING = Path("/run/current-system")
+BOOTED = Path("/run/booted-system")
+NEXT = Path("/nix/var/nix/gcroots/sizeup-next")               # what is downloaded and not yet switched to is kept
+SYSTEM = re.compile(r"/nix/store/([0-9a-z]{32}-nixos-system-[A-Za-z0-9._+-]{1,150})")
+KEEP_SYSTEMS = 3
+NO_PLACE = "this build doesn't say where updates come from"
+STARTS_WITH = ("kernel", "initrd", "kernel-modules", "kernel-params")          # another one: only a restart uses it
+
+
+class NotThere(base.StepError):
+    """GitHub hasn't finished that build (or never will)."""
+
+
+class NixUpdater(base.Updater):
+    def __init__(self, *a, place: Path = PLACE, store: Path = STORE, profile: Path = PROFILE, running: Path = RUNNING,
+                 booted: Path = BOOTED, keep: Path = NEXT, **kw):
+        super().__init__(*a, **kw)
+        self.store, self.profile, self.running, self.booted, self.keep = store, profile, running, booted, keep
+        try:
+            d = json.loads(place.read_text())
+            self.url, self.key = str(d["url"]).rstrip("/"), str(d["key"])
+        except (OSError, ValueError, KeyError, TypeError):
+            self.url = self.key = ""
+        self.arch = f"{platform.machine()}-linux"
+        self._pointers: dict[str, dict] = {}
+
+    # -- the outside world (tests replace these) ---------------------------------------------------------
+
+    def command(self, argv: list[str], timeout: float = 600, ok: tuple[int, ...] = (0,), **kw) -> str:
+        try:
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace", timeout=timeout, check=False, **kw)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise base.StepError(f"{Path(argv[0]).name}: {type(e).__name__}: {e}"[:300]) from None
+        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        if r.returncode not in ok:
+            raise base.StepError(f"{Path(argv[0]).name}: {lines[-1][:250] if lines else f'exit {r.returncode}'}")
+        return "\n".join(lines[-40:])
+
+    def fetch(self, url: str) -> bytes:
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                return r.read(65536)
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404):                         # (a storage that doesn't list says 403 for "no such file")
+                raise NotThere("not built yet") from None
+            raise base.StepError(f"the storage says {e.code}") from None
+        except (OSError, ValueError) as e:
+            raise base.StepError(f"can't reach the storage ({getattr(e, 'reason', e)})") from None
+
+    # -- systems instead of releases: a system's name is its directory in the store -----------------------------
+
+    def current(self) -> tuple[str, str]:
+        name = Path(os.path.realpath(self.running)).name
+        return (name, self.build_of(name)) if self.running.exists() else ("", "")
+
+    def build_of(self, name: str) -> str:
+        try:
+            return (self.store / name / "etc/sizeup-build").read_text().split()[0]
+        except (OSError, IndexError):
+            return ""
+
+    def generations(self) -> list[tuple[int, str]]:
+        out = []
+        for p in self.profile.parent.glob(f"{self.profile.name}-*-link"):
+            n = p.name[len(self.profile.name) + 1:-len("-link")]
+            if n.isdigit() and p.is_symlink():
+                out.append((int(n), Path(os.path.realpath(p)).name))
+        return sorted(out)
+
+    def history(self) -> list[str]:
+        return [name for _, name in self.generations()]
+
+    def releases(self) -> list[str]:
+        return [name for name in dict.fromkeys(self.history()) if (self.store / name).is_dir()]
+
+    def release_adapter(self, name: str) -> dict | None:
+        return None                                          # (never in a system: systems are public)
+
+    def windows(self) -> str:
+        return ""
+
+    def adapter_check(self, st: dict, name: str, build: str) -> int:
+        return 0
+
+    # -- which build ---------------------------------------------------------------------------------------------
+
+    def pointer(self, sha: str) -> dict:
+        if sha not in self._pointers:
+            try:
+                d = json.loads(self.fetch(f"{self.url}/builds/{sha}.json"))
+                system = d["systems"][self.arch]
+                if d["build"] != sha or not SYSTEM.fullmatch(system):
+                    raise ValueError("it names another build")
+                self._pointers[sha] = {"n": int(d["n"]), "urgent": int(d["urgent"]), "runs": str(d["runs"][self.arch]),
+                                       "system": system}
+            except (ValueError, KeyError, TypeError) as e:
+                raise base.StepError(f"the storage's note about {base.short(sha)} can't be used ({type(e).__name__}: {e})") from None
+        return self._pointers[sha]
+
+    def _look(self, sha: str) -> dict | None:
+        try:
+            return self.pointer(sha) if base.FULL_SHA.fullmatch(sha or "") else None
+        except base.StepError:
+            return None
+
+    def urgent(self, build: str, sha: str) -> str:
+        new, old = self._look(sha), self._look(build)
+        if new and old and new["urgent"] > old["n"]:
+            return "urgent build (Station-Update: now)"
+        return self.asked_now()
+
+    def descends(self, w: str, sha: str) -> bool:
+        """The hub's build w comes after sha. Not known (not built yet, no network): taken as after it, as at every station."""
+        new, old = self._look(w), self._look(sha)
+        return new is None or old is None or new["n"] > old["n"]
+
+    # -- get, check, switch ---------------------------------------------------------------------------------------
+
+    def get(self, sha: str) -> str:
+        """That build's system on this disk, checked: its name."""
+        path = self.pointer(sha)["system"]
+        name = Path(path).name
+        self.command(["nix-store", "--realise", path, "--add-root", str(self.keep), "--option", "substituters", self.url,
+                      "--option", "trusted-public-keys", self.key, "--option", "require-sigs", "true",
+                      "--option", "narinfo-cache-negative-ttl", "0"], timeout=2 * 3600)
+        if self.build_of(name) != sha:
+            raise base.StepError(f"the system the storage names isn't build {base.short(sha)}", base.PREFLIGHT_EXIT)
+        self.preflight(self.store / name)
+        return name
+
+    def preflight(self, system: Path) -> None:
+        """The new system's own programs, on this station's config, as the sizeup user: nothing of the running one touched."""
+        rel = Path(os.path.realpath(system / "etc/sizeup-release"))
+        with tempfile.TemporaryDirectory(prefix="sizeup-preflight.") as d:
+            shutil.chown(d, base.SVC_USER, base.SVC_USER)
+            env = {"HOME": d, "SIZEUP_STATE_DIR": d, "PYTHONPATH": str(rel), "PYTHONDONTWRITEBYTECODE": "1",
+                   "PATH": f"{system}/sw/bin"}
+            python, conf = f"{rel}/venv/bin/python", str(self.p.config)
+            for what, argv in (
+                ("sizeup doesn't load", ["-c", "import sizeup.app, sizeup.cloud.station, sizeup.cloud.stationmode, sizeup.web.server"]),
+                ("this station's config doesn't load", ["-c", "import sys; from sizeup.config import load; load(sys.argv[1])", conf]),
+                ("its databases don't come up", ["-m", "sizeup", "--config", conf, "--init-state"]),
+            ):
+                try:
+                    self.command([python, *argv], env=env, cwd=str(rel), user=base.SVC_USER, group=base.SVC_USER, extra_groups=[])
+                except base.StepError as e:
+                    raise base.StepError(f"{what}: {e}", base.PREFLIGHT_EXIT) from None
+
+    def needs_restart(self, name: str) -> bool:
+        """Its kernel, or what that starts with, isn't the one this PC was started with."""
+        def of(system: Path, part: str) -> str:
+            p = system / part
+            return p.read_text() if part == "kernel-params" and p.is_file() else os.path.realpath(p)
+        return any(of(self.store / name, part) != of(self.booted, part) for part in STARTS_WITH)
+
+    def activate(self, name: str, leaving: str = "") -> None:
+        system = self.store / name
+        if not (system / "bin/switch-to-configuration").exists():
+            raise base.StepError(f"{name} isn't on this disk any more")
+        self.command(["nix-env", "--profile", str(self.profile), "--set", str(system)])
+        tool, restart = str(system / "bin/switch-to-configuration"), self.needs_restart(name)
+        # (4: some service didn't start, any service. Whether sizeup did is asked next, in healthy())
+        said = self.command([tool, "boot" if restart else "switch"], timeout=900, ok=(0, 4))
+        self.note(said)
+        if restart:
+            self.note("auto-update: another kernel: restarting this PC")
+            self.restart()
+
+    def restart(self) -> None:
+        self.command(["systemctl", "reboot"])
+        self.sleep(600)                                      # (stopped by the restart: _interrupted() goes on from there)
+        raise base.StepError("the PC did not restart")
+
+    def _back(self, st: dict, sha: str, why: str, name: str, leaving: str) -> str:
+        """Back to system NAME; "" when it answers. sha is on record as failed BEFORE the switch: it may restart the PC, and
+        what runs then must not try sha again."""
+        self._failed(st, sha, why)
+        self.save(st, state="failed", hold=None)
+        return self._switch_back(name, leaving)
+
+    def _interrupted(self, st: dict) -> None:
+        """The run before this one was cut off while it updated: by the restart of the PC it asked for, or a power cut."""
+        name, build = self.current()
+        to, frm = str(st.get("to") or ""), str(st.get("from") or "")
+        tag = f"update {base.short(self.build_of(frm))} -> {base.short(to)}"
+        if to and base.same_build(build, to) and frm != name:
+            why = self.healthy(build)
+            if not why:
+                self.result(f"{tag}: ok, after a restart of the PC")
+                self.save(st, state="current", current=build, pending=None)
+                self.prune()
+                return
+            back = self._back(st, to, why, frm, name)
+            self.result(f"{tag}: FAILED after a restart of the PC ({why}): back on {base.short(self.build_of(frm))}: "
+                        + ("ok" if not back else f"FAILED TOO: {back}"))
+        elif st.get("phase") == "switch" and to and self.history()[-1:] != [name]:
+            # the newest system isn't the one that runs: the boot loader went back to this one
+            why = "it did not come up after a restart of the PC"
+            self._failed(st, to, why)
+            self.result(f"{tag}: {why}: back on {base.short(build)}")
+            self.save(st, state="failed", current=build)
+            try:
+                self.command(["nix-env", "--profile", str(self.profile), "--set", str(self.store / name)])
+            except base.StepError as e:
+                self.note(f"auto-update: {e}")
+        else:
+            self.save(st, state="current", current=build)
+
+    def rollback(self, force: bool = False) -> int:
+        """sizeup-station rollback: the system before this one; the one left waits for the hub to move on."""
+        st, (name, build), prev = self.load(), self.current(), self.previous()
+        if not prev:
+            print("No earlier system to go back to.", file=sys.stderr)
+            return 1
+        why = self._back(st, build, "rolled back by hand (sizeup-station rollback)", prev, name)
+        new = self.current()[1]
+        self.result(f"rollback {base.short(build)} -> {base.short(new)}: " + ("ok" if not why else f"FAILED: {why}"))
+        self.save(st, state="failed", current=new,
+                  last={"at": self.clock(), "from": build, "to": new, "result": "rolled back by hand", "why": why})
+        return 0 if not why else 1
+
+    def prune(self) -> list[str]:
+        """The last KEEP_SYSTEMS systems stay, the running one always; what only older ones need leaves the disk."""
+        running = self.current()[0]
+        keep = {running, *list(dict.fromkeys(reversed(self.history())))[:KEEP_SYSTEMS]}
+        old = [str(n) for n, name in self.generations()[:-1] if name not in keep]
+        try:
+            if old:
+                self.command(["nix-env", "--profile", str(self.profile), "--delete-generations", *old])
+                # (the boot menu first, so that it never offers a system that is gone)
+                self.command([str(self.running / "bin/switch-to-configuration"), "boot"], ok=(0, 4))
+            self.keep.unlink(missing_ok=True)
+            self.command(["nix-store", "--gc"], timeout=3600)
+        except (base.StepError, OSError) as e:
+            self.note(f"auto-update: old systems not removed: {e}")
+        return old
+
+    # -- the work -----------------------------------------------------------------------------------------------
+
+    def _run(self) -> int:
+        self._pointers = {}
+        if not self.url:
+            st = self.load()
+            if st.get("paused") != NO_PLACE:
+                self.save(st, state="paused", paused=NO_PLACE, current=self.current()[1])
+                self.note(f"auto-update: off: {NO_PLACE}")
+            return 0
+        return super()._run()
+
+    def update(self, st: dict, name: str, build: str, want: str, adapter=None) -> int:
+        t0 = self.clock()
+        tag = f"update {base.short(build)} -> {base.short(want)}"
+        last = {"at": t0, "from": build, "to": want}
+        try:
+            new = self.pointer(want)
+        except base.StepError as e:
+            self.note(f"auto-update: {tag}: {e}: staying on {base.short(build)}; trying again at the next check")
+            self.save(st, state="behind", current=build, hub=want, paused="")
+            return 0 if isinstance(e, NotThere) else 1
+        old = self._look(build)
+        if old and old["runs"] == new["runs"]:
+            eq = dict(st.get("equivalent") or {}) if isinstance(st.get("equivalent"), dict) else {}
+            eq[want] = build
+            st["equivalent"] = dict(list(eq.items())[-base.KEEP_EQUIVALENT:])
+            self.result(f"{tag}: nothing the station runs changed: no restart; up to date")
+            self.save(st, state="current", current=build, hub=want, paused="", pending=None,
+                      last=dict(last, result="no runtime change", why="", seconds=0))
+            return 0
+        self.save(st, state="updating", phase="build", to=want, hub=want, paused="", **{"from": name})
+        n = self._attempt(st, want)
+        self.note(f"auto-update: {tag}: downloading (try {n} of {base.MAX_STAGES})")
+        try:
+            target = self.get(want)
+        except (base.StepError, OSError) as e:
+            return self._not_built(st, e, tag, want, build, n, False, last)
+        st.pop("retry", None)
+        staged = self.clock() - t0
+        self.save(st, state="deferred", to_release=target)
+        go, how = self.pick_moment(st, tag, build, want, want, False)
+        if not go:
+            return 0
+        before = self.radios_ok()
+        t1 = self.clock()
+        last["switch_at"] = round(t1, 1)
+        self.save(st, state="updating", phase="switch", hold=None, last=last)
+        try:
+            self.activate(target, name)
+            why = self.healthy(want)
+        except base.StepError as e:
+            why = str(e)[:300]
+        up = self.clock() - t1
+        if not why:
+            radios = self.radios_back(before, t1)
+            secs = self.clock() - t0
+            self.result(f"{tag}: ok in {secs:.0f} s (downloaded {staged:.0f} s, waited {base._mins(how['waited'])}; went: "
+                        f"{how['why']}; web back {up:.0f} s after the switch"
+                        + (f", radios {radios:.0f} s" if radios is not None else "") + ")")
+            self.save(st, state="current", current=want, hub=want, pending=None,
+                      last=dict(last, result="ok", why="", seconds=round(secs), staged_s=round(staged),
+                                waited_s=round(how["waited"]), went=how["why"][:200], up_s=round(up, 1),
+                                radios_s=None if radios is None else round(radios, 1)))
+            self.prune()
+            return 0
+        back = self._back(st, want, why, name, target)
+        self.result(f"{tag}: FAILED ({why}): back on {base.short(build)}: {'ok' if not back else 'FAILED TOO: ' + back}; "
+                    f"not trying {base.short(want)} again until the hub moves on")
+        self.save(st, state="failed", current=self.current()[1] or build,
+                  last=dict(last, result="rolled back" if not back else "rollback failed",
+                            why=why + ("" if not back else f"; going back: {back}"), seconds=round(self.clock() - t0)))
+        return 1
+
+    def report(self) -> dict:
+        r = super().report()
+        if not self.url:
+            r.update(paused=NO_PLACE, state="paused", text=f"version {base.short(r['build'])}: {NO_PLACE}")
+        return r
+
+
+if __name__ == "__main__":
+    base.Updater = NixUpdater                                # (its command line: run, now, status, doctor, on, off, rollback)
+    sys.exit(base.main())

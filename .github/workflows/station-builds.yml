@@ -1,0 +1,69 @@
+name: station-builds
+
+# Every commit of main as a finished, signed station system in our storage, for the stations to take (deploy/station/nixos/
+# update.py). Off until the storage exists (sizeup-aws step 41 sets the variable). Tested first: one that doesn't start in
+# a virtual machine is never offered.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# (one after the other; of those waiting only the newest runs: the hub skips commits in a burst of merges too)
+concurrency:
+  group: station-builds
+
+jobs:
+  publish:
+    if: vars.STATION_BUILDS_BUCKET != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: station-builds
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = kvm nixos-test benchmark big-parallel
+            extra-substituters = https://${{ vars.STATION_BUILDS_BUCKET }}.s3.amazonaws.com
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/station-programs
+          key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
+      - name: build and test
+        run: |
+          nix build --print-build-logs --out-link "$RUNNER_TEMP/system" --extra-substituters "file://$HOME/station-programs?trusted=1" \
+            ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
+          nix build --no-link --print-build-logs ./deploy/station/nixos#checks.x86_64-linux.station
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.STATION_BUILDS_ROLE }}
+          aws-region: us-east-1
+      - name: sign and publish
+        env:
+          KEY: ${{ secrets.STATION_SIGNING_KEY }}
+          BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
+        run: |
+          (umask 077; printf '%s' "$KEY" > "$RUNNER_TEMP/key")
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          public=$(nix key convert-secret-to-public < "$RUNNER_TEMP/key")
+          jq -e --arg k "$public" '.key == $k or .key == ""' deploy/station/nixos/builds.json ||
+            { echo "::error::builds.json names another key: stations would refuse this build"; exit 1; }
+          system=$(readlink -f "$RUNNER_TEMP/system")
+          nix copy --to "s3://$BUCKET?region=us-east-1&compression=zstd&secret-key=$RUNNER_TEMP/key" "$system"
+          runs=$(nix eval --raw ./deploy/station/nixos#runs.x86_64-linux)
+          python3 .github/scripts/station-build-note.py "$system" "$runs" > "$RUNNER_TEMP/note.json"
+          cat "$RUNNER_TEMP/note.json"
+          # the note last: a station only ever sees a build that is there completely
+          aws s3 cp --only-show-errors --content-type application/json "$RUNNER_TEMP/note.json" "s3://$BUCKET/builds/$GITHUB_SHA.json"

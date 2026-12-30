@@ -40,7 +40,7 @@ def test_the_model_install_linux_pins():
 def test_every_service_file_has_its_place():
     """A service added to deploy/station/systemd is added to station.nix too, or named here with the reason."""
     elsewhere = {"sizeup-usbfs.service",                                                    # a kernel parameter there
-                 "sizeup-update.path", "sizeup-update.service", "sizeup-update.timer"}      # its updates: not built yet
+                 "sizeup-update.path", "sizeup-update.service", "sizeup-update.timer"}      # its own: update.py
     text = (NIXOS / "station.nix").read_text()
     for f in (STATION / "systemd").glob("sizeup-*"):
         assert (f'"{f.name}" = unit "{f.name}"' in text) != (f.name in elsewhere), f.name

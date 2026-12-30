@@ -1,0 +1,285 @@
+"""Updates of a NixOS station (deploy/station/nixos/update.py): which system, which is refused, and every way back. The
+real download and the real switch run in virtual machines (test.nix, .github/scripts/station-stick-test.py)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from sizeup.cloud import autoupdate
+
+ROOT = Path(__file__).resolve().parents[1]
+NIXOS = ROOT / "deploy" / "station" / "nixos"
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+@pytest.fixture(scope="module")
+def update():
+    before = sys.modules.get("autoupdate"), list(sys.path)
+    sys.modules["autoupdate"] = autoupdate                   # (on a station it lies beside update.py)
+    spec = importlib.util.spec_from_file_location("nixos_update", NIXOS / "update.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    yield m
+    sys.path[:] = before[1]
+    sys.modules.pop("autoupdate") if before[0] is None else sys.modules.update(autoupdate=before[0])
+
+
+class Restarted(Exception):
+    """The PC restarts: this run ends here."""
+
+
+@pytest.fixture
+def pc(update, tmp_path):
+    """A station's disk, its storage and its boot loader; every command it runs is on record."""
+
+    class Pc(update.NixUpdater):
+        def __init__(self):
+            for d in ("store", "profiles", "run", "work"):
+                (tmp_path / d).mkdir(exist_ok=True)
+            place = tmp_path / "builds.json"
+            if not place.exists():
+                place.write_text(json.dumps({"url": "https://builds.example/", "key": "k:1"}))
+            self.t = getattr(self, "t", 10_000.0)
+            super().__init__(
+                autoupdate.Paths(opt=tmp_path / "opt", want=tmp_path / "run/update-wanted", work=tmp_path / "work",
+                                 state=tmp_path / "state.json", log=tmp_path / "log", install_conf=tmp_path / "install.conf",
+                                 config=tmp_path / "config.toml"),
+                place=place, store=tmp_path / "store", profile=tmp_path / "profiles/system",
+                running=tmp_path / "current-system", booted=tmp_path / "booted-system", keep=tmp_path / "keep",
+                settle_s=0.0, clock=lambda: self.t, sleep=self.wait, out=lambda line: self.lines.append(line))
+            self.lines, self.ran, self.storage, self.sick, self.checks = [], [], {}, set(), None
+            self.arch = "x86_64-linux"
+
+        def wait(self, s):
+            self.t += s
+
+        def system(self, sha, kernel="1", n=1, runs=None, urgent=0, there=True):
+            name = f"{sha[0] * 32}-nixos-system-sizeup-station-26.11"
+            d = self.store / name
+            if there:
+                (d / "etc").mkdir(parents=True)
+                (d / "bin").mkdir()
+                (d / "etc/sizeup-build").write_text(sha + "\n")
+                (d / "bin/switch-to-configuration").touch()
+                (d / "kernel-params").write_text("quiet")
+                for part in ("kernel", "initrd", "kernel-modules"):
+                    (d / part).symlink_to(self.store / f"linux-{kernel}" / part)
+            self.storage[f"https://builds.example/builds/{sha}.json"] = {
+                "build": sha, "n": n, "urgent": urgent, "runs": {self.arch: runs or sha}, "systems": {self.arch: f"/nix/store/{name}"}}
+            return name
+
+        def point(self, link, name):
+            link.unlink(missing_ok=True)
+            link.symlink_to(self.store / name)
+
+        def generation(self, name):
+            self.point(self.profile.with_name(f"system-{len(self.generations()) + 1}-link"), name)
+
+        def start(self, sha):
+            name = self.system(sha)
+            self.generation(name)
+            self.point(self.running, name)
+            self.point(self.booted, name)
+
+        def fetch(self, url):
+            if url not in self.storage:
+                raise update.NotThere("not built yet")
+            return json.dumps(self.storage[url]).encode()
+
+        def command(self, argv, timeout=600, ok=(0,), **kw):
+            self.ran.append([Path(argv[0]).name, *argv[1:]])
+            if "--set" in argv:
+                self.generation(Path(argv[-1]).name)
+            elif argv[-1] == "switch":
+                self.point(self.running, Path(argv[0]).parents[1].name)
+            elif argv[:2] == ["systemctl", "reboot"]:
+                raise Restarted
+            return ""
+
+        def preflight(self, system):
+            if self.checks:
+                raise autoupdate.StepError(self.checks, autoupdate.PREFLIGHT_EXIT)
+
+        def _get(self, path, timeout=5.0):
+            build = self.current()[1]
+            return None if build in self.sick else {"build": build} if path == "/healthz" else {}
+
+        def wants(self, sha):
+            self.p.want.write_text(sha + "\n")
+
+        def boots(self, name):
+            self.point(self.running, name)
+            self.point(self.booted, name)
+
+        def did(self, word):
+            return [c for c in self.ran if word in c]
+
+    p = Pc()
+    p.start(A)
+    return p
+
+
+def test_it_follows_the_hub(pc):
+    pc.system(B, n=2)
+    pc.wants(B)
+    assert pc.run() == 0
+    assert pc.current()[1] == B and pc.load()["state"] == "current"
+    get = pc.did("--realise")[0]
+    assert get[get.index("trusted-public-keys") + 1] == "k:1" and get[get.index("require-sigs") + 1] == "true"
+    assert not pc.did("reboot")
+    assert pc.run() == 0 and len(pc.did("switch")) == 1                      # nothing more to do
+
+
+def test_nothing_happens_without_a_place_for_builds(pc, tmp_path):
+    (tmp_path / "builds.json").write_text('{"url": "", "key": ""}')
+    pc.url = ""
+    pc.system(B)
+    pc.wants(B)
+    assert pc.run() == 0 and pc.ran == [] and "where updates come from" in pc.report()["paused"]
+
+
+def test_a_build_github_has_not_finished_is_waited_for(pc):
+    pc.wants(B)
+    assert pc.run() == 0
+    assert pc.ran == [] and pc.load()["state"] == "behind" and not pc.load().get("failed")
+    pc.system(B, n=2)
+    assert pc.run() == 0 and pc.current()[1] == B
+
+
+def test_a_commit_that_changes_nothing_here_restarts_nothing(pc):
+    pc.storage[f"https://builds.example/builds/{A}.json"]["runs"] = {"x86_64-linux": "same"}
+    pc.system(B, n=2, runs="same")
+    pc.wants(B)
+    assert pc.run() == 0 and pc.ran == [] and pc.report()["state"] == "ok"
+
+
+def test_a_system_that_is_not_the_hubs_build_is_refused(pc):
+    pc.system(B, n=2)
+    pc.system(C, n=3)
+    note = pc.storage[f"https://builds.example/builds/{B}.json"]
+    note["systems"] = pc.storage[f"https://builds.example/builds/{C}.json"]["systems"]       # signed, but another build
+    pc.wants(B)
+    assert pc.run() == 1 and pc.current()[1] == A and not pc.did("--set") and B in pc.load()["failed"]
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "/nix/store/../../etc/x", "--option", f"/nix/store/{'d' * 32}-bash-5"])
+def test_a_note_that_names_anything_else_is_not_used(pc, path):
+    pc.system(B, n=2)
+    pc.storage[f"https://builds.example/builds/{B}.json"]["systems"] = {"x86_64-linux": path}
+    pc.wants(B)
+    assert pc.run() == 1 and pc.ran == [] and pc.current()[1] == A
+
+
+def test_a_system_that_fails_its_check_is_never_switched_to(pc):
+    pc.system(B, n=2)
+    pc.checks = "this station's config doesn't load"
+    pc.wants(B)
+    assert pc.run() == 1 and not pc.did("--set") and "config doesn't load" in pc.load()["failed"][B]["why"]
+    pc.ran.clear()
+    assert pc.run() == 0 and pc.ran == []                                    # not again until the hub moves on
+
+
+def test_sizeup_does_not_answer_so_it_goes_back(pc):
+    pc.system(B, n=2)
+    pc.sick = {B}
+    pc.wants(B)
+    assert pc.run() == 1
+    assert pc.current()[1] == A and pc.load()["last"]["result"] == "rolled back" and B in pc.load()["failed"]
+    pc.ran.clear()
+    assert pc.run() == 0 and pc.ran == []
+
+
+def test_another_kernel_restarts_the_pc(pc):
+    b = pc.system(B, kernel="2", n=2)
+    pc.wants(B)
+    with pytest.raises(Restarted):
+        pc.run()
+    assert pc.did("boot") and not pc.did("switch") and pc.current()[1] == A
+    pc.boots(b)
+    assert pc.run() == 0 and pc.load()["state"] == "current" and "after a restart" in pc.load()["last"].get("line", "") + pc.lines[-1]
+
+
+def test_the_boot_loader_went_back_so_that_build_is_not_tried_again(pc):
+    pc.system(B, kernel="2", n=2)
+    pc.wants(B)
+    with pytest.raises(Restarted):
+        pc.run()
+    pc.ran.clear()                                                           # it starts with the old system again
+    assert pc.run() == 0
+    assert B in pc.load()["failed"] and not pc.did("reboot") and pc.history()[-1] == pc.current()[0]
+
+
+def test_a_new_kernel_with_a_sick_sizeup_restarts_twice_and_never_again(pc):
+    b, a = pc.system(B, kernel="2", n=2), pc.current()[0]
+    pc.sick = {B}
+    pc.wants(B)
+    with pytest.raises(Restarted):
+        pc.run()
+    pc.boots(b)
+    with pytest.raises(Restarted):                                           # back: that needs a restart too
+        pc.run()
+    pc.boots(a)
+    pc.ran.clear()
+    assert pc.run() == 0 and pc.ran == [] and B in pc.load()["failed"]
+
+
+def test_a_power_cut_before_the_switch_tries_again(pc):
+    pc.system(B, n=2)
+    pc.wants(B)
+    pc.save({}, state="updating", phase="switch", to=B, **{"from": pc.current()[0]})
+    assert pc.run() == 0 and pc.current()[1] == B
+
+
+def test_back_by_hand(pc):
+    pc.system(B, n=2)
+    pc.wants(B)
+    pc.run()
+    assert pc.rollback() == 0 and pc.current()[1] == A
+    pc.ran.clear()
+    assert pc.run() == 0 and pc.ran == []                                    # B stays off until the hub moves on
+    pc.system(C, n=3)
+    pc.wants(C)
+    assert pc.run() == 0 and pc.current()[1] == C
+
+
+def test_never_during_a_page(pc):
+    pc.system(B, n=2)
+    pc.wants(B)
+    busy = {"busy": "a page coming in", "hold": {"hard": ["a page coming in"], "stt": 0}}
+    until = pc.t + 120
+    real = pc._get
+    pc._get = lambda path, timeout=5.0: {"update": busy if pc.t < until else {}} if path == "/api/station-mode" else real(path)
+    assert pc.run() == 0 and pc.current()[1] == B and pc.t >= until
+
+
+def test_urgent_is_what_came_after_the_running_build(pc):
+    pc.storage[f"https://builds.example/builds/{A}.json"].update(n=5, urgent=4)
+    pc.system(B, n=7, urgent=4)
+    pc.system(C, n=8, urgent=6)
+    assert not pc.urgent(A, B) and "urgent" in pc.urgent(A, C)
+    assert pc.descends(C, B) and not pc.descends(A, B)
+
+
+def test_old_systems_leave_the_disk_and_the_running_one_stays(pc):
+    for i, sha in enumerate((B, C, "d" * 40, "e" * 40), 2):
+        pc.system(sha, n=i)
+        pc.wants(sha)
+        assert pc.run() == 0
+    gone = [c for c in pc.ran if "--delete-generations" in c]
+    names = dict(pc.generations())
+    assert gone and all(names[int(n)] != pc.current()[0] for c in gone for n in c[4:])
+    assert pc.did("--gc")
+
+
+def test_the_build_leaves_out_what_no_station_runs():
+    text = (NIXOS / "station.nix").read_text()
+    left_out = set(re.findall(r'"([^"]+)"', re.search(r"notHere = \[(.*?)\];", text, re.S)[1]))
+    known = {p.rstrip("/") for p in autoupdate.NOT_RUNTIME}
+    assert left_out - known == {"deploy/station/nixos"}                      # (it IS the system: used, not carried)
+    assert known - left_out == {"deploy/station/install-windows.ps1", "deploy/station/uninstall-windows.ps1"}

@@ -7,6 +7,7 @@ on:
     paths: &paths
       - "deploy/station/**"
       - "deploy/trunk-recorder/**"
+      - "sizeup/cloud/autoupdate.py"
       - "sizeup/cloud/configupdate.py"
       - "sizeup/cloud/logread.py"
       - "sizeup/radio/adsbd.py"
@@ -54,11 +55,41 @@ jobs:
             echo "::endgroup::"
           done
           [ -d ~/station-programs ] || nix copy --to "file://$HOME/station-programs" .#rtl-sdr .#readsb .#whisper .#trunk-recorder
+      - name: a change no station runs leaves its system the same
+        run: |
+          runs() { nix eval --raw ./deploy/station/nixos#runs.x86_64-linux; }
+          a=$(runs); echo >> docs/cloud.md; echo >> tests/conftest.py; b=$(runs); echo "# x" >> sizeup/app.py; c=$(runs)
+          git checkout docs/cloud.md tests/conftest.py sizeup/app.py
+          echo "$a $b $c"; [ -n "$a" ] && [ "$a" = "$b" ] && [ "$a" != "$c" ]
       - name: the station in a virtual machine
         run: nix build --no-link --print-build-logs ./deploy/station/nixos#checks.x86_64-linux.station
 
-  # The USB stick: made, started in a virtual PC, installed, used. "shipped" is the one for stations, "tests" the same
-  # with a way in for the test. Neither is kept: nothing here is for a real station yet.
+  # Updates between two virtual machines: download, signature, switch, and back by itself.
+  updates:
+    needs: station
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = kvm nixos-test benchmark big-parallel
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/station-programs
+          key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
+      - name: updates in virtual machines
+        run: |
+          nix build --no-link --print-build-logs --extra-substituters "file://$HOME/station-programs?trusted=1" \
+            ./deploy/station/nixos#checks.x86_64-linux.updates
+
+  # The USB stick: made, started in a virtual PC, installed, used. "shipped" is the one for stations: kept a week when it
+  # passed. "tests" is the same with a way in for the test, and never kept.
   stick:
     needs: station
     runs-on: ubuntu-24.04
@@ -89,6 +120,14 @@ jobs:
         run: |
           sudo python3 .github/scripts/station-stick-test.py --image "$(ls "$RUNNER_TEMP"/stick/iso/*.iso)" \
             --work "$RUNNER_TEMP/vm" ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.which == 'shipped' && github.event_name != 'pull_request'
+        with:
+          name: sizeup-station-stick
+          path: ${{ runner.temp }}/stick/iso/*.iso
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: its screens and logs
         if: always()
         run: |

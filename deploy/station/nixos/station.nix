@@ -15,8 +15,16 @@ let
   sizeupPython = python.withPackages (p: [ p.numpy ]);         # pyproject.toml's dependencies
 
   # sizeup itself, laid out like a release of install-linux.sh: the repo, venv/bin/python, BUILD.
+  # Without what no station runs (autoupdate.py NOT_RUNTIME; tests/test_station_nixos.py compares the two): a change there
+  # leaves the system the same, and nothing is restarted for it.
+  notHere = [ "docs" "tests" ".github" "api" "config.example.toml" "deploy/hub" "deploy/aws" "deploy/station/nixos" "Dockerfile" ".dockerignore" ".gitignore" ];
+  source = builtins.path {
+    path = root;
+    name = "sizeup-source";
+    filter = path: _: !(lib.elem (lib.removePrefix "${toString root}/" (toString path)) notHere);
+  };
   release = pkgs.runCommand "sizeup" { } ''
-    cp -r --no-preserve=mode ${builtins.path { path = root; name = "sizeup-source"; }} $out
+    cp -r --no-preserve=mode ${source} $out
     mkdir -p $out/venv/bin
     ln -s ${sizeupPython}/bin/python $out/venv/bin/python
     echo ${lib.escapeShellArg cfg.build} > $out/BUILD
@@ -28,7 +36,15 @@ let
   script = name: path: from: to:
     pkgs.writeTextFile { inherit name; executable = true; text = lib.replaceStrings from to (builtins.readFile (root + "/${path}")); };
 
+  # The updater: today's rules (autoupdate.py) and what is different here (update.py), side by side in one directory.
+  updater = pkgs.runCommand "sizeup-updater" { } ''
+    mkdir $out
+    cp ${file "sizeup/cloud/autoupdate.py"} $out/autoupdate.py
+    cp ${./update.py} $out/update.py
+  '';
+
   lib-dir = {
+    "autoupdate.py" = "${updater}/update.py";
     "start-station" = script "start-station" "deploy/station/start-station" [ "/opt/sizeup/current" ] [ "${release}" ];
     "start-whisper" = script "start-whisper" "deploy/station/start-whisper" [ ] [ ];
     "health-check" = script "health-check" "deploy/station/health-check.sh" [ ] [ ];
@@ -110,6 +126,33 @@ in
           "${python}/bin/python3 -I ${./setup.py} system ${release} rtl-sdr=${programs.rtl-sdr} trunk-recorder=${programs.trunk-recorder} readsb=${programs.readsb} whisper=${programs.whisper} current=${release} models/whisper.bin=${programs.whisper-model}";
       };
     };
+
+    # Updates: update.py. Never restarted or stopped by the switch it is making itself.
+    systemd.services.sizeup-update = {
+      description = "sizeup station: follow the hub's build (updates)";
+      after = [ "network-online.target" "sizeup-station.service" ];
+      wants = [ "network-online.target" ];
+      restartIfChanged = false;
+      unitConfig.X-StopOnRemoval = false;
+      path = [ config.nix.package config.systemd.package pkgs.coreutils ];
+      environment.HOME = "/root";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${python}/bin/python3 -I ${updater}/update.py run";
+        TimeoutStartSec = "4h";
+        Nice = 10;                                             # the radios come first
+        CPUWeight = 20;
+        IOWeight = 20;
+      };
+    };
+    systemd.paths.sizeup-update = { wantedBy = [ "paths.target" ]; pathConfig.PathChanged = "/run/sizeup/update-wanted"; };
+    systemd.timers.sizeup-update = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = { OnBootSec = "5min"; OnUnitInactiveSec = "15min"; AccuracySec = "1min"; };
+    };
+    environment.etc."sizeup-build".text = cfg.build + "\n";
+    environment.etc."sizeup-release".source = release;
+    environment.etc."sizeup-builds.json".source = ./builds.json;
 
     systemd.tmpfiles.rules = [
       "d /etc/sizeup 0750 root sizeup -"

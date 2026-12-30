@@ -42,12 +42,17 @@
         };
       };
 
+      # The same for two commits that change nothing a station runs: its system, without the commit's name in it (update.py).
+      runs.x86_64-linux = builtins.hashString "sha256" (builtins.unsafeDiscardStringContext
+        (pc [{ sizeup.station.build = nixpkgs.lib.mkForce "any"; }]).config.system.build.toplevel.drvPath);
+
       # A station on a PC, as the stick installs it.
       nixosConfigurations.pc = pc [ ];
 
       # The station in a virtual machine: started, restarted, power cut, updated (test.nix).
       checks = each (pkgs: {
         station = import ./test.nix { inherit pkgs; station = self.nixosModules.station; };
+        updates = import ./test-updates.nix { inherit pkgs; station = self.nixosModules.station; };
       });
     };
 }
