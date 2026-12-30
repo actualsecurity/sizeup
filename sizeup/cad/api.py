@@ -978,7 +978,8 @@ DOES = (
     (INTEL_NOTES, _intel_note),
     (INTEL_NOTE, _intel_note),
     (re.compile(r"/api/cad/incident"), _created),
-    (CREW, lambda m, b, o, c: (f"Took a name off a crew list of {_number(c, m.group(1))}", _number(c, m.group(1)))),
+    (CREW, lambda m, b, o, c: (f"{'Confirmed a name on' if b.get('action') == 'confirm' else 'Took a name off'} a crew "
+                               f"list of {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (INCIDENT_CHANNEL, lambda m, b, o, c: (f"{'Removed' if b.get('remove') else 'Added'} channel TG {_clip(b.get('talkgroup'), 12)} "
                                            f"on {_number(c, int(m.group(1))) or 'event ' + m.group(1)}",
                                            _number(c, int(m.group(1))))),
@@ -1951,9 +1952,10 @@ class CadApi:
             if m := CREW.fullmatch(path):
                 if not may_see(c, who.email if signed else ""):
                     return 404, b"not found\n", "text/plain"
-                if body.get("action") != "remove":
-                    raise CadError("action: remove")
-                out = c.trips.take_off(int(m.group(1)), body.get("id"), body["operator"])
+                act = {"remove": c.trips.take_off, "confirm": c.trips.confirm}.get(str(body.get("action")))
+                if act is None:
+                    raise CadError("action: confirm or remove")
+                out = act(int(m.group(1)), body.get("id"), body["operator"])
             elif path == "/api/cad/profile" and c.profiles:
                 if not signed:                     # whose it would be is the sign-in's, never the body's
                     return _json(403, {"error": "Sign in"})

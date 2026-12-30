@@ -33,7 +33,8 @@ MOVE_M, MOVE_S = 25.0, 4.0       # a point is kept this far and this long after 
 MAX_POINTS = 300                 # per leg: at the limit every other one goes
 ARRIVE_M = 150.0                 # at the call
 WALK_MS = 4.0                    # leaving the scene is at more than this: nobody on foot
-RODE_M = 300.0                   # two phones that moved this far together
+RODE_M = 300.0                   # two phones that moved this far together; one alone this far from its firehouse
+MAYBE_S = 7 * 86400.0            # a name seen going alone is dropped after this unless someone confirmed it
 SAME_S = 10.0                    # ... places this close in time are compared
 
 SCHEMA = (
@@ -44,7 +45,8 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS call_crew (id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL, unit TEXT NOT NULL, "
     "person INTEGER NOT NULL, since REAL NOT NULL, until REAL, matched TEXT NOT NULL DEFAULT '', arrived_at REAL, "
     "together INTEGER NOT NULL DEFAULT 0, apart INTEGER NOT NULL DEFAULT 0, sure INTEGER NOT NULL DEFAULT 0, "
-    "removed_at REAL, removed_by TEXT NOT NULL DEFAULT '', UNIQUE (incident_id, unit, person))",
+    "removed_at REAL, removed_by TEXT NOT NULL DEFAULT '', maybe INTEGER NOT NULL DEFAULT 0, confirmed_at REAL, "
+    "confirmed_by TEXT NOT NULL DEFAULT '', UNIQUE (incident_id, unit, person))",
     "CREATE TABLE IF NOT EXISTS trip_consent (person INTEGER NOT NULL, device TEXT NOT NULL, version INTEGER NOT NULL, "
     "at REAL NOT NULL, PRIMARY KEY (person, device))",
     *(f"CREATE TRIGGER IF NOT EXISTS {t}_gone AFTER DELETE ON incidents BEGIN "
@@ -53,7 +55,8 @@ SCHEMA = (
 
 DRILL = re.compile(r"\b(drill|training|exercise|test)\b", re.I)
 WHY = {"en_route": "left with it", "rig_radio": "rig's radio", "stayed": "stayed with it", "own_car": "own car"}
-CSV_COLUMNS = ["Unit", "Name", "From", "To", "Why", "Taken off by", "Taken off at"]
+CSV_COLUMNS = ["Unit", "Name", "From", "To", "Why", "Confirmed by", "Confirmed at", "Taken off by", "Taken off at"]
+LISTED = "(sure = 1 OR confirmed_at IS NOT NULL)"        # on the list: the app is sure, or a person said so
 
 
 def may_see(cad, email: str) -> bool:
@@ -345,8 +348,10 @@ class Trips:
         got = self._rows("call_crew", call, " AND person = ? AND unit = ?", (person, name))
         row = got[0] if got else None
         if mark.get("disputed") or mark.get("refused") or p["tied"] and not car and mark.get("counts") is not True:
-            if row and row["until"] is None and row["sure"]:
+            if row and row["until"] is None and (row["sure"] or row["confirmed_at"] is not None):
                 self._set(row, until=self.cad.clock())
+            elif row and row["maybe"]:
+                self._set(row, maybe=0)
             return
         if follow.not_in(p["person"], unit["id"], call) or not self._said_so(follow, p["person"], call, unit, car):
             return
@@ -376,7 +381,7 @@ class Trips:
             elif a["enroute_at"] is not None and abs(left - a["enroute_at"]) <= rig.FOLLOW_WENT_OUT_S:
                 matched = "en_route"
             elif mark.get("followed") and self.store.look(
-                    "SELECT 1 AS x FROM call_crew WHERE person = ? AND unit = ? AND sure = 1 AND removed_at IS NULL "
+                    f"SELECT 1 AS x FROM call_crew WHERE person = ? AND unit = ? AND {LISTED} AND removed_at IS NULL "
                     "AND since >= ?", (person, name, left)):
                 matched = "stayed"               # sure when the rig left, and sent on from there
             if left < a["assigned_at"] - rig.FOLLOW_WENT_OUT_S:
@@ -409,8 +414,12 @@ class Trips:
                "arrived_at": row["arrived_at"] or (pos["at"] if arrived else None),
                "together": int(row["together"] or together),
                "apart": row["apart"] or int(apart and not row["sure"] and row["arrived_at"] is None)}
+        # sure takes a second phone that moved along (a car is its chief's own). Alone, having gone: "maybe", for a
+        # person to confirm: they may have missed the rig and driven behind it
         new["sure"] = int(row["sure"] or bool(new["matched"] and (
-            new["together"] or new["arrived_at"] is not None and not new["apart"])))
+            new["together"] or car and new["arrived_at"] is not None and not new["apart"])))
+        went = away and (new["arrived_at"] is not None or not car and rig._metres(pos, houses) >= RODE_M)
+        new["maybe"] = int(not new["sure"] and bool(new["matched"]) and not new["apart"] and bool(row["maybe"] or went))
         if row["until"] is not None:
             new["until"] = None                  # back in it
         changed = {k: v for k, v in new.items() if row[k] != v}
@@ -459,9 +468,11 @@ class Trips:
             db.execute("DELETE FROM rig_trips WHERE at < ?", (old,))
             for t in ("rig_trips", "rig_points", "call_crew"):
                 db.executemany(f"DELETE FROM {t} WHERE incident_id = ?", [(i,) for i in drills])
-            db.execute("DELETE FROM call_crew WHERE sure = 0 AND since < ? AND NOT EXISTS (SELECT 1 FROM assignments a "
-                       "JOIN units u ON u.id = a.unit_id WHERE a.incident_id = call_crew.incident_id AND u.name = "
-                       "call_crew.unit AND a.cleared_at IS NULL)", (self.cad.clock() - PRUNE_S,))
+            unsure = "DELETE FROM call_crew WHERE sure = 0 AND confirmed_at IS NULL AND since < ?"
+            db.execute(unsure, (self.cad.clock() - MAYBE_S,))
+            db.execute(f"{unsure} AND maybe = 0 AND NOT EXISTS (SELECT 1 FROM assignments a JOIN units u ON u.id = "
+                       "a.unit_id WHERE a.incident_id = call_crew.incident_id AND u.name = call_crew.unit AND "
+                       "a.cleared_at IS NULL)", (self.cad.clock() - PRUNE_S,))
 
     # -- read out (the caller has checked may_see) ----------------------------------------------------------------
 
@@ -472,7 +483,8 @@ class Trips:
         return got[0]
 
     def crew(self, iid: int) -> list[dict]:
-        rows = self._rows("call_crew", iid, " AND sure = 1 ORDER BY since, id")
+        rows = self._rows("call_crew", iid, f" AND ({LISTED} OR maybe = 1 AND removed_at IS NULL AND since >= ?) "
+                          "ORDER BY since, id", (self.cad.clock() - MAYBE_S,))
         out = []
         for r in rows:
             who = self.store.look("SELECT name FROM operators WHERE id = ?", (r["person"],))
@@ -484,8 +496,12 @@ class Trips:
             until = r["until"] if r["until"] is not None else (None if clear["open"] else clear["at"])
             why = [WHY.get(r["matched"], ""), "rode with another" if r["together"] else "",
                    "arrived" if r["arrived_at"] is not None else ""]
+            unsure = not r["sure"] and r["confirmed_at"] is None
+            if unsure:
+                why.append("no other phone with them")
             out.append({"id": r["id"], "unit": r["unit"], "name": who[0]["name"], "since": r["since"], "until": until,
-                        "why": ", ".join(w for w in why if w), "removed_at": r["removed_at"],
+                        "why": ", ".join(w for w in why if w), "maybe": unsure, "confirmed_at": r["confirmed_at"],
+                        "confirmed_by": r["confirmed_by"], "removed_at": r["removed_at"],
                         "removed_by": r["removed_by"]})
         return out
 
@@ -520,15 +536,24 @@ class Trips:
         rows = self._rows("rig_points", iid, " AND unit = ? AND at >= ? ORDER BY at", (unit, old))
         return {leg: [[r["lon"], r["lat"], r["at"]] for r in rows if r["leg"] == leg] for leg in ("out", "back")}
 
+    def confirm(self, iid: int, row_id, operator: str) -> dict:
+        """An officer or admin says a "maybe" was on the rig: on the list from then, with who said so."""
+        return self._mark_name(iid, row_id, "confirmed_at = ?, confirmed_by = ?", "maybe = 1 AND sure = 0 AND "
+                               "confirmed_at IS NULL", operator)
+
     def take_off(self, iid: int, row_id, operator: str) -> dict:
-        """An officer or admin takes a wrong name off: kept, struck through, with who did."""
+        """An officer or admin takes a wrong name off: kept, struck through, with who did (a "maybe" isn't shown
+        again)."""
+        return self._mark_name(iid, row_id, "removed_at = ?, removed_by = ?", f"({LISTED} OR maybe = 1)", operator)
+
+    def _mark_name(self, iid: int, row_id, values: str, only: str, operator: str) -> dict:
         ids = self._family(iid)
         if not isinstance(row_id, int) or isinstance(row_id, bool):
             raise CadError("id: the crew line's")
         with self.store.tx() as db:
             self.store.quiet_for_state()
-            done = db.execute(f"UPDATE call_crew SET removed_at = ?, removed_by = ? WHERE id = ? AND sure = 1 AND "
-                              f"removed_at IS NULL AND incident_id IN ({','.join('?' * len(ids))})",
+            done = db.execute(f"UPDATE call_crew SET {values} WHERE id = ? AND {only} AND removed_at IS NULL AND "
+                              f"incident_id IN ({','.join('?' * len(ids))})",
                               (self.cad.clock(), operator, row_id, *ids)).rowcount
         if not done:
             raise CadError("no such name on this call")
@@ -540,6 +565,9 @@ class Trips:
         w = csv.writer(out)
         w.writerow(CSV_COLUMNS)
         for c in self.read(iid)["crew"]:
+            if c["maybe"]:
+                continue                     # an export never reads as them having been on the rig
             w.writerow([_cell(v) for v in (c["unit"], c["name"], ts(c["since"]), ts(c["until"]), c["why"],
-                                           c["removed_by"], ts(c["removed_at"]))])
+                                           c["confirmed_by"], ts(c["confirmed_at"]), c["removed_by"],
+                                           ts(c["removed_at"]))])
         return out.getvalue().encode(), f"crew-{number}.csv"

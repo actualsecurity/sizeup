@@ -43,11 +43,18 @@
     const t = m.trip;
     if (t) {
       const line = el("div", "trip dim small");
+      if (t.left_at || t.arrived_at || t.scene_left_at || t.back_at) {
+        const by = el("span", "", "By location");
+        by.title = "Times from the place of the rig's phone. The row above is what the county wrote.";
+        line.append(by);
+      }
       for (const [k, v] of [["Left", t.left_at], ["Arrived", t.arrived_at], ["Left scene", t.scene_left_at], ["Back", t.back_at]]) {
         if (v) line.append(el("span", "", `${k} ${fmtTime(v, true)}`));
       }
       if (t.drive_s != null) {
-        line.append(el("span", "", `Drive ${mins(t.drive_s)}${t.estimate_s != null ? ` · est ${mins(t.estimate_s)}` : ""}`));
+        const d = el("span", "", `Drive ${mins(t.drive_s)}${t.estimate_s != null ? ` · est ${mins(t.estimate_s)}` : ""}`);
+        d.title = "Drive: left to arrived, by location" + (t.estimate_s != null ? ". est: the road estimate, firehouse to the call, without turnout" : "");
+        line.append(d);
       }
       if (t.route) {
         const on = !!shown && shown.unit === unit;
@@ -60,36 +67,55 @@
     }
     if (!m.crew.length) return;
     const list = el("div", "crew small");
-    const head = el("span", "dim", HEADING);
-    head.title = NOTE;
-    list.append(head);
-    for (const c of m.crew) {
+    const sure = m.crew.filter((c) => !c.maybe), unsure = m.crew.filter((c) => c.maybe);
+    if (sure.length) {
+      const head = el("span", "dim", HEADING);
+      head.title = NOTE;
+      list.append(head);
+    }
+    for (const c of sure) {
       const one = el("span", c.removed_at ? "crew-one off" : "crew-one");
-      one.title = c.why;
+      one.title = c.confirmed_by ? `${c.why}, confirmed by ${c.confirmed_by}` : c.why;
       const name = el(c.removed_at ? "s" : "span", "", c.name);
       one.append(name, el("span", "dim", `${fmtTime(c.since)}${c.until ? `–${fmtTime(c.until)}` : ""}`));
       if (c.removed_at) one.append(el("span", "dim", `taken off by ${c.removed_by}`));
       else {
-        const x = el("button", "mini ro-ok crew-off", "×");
-        x.type = "button";
-        x.title = `Take ${c.name} off`;
-        x.setAttribute("aria-label", x.title);
-        x.addEventListener("click", (e) => { e.stopPropagation(); takeOff(inc.id, c); });
-        one.append(x);
+        one.append(offButton(inc.id, c, `Take ${c.name} off`));
       }
+      list.append(one);
+    }
+    for (const c of unsure) {
+      const one = el("span", "crew-one maybe dim");
+      one.title = `Not sure: ${c.why}`;
+      const yes = el("button", "mini ro-ok", "Confirm");
+      yes.type = "button";
+      yes.addEventListener("click", (e) => { e.stopPropagation(); say(inc.id, c, "confirm"); });
+      one.append(el("span", "", `Maybe: ${c.name}`), el("span", "", fmtTime(c.since)), yes,
+                 offButton(inc.id, c, `Not ${c.name}`));
       list.append(one);
     }
     const csv = el("a", "dim", "CSV");
     csv.href = url(inc.id, "crew.csv");
     csv.setAttribute("download", "");
-    list.append(csv);
+    if (sure.length) list.append(csv);
     li.append(list);
   }
 
-  async function takeOff(id, c) {
-    if (!confirm(`Take ${c.name} off ${c.unit}'s list?`)) return;
+  function offButton(id, c, title) {
+    const x = el("button", "mini ro-ok crew-off", "×");
+    x.type = "button";
+    x.title = title;
+    x.setAttribute("aria-label", title);
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (confirm(c.maybe ? `${c.name} was not on ${c.unit}?` : `Take ${c.name} off ${c.unit}'s list?`)) say(id, c, "remove");
+    });
+    return x;
+  }
+
+  async function say(id, c, action) {
     try {
-      await api("POST", url(id, "crew"), { action: "remove", id: c.id, operator: operator() });
+      await api("POST", url(id, "crew"), { action, id: c.id, operator: operator() });
       await load(id);
     } catch (e) { UI.toast(e.message, "err"); }
   }
