@@ -155,7 +155,8 @@ def test_a_transcript_still_to_come_is_waited_for():
 def test_words_that_say_something_else(who, control, words):
     lines = [L(100), L(105, ANSWER, control=True), L(150, words, who=who, control=control)]
     assert says_otherwise(lines, "E61", P) == "t150"
-    assert got(lines) is None
+    assert got([L(50, words, who=who, control=control), L(100), L(105, ANSWER, control=True)]) is None      # before it
+    assert got(lines) == (None if "not responding" in words else "respond")    # after it: only its own refusal
 
 
 def test_words_about_another_rig_change_nothing():
@@ -368,19 +369,30 @@ def test_put_on_by_a_person(rig):
     assert state(rig, "E61", iid) == ("RS", True, T0 + 100)
 
 
-@pytest.mark.parametrize("words", ["Engine 61 on location.", "Engine 61 returning.",
-                                   "All other units can go back in service."])
-def test_what_is_said_later_leaves_the_responding_time(rig, words):
+@pytest.mark.parametrize("words,who,control", [
+    ("Engine 61 on location.", "E61", False), ("ask you 61 on location", "E61", False),
+    ("Engine 61 returning.", "E61", False), ("Engine 61 in service.", "E61", False), ("Engine 61 holding.", "E61", False),
+    ("Not on location yet.", "E61", False), ("All other units can go back in service.", "E62", False),
+    ("All units back in service.", "", True), ("Engine 61 cancel.", "", True),
+])
+def test_what_is_said_later_leaves_responding(rig, words, who, control):
     iid = call(rig)
     talk(rig, 100)
-    says(rig, "307-9-call_9-t0", 400, words, rig_="E61")
+    says(rig, "307-9-call_9-t0", 400, words, rig_=who, control=control)
     a = next(a for a in rig.cad.full(iid)["assignments"] if a["name"] == "E61")
     assert a["enroute_at"] == T0 + 100
 
 
-def test_told_to_stay_soon_after_it_is_dispatched_again(rig):
+@pytest.mark.parametrize("words", ["Negative.", "We're not going to make it.", "Engine 61 unable."])
+def test_it_says_itself_it_isnt_going(rig, words):
     iid = call(rig)
     talk(rig, 100)
-    ctl(rig, 9, 200, "Engine 61 hold in quarters.")
-    rig.cad._on_text("307-9-call_9-t0")
+    says(rig, "307-9-call_9-t0", 200, words, rig_="E61")
     assert state(rig, "E61", iid)[:2] == ("DP", False)
+
+
+def test_60_control_holds_it_in_the_same_exchange():
+    assert got([L(100), L(105, "Hold in quarters.", control=True)]) is None
+    assert got([L(100), L(105, "Cancel.", control=True)]) is None
+    assert got([L(100), L(105, ANSWER, control=True), L(300, "All units back in service.", control=True)]) == "respond"
+    assert got([L(100), L(105, ANSWER, control=True), L(300, "Engine 61 on location.")]) == "respond"

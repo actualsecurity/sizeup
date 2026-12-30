@@ -2504,8 +2504,10 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   - **Responding from talking** (#1614, `sizeup/cad/talking.py`, its own switch in Settings > Dispatch, on): a
     Dispatched rig of ours whose own radio talks with 60 Control after the page (60 Control answers within 20 s, or
     called it) goes Responding at that time, also when its words weren't understood or there are none; shown
-    "unconfirmed" until its words, the county, a person or its location agree. Words that say something else (the
-    rig's, or anybody telling it or all units to hold, stay, cancel or go back) take it back, whichever comes first.
+    "unconfirmed" until its words, the county, a person or its location agree. Not set when the exchange
+    or a line before it says something else (the rig's words, or anybody telling it or all units to hold, stay, cancel
+    or go back), or 60 Control holds or cancels in it. Once set, only a corrected text of those, the radio turning out
+    to be another rig's, or the rig itself saying it isn't going takes it back.
     More than 10 minutes after the rig was on the call, or when the call it means isn't clear, it is asked ("E61
     responding?"). The place said picks between calls. A rig put on a call later gets its earlier exchanges since the
     page on the call's radio log, and the same rule over them. Undo holds; a person's change wins.

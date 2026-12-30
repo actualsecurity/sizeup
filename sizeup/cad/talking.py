@@ -7,9 +7,11 @@ judge() decides, over plain values (Line, Rig, Call): a replay over past calls c
              ANSWER_S with no other radio between, or called it by name up to CALL_S before. No words at all still
              counts; a transcript still to come is waited for (PENDING_S)
     not      said before the page (a call without one: before it began) or before the rig was last released; a line that
-             names only other units. Nothing at all once the words it understood say something else: the rig's own (on
-             location, returning, in service, holding, a question, ...), or anybody's telling it, or all units, to hold,
-             stay, cancel or go back. Those keep their own path
+             names only other units. Nothing once that exchange, or a line before it, says something else: the rig's own
+             words (on location, returning, in service, holding, a question, ...), or anybody telling it, or all units,
+             to hold, stay, cancel or go back; nor when 60 Control holds or cancels within it; nor once the rig itself
+             says it is not going. Anything said later keeps its own path (a rig that arrived never goes back to
+             Dispatched)
     window   the first exchange up to AUTO_S after the rig was on the call (a rig added later: its earlier ones count):
              Responding. After that, up to ASK_S more: asked. The known responding times are nearly all inside 10 minutes
     call     the place it, or 60 Control in the same exchange, names (address, place, street, cross street); else the
@@ -24,8 +26,8 @@ rows: done once (auto_talking, by assignment), and a restart loses nothing. It a
 page on the call's radio log.
 
 The status is unconfirmed until the rig's words or 60 Control's say responding, the county's list does, a person sets
-it or its place does; the mark then goes quietly. Words that say something else and come afterwards take it back first
-(yield_(), before they are read), so they apply to a Dispatched rig whichever arrived first. A person's change stays,
+it or its place does; the mark then goes quietly. A late or corrected text that says the exchange wasn't that takes it
+back first (yield_(), before the words are read), so they apply to a Dispatched rig whichever arrived first. A person's change stays,
 and their undo holds.
 """
 
@@ -80,10 +82,12 @@ _OTHER = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel
 _STOP = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain\w*|stand(?:ing)?[\s-]?by|cancel\w*|disregard|"
                    r"not\s+(?:needed|required)|(?:go|head|get|be)\s+back|return\w*|released|in[\s-]+service|"
                    r"in\s+quarters)(?![\w'])", re.I)
-# ... and of those, what still counts when said after the exchange: it never went. (Going back or in service later is the
-# rig's own path from Responding, and the responding time stays.)
+# 60 Control to the rig within its own exchange, named or not: it isn't going
 _HELD = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain(?:s|ing)?(?!\s+(?:units|companies|apparatus))|"
-                   r"stand(?:ing)?[\s-]?by|cancel\w*|disregard|negative|unable|not\s+responding)(?![\w'])", re.I)
+                   r"stand(?:ing)?[\s-]?by|cancel\w*|disregard)(?![\w'])", re.I)
+# the rig's own plain "not going", when the same words are not about where it is or being back in service
+_REFUSES = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel\w*)(?![\w'])", re.I)
+_PLACED = re.compile(r"(?<![\w'])(?:location|scene|service)(?![\w'])", re.I)
 _ALL = re.compile(r"(?<![\w'])(?:all\s+(?:the\s+)?(?:(?:other|remaining)\s+)?(?:units|companies|apparatus)|"
                   r"(?:other|remaining)\s+(?:units|companies)|all\s+others|every(?:one|body))(?![\w'])", re.I)
 # words of a place's name that name no place by themselves
@@ -155,26 +159,44 @@ def _read(line: Line, code: str, phrases: Phrases) -> tuple[frozenset, list, str
     return named, found + [f for f in cleared if code in f.units], text
 
 
-def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, later: bool = False) -> str:
-    """The id of a line whose words say the rig isn't simply going, else "". later: lines after its exchange, where only
-    words that say it never went count."""
-    stop = _HELD if later else _STOP
+def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases) -> str:
+    """The id of a line whose words say the rig isn't simply going, else ""."""
     for x in lines:
         if not x.text.strip():
             continue
         named, found, text = _read(x, code, phrases)
         own = not x.control and x.rigs == (code,)
-        if own and not later and (not named or code in named):
+        if own and (not named or code in named):
             if any(f.intent != "enroute" for f in found) or "?" in text or _OTHER.search(text) \
                     or any(QUESTION_START.match(s) for s in SENTENCE.findall(text)):
                 return x.id
         for sentence in SENTENCE.findall(text):
-            if not stop.search(sentence):
+            if not _STOP.search(sentence):
                 continue
             said = {c for _, _, c in phrases.named(sentence)}
-            if code in said or _ALL.search(sentence) or (later and x.rigs == (code,) and not said):
+            if code in said or _ALL.search(sentence):
                 return x.id
     return ""
+
+
+def refuses(lines: Sequence[Line], code: str, phrases: Phrases) -> str:
+    """The id of the rig's own line that says plainly it isn't going, else ""."""
+    for x in lines:
+        if not x.control and x.rigs == (code,) and x.text.strip():
+            named, _, text = _read(x, code, phrases)
+            if (not named or code in named) and _REFUSES.search(text) and not _PLACED.search(text):
+                return x.id
+    return ""
+
+
+def not_going(x: Line, with_it: Sequence[Line], lines: Sequence[Line], code: str, phrases: Phrases) -> bool:
+    """Whether that exchange of the rig's can't be read as it going: it or a line before it says otherwise, 60 Control
+    holds or cancels it within it, or the rig itself refuses, then or since. Anything else said later keeps its own
+    path and leaves Responding as it is."""
+    cut = max(y.at for y in (x, *with_it))
+    return bool(says_otherwise([y for y in lines if y.at <= cut], code, phrases)
+                or any(y.control and _HELD.search(y.text) for y in with_it)
+                or refuses([y for y in lines if y.at > cut], code, phrases))
 
 
 def exchanges(lines: Sequence[Line], code: str, phrases: Phrases) -> list[tuple[Line, tuple[Line, ...]]]:
@@ -282,27 +304,29 @@ def judge(rig: Rig, calls: Sequence[Call], lines: Sequence[Line], phrases: Phras
     """What the radio says of this Dispatched rig. calls: every open call automation works; lines: the fire channels'
     transmissions since rig.since (more may be given). None: nothing to do (or not yet)."""
     lines = sorted((x for x in lines if rig.since <= x.at <= now), key=lambda x: (x.at, x.id))
+    found = exchanges(lines, rig.code, phrases)
     said = []                                           # understood: responding, on location, staging
     for x in lines:
         if x.control or x.rigs == (rig.code,):
             said += [(x, f) for f in _read(x, rig.code, phrases)[1] if f.intent in GOING]
+    if found:                                           # (what it says on the call after that is that path's)
+        said = [(x, f) for x, f in said if x.at < rig.put_at or x.at <= found[0][0].at]
     if said:
         if any(x.at >= rig.put_at for x, _ in said):
             return None                                 # said while on the call: statushints.py's own
         x, f = said[-1]
-        if says_otherwise([y for y in lines if y.at > x.at], rig.code, phrases):
-            return None                                 # something else since
+        if says_otherwise([y for y in lines if y.at > x.at and y.rigs == (rig.code,)], rig.code, phrases):
+            return None                                 # it has said something else itself since
         picked = _call_for(rig, calls, x.text, x.at)
         if picked is None:
             return None
         sure, cands = picked
         return Verdict("words" if sure else "ask", cands, x.at, x.id, f.intent, f.said)
-    if says_otherwise(lines, rig.code, phrases):
-        return None
-    found = exchanges(lines, rig.code, phrases)
     if not found:
         return None
     x, with_it = found[0]
+    if not_going(x, with_it, lines, rig.code, phrases):
+        return None
     if any(y.pending and now - y.at < PENDING_S for y in (x, *with_it)):
         return None
     if x.at > rig.put_at + AUTO_S + ASK_S:
@@ -574,15 +598,11 @@ class Talking:
                 self.confirm(m["incident_id"], m["unit_id"])
 
     def _no_longer(self, tid: str, lines: list[Line], code: str) -> bool:
-        """The radio doesn't read that way any more: that exchange is gone, it or what came before says something else,
-        or soon after it the rig was to stay."""
+        """The radio doesn't read that way any more: that exchange is gone (another rig's radio after all), or
+        not_going()."""
         P = self.cad.hints.phrases
         pair = next(((x, w) for x, w in exchanges(lines, code, P) if x.id == tid), None)
-        if pair is None:
-            return True
-        cut = max(y.at for y in (pair[0], *pair[1]))
-        return bool(says_otherwise([y for y in lines if y.at <= cut], code, P)
-                    or says_otherwise([y for y in lines if cut < y.at <= pair[0].at + AUTO_S], code, P, later=True))
+        return pair is None or not_going(*pair, lines, code, P)
 
     def _take_back(self, m: dict) -> None:
         """The rig as it was before, the time it was Dispatched since too, so that the words are judged as if this had
