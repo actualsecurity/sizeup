@@ -4987,7 +4987,9 @@ nothing is wrong: it should never happen, and it is the moment to look.
 ### Audio retention
 
 `audio.sqlite` and its S3 bucket (the hub; `sizeup/cloud/hub.py` `_audio_retention`, `hubstore.py`
-`AudioDb.prune_clips`), every 10 min. **The defaults** (`[storage]`, #251; the policy itself is #46's, to be settled
+`AudioDb.prune_clips`), every 10 min, the first 2 min after a start (never before the hub serves: it took 3-4 s of each
+takeover). Its look-ups in `cad.sqlite` read on a connection of their own (`Store.look`), so no page waits for them; a
+pass over 1 s logs `hub: cleanup took N s`. **The defaults** (`[storage]`, #251; the policy itself is #46's, to be settled
 with the department):
 
 | what | kept | setting |

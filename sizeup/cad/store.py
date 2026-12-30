@@ -50,6 +50,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -611,6 +612,9 @@ class Store:
         self.clock_keeps = None      # (iid) -> this one's Until closes nothing: the county's words on a PCFD call (notices)
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
+        self._look, self._look_shut, self._look_lock = None, False, threading.Lock()       # look()'s own connection
+        end = weakref.WeakMethod(self._look_end)          # (weak: a store dropped unclosed is still freed at once)
+        self.db.before_close = lambda: (fn := end()) and fn()
         # state_rev: what the console's state is built from (Cad.state): it moves with rev (and with every `rev += 1`
         # anywhere), except for a transaction that said its write is no part of that state (quiet_for_state(): a
         # transmission on no incident and not in the 60 Control feed), so such a write rebuilds nothing
@@ -1135,6 +1139,14 @@ class Store:
                 return False
         return _Tx()
 
+    def _look_end(self) -> None:
+        """look()'s connection closed for good, before the writer (however that is closed): the writer's close is then
+        the file's last one, which checkpoints and removes the WAL. A takeover's --init-state counts on it."""
+        with self._look_lock:
+            look, self._look, self._look_shut = self._look, None, True
+            if look is not None:
+                look.close()
+
     def shutdown(self) -> None:
         """The connection closed, under the lock (no write is cut off halfway). Again: nothing. (Not close(): that one
         closes an incident.)"""
@@ -1170,6 +1182,22 @@ class Store:
     def q(self, sql: str, args=()) -> list[dict]:
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, args)]
+
+    def look(self, sql: str, args=()) -> list[dict]:
+        """q() for the background's long reads (the audio retention's): what is committed, on a read-only connection of
+        its own, so no page waits for them on the store's lock. Never inside a tx() that has to see its own writes."""
+        if self.path == ":memory:":
+            return self.q(sql, args)
+        with self._look_lock:
+            if self._look is None:
+                if self._look_shut:
+                    raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+                db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+                db.row_factory = sqlite3.Row
+                db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
+                db.execute("PRAGMA query_only = 1")
+                self._look = db
+            return [dict(r) for r in self._look.execute(sql, args)]
 
     def one(self, sql: str, args=()) -> dict | None:
         rows = self.q(sql, args)
