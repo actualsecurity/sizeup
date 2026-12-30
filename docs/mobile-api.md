@@ -3090,7 +3090,7 @@ began (`now - for_s`).
 | Silence | ends nothing: it stays until the phone says it left. Others see when the phone was last heard (`heard_at`) |
 | A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
 | Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
-| Signed out, or the app gone | a sign-in that is revoked, idle or run out counts nowhere, and so does a phone SNS has since refused as gone |
+| Signed out | a sign-in that is revoked, idle or run out counts nowhere |
 
 **By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
 or leaving never changes it, nor does silence: it keeps its own end. After "off" a stay starts automatic duty only if it
@@ -3107,13 +3107,6 @@ back".)
 - **Paused or off**, the phone revoked, the person deactivated: at once.
 - **The sign-in ends** (revoked, signed out, idle 30 days, or its 180 days): asked wherever a value is read, so it does
   not depend on a hook having run. What the phone said counts on no list and for no rig.
-- **The app is gone:** SNS disables a phone's alert registration when APNs says the app is not there, which the hub
-  learns at its next push to it. While it is so, what the phone said counts nowhere (within 30 s) and is kept: a new
-  registration at the app's next launch brings it back. 6 days after the first refusal it is thrown away, and after
-  push has forgotten the registration it still does not count: only a new report or a new registration does. A failed
-  or slow send, and a phone that does not allow notifications, change nothing. 3 or more phones first refused within
-  10 minutes of each other, or most of them, are taken for a fault of the hub's own for a day; after it they are gone
-  if a send to another phone has been accepted since.
 - **"Off duty" by hand:** at once, and off until they have left and come back.
 - **Taken off by a dispatcher or an admin** (the console, `POST /api/cad/duty/off` `{"person": id}`, leader only): the
   same as their own "Off duty", kept with who did it. The phone's own count is not touched, so a tap it made before and

@@ -13,8 +13,8 @@ from tests.test_responders import Hub
 @pytest.fixture
 def hub(tmp_path):
     hub = Auto(tmp_path)
-    hub.gone, hub.away = set(), set()          # signed out; SNS has it as gone, for now
-    hub.r.live = lambda device, said: False if device in hub.gone else None if device in hub.away else True
+    hub.gone = set()                           # signed out
+    hub.r.live = lambda device, said: device not in hub.gone
     return hub
 
 
@@ -104,35 +104,15 @@ def test_heard_at_does_not_move_the_duty_rev(hub):
     assert follow.look({}, []) == before
 
 
-@pytest.mark.parametrize("signed_in,gone_at,said,counts", [
-    (True, None, 100.0, True), (False, None, 100.0, False),        # not signed in: whatever a hook did
-    (True, 200.0, 100.0, None), (True, 200.0, 300.0, True),        # gone for now; the app spoke since SNS refused it
-    (True, -7 * 86400.0, -8 * 86400.0, False)])                    # gone for days: gone for good
-def test_what_a_phone_said_counts_while_signed_in_and_there(monkeypatch, signed_in, gone_at, said, counts):
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_what_a_phone_said_counts_while_signed_in(signed_in):
     from sizeup.api.v1 import wire
-
-    class Push:
-        def gone(self):
-            return {} if gone_at is None else {"p1": gone_at}
 
     class Auth:
         def session_live(self, device):
             return signed_in
 
-    monkeypatch.setattr(wire.push_service, "installed", lambda: Push())
-    monkeypatch.setattr(wire, "epoch", lambda: 1000.0)
-    assert wire._live(Auth())("p1", said) is counts
-
-
-def test_a_phone_gone_for_now_counts_nowhere_and_nothing_is_thrown_away(hub):
-    arrived(hub)
-    hub.away.add("p1")
-    hub.wait(10)
-    assert not hub.mine()["on"] and listed(hub) == [] and hub.r.counted_duty() == ({}, [])
-    hub.wait(H)
-    hub.away.clear()                                          # it registered again at its next launch
-    hub.wait(10)
-    assert hub.mine()["on"] and listed(hub) == ["Val"]
+    assert wire._live(Auth())("p1", 100.0) is signed_in
 
 
 @pytest.mark.parametrize("silent", [7 * H, H])
@@ -177,8 +157,19 @@ def test_taken_off_and_then_silent_the_area_ends_too(hub, phone_speaks):
     assert listed(hub) == (["Val"] if phone_speaks else [])
     hub.wait(2 * H)
     assert listed(hub) == (["Val"] if phone_speaks else [])
-    hub.wait(4 * H)
-    assert listed(hub) == []
+    hub.wait(9 * H)
+    assert listed(hub) == (["Val"] if phone_speaks else [])
+
+
+def test_weeks_after_being_taken_off_a_silent_phone_that_came_back_stays_in_the_area(hub):
+    arrived(hub)
+    hub.r.end_duty(hub.id["val"], "Jordan")
+    hub.wait(14 * 24 * H)
+    hub.at("", inside=False)
+    hub.wait(H)
+    hub.at("")                                                 # back: in the area again, at no firehouse
+    hub.wait(9 * H)
+    assert not hub.mine()["on"] and listed(hub) == ["Val"]
 
 
 def test_only_somebody_taken_off_by_another_leaves_the_area_by_silence(hub):

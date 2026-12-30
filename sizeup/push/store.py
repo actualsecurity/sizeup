@@ -23,8 +23,6 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS push_phones (
   device_id TEXT PRIMARY KEY, email TEXT NOT NULL, env TEXT NOT NULL, endpoint TEXT NOT NULL, app TEXT NOT NULL,
   notifications TEXT NOT NULL, critical TEXT NOT NULL, disabled REAL, refused REAL, accepted REAL, created REAL NOT NULL, updated REAL NOT NULL)""",
-    # registrations forgotten while SNS had them disabled, by the first refusal (PushService.gone)
-    "CREATE TABLE IF NOT EXISTS push_gone (device_id TEXT PRIMARY KEY, at REAL NOT NULL)",
     # when the watcher last read the CAD: after a gap, what came in meanwhile is read once and counted
     "CREATE TABLE IF NOT EXISTS push_state (key TEXT PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS push_choices (email TEXT PRIMARY KEY, choices TEXT NOT NULL, updated REAL NOT NULL)",
