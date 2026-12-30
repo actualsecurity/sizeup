@@ -16,9 +16,12 @@ replay over kept transcripts does too). In doubt it raises, marked "not confirme
 
 No second model to ask is "no answer" at once (waited: inf). So is any other second text: short noisy clips are often
 wrong in any model, so only this clears a single mention (everything not named here alarms):
-    the first text     the alarm word, and beside it nothing but a time, an acknowledgement and closed filler
-    the second text    nothing but a time that fits the clock, plus closed filler; for 60 Control's console also a bare
-                       acknowledgement (never for a rig's or an unknown radio: noise is easily heard as "okay" / "copy")
+                       a rig's or an unknown radio               60 Control's console
+    the first text     the alarm word, a time that fits and      the alarm word, and nothing but a time that fits,
+                       closed filler; never the word alone       an acknowledgement and closed filler
+    the second text    a time that fits and closed filler        the same, or a bare acknowledgement
+An acknowledgement ("copy", "okay", "received") never clears a rig's or an unknown radio, in either text: noise is
+easily heard as one. So their "Mayday." with no time beside it always alarms.
 Whole text: one word left over and it is not bare. The model that wrote the text reading the clip again is no second
 answer, for or against."""
 
@@ -49,7 +52,7 @@ CONSOLE_BARE, NO_ANSWER, NO_WORDS = "console_time", "no_answer", "no_words"
 
 # What may stand beside the word, or a time, in a bare text: these exact phrases, and no other word
 _FILLER = ("let me see", "the time is", "time is", "the time", "time", "hours", "hrs", "at", "sixty control", "60 control",
-           "control", "received")
+           "control")
 _ACKS = ("copy", "copied", "received", "roger", "okay", "ok", "affirmative", "affirm", "10-4", "10 4")
 _WORD = re.compile(r"\d+(?:[:.,\-]\d+)*|[^\W\d_]+(?:'[^\W\d_]+)*")      # (any script: nothing is skipped over)
 
@@ -106,7 +109,7 @@ def _left(text: str, keywords: Sequence[str], acks: bool) -> tuple[list[str], bo
             left.append(words[i])
             i += 1
         else:
-            acked = acked or hit[1] or (acks and " ".join(hit[0]) in _ACKS)
+            acked = acked or hit[1]
             i += len(hit[0])
     return left, acked
 
@@ -122,10 +125,10 @@ def _time(words: list[str], end: float | None) -> bool:
     return got.result == stt_time.MATCH and int(got.said) in [hhmm for hhmm, _shape in stt_time._parse(atoms)]
 
 
-def first_bare(text: str, keywords: Sequence[str], end: float | None = None) -> bool:
-    """Beside the alarm word: nothing but a time, an acknowledgement and closed filler."""
-    left, _acked = _left(text, keywords, acks=True)
-    return not left or _time(left, end)
+def first_bare(text: str, keywords: Sequence[str], who: str, end: float | None = None) -> bool:
+    """Beside the alarm word: a time and closed filler (60 Control: or an acknowledgement, or nothing)."""
+    left, _acked = _left(text, keywords, acks=who == CONSOLE)
+    return _time(left, end) if left else who == CONSOLE
 
 
 def second_bare(text: str, keywords: Sequence[str], who: str, end: float | None = None) -> bool:
@@ -136,7 +139,7 @@ def second_bare(text: str, keywords: Sequence[str], who: str, end: float | None 
 
 def clears(first: str, second: str, keywords: Sequence[str], who: str, end: float | None = None) -> bool:
     """The only way a second model's text clears a single mention: both bare."""
-    return (not hears(second, keywords) and mentions(first, keywords) == 1 and first_bare(first, keywords, end)
+    return (not hears(second, keywords) and mentions(first, keywords) == 1 and first_bare(first, keywords, who, end)
             and second_bare(second, keywords, who, end))
 
 

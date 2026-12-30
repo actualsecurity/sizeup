@@ -39,7 +39,8 @@ def D(text, who="rig", **kw):
     ("Mayday, 1412.", "console", {"second": "Mayday 1412"}, ("raise", "second_model", True)),
     ("Mayday.", "rig", {"second": "may day I'm on the second floor"}, ("raise", "second_model", True)),
     ("Mayday, 1412.", "console", {"second": "1412."}, ("quiet", "second_reads_else", False)),
-    ("Mayday.", "rig", {"second": "Fourteen twelve."}, ("quiet", "second_reads_else", False)),
+    ("Mayday, 1412.", "rig", {"second": "Fourteen twelve."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "rig", {"second": "Fourteen twelve."}, ("raise", "no_answer", False)),
     ("Mayday.", "console", {"second": "Copy, received."}, ("quiet", "second_reads_else", False)),
     ("Mayday.", "rig", {"second": "Copy, received."}, ("raise", "no_answer", False)),
     ("Mayday.", "rig", {"second": "Engine 1 on location"}, ("raise", "no_answer", False)),
@@ -94,7 +95,7 @@ def setup(tmp_path, ask=True):
     return cad, clock, asked, said
 
 
-def one(tid="t1", text="Mayday.", unit="Sample P1", rig="E1", at=END - 2, model="small (station a)", **kw):
+def one(tid="t1", text="Mayday, 1412.", unit="Sample P1", rig="E1", at=END - 2, model="small (station a)", **kw):
     return dict(tx(tid, text, unit=unit, rig=rig, at=at), end=at + 2, model=model, **kw)
 
 
@@ -260,7 +261,7 @@ def test_a_late_answer_settles_an_alarm_raised_at_eight_seconds(tmp_path):
     cad, clock, _, _ = setup(tmp_path)
     sent = pushed(cad)
     cad.alarms.on_traffic(one("t1"))
-    cad.alarms.on_traffic(one("t2", at=END + 200))
+    cad.alarms.on_traffic(one("t2", "Mayday, 1415.", at=END + 200))
     clock.t += 210
     cad.alarms.settle()
     assert [r[:2] for r in rows(cad)] == [("t1", 1), ("t2", 1)] and len(sent) == 2
@@ -335,12 +336,27 @@ def test_a_consoles_read_back_is_quiet(first, second):
     assert D(first, "console", second=second).action == "quiet"
 
 
+@pytest.mark.parametrize("who", ["rig", "unknown"])
+@pytest.mark.parametrize("first", ["Mayday.", "mayday", "Mayday, 60 Control.", "Mayday, time is", "Sixty Control, mayday",
+                                   "Mayday, received.", "Mayday, copy, 1412.", "Mayday, received, 1412."])
+def test_a_radios_mayday_with_no_time_or_with_an_acknowledgement_is_never_cleared(who, first):
+    for second in ("1412.", "Let me see 1412.", "Time is 14 12.", "1412 hours, 60 Control."):
+        assert D(first, who, second=second).action == "raise", (first, second)
+
+
+@pytest.mark.parametrize("who", ["rig", "unknown"])
+@pytest.mark.parametrize("second", ["Received.", "Received 1412", "Copy 1412", "1412, copy.", "okay 1412", "10-4, 1412"])
+def test_an_acknowledgement_never_clears_a_radio(who, second):
+    assert D("Mayday, 1412.", who, second=second).action == "raise"
+    assert D("Mayday, 1412.", "console", second=second).action == "quiet"
+
+
 @pytest.mark.parametrize("who", ["rig", "unknown", "console"])
 def test_any_word_added_to_either_text_never_clears(who):
     rnd = random.Random(1664)
     words = ["air", "stuck", "basement", "roof", "gone", "we", "out", "engine", "on", "location", "no", "not", "down",
              "fire", "help", "the", "a", "me", "see", "is", "sixty", "zzz", "qq", "ayuda", "floor", "lost", "go"]
-    base = [("Mayday, 1412.", "1412."), ("Mayday.", "Let me see 1412."), ("Mayday, 1412.", "Time is 14 12.")]
+    base = [("Mayday, 1412.", "1412."), ("Mayday, fourteen twelve.", "Let me see 1412."), ("Mayday, 1412.", "Time is 14 12.")]
     for _ in range(1500):
         first, second = rnd.choice(base)
         parts = [first.split(), second.split()]
@@ -423,7 +439,7 @@ def test_the_aws_second_read(tmp_path, answer, alarmed):
         app.sttpool.workers = {}                           # (no GPU: AWS)
         at = time.time() - 3
         said = time.strftime("%H%M", time.localtime(at + 3))
-        app.cad.alarms.on_traffic(dict(tx("FG1-8", "Mayday.", rig="E1", at=at), model="first (GPU g)"))
+        app.cad.alarms.on_traffic(dict(tx("FG1-8", f"Mayday, {said}.", rig="E1", at=at), model="first (GPU g)"))
         for _ in range(500):
             if app.aws.sent:
                 break

@@ -3870,6 +3870,19 @@ The owner, 2026-12-25: *"only push pcfd emergency button pushes to the phones or
 The rule decides **pushes only**. Every console and wall board shows, sounds, acknowledges and clears an alarm
 as before; one not pushed says **No push: not ours** on its card, the reason in the hover.
 
+**Proof before a heard mayday alarms** (#1664, `sizeup/cad/proof.py`). One alarm word in one model's text raises
+nothing by itself; the button near, the word twice, a second transmission or a drill do at once. Else another speech
+model reads the clip, 8 s at most from the text's arrival. It hears the word: raised. Only two bare texts keep it
+quiet (an Intel entry; for a radio also a silent line on the console). Anything else raises, marked **not confirmed**;
+with no answer, 60 Control saying the word beside only a time or an acknowledgement stays quiet.
+
+| what each text may hold | a rig's or an unknown radio | 60 Control's console |
+|---|---|---|
+| the first | the word, a time that fits, closed filler; never the word alone | the word, and only a time, an acknowledgement, closed filler |
+| the second | a time that fits, closed filler | the same, or a bare acknowledgement |
+
+"Every alarm" and "always pushed" below are about a mayday that was raised.
+
 **Always pushed, as before:** an aircraft alarm, every alarm in drill mode, and a mayday heard on one of our own
 analog channels (whoever said it).
 

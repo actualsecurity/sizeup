@@ -25,14 +25,14 @@ def test_a_cleared_mayday_is_a_silent_line_with_play_and_dismiss(site, browser):
     alarms = site.cad.alarms
     alarms.ask_second = lambda tid, info: True
     site.cad.has_clip = lambda tid: True
-    alarms.on_traffic(dict(tx("FG1-7", text="Mayday.", unit="Sample P1", rig="E64", at=time.time() - 3),
+    alarms.on_traffic(dict(tx("FG1-7", text=f"Mayday, {time.strftime('%H%M')}.", unit="Sample P1", rig="E64", at=time.time() - 3),
                            model="first (GPU g)"))
     alarms.second("FG1-7", time.strftime("%H%M"), "second (GPU g)")
     pg = page(browser, site)
     row = pg.locator(".alarm-possible")
     row.wait_for()
     said = row.inner_text()
-    for part in ("Possible mayday, not confirmed", "Sample P1", "“Mayday.” · 2nd: “", "Play", "Dismiss"):
+    for part in ("Possible mayday, not confirmed", "Sample P1", "“Mayday, ", "” · 2nd: “", "Play", "Dismiss"):
         assert part in said, (part, said)
     assert not pg.locator(".alarm-overlay").is_visible()
     row.get_by_role("button", name="Dismiss").click()
