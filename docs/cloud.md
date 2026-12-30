@@ -959,10 +959,19 @@ guessed, so a slow password hash or a pepper would add nothing: those protect se
 nothing about the token. The token is shown **once**, when it is issued, and can't be read back: lose it and you
 Rotate.
 
-**One station until multi-station.** Per-station state, outbox cursors and jobs come with design steps A2-A4. Until
-then the hub takes one station, its **primary**: another station's events, state, jobs, aircraft and vessels are refused
+**One station until multi-station.** The hub keeps each station's state apart (`sizeup/cloud/stationstate.py`, #1071
+H1): its status, clock, outbox cursor, talkers and job queue, so a job goes to one station (the primary unless another
+is named) and only that one can answer it. It still takes one station, its **primary**, until #1071 H3: another station's events, state, jobs, aircraft and vessels are refused
 with `409` reason `multi_station_off`, logged once an hour, and shown on Settings > Platform > Health and the Stations
-card. Its hello, status and logs (its own stream) still go through.
+card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more.
+
+`Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
+coverage alerts' own decision), its update, and what it is busy with (`status.hold`). What isn't known is null, never
+"working" or "idle".
+
+Kept in `hub.sqlite` meta: `station_cursor:<id>` (`[epoch, seq]`) with, for the primary, `station_epoch` /
+`station_seq` and `station_cursor_of` in the same statement, so a hub rolled back to a build before this goes on from
+the same event; `station_update:<id>`, its updater's last word, for a takeover in the middle of a switch.
 
 Which one is the primary is kept in `hub.sqlite` meta `station_legacy_id` (the key is named for the shared token the
 hub once had, and an older build reads it after a rollback). With no record, the primary is the station added first
