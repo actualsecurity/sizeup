@@ -27,6 +27,8 @@ let
     cp -r --no-preserve=mode ${source} $out
     mkdir -p $out/venv/bin
     ln -s ${sizeupPython}/bin/python $out/venv/bin/python
+    ln -s ${pkgs.python3.withPackages (p: [ p.pip p.setuptools p.wheel ])}/bin/python3 $out/venv/bin/build-python    # (update.py: the adapter)
+    echo cp${lib.replaceStrings [ "." ] [ "" ] pkgs.python3.pythonVersion} > $out/PYTHON
     echo ${lib.escapeShellArg cfg.build} > $out/BUILD
     ${python}/bin/python3 -I -S -m compileall -q $out/sizeup
   '';
@@ -41,7 +43,6 @@ let
     mkdir $out
     cp ${file "sizeup/cloud/autoupdate.py"} $out/autoupdate.py
     cp ${./update.py} $out/update.py
-    ln -s ${python.withPackages (p: [ p.pip p.setuptools p.wheel ])}/bin/python3 $out/build-python
   '';
 
   lib-dir = {
@@ -50,10 +51,8 @@ let
     "start-station" = script "start-station" "deploy/station/start-station"
       [ "/opt/sizeup/current" "export SIZEUP_BUILD PYTHONPATH=\"$rel\"" ]
       [ "${release}" (lib.concatStringsSep "\n" [
-        "if [ -d /opt/sizeup/adapter ]; then"
-        "  adapter=$(readlink -f /opt/sizeup/adapter)"
-        "  export SIZEUP_ADAPTER_FILE=\"$adapter/ADAPTER.json\""
-        "fi"
+        "adapter=$(readlink -e \"/opt/sizeup/adapter-for/$(basename \"$rel\")\" || true)"
+        "[ -z \"$adapter\" ] || export SIZEUP_ADAPTER_FILE=\"$adapter/ADAPTER.json\""
         "export SIZEUP_BUILD PYTHONPATH=\"$rel\${adapter:+:$adapter}\""
       ]) ];
     "start-whisper" = script "start-whisper" "deploy/station/start-whisper" [ ] [ ];

@@ -138,7 +138,7 @@ pkgs.testers.runNixOSTest {
         update("${second}")
         runs("${second}")
         assert "installed" in machine.succeed("sizeup-station adapter status"), "no adapter"
-        machine.succeed("test -f /opt/sizeup/adapter/example_adapter/__init__.py")
+        machine.succeed("ls /opt/sizeup/adapter-for/*/example_adapter/__init__.py")
         machine.succeed("test -f /run/credentials/sizeup-station.service/sizeup-adapter.EXAMPLE")
         pid = machine.succeed("systemctl show -p MainPID --value sizeup-station.service").strip()
         assert "made-up" not in machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")
@@ -156,6 +156,9 @@ pkgs.testers.runNixOSTest {
     with subtest("back by hand"):
         machine.succeed("sizeup-station rollback >&2")
         runs("${first}")
-        machine.succeed("test -f /opt/sizeup/adapter/ADAPTER.json")
+        # (the first one never had an adapter; it gets its own at the next look)
+        update("${first}")
+        machine.succeed("ls /opt/sizeup/adapter-for/$(basename $(readlink -f /etc/sizeup-release))/ADAPTER.json")
+        runs("${first}")
   '';
 }

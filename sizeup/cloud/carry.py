@@ -36,7 +36,7 @@ FILES = {CONFIG: "the config",
          "var/lib/sizeup/state/source_starts.json": "the incident source's recent log-ons"}
 ABOUT = "about.json"
 MOST = 2 * 1024 * 1024
-SECRET = re.compile(r"(?i)(token|secret|password|passwd|api_?key|private_?key|client_id)$")
+SECRET = re.compile(r"(?i)(token|secret|pass|password|passwd|key|topic|client_id)$")
 
 
 class Problem(Exception):

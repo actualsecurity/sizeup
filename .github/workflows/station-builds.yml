@@ -1,8 +1,8 @@
 name: station-builds
 
 # Every commit of main as a finished, signed station system in our storage, for the stations to take (deploy/station/nixos/
-# update.py). Off until the storage exists (sizeup-aws step 41 sets the variable) and builds.json names it. Tested first: one that doesn't start in
-# a virtual machine is never offered.
+# update.py). Off until the storage exists (sizeup-aws step 41 sets the variable) and builds.json names it. Tested first,
+# all of it (station-nixos.yml): one that doesn't start, or can't be updated or left again, is never offered.
 on:
   push:
     branches: [main]
@@ -16,8 +16,12 @@ concurrency:
   group: station-builds
 
 jobs:
-  publish:
+  tests:
     if: vars.STATION_BUILDS_BUCKET != '' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/station-nixos.yml
+
+  publish:
+    needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: station-builds
@@ -31,24 +35,19 @@ jobs:
       # Nothing from GitHub's shared cache in here: any workflow can fill that, and what this job builds gets signed. What we
       # compiled before comes from our own storage, and only with our signature.
       - id: ours
+        env:
+          BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
         run: |
+          jq -e --arg u "https://$BUCKET.s3.amazonaws.com" '.url == $u' deploy/station/nixos/builds.json ||
+            { echo "::error::builds.json names another place: stations would never find an update again"; exit 1; }
           jq -er '"substituters=" + .url, "keys=" + .key' deploy/station/nixos/builds.json >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
         with:
           extra_nix_config: |
-            system-features = kvm nixos-test benchmark big-parallel
             extra-substituters = ${{ steps.ours.outputs.substituters }}
             extra-trusted-public-keys = ${{ steps.ours.outputs.keys }}
-      - name: KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: build and test
-        run: |
-          nix build --print-build-logs --out-link "$RUNNER_TEMP/system" ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
-          for test in station updates; do
-            nix build --no-link --print-build-logs "./deploy/station/nixos#checks.x86_64-linux.$test"
-          done
+      - name: build
+        run: nix build --print-build-logs --out-link "$RUNNER_TEMP/system" ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a   # v4
         with:
           role-to-assume: ${{ vars.STATION_BUILDS_ROLE }}

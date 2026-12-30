@@ -63,7 +63,7 @@ def test_nothing_without_the_word_or_while_it_runs(file, tmp_path):
     assert (new / carry.CONFIG).read_text() == "[station]\n"
 
 
-@pytest.mark.parametrize("line", ['token = "sz1.x.y"', 'access_client_secret = "s"', 'access_client_id = "c"'])
+@pytest.mark.parametrize("line", ['token = "sz1.x.y"', 'access_client_secret = "s"', 'access_client_id = "c"', 'google_key = "k"', 'ntfy_topic = "t"'])
 def test_a_config_with_a_secret_is_not_packed(tmp_path, line):
     m = machine(tmp_path / "m", config=CONFIG + line + "\n")
     with pytest.raises(carry.Problem, match="secrets"):

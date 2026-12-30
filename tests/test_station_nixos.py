@@ -116,3 +116,16 @@ def test_a_build_holds_no_secret():
     for f in (p for p in NIXOS.iterdir() if p.is_file()):
         text = f.read_text()
         assert not re.search(r"sz1\.[\w-]+\.|PRIVATE KEY|SIZEUP_(STATION_TOKEN|ACCESS_CLIENT_\w+)=", text), f.name
+
+
+def test_new_settings_wait_until_the_way_back_can_read_them(tmp_path):
+    """setup.py tells configupdate.py which sizeup this PC would go back to."""
+    for n, rel in ((1, "one"), (2, "two"), (10, "three")):
+        (tmp_path / rel).mkdir()
+        (tmp_path / f"sys-{rel}/etc").mkdir(parents=True)
+        (tmp_path / f"sys-{rel}/etc/sizeup-release").symlink_to(tmp_path / rel)
+        (tmp_path / f"system-{n}-link").symlink_to(tmp_path / f"sys-{rel}")
+    profile = tmp_path / "system"
+    assert setup.leaving(tmp_path / "three", profile) == str(tmp_path / "two")
+    assert setup.leaving(tmp_path / "two", profile) == str(tmp_path / "three")
+    assert setup.leaving(tmp_path / "one", tmp_path / "none/system") == ""

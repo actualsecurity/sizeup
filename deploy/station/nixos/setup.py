@@ -21,6 +21,7 @@ from pathlib import Path
 OPT = Path("/opt/sizeup")
 ETC = Path("/etc/sizeup")
 STATE = Path("/var/lib/sizeup")
+PROFILE = Path("/nix/var/nix/profiles/system")
 
 
 def put(path: Path, data: bytes, mode: int, group: int = -1) -> None:
@@ -61,6 +62,16 @@ def step(what: str, do, *args) -> None:
         FAILED.append(what)
 
 
+def leaving(release: Path, profile: Path = PROFILE) -> str:
+    """The sizeup of the newest system on this PC that has another one than this; "" when there is none."""
+    links = [p for p in profile.parent.glob(f"{profile.name}-*-link") if p.name.split("-")[-2].isdigit()]
+    for p in sorted(links, key=lambda p: -int(p.name.split("-")[-2])):
+        rel = Path(os.path.realpath(p / "etc/sizeup-release"))
+        if rel.is_dir() and rel != Path(os.path.realpath(release)):
+            return str(rel)
+    return ""
+
+
 def system(release: Path, links: list[str], opt: Path = OPT, etc: Path = ETC, group: str = "sizeup") -> None:
     for pair in links:
         name, _, to = pair.partition("=")
@@ -74,9 +85,10 @@ def system(release: Path, links: list[str], opt: Path = OPT, etc: Path = ETC, gr
         print("config: new, from the template")
         put(conf, template, 0o640, gid)
         return
-    # what this release adds to an older config, each once (sizeup/cloud/configupdate.py). Never fatal: the config stays
+    # what this release adds to an older config, each once (sizeup/cloud/configupdate.py). Never fatal: the config stays.
+    # Told what this PC would go back to: what that can't read is added later
     r = subprocess.run([sys.executable, "-I", str(release / "sizeup/cloud/configupdate.py"), str(conf),
-                        str(etc / "config-updates"), "--leaving", ""], capture_output=True, text=True, check=False)
+                        str(etc / "config-updates"), "--leaving", leaving(release)], capture_output=True, text=True, check=False)
     print(f"config: {(r.stdout if r.returncode == 0 else 'additions not applied: ' + r.stderr).strip()[-500:] or 'kept'}")
 
 

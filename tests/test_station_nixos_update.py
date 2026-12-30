@@ -55,18 +55,24 @@ def pc(update, tmp_path):
                 settle_s=0.0, clock=lambda: self.t, sleep=self.wait, out=lambda line: self.lines.append(line))
             self.lines, self.ran, self.storage, self.sick, self.checks = [], [], {}, set(), None
             self.forged, self.room = False, 10 * update.ROOM
+            self.offline = set()                             # builds with which the network doesn't work
             self.arch = "x86_64-linux"
 
         def wait(self, s):
             self.t += s
 
-        def system(self, sha, kernel="1", n=1, runs=None, urgent=0, there=True):
+        def system(self, sha, kernel="1", n=1, runs=None, urgent=0, there=True, python="cp314"):
             name = f"{sha[0] * 32}-nixos-system-sizeup-station-26.11"
             d = self.store / name
             if there:
                 (d / "etc").mkdir(parents=True)
                 (d / "bin").mkdir()
                 (d / "etc/sizeup-build").write_text(sha + "\n")
+                (d / "etc/sizeup-builds.json").write_text(json.dumps({"url": "https://builds.example", "key": "k:1"}))
+                rel = self.store / f"{sha[0] * 32}-sizeup"
+                rel.mkdir()
+                (rel / "PYTHON").write_text(python + "\n")
+                (d / "etc/sizeup-release").symlink_to(rel)
                 (d / "bin/switch-to-configuration").touch()
                 (d / "kernel-params").write_text("quiet")
                 for part in ("kernel", "initrd", "kernel-modules"):
@@ -91,11 +97,13 @@ def pc(update, tmp_path):
             self.point(self.booted, name)
 
         def fetch(self, url):
+            if self.current()[1] in self.offline:
+                raise autoupdate.StepError("can't reach the storage (timed out)")
             if url.removesuffix(".sig") not in self.storage:
                 raise update.NotThere("not built yet")
             return json.dumps(self.storage[url.removesuffix(".sig")]).encode()
 
-        def signed(self, data, sig):
+        def signed(self, data, sig, key=""):
             if self.forged:
                 raise autoupdate.StepError("the storage's note isn't signed with our key")
 
@@ -280,6 +288,40 @@ def test_a_failed_system_is_nothing_to_go_back_to(pc):
     assert b not in pc.history()                                             # and so not in the boot menu either
 
 
+def test_a_build_with_which_the_network_is_gone_goes_back(pc):
+    pc.system(B, n=2)
+    pc.offline = {B}
+    pc.wants(B)
+    assert pc.run() == 1 and pc.current()[1] == A
+    assert B in pc.load()["failed"] and "network" in pc.load()["last"]["why"]
+
+
+def test_a_network_that_is_gone_anyway_is_not_the_builds_fault(pc):
+    pc.system(B, n=2)
+    pc.wants(B)
+    activate = pc.activate
+
+    def cable_out(*a, **k):
+        pc.offline = {A, B}
+        activate(*a, **k)
+
+    pc.activate = cable_out
+    assert pc.run() == 1 and pc.current()[1] == A and not pc.load().get("failed")
+    pc.offline, pc.activate = set(), activate
+    assert pc.run() == 0 and pc.current()[1] == B
+
+
+@pytest.mark.parametrize("place, taken", [({"url": "", "key": ""}, False), ({"url": "https://typo.example", "key": "k:1"}, False),
+                                          ({"url": "https://new.example", "key": "k:2"}, True), ({}, False)])
+def test_a_build_must_find_itself_where_it_looks_for_updates(pc, place, taken):
+    name = pc.system(B, n=2)
+    (pc.store / name / "etc/sizeup-builds.json").write_text(json.dumps(place))
+    pc.storage[f"https://new.example/builds/{B}.json"] = pc.storage[f"https://builds.example/builds/{B}.json"]
+    pc.wants(B)
+    pc.run()
+    assert (pc.current()[1] == B) is taken and bool(pc.load().get("failed")) is not taken
+
+
 def test_a_full_disk_never_stops_the_way_back(pc):
     pc.system(B, n=2)
     pc.sick = {B}
@@ -392,7 +434,7 @@ def adapter(pc, tmp_path):
 def test_the_adapter_lies_beside_the_system_and_not_in_it(adapter):
     assert adapter.run() == 0
     assert adapter.release_adapter("")["commit"] == "1" * 40
-    assert (adapter.adapter_link / "example_adapter/__init__.py").read_text() == "x = 1\n"
+    assert (adapter.adapter_link(adapter.release_of("")) / "example_adapter/__init__.py").read_text() == "x = 1\n"
     assert ["systemctl", "restart", "sizeup-station.service"] in adapter.ran and not adapter.did("--set")
     adapter.ran.clear()
     assert adapter.run() == 0 and adapter.ran == []                          # nothing new at its ref: no restart
@@ -458,8 +500,64 @@ def test_the_builder_owns_no_file_a_link_points_at(update, pc, tmp_path, monkeyp
     monkeypatch.setattr(update.pwd, "getpwnam", lambda n: type("P", (), {"pw_uid": 1, "pw_gid": 1}))
     monkeypatch.setattr(update.os, "lchown", lambda p, u, g: owned.append(p))
     monkeypatch.setattr(update.os, "chown", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(update.os, "chmod", lambda p, mode: owned.append((p, mode)))
     pc.build_wheels(tmp_path, work / "src", work / "out")
-    assert owned[-1] == work and work / "src/link" in owned
+    assert owned[0] == (work, 0o700) and owned[-1] == work and work / "src/link" in owned
+
+
+def test_every_build_has_the_adapter_that_was_checked_with_it(adapter):
+    adapter.run()
+    first = adapter.adapter_link(adapter.release_of("")).resolve()
+    adapter.system(B, n=2, python="cp315")                                   # another Python: built again for it
+    adapter.wants(B)
+    adapter.run()
+    second = adapter.adapter_link(adapter.release_of("")).resolve()
+    assert adapter.current()[1] == B and first.name.endswith("-cp314") and second.name.endswith("-cp315")
+    adapter.rollback()
+    assert adapter.adapter_link(adapter.release_of("")).resolve() == first
+
+
+def test_an_adapter_that_does_not_work_with_the_next_build_is_left_out(adapter, monkeypatch):
+    adapter.run()
+    adapter.system(B, n=2)
+
+    def self_check(rel, dist, site=None):
+        if rel == adapter.release_of(f"{'b' * 32}-nixos-system-sizeup-station-26.11"):
+            raise autoupdate.StepError("adapter self-check: no", autoupdate.PREFLIGHT_EXIT)
+        return {"version": "1", "sources": []}
+
+    adapter.self_check = self_check
+    adapter.wants(B)
+    assert adapter.run() == 0 and adapter.current()[1] == B and adapter.release_adapter("") is None
+    assert not adapter.load().get("failed") and "1" * 40 in adapter.load()["adapter"]["failed"]
+
+
+def test_a_build_that_only_comes_up_without_the_adapter_stays(adapter):
+    adapter.run()
+    adapter.system(B, n=2)
+    adapter.wants(B)
+    healthy = adapter.healthy
+    adapter.healthy = lambda sha: "no answer" if sha == B and adapter.release_adapter("") else healthy(sha)
+    assert adapter.run() == 0 and adapter.current()[1] == B and adapter.release_adapter("") is None
+    assert "1" * 40 in adapter.load()["adapter"]["failed"]
+
+
+def test_when_nothing_comes_up_the_adapter_is_put_back_once(adapter):
+    adapter.run()
+    adapter.at = "2" * 40
+    adapter.healthy = lambda sha: "sizeup doesn't answer"
+    adapter.run()
+    n = len(adapter.did("restart"))
+    adapter.run()
+    adapter.run()
+    assert len(adapter.did("restart")) == n and adapter.release_adapter("")["commit"] == "1" * 40
+
+
+def test_adapters_no_build_has_leave_the_disk(adapter):
+    adapter.run()
+    adapter.at = "2" * 40
+    adapter.run()
+    assert [d.name[:3] for d in adapter.adapters.iterdir()] == ["222"]
 
 
 def test_the_log_for_the_public_never_names_the_adapter(adapter):
@@ -469,7 +567,7 @@ def test_the_log_for_the_public_never_names_the_adapter(adapter):
 
 def test_a_station_without_one_has_no_adapter(pc):
     pc.wants(A)
-    assert pc.run() == 0 and not pc.adapter_link.exists() and pc.ran == []
+    assert pc.run() == 0 and pc.release_adapter("") is None and pc.ran == []
 
 
 def test_a_second_reader_needs_a_word(update, monkeypatch, tmp_path, capsys):

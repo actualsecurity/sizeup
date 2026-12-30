@@ -19,16 +19,19 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+  workflow_call:                                               # station-builds.yml, before it publishes
 
 permissions:
   contents: read
 
 concurrency:
-  group: station-nixos-${{ github.ref }}
-  cancel-in-progress: true
+  group: station-nixos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   station:
+    # (once main is published, station-builds.yml runs all of this itself)
+    if: github.event_name != 'push' || github.workflow != 'station-nixos' || vars.STATION_BUILDS_BUCKET == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -112,14 +115,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf lvm2 gdisk parted dosfstools
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+      # (never for the one that is installed: any workflow can fill this cache, so its programs are compiled here)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        if: matrix.which == 'tests'
         with:
           path: ~/station-programs
           key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
       - name: make the stick
         run: |
-          nix build --out-link "$RUNNER_TEMP/stick" --print-build-logs \
-            --extra-substituters "file://$HOME/station-programs?trusted=1" ./deploy/station/nixos#${{ matrix.build }}
+          [ "${{ matrix.which }}" = tests ] && ours=(--extra-substituters "file://$HOME/station-programs?trusted=1") || ours=()
+          nix build --out-link "$RUNNER_TEMP/stick" --print-build-logs "${ours[@]}" ./deploy/station/nixos#${{ matrix.build }}
           ls -l "$RUNNER_TEMP"/stick/iso/
       - name: install and use it in a virtual PC
         run: |
