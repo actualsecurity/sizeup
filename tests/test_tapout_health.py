@@ -9,7 +9,7 @@ import pytest
 
 from sizeup.cloud import health as health_mod
 from sizeup.cloud.health import SETTLE_S, StationHealth, alert_kind, hub_own
-from sizeup.prealert import HUB_STALE_S
+from sizeup.prealert import HUB_STALE_S, PAGE_HOLD_S
 from tests.test_tapout import body, http, run_hub, url
 
 OK = {"armed": True, "line": "idle", "ntfy": "ok", "up_s": 5000}
@@ -84,8 +84,7 @@ CASES = {
     "tapout:detector": (lambda w: w.post(status=NOT_ARMED), NOT_ARMED, "Tapout: Ring detector not armed", "critical"),
     "tapout:ntfy": (lambda w: w.post(status=REFUSED), REFUSED, "Tapout: ntfy is refusing the crew page", "critical"),
     "tapout:silent": (lambda w: (w.post(), w.tick(HUB_STALE_S + 30)), None, "Tapout silent", "warning"),
-    "tapout:fault": (lambda w: w.post("fault", code="page_failed", title="ALERT DELIVERY FAILED"), None,
-                     "Tapout: ALERT DELIVERY FAILED", "warning"),
+    "tapout:fault": (lambda w: w.post("fault", code="low_memory", title="Low memory"), None, "Tapout: Low memory", "warning"),
 }
 
 
@@ -205,3 +204,33 @@ def test_a_stuck_line_is_one_critical_alert_with_the_devices_own_message(world):
 def test_the_kind_is_muted_for_a_time_only_and_is_the_hubs_own():
     assert alert_kind("tapout:detector") == "tapout" and hub_own("tapout:ntfy")
     assert "tapout" in health_mod.MUTE_KINDS and "tapout" in health_mod.MUTE_TIMED_ONLY
+
+
+def test_a_lost_page_is_pushed_whatever_came_around_it(world):
+    """Right after a restart warning, with a heartbeat and a crash report seconds later: pushed once, held 15 minutes,
+    never "Recovered"."""
+    world.post("fault", code="restart_unexpected", title="Tapout restarted UNEXPECTEDLY")
+    world.tick()
+    world.post("fault", code="page_failed", title="ALERT DELIVERY FAILED", text="The pre-alert was NOT sent.")
+    world.post("fault", code="restart_unexpected", title="Tapout crash report")
+    world.t[0] += 1
+    world.post()
+    world.tick()
+    assert world.open() == ["tapout:page"]
+    assert len(starts(world, "Tapout: ALERT DELIVERY FAILED")) == 1
+    world.beats(PAGE_HOLD_S + SETTLE_S + 900)
+    assert world.open() == [] and len(starts(world, "Tapout: ALERT DELIVERY FAILED")) == 1
+    assert not starts(world, "Recovered: Tapout: ALERT") and not starts(world, "No longer watched")
+
+
+def test_a_lost_page_told_by_ntfy_is_one_alert(world):
+    """"Undelivered call before restart" goes to ntfy, with no code."""
+    world.post()
+    pa = world.h.app.prealert
+    pa.status({"id": "s-1", "time": world.t[0] + 1, "title": "Undelivered call before restart", "message": "made up",
+               "priority": 4})
+    world.tick()
+    world.post()
+    world.tick()
+    assert world.open() == ["tapout:page"]
+    assert len(starts(world, "Tapout: Undelivered call before restart")) == 1

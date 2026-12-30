@@ -93,12 +93,16 @@ PAIR_NO_CLOCK_S = 120          # ... and, when one names none, rang this close
 PAIR_MAX_S = 600               # never paired further apart, whatever a device's clock says
 ARM_GRACE_S = 60.0          # a device up less than this may not be armed yet (it needs 3 s of quiet line): the
                             # firmware's own "Ring detector NOT armed" comes at 60 s
+PAGE_HOLD_S = 15 * 60          # a crew page that wasn't delivered: its alert is held this long (a heartbeat seconds later
+                               # says nothing about it)
 HUB_STALE_S = 15 * 60          # the hub path in use (a heartbeat every 5 min): silent this long warns
 HUB_SEEN = 64                  # this many event ids kept (not rings: theirs are in prealert_copies)
 # the zone abbreviations a crew message may name (the station's own) -> hours from UTC
 ZONES = {"EDT": -4, "EST": -5, "UTC": 0, "GMT": 0}
 NAMED_TIME = re.compile(r"\bat (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([A-Z]{2,5})\b")
 DETECTOR_CODES = ("line_stuck", "not_armed")
+# the firmware's titles for a ring the crew was not paged for (by ntfy: no code)
+PAGE_FAILED = re.compile(r"\b(?:alert delivery failed|pre-alert not sent|undelivered call)\b", re.I)
 CODE_WORDS = {"line_stuck": "Detector line stuck", "not_armed": "Ring detector not armed", "low_memory": "Low memory",
               "page_failed": "Crew page failed", "page_late": "Crew page late", "ntfy_refused": "ntfy refused the page",
               "restart_unexpected": "Tapout restarted unexpectedly", "update": "Update"}
@@ -776,6 +780,8 @@ class PreAlerts:
                              "title": CODE_WORDS[raised], "message": ev["text"]}
         if kind == "fault" and code not in DETECTOR_CODES and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}") and at >= (w or {}).get("at", 0):
             h["warning"] = s
+            if code == "page_failed":
+                h["page"] = s
         elif kind == "recovered":
             if w and at > w["at"] and ((code not in ("", "other") and w.get("code") == code)
                                        or _recovers(s["title"], w["title"])):
@@ -786,7 +792,7 @@ class PreAlerts:
     def hub_forget(self) -> None:
         """The key revoked: what the device said on the hub path stops counting, the health is ntfy's alone again."""
         with self._lock:
-            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen", "ntfy_refused", "ntfy_ok")}
+            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen", "ntfy_refused", "ntfy_ok", "page")}
             if h != self.health:
                 self._save_health(h)
         self.on_change()
@@ -823,7 +829,8 @@ class PreAlerts:
     def health_alert(self, now: float | None = None, on: frozenset = frozenset()) -> dict | None:
         """For station health (sizeup/cloud/health.py, pushed to our own status topic): {key: alert} while the hub path
         is in use ({}: all well; None: not in use). A key each, so one already open or just cleared never hides another:
-        tapout:detector and tapout:ntfy (the crew is NOT paged: critical), tapout:silent and tapout:fault (warnings).
+        tapout:detector and tapout:ntfy (the crew is NOT paged: critical), tapout:page (a ring the crew wasn't paged for),
+        tapout:silent and tapout:fault (warnings).
         on: the keys open now: "silent" stays on across a hub restart, which alone would start its 15 min again."""
         now = self.clock() if now is None else now
         heard = self.hub_heard()
@@ -839,8 +846,14 @@ class PreAlerts:
         detector = self.health.get("detector")
         if reported and _detector_like(reported):     # (the hub didn't take it: it came by ntfy)
             detector, reported = detector or reported, None
+        page = self.health.get("page")
+        if page and reported and reported.get("id") == page["id"]:
+            reported = None
+        if page and now - page["at"] > PAGE_HOLD_S:
+            page = None
         for key, severity, f in (("tapout:detector", "critical", detector),
                                  ("tapout:ntfy", "critical", self._refused()),
+                                 ("tapout:page", "warning", page),
                                  ("tapout:fault", "warning", reported)):
             if f:
                 title = _short(f["title"]) or "warning"
@@ -1002,6 +1015,8 @@ class PreAlerts:
                     and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}")
                     and (not w or s["at"] >= w.get("at", 0))):
                 h["warning"] = s                    # the firmware's "high" status: a device fault (fault())
+                if PAGE_FAILED.search(s["title"]):
+                    h["page"] = s
             self._save_health(h)
         self.on_change()
 

@@ -751,6 +751,7 @@ for a time only):
 |---|---|---|
 | `tapout:detector` | critical | the detector can't see a ring: the line is stuck, or not armed. A heartbeat ends it only when it says `armed: true` and the line isn't stuck (#608) |
 | `tapout:ntfy` | critical | ntfy refuses the crew page: from any event whose `status.ntfy` is `refused` until one says `ok` |
+| `tapout:page` | warning | 15 minutes after a ring the crew was not paged for (`page_failed`) |
 | `tapout:silent` | warning | nothing heard by either path for 15 minutes, counted from no earlier than the hub's start; one already open stays open across a restart |
 | `tapout:fault` | warning | the newest other fault, or an unexpected restart: the next heartbeat ends it. The restart report (a `fault`, `restart_unexpected`) counts as ntfy's "Tapout restarted UNEXPECTEDLY" does, and so for its crash report |
 
