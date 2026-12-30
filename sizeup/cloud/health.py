@@ -1166,6 +1166,7 @@ class StationHealth:
                                                    "last_drop", "last_error", "max", "working")} if sq else None
         out["stt_catchup"] = self._catchup()
         out["stt_pool"] = self._stt_pool()
+        out["mayday_check"] = self._mayday_check()
         out["stt_time"] = self._stt_time()
         started = hl.get("started")
         out["system"] = {k: hl.get(k) for k in ("host", "cpu_pct", "load1", "cpus", "mem_pct", "mem_total", "temp_c",
@@ -1303,6 +1304,13 @@ class StationHealth:
             return fn()
         except Exception as e:  # never in the way of the rest
             return {"error": f"{type(e).__name__}: {e}"}
+
+    def _mayday_check(self) -> dict | None:
+        """What a heard mayday's second look cost (#1664, Alarms.check_stats), None with none."""
+        try:
+            return self.hub.app.cad.alarms.check_stats()
+        except Exception:  # noqa: BLE001 - never in the way of the rest
+            return None
 
     def _stt_time(self) -> dict | None:
         """The dispatcher's trailing-time match rate (#727, HubApp.stt_time_health()), None with nothing checked."""

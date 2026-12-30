@@ -1,0 +1,239 @@
+"""The proof a heard mayday needs (#1664, sizeup/cad/proof.py): the table, and what the alarms do with it. All words,
+units, ids and times here are invented."""
+
+from __future__ import annotations
+
+import datetime
+import math
+
+import pytest
+
+from sizeup.cad import proof
+from sizeup.cad.alarms import KEYWORDS
+from sizeup.tz import TZ
+from tests.test_alarms import tx
+from tests.test_cad import make_cad
+
+END = datetime.datetime(2030, 3, 5, 14, 12, 20, tzinfo=TZ).timestamp()      # said at 14:12
+INF = math.inf
+
+
+def D(text, who="rig", **kw):
+    return proof.decide(text, KEYWORDS, who, end=END, **kw)
+
+
+@pytest.mark.parametrize("text, who, kw, want", [
+    # proof with the text itself
+    ("Mayday.", "rig", {"drill": True}, ("raise", "drill", True)),
+    ("Mayday, 1412.", "console", {"button_near": True}, ("raise", "button", True)),
+    ("Mayday, mayday, engine 1.", "rig", {}, ("raise", "repeated", True)),
+    ("may day, may day", "unknown", {}, ("raise", "repeated", True)),
+    ("firefighter down, emergency traffic", "rig", {}, ("raise", "repeated", True)),
+    ("Mayday, 1412.", "console", {"others": 1}, ("raise", "second_transmission", True)),
+    # a second model
+    ("Mayday, 1412.", "console", {"second": "Mayday 1412"}, ("raise", "second_model", True)),
+    ("Mayday.", "rig", {"second": "may day I'm on the second floor"}, ("raise", "second_model", True)),
+    ("Mayday, 1412.", "console", {"second": "1412."}, ("quiet", "second_reads_else", False)),
+    ("Mayday, 1412.", "console", {"second": "Let me see 1412."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "rig", {"second": "Emergency fourteen twelve"}, ("raise", "no_answer", False)),
+    ("Mayday.", "rig", {"second": "we are on the third floor and cannot see 1412"}, ("raise", "no_answer", False)),
+    ("Mayday.", "rig", {"second": "Fourteen twelve."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "rig", {"second": "Copy, received."}, ("quiet", "second_reads_else", False)),
+    ("Mayday.", "rig", {"second": "Engine 1 on location"}, ("quiet", "second_reads_else", False)),
+    # ... saying something that is nothing to go on: as no answer
+    ("Mayday.", "rig", {"second": "the of a window"}, ("raise", "no_answer", False)),
+    ("Mayday.", "rig", {"second": "help, I'm down, on location"}, ("raise", "no_answer", False)),
+    ("Mayday.", "rig", {"second": "0312"}, ("raise", "no_answer", False)),          # (a time that doesn't fit)
+    ("Mayday, 1412.", "console", {"second": "uh"}, ("quiet", "console_time", False)),
+    # waiting, then no answer
+    ("Mayday.", "rig", {"waited_s": 2.9}, ("wait", "asking", False)),
+    ("Mayday.", "rig", {"waited_s": proof.WAIT_S}, ("raise", "no_answer", False)),
+    ("Mayday.", "unknown", {"waited_s": INF}, ("raise", "no_answer", False)),
+    ("Mayday.", "console", {"waited_s": INF}, ("raise", "no_answer", False)),       # (the word alone: not bare)
+    ("Mayday, 1412.", "console", {"waited_s": INF}, ("quiet", "console_time", False)),
+    ("Copy, mayday, fourteen twelve hours", "console", {"waited_s": INF}, ("quiet", "console_time", False)),
+    ("Mayday, 1412.", "rig", {"waited_s": INF}, ("raise", "no_answer", False)),
+    ("Mayday, 1412.", "unknown", {"waited_s": INF}, ("raise", "no_answer", False)),
+    ("Mayday on the roof at 1412", "console", {"waited_s": INF}, ("raise", "no_answer", False)),
+    ("Emergency traffic.", "rig", {"waited_s": INF}, ("raise", "no_answer", False)),
+    ("All quiet.", "rig", {}, ("quiet", "no_words", False)),
+])
+def test_the_table(text, who, kw, want):
+    assert tuple(D(text, who, **kw)) == want
+
+
+def test_who_said_it():
+    assert proof.who_said("E1", "60 Control") == "rig"
+    assert proof.who_said("", "60 Control") == "console"
+    assert proof.who_said("", "60 Control, Sample P1") == "unknown"
+    assert proof.who_said("", "") == "unknown"
+
+
+# -- the alarms ------------------------------------------------------------------------------------------------------
+
+
+class Clock:
+    def __init__(self):
+        self.t = END + 1
+
+    def __call__(self):
+        return self.t
+
+
+def setup(tmp_path, ask=True):
+    clock = Clock()
+    cad = make_cad(tmp_path, clock=clock)
+    asked, said = [], []
+    if ask:
+        cad.alarms.ask_second = lambda tid, info: asked.append(tid) or True
+    cad.alarms.on_proof = lambda tid, how, text, model: said.append((tid, how, text))
+    return cad, clock, asked, said
+
+
+def one(tid="t1", text="Mayday.", unit="Sample P1", rig="E1", at=END - 2, model="small (station a)", **kw):
+    return dict(tx(tid, text, unit=unit, rig=rig, at=at), end=at + 2, model=model, **kw)
+
+
+def rows(cad):
+    return [(a["traffic_id"], a["unconfirmed"], a["at"]) for a in cad.store.q("SELECT * FROM alarms ORDER BY id")]
+
+
+def test_one_mention_waits_and_shows_nothing(tmp_path):
+    cad, clock, asked, _ = setup(tmp_path)
+    assert cad.alarms.on_traffic(one()) is None
+    assert asked == ["t1"] and rows(cad) == [] and cad.state()["alarms"]["open"] == []
+    cad.alarms.on_traffic(one())                                    # (again: asked once)
+    assert asked == ["t1"]
+
+
+def test_a_second_yes_raises_at_the_time_it_was_said(tmp_path):
+    cad, clock, _, said = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    clock.t += 1
+    cad.alarms.second("t1", "Mayday", "large (GPU g)")
+    assert rows(cad) == [("t1", 0, END - 2)]
+    assert said == [("t1", "confirmed", "")]
+
+
+def test_a_second_reading_of_something_else_is_quiet_until_a_button(tmp_path):
+    cad, clock, _, said = setup(tmp_path)
+    cad.alarms.on_traffic(one(text="Mayday, 1412."))
+    cad.alarms.second("t1", "1412.", "large (GPU g)")
+    clock.t += 30
+    cad.alarms.settle()
+    assert rows(cad) == [] and said == [("t1", "quiet", "1412.")]
+    assert cad.alarms.standing("t1") == "unconfirmed"
+    cad.alarms.on_traffic(one("t2", "", at=END + 20, emergency=True))
+    assert sorted(r[:2] for r in rows(cad)) == [("t1", 0), ("t2", 0)]
+
+
+def test_no_answer_raises_marked_not_confirmed_then_a_late_yes_clears_it(tmp_path):
+    cad, clock, _, said = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    cad.alarms.expect("t1", proof.GPU_WAIT_S)
+    clock.t += proof.GPU_WAIT_S - 0.1
+    cad.alarms.settle()
+    assert rows(cad) == []
+    clock.t += 0.2
+    cad.alarms.settle()
+    assert rows(cad) == [("t1", 1, END - 2)] and said == []
+    a = cad.state()["alarms"]["open"][0]
+    assert a["what"] == "mayday (not confirmed)" and a["unconfirmed"] is True
+    cad.alarms.second("t1", "mayday", "large (GPU g)")
+    assert rows(cad) == [("t1", 0, END - 2)]
+
+
+def test_nothing_to_ask_is_decided_at_once(tmp_path):
+    cad, _, _, _ = setup(tmp_path, ask=False)
+    a = cad.alarms.on_traffic(one())
+    assert a["unconfirmed"] and a["what"] == "mayday (not confirmed)"
+    assert cad.alarms.on_traffic(one("t2", "Mayday, 1412.", "60 Control", "", at=END + 100)) is None
+
+
+def test_a_restart_or_new_leader_settles_a_pending_one_at_once(tmp_path):
+    cad, clock, _, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    again = make_cad(tmp_path, clock=clock)
+    again.alarms.settle()
+    assert rows(again) == [("t1", 1, END - 2)]
+
+
+def test_a_second_transmission_within_a_minute_is_proof(tmp_path):
+    cad, _, _, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    cad.alarms.on_traffic(one("t2", "mayday", at=END + 40))
+    assert sorted(r[:2] for r in rows(cad)) == [("t1", 0), ("t2", 0)]
+
+
+def test_the_other_engines_text_on_the_row_is_the_second_answer(tmp_path):
+    cad, _, asked, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one(alt="1412", alt_model="large (GPU g)"))
+    assert asked == [] and rows(cad) == []
+    a = cad.alarms.on_traffic(one("t2", at=END + 100, alt="mayday", alt_model="large (GPU g)"))
+    assert a["unconfirmed"] is False
+
+
+def test_a_new_transcript_without_the_word_ends_an_unconfirmed_alarm(tmp_path):
+    cad, _, _, _ = setup(tmp_path, ask=False)
+    a = cad.alarms.on_traffic(one())
+    cad.alarms.on_traffic(one(text="the window of it", model="large (GPU g)", replaced=True))
+    assert cad.alarms.get(a["id"])["clear_at"] is None                   # (nothing to go on: stays)
+    cad.alarms.on_traffic(one(text="1412.", replaced=True))              # (its own model again: nothing)
+    assert cad.alarms.get(a["id"])["clear_at"] is None
+    cad.alarms.on_traffic(one(text="1412.", model="large (GPU g)", replaced=True))
+    got = cad.alarms.get(a["id"])
+    assert got["clear_by"] == "new transcript: no mayday" and cad.state()["alarms"]["open"] == []
+
+
+def test_the_intel_pre_alert_from_the_same_words_is_held_and_listed(tmp_path):
+    cad, _, _, _ = setup(tmp_path)
+    cad.alarms.on_proof = lambda tid, how, text, model: cad.intel.mayday(tid, how, text)
+    cad.intel.proof = cad.alarms.standing
+    cad.alarms.on_traffic(one("307-1-t0", "Mayday, 1412.", "60 Control", "", source="Fire/EMS 15", talkgroup=307))
+    cad.alarms.second("307-1-t0", "1412.", "large (GPU g)")
+    pack = cad.intel.pack("fire")
+    cad.store.db.execute("CREATE TABLE IF NOT EXISTS radio_traffic (id TEXT, start REAL, end REAL, source TEXT, "
+                         "system TEXT, service TEXT, dept TEXT, tier TEXT, talkgroup INTEGER, channel TEXT, talker TEXT, "
+                         "rig TEXT, radio_id TEXT, text TEXT, alt_text TEXT, model TEXT, status TEXT)")
+    cad.store.db.execute("INSERT INTO radio_traffic (id, start, end, source, channel, talkgroup, text, updated_at) VALUES "
+                         "('307-1-t0', ?, ?, 'Fire/EMS 15', 'Fire/EMS 15', 307, 'Mayday, 1412.', ?)", (END - 2, END, END))
+    cad.intel.mayday("307-1-t0", "quiet", "1412.")
+    ev, = cad.intel.events.holding("307-1-t0", pack.name, "mayday")
+    assert (ev.status, ev.mode, ev.suppressed, ev.pushed_at) == ("ended", "log", "unconfirmed", None)
+    assert "possible mayday, not confirmed" in ev.note and "1412." in ev.note
+
+
+def test_the_hub_asks_the_gpus_other_model(tmp_path):
+    from sizeup.cloud.hub import HubApp
+    from sizeup.incidents import Traffic
+    from tests.test_cloud import HubRun, hub_cfg
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        app = hub.app
+        assert isinstance(app, HubApp)
+        import types
+        jobs, refused, got = [], [True], []
+        app.sttpool.workers = {"g": types.SimpleNamespace(kind="gpu", models=["ggml-first.bin", "ggml-other.bin"])}
+        app.sttpool.submit = lambda job: False if refused and refused.pop() else not jobs.append(job)
+        app._find = lambda cid: (Traffic(id=cid, start=END - 2, end=END, source="Fire/EMS 15", text="Mayday"), None)
+        app._catchup_pcm = lambda *a: __import__("numpy").zeros(8000, "int16")
+        app.cad.alarms.second = lambda tid, text, model="": got.append((tid, text, model))
+        app._set_alt = lambda *a: None
+        info = {"model": "first (GPU g)", "source": "Fire/EMS 15", "talkgroup": 307, "key": "tg:307"}
+        assert app._mayday_gpu("t1", info)                  # (refused once: tried again)
+        job, = jobs
+        assert (job.model, job.cls, job.gpu_only, job.forced) == ("ggml-other.bin", -2, True, True)
+        job.worker = "g"
+        job.on_done(job, {"model": "ggml-other.bin", "text": "1412."})
+        assert [(t, x) for t, x, _m in got] == [("t1", "1412.")]
+    finally:
+        hub.close()
+
+
+def test_the_writers_own_model_reading_it_again_is_no_answer(tmp_path):
+    cad, _, _, said = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    cad.alarms.second("t1", "1412.", "small (GPU g)")
+    cad.alarms.on_traffic(one(text="1412.", replaced=True))
+    cad.alarms.on_traffic(one(text="mayday mayday"))
+    assert rows(cad) == [] and said == []

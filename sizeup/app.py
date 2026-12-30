@@ -107,6 +107,7 @@ from sizeup.cad import tonelist
 from sizeup.radio.tones import ToneEvent, TonePlan, base_name
 from sizeup.talkers import hint_names, talker_prompt
 from sizeup import channels, stt_quality, stt_terms
+from sizeup.cad import proof
 from sizeup import stt_correct
 from sizeup.stt import (CATCHUP, CATCHUP_MAX_CLIP_S, CATCHUP_NOTE, CLASS_NAMES, CONTEXT, CONTEXT_FALLBACK, HIGH, LIVE, LOW,
                         RERUN, SHED, URGENT, Transcriber, WhisperClient, radio_voice, radio_voice_gain, wav_bytes)
@@ -517,6 +518,7 @@ class AwsJob:
     vocab_v: str = ""         # the vocabulary its stream used (AwsTranscriber sets it): the transcript's vocab_v
     requeue: bool = False     # (with rerun) an unclear transcript asked again by the hub itself: no re-run result said
     second: bool = False      # our page's second reading (sizeup/cloud/secondread.py): never the row's text by itself
+    proof: bool = False       # a heard mayday's second model (#1664): never the row's text
 
 
 @dataclass
@@ -1061,6 +1063,9 @@ class App:
                       "status": (cfg.prealert_status_topic, cfg.prealert_status_source)}, log=log)
         self.cad.pushes = self.pushes
         self.cad.alarms.notifier = self.pushes.notifier(notify.ALERTS)
+        # a heard mayday's second look (#1664): another model on the one clip, and the Intel page's entry
+        self._mayday_left: dict[str, tuple[dict, list]] = {}      # tid -> (what is asked, the engines not yet tried)
+        self.cad.alarms.ask_second = self._mayday_ask
         from sizeup.cad.feedping import FeedPing          # an ntfy pre-alert (type and address only) for a new county-feed incident
         self.cad.sources.on_new_feed = FeedPing(self.pushes.notifier(notify.ALERTS), cfg.cloud_public_url, log=log).ping
         # Radio pre-alerts (sizeup/intel, #411): pushed on the INTEL kind (its own topic only: none, no push), by the
@@ -1077,6 +1082,7 @@ class App:
                                          if getattr(self, "roads", None) is not None else None)
         # a crash pre-alert promoted its channel (engine.promoted_since): speech-to-text hears it now (the station too)
         intel.on_promote = self.promoted_changed
+        intel.proof, self.cad.alarms.on_proof = self.cad.alarms.standing, self._mayday_proof
         intel.listen = self._intel_listen(intel)
         # HPN ATC as intel (#1070, sizeup/intel/airport.py): the airport pack's aircraft (the Aircraft layer's picture,
         # as the ATC watch matches it) and who pushes the airport's pre-alerts ([atc] prealerts, Settings over it)
@@ -2420,7 +2426,64 @@ class App:
         threading.Thread(target=self.cad.alarms.watch, args=(self._stopping, lambda: not self.forwarding()),
                          name="alarm-recheck", daemon=True).start()
 
-    def _alarm(self, t: Traffic, text: str | None = None) -> None:
+    # -- a heard mayday's second model (#1664, sizeup/cad/proof.py) ---------------------------------------
+
+    def _mayday_ask(self, tid: str, info: dict) -> bool:
+        """Another model for this one clip, off the caller's thread. False: there is none to ask."""
+        steps = [] if self.forwarding() else self._mayday_steps(tid, info)
+        if not steps:
+            return False
+        self._mayday_left[tid] = (info, steps)
+        threading.Thread(target=self._mayday_next, args=(tid,), name="mayday-check", daemon=True).start()
+        return True
+
+    def _mayday_steps(self, tid: str, info: dict) -> list:
+        """The ways to another model than the one that wrote the text, the quickest first: each step(tid, info) is True
+        when asked. (The station's whisper is too slow to be one.)"""
+        return [self._mayday_aws] if stt_quality.engine_of(info["model"]) != "aws" and self.aws is not None else []
+
+    def _mayday_next(self, tid: str) -> None:
+        """The next engine for a check's clip; none left: the alarms settle it with no second answer."""
+        info, steps = self._mayday_left.get(tid, ({}, []))
+        while steps:
+            step = steps.pop(0)
+            try:
+                if step(tid, info):
+                    return
+            except Exception as e:  # noqa: BLE001 - the next one
+                log(f"mayday check {tid}: {type(e).__name__}")
+        self._mayday_none(tid)
+
+    def _mayday_none(self, tid: str) -> None:
+        self._mayday_left.pop(tid, None)
+        try:
+            self.cad.alarms.second(tid, None)
+        except Exception as e:  # noqa: BLE001 - settle() does it when the wait is over
+            log(f"mayday check {tid}: {type(e).__name__}")
+
+    def _mayday_heard(self, tid: str, text: str, model: str) -> None:
+        """The second model's words: to the alarms, and kept beside the text."""
+        self._mayday_left.pop(tid, None)
+        self.cad.alarms.second(tid, text, model)        # (nothing to go on: ignored there, and said below)
+        item = self._find(tid)[0]
+        if proof.reading(text, self.cad.alarms.config()["keywords"], getattr(item, "end", None)) == proof.UNCLEAR:
+            self._mayday_none(tid)
+        if text.strip():
+            self._set_alt(tid, text, model)
+
+    def _mayday_aws(self, tid: str, info: dict) -> bool:
+        pcm = self._catchup_pcm(tid, info["key"], info["source"])
+        if pcm is None or not self.aws.available(info["key"])[0]:
+            return False
+        self.cad.alarms.expect(tid, proof.WAIT_S)
+        # a stream of its own: never behind the channel's own transmissions
+        self.aws.submit(info["key"], AwsJob("traffic", tid, info["key"], proof=True), pcm, lane="mayday")
+        return True
+
+    def _mayday_proof(self, tid: str, how: str, text: str, model: str) -> None:
+        self.cad.intel.mayday(tid, how, text)
+
+    def _alarm(self, t: Traffic, text: str | None = None, model: str | None = None, replaced: bool = False) -> None:
         """A transmission (new, or new text) to the alarms: the CAD of record raises them. A station forwarding
         to a hub doesn't (the hub does, from the same transmission). Another P25 system's (#409) raises none,
         whichever way it comes (new, a re-run's text, the hub's copy). A late one (#747: from while sizeup was down) still
@@ -2431,7 +2494,11 @@ class App:
              "rig": t.rig, "radio_id": t.radio_id, "text": t.text if text is None else text,
              "emergency": bool(getattr(t, "emergency", False)), "via": getattr(t, "emergency_via", ""),
              "alarm_key": getattr(t, "alarm_key", ""), "stuck": getattr(t, "flag_stuck", ""),
-             "late": bool(getattr(t, "late", False) or getattr(t, "late_fill", False))}
+             "late": bool(getattr(t, "late", False) or getattr(t, "late_fill", False)),
+             # (#1664: which model wrote the text, the other engine's words, and whether this text replaced the row's)
+             "model": str(getattr(t, "model", "") or "") if model is None else model,
+             "alt": str(getattr(t, "alt_text", "") or ""), "alt_model": str(getattr(t, "alt_model", "") or ""),
+             "replaced": replaced}
         if getattr(t, "late_fill", False):
             d["late_fill"] = True       # (#927: words that came long after air: labelled late; too old, a notice)
         d["unit"] = ", ".join(x.removesuffix(" EMERGENCY") for x in (t.unit or "").split(", ") if x)
@@ -3449,6 +3516,11 @@ class App:
             self.cad.comms.set_alt(cid, alt)
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not update the communications log: {type(e).__name__}: {e}")
+        if text and not self.forwarding():      # (another engine's words: a second answer for a mayday check)
+            try:
+                self.cad.alarms.second(cid, text, model)
+            except Exception as e:  # noqa: BLE001 - never in the way of the text
+                log(f"mayday check {cid}: {type(e).__name__}")
         self._emit("alt_text", {"id": cid, **alt})
 
     # -- unclear transcripts (sizeup/stt_quality.py) -----------------------------------------------------------------
@@ -3604,7 +3676,7 @@ class App:
         if t is not None and (text or unclear) and not quiet:
             # the words came later (Amazon Transcribe, a re-run); unclear ones still reach the alarms (a looped
             # "mayday" is never dropped), nothing else
-            self._alarm(t, text or unclear["unclear_text"])
+            self._alarm(t, text or unclear["unclear_text"], model, replaced=bool(text))
             if not late and text:
                 self._atc(t, text)
         if changed:
@@ -4471,6 +4543,8 @@ class App:
                                     None if isinstance(item, Traffic) else item), pcm)
 
     def _aws_done(self, job: AwsJob, text: str, conf: float | None) -> None:
+        if job.proof:
+            return self._mayday_heard(job.id, text, channels_model())
         status = "done" if text else "no_speech"
         if job.rerun:
             changed = self._retext(job.id, text, status, conf, channels_model(), why="AWS Transcribe re-run",
@@ -4489,6 +4563,8 @@ class App:
 
     def _aws_failed(self, job: AwsJob, why: str) -> None:
         """Never dropped: the local model takes it ("both": the local text simply stays)."""
+        if job.proof:
+            return self._mayday_next(job.id)
         if job.catchup:                       # still skipped: a failed try on its row, the catch-up tries it again later
             log(f"aws transcribe: catch-up {job.id}: {why}: left skipped")
             return self._rerun_finish(job.id, f"failed: AWS: {why[:80]}")
@@ -4530,6 +4606,8 @@ class App:
         the place of whisper's. It is kept as the alternative transcript (alt_text, model "aws-transcribe
         (late)"), next to whisper's, like a "both" channel; only when the fallback found no text at all (the
         item says "transcription failed") does it become the text. Nothing said: dropped."""
+        if job.proof:                          # (a late yes still raises)
+            return self._mayday_heard(job.id, text, channels_model()) if text else None
         if not text:
             log(f"aws transcribe: {job.kind} {job.id}: a late answer with no words: dropped")
             return
