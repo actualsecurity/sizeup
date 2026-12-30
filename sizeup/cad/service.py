@@ -3288,10 +3288,9 @@ class Cad:
                 if worse_mod.upgrade_read(self.store, page):
                     continue
                 if own or self.clock() - start > worse_mod.FRESH_S:
-                    worse_mod.upgrade_seen(self.store, page, iid)
+                    worse_mod.upgrade_seen(self.store, page, iid, own=own)
                     continue
                 if cur["status"] == "closed":                  # not reopened by itself: a card with the question
-                    worse_mod.upgrade_seen(self.store, page, iid)
                     self._upgrade_card(cur, inc, page, text, start)
                     continue
                 units = scope_mod.latest_units(inc, self.scope.roster()) if text == inc.page_text[-1] else []
@@ -3309,6 +3308,7 @@ class Cad:
         """An upgrade of a call that closed (the monitor took the page for that call's own): its own card, asking."""
         ref = f"monitor:{inc.id}:{page}"
         if self.store.by_source_ref(ref) is not None:
+            worse_mod.upgrade_seen(self.store, page, call["id"])
             return
         f = {k: call[k] or "" for k in ("type", "subtype", "address", "address_raw", "cross_street", "unit")}
         f.update(type_note="", remarks=f"60 Control page {_hm(start)}: {text}"[:4000], lat=call["lat"], lon=call["lon"],
@@ -3317,6 +3317,8 @@ class Cad:
         with self.sources._lock:
             self.sources.ask_card(f"{inc.id}:{page}", start, data, call["id"],
                                   lambda: self._create_from_page(data))
+            made = self.store.by_source_ref(ref)
+            worse_mod.upgrade_seen(self.store, page, made["id"] if made else call["id"], own=made is not None)
 
     def _join_upgrade(self, how: str, into: int, card: int, inc, f: dict, lines: list[str], at: float,
                       owed: list[tuple[str, str, float]]) -> None:

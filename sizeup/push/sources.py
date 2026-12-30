@@ -250,6 +250,7 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
     pages = cad.store.page_emergencies([r["id"] for r in rows if not r["emergency"]])   # (the rule notices go by too)
     got_worse = worse.told(cad.store, [r["id"] for r in rows], phone=True)
     answered = cad.sources.offer_closed()           # a waiting page whose call closed: never pushed as a new one
+    upgrades = worse.upgrade_cards(cad.store, [r["id"] for r in rows])
     for r in rows:
         page = pages.get(r["id"])
         if page:                                                 # (a nested card counts as one attached to it would)
@@ -292,6 +293,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         if paged:                                                # what the page said, not the event's own type
             title = (_type_of(cad, {"type": r["page_type"], "subtype": r["page_subtype"]}) if r["page_type"]
                      else "Emergency page")
+        if r["id"] in upgrades:                                  # an upgrade with no call to put it on
+            title = _line(f"Upgrade: {title}", TITLE_MAX)
         if now_is and not ended:
             said = now_is["label"]
             title = _line(said if said.startswith("Upgrade") else f"Now: {said}", TITLE_MAX)

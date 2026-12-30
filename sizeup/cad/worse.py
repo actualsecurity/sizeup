@@ -42,9 +42,10 @@ FRESH_S = 15 * 60.0                            # a page older than this is no ne
 PERSON_S = 4 * 3600.0                          # a person retyping a call older than this is putting the record right
 LATE_S = 60 * 60.0                             # the county retyping a call older than this: no phone alert
 UPGRADE = "upgrade:"                           # incident_worse.step of a page's upgrade (+ the page's id)
-SAME_MOMENT_S = 120.0                          # the county's change and the upgrade page this close: one alert
+# the county's change sounded this long before the upgrade page: no second sound, unless the page says something worse
+# (the other order needs no window: what the page said is on the call, so the county saying it is nothing new)
+SAME_MOMENT_S = 120.0
 UPGRADE_REPEAT_S = 300.0                       # the upgrade page sent again: no second alert
-_TYPE_STEPS = frozenset(("fire", "gas", "explosion"))   # what the county's retyping says of an upgrade
 
 SCHEMA = (
     """
@@ -61,7 +62,8 @@ CREATE TABLE IF NOT EXISTS incident_worse (
   cleared_at REAL,                      -- a person corrected the type since
   PRIMARY KEY (incident_id, step))""",
     "CREATE TABLE IF NOT EXISTS incident_worse_pages (page_id TEXT PRIMARY KEY, at REAL NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS page_upgrades (page_id TEXT PRIMARY KEY, incident_id INTEGER NOT NULL, at REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS page_upgrades (page_id TEXT PRIMARY KEY, incident_id INTEGER NOT NULL, at REAL NOT NULL, "
+    "own INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS incident_worse_fixed (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS incident_worse_follow (card_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
     "before TEXT NOT NULL, after TEXT NOT NULL)",
@@ -416,8 +418,6 @@ def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, a
     automatic one (by: county | radio), its one-click undo. after: the type the call has now. sounded: the change made it
     an emergency, which sounds by itself. A step the console already showed only sounds the phones."""
     iid = inc["id"]
-    if by == "county" and set(new) <= _TYPE_STEPS and _with_upgrade(store, db, iid, new, at):
-        return
     phone = sounded or not (by == "county" and at - inc["created_at"] > LATE_S)
     shown = {r[0] for r in db.execute("SELECT step FROM incident_worse WHERE incident_id = ? AND told = 1 AND phone_at "
                                       "IS NULL AND cleared_at IS NULL AND undone_at IS NULL", (iid,))}
@@ -450,33 +450,23 @@ def _hm(at: float) -> str:
     return hm(at)
 
 
-def _with_upgrade(store, db, iid: int, new: dict, at: float) -> bool:
-    """The county retyping a call an upgrade page just sounded: the same news. No second alert; the announcement
-    standing says both."""
-    row = db.execute("SELECT step, label FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
-                     "told = 1 AND undone_at IS NULL AND phone_at >= ?", (iid, at - SAME_MOMENT_S)).fetchone()
-    if row is None:
-        return False
-    said = label(new)
-    for step, words in new.items():
-        db.execute("INSERT OR IGNORE INTO incident_worse (incident_id, step, at, label, told) VALUES (?, ?, ?, ?, 0)",
-                   (iid, step, at, words))
-    db.execute("UPDATE incident_worse SET label = ? WHERE incident_id = ? AND step = ?",
-               (f"{row[1]}, {said[0].lower()}{said[1:]}", iid, row[0]))
-    store._event(db, iid, "edit", f"Now: {said}", "County", at=at)
-    return True
-
-
 def upgrade_read(store, page_id: str) -> bool:
     """This upgrade page was acted on already (read twice, corrected later: once per page)."""
     return store.one("SELECT 1 AS x FROM page_upgrades WHERE page_id = ?", (str(page_id),)) is not None
 
 
-def upgrade_seen(store, page_id: str, iid: int) -> None:
-    """Acted on, with no alert of its own (its own new card, an old page)."""
+def upgrade_seen(store, page_id: str, iid: int, own: bool = False) -> None:
+    """Acted on, with no alert of its own (its own new card, an old page). own: iid is a card this page made."""
     with store.tx() as db:
-        db.execute("INSERT OR IGNORE INTO page_upgrades (page_id, incident_id, at) VALUES (?, ?, ?)",
-                   (str(page_id), iid, store.clock()))
+        db.execute("INSERT OR IGNORE INTO page_upgrades (page_id, incident_id, at, own) VALUES (?, ?, ?, ?)",
+                   (str(page_id), iid, store.clock(), int(own)))
+
+
+def upgrade_cards(store, ids: list[int]) -> set[int]:
+    """Of these events, the cards an upgrade page made (no call to join): their alert says Upgrade."""
+    return {r["incident_id"] for r in store.q(
+        "SELECT incident_id FROM page_upgrades WHERE own = 1 AND incident_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(ids)),))}
 
 
 def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None) -> None:
@@ -512,7 +502,7 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
             db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES (?, ?, ?, ?)",
                        (card, iid, json.dumps([inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]),
                         json.dumps([after["type"], after["subtype"]])))
-        if just:                                           # one alert: the one standing says upgrade too
+        if just and not found:                             # one alert: the one standing says upgrade too
             seen(db, iid, {**found, step: said}, now, src=card)
             db.execute("UPDATE incident_worse SET label = label || ', upgrade' WHERE incident_id = ? AND told = 1 AND "
                        "undone_at IS NULL AND phone_at >= ?", (iid, now - SAME_MOMENT_S))

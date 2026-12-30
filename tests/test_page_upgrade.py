@@ -313,3 +313,54 @@ def test_a_call_closed_a_moment_ago_is_not_reopened_and_a_card_asks(tmp_path):
     card = next(i for i in calls(rig) if i["id"] != a)
     offer = state_inc(rig, card["id"])["merge_offer"]
     assert offer["into"] == a and offer["upgrade"] and offer["closed"] and not offer.get("answered")
+
+
+ODOR = "Port Chester, upgrade of your last alarm, a full department response, 47 Sampleford Avenue, odor of gas."
+
+
+@pytest.mark.parametrize("typ", ["STRU/COMM", "HAZARD/GAS-LEAK"])
+def test_a_worse_kind_the_upgrade_page_did_not_say_sounds_when_the_county_types_it(tmp_path, typ):
+    rig, a = scene(tmp_path)
+    rig.at(470)
+    rig.page("p2", ODOR, fresh=True)
+    first = phone_title(rig, a).raised
+    rig.at(490)
+    feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ=typ)
+    assert phone_title(rig, a).raised > first and phone_title(rig, a).title.startswith("Now: ")
+
+
+@pytest.mark.parametrize("said,typ", [("structure fire", "STRU/COMM"), ("gas leak", "HAZARD/GAS-LEAK")])
+def test_what_the_upgrade_page_said_is_no_second_sound_from_the_county(tmp_path, said, typ):
+    rig, a = scene(tmp_path)
+    rig.at(470)
+    rig.page("p2", ODOR.replace("odor of gas", said), fresh=True)
+    first = phone_title(rig, a).raised
+    rig.at(490)
+    feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ=typ)
+    assert phone_title(rig, a).raised == first
+
+
+def test_a_worse_kind_on_the_upgrade_page_sounds_right_after_the_countys(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(470)
+    feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ="STRU/COMM")
+    first = phone_title(rig, a).raised
+    rig.at(490)
+    rig.page("p2", ODOR.replace("odor of gas", "the occupant is not breathing"), fresh=True)
+    assert phone_title(rig, a).raised > first
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_an_upgrade_with_no_call_to_put_it_on_is_pushed_as_an_upgrade(tmp_path, first):
+    rig, _ = scene(tmp_path, first=False) if first else (Rig(tmp_path), None)
+    if not first:
+        rig.cad.auto.set_mode("60control", "test")
+    rig.at(480)
+    card = rig.page("p2", up("12 Modelton Street"), fresh=True)
+    alert = phone_title(rig, card["id"])
+    assert alert.title.startswith("Upgrade: ") and "Modelton" in alert.body.title()
+
+
+def test_a_plain_page_card_is_not_pushed_as_an_upgrade(tmp_path):
+    rig, a = scene(tmp_path)
+    assert not phone_title(rig, a).title.startswith("Upgrade")
