@@ -1,5 +1,6 @@
 """On duty and In the area on the web console (static/responders.js): "Last heard" for a phone silent 6 h or more, and
-"Take off duty". The hub's new fields and route are stubbed in the browser; without them the page is as before. Headless
+"Take off duty". The fields and the route are stubbed in the browser, in place of the hub's own; without them (an older
+hub) the page is as before. Headless
 Chromium (skipped where Playwright isn't installed). Everything here is invented."""
 from __future__ import annotations
 
@@ -32,17 +33,27 @@ def browser():
         b.close()
 
 
-def stub(pg, change, etag=None):
-    """The hub's responders answer, as change(body) leaves it (with `etag`: the same one every time)."""
+def stub(pg, change=lambda body: None, etag=None):
+    """The hub's responders answer without its own person, can_end and heard_at, as change(body) leaves it (with
+    `etag`: the same one every time)."""
     def fill(route):
         r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
         if r.status != 200:                                  # (a 304 or a refusal: passed on as it is)
             return route.fulfill(response=r)
         body = r.json()
+        for x in [*body["duty"], *body.get("area", [])]:
+            for field in ("person", "can_end", "heard_at"):
+                x.pop(field, None)
         change(body)
         route.fulfill(status=200, body=json.dumps(body), content_type="application/json",
                       headers={"ETag": etag} if etag else {})
     pg.route(lambda url: MAP in url, fill)
+
+
+def reload(pg):
+    """What is on the page came through the stub from the start."""
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && cad.who")
 
 
 def silent(hours: dict, can_end=()):
@@ -81,6 +92,8 @@ CLEAR = """() => [...document.querySelectorAll('#duty-list .duty-row, #area-list
 def test_without_the_fields_the_page_is_as_before(browser, site):  # noqa: F811
     on_duty(site, "Val", "Jordan")
     pg = open_page(browser, site)
+    stub(pg)                                                 # an older hub
+    reload(pg)
     pg.wait_for_selector("#duty-list .duty-row")
     assert pg.locator("#duty-list .duty-row").count() == 2
     assert pg.locator("#duty .duty-heard, #duty .duty-off, #duty .duty-row.more").count() == 0
@@ -138,6 +151,7 @@ def test_take_off_duty_asks_sends_once_and_says_an_error(browser, site):  # noqa
     on_duty(site, "Val", "Jordan")
     pg = open_page(browser, site)
     stub(pg, silent({}, can_end=("Jordan",)))
+    reload(pg)
     sent = []
     pg.route("**" + OFF, lambda route: sent.append(route))
     button = pg.locator("#duty-list .duty-off")

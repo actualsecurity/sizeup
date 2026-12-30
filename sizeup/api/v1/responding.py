@@ -21,7 +21,7 @@ from .rev import rev_of
 
 SETTLE_EVERY_S = 0.5             # how soon after a CAD change settle() runs
 SWEEP_EVERY_S = 3600.0           # history older than a year goes
-RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 5 minutes are seen
+RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 2 minutes, or a leaving's, are seen
 RECONCILE_MIN_S = 3.0            # ... and no oftener than this, however often calls change
 MAX_BODY = 1024
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
@@ -42,7 +42,7 @@ class ResponderService:
         self.manning = None              # manning.Manning, with `manning`
         self.shows_area: Callable[[], bool] = lambda: False      # the `area` flag, with its store
         self._failed = ""                # said once, until it works again
-        self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
+        self._console: tuple[tuple, dict, list] | None = None      # (what it was made from, the console's answer)
         self._acks: tuple[list, int, dict] | None = None     # (the incidents and ack_rev it was made from, notice_acks)
 
     def person(self, email: str) -> str:
@@ -52,10 +52,10 @@ class ResponderService:
             raise Inactive("this account is not active")
         return str(row["id"])
 
-    def console(self, asked: int | None = None) -> dict:
+    def console(self, asked: int | None = None, may_end: bool = False) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
-        looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or
-        device id, no email. With `area` on, who is in the area and not on duty, by the same names and nothing else
+        looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no device id, no
+        email. A person's id only for somebody who may take them off duty (may_end), with can_end; never to anybody else. With `area` on, who is in the area and not on duty, by the same names and nothing else
         (#1602). Made once for every console until an answer, duty or the area changes, the CAD's rev moves or
         CONSOLE_FRESH_S passes."""
         r = self.responders
@@ -67,15 +67,25 @@ class ResponderService:
             ids = [x["id"] for x in self.cad.store.q(
                 "SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed') ORDER BY id DESC LIMIT ?",
                 (CONSOLE_CALLS,))]
+            duty_of = r.on_duty()[0]
             duty = [{**_name(x["person"]), "place": x["place"]["name"] if x["place"] else None,
-                     "since": x["since"], "until": x["until"]} for x in r.on_duty()[0]]
+                     "since": x["since"], "until": x["until"], **_heard(x)} for x in duty_of]
             manned = {} if self.manning is None else {"manning": self.manning.console()}
-            near = {"area": [_name(p) for p in r.in_area_off_duty()]} if area else {}
-            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids)), **manned, **near})
+            near = {"area": [{**_name(p), **_heard(p)} for p in r.in_area_off_duty()]} if area else {}
+            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids)), **manned, **near},
+                                    [x["person"]["id"] for x in duty_of])
         out = kept[1]
+        if may_end:
+            out = {**out, "duty": [{**x, "person": who, "can_end": True} for x, who in zip(out["duty"], kept[2])]}
         if asked is not None and str(asked) not in out["calls"]:
             out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}
         return out
+
+    def console_duty_off(self, email: str, person: str) -> dict:
+        """POST /api/cad/duty/off (sizeup/cad/api.py, which has checked that `email` may): that person goes off duty, and
+        what GET /api/cad/responders now answers somebody who may end duty."""
+        self.responders.end_duty(person, email)
+        return self.console(may_end=True)
 
     def console_acknowledge(self, email: str, iid: int) -> dict:
         """POST /api/cad/notice/<id>/acknowledge (sizeup/cad/api.py): the signed-in person's own, stored as the app's is,
@@ -167,6 +177,11 @@ def _name(person: dict) -> dict:
     """Who, for the console: the titles as CadPeople put them on /api/v1's Person (only with profiles on)."""
     return {"name": person["name"], "callsign": person["callsign"] or "",
             **{k: person[k] for k in ("company", "rank", "quals", "primary_unit") if k in person}}
+
+
+def _heard(x: dict) -> dict:
+    """"heard_at", where the duty or area entry has it: when that person's phone was last heard."""
+    return {"heard_at": x["heard_at"]} if "heard_at" in x else {}
 
 
 def _shown(calls: dict) -> dict:

@@ -47,11 +47,13 @@ GET  /api/cad/places/map                  the maps' Common places layer: the dep
                                           GeoJSON, one point per spot (a site at its primary, all its addresses);
                                           ETag (304), the state's places_rev moves with them; read only: viewers too
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
-                                          {duty: [{name, callsign, place, since, until}], area: [{name, callsign}],
+                                          {duty: [{name, callsign, place, since, until, heard_at?}], area:
+                                          [{name, callsign, heard_at?}],
                                           calls: {<id>: {counts, items: [{name, callsign, status, to, eta_at, at,
                                           station, rig}]}}} (area: in the area and not on duty; only with `area` on):
                                           the open calls (and `call`, a closed one) with an answer; signed in, active;
-                                          ETag (304). With profiles on, each person also has company {id, name}, rank
+                                          ETag (304). A duty row has person (their id) only together with can_end:
+                                          true, for dispatchers and above (POST /api/cad/duty/off). With profiles on, each person also has company {id, name}, rank
                                           {id, short, name} and quals [the same], each only where there is one
 GET  /api/cad/rigs/people                 only on a hub with location from the rig choice on (else 404; whoami says
                                           "rig_people"): {people: [...]}, who is on the way to a firehouse or at one, as
@@ -306,6 +308,8 @@ POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status s
                                           (heard 14:32:10 “...”)" in the chronology; dispatchers and admins; a unit out of
                                           service (oos: true): 400 unless confirm: true (sizeup/cad/oos.py)
 POST /api/cad/hint/<id>/dismiss           {operator?}  not so: that transmission never suggests it again
+POST /api/cad/duty/off                    {person: <id>} dispatchers and above, leader only: that person goes off duty
+                                          as by their own "Off duty" -> what GET /api/cad/responders answers them
 POST /api/cad/notice/<id>/acknowledge     a notice (#1349) seen by the signed-in person, for themselves only (no body is
                                           read): as the app's (sizeup/responders.py acknowledge). Signed in, not
                                           deactivated; 404 where responder status is off. Who has: the state's notice_acks.
@@ -582,6 +586,7 @@ INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done|/alias)?")       
 INTEL_EXPORT = re.compile(r"/api/cad/intel/export\.(csv|jsonl)")
 INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")                # its linked intel events' notes
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
+DUTY_OFF = "/api/cad/duty/off"                                            # somebody off duty, by another
 NOTICE_ACK = re.compile(r"/api/cad/notice/(\d{1,9})/acknowledge")        # a notice seen: one's own (#1349)
 ALARM_CLEAR = re.compile(r"/api/cad/alarm/(\d{1,9})/clear")
 REMINDER_ACK = re.compile(r"/api/cad/reminders/ack")                             # a reminder OK'd (reminders.py)
@@ -647,6 +652,7 @@ WRITES = (
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "app"),              # ... a note acted on (the review queue)
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "app"),             # ... its heard words a common place's alias
     (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an app admin (notes.py)
+    (re.compile(r"/api/cad/duty/off"), "dispatch"),                         # somebody off duty (mobile-api.md 10.3)
     (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
@@ -1510,7 +1516,8 @@ class CadApi:
         if not ok:
             return _json(403, {"error": f"{rbac.TITLE['active']}: who is responding"})
         asked = (parse_qs(query).get("call") or [""])[0]
-        out = service.console(int(asked) if re.fullmatch(r"\d{1,12}", asked, re.ASCII) else None)
+        out = service.console(int(asked) if re.fullmatch(r"\d{1,12}", asked, re.ASCII) else None,
+                              rbac.allows(self.cad.settings.standing_readonly(who.email), "dispatch"))
         body = json.dumps(out, separators=(",", ":"), sort_keys=True).encode()
         return 200, body, JSON, {"ETag": f'"{hashlib.sha256(body).hexdigest()[:16]}"', "Cache-Control": "private, no-cache"}
 
@@ -1922,6 +1929,17 @@ class CadApi:
                 if not signed:                     # whose it would be is the sign-in's, never the body's
                     return _json(403, {"error": "Sign in"})
                 out = c.settings.set_my_company(who.email, body)
+            elif path == DUTY_OFF and getattr(getattr(c, "responders", None), "consoled", False):
+                if not signed:
+                    return _json(403, {"error": "Sign in"})
+                from sizeup.api.v1.responding import ResponderError
+                person = body.get("person")
+                if not isinstance(person, str) or not person:
+                    return _json(400, {"error": "person: their id"})
+                try:
+                    out = c.responders.console_duty_off(who.email, person)
+                except ResponderError as e:
+                    return _json(e.status, {"error": "no such active person" if e.code == "user_inactive" else str(e)})
             elif (m := NOTICE_ACK.fullmatch(path)) and getattr(c, "responders", None) is not None:
                 if not signed:                     # the sign-in's own person, never one the body names
                     return _json(403, {"error": "Sign in"})
