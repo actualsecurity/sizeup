@@ -252,7 +252,7 @@ def says_located(x: Line, code: str, phrases: Phrases) -> bool:
         return False
     named, found, text = _read(x, code, phrases)
     return bool(_LOCATION.search(text)) and not (named - {code}) and not _NOT_ARRIVED.search(text) \
-        and not _REFUSES.search(text) and "?" not in text and not any(f.intent != "onscene" for f in found)
+        and not _REFUSES.search(text) and not _IN_SERVICE.search(text) and "?" not in text and not any(f.intent != "onscene" for f in found)
 
 
 def not_going(x: Line, with_it: Sequence[Line], lines: Sequence[Line], code: str, phrases: Phrases) -> bool:
@@ -497,6 +497,7 @@ def further_exchanges(ride: Riding, lines: Sequence[Line], phrases: Phrases, now
             answer = "question" if _ASKS.search(text) else "on_scene" if _THERE.search(text) else "other"
         waits = [y.at for y in (x, *with_it) if y.pending and now - y.at < PENDING_S]
         other = bool(says_otherwise((x, *with_it), ride.code, phrases, there=True)) \
+            or back_in_service(x, with_it) \
             or any(y.control and _HELD.search(y.text) for y in with_it) \
             or any(y.control and _HELD.search(y.text) and (ride.code in _read(y, ride.code, phrases)[0]
                                                           or _ALL.search(y.text))
@@ -868,7 +869,7 @@ class Talking:
             if marked is not None and marked > m["made_at"]:
                 self.confirm_onscene(m["incident_id"], m["unit_id"])
             elif not pair or says_otherwise((pair[0][0], *pair[0][1]), rig.code, P, there=True) \
-                    or any(y.control and _HELD.search(y.text) for y in pair[0][1]) \
+                    or any(y.control and _HELD.search(y.text) for y in pair[0][1]) or back_in_service(*pair[0]) \
                     or refuses([x for x in mine if x.at > m["at"]], rig.code, P):
                 self._take_back(m, "auto_onscene", "onscene_at", "responding")
             elif self.auto.county_or_words({m["incident_id"]}, rig.code, m["unit_id"], "onscene") \

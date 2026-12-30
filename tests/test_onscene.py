@@ -249,3 +249,26 @@ def test_too_early_it_asks_one_tap(rig):
     out = rig.cad.radio_responding(iid, {"step": q["id"], "responding": True, "operator": "JD"})
     assert out["what"] == "on scene" and rig.status("E61") == "OL"
     assert rig.cad.full(iid)["auto"]["responding_asks"] == []
+
+
+@pytest.mark.parametrize("words,answer", [
+    ("Thank you.", "Service 1412."), ("Thank you.", "You're in service 1412."),
+    ("Showing of 61 back in service from that location.", ANSWER), (GARBLE, "Copy, in service."),
+])
+def test_going_back_in_service_is_no_arrival(words, answer):
+    assert got(pair(50) + pair(250, words, answer)) is None
+
+
+def test_an_answer_about_the_scene_is_not_that():
+    assert got(pair(50) + pair(250, answer="The gas service is at your location.")) == (250, False)
+
+
+def test_service_that_comes_after_takes_it_back(rig):
+    iid = gone(rig)
+    says(rig, "307-3-call_3-t0", 300, "", rig_="E61")
+    control(rig, "307-4-call_4-t0", 306, "")
+    rig.at(400)
+    rig.tick()
+    assert onscene(rig, iid)[:2] == ("OL", True)
+    control(rig, "307-4-call_4-t0", 306, "Service 1412.")
+    assert onscene(rig, iid)[0] == "RS"
