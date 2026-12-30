@@ -64,7 +64,7 @@ EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 LINES = ("idle", "active", "stuck")
 STATUS_NUMBERS = ("up_s", "boots", "seq", "rssi", "wifi_drops", "heap", "heap_block", "rings", "ignored", "ring_min_ms",
                   "hub_failed")
-TITLE_MAX, TEXT_MAX = 200, 1000
+TITLE_MAX, TEXT_MAX = 200, 1400            # (the firmware cuts its longest, the restart report, at 1400 bytes)
 AGO_MAX_S = 30 * 86400.0
 
 

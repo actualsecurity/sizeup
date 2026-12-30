@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -192,7 +193,7 @@ def test_a_retry_after_a_lost_answer_is_the_same_event(rig):
 @pytest.mark.parametrize("order", [("A-hub", "A-ntfy", "B-hub", "B-ntfy"), ("A-ntfy", "B-ntfy", "A-hub", "B-hub"),
                                    ("A-ntfy", "B-hub", "B-ntfy", "A-hub"), ("A-hub", "B-hub", "B-ntfy", "A-ntfy"),
                                    ("B-hub", "A-ntfy", "A-hub", "B-ntfy")])
-@pytest.mark.parametrize("apart", [2, 5, 40])
+@pytest.mark.parametrize("apart", [4, 8, 40])
 def test_two_calls_close_together_stay_two(rig, order, apart):
     t = int(rig.clock())
     rang = {"A": t, "B": t + apart}
@@ -401,7 +402,7 @@ def test_the_health_survives_a_restart_and_revoke_forgets_it(rig):
     *(json.dumps(body(**kw)).encode() for kw in (
         {"eid": ""}, {"eid": "a" * 41}, {"eid": "a b"}, {"eid": 7}, {"type": "page"}, {"type": []}, {"ago_s": -1},
         {"ago_s": "1"}, {"ago_s": True}, {"at": "now"}, {"at": 0}, {"test": 1}, {"code": 3}, {"title": "x" * 201},
-        {"text": "x" * 1001}, {"title": None}, {"status": []}, {"status": {"armed": 1}}, {"status": {"line": "busy"}},
+        {"text": "x" * 1401}, {"title": None}, {"status": []}, {"status": {"armed": 1}}, {"status": {"line": "busy"}},
         {"status": {"rssi": "-60"}}, {"status": {"ntfy": "maybe"}}, {"status": {"version": "x" * 41}})),
     json.dumps({**body(), "v": 2}).encode(), json.dumps({**body(), "v": True}).encode()])
 def test_a_bad_event_is_refused(raw):
@@ -638,3 +639,83 @@ def test_only_a_platform_admin_reads_and_changes_the_key(tmp_path):
     assert code == 200 and token not in out.decode() and json.loads(out)["keys"][0]["id"] == "tapout-hq"
     audit = json.dumps(cad.store.q("SELECT * FROM settings_audit"))
     assert "tapout/tapout-hq" in audit and token not in audit
+
+
+# -- the firmware's own JSON -----------------------------------------------------------------------------------------
+
+# Made once by the firmware's hubBuildJson (tapout repository, hub_core.h), with made-up values: boot, heartbeat,
+# restart report, crash report, heartbeat, ring, test ring, asked restart, detector fault, its recovery.
+FIRMWARE = (Path(__file__).parent / "fixtures" / "tapout_firmware_events.jsonl").read_bytes().splitlines()
+RANG = 1798657401                                       # 2026-12-30 14:03:21 EST, the ring's `at`
+
+
+def test_the_hub_takes_every_event_the_firmware_builds(rig):
+    boot, beat1, report, crash, beat2, ring, test_ring, asked, stuck, clear = [tapout.parse_event(x) for x in FIRMWARE]
+    assert len(report["text"]) > 1000 and ring["at"] == RANG and boot["at"] is None
+
+    def send(ev):
+        rig.clock.t += 1
+        return rig.pa.hub_event(DEVICE, ev)
+
+    rig.clock.t = RANG - 1000
+    rig.start()
+    send(boot)
+    send(beat1)
+    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    send(report)
+    assert rig.pa.tapout()["word"].startswith("restarted unexpectedly")
+    send(crash)
+    assert rig.pa.health_alert() is not None
+    rig.clock.t += 300
+    send(beat2)                                                     # ends both, as today
+    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None and rig.pa.fault() is None
+    rig.clock.t = RANG + 2
+    send(ring)
+    send(test_ring)
+    send(asked)
+    assert rig.pa.fault() is None
+    send(stuck)
+    assert rig.pa.fault()["code"] == "line_stuck"
+    send(clear)
+    assert rig.pa.fault() is None
+    assert [r["test"] for r in rig.rows()] == [0, 1]
+
+
+def test_the_answer_is_what_the_firmware_counts(hub):
+    """hubAnswerOk: "ok": true and the event's own id as a string, for a duplicate too."""
+    token = hub.app.cad.tapout.add("tapout-hq")
+    for raw in FIRMWARE:
+        for duplicate in (False, True):
+            code, out = http(url(hub), "POST", raw, token)
+            assert (code, out["ok"], out["id"], out["duplicate"]) == (200, True, json.loads(raw)["id"], duplicate)
+
+
+@pytest.mark.parametrize("first", ["hub", "ntfy"])
+def test_a_ring_sent_again_under_a_new_id_after_a_restart_is_the_same_ring(rig, first):
+    t = int(rig.clock())
+    (rig.hub if first == "hub" else rig.ntfy)(t)
+    rig.clock.t += 2
+    (rig.ntfy if first == "hub" else rig.hub)(t)
+    rig.clock.t += 900                                  # long after the pairing window
+    rig.start()
+    _, (dup, pid) = rig.hub(t + 2, eid="after-restart-1")
+    rig.ntfy(t, mid="n-again")
+    assert dup is True and pid == rig.rows()[0]["id"]
+    rig.one()
+
+
+def test_without_a_key_two_ntfy_messages_are_two_as_before(rig):
+    rig.pa.hub_key = lambda: None
+    t = int(rig.clock())
+    rig.ntfy(t)
+    rig.ntfy(t)
+    assert len(rig.rows()) == 2
+
+
+def test_an_ntfy_heartbeat_does_not_bring_back_the_long_window_or_a_second_last_heard(rig):
+    beat(rig, "a-1")
+    rig.clock.t += 600
+    rig.pa.status({"id": "s1", "time": rig.clock(), "title": "Tapout heartbeat", "message": "seq 1"})
+    assert rig.pa.device_view()["heard_at"] == rig.clock() and rig.pa.tapout()["at"] == rig.clock()
+    rig.clock.t += HUB_STALE_S + 30
+    assert rig.pa.health_alert()["title"] == "Tapout silent" and rig.pa.tapout()["state"] == "warn"

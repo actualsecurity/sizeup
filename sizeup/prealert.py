@@ -618,7 +618,10 @@ class PreAlerts:
                                   "SELECT id FROM prealerts WHERE ntfy_id = ?", (cid, cid)).fetchone()
                 if seen is not None:
                     return seen[0], "seen"
-                if (pid := self._pair(db, path, r)) is not None:
+                pid, again = self._pair(db, path, r)
+                if again:
+                    return pid, "seen"                     # the same ring under a new id: that path had it already
+                if pid is not None:
                     db.execute(f"UPDATE prealert_copies SET {path}_id = ?, {path}_at = ?, {path}_rang = ?, "
                                f"{path}_clock = ? WHERE prealert_id = ?", (*mine, pid))
                     return pid, "paired"
@@ -646,22 +649,31 @@ class PreAlerts:
         self.on_change()
         return pid, "new"
 
-    def _pair(self, db, path: str, r: dict) -> int | None:
-        """The other path's copy of this ring still waiting for one: its pre-alert, or None. By the ring time both name,
-        the closest (PAIR_CLOCK_S); when one of the two names none, the newest within PAIR_NO_CLOCK_S. Only its own
-        kind (test or not)."""
+    def _pair(self, db, path: str, r: dict) -> tuple[int | None, bool]:
+        """The pre-alert this copy's ring already has -> (it, or None; whether this path's copy of it is in already).
+        Only its own kind (test or not). With a Tapout key, a ring within PAIR_CLOCK_S of one already recorded IS that
+        ring, whatever path or id: after a restart the device may send it again under a new one, and it can't page
+        twice that close. Without a time: the other path's newest one still waiting, within PAIR_NO_CLOCK_S, one to
+        one."""
+        clock = r["clock"]
+        if clock is not None and (path == "hub" or self.hub_key()):
+            same = db.execute(f"SELECT prealert_id, {path}_id, hub_clock, ntfy_clock FROM prealert_copies WHERE test = ? "
+                              "AND (ABS(hub_clock - ?) <= ? OR ABS(ntfy_clock - ?) <= ?)",
+                              (int(r["test"]), clock, PAIR_CLOCK_S, clock, PAIR_CLOCK_S)).fetchall()
+            if same:
+                best = min(same, key=lambda x: (x[1] is not None, min(abs(c - clock) for c in x[2:] if c is not None)))
+                return best[0], best[1] is not None
         other = "hub" if path == "ntfy" else "ntfy"
         rows = db.execute(f"SELECT prealert_id, {other}_rang, {other}_clock FROM prealert_copies WHERE {other}_id IS NOT "
                           f"NULL AND {path}_id IS NULL AND test = ? AND ABS({other}_rang - ?) <= ? "
                           f"ORDER BY {other}_rang DESC, prealert_id DESC", (int(r["test"]), r["at"], PAIR_MAX_S)).fetchall()
-        clock = r["clock"]
         if clock is not None:
             close = [(abs(x[2] - clock), i, x[0]) for i, x in enumerate(rows)
                      if x[2] is not None and abs(x[2] - clock) <= PAIR_CLOCK_S]
             if close:
-                return min(close)[2]
+                return min(close)[2], False
         return next((x[0] for x in rows
-                     if (clock is None or x[2] is None) and abs(x[1] - r["at"]) <= PAIR_NO_CLOCK_S), None)
+                     if (clock is None or x[2] is None) and abs(x[1] - r["at"]) <= PAIR_NO_CLOCK_S), None), False
 
     # -- the hub path (sizeup/cloud/tapout.py) ----------------------------------------------------------
 
@@ -703,6 +715,12 @@ class PreAlerts:
         """What a heartbeat, boot, fault, recovery or note says, into the health (h). An older one than what is there
         (a late retry) changes nothing of it."""
         kind, code, st = ev["type"], ev["code"], ev["status"]
+        # The firmware's restart report comes as a fault: it is what "Tapout restarted UNEXPECTEDLY" is on ntfy, an
+        # unexpected restart that the next heartbeat ends. (Its crash report stays a warning, ended the same way.)
+        unexpected = code == "restart_unexpected" and (
+            kind == "boot" or (kind == "fault" and re.search(r"restarted\s+unexpectedly", ev["title"] or "restarted unexpectedly", re.I)))
+        if unexpected:
+            kind = "boot"
         s = {"kind": kind if kind in ("heartbeat", "boot") else "other", "at": at, "id": cid, "code": code,
              "title": ev["title"] or CODE_WORDS.get(code) or {"heartbeat": "Tapout heartbeat", "boot": "Tapout restarted",
                                                               "fault": "Warning"}.get(kind, kind),
@@ -711,7 +729,7 @@ class PreAlerts:
             s["seq"] = st["seq"]
         elif "boots" in st and kind == "boot":
             s["seq"] = st["boots"]
-        if kind == "boot" and code == "restart_unexpected":
+        if unexpected:
             s["unexpected"] = True
         if kind in ("heartbeat", "boot") and at >= (h.get(kind) or {}).get("at", 0):
             h[kind] = s
@@ -766,7 +784,9 @@ class PreAlerts:
         st = (heard or {}).get("status") or {}
         ring = self.store.one("SELECT c.first, c.hub_at, c.ntfy_at, c.test, p.at FROM prealert_copies c JOIN prealerts p "
                               "ON p.id = c.prealert_id ORDER BY p.at DESC, p.id DESC LIMIT 1")
-        out = {"in_use": heard is not None, "heard_at": heard["at"] if heard else None,
+        out = {"in_use": heard is not None,
+               # one "last heard", whichever path brought it (the daily ntfy heartbeat counts too)
+               "heard_at": self._last_alive(heard)["at"] if heard else None,
                **{k: st[k] for k in ("armed", "line", "version", "rssi", "ntfy") if k in st}}
         if ring:
             out["ring"] = {"at": ring["at"], "first": ring["first"], "test": bool(ring["test"]),

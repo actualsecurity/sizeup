@@ -719,7 +719,7 @@ in coverage or in updates.
 - `ago_s`: seconds since it happened (the hub's clock decides). `at`: the device's own clock for a ring, the same second
   its crew message names; left out while the clock isn't set.
 - `code`: `line_stuck`, `not_armed`, `low_memory`, `page_failed`, `page_late`, `ntfy_refused`, `restart_unexpected`,
-  `update`, `other` (one the hub doesn't know is taken as `other`). `title` (200) and `text` (1000).
+  `update`, `other` (one the hub doesn't know is taken as `other`). `title` (200) and `text` (1400).
 - `status`, on every type: `version, up_s, boots, seq, armed, line (idle|active|stuck), rssi, wifi_drops, heap,
   heap_block, rings, ignored, ring_mode, ring_min_ms, ntfy (ok|refused), hub_failed`. Unknown fields are ignored; a known
   one of the wrong type refuses the event.
@@ -730,12 +730,14 @@ a ring, else null). 400 bad event (don't retry), 401 `{error, reason}` (`no_toke
 same `id` again).
 
 **One ring, one pre-alert.** Whichever path's copy comes first makes the pre-alert (one row, one alert, one log line);
-the other only records its arrival, and changes nothing of the row. The copies are paired:
+the other only records its arrival, and changes nothing of the row. With a key, a ring within 3 s of one already
+recorded **is that ring**, whatever its path or id: after a restart the device may send it again under a new id, and it
+can't page twice within 8 s of the line going quiet. The copies are paired:
 
 - by the ring time both name (the hub event's `at`; in the ntfy message, "at YYYY-MM-DD HH:MM:SS EDT", read in the zone
-  it names), at most 3 s apart, the closest first;
+  it names), at most 3 s apart;
 - when one of the two names none, the newest unpaired copy of the other path that rang within 2 minutes;
-- one to one, test rings only with test rings, never more than 10 minutes apart.
+- without a time, one to one and never more than 10 minutes apart; test rings only with test rings, always.
 
 An `id` (or ntfy message id) seen before does nothing, also after a restart. A ring older than the pre-alert window is
 recorded and alerts nobody. Both arrival times are kept (table `prealert_copies`); Settings shows which came first. A
@@ -744,7 +746,9 @@ press of the incoming-page button (4.1) joins the ring whichever copy makes it.
 **Health.** A heartbeat every 5 minutes. The hub path is **in use** once the active key has posted; then 15 minutes of
 silence (counted from no earlier than the hub's start) warns, on Health and as a push to our own status topic (alert
 kind `tapout`, which can be muted). A heartbeat ends a detector fault only when it says `armed: true` and the line isn't
-stuck, and raises one when it says otherwise (#608). Revoking the key returns the health to what the ntfy status topic
+stuck, and raises one when it says otherwise (#608). The device's restart report (a `fault`, `restart_unexpected`)
+counts as ntfy's "Tapout restarted UNEXPECTEDLY" does: the next heartbeat ends it, and so for its crash report. A status
+message that still comes by ntfy counts as heard and changes neither the window nor which "last heard" is shown. Revoking the key returns the health to what the ntfy status topic
 says.
 
 **On the device** (its own repository). The crew page is sent first; the hub post starts once that first attempt has
