@@ -366,3 +366,21 @@ def test_put_on_by_a_person(rig):
     rig.put_on(iid, "E61")
     wait(rig, 30)
     assert state(rig, "E61", iid) == ("RS", True, T0 + 100)
+
+
+@pytest.mark.parametrize("words", ["Engine 61 on location.", "Engine 61 returning.",
+                                   "All other units can go back in service."])
+def test_what_is_said_later_leaves_the_responding_time(rig, words):
+    iid = call(rig)
+    talk(rig, 100)
+    says(rig, "307-9-call_9-t0", 400, words, rig_="E61")
+    a = next(a for a in rig.cad.full(iid)["assignments"] if a["name"] == "E61")
+    assert a["enroute_at"] == T0 + 100
+
+
+def test_told_to_stay_soon_after_it_is_dispatched_again(rig):
+    iid = call(rig)
+    talk(rig, 100)
+    ctl(rig, 9, 200, "Engine 61 hold in quarters.")
+    rig.cad._on_text("307-9-call_9-t0")
+    assert state(rig, "E61", iid)[:2] == ("DP", False)

@@ -80,6 +80,10 @@ _OTHER = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel
 _STOP = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain\w*|stand(?:ing)?[\s-]?by|cancel\w*|disregard|"
                    r"not\s+(?:needed|required)|(?:go|head|get|be)\s+back|return\w*|released|in[\s-]+service|"
                    r"in\s+quarters)(?![\w'])", re.I)
+# ... and of those, what still counts when said after the exchange: it never went. (Going back or in service later is the
+# rig's own path from Responding, and the responding time stays.)
+_HELD = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain(?:s|ing)?(?!\s+(?:units|companies|apparatus))|"
+                   r"stand(?:ing)?[\s-]?by|cancel\w*|disregard|negative|unable|not\s+responding)(?![\w'])", re.I)
 _ALL = re.compile(r"(?<![\w'])(?:all\s+(?:the\s+)?(?:(?:other|remaining)\s+)?(?:units|companies|apparatus)|"
                   r"(?:other|remaining)\s+(?:units|companies)|all\s+others|every(?:one|body))(?![\w'])", re.I)
 # words of a place's name that name no place by themselves
@@ -151,22 +155,24 @@ def _read(line: Line, code: str, phrases: Phrases) -> tuple[frozenset, list, str
     return named, found + [f for f in cleared if code in f.units], text
 
 
-def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases) -> str:
-    """The id of a line whose words say the rig isn't simply going, else ""."""
+def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, later: bool = False) -> str:
+    """The id of a line whose words say the rig isn't simply going, else "". later: lines after its exchange, where only
+    words that say it never went count."""
+    stop = _HELD if later else _STOP
     for x in lines:
         if not x.text.strip():
             continue
         named, found, text = _read(x, code, phrases)
         own = not x.control and x.rigs == (code,)
-        if own and (not named or code in named):
+        if own and not later and (not named or code in named):
             if any(f.intent != "enroute" for f in found) or "?" in text or _OTHER.search(text) \
                     or any(QUESTION_START.match(s) for s in SENTENCE.findall(text)):
                 return x.id
         for sentence in SENTENCE.findall(text):
-            if not _STOP.search(sentence):
+            if not stop.search(sentence):
                 continue
             said = {c for _, _, c in phrases.named(sentence)}
-            if code in said or _ALL.search(sentence):
+            if code in said or _ALL.search(sentence) or (later and x.rigs == (code,) and not said):
                 return x.id
     return ""
 
@@ -560,13 +566,23 @@ class Talking:
             marked = self.auto._marked_at(m["incident_id"], f"unit:{m['unit']}")
             if marked is not None and marked > m["made_at"]:
                 self.confirm(m["incident_id"], m["unit_id"])
-            elif says_otherwise(mine, rig.code, P) \
-                    or m["traffic_id"] not in {x.id for x, _ in exchanges(mine, rig.code, P)}:
+            elif self._no_longer(m["traffic_id"], mine, rig.code):
                 self._take_back(m)
             elif self.auto.county_or_words_responding({m["incident_id"]}, rig.code, m["unit_id"]) \
                     or any(f.intent == "enroute" for x in mine if x.control or x.rigs == (rig.code,)
                            for f in _read(x, rig.code, P)[1]):
                 self.confirm(m["incident_id"], m["unit_id"])
+
+    def _no_longer(self, tid: str, lines: list[Line], code: str) -> bool:
+        """The radio doesn't read that way any more: that exchange is gone, it or what came before says something else,
+        or soon after it the rig was to stay."""
+        P = self.cad.hints.phrases
+        pair = next(((x, w) for x, w in exchanges(lines, code, P) if x.id == tid), None)
+        if pair is None:
+            return True
+        cut = max(y.at for y in (pair[0], *pair[1]))
+        return bool(says_otherwise([y for y in lines if y.at <= cut], code, P)
+                    or says_otherwise([y for y in lines if cut < y.at <= pair[0].at + AUTO_S], code, P, later=True))
 
     def _take_back(self, m: dict) -> None:
         """The rig as it was before, the time it was Dispatched since too, so that the words are judged as if this had
