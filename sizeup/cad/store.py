@@ -1246,7 +1246,8 @@ class Store:
         L = self.lists
         u = dict(db.execute("SELECT * FROM units WHERE id = ?", (uid,)).fetchone())
         free, q = L.free_for(u["name"], u["board"]), self._quarters_for(u)
-        if not q or iid is None or offcall.went(db, uid, iid):
+        rows = self._rows(db)
+        if not q or iid is None or offcall.went(rows, uid, iid) or offcall.out_from(rows, L, uid, iid, APP_OPS):
             return free, False
         hand, out = "", False
         h = offcall.before(self._rows(db), L, uid, iid)
@@ -1255,7 +1256,7 @@ class Store:
                 hand = h["new_status"]
             else:
                 out = (h["new_status"] == free and h["incident_id"] not in (None, iid)
-                       and now - h["at"] < (self.back_s() or offcall.AWAY_S) and offcall.went(db, uid, h["incident_id"]))
+                       and now - h["at"] < (self.back_s() or offcall.AWAY_S) and offcall.went(rows, uid, h["incident_id"]))
         return offcall.left_to(False, free, q, hand, out)
 
     def _hand_back(self, db, uid: int, iid: int, status: str) -> bool:
@@ -1299,12 +1300,14 @@ class Store:
                 continue
             hand = offcall.is_hand(self.look, {"id": u["hid"], "unit_id": u["id"], "at": u["set_at"], "operator": u["set_by"]},
                                     APP_OPS, self._old_hand)
+            said = offcall.heard(self.look, u["id"], u["status_at"])     # heard out since: from then, not home
+            since = u["status_at"] if said is None else said
             cleared = trips.get(u["id"])
-            if offcall.due(u["status_at"], now, back_s, cleared is not None and cleared == u["clear"], hand,
-                            hand and u["set_at"] != u["clear"]):
+            arrived = said is None and cleared is not None and cleared == u["clear"]
+            if offcall.due(since, now, back_s, arrived, hand, hand and u["set_at"] != u["clear"]):
                 todo.append((u, q))
             elif not hand and back_s > 0:
-                later = min(later, u["status_at"] + back_s)
+                later = min(later, since + back_s)
         if todo:
             with self.tx() as db:
                 for u, q in todo:

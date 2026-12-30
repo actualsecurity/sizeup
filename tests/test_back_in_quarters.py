@@ -230,6 +230,70 @@ def test_an_older_rows_answer_is_asked_once(tmp_path):
     assert sum("FROM events" in s for s in asked) == 1
 
 
+@pytest.mark.parametrize("going", ["RS", "OL"])
+def test_moved_from_a_call_it_went_to_and_the_second_closes(tmp_path, going):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    _event_with(c, ["E60"], clock)
+    set_status(c, "E60", going)
+    clock.t += 300
+    b = c.create({"type": "STRU", "address": "1 Main St"})
+    c.dispatch(b["id"], {"unit_ids": [uid(c, "E60")], "operator": "JD"})     # no responding time there
+    clock.t += 300
+    close(c, b["id"])
+    assert status(c, "E60") == "AV"
+    clock.t += HOUR - 1
+    assert c.to_quarters() == []
+    clock.t += 1
+    assert c.to_quarters() == ["E60"]
+
+
+def released(rig) -> None:
+    """E60 freed by automation, off every call, at T0 + 100."""
+    rig.at(100)
+    rig.cad.store.set_unit_status(uid(rig.cad, "E60"), "RS", "Radio \u00b7 auto", by="radio")
+    rig.cad.store.set_unit_status(uid(rig.cad, "E60"), "AV", "Radio \u00b7 auto", by="radio")
+
+
+@pytest.mark.hand_dispatch_gate
+@pytest.mark.parametrize("words", ["Engine 60 responding", "Engine 60 on location"])
+def test_heard_out_since_the_release_starts_the_hour_again(rig, words):
+    released(rig)
+    rig.at(3400)
+    line(rig, 1, 3400, words, rig_="E60")
+    assert rig.status("E60") == "AV"                 # only suggested, or not even that
+    rig.at(3800)
+    assert rig.cad.to_quarters() == []
+    rig.at(3400 + HOUR)
+    assert rig.cad.to_quarters() == ["E60"]
+
+
+@pytest.mark.hand_dispatch_gate
+def test_a_dismissed_suggestion_does_not_count(rig):
+    released(rig)
+    rig.at(3400)
+    line(rig, 1, 3400, "Engine 60 responding", rig_="E60")
+    [h] = rig.cad.status_hints()
+    rig.cad.hints.dismiss(h["id"], "JD")
+    rig.at(100 + HOUR)
+    assert rig.cad.to_quarters() == ["E60"]
+
+
+def test_heard_responding_before_it_is_on_the_call(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E61"], clock)
+    clock.t += 60
+    with c.store.tx() as db:                         # "Engine 60 responding", still only a suggestion
+        db.execute("INSERT INTO status_hints (traffic_id, unit, unit_id, status, intent, who, heard_at, created_at, "
+                   "expires_at) VALUES ('t', 'E60', ?, 'RS', 'enroute', 'talker', ?, ?, ?)",
+                   (uid(c, "E60"), clock.t, clock.t, clock.t + 300))
+    clock.t += 30
+    c.store.assign(a["id"], [uid(c, "E60")], "JD")
+    close(c, a["id"])
+    assert status(c, "E60") == "AV" and status(c, "E61") == "AQ"
+
+
 def test_arrived_at_the_firehouse(tmp_path):
     clock = Clock()
     c = cad(tmp_path, clock)

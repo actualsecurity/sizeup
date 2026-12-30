@@ -1,6 +1,7 @@
 """Which free status a rig of ours gets off a call, and when Available turns into At quarters (#1655).
 
-    never went (no responding or on location time)   at quarters, at the release
+    never went (no responding or on location time,    at quarters, at the release
+      nothing heard on the radio since the page)
     went                                              available; at quarters once its radio says so, its device is at its
                                                       firehouse, or by itself Settings > Dispatch's minutes after
     set Available by a person                         stays (before the call: comes back to it)
@@ -19,6 +20,9 @@ SINCE_KEY = "unit_hand_from"             # meta: unit_history rows from then on 
 OP = "Back in quarters · auto"
 AWAY_S = 3600.0                          # how long a rig that went is still on its way back, with the timer off
 WENT_TOO = ("ST", "OA", "CE")            # staging, out at, cancelled en route (manning.py's too)
+# what the radio said of a rig that is out, taken or only suggested (status_hints, statushints.py)
+HEARD = ("enroute", "onscene", "staging")
+CALLED = "called"                        # (statushints.CALLED: only called before another unit's status)
 # how a person's answer that releases units was said, before unit_hand: a release, not their "Available"
 RELEASED_SAID = (". All other units back", ". Mutual aid returned")
 
@@ -49,12 +53,41 @@ def ours(lists, u: dict) -> bool:
             and lists.department_of(u["name"]) == HOME_DEPARTMENT)
 
 
-def went(db, uid: int, iid: int) -> bool:
-    """A responding or on location time on this call, from anybody (the app's answer stamps none), or a status of a rig
-    that has gone which stamps none."""
-    return db.execute("SELECT 1 FROM assignments WHERE unit_id = ? AND incident_id = ? AND (enroute_at IS NOT NULL OR "
-                      "onscene_at IS NOT NULL) UNION ALL SELECT 1 FROM unit_history WHERE unit_id = ? AND incident_id = ? "
-                      f"AND new_status IN ({','.join('?' * len(WENT_TOO))})", (uid, iid, uid, iid, *WENT_TOO)).fetchone() is not None
+def heard(rows, uid: int, since: float) -> float | None:
+    """When its radio (or 60 Control about it) last said it was responding, on location or staging, since then, whether
+    or not that became its status; a dismissed suggestion, or one the transcript no longer says, doesn't count."""
+    if not rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'status_hints'", ()):
+        return None
+    return rows(f"SELECT MAX(heard_at) AS at FROM status_hints WHERE unit_id = ? AND heard_at >= ? AND intent IN "
+                f"({','.join('?' * len(HEARD))}) AND who != ? AND outcome NOT IN ('dismissed', 'withdrawn')",
+                (uid, since, *HEARD, CALLED))[0]["at"]
+
+
+def went(rows, uid: int, iid: int) -> bool:
+    """A responding or on location time on this call, from anybody (the app's answer stamps none), a status of a rig
+    that has gone which stamps none, or heard out on the radio since the call was opened."""
+    if rows("SELECT 1 FROM assignments WHERE unit_id = ? AND incident_id = ? AND (enroute_at IS NOT NULL OR "
+            "onscene_at IS NOT NULL) UNION ALL SELECT 1 FROM unit_history WHERE unit_id = ? AND incident_id = ? "
+            f"AND new_status IN ({','.join('?' * len(WENT_TOO))})", (uid, iid, uid, iid, *WENT_TOO)):
+        return True
+    call = rows("SELECT created_at FROM incidents WHERE id = ?", (iid,))
+    return bool(call) and heard(rows, uid, call[0]["created_at"]) is not None
+
+
+def out_from(rows, lists, uid: int, iid: int, app_ops: tuple) -> bool:
+    """Was it already out when it was put on this call: it went to the one before (or was responding, on scene) and has
+    not been free since."""
+    first = rows("SELECT MIN(id) AS id FROM unit_history WHERE unit_id = ? AND incident_id = ?", (uid, iid))[0]["id"]
+    for h in rows("SELECT * FROM unit_history WHERE unit_id = ? AND id < ? ORDER BY id DESC LIMIT 20",
+                  (uid, first or 1 << 62)):
+        role = lists.role(h["new_status"])
+        if role == "free" and not lists.call_bound(h["new_status"]):
+            return False
+        if (role in ("enroute", "onscene") or h["new_status"] in WENT_TOO) and not h["operator"].endswith(app_ops):
+            return True
+        if h["incident_id"] not in (None, iid) and went(rows, uid, h["incident_id"]):
+            return True
+    return False
 
 
 def before(rows, lists, uid: int, iid: int):

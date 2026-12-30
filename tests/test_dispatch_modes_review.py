@@ -71,7 +71,7 @@ def test_undoing_a_close_puts_back_the_units_it_released(rig):
     rig.cad.unit_status(rig.uid("E62"), {"status": "CN", "operator": "Lt. Test"})  # cancelled: left Cancelled from it
     rig.at(900)
     rig.change(unit_times={"E60": {"in_service": T0 + 880}}, times={"in_service": T0 + 890})
-    assert rig.inc()["status"] == "closed" and rig.status("E62") == "AV"
+    assert rig.inc()["status"] == "closed" and rig.status("E62") == "AQ"
     rig.cad.auto_undo(rig.iid(), {"step": rig.step("close")["id"], "operator": "Lt. Test"})
     # E62 back as it was (Cancelled, off the call); no unit on it (E60's own in service stands): pending, as reopened
     assert rig.inc()["status"] == "pending" and rig.status("E62") == "CN" and rig.here("E60") is None
@@ -114,7 +114,7 @@ def test_a_possible_duplicate_of_an_accepted_call_is_left_for_a_person(rig):
     rig.change(times={"in_service": T0 + 890})
     joined = rig.iid() == first                                                    # the person's call is the feed's: over (#1385)
     assert rig.cad.store.incident(first)["status"] == ("closed" if joined else "active")
-    assert rig.status("E60") == ("AV" if joined else "DP")
+    assert rig.status("E60") == ("AQ" if joined else "DP")                     # never went (#1655)
 
 
 # -- H4: the radio places a unit only by its own words, with one call open ------------------------------------------
@@ -291,7 +291,8 @@ def test_incident_times_only_close_the_call_and_free_its_units_for_the_next(rig)
     rig.at(900)
     rig.change(times=_times(responding=T0 + 50, on_location=T0 + 230, in_service=T0 + 890))
     a = rig.inc()
-    assert a["status"] == "closed" and rig.status("E60") == "AV" and rig.status("L31") == "AV"
+    # no time for either rig (the incident's are nobody's in particular): never went, at quarters (#1655)
+    assert a["status"] == "closed" and rig.status("E60") == "AQ" and rig.status("L31") == "AQ"
     rig.at(3300)
     rig.feed.put("B1", type="ALARM/COMM", location="400 Sample St", units=("E60", "L31"), times={"dispatched": rig.clock.t})
     rig.poll()
