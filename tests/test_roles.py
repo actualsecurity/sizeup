@@ -101,6 +101,7 @@ def test_the_permission_map():
                                                                     r"/api/cad/intel/(\d{1,9})/aircraft",
                                                                     r"/api/cad/intel/notes/\d{1,9}",
                                                                     r"/api/cad/notice/(\d{1,9})/acknowledge",
+                                                                    r"/api/cad/incident/(\d{1,9})/crew",   # officers and admins (#1669)
                                                                     r"/api/cad/profile",     # one's own company (#1273)
                                                                     r"/api/cad/devices"]     # the app's devices (#558)
     assert needs("/api/cad/intel/notes/7/done") == "app" and needs("/api/cad/intel/notes/7") == "active"

@@ -2628,7 +2628,8 @@ function renderOnUnits(inc) {
     sig: (a) => (a.outside ? JSON.stringify(["o", a.name, a.department, a.via, a.dispatched_at, a.enroute_at, a.onscene_at,
       a.command_at, a.cleared_at, talkSig(a.code)]) : JSON.stringify([a.status, a.assumed, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, cad.listSig.length, cmd,
       (a.next || []).join(), (a.return || []).join(), talkSig(a.name), window.DispatchMode ? DispatchMode.sig(inc, a) : "",
-      cad.ask && cad.ask.uid === a.unit_id && cad.ask.where === "inc" ? cad.ask.status : null, !a.cleared_at && onMap(a.name)])),
+      cad.ask && cad.ask.uid === a.unit_id && cad.ask.where === "inc" ? cad.ask.status : null, !a.cleared_at && onMap(a.name)])
+      + (window.Trips ? Trips.sig(inc, a.name) : "")),
     make: () => { const li = el("li", "ou"); hoverRig(li); return li; },
     fill: (li, a) => {
       if (a.outside) { outsideRow(li, a); return; }
@@ -2654,6 +2655,7 @@ function renderOnUnits(inc) {
       }
       else if (a.cleared_at && isOpen(inc) && (a.return || []).length) head.append(returnButtons(inc, a));
       li.replaceChildren(head);
+      if (window.Trips) Trips.fill(li, inc, a.name);             // route, times, who was seen on it (trips.js)
     },
     empty: "None",
   });

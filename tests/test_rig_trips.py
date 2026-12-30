@@ -1,0 +1,466 @@
+"""A rig's route and times on a call (#1643) and who the app saw on it (#1669). Invented people and places."""
+import json
+
+import pytest
+
+from sizeup.cad.api import CadApi
+from sizeup.cad.trips import CSV_COLUMNS, Trips
+from sizeup.cloud.access import Identity
+from tests.test_follow import AVA, BEN, P1, P2, Hub
+from tests.test_rig_location import add, uid
+
+
+class TripHub(Hub):
+    def __init__(self, tmp_path, tie=False, keep=True):
+        super().__init__(tmp_path, tie=tie)
+        self.trips = self.cad.trips
+        if keep:
+            self.switch("on", True)
+
+    def switch(self, key, value):
+        self.cad.settings.post("rig_trips", {"action": "set", "key": key, "value": value, "operator": "x"})
+
+    def call(self, kind="STRU", subtype="", unit="E60", north=3000.0):
+        inc = self.cad.create({"type": kind, "subtype": subtype, "address": "100 Example Ave",
+                               "lat": self.home[0] + north / 111_000, "lon": self.home[1], "operator": "x"})
+        self.cad.dispatch(inc["id"], {"unit_ids": [uid(self.cad, unit)], "operator": "x"})
+        self.clock.t += 5
+        return inc
+
+    def ready(self, inc, who=None, phone=P1, version=1):
+        who = who or self.ava
+        self.yes(who=who, phone=phone)
+        self.pick(inc, who=who, phone=phone)
+        if version is not None:
+            self.trips.consent(who, phone, version)
+
+    def go(self, *norths, who=None, phone=P1, after=10, both=False):
+        """Fixes `north` metres from the firehouse, each followed by the hub's look."""
+        for n in norths:
+            self.at(n, who=who, phone=phone, after=after)
+            if both:
+                self.at(n + 5, who=self.ben, phone=P2, after=0)
+            self.clock.t += 2
+            self.trips.turn(self.f)
+
+    def out(self, **kw):
+        self.go(5, 5, **kw)
+        self.cad.unit_status(uid(self.cad, "E60"), {"status": "RS"})
+
+    def clear(self):
+        self.cad.unit_status(uid(self.cad, "E60"), {"status": "OL"})
+        self.clock.t += 600
+        self.cad.unit_status(uid(self.cad, "E60"), {"status": "AV"})
+
+    def rows(self, table):
+        self.trips.flush()
+        return self.cad.store.q(f"SELECT * FROM {table}")
+
+    def nothing(self):
+        return not (self.rows("rig_trips") or self.rows("rig_points") or self.rows("call_crew"))
+
+    def names(self, inc):
+        return [c["name"] for c in self.trips.crew(inc["id"]) if c["removed_at"] is None]
+
+
+@pytest.fixture
+def hub(tmp_path):
+    return TripHub(tmp_path)
+
+
+ROAD = (400, 800, 1300, 1800, 2300, 2900)
+
+
+def test_off_by_default_keeps_nothing(tmp_path):
+    hub = TripHub(tmp_path, keep=False)
+    hub.ready(hub.call())
+    hub.out()
+    hub.go(*ROAD)
+    assert not hub.trips.enabled() and hub.nothing()
+
+
+def test_a_whole_trip(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(400)
+    left = hub.clock.t - 2
+    hub.go(*ROAD[1:])
+    arrived = hub.clock.t - 2
+    hub.go(2905, 2890)                                   # about the scene: nothing kept
+    hub.clear()
+    hub.go(2880, after=30)                               # still there
+    hub.go(2300, 1500, 700, 5)
+    (t,) = hub.rows("rig_trips")
+    assert (t["incident_id"], t["unit"], t["arrived_at"], t["back_at"]) == (inc["id"], "E60", arrived, hub.clock.t - 2)
+    assert t["left_at"] is not None and t["left_at"] <= left and t["scene_left_at"] > arrived
+    path = hub.trips.path(inc["id"], "E60")
+    assert len(path["out"]) >= 4 and len(path["back"]) == 3
+    assert max(p[1] for p in path["out"]) < hub.home[0] + 2950 / 111_000
+    assert min(p[1] for p in path["out"]) > hub.home[0] + 250 / 111_000          # nothing at the firehouse
+    (c,) = hub.trips.crew(inc["id"])
+    assert (c["name"], c["unit"], c["why"]) == ("Ava Sample", "E60", "left with it, arrived")
+    assert c["since"] == t["left_at"] and c["until"] is not None
+    got = hub.trips.read(inc["id"])["trips"][0]
+    assert got["drive_s"] == round(arrived - t["left_at"]) and got["estimate_s"] > 0 and got["route"]
+
+
+def test_the_two_records_dont_mix(hub):
+    hub.ready(hub.call())
+    hub.out()
+    hub.go(*ROAD)
+
+    def columns(table):
+        return [r["name"] for r in hub.cad.store.q(f"PRAGMA table_info({table})")]
+    assert columns("rig_trips") == ["incident_id", "unit", "at", "left_at", "arrived_at", "scene_left_at", "back_at"]
+    assert columns("rig_points") == ["incident_id", "unit", "leg", "at", "lat", "lon"]
+    assert columns("call_crew") == ["id", "incident_id", "unit", "person", "since", "until", "matched", "arrived_at",
+                                    "together", "apart", "sure", "removed_at", "removed_by"]
+    hub.trips.flush()
+    kept = json.dumps(hub.rows("rig_trips") + hub.rows("rig_points"))
+    assert P1 not in kept and "Ava" not in kept and AVA not in kept
+    assert not [m for m in hub.log if "41." in m or "rig trips" in m]
+
+
+@pytest.mark.parametrize("version", [None, 0])
+def test_without_the_new_wordings_yes_nothing_at_all_is_written(hub, version):
+    hub.ready(hub.call(), version=version)
+    hub.out()
+    hub.go(*ROAD)
+    assert hub.f.positions() and hub.nothing()           # the live map has it; nothing of it is kept
+
+
+def test_a_yes_withdrawn_on_the_way_keeps_nothing_more(hub):
+    hub.ready(hub.call())
+    hub.out()
+    hub.go(400, 800)
+    before = hub.rows("rig_points")
+    hub.trips.consent(hub.ava, P1, 0)
+    hub.go(1300, 1800, 2300, 2900)
+    assert hub.rows("rig_points") == before and before
+    assert hub.rows("rig_trips")[0]["arrived_at"] is None and not hub.names({"id": before[0]["incident_id"]})
+
+
+def test_a_no_to_sharing_withdraws_the_wordings_yes_too(hub):
+    hub.ready(hub.call())
+    hub.yes(on=False)
+    hub.yes()
+    assert not hub.trips.may_keep(hub.ava, P1)
+
+
+def test_a_tap_alone_puts_nobody_on(hub):
+    inc = hub.call()
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.ready(inc)
+    hub.go(2900, 2950, 3000)                             # met at the scene: never seen at the firehouse
+    hub.f.say(hub.ava, P1, True)
+    hub.go(3000)
+    assert not hub.names(inc) and hub.nothing()
+
+
+def test_in_the_rig_by_a_tap_from_near_is_not_sure_either(hub):
+    hub.r.scene = hub.f.following = True
+    hub.f.put_on = lambda *a: ""
+    inc = hub.call()
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.yes()
+    hub.trips.consent(hub.ava, P1, 1)
+    hub.pick(inc, to="scene")
+    hub.go(1500, 2300, 2900, 3000)
+    assert hub.mine()["phase"] == "in_rig" and not hub.names(inc) and hub.nothing()
+
+
+def test_left_at_another_time_than_the_rig_is_not_on_it(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.go(5, 5)
+    hub.go(*ROAD)                                        # gone, and the rig never said en route
+    assert not hub.names(inc)
+
+
+def test_one_who_never_gets_there_is_not_listed(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(400, 800, 1300)
+    assert not hub.names(inc) and hub.trips.read(inc["id"])["crew"] == []
+    hub.clear()
+    hub.clock.t += 3600
+    hub.trips.prune()
+    assert not hub.rows("call_crew")                     # and what was never confirmed doesn't stay
+
+
+def test_two_on_one_rig_count_each_and_riding_together_is_enough(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.ready(inc, who=hub.ben, phone=P2)
+    hub.go(5, 5, both=True)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.go(400, 800, 1300, 1800, both=True)              # short of the call
+    assert hub.names(inc) == ["Ava Sample", "Ben Sample"]
+    assert all("rode with another" in c["why"] for c in hub.trips.crew(inc["id"]))
+    hub.f.say(hub.ben, P2, False)
+    assert hub.names(inc) == ["Ava Sample"]
+
+
+def test_one_who_drove_apart_from_the_rig_is_not_listed_for_arriving(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.ready(inc, who=hub.ben, phone=P2)
+    hub.go(5, 5, both=True)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    for ava, ben in ((900, 400), (1700, 800), (2500, 1300), (2900, 1800)):
+        hub.at(ava)
+        hub.at(ben, who=hub.ben, phone=P2, after=0)
+        hub.clock.t += 2
+        hub.trips.turn(hub.f)
+    assert not hub.names(inc)
+
+
+def test_a_drill_keeps_nothing(hub):
+    inc = hub.call(kind="DRILL")
+    hub.ready(inc)
+    hub.out()
+    hub.go(*ROAD)
+    assert hub.nothing()
+
+
+def test_a_call_retyped_a_drill_loses_what_was_kept(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(*ROAD)
+    assert not hub.nothing()
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET type = 'DRILL' WHERE id = ?", (inc["id"],))
+    assert hub.trips.read(inc["id"]) == {"trips": [], "crew": []}
+    hub.trips.prune()
+    assert hub.nothing()
+
+
+def test_a_restart_in_the_middle_of_a_trip(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(400, 800)
+    hub.trips.flush()
+    before = hub.rows("rig_points")
+    hub.trips = hub.cad.trips = Trips(hub.cad)
+    hub.go(1300, 1800, 2300, 2900)
+    after = hub.rows("rig_points")
+    assert after[:len(before)] == before and len(after) > len(before)
+    assert len(hub.rows("rig_trips")) == 1 and hub.names(inc) == ["Ava Sample"]
+
+
+def test_a_standby_writes_nothing(hub):
+    hub.ready(hub.call())
+    hub.out()
+    hub.cad.may_write = lambda: False
+    hub.go(*ROAD)
+    assert not hub.cad.store.q("SELECT * FROM rig_points") and not hub.cad.store.q("SELECT * FROM rig_trips")
+
+
+def test_a_long_route_is_thinned(hub, monkeypatch):
+    monkeypatch.setattr("sizeup.cad.trips.MAX_POINTS", 10)
+    inc = hub.call(north=20_000)
+    hub.ready(inc)
+    hub.out()
+    hub.go(*range(400, 4000, 100))
+    assert 3 <= len(hub.trips.path(inc["id"], "E60")["out"]) < 20
+
+
+def test_routes_go_after_a_year_and_with_the_call_names_stay_with_it(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(*ROAD)
+    hub.trips.flush()
+    hub.clock.t += 366 * 86400
+    hub.trips.prune()
+    assert not hub.rows("rig_trips") and not hub.rows("rig_points") and hub.names(inc) == ["Ava Sample"]
+    with hub.cad.store.tx() as db:
+        db.execute("PRAGMA defer_foreign_keys = ON")
+        for t in ("assignments", "events", "unit_history", "dispatches"):
+            db.execute(f"DELETE FROM {t} WHERE incident_id = ?", (inc["id"],))
+        db.execute("DELETE FROM incidents WHERE id = ?", (inc["id"],))
+    assert hub.nothing()
+
+
+def test_the_days_are_a_setting(hub):
+    hub.switch("keep_days", 30)
+    assert hub.trips.keep_days() == 30 and hub.cad.settings_get()["rig_trips"] == {"on": True, "keep_days": 30}
+    with pytest.raises(Exception, match="keep_days"):
+        hub.switch("keep_days", 0)
+
+
+def test_a_tied_phone_is_listed_only_with_an_answer(tmp_path):
+    hub = TripHub(tmp_path, tie=True)
+    from tests.test_rig_location import RIG, TAB, person
+    hub.f.signs = True
+    inc = hub.call()
+    rig = str(person(hub.cad, RIG))
+    hub.trips.consent(rig, TAB, 1)
+
+    def tied(*norths):
+        for n in norths:
+            hub.clock.t += 10
+            try:
+                hub.cad.rigs.take({"lat": hub.home[0] + n / 111_000, "lon": hub.home[1], "at": hub.clock.t}, RIG, TAB)
+            except hub.cad.rigs.Refused:
+                pass
+            hub.clock.t += 2
+            hub.trips.turn(hub.f)
+    tied(5, 5)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    tied(*ROAD)
+    assert hub.rows("rig_points") and hub.rows("rig_trips")[0]["arrived_at"]
+    assert not hub.names(inc)                            # nothing said they were coming
+    hub.pick(inc, who=rig, phone=TAB)
+    tied(2950)
+    assert hub.names(inc) == ["Rig Tablet"]
+
+
+# -- who may see it -------------------------------------------------------------------------------------------
+
+NOBODY = (404, b"not found\n", "text/plain")
+
+
+@pytest.fixture
+def seen(hub):
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(*ROAD)
+    hub.trips.flush()
+    for name, role, app_role in (("Viewer V", "viewer", ""), ("Member M", "viewer", "firefighter"),
+                                 ("Driver D", "viewer", "chauffeur"), ("Disp D", "dispatcher", ""),
+                                 ("Officer O", "viewer", "officer"), ("Admin A", "app_admin", ""),
+                                 ("Root R", "platform_admin", ""), ("Gone G", "viewer", "officer")):
+        email = f"{name.split()[0].lower()}@example.org"
+        add(hub.cad, name, email, role)
+        with hub.cad.store.tx() as db:
+            db.execute("UPDATE operators SET app_role = ?, active = ? WHERE email = ?",
+                       (app_role, int(name != "Gone G"), email))
+    return hub, CadApi(hub.cad), inc
+
+
+def who(name):
+    return Identity(f"{name}@example.org", name) if name else None
+
+
+def paths(inc):
+    base = f"/api/cad/incident/{inc['id']}"
+    return [(f"{base}/trips", ""), (f"{base}/trips/route", "unit=E60"), (f"{base}/crew.csv", "")]
+
+
+@pytest.mark.parametrize("name", ["viewer", "member", "driver", "disp", "gone", "stranger", None])
+def test_everyone_else_gets_nothing_not_even_a_hint(seen, name):
+    hub, api, inc = seen
+    other = hub.call(unit="E61")                         # a call with nothing kept answers the same
+    for i in (inc, other, {"id": 999}):
+        for path, query in paths(i):
+            assert api.get(path, query, who(name))[:3] == NOBODY
+    row = hub.rows("call_crew")[0]["id"]
+    for i in (inc, other):
+        got = api.post(f"/api/cad/incident/{i['id']}/crew", json.dumps({"action": "remove", "id": row}).encode(), who(name))
+        assert got[0] in (403, 404) and b"Ava" not in got[1]
+        if name not in ("gone", None):
+            assert got == NOBODY
+    assert hub.names(inc) == ["Ava Sample"]
+    out = json.loads(api.get("/api/cad/whoami", "", who(name))[1])
+    assert "crew_records" not in out
+
+
+@pytest.mark.parametrize("name", ["officer", "admin", "root"])
+def test_officers_and_admins_see_and_correct_it(seen, name):
+    hub, api, inc = seen
+    assert json.loads(api.get("/api/cad/whoami", "", who(name))[1])["crew_records"]
+    (base, _), (route, q), (table, _) = paths(inc)
+    got = json.loads(api.get(base, "", who(name))[1])
+    assert got["trips"][0]["unit"] == "E60" and got["crew"][0]["name"] == "Ava Sample"
+    assert json.loads(api.get(route, q, who(name))[1])["out"]
+    code, body, ctype, headers = api.get(table, "", who(name))
+    assert code == 200 and body.decode().splitlines()[0] == ",".join(CSV_COLUMNS) and "Ava Sample" in body.decode()
+    row = got["crew"][0]["id"]
+    body = json.dumps({"action": "remove", "id": row}).encode()
+    assert api.post(f"/api/cad/incident/{inc['id']}/crew", body, who(name))[0] == 200
+    (c,) = json.loads(api.get(base, "", who(name))[1])["crew"]
+    assert c["removed_at"] and c["removed_by"]
+    hub.go(2950)                                         # taken off stays off
+    assert not hub.names(inc)
+
+
+def test_nothing_of_it_is_in_the_pages_state_or_settings(seen):
+    hub, api, inc = seen
+    state = json.dumps(hub.cad.state())
+    assert "call_crew" not in state and "crew_records" not in state and "scene_left_at" not in state
+    assert "Ava" not in json.dumps(hub.cad.settings_get()["rig_trips"])
+
+
+def test_the_point_of_the_other_rig_names_nobody(seen):
+    hub, api, inc = seen
+    assert BEN not in json.dumps(hub.trips.read(inc["id"]))
+
+
+# -- a chief, in their own car ----------------------------------------------------------------------------------
+
+
+def chiefs(tmp_path, version=1):
+    from tests.test_chief_cars import CAR, going
+    from tests.test_chief_cars import Hub as Cars
+    hub = Cars(tmp_path)
+    trips = hub.cad.trips
+    hub.cad.settings.post("rig_trips", {"action": "set", "key": "on", "value": True, "operator": "x"})
+    inc = going(hub)
+    if version:
+        trips.consent(hub.ava, P1, version)
+    hub.cad.rigs.choose_phone(AVA, P1)
+    return hub, inc, CAR
+
+
+def drive(hub, inc, *south):
+    """The car's places `south` metres south of the call."""
+    from tests.test_rig_location import CALL
+    for d in south:
+        hub.clock.t += 40
+        hub.cad.rigs.take({"lat": CALL[0] - d / 111_000, "lon": CALL[1], "at": hub.clock.t}, AVA, P1)
+        hub.clock.t += 2
+        hub.cad.trips.turn(hub.f)
+
+
+def test_a_chief_who_drove_there_is_listed_and_the_car_has_no_route(tmp_path):
+    hub, inc, car = chiefs(tmp_path)
+    drive(hub, inc, 2000, 1500, 900, 400, 50)
+    (c,) = hub.cad.trips.crew(inc["id"])
+    assert (c["name"], c["unit"], c["why"]) == ("Ava Sample", car, "own car, arrived")
+    hub.cad.trips.flush()
+    assert not hub.cad.store.q("SELECT * FROM rig_points") and not hub.cad.store.q("SELECT * FROM rig_trips")
+
+
+def test_a_chief_first_seen_at_the_call_is_not_listed(tmp_path):
+    hub, inc, car = chiefs(tmp_path)
+    drive(hub, inc, 60, 50, 40)
+    assert not hub.cad.trips.crew(inc["id"])
+
+
+def test_those_in_a_rig_sent_on_are_listed_on_the_next_call_too(hub):
+    hub.r.scene = hub.f.following = True
+    hub.f.put_on = lambda *a: ""
+    inc = hub.call()
+    hub.ready(inc)
+    hub.out()
+    hub.go(400, 800, 1300, 1800, 2300, 2900)
+    assert hub.names(inc) == ["Ava Sample"]
+    hub.clock.t += 600
+    second = hub.cad.create({"type": "STRU", "address": "200 Example Ave", "lat": hub.home[0] + 6000 / 111_000,
+                             "lon": hub.home[1], "operator": "x"})
+    hub.cad.dispatch(second["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
+    hub.go(3300, 3900, 4600, 5300, 5990)
+    (c,) = hub.trips.crew(second["id"])
+    assert c["name"] == "Ava Sample" and c["why"] == "stayed with it, arrived"
+    trip = hub.trips.read(second["id"])["trips"][0]
+    assert trip["left_at"] is None and trip["arrived_at"] and trip["drive_s"] is None
+
+
+def test_with_no_admin_yet_a_sign_in_still_sees_nothing(hub):
+    assert not json.loads(CadApi(hub.cad).get("/api/cad/whoami", "", who("newcomer"))[1]).get("crew_records")

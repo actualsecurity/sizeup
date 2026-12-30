@@ -398,7 +398,7 @@ async function sCardMount(card, mount, must) {          // mount(node): reads, t
 // a unit's status and its call, the clips and bytes kept per channel, the cameras streaming). Those redraw Lists and
 // Units, which show them on every row (S_LIVE); in System their cards are updated in place (sRefresh).
 const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds: "units", boards: "units", dispatch: "dispatch", reminders: "dispatch",
-  operators: "users", rig_location: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
+  operators: "users", rig_location: "users", rig_trips: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
   system: "system", audit_sections: "system", atc: "system", aircraft_area: "system", hub_errors: "system", map_display: "system",
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
@@ -2781,11 +2781,21 @@ function sPeopleList(panel) {
       + "Only the one phone that person chooses in the app counts.");
   rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
     `Rig location ${rigOn.checked ? "on" : "off"}`));
+  const trips = S.data.rig_trips;
+  const [keepLabel, keepOn] = sCheck("Keep rig routes and crew lists", trips.on,
+    "Each rig's route and times on a call, under the rig's name only, and who the app saw on it. Officers and admins "
+      + "see them. Nothing is kept from a phone whose app has not said this.");
+  keepOn.addEventListener("change", () => sPost("rig_trips", { action: "set", key: "on", value: keepOn.checked },
+    `Routes and crew lists ${keepOn.checked ? "on" : "off"}`));
+  const days = sInput(String(trips.keep_days), 4, "Days", (v) => sPost("rig_trips",
+    { action: "set", key: "keep_days", value: Number(v) }, `Routes kept ${v} days`));
+  const daysLabel = el("label", "check");
+  daysLabel.append(el("span", "", "Delete routes after (days)"), days);
   const orphans = sCard(null);          // phones whose sign-in is nobody listed here: still to be revoked
   orphans.id = "s-devices";
   orphans.hidden = true;
   panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
-    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active${added ? ` · ${added} new` : ""}`), rigLabel, ol, f),
+    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active${added ? ` · ${added} new` : ""}`), rigLabel, keepLabel, daysLabel, ol, f),
     orphans);
 }
 

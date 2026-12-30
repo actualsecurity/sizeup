@@ -490,6 +490,8 @@
   /* assigned units: name, status, times ... their next-step buttons at the end */
   .on-units .ouh { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); min-block-size: var(--ctl-sm); }
   .on-units .times > span + span { margin-inline-start: var(--s-3); }
+  .on-units :is(.trip, .crew) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); }
+  .on-units .crew-one { display: inline-flex; align-items: center; gap: var(--s-1); }
   .on-units li.cleared { opacity: 0.55; }
   .on-units li.cleared:is(:hover, :focus-within) { opacity: 0.85; }   /* still greyed, buttons usable */
   .on-units .ubtns { margin: 0; justify-content: flex-end; }

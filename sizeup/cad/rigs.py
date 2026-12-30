@@ -8,7 +8,7 @@ this share), then away (as many beyond FOLLOW_AWAY_M), having left within FOLLOW
 going en route. One that got there after the rig left, or stays, never counts by itself; the person's
 own tap, made after being seen and once the rig is out, counts once the phone is away. Until then its fixes are
 answered and kept nowhere. That device sends fixes; this module takes one only while the unit is on a call or on its way back, keeps the latest
-per unit and source IN MEMORY (no track; no coordinates in the database, logs, audit or exports), and drops it the
+per unit and source IN MEMORY (no coordinates in logs or audit; what is kept of a trip is trips.py's), and drops it the
 moment any of that stops being true: every read checks the switch, the tie and sharing() again. A restart or a
 handover forgets every fix, and the rigs are placed by status again (mapview.locate).
 
@@ -354,6 +354,7 @@ class Rigs:
             self._write(row, "rig_out", mark, "rig sharing", "on", "not in the rig")
         self._tapped(row["id"])
         if kept := getattr(self.cad, "manning", None): kept.not_in(row["id"], row["rig_unit"])  # noqa: E701
+        self.cad.trips.not_in(row["id"], row["rig_unit"])
 
     def _taps(self) -> dict[str, float]:
         try:

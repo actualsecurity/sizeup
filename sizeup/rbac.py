@@ -30,13 +30,13 @@ TITLE = {"platform": "Platform admins only", "app": "App admins only", "dispatch
 
 
 # The phone app's role (#1273): apart from ROLES (website access), so someone who dispatches can also be an officer.
-# It gives nothing over the website, and ROLES give no app role. The roles are the admins' list (sizeup/cad/profiles.py);
+# Over the website it gives only "trips" (rig routes and crew lists, cad/trips.py), and ROLES give no app role. The roles are the admins' list (sizeup/cad/profiles.py);
 # what one MAY do is here, by id, and nowhere else: "member" is what every active person may already do in the app
 # (read calls, their own status and duty), and an id without an entry has that only, whatever its name. A power for a
 # role is added here and checked with app_allows(). An added role's id starts "added-" (profiles.ADDED_ROLE): none
 # such is ever listed here.
 APP_DEFAULT = "firefighter"           # everyone's until an admin says otherwise; its role can't be removed
-APP_MAY = {"firefighter": ("member",), "chauffeur": ("member",), "officer": ("member",)}
+APP_MAY = {"firefighter": ("member",), "chauffeur": ("member",), "officer": ("member", "trips")}
 
 
 def app_allows(st: dict, need: str) -> bool:
@@ -110,6 +110,7 @@ SECTION_TIER = {
     "squelch": "platform", "signal_metrics": "platform",    # receivers' squelch and signal thresholds
     "channels": "platform",            # record / transcribe / engine per channel: STT spend
     "rig_location": "app",              # whose rig a person's device is, and the switch (#1285)
+    "rig_trips": "app",                 # keep rig routes and crew lists, and for how long (#1643)
     "stt": "platform",                 # AWS spend and push; the vocabulary's own action is app (section_need)
 }
 READ_SECTION_ACTIONS = {("dispatch", "preview")}     # the wording on a sample event: changes nothing

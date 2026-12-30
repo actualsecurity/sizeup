@@ -1,0 +1,526 @@
+"""What each rig did on a call (#1643) and who was seen on it (#1669). Off until Settings turns it on.
+
+Two records that don't mix, both in cad.sqlite:
+    rig_trips, rig_points   the rig's code, the call, times and places. Nothing of a person or a phone.
+    call_crew               a person, the rig, times and why. No places.
+
+Fed from the places the live map already allows (cad/rigs.py, follow.py): no second rule for when a phone is a rig.
+turn() runs on the responders' thread; the position path writes nothing for this. A place comes only from a phone
+whose yes was to wording that says it is kept (may_keep). Seen by officers and admins (may_see)."""
+from __future__ import annotations
+
+import csv
+import io
+import re
+
+from sizeup import rbac
+from sizeup.cad import eta, mapview
+from sizeup.cad import rigs as rig
+from sizeup.cad.export import _cell, ts
+from sizeup.cad.store import CadError, assumed
+from sizeup.fence import FencedWrite
+from sizeup.logerr import kind as errkind
+
+SECTION = "rig_trips"            # Settings: {"on": true, "keep_days": n}
+KEEP_DAYS, MAX_DAYS = 365, 3650  # routes (times and places) are deleted this long after; the crew list stays
+KEEP_WORDING = 1                 # the app's wording that says routes and crew lists are kept
+ROLE_NEED = "trips"              # rbac.APP_MAY: the app's officers (admins of the website too)
+
+SAMPLE_S = 2.0
+FLUSH_S = 10.0                   # points are written in batches this often (a restart loses at most that)
+PRUNE_S = 3600.0
+MOVE_M, MOVE_S = 25.0, 4.0       # a point is kept this far and this long after the last
+MAX_POINTS = 300                 # per leg: at the limit every other one goes
+ARRIVE_M = 150.0                 # at the call
+WALK_MS = 4.0                    # leaving the scene is at more than this: nobody on foot
+RODE_M = 300.0                   # two phones that moved this far together
+SAME_S = 10.0                    # ... places this close in time are compared
+
+SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS rig_trips (incident_id INTEGER NOT NULL, unit TEXT NOT NULL, at REAL NOT NULL, "
+    "left_at REAL, arrived_at REAL, scene_left_at REAL, back_at REAL, PRIMARY KEY (incident_id, unit))",
+    "CREATE TABLE IF NOT EXISTS rig_points (incident_id INTEGER NOT NULL, unit TEXT NOT NULL, leg TEXT NOT NULL, "
+    "at REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, PRIMARY KEY (incident_id, unit, leg, at))",
+    "CREATE TABLE IF NOT EXISTS call_crew (id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL, unit TEXT NOT NULL, "
+    "person INTEGER NOT NULL, since REAL NOT NULL, until REAL, matched TEXT NOT NULL DEFAULT '', arrived_at REAL, "
+    "together INTEGER NOT NULL DEFAULT 0, apart INTEGER NOT NULL DEFAULT 0, sure INTEGER NOT NULL DEFAULT 0, "
+    "removed_at REAL, removed_by TEXT NOT NULL DEFAULT '', UNIQUE (incident_id, unit, person))",
+    "CREATE TABLE IF NOT EXISTS trip_consent (person INTEGER NOT NULL, device TEXT NOT NULL, version INTEGER NOT NULL, "
+    "at REAL NOT NULL, PRIMARY KEY (person, device))",
+    *(f"CREATE TRIGGER IF NOT EXISTS {t}_gone AFTER DELETE ON incidents BEGIN "
+      f"DELETE FROM {t} WHERE incident_id = old.id; END" for t in ("rig_trips", "rig_points", "call_crew")),
+)
+
+DRILL = re.compile(r"\b(drill|training|exercise|test)\b", re.I)
+WHY = {"en_route": "left with it", "rig_radio": "rig's radio", "stayed": "stayed with it", "own_car": "own car"}
+CSV_COLUMNS = ["Unit", "Name", "From", "To", "Why", "Taken off by", "Taken off at"]
+
+
+def may_see(cad, email: str) -> bool:
+    """Officers (the app role) and admins (app and platform), active accounts only. Nobody unverified."""
+    if not email:
+        return False
+    try:
+        st = cad.settings.standing(email)
+    except CadError:
+        return False
+    if not st["active"]:
+        return False
+    # (with no admin yet anyone may change settings, but that shows nobody these: their own role counts)
+    if rbac.reaches(st["role"], "app"):
+        return True
+    row = cad.store.one("SELECT app_role FROM operators WHERE email = ?", (st["email"],))
+    return rbac.app_allows({"active": True, "app_role": row["app_role"] if row else ""}, ROLE_NEED)
+
+
+class Trips:
+    def __init__(self, cad):
+        self.cad, self.store = cad, cad.store
+        self._sampled = self._flushed = self._pruned = 0.0
+        self._points: list = []                  # not written yet
+        self._kept: dict = {}                    # (call, unit, leg) -> [at, lat, lon, how many, spacing m]
+        self._last: dict = {}                    # unit -> the served phone's place at the last look
+        self._pairs: dict = {}                   # (call, unit, person, other) -> where they were first seen together
+        self._far: dict = {}                     # (call, car, person) -> first seen away from the call
+
+    # -- settings and consent --------------------------------------------------------------------------------------
+
+    def enabled(self) -> bool:
+        return self.cad.settings.section(SECTION).get("on") is True
+
+    def keep_days(self) -> int:
+        v = self.cad.settings.section(SECTION).get("keep_days")
+        return v if isinstance(v, int) and 1 <= v <= MAX_DAYS else KEEP_DAYS
+
+    def consent(self, person, device: str, version: int) -> None:
+        """This phone's yes to the wording of that version (0: withdrawn). For /api/v1: nothing calls it yet."""
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            db.execute("INSERT OR REPLACE INTO trip_consent (person, device, version, at) VALUES (?, ?, ?, ?)",
+                       (int(person), device, int(version), self.cad.clock()))
+
+    def withdraw(self, person) -> None:
+        """Their no to sharing: no phone of theirs may be kept until it says yes to the wording again."""
+        if not self.store.one("SELECT 1 AS x FROM trip_consent WHERE person = ? AND version > 0", (int(person),)):
+            return
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            db.execute("UPDATE trip_consent SET version = 0, at = ? WHERE person = ?", (self.cad.clock(), int(person)))
+
+    def may_keep(self, person, device: str) -> bool:
+        """May this phone's fixes be kept? No, unless its yes was to wording that says so."""
+        r = self.store.one("SELECT version FROM trip_consent WHERE person = ? AND device = ?", (int(person), device))
+        return r is not None and r["version"] >= KEEP_WORDING
+
+    # -- one look --------------------------------------------------------------------------------------------------
+
+    def turn(self, follow=None) -> None:
+        """Never raises: nothing here is worth a fix or an answer. What it logs is a class name."""
+        try:
+            self._turn(follow)
+        except FencedWrite:
+            self._forget()                       # the next leader goes on from what is written
+        except Exception as e:  # noqa: BLE001
+            self.cad.log(f"rig trips: {errkind(e)}")
+
+    def _forget(self) -> None:
+        for held in (self._points, self._kept, self._last, self._pairs, self._far):
+            held.clear()
+
+    def _turn(self, follow) -> None:
+        now = self.cad.clock()
+        if not self.cad.may_write():
+            return self._forget()
+        if now - self._pruned >= PRUNE_S:
+            self._pruned = now
+            self.prune()
+        if not self.enabled() or not self.cad.rigs.enabled():
+            return self._forget()
+        if now - self._sampled < SAMPLE_S:
+            return
+        self._sampled = now
+        if not self.store.one("SELECT 1 AS x FROM trip_consent WHERE version > 0 LIMIT 1"):
+            return                               # nobody's app has said the wording yet: nothing is even looked at
+        phones = self._phones(follow, now)
+        calls = {unit: self._call(unit) for unit in {p["unit"]["name"] for p in phones}}
+        for p in phones:
+            a = calls[p["unit"]["name"]]
+            if a is None or self._drill(a):
+                continue
+            if p["served"]:
+                self._route(p, a)
+            if follow is not None and a["cleared_at"] is None:
+                self._crew(follow, p, a, phones)
+        if now - self._flushed >= FLUSH_S:
+            self.flush()
+
+    def _phones(self, follow, now: float) -> list[dict]:
+        """Every phone that is in a rig as the live rules have it, and may be kept."""
+        rigs = self.cad.rigs
+        served = rigs.positions()
+        units = rigs._board(now)[0]
+        found = []                               # (person, device, unit name, place, mark, tied)
+        with rigs._lock:
+            held = list(rigs._held.items())
+        for (name, source), (pos, email, device) in held:
+            row = rigs._row(email) if source == rig.SOURCE else None
+            if row is not None:
+                found.append((str(row["id"]), device, name, pos, rigs._mark(name, row["id"], device) or {}, True))
+        if follow is not None:
+            chosen = follow._choose()
+            for (person, device), pos, st in follow._current():
+                # (a disputed one too: it ends that person's time, and vouches for nothing)
+                if st.share and (st.phase == "in_rig" or st.mark and st.mark.get("disputed")):
+                    found.append((person, device, st.unit["name"], pos, st.mark or {}, False))
+        out = []
+        for person, device, name, pos, mark, tied in found:
+            u = units.get(name)
+            if u is None or mapview.is_placeholder(u, self.cad.lists) or not self.may_keep(person, device):
+                continue
+            shown = served.get(name)
+            out.append({"person": person, "device": device, "unit": u, "pos": pos, "mark": mark, "tied": tied,
+                        "served": bool(shown and shown.get("source") == rig.SOURCE and shown["at"] == pos["at"]
+                                       and (tied or chosen.get(name, (None,))[0] == (person, device)))})
+        return out
+
+    def _call(self, unit: str) -> dict | None:
+        """The assignment the rig is on, else the one it is coming back from; its call's place and type."""
+        a = self.store.one(
+            "SELECT a.incident_id, a.assigned_at, a.enroute_at, a.onscene_at, a.cleared_at, i.lat, i.lon, i.type, "
+            "i.subtype FROM assignments a JOIN incidents i ON i.id = a.incident_id JOIN units u ON u.id = a.unit_id "
+            f"WHERE u.name = ? AND NOT {assumed('a')} ORDER BY a.cleared_at IS NULL DESC, a.assigned_at DESC, a.id DESC "
+            "LIMIT 1", (unit,))
+        return a
+
+    def _drill(self, call: dict) -> bool:
+        lists = self.store.lists
+        return bool(DRILL.search(" ".join((call["type"], call["subtype"], lists.name("event_types", call["type"]) or "",
+                                           lists.name("event_subtypes", call["subtype"]) or ""))))
+
+    def _houses(self, unit: dict) -> list:
+        return [f["ll"] for f in self.cad.firehouses if not unit.get("station") or f["name"] == unit["station"]]
+
+    def _family(self, iid: int) -> list[int]:
+        """The call and the cards merged into it."""
+        return [r["id"] for r in self.store.look(
+            "WITH RECURSIVE f(id) AS (SELECT ? UNION SELECT m.incident_id FROM incident_merges m JOIN f ON "
+            "m.into_id = f.id) SELECT id FROM f", (iid,))]
+
+    def _rows(self, table: str, iid: int, more: str = "", args: tuple = ()) -> list[dict]:
+        ids = self._family(iid)
+        return self.store.look(f"SELECT * FROM {table} WHERE incident_id IN ({','.join('?' * len(ids))}){more}",
+                               (*ids, *args))
+
+    # -- the rig's route: nothing of who --------------------------------------------------------------------------
+
+    def _route(self, p: dict, a: dict) -> None:
+        unit, pos, mark = p["unit"], p["pos"], p["mark"]
+        name, at = unit["name"], pos["at"]
+        houses = self._houses(unit)
+        # a rig, never a car; and a phone seen at its firehouse that left it (a tap alone isn't)
+        if self.cad.rigs._is_car(name) or unit["kind"] == "chief" or not houses \
+                or not ("seen" in mark and ("left" in mark or "away_at" in mark)):
+            return
+        before = self._last.get(name)
+        if before and at <= before["at"]:
+            return
+        self._last[name] = pos
+        moving = pos.get("speed", 0.0) >= WALK_MS or bool(
+            before and 0 < at - before["at"] <= 60 and rig._metres(pos, [[before["lon"], before["lat"]]])
+            >= WALK_MS * (at - before["at"]))
+        home = rig._metres(pos, houses)
+        away_from_call = (None if a["lat"] is None or a["lon"] is None
+                          else rig._metres(pos, [[a["lon"], a["lat"]]]))
+        got = self._rows("rig_trips", a["incident_id"], " AND unit = ?", (name,))
+        t = got[0] if got else None
+        if a["cleared_at"] is None:
+            if t is None:
+                if home <= rig.FOLLOW_AWAY_M or at < a["assigned_at"]:
+                    return
+                left = mark.get("left")
+                if left is None or left < a["assigned_at"] - rig.FOLLOW_WENT_OUT_S:
+                    left = (before["at"] if before and at - before["at"] <= 60
+                            and rig._metres(before, houses) <= rig.FOLLOW_AWAY_M else None)
+                t = self._trip(a["incident_id"], name, at=at, left_at=left)
+            iid = t["incident_id"]
+            if t["arrived_at"] is None and a["onscene_at"] is not None and at >= a["onscene_at"]:
+                t = self._trip(iid, name, arrived_at=a["onscene_at"])
+            if t["arrived_at"] is None:
+                if home > rig.FOLLOW_AWAY_M:
+                    # (at walking pace near the call it may be someone on foot, the rig staged short of it)
+                    if moving or away_from_call is None or away_from_call > rig.FOLLOW_SCENE_M:
+                        self._point(iid, name, "out", pos)
+                    if away_from_call is not None and away_from_call <= ARRIVE_M:
+                        self._trip(iid, name, arrived_at=at)
+            elif t["scene_left_at"] is not None:
+                self._point(iid, name, "back", pos)
+            elif away_from_call is not None and away_from_call > rig.FOLLOW_SCENE_M and moving:
+                self._trip(iid, name, scene_left_at=at)
+                self._point(iid, name, "back", pos)
+            return
+        if t is None or t["back_at"] is not None:
+            return
+        iid = t["incident_id"]
+        if t["arrived_at"] is not None and t["scene_left_at"] is None:
+            if not moving or away_from_call is not None and away_from_call <= rig.FOLLOW_AWAY_M:
+                return                           # still there, or someone on foot
+            t = self._trip(iid, name, scene_left_at=at)
+        if home <= mapview.AT_HOME_KM * 1000.0:
+            self._trip(iid, name, back_at=at)
+        else:
+            self._point(iid, name, "back", pos)
+
+    def _trip(self, iid: int, unit: str, at: float | None = None, **times) -> dict:
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            if at is not None:
+                db.execute("INSERT OR IGNORE INTO rig_trips (incident_id, unit, at) VALUES (?, ?, ?)", (iid, unit, at))
+            for column, value in times.items():
+                db.execute(f"UPDATE rig_trips SET {column} = ? WHERE incident_id = ? AND unit = ?", (value, iid, unit))
+            return dict(db.execute("SELECT * FROM rig_trips WHERE incident_id = ? AND unit = ?", (iid, unit)).fetchone())
+
+    def _point(self, iid: int, unit: str, leg: str, pos: dict) -> None:
+        key = (iid, unit, leg)
+        k = self._kept.get(key)
+        if k is None:                            # after a restart or a handover: from what is written
+            got = self.store.look("SELECT COUNT(*) AS n, MAX(at) AS at FROM rig_points WHERE incident_id = ? AND "
+                                  "unit = ? AND leg = ?", key)[0]
+            k = self._kept[key] = [got["at"] or 0.0, None, None, got["n"], MOVE_M]
+        if pos["at"] - k[0] < MOVE_S or k[1] is not None and rig._metres(pos, [[k[2], k[1]]]) < k[4]:
+            return
+        self._points.append((*key, pos["at"], round(pos["lat"], 6), round(pos["lon"], 6)))
+        k[0], k[1], k[2], k[3] = pos["at"], pos["lat"], pos["lon"], k[3] + 1
+        if k[3] >= MAX_POINTS:
+            self.flush()
+            with self.store.tx() as db:
+                self.store.quiet_for_state()
+                db.execute("DELETE FROM rig_points WHERE incident_id = ? AND unit = ? AND leg = ? AND at IN (SELECT at "
+                           "FROM (SELECT at, ROW_NUMBER() OVER (ORDER BY at) AS n FROM rig_points WHERE incident_id = ? "
+                           "AND unit = ? AND leg = ?) WHERE n % 2 = 0)", (*key, *key))
+                k[3] = db.execute("SELECT COUNT(*) FROM rig_points WHERE incident_id = ? AND unit = ? AND leg = ?",
+                                  key).fetchone()[0]
+            k[4] *= 2
+
+    def flush(self) -> None:
+        self._flushed = self.cad.clock()
+        if not self._points:
+            return
+        points, self._points = self._points, []
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            db.executemany("INSERT OR IGNORE INTO rig_points (incident_id, unit, leg, at, lat, lon) "
+                           "VALUES (?, ?, ?, ?, ?, ?)", points)
+
+    # -- who was on it: no places ---------------------------------------------------------------------------------
+
+    def _said_so(self, follow, person: str, call: int, unit: dict, car: bool) -> bool:
+        """Their standing answer on this call says they are coming with this rig (or to it; a tie names it for them)."""
+        follow.picks()
+        a = follow._picks[2].get(person)
+        if a is None or a["incident"] not in follow._family(call):
+            return False
+        return a["to"] in ("station", "scene") and (a["rig"] == str(unit["id"]) or not a["rig"] and (car or a["to"]
+                                                                                                    == "station"))
+
+    def _crew(self, follow, p: dict, a: dict, phones: list) -> None:
+        """Signs from the phone itself, together (#1669). When in doubt, nothing."""
+        person, unit, pos, mark = int(p["person"]), p["unit"], p["pos"], p["mark"]
+        name, call = unit["name"], a["incident_id"]
+        car = self.cad.rigs._is_car(name)
+        got = self._rows("call_crew", call, " AND person = ? AND unit = ?", (person, name))
+        row = got[0] if got else None
+        if mark.get("disputed") or mark.get("refused") or p["tied"] and not car and mark.get("counts") is not True:
+            if row and row["until"] is None and row["sure"]:
+                self._set(row, until=self.cad.clock())
+            return
+        if follow.not_in(p["person"], unit["id"], call) or not self._said_so(follow, p["person"], call, unit, car):
+            return
+        matched, since = "", None
+        away_from_call = (None if a["lat"] is None or a["lon"] is None
+                          else rig._metres(pos, [[a["lon"], a["lat"]]]))
+        houses = [] if car else self._houses(unit)
+        if car:
+            if away_from_call is None:
+                return
+            if away_from_call > rig.FOLLOW_SCENE_M:
+                self._far.setdefault((call, name, person), pos["at"])
+            matched, since = "own_car", self._far.get((call, name, person))
+            if since is None or since < a["assigned_at"]:
+                return
+        else:
+            left = mark.get("left", mark.get("away_at"))
+            if "seen" not in mark or left is None or not houses:
+                return
+            since = left
+            if mark.get("why") == "rig_radio":
+                matched = "rig_radio"
+            elif a["enroute_at"] is not None and abs(left - a["enroute_at"]) <= rig.FOLLOW_WENT_OUT_S:
+                matched = "en_route"
+            elif mark.get("followed") and self.store.look(
+                    "SELECT 1 AS x FROM call_crew WHERE person = ? AND unit = ? AND sure = 1 AND removed_at IS NULL "
+                    "AND since >= ?", (person, name, left)):
+                matched = "stayed"               # sure when the rig left, and sent on from there
+            if left < a["assigned_at"] - rig.FOLLOW_WENT_OUT_S:
+                if matched != "stayed":
+                    return                       # that leaving was for something else
+                since = a["assigned_at"]
+                if row is None:
+                    since = left = a["assigned_at"]
+        away = car or rig._metres(pos, houses) > rig.FOLLOW_AWAY_M
+        together = apart = False
+        for o in phones:
+            if o["unit"]["name"] != name or o["person"] == p["person"] or o["mark"].get("disputed") or abs(o["pos"]["at"] - pos["at"]) > SAME_S:
+                continue
+            gap = rig._metres(pos, [[o["pos"]["lon"], o["pos"]["lat"]]])
+            key = (call, name, person, int(o["person"]))
+            if gap > rig.FOLLOW_APART_M + pos.get("accuracy", 0.0) + o["pos"].get("accuracy", 0.0):
+                apart = True
+                self._pairs.pop(key, None)
+            elif away and (car or rig._metres(o["pos"], houses) > rig.FOLLOW_AWAY_M):
+                first = self._pairs.setdefault(key, [pos["lon"], pos["lat"]])
+                together = together or rig._metres(pos, [first]) >= RODE_M
+        arrived = away and away_from_call is not None and away_from_call <= ARRIVE_M
+        if row is None:
+            with self.store.tx() as db:
+                self.store.quiet_for_state()
+                db.execute("INSERT OR IGNORE INTO call_crew (incident_id, unit, person, since) VALUES (?, ?, ?, ?)",
+                           (call, name, person, since))
+            row = self._rows("call_crew", call, " AND person = ? AND unit = ?", (person, name))[0]
+        new = {"matched": row["matched"] or matched,
+               "arrived_at": row["arrived_at"] or (pos["at"] if arrived else None),
+               "together": int(row["together"] or together),
+               "apart": row["apart"] or int(apart and not row["sure"] and row["arrived_at"] is None)}
+        new["sure"] = int(row["sure"] or bool(new["matched"] and (
+            new["together"] or new["arrived_at"] is not None and not new["apart"])))
+        if row["until"] is not None:
+            new["until"] = None                  # back in it
+        changed = {k: v for k, v in new.items() if row[k] != v}
+        if changed:
+            self._set(row, **changed)
+        if new["sure"] and not row["sure"]:      # changed rigs: the other one's time ends
+            with self.store.tx() as db:
+                self.store.quiet_for_state()
+                db.execute("UPDATE call_crew SET until = ? WHERE incident_id = ? AND person = ? AND unit != ? AND "
+                           "until IS NULL", (since, row["incident_id"], person, name))
+
+    def _set(self, row: dict, **values) -> None:
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            db.execute(f"UPDATE call_crew SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                       (*values.values(), row["id"]))
+
+    def not_in(self, person, unit: str) -> None:
+        """"Not in the rig": their word takes them off this call's list. Never fails the tap."""
+        try:
+            where = ("person = ? AND unit = ? AND removed_at IS NULL AND incident_id IN (SELECT a.incident_id FROM "
+                     "assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ? AND (a.cleared_at IS NULL OR "
+                     "a.cleared_at >= ?))")
+            args = (int(person), unit, unit, self.cad.clock() - rig.RETURN_MAX_S)
+            if self.store.one(f"SELECT 1 AS x FROM call_crew WHERE {where}", args):
+                with self.store.tx() as db:
+                    self.store.quiet_for_state()
+                    db.execute(f"DELETE FROM call_crew WHERE {where}", args)
+        except Exception as e:  # noqa: BLE001
+            self.cad.log(f"rig trips: not in the rig: {errkind(e)}")
+
+    # -- ends ------------------------------------------------------------------------------------------------------
+
+    def prune(self) -> None:
+        """Old routes, what a drill left (retyped after), and the names never confirmed once the rig cleared."""
+        if not self.cad.may_write():
+            return
+        old = self.cad.clock() - self.keep_days() * 86400.0
+        drills = [r["id"] for r in self.store.look(
+            "SELECT id, type, subtype FROM incidents WHERE id IN (SELECT incident_id FROM rig_trips UNION SELECT "
+            "incident_id FROM call_crew)") if self._drill(r)]
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            db.execute("DELETE FROM rig_points WHERE (incident_id, unit) IN (SELECT incident_id, unit FROM rig_trips "
+                       "WHERE at < ?) OR at < ?", (old, old))
+            db.execute("DELETE FROM rig_trips WHERE at < ?", (old,))
+            for t in ("rig_trips", "rig_points", "call_crew"):
+                db.executemany(f"DELETE FROM {t} WHERE incident_id = ?", [(i,) for i in drills])
+            db.execute("DELETE FROM call_crew WHERE sure = 0 AND since < ? AND NOT EXISTS (SELECT 1 FROM assignments a "
+                       "JOIN units u ON u.id = a.unit_id WHERE a.incident_id = call_crew.incident_id AND u.name = "
+                       "call_crew.unit AND a.cleared_at IS NULL)", (self.cad.clock() - PRUNE_S,))
+
+    # -- read out (the caller has checked may_see) ----------------------------------------------------------------
+
+    def _call_row(self, iid: int) -> dict:
+        got = self.store.look("SELECT id, number, type, subtype, lat, lon, address FROM incidents WHERE id = ?", (iid,))
+        if not got:
+            raise CadError("no such event")
+        return got[0]
+
+    def crew(self, iid: int) -> list[dict]:
+        rows = self._rows("call_crew", iid, " AND sure = 1 ORDER BY since, id")
+        out = []
+        for r in rows:
+            who = self.store.look("SELECT name FROM operators WHERE id = ?", (r["person"],))
+            if not who:
+                continue
+            clear = self.store.look(
+                "SELECT MAX(a.cleared_at) AS at, SUM(a.cleared_at IS NULL) AS open FROM assignments a JOIN units u ON "
+                "u.id = a.unit_id WHERE a.incident_id = ? AND u.name = ?", (r["incident_id"], r["unit"]))[0]
+            until = r["until"] if r["until"] is not None else (None if clear["open"] else clear["at"])
+            why = [WHY.get(r["matched"], ""), "rode with another" if r["together"] else "",
+                   "arrived" if r["arrived_at"] is not None else ""]
+            out.append({"id": r["id"], "unit": r["unit"], "name": who[0]["name"], "since": r["since"], "until": until,
+                        "why": ", ".join(w for w in why if w), "removed_at": r["removed_at"],
+                        "removed_by": r["removed_by"]})
+        return out
+
+    def _estimate(self, unit: str, call: dict) -> float | None:
+        """The road estimate, firehouse gate to the call, no turnout."""
+        station = next((u.get("station") for u in self.store.units() if u["name"] == unit), None)
+        house = next((f["ll"] for f in self.cad.firehouses if f["name"] == station), None)
+        if house is None or call["lat"] is None or call["lon"] is None:
+            return None
+        to = [call["lon"], call["lat"]]
+        routes = self.cad.routes
+        got = routes.to_one({unit: house}, to, call, {unit: station}).get(unit) if routes is not None else None
+        return round(got[0] if got else eta.drive_s(house, to, self.cad.eta))
+
+    def read(self, iid: int) -> dict:
+        call = self._call_row(iid)
+        if self._drill(call):
+            return {"trips": [], "crew": []}
+        old = self.cad.clock() - self.keep_days() * 86400.0
+        trips = []
+        for t in self._rows("rig_trips", iid, " AND at >= ? ORDER BY at", (old,)):
+            left, arrived = t["left_at"], t["arrived_at"]
+            trips.append({"unit": t["unit"], **{k: t[k] for k in ("left_at", "arrived_at", "scene_left_at", "back_at")},
+                          "drive_s": round(arrived - left) if left is not None and arrived is not None
+                          and arrived >= left else None,
+                          "estimate_s": self._estimate(t["unit"], call),
+                          "route": bool(self._rows("rig_points", t["incident_id"], " AND unit = ? LIMIT 1", (t["unit"],)))})
+        return {"trips": trips, "crew": self.crew(iid)}
+
+    def path(self, iid: int, unit: str) -> dict:
+        old = self.cad.clock() - self.keep_days() * 86400.0
+        rows = self._rows("rig_points", iid, " AND unit = ? AND at >= ? ORDER BY at", (unit, old))
+        return {leg: [[r["lon"], r["lat"], r["at"]] for r in rows if r["leg"] == leg] for leg in ("out", "back")}
+
+    def take_off(self, iid: int, row_id, operator: str) -> dict:
+        """An officer or admin takes a wrong name off: kept, struck through, with who did."""
+        ids = self._family(iid)
+        if not isinstance(row_id, int) or isinstance(row_id, bool):
+            raise CadError("id: the crew line's")
+        with self.store.tx() as db:
+            self.store.quiet_for_state()
+            done = db.execute(f"UPDATE call_crew SET removed_at = ?, removed_by = ? WHERE id = ? AND sure = 1 AND "
+                              f"removed_at IS NULL AND incident_id IN ({','.join('?' * len(ids))})",
+                              (self.cad.clock(), operator, row_id, *ids)).rowcount
+        if not done:
+            raise CadError("no such name on this call")
+        return {"ok": True}
+
+    def csv(self, iid: int) -> tuple[bytes, str]:
+        number = self._call_row(iid)["number"] or str(iid)
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(CSV_COLUMNS)
+        for c in self.read(iid)["crew"]:
+            w.writerow([_cell(v) for v in (c["unit"], c["name"], ts(c["since"]), ts(c["until"]), c["why"],
+                                           c["removed_by"], ts(c["removed_at"]))])
+        return out.getvalue().encode(), f"crew-{number}.csv"
