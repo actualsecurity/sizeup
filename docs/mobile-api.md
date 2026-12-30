@@ -3382,8 +3382,11 @@ full department rule too), and also while it is **unmanned**: its members on dut
 and this is where who is there for it shows. It never changes the status. From Responding on it shows its status only,
 as in every other status and out of service. A rig somebody is in (`in_rig`, or "Responding with the rig", #1401) has
 left with them, whatever its status says yet. A **returning** one has none until it is back: in a free status other
-than the in-quarters one, cleared off a call less than an hour before (as long as
-[6.1](#61-rig-location-from-a-phone-1285) follows a way back), one dispatched again meanwhile included.
+than the in-quarters one, cleared less than an hour before (as long as
+[6.1](#61-rig-location-from-a-phone-1285) follows a way back) off a call it went on (an en route or on location time, or
+staging, out at or cancelled en route; the app's own word stamps none), one dispatched again meanwhile included. It is
+back sooner once it has been in quarters since that clear: not by the status that comes with the clear or the call's
+close, by the app's own word, or one that a later status puts it out again from.
 
 **The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
