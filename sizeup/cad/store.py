@@ -1388,6 +1388,30 @@ class Store:
                       f"AND NOT {assumed('a')} ORDER BY a.cleared_at, a.id", (since,))   # (one that never went: no way back)
         return {r["unit_id"]: r for r in rows}           # the latest wins
 
+    def manning_clears(self, since: float, later: list[str], app_taken: float) -> list[dict]:
+        """For the manned rigs (sizeup/manning.py), oldest first: every call cleared since then, {unit_id,
+        incident_id, assigned_at, cleared_at, closed_at, went: an en route or on location time (the app's own word stamps none), or
+        one of the statuses `later` on the call}. Without the full department rigs nothing says went, and those only
+        the app put on and took off again within `app_taken`."""
+        marks = ",".join("?" * len(later))
+        return self.q(
+            "SELECT a.unit_id, a.incident_id, a.assigned_at, a.cleared_at, i.closed_at, (a.enroute_at IS NOT NULL OR a.onscene_at IS "
+            "NOT NULL OR EXISTS (SELECT 1 FROM unit_history h WHERE h.id IN (SELECT id FROM unit_history WHERE unit_id "
+            "= a.unit_id ORDER BY id DESC LIMIT 60) AND h.incident_id = a.incident_id AND h.new_status IN "
+            f"({marks}))) AS went FROM assignments a JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? "
+            f"AND NOT {assumed('a')} AND NOT ({app_only('a')} AND a.cleared_at - a.assigned_at <= ?) "
+            "ORDER BY a.cleared_at, a.id", (*later, since, app_taken))
+
+    def manning_history(self, since: float) -> list[dict]:
+        """The newest status changes of every unit that cleared a call since then, oldest first; not those of the
+        full department rule taking a rig off (no report of the unit's)."""
+        return self.q(
+            "SELECT h.unit_id, h.new_status, h.at, h.incident_id, h.operator FROM (SELECT DISTINCT unit_id FROM "
+            "assignments WHERE cleared_at >= ?) c JOIN unit_history h ON h.unit_id = c.unit_id AND h.id IN (SELECT id "
+            "FROM unit_history WHERE unit_id = c.unit_id ORDER BY id DESC LIMIT 60) WHERE NOT EXISTS (SELECT 1 FROM "
+            "full_rigs f JOIN assignments x ON x.id = f.assignment_id WHERE f.taken_at = h.at AND x.unit_id = "
+            "h.unit_id) ORDER BY h.id", (since,))
+
     def recent_clears(self, since: float) -> dict[int, dict]:
         """unit id -> the latest call it cleared since then, having been on location there
         {incident_id, number, lat, lon, cleared_at} (where a returning rig drives home from:
