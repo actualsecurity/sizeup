@@ -202,6 +202,11 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 any of the rules above (the address it says, its own page or not and whatever its type; with no usable address the
 newest open paged call), as a merge a person can undo; the call sounds again (worse.upgraded) and gets the full
 department. An address elsewhere, two calls it could be, or a call just closed: its own card, "Upgrade of #N?".
+
+In 60 Control dispatching (#1665, sizeup/cad/laterpage.py) a page none of the strict or scored rules join, at the place
+of an open county call, is that call's whatever its type and age (and close by, under terms): page_call. The call
+sounds again, "Update"/"Upgrade". Should the county then show its own event for that page (own_event), the page and
+the rigs it brought move there (split_join) and it sounds as a new call. The record is page_joins.
 """
 
 from __future__ import annotations

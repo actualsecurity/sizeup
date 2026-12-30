@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS incident_worse (
     "CREATE TABLE IF NOT EXISTS incident_worse_pages (page_id TEXT PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS page_upgrades (page_id TEXT PRIMARY KEY, incident_id INTEGER NOT NULL, at REAL NOT NULL, "
     "own INTEGER NOT NULL DEFAULT 0)",
+    # the call as it was before a page's upgrade retyped it, written ahead of that: a refused announcement is read
+    # again and must not take the page's own retype for the county's
+    "CREATE TABLE IF NOT EXISTS page_flips (page_id TEXT PRIMARY KEY, at REAL NOT NULL, card_id INTEGER, "
+    "before TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS incident_worse_fixed (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS incident_worse_follow (card_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
     "before TEXT NOT NULL, after TEXT NOT NULL)",
@@ -504,14 +508,23 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
             fields = {"type": to[0], "subtype": to[1], "type_note": ""}
         if not inc["emergency"]:
             fields["emergency"] = 1
-    just = store.one("SELECT 1 AS x FROM incident_upgrades WHERE incident_id = ? AND at >= ?",
-                     (iid, now - SAME_MOMENT_S)) is not None      # the county's change sounded a moment ago
+    flip = store.one("SELECT at, card_id, before FROM page_flips WHERE page_id = ?", (str(page_id),))
+    if flip:                                               # read again: this page retyped it already
+        card, before = card or flip["card_id"], json.loads(flip["before"])
+    else:
+        before = [inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]
+        if fields:
+            with store.tx() as db:
+                db.execute("INSERT INTO page_flips (page_id, at, card_id, before) VALUES (?, ?, ?, ?)",
+                           (str(page_id), now, card, json.dumps(before)))
+    # the county's change sounded a moment ago (never this page's own retype)
+    just = store.one("SELECT 1 AS x FROM incident_upgrades WHERE incident_id = ? AND at >= ? AND at < ?",
+                     (iid, now - SAME_MOMENT_S, flip["at"] if flip else now + 1)) is not None
     after = store.update_incident(iid, fields, "Paging", log=False, announce=False) if fields else inc
     with store.tx() as db:
-        if card is not None and fields:
+        if card is not None and (fields or flip):
             db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES (?, ?, ?, ?)",
-                       (card, iid, json.dumps([inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]),
-                        json.dumps([after["type"], after["subtype"]])))
+                       (card, iid, json.dumps(before), json.dumps([after["type"], after["subtype"]])))
         if just and not found and not always:                             # one alert: the one standing says upgrade too
             seen(db, iid, {**found, step: said}, now, src=card)
             db.execute("UPDATE incident_worse SET label = label || ', upgrade' WHERE incident_id = ? AND told = 1 AND "

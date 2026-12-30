@@ -169,3 +169,34 @@ def test_the_split_happens_after_a_restart(tmp_path):
     again.feed.events = rig.feed.events
     b = feed_event(again, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
     assert b != a and "L31" in rigs(again, b) and "L31" not in rigs(again, a)
+
+
+@pytest.mark.parametrize("typ,said", [("SERVICE/WATER", "water condition"), ("ALARM/COMM", "structure fire")])
+def test_a_refused_announcement_after_the_retype_still_sounds_and_separates(tmp_path, monkeypatch, typ, said):
+    """The retype is written before the announcement: the next reading must not take it for the county's."""
+    from sizeup.cad import worse as worse_mod
+    rig = Whole(tmp_path)
+    rig.cad.auto.set_mode("60control", "test")
+    a = feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ=typ)
+    rig.at(30)
+    rig.page("p1", FIRST)
+    was = rig.cad.store.incident(a)
+    real = worse_mod.record
+
+    def fail(*args, **kw):
+        raise RuntimeError("the write was refused")
+
+    rig.at(600)
+    before = phone_title(rig, a).raised
+    monkeypatch.setattr(worse_mod, "record", fail)
+    rig.page("p2", f"Port Chester, upgrade of your last alarm, a full department response, 47 Sampleford Avenue, {said}.",
+             fresh=True)
+    monkeypatch.setattr(worse_mod, "record", real)
+    rig.at(605)
+    rig.cad.from_monitor(rig.monitor.incidents[-1])
+    assert any(x.startswith("Upgraded ") for x in lines(rig, a)) and phone_title(rig, a).raised >= before
+    assert worse(rig, a)["label"].startswith("Upgrade")
+    card = rig.cad.store.q("SELECT card_id FROM page_merges WHERE into_id = ?", (a,))[0]["card_id"]
+    rig.cad.sources.unmerge_page(card, "JD")
+    now = rig.cad.store.incident(a)
+    assert (now["type"], now["subtype"], now["emergency"]) == (was["type"], was["subtype"], was["emergency"])
