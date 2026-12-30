@@ -98,6 +98,18 @@ def test_a_live_position_overrides_station_and_incident():
         assert place(E60, "free", HQ, None, bad, now)["place"] == "station"
 
 
+def test_a_live_rig_responding_or_returning_is_marked_run():
+    """#1661: what the maps paint fire engine red; on location, dispatched and in quarters keep their status colour."""
+    now = 1_791_400_000.0
+    fix = {"lat": 41.01, "lon": -73.66, "at": now - 20}
+    home = {"lat": HQ["ll"][1], "lon": HQ["ll"][0], "at": now}
+    assert place(E60, "enroute", HQ, INC, fix, now)["run"] is True
+    assert place(E60, "free", HQ, None, fix, now)["run"] is True                       # on its way back
+    for role, inc, at in (("onscene", INC, fix), ("dispatched", INC, fix), ("free", None, home), ("oos", None, fix)):
+        assert "run" not in place(E60, role, HQ, inc, at, now)
+    assert "run" not in place(E60, "enroute", HQ, INC, None, now)                      # estimated: never
+
+
 def test_map_slice_groups_slots_unset_list_and_pins():
     units = [dict(E60), dict(E60, id=3, name="E61"), dict(E60, id=4, name="L31", kind="ladder", station="PCFD Headquarters"),
              dict(E60, id=5, name="E14", station="PCFD Headquarters", status="ON LOCATION", incident_id=7),

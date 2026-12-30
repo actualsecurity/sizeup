@@ -966,6 +966,7 @@ class Rigs:
                 for key, value in gone:
                     if self._held.get(key) is value:        # (not one taken since)
                         del self._held[key]
+                        self.cad.livespots.forget(key[0])       # where it was drawn goes with the fix (#1661)
                         if key[1] == SOURCE:
                             self._jump.pop(key[0], None)
         return {**chosen, **{unit: pos for unit, (_, pos) in best.items()}}
@@ -991,6 +992,7 @@ class Rigs:
             self._forgot[email] = self._forgot.get(email, 0) + 1
             for key in [k for k, v in self._held.items() if v[1] == email]:
                 del self._held[key]
+                self.cad.livespots.forget(key[0])
                 self._jump.pop(key[0], None)
                 self._near.pop((key[0], email), None)
             self._runs.drop(lambda who: who[0] == email)

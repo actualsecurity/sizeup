@@ -580,8 +580,8 @@ The hub image installs numpy plus the `docs` extra (pypdf, pypdfium2, Pillow) an
   them. See the [README](../README.md).
 - `tools/`: data builders (`fetch_addresses.py`, `fetch_places.py`, `fetch_airport.py`, `fetch_train_tracks.py`,
   `learn_trains_points.py`), fixture recorders, deploy helpers (`deploy_check.py`, `taskdef_params.py`), replica tools
-  (`ltx.py`, `reseed_replica.py`), diagnostics (`stt_diag.py`, `stt_cost.py`, `stt_eval.py`, `intel_replay.py`, `startup_bench.py`, `airband_ab.py`,
-  `atc_eval.py`, `mdc_decode.py`, `ny511_probe.py`) and `ui_consistency.py`.
+  (`ltx.py`, `reseed_replica.py`), diagnostics (`stt_diag.py`, `stt_cost.py`, `stt_eval.py`, `stt_cases.py`,
+  `intel_replay.py`, `startup_bench.py`, `airband_ab.py`, `atc_eval.py`, `mdc_decode.py`, `ny511_probe.py`) and `ui_consistency.py`.
 
 ## Known gaps / in flight
 

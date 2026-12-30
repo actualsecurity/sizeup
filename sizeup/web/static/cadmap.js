@@ -236,6 +236,10 @@ window.CadMap = (() => {
     const a = Math.atan2(x, -y) * 180 / Math.PI;          // the offset's bearing on screen (y down)
     return Math.round((((m.place === "station" ? a : a + 180) % 360) + 360) % 360);
   }
+  // #1661: a live rig drawn where the hub says (spot: on the street, not in the building its phone is in); held: its
+  // phone has left it, so it is not drawn on
+  const onStreet = (m) => (m.place !== "position" || !m.spot ? m
+    : { ...m, lon: m.spot.ll[0], lat: m.spot.ll[1], heading: m.spot.heading, ...(m.spot.held ? { speed: 0 } : {}) });
   // a department placeholder (DPT239 ...: its unit row's placeholder flag, #400; mapview.is_placeholder), not apparatus:
   // the hub never sends one; if one comes (flagged on its marker or its unit row), it is never drawn, counted, listed or
   // followed
@@ -243,7 +247,7 @@ window.CadMap = (() => {
     const ms = (M && M.markers) || [];
     const units = typeof cad !== "undefined" && cad && cad.state && cad.state.units;
     const ph = new Set((units || []).filter((u) => u.placeholder).map((u) => u.name));
-    return ph.size || ms.some((m) => m.placeholder) ? ms.filter((m) => !m.placeholder && !ph.has(m.unit)) : ms;
+    return (ph.size || ms.some((m) => m.placeholder) ? ms.filter((m) => !m.placeholder && !ph.has(m.unit)) : ms).map(onStreet);
   }
   const ICON_NAMES = { engine: "engine", ladder: "ladder", tower: "tower ladder", rescue: "rescue", suv: "car", arff: "crash truck",
                        other: "" };
@@ -294,9 +298,16 @@ window.CadMap = (() => {
   function straight(fix, dt) {
     const v = (fix.gs || 0) * KT_MS;
     if (!(v >= MIN_MS) || typeof fix.trk !== "number") return null;
+    if (fix.path) return alongPath(fix, v * dt);              // #1661: along the street, not off it
     const d = v * dt, h = fix.trk * Math.PI / 180, R = 6371008.8;
     return { lon: fix.lon + (d * Math.sin(h)) / (R * Math.cos(fix.lat * Math.PI / 180)) * 180 / Math.PI,
              lat: fix.lat + (d * Math.cos(h)) / R * 180 / Math.PI, rot: fix.trk };
+  }
+  // d metres along the street ahead (held at its end), turned to it
+  function alongPath(fix, d) {
+    if (fix.path.length < 2) return null;                     // nowhere clear to go: held
+    const g = geoOf({ coords: fix.path }), p = pointAt(g, Math.min(d, g.cum[g.cum.length - 1]));
+    return { lon: p.ll[0], lat: p.ll[1], rot: p.brg === null ? fix.trk : p.brg };
   }
   // SNAP_S 10: a miss up to 10 s of its travel is closed by slowing or speeding it, not jumped (a rig's fixes are sparse)
   const glide = window.Glide ? Glide.follower(straight, { horizonS: HORIZON_S, staleS: STALE_S, SNAP_S: 10 }) : null;
@@ -313,12 +324,13 @@ window.CadMap = (() => {
     glide.horizonS = a.horizon_s;
     const keep = new Set();
     fastest = 0;
-    for (const m of M.markers || []) {
+    for (const m of drawable(M)) {
       if (m.place !== "position" || typeof m.at !== "number") continue;
       keep.add(m.unit);
       const hd = typeof m.heading === "number" ? m.heading : null, v = typeof m.speed === "number" ? m.speed : 0;
       if (v >= MIN_MS) fastest = Math.max(fastest, v * 1.5);
-      glide.set(m.unit, { lon: m.lon, lat: m.lat, rot: hd || 0, at: (m.at - skew()) * 1000, trk: hd, gs: v / KT_MS });
+      glide.set(m.unit, { lon: m.lon, lat: m.lat, rot: hd || 0, at: (m.at - skew()) * 1000, trk: hd, gs: v / KT_MS,
+                          path: m.spot && m.spot.ahead });
     }
     glide.forget(keep);
     for (const k of [...drawn.keys()]) if (!keep.has(k)) drawn.delete(k);
@@ -331,7 +343,7 @@ window.CadMap = (() => {
     const g = glide ? glide.where(m.unit, Date.now()) : null;
     let at = g ? [g.lon, g.lat] : [m.lon, m.lat];
     if (last && fx && fx.stale) at = last;
-    else if (last && !((m.speed || 0) >= MIN_MS) && Glide.metres({ lon: last[0], lat: last[1] }, { lon: m.lon, lat: m.lat }) < HOLD_M) at = last;
+    else if (last && !m.spot && !((m.speed || 0) >= MIN_MS) && Glide.metres({ lon: last[0], lat: last[1] }, { lon: m.lon, lat: m.lat }) < HOLD_M) at = last;
     drawn.set(m.unit, at);
     return at;
   }
@@ -698,7 +710,7 @@ window.CadMap = (() => {
       for (const p of on ? OnWay.places() : []) {
         const fx = fixAge({ place: "position", at: p.at }, M);
         if (fx && fx.age > avlOf(M).max_age_s) continue;
-        const id = p.person.id;
+        const id = p.person.id, at = p.spot ? p.spot.ll : [p.lon, p.lat];          // #1661: on the street
         let rec = this.people.get(id);
         if (!rec) {
           const e = h("button", "cm-onway"), fig = h("span", "fig"), lbl = h("span", "lbl");
@@ -706,12 +718,12 @@ window.CadMap = (() => {
           fig.innerHTML = PERSON;
           e.append(fig, lbl);
           e.addEventListener("click", (ev) => { ev.stopPropagation(); this.openPerson(id); });
-          rec = { el: e, lbl, lblAt: "", to: [p.lon, p.lat], at: [p.lon, p.lat], t0: 0,
-                  marker: new maplibregl.Marker({ element: e, anchor: "center" }).setLngLat([p.lon, p.lat]).addTo(this.map) };
+          rec = { el: e, lbl, lblAt: "", to: at, at, t0: 0,
+                  marker: new maplibregl.Marker({ element: e, anchor: "center" }).setLngLat(at).addTo(this.map) };
           this.people.set(id, rec);
-        } else if (rec.to[0] !== p.lon || rec.to[1] !== p.lat) {
+        } else if (rec.to[0] !== at[0] || rec.to[1] !== at[1]) {
           rec.from = rec.at;
-          rec.to = [p.lon, p.lat];
+          rec.to = at;
           rec.t0 = km(rec.from, rec.to) * 1000 > JUMP_M ? now - MOVE_MS : now;
         }
         seen.add(id);
@@ -1066,7 +1078,7 @@ window.CadMap = (() => {
         const age = fx && fx.stale ? agoS(fx.age) : "";
         const sig = JSON.stringify([m.est ? 0 : m.lon, m.est ? 0 : m.lat, off, m.look, m.ring, m.place, st.bg, talk, m.tag, m.station,
           m.incident_number, m.returning_from, onFocus, !!this.focus, this.far, age, fx && Math.round(fx.fade * 20), lit, m.source, sz,
-          cl, m.icon, m.heading, !!m.est, late, !!m.spot]);
+          cl, m.icon, m.heading, !!m.est, late, !!m.spot, !!m.run]);
         let rec = this.chips.get(m.unit);
         if (!rec) {
           const e = h("button", "cm-rig");
@@ -1109,6 +1121,7 @@ window.CadMap = (() => {
           + (cl === "act" ? " act" : "") + (sz === "dot" ? " rig-dot" : sz === "folded" ? " folded" : "")
           + (this.focus && m.incident_id && !onFocus ? " other" : "") + (onFocus ? " mine" : "")
           + (SOLO.has(m.place) || m.spot ? " solo" : "")                             // #473: not fanned: a full target
+          + (fx && m.run && !fx.stale ? " run" : "")                               // #1661: red
           + (fx && fx.stale ? " stale" : "") + (lit[0] ? " hl" : "") + (lit[1] ? " hot" : "") + (lit[2] ? " followed" : "")
           + (m.est ? " est" : "") + (late ? " overdue" : "");                        // #453: an estimate, not a fix
         e.style.setProperty("--c", st.bg || "#9AA3AD");
@@ -1137,6 +1150,7 @@ window.CadMap = (() => {
           + (age ? 2.5 : (fx || m.est) ? 3.5 : 0);                 // (cadmap.css's "LIVE" / "EST" / "old")
         e.title = [m.unit + (ICON_NAMES[iconOf(m)] ? ` (${ICON_NAMES[iconOf(m)]})` : ""), st.name,
                    fx ? `${fx.stale ? "last fix" : "live"} ${agoS(fx.age)} ago${m.source ? ` (${m.source === "rig-login" ? "rig's device" : m.source})` : ""}` : "",
+                   fx && m.spot ? `${m.spot.held ? "drawn where it stopped" : "drawn on the street"}, ${m.spot.off_m} m from the fix` : "",
                    m.place === "returning" ? (m.returning_from ? `returning from ${m.returning_from}` : "returning") + (m.est ? "" : " (est. position)") : "",
                    m.est ? "Estimated from the route and status times, not a real position" : "",
                    m.spot && m.spot.estimated ? "Parking spot estimated, not a real position" : "",
@@ -1181,7 +1195,7 @@ window.CadMap = (() => {
         const [L, W] = vehPx(rec.icon, ppm, far);
         const hx = (L * rec.as + W * rec.ac) / 2, hy = (L * rec.ac + W * rec.as) / 2;
         items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri,
-                     parts: rec.m.spot ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
+                     parts: rec.m.spot && window.StreetPark ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
       }
       for (const rec of this.people.values()) {           // #1405: after the lit and active rigs, before the idle ones
         let p;
@@ -1911,7 +1925,7 @@ window.CadMap = (() => {
     const addr = el("div", "ov-addr" + (o.address ? "" : " dim"), locText(o) || "No location");
     if (o.location_qualifier) addr.title = qualTitle(o.location_qualifier, o.address);
     li.replaceChildren(head, type, addr);
-    if (o.worse) li.append(el("div", "ov-worse", `Now: ${o.worse.label}`));
+    if (o.worse) li.append(el("div", "ov-worse", o.worse.label.startsWith("Upgrade") ? o.worse.label : `Now: ${o.worse.label}`));
     const ap = o.type === "AIRPORT" ? AirportLayer.summary(o, o.subtype ? nameOf("event_subtypes", o.subtype) : "") : "";
     if (ap) li.append(el("div", "ov-airport", ap));       // "Alert 2 · B737 · unsafe gear · 12 min · RWY 16 · 140 souls (Level 5)" (#105)
     const chips = el("div", "chips ov-units");

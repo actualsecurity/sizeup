@@ -166,6 +166,11 @@
   .cm-rig.rv.stale .cm-veh .b { fill: rgba(17, 19, 21, 0.85); stroke: var(--c); stroke-width: 2px; }
   .cm-rig.rv.stale .cm-veh :is(.g, .lt, .rd, .d, .p, .h, .m, .bk, .mi, .mf, .k, .ln, .rg) { opacity: 0.25; }
   .cm-rig.rv.stale .lbl .age::after { content: " old"; }
+  /* #1661: live is solid, whatever the status (no dashes of en route); responding or returning: fire engine red with a
+     white outline (on location is brick with a dark one; the label keeps the status colour) */
+  .cm-rig.rv.at-position:not(.stale) .cm-veh .b { stroke: rgba(8, 10, 12, 0.92); stroke-width: 1px; stroke-dasharray: none; }
+  .cm-rig.rv.at-position.run:not(.stale) .cm-veh .b { fill: #E8101C; stroke: #fff; stroke-width: 2px; }
+  .cm-rig.rv.rig-dot.run { background: #E8101C; }
   .cm-rig.rv.rig-dot:hover > .lbl { display: block; }
   /* #1405: a person on the way to the firehouse in their own car: a figure (no vehicle, no status color), the rig they
      said beside it on the side placeLabels picked; an old place: hollow and faded, as a rig's */

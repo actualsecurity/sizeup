@@ -80,7 +80,8 @@ global.worseNew = (inc) => !!inc.worse;
 global.canDo = () => true;
 global.statusChip = (code, text) => { const n = new Node("span"); n.className = "chip st"; n.textContent = text; return n; };
 eval(["el", "L", "qualOf", "qualText", "qualTitle", "addrUnit", "locText", "nameOf", "typeLabel", "typeText", "typeColor", "isOpen", "incTitle", "openAssignments", "callSummary", "callLive", "incidents", "nestedPages", "isNested",
-      "fillQueueItem"].map(grab).join("\n") + "\nglobal.fillQueueItem = fillQueueItem;");
+      "fillQueueItem"].map(grab).join("\n") + "\n" + src.match(/^const worseText = .*$/m)[0]
+     + "\nglobal.fillQueueItem = fillQueueItem;");
 const shape = (n) => ({ cls: n.className, text: n.children.length ? undefined : n._text, c: n.children.map(shape),
                         color: n.style.props["--c"] });
 const card = (inc) => { const li = new Node("li"); fillQueueItem(li, inc); return shape(li); };
