@@ -243,7 +243,7 @@ def test_a_press_is_a_pre_alert_the_console_shows(hub):
     assert item["source"] == "Incoming page" and item["page"] == {"by": "Jordan", "at": T0, "rang": False,
                                                                   "cancelled": False}
     assert hub.lines() == ["Incoming page sent by Jordan"]
-    assert incoming.words(hub.cad.store, item["id"]) == ("Incoming page", T0)
+    assert incoming.words(hub.cad.store, item["id"]) == ("Incoming call", "Incoming page", "Incoming page", T0, 0.0)
 
 
 @pytest.mark.parametrize("first", ["ring", "press"])
@@ -254,7 +254,7 @@ def test_a_ring_and_a_press_are_one(hub, first):
     assert len(hub.rows()) == 1
     view = hub.svc.listing(VAL)["items"][0]
     assert sorted(kinds(view)) == ["button", "phone"] and view["at"] == T0 and view["expires_at"] == T0 + 330
-    assert incoming.words(hub.cad.store, int(view["id"]))[0] == "Station phone ringing and incoming page"
+    assert incoming.words(hub.cad.store, int(view["id"])).body == "Station phone ringing and incoming page"
     hub.clock.t = T0 + 301                                 # the newest source's window, not the first's
     assert hub.pa.tick() == 0
     hub.clock.t = T0 + 331
@@ -414,7 +414,7 @@ def test_cancel_when_the_phone_rang_too(hub):
     hub.ring()
     res = hub.svc.cancel(JORDAN, key)
     assert res["result"] == "withdrawn" and res["page"]["status"] == "open"
-    assert incoming.words(hub.cad.store, int(res["page"]["id"]))[0] == "Station phone ringing"
+    assert incoming.words(hub.cad.store, int(res["page"]["id"])).body == "Station phone ringing"
     again = hub.press(VAL)
     assert again["result"] == "joined" and len(hub.rows()) == 1
 
@@ -844,6 +844,7 @@ def test_a_table_from_before_the_details(hub):
     for col in ("type", "note"):
         hub.cad.store.db.execute(f"ALTER TABLE incoming_pages DROP COLUMN {col}")
     pid = hub.rows()[0]["id"]
-    assert incoming.words(hub.cad.store, pid, lambda c: c) == ("Incoming page", T0)       # the feature off since
+    assert incoming.words(hub.cad.store, pid, lambda c: c) == ("Incoming call", "Incoming page", "Incoming page",
+                                                              T0, 0.0)      # (the feature off since)
     svc = IncomingPages(hub.pa)
     assert svc.listing(JORDAN)["items"][0]["details"] is None
