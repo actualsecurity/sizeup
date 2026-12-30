@@ -1302,6 +1302,22 @@ class Store:
                       f"AND NOT {assumed('a')} ORDER BY a.cleared_at, a.id", (since,))   # (one that never went: no way back)
         return {r["unit_id"]: r for r in rows}           # the latest wins
 
+    def manning_clears(self, since: float, later: list[str], quarters: str, app_taken: float) -> list[dict]:
+        """For the manned rigs (sizeup/manning.py), oldest first: every call cleared since then, {unit_id,
+        incident_id, assigned_at, cleared_at, went: an en route or on location time (the app's own word stamps none),
+        or one of the statuses `later` on the call, housed: when it was first `quarters` from the clear on, or None}.
+        Without the full department rigs nothing says went, and those only the app put on and took off again within
+        `app_taken`. Of each unit's history the newest rows alone are looked at."""
+        recent = "h.id IN (SELECT id FROM unit_history WHERE unit_id = a.unit_id ORDER BY id DESC LIMIT 60)"
+        marks = ",".join("?" * len(later))
+        return self.q(
+            "SELECT a.unit_id, a.incident_id, a.assigned_at, a.cleared_at, (a.enroute_at IS NOT NULL OR a.onscene_at "
+            f"IS NOT NULL OR EXISTS (SELECT 1 FROM unit_history h WHERE {recent} AND h.incident_id = a.incident_id AND "
+            f"h.new_status IN ({marks}))) AS went, (SELECT MIN(h.at) FROM unit_history h WHERE {recent} AND "
+            "h.new_status = ? AND h.at >= a.cleared_at) AS housed FROM assignments a WHERE a.cleared_at >= ? AND NOT "
+            f"{assumed('a')} AND NOT ({app_only('a')} AND a.cleared_at - a.assigned_at <= ?) "
+            "ORDER BY a.cleared_at, a.id", (*later, quarters, since, app_taken))
+
     def recent_clears(self, since: float) -> dict[int, dict]:
         """unit id -> the latest call it cleared since then, having been on location there
         {incident_id, number, lat, lon, cleared_at} (where a returning rig drives home from:
