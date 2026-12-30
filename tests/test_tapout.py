@@ -696,7 +696,7 @@ def test_a_ring_sent_again_under_a_new_id_after_a_restart_is_the_same_ring(rig, 
     (rig.hub if first == "hub" else rig.ntfy)(t)
     rig.clock.t += 2
     (rig.ntfy if first == "hub" else rig.hub)(t)
-    rig.clock.t += 900                                  # long after the pairing window
+    rig.clock.t += 150                                  # past the 2 min a device still sends a ring (it drops older ones)
     rig.start()
     _, (dup, pid) = rig.hub(t + 2, eid="after-restart-1")
     rig.ntfy(t, mid="n-again")
@@ -719,3 +719,14 @@ def test_an_ntfy_heartbeat_does_not_bring_back_the_long_window_or_a_second_last_
     assert rig.pa.device_view()["heard_at"] == rig.clock() and rig.pa.tapout()["at"] == rig.clock()
     rig.clock.t += HUB_STALE_S + 30
     assert rig.pa.health_alert()["title"] == "Tapout silent" and rig.pa.tapout()["state"] == "warn"
+
+
+def test_a_device_whose_clock_stands_still_never_hides_a_later_call(rig):
+    """Two calls 20 minutes apart that name the same time (a wrong clock) are two calls."""
+    named = int(rig.clock())
+    rig.pa.hub_event(DEVICE, event(eid="b-1", ago_s=0.5, at=named))
+    rig.look()
+    rig.clock.t += 1200
+    rig.pa.hub_event(DEVICE, event(eid="b-2", ago_s=0.5, at=named))
+    rig.look()
+    assert (len(rig.rows()), len(rig.alerts())) == (2, 2)

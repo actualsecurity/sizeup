@@ -658,8 +658,9 @@ class PreAlerts:
         clock = r["clock"]
         if clock is not None and (path == "hub" or self.hub_key()):
             same = db.execute(f"SELECT prealert_id, {path}_id, hub_clock, ntfy_clock FROM prealert_copies WHERE test = ? "
-                              "AND (ABS(hub_clock - ?) <= ? OR ABS(ntfy_clock - ?) <= ?)",
-                              (int(r["test"]), clock, PAIR_CLOCK_S, clock, PAIR_CLOCK_S)).fetchall()
+                              "AND (ABS(hub_clock - ?) <= ? OR ABS(ntfy_clock - ?) <= ?) "
+                              "AND ABS(COALESCE(hub_rang, ntfy_rang) - ?) <= ?",       # (a wrong clock never hides a call)
+                              (int(r["test"]), clock, PAIR_CLOCK_S, clock, PAIR_CLOCK_S, r["at"], PAIR_MAX_S)).fetchall()
             if same:
                 best = min(same, key=lambda x: (x[1] is not None, min(abs(c - clock) for c in x[2:] if c is not None)))
                 return best[0], best[1] is not None
