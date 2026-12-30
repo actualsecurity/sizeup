@@ -765,6 +765,7 @@ function fillQueueItem(li, inc) {
   if (ask) li.append(ask);
   const rel = globalThis.DispatchMode && isOpen(inc) && DispatchMode.releaseRow(inc, autoDeps());   // Mutual aid returned: release?
   if (rel) li.append(rel);
+  if (globalThis.DispatchMode && isOpen(inc)) li.append(...DispatchMode.askRows(inc, autoDeps()));   // E61 responding?
   for (const p of nestedPages(inc.id)) li.append(nestedRow(p));   // a page that may be this call's second copy: "Same call?"
   if (inc.status === "queued") {
     if (inc.county_closed) li.append(el("div", "qs warn", `County closed ${fmtTime(inc.county_closed)}`));
@@ -937,7 +938,8 @@ function queueExtra(i) {              // what the queue card shows from the call
   const o = isOpen(i) ? callSummary(i.id) : null;
   const ask = i.auto && i.auto.close_pending ? i.auto.close_pending.id : null;    // County in service: close? (#311)
   const rel = i.auto && i.auto.release_pending ? i.auto.release_pending.units.join() : null;
-  return o ? [o.radio, o.note, callLive(o).map((e) => [e.key, e.rig, e.channel, e.alias]), ask, rel] : [ask, rel];
+  const said = ((i.auto && i.auto.responding_asks) || []).map((q) => q.id).join();   // "E61 responding?"
+  return o ? [o.radio, o.note, callLive(o).map((e) => [e.key, e.rig, e.channel, e.alias]), ask, rel, said] : [ask, rel, said];
 }
 function renderQueue() {
   const all = incidents().filter((i) => !isNested(i));       // a nested page is in its call's card (nestedRow)
@@ -1302,10 +1304,11 @@ function renderDetail() {
   $("#d-geo").className = "geo" + (inc.lat != null ? "" : " warn");
   renderGeoAlts(inc);
   const rel = $("#d-release"), ma = open && window.DispatchMode && inc.auto && inc.auto.release_pending;   // Mutual aid returned: release?
-  const relSig = ma ? `${inc.id}|${ma.id}|${ma.units.join()}|${canDo("dispatch")}` : "";
+  const said = (open && window.DispatchMode && inc.auto && inc.auto.responding_asks) || [];   // E61 responding?
+  const relSig = ma || said.length ? `${inc.id}|${ma ? `${ma.id}|${ma.units.join()}` : ""}|${said.map((q) => q.id).join()}|${canDo("dispatch")}` : "";
   if (rel._sig !== relSig) {                       // (drawn again only when it changes: a button stays under the finger)
     rel._sig = relSig;
-    rel.replaceChildren(...(ma ? [DispatchMode.releaseRow(inc, autoDeps())] : []));
+    rel.replaceChildren(...(ma ? [DispatchMode.releaseRow(inc, autoDeps())] : []), ...(said.length ? DispatchMode.askRows(inc, autoDeps()) : []));
   }
   setText($("#d-created"), fmtTime(inc.created_at, true));
   const elapsed = $("#d-elapsed");

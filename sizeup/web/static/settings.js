@@ -2231,6 +2231,7 @@ function sDispatch(panel) {
       el("span", "pill tx-off", d.transmit.enabled ? "Transmit on" : "Transmit off"), el("p", "dim small", "No radio interface")),
     d.weather_speak ? sWeatherSpeak(d.weather_speak) : null,
     d.full_department ? sFullDept(d.full_department) : null,
+    d.radio_responding ? sRadioResponding(d.radio_responding) : null,
     S.data.reminders ? sReminders(S.data.reminders) : null);
   sPreview();
 }
@@ -2303,6 +2304,18 @@ function sFullDept(f) {
   return sCard(sCardHead("Full department", f.value ? "on" : "off",
     sHelp("A full department call with no rig named in the page or the county's first entry: its rigs go on as dispatched. "
       + "One that has not moved is taken off when its pair responds, and stays free for another call.")), lab);
+}
+
+// Whether a rig that talks with 60 Control after the page is shown Responding (sizeup/cad/talking.py). On by default.
+function sRadioResponding(f) {
+  const [lab, cb] = sCheck("Responding when a rig talks with 60 Control", f.value,
+    "60 Control mode: also when its words weren't understood");
+  cb.addEventListener("change", () => sPost("dispatch", { action: "set", key: "radio_responding", value: cb.checked },
+    `Responding by radio ${cb.checked ? "on" : "off"}`));
+  return sCard(sCardHead("Responding by radio", f.value ? "on" : "off",
+    sHelp("A dispatched rig whose own radio talks with 60 Control within 10 minutes of being on the call goes Responding, "
+      + "unconfirmed until its words, the county, a person or its location say the same. Later, or with two calls it "
+      + "could be, it is asked. Words that say something else always win.")), lab);
 }
 
 // A National Weather Service warning said once by the dispatch voice (weather.js, #132): played where a console is

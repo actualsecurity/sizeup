@@ -143,6 +143,7 @@ from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, app_left, app_only, assumed
 from sizeup.cad import worse as worse_mod
+from sizeup.cad.talking import Talking
 
 WHY = {"rig": "App and radio"}    # a status line's "why", where it is not the county's
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
@@ -254,6 +255,7 @@ class AutoDispatch:
         self.ma = MaReturn(self)
         self.rel = AutoRelease(self)
         self.group = GroupRelease(self)
+        self.talking = Talking(self)        # a rig talking with 60 Control is responding (talking.py)
         hints = getattr(cad, "hints", None)
         if hints is not None:                            # a call's operating channel, for that call's units
             hints.channel_units = self.rel.channel_units
@@ -918,6 +920,29 @@ class AutoDispatch:
                     self.group.on_radio(tid)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: group release: {type(e).__name__}")
+        try:
+            with self._lock:
+                self.talking.sweep()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: radio responding: {type(e).__name__}")
+
+    def before_words(self) -> None:
+        """A transcript is about to be read: a status taken on the sound alone that its words speak against is taken
+        back first (talking.py). Never raises."""
+        try:
+            with self._lock:
+                self.talking.yield_()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: radio responding: {type(e).__name__}")
+
+    def radio_responding(self, iid: int, sid: int, responding: bool, operator: str = "") -> dict:
+        """POST /api/cad/incident/<id>/radio-responding: "E61 talked with 60 Control: responding?" answered."""
+        with self._lock:
+            out = self.talking.answer(iid, sid, responding, operator)
+        if responding:
+            self.cad.radiolog.units_soon(iid)
+            self.sweep()
+        return out
 
     def _after_back(self, iid: int) -> None:
         """A unit back on its call by the radio (grouprelease.py)."""
@@ -966,6 +991,11 @@ class AutoDispatch:
                 self.full.sweep()
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: full department: {type(e).__name__}")
+        try:
+            with self._lock:
+                self.talking.sweep()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: radio responding: {type(e).__name__}")
         try:
             with self._lock:
                 self.rel.sweep()
@@ -1678,7 +1708,12 @@ class AutoDispatch:
     # -- one click: undo -------------------------------------------------------------------------------------------
 
     def heard_responding(self, cards: set[int], name: str, uid: int) -> bool:
-        """Does the county's report have an en route time for this unit, or has the radio heard it say so?"""
+        """Does the county's report have an en route time for this unit, or has the radio heard it: its words, or it
+        talking with 60 Control (talking.py)?"""
+        return self.county_or_words_responding(cards, name, uid) \
+            or any(m["unit_id"] == uid and m["incident_id"] in cards for m in self.talking._live())
+
+    def county_or_words_responding(self, cards: set[int], name: str, uid: int) -> bool:
         for card in cards:
             a = self._on_here(card, uid)
             if a is not None and self.store.one(
@@ -1710,6 +1745,7 @@ class AutoDispatch:
                 ref = f"{a['id']}:{person}"
                 if self.mode() == "60control":
                     self._unit_step(iid, u, "enroute", t, "App and radio · auto", "rig", ref)
+                    self.talking.confirm(iid, uid)       # its place says it too
                 elif a["enroute_at"] is None and a["onscene_at"] is None and not self.store.one(
                         "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'rig?' AND ref LIKE ?",
                         (iid, f"{a['id']}:%")):
@@ -1731,7 +1767,7 @@ class AutoDispatch:
                 raise CadError("already undone")
             L = self.store.lists
             inc = self.store.incident(iid)
-            if s["kind"] in ("accept", "asked", "close?", "release?", "rig?"):
+            if s["kind"] in ("accept", "asked", "close?", "release?", "rig?", "responding?"):
                 raise CadError("an accepted event stays accepted: close it" if s["kind"] == "accept" else "nothing to undo")
             if s["unit"]:
                 at = self._marked_at(iid, f"unit:{s['unit']}")
@@ -1924,7 +1960,7 @@ class AutoDispatch:
                 steps.setdefault(s["incident_id"], []).append(
                     {"id": s["id"], "at": s["at"], "kind": s["kind"], "source": s["source"], "unit": s["unit"],
                      "status": s["status"], "text": s["text"], "event_id": s["event_id"], "undone": s["undone_at"] is not None,
-                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?", "rig?") and s["undone_at"] is None,
+                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?", "rig?", "responding?") and s["undone_at"] is None,
                      "ask_close": s["kind"] == "close?", "ask_release": s["kind"] == "release?"})
         for inc in incs:
             r = rows.get(inc["id"])
@@ -1936,6 +1972,10 @@ class AutoDispatch:
             inc["auto"] = None if r is None and inc["id"] not in steps else {
                 "tracked": bool(r and r["tracked_at"] is not None), "paged_at": r["paged_at"] if r else None,
                 "steps": st, "close_pending": ask if pending else None, "release_pending": self.ma.pending(inc, st)}
+        try:
+            self.talking.decorate(incs)
+        except Exception as e:  # noqa: BLE001 - the console is shown whatever this does
+            self.log(f"CAD: radio responding: {type(e).__name__}")
         return incs
 
     @staticmethod

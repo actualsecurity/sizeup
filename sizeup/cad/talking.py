@@ -1,0 +1,610 @@
+"""A rig of ours that talks with 60 Control after the page is Responding, also when speech-to-text didn't understand it
+(#1614), beside automode.py: 60 Control mode, tracked calls, its own switch (Settings > Dispatch, on by default).
+
+judge() decides, over plain values (Line, Rig, Call): a replay over past calls calls it with nothing else.
+
+    exchange the rig's own radio (surely one rig's: the `rig` column names it alone), and 60 Control answers it within
+             ANSWER_S with no other radio between, or called it by name up to CALL_S before. No words at all still
+             counts; a transcript still to come is waited for (PENDING_S)
+    not      said before the page (a call without one: before it began) or before the rig was last released; a line that
+             names only other units. Nothing at all once the words it understood say something else: the rig's own (on
+             location, returning, in service, holding, a question, ...), or anybody's telling it, or all units, to hold,
+             stay, cancel or go back. Those keep their own path
+    window   the first exchange up to AUTO_S after the rig was on the call (a rig added later: its earlier ones count):
+             Responding. After that, up to ASK_S more: asked. The known responding times are nearly all inside 10 minutes
+    call     the place it, or 60 Control in the same exchange, names (address, place, street, cross street); else the
+             only call the rig is on; else the county's list; else asked, one tap on each call. A place on a call it
+             isn't on: nothing
+    words    words understood before the rig was on the call (responding, on location, staging) are taken then, at the
+             time they were said; after that they are statushints.py's own
+
+A rig gets onto a call in many ways (the county's list, the radio, the full department rule, a person), its radio may
+be named later and its text may come later, so sweep() looks at every rig of ours on an open call again from the stored
+rows: done once (auto_talking, by assignment), and a restart loses nothing. It also puts the rig's exchanges since the
+page on the call's radio log.
+
+The status is unconfirmed until the rig's words or 60 Control's say responding, the county's list does, a person sets
+it or its place does; the mark then goes quietly. Words that say something else and come afterwards take it back first
+(yield_(), before they are read), so they apply to a Dispatched rig whichever arrived first. A person's change stays,
+and their undo holds.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+
+from sizeup import sourcekeys, stt_correct
+from sizeup.cad.autorelease import unit_key
+from sizeup.cad.comms import WAITING
+from sizeup.cad.oos import cause as oos_cause
+from sizeup.cad.radiolog import PLACE_STOP, WORD, _ordered, _seq, _tokens, address_hit, place_hit
+from sizeup.cad.sources import ABBR, INTERSECTION, NOISE, PAGING, SUFFIXES, _street, match_address, street_part
+from sizeup.cad.statushints import QUESTION_START, SENTENCE, Phrases, _hms
+from sizeup.cad.store import PERSON, CadError, OosLocked
+from sizeup.geo.houserange import same_number
+
+ANSWER_S = 20.0             # 60 Control's answer starts within this of the end of the rig's words
+CALL_S = 30.0               # ... or it called the rig by name this long before them
+AUTO_S = 600.0              # said up to this long after the rig was on the call: Responding by itself
+ASK_S = 1200.0              # ... and this much longer: asked
+PENDING_S = 90.0            # a transcript still to come is waited for this long
+ASSUMED_S = 1200.0          # an assumed rig may be going to any call opened this long before it spoke
+KIND = "responding?"
+REF = "talk:"
+OP = "Radio · auto"
+GOING = ("enroute", "onscene", "staging")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS auto_talking (     -- what the rule did for a rig on a call, once per assignment
+  assignment_id INTEGER PRIMARY KEY,
+  incident_id INTEGER NOT NULL,
+  unit_id INTEGER NOT NULL,
+  step_id INTEGER,                            -- its status step (auto_steps); NULL: asked
+  traffic_id TEXT NOT NULL,
+  prev TEXT NOT NULL DEFAULT '',              -- the status and since when, before the step (taken back as it was)
+  prev_at REAL,
+  marked INTEGER NOT NULL DEFAULT 0           -- 1: shown unconfirmed
+);
+"""
+
+# what a rig's own understood words may say beside responding: then it isn't ours to judge
+_OTHER = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel\w*|disregard|hold|holding|stay\w*|"
+                    r"remain\w*|stand(?:ing)?[\s-]?by|return\w*|(?:in|out\s+of)[\s-]+service|available|quarters|clear|"
+                    r"on[\s-](?:the\s+)?(?:location|scene)|at[\s-](?:the\s+)?(?:location|scene)|arriv\w+|staging|staged|"
+                    r"command|radio\s+check|test(?:ing)?)(?![\w'])", re.I)
+# said to a rig, or of it, by anybody: it stays, is cancelled or goes back
+_STOP = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain\w*|stand(?:ing)?[\s-]?by|cancel\w*|disregard|"
+                   r"not\s+(?:needed|required)|(?:go|head|get|be)\s+back|return\w*|released|in[\s-]+service|"
+                   r"in\s+quarters)(?![\w'])", re.I)
+_ALL = re.compile(r"(?<![\w'])(?:all\s+(?:the\s+)?(?:(?:other|remaining)\s+)?(?:units|companies|apparatus)|"
+                  r"(?:other|remaining)\s+(?:units|companies)|all\s+others|every(?:one|body))(?![\w'])", re.I)
+# words of a place's name that name no place by themselves
+_GENERIC = frozenset(w for p in PLACE_STOP for w in p.split()) | frozenset(
+    "apartments apartment apts inc llc corp co company the of and at restaurant deli store market shop plaza church "
+    "center centre home care club bank office offices auto gardens garden court manor towers tower".split())
+_DIRECTIONS = frozenset(("n", "s", "e", "w", "north", "south", "east", "west"))
+
+
+@dataclass(frozen=True)
+class Line:
+    """One transmission on a fire channel."""
+    id: str
+    at: float
+    end: float
+    channel: str                      # one key per channel or talkgroup
+    rigs: tuple[str, ...] = ()        # the unit codes of its radio
+    control: bool = False             # 60 Control's words
+    text: str = ""
+    pending: bool = False             # its transcript is still to come
+
+
+@dataclass(frozen=True)
+class Rig:
+    """A Dispatched rig of ours on an open call."""
+    code: str
+    call: int                         # the call it is on
+    since: float                      # nothing before this counts: the call's page, or its last release
+    put_at: float                     # when it was on the call (its dispatch there, or later)
+    assumed: bool = False             # only by the full department rule
+
+
+@dataclass(frozen=True)
+class Call:
+    id: int
+    at: float                         # its page, else when it began
+    address: str = ""
+    place: str = ""
+    place_address: str = ""
+    cross_street: str = ""
+    listed: frozenset = frozenset()   # the unit codes the county's reports list
+
+
+@dataclass(frozen=True)
+class Verdict:
+    action: str                       # "respond" (words not understood) | "words" (understood) | "ask"
+    calls: tuple[int, ...]
+    at: float                         # when it was said
+    line: str                         # the transmission
+    intent: str = "enroute"           # "words": enroute | onscene | staging
+    said: str = ""                    # "words": the sentence
+
+
+# -- the words ---------------------------------------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=4096)                  # (every rig on every open call reads the same lines, on every sweep)
+def _parse(phrases: Phrases, said: str, talker: str, control: bool) -> tuple[frozenset, tuple, tuple, str]:
+    text = phrases.repair(said, talker, lambda c: True, control, lambda c: True)[0]
+    return (frozenset(c for _, _, c in phrases.named(text)), tuple(phrases.find(text)),
+            tuple(phrases.cleared(text)) if control else (), text)
+
+
+def _read(line: Line, code: str, phrases: Phrases) -> tuple[frozenset, list, str]:
+    """(the units it names, what it says of this rig: [Found], the text as read)."""
+    talker = line.rigs[0] if not line.control and len(line.rigs) == 1 else ""
+    named, all_, cleared, text = _parse(phrases, line.text, talker, line.control)
+    found = [f for f in all_ if (code in f.units) or (not f.units and talker == code)]
+    return named, found + [f for f in cleared if code in f.units], text
+
+
+def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases) -> str:
+    """The id of a line whose words say the rig isn't simply going, else ""."""
+    for x in lines:
+        if not x.text.strip():
+            continue
+        named, found, text = _read(x, code, phrases)
+        own = not x.control and x.rigs == (code,)
+        if own and (not named or code in named):
+            if any(f.intent != "enroute" for f in found) or "?" in text or _OTHER.search(text) \
+                    or any(QUESTION_START.match(s) for s in SENTENCE.findall(text)):
+                return x.id
+        for sentence in SENTENCE.findall(text):
+            if not _STOP.search(sentence):
+                continue
+            said = {c for _, _, c in phrases.named(sentence)}
+            if code in said or _ALL.search(sentence):
+                return x.id
+    return ""
+
+
+def exchanges(lines: Sequence[Line], code: str, phrases: Phrases) -> list[tuple[Line, tuple[Line, ...]]]:
+    """[(the rig's line, 60 Control's lines with it)], in order. lines: by time."""
+    out = []
+    for i, x in enumerate(lines):
+        if x.control or x.rigs != (code,):
+            continue
+        named = _read(x, code, phrases)[0]
+        if named and code not in named:
+            continue                                    # another unit's name from that radio
+        with_it = []
+        for y in reversed(lines[:i]):                   # it had called the rig
+            if y.channel != x.channel:
+                continue
+            if x.at - y.at > CALL_S:
+                break
+            if y.control:
+                if code in _read(y, code, phrases)[0]:
+                    with_it.append(y)
+                break
+            if y.rigs != (code,):
+                break
+        for y in lines[i + 1:]:                         # or answers it
+            if y.channel != x.channel:
+                continue
+            if y.at > x.end + ANSWER_S:
+                break
+            if y.control:
+                said = _read(y, code, phrases)[0]
+                if not said or code in said:
+                    with_it.append(y)
+                break
+            if y.rigs != (code,):
+                break
+        if with_it:
+            out.append((x, tuple(with_it)))
+    return out
+
+
+# -- which call --------------------------------------------------------------------------------------------------------
+
+
+def _streets(call: Call):
+    """(name words, suffix, directions before it) of each street of the call."""
+    for text in (match_address({"address_raw": "", "address": call.address}), call.place_address, call.cross_street):
+        for part in INTERSECTION.split(street_part(text or "")):
+            if part.strip():
+                words, suffix = _ordered(part)
+                if words:
+                    yield words, suffix, _street(part)[1]
+
+
+def _says_street(toks: list[str], words: list[str], suffix: str, pre) -> list[int]:
+    """Where the street is said: its name, never with another kind of street or another direction."""
+    out = []
+    for i in _seq(toks, words):
+        j = i + len(words)
+        if j < len(toks) and toks[j] in SUFFIXES and suffix and toks[j] != suffix:
+            continue
+        if i and pre and toks[i - 1] in _DIRECTIONS and ABBR.get(toks[i - 1], toks[i - 1]) not in pre:
+            continue
+        out.append(i)
+    return out
+
+
+def calls_named(text: str, calls: Sequence[Call]) -> set[int]:
+    """The calls whose place the words say: the surest kind that says any (their address; the place's whole name; the
+    house number and the street; a street, a cross street or the place's own word)."""
+    toks = _tokens(text)
+
+    def address(c):
+        return any(address_hit(text, a) for a in (c.address, c.place_address) if a)
+
+    def name(c):
+        return bool(c.place) and place_hit(text, c.place)
+
+    def number(c):
+        k = (c.address or "").split()
+        if not k or not k[0][:1].isdigit():
+            return False
+        return any(i and same_number(toks[i - 1], k[0].lower())
+                   for words, suffix, pre in _streets(c) for i in _says_street(toks, words, suffix, pre))
+
+    def street(c):
+        if any(_says_street(toks, *s) for s in _streets(c)):
+            return True
+        own = [w for w in WORD.findall((c.place or "").lower()) if w not in NOISE and w not in _GENERIC]
+        own = [ABBR.get(w, w) for w in own]
+        return len("".join(own)) >= 4 and any(              # ("... Avenue" after a park's name: the street)
+            i + len(own) >= len(toks) or toks[i + len(own)] not in SUFFIXES or toks[i + len(own)] in own
+            for i in _seq(toks, own))
+
+    for test in (address, name, number, street):
+        got = {c.id for c in calls if test(c)}
+        if got:
+            return got
+    return set()
+
+
+# -- the rule ----------------------------------------------------------------------------------------------------------
+
+
+def judge(rig: Rig, calls: Sequence[Call], lines: Sequence[Line], phrases: Phrases, now: float) -> Verdict | None:
+    """What the radio says of this Dispatched rig. calls: every open call automation works; lines: the fire channels'
+    transmissions since rig.since (more may be given). None: nothing to do (or not yet)."""
+    lines = sorted((x for x in lines if rig.since <= x.at <= now), key=lambda x: (x.at, x.id))
+    said = []                                           # understood: responding, on location, staging
+    for x in lines:
+        if x.control or x.rigs == (rig.code,):
+            said += [(x, f) for f in _read(x, rig.code, phrases)[1] if f.intent in GOING]
+    if said:
+        if any(x.at >= rig.put_at for x, _ in said):
+            return None                                 # said while on the call: statushints.py's own
+        x, f = said[-1]
+        if says_otherwise([y for y in lines if y.at > x.at], rig.code, phrases):
+            return None                                 # something else since
+        picked = _call_for(rig, calls, x.text, x.at)
+        if picked is None:
+            return None
+        sure, cands = picked
+        return Verdict("words" if sure else "ask", cands, x.at, x.id, f.intent, f.said)
+    if says_otherwise(lines, rig.code, phrases):
+        return None
+    found = exchanges(lines, rig.code, phrases)
+    if not found:
+        return None
+    x, with_it = found[0]
+    if any(y.pending and now - y.at < PENDING_S for y in (x, *with_it)):
+        return None
+    if x.at > rig.put_at + AUTO_S + ASK_S:
+        return None
+    picked = _call_for(rig, calls, " . ".join(y.text for y in (x, *with_it)), x.at)
+    if picked is None:
+        return None
+    sure, cands = picked
+    return Verdict("respond" if sure and x.at <= rig.put_at + AUTO_S else "ask", cands, x.at, x.id)
+
+
+def _call_for(rig: Rig, calls: Sequence[Call], text: str, at: float) -> tuple[bool, tuple[int, ...]] | None:
+    """(sure, the call or calls) for words said then; None: they are of a call the rig isn't on."""
+    open_ = [c for c in calls if c.at <= at or c.id == rig.call]
+    on = [c for c in open_ if c.id == rig.call or rig.code in c.listed or (rig.assumed and at - c.at <= ASSUMED_S)]
+    heard = calls_named(text, open_) if len(open_) > 1 else set()
+    if len(heard) == 1:
+        [c] = heard
+        if c == rig.call:
+            return True, (c,)
+        return (False, (c,)) if any(x.id == c for x in on) else None
+    on = [c for c in on if c.id in heard] or on
+    if len(on) > 1:
+        on = [c for c in on if rig.code in c.listed] or on
+    if not on:
+        return None
+    return len(on) == 1 and on[0].id == rig.call, tuple(sorted(c.id for c in on))
+
+
+# -- on the CAD --------------------------------------------------------------------------------------------------------
+
+
+class Talking:
+    def __init__(self, auto):
+        self.auto, self.cad, self.store, self.clock = auto, auto.cad, auto.store, auto.clock
+        with self.store.lock:
+            self.store.db.executescript(SCHEMA)
+
+    def on(self) -> bool:
+        if not getattr(self.cad, "talking_on", True) or not self.auto._sure_60():
+            return False
+        self.cad.hints._refresh()
+        return self.cad.hints.cfg.enabled
+
+    # -- what is stored, as plain values ---------------------------------------------------------------------------
+
+    def _calls(self) -> list[Call]:
+        out = []
+        for r in self.store.q("SELECT i.id, i.created_at, i.address, i.address_raw, i.place, i.place_address, "
+                              "i.cross_street, a.paged_at FROM incidents i JOIN auto_incidents a ON a.incident_id = i.id "
+                              "WHERE i.status IN ('pending', 'active') AND a.tracked_at IS NOT NULL ORDER BY i.id"):
+            iid = r["id"]
+            if self.auto._notif_held(iid):
+                continue
+            began = r["paged_at"]
+            if began is None:
+                first = self.store.one("SELECT MIN(dispatched_at) AS t FROM assignments WHERE incident_id = ?", (iid,))["t"]
+                began = min(t for t in (first, r["created_at"]) if t is not None)
+            listed = set()
+            ours = self.auto._ours()
+            for s in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND "
+                                  "merged_into = ''", (iid, PAGING)):
+                listed |= {ours[k]["name"] for n in json.loads(s["data"] or "{}").get("units") or []
+                           if (k := unit_key(n)) in ours}
+            out.append(Call(iid, began, match_address(r), r["place"] or "", r["place_address"] or "",
+                            r["cross_street"] or "", frozenset(listed)))
+        return out
+
+    def _channels(self, calls: list[Call]) -> tuple[set, set]:
+        cfg = self.cad.hints.cfg
+        tgs = set(cfg.talkgroups)
+        for chans in self.cad.opchan.of([c.id for c in calls]).values():
+            tgs |= {c["tg"] for c in chans}
+        return tgs, set(cfg.channels)
+
+    def _lines(self, calls: list[Call], rigs: list[Rig]) -> list[Line]:
+        """The fire channels' transmissions that can matter for those rigs: from the earliest page to the last window's
+        end (not a whole day's radio for a call left open)."""
+        since = min(r.since for r in rigs)
+        until = max(r.put_at for r in rigs) + AUTO_S + ASK_S + ANSWER_S
+        tgs, names = self._channels(calls)
+        out = []
+        for r in self.store.q("SELECT * FROM radio_traffic WHERE start >= ? AND start <= ? ORDER BY start",
+                              (since, until)):
+            tg = r["talkgroup"]
+            if (tg not in tgs if tg is not None else r["channel"] not in names) or sourcekeys.is_context(r):
+                continue
+            control = bool(r["dispatcher"] or r["voice"])       # (voice: 60 Control under a rig's ID, #1484)
+            rigs = () if control else tuple(x.strip() for x in (r["rig"] or "").split(",") if x.strip())
+            text = stt_correct.shown_text(r) if (r["text"] or "").strip() else ""
+            out.append(Line(r["id"], r["start"], r["end"] or r["start"], str(tg if tg is not None else r["channel"]),
+                            rigs, control, text, not text and (r["status"] or "") in WAITING))
+        return out
+
+    def _rigs(self, calls: list[Call]) -> list[tuple[Rig, dict, dict]]:
+        """(Rig, unit, assignment) of every rig of ours on those calls, whatever its status."""
+        L, out = self.store.lists, []
+        codes = self.cad.hints.phrases.codes
+        began = {c.id: c.at for c in calls}
+        for c in calls:
+            for a in self.store.q("SELECT * FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (c.id,)):
+                u = self.store.unit(a["unit_id"])
+                if u["response"] != "fire" or u["name"] not in codes or L.placeholder(u["name"]):
+                    continue
+                left = self.store.one("SELECT MAX(cleared_at) AS t FROM assignments WHERE unit_id = ?", (u["id"],))["t"]
+                out.append((Rig(u["name"], c.id, max(began[c.id], left or 0.0),
+                                max(a["assigned_at"] or 0.0, a["dispatched_at"] or 0.0),
+                                self.store.is_assumed(c.id, u["id"])), u, a))
+        return out
+
+    def _dispatched(self, iid: int, u: dict, a: dict) -> bool:
+        """Dispatched and nothing a person did with it since it was put on."""
+        L = self.store.lists
+        if L.role(u["status"]) != "dispatched" or u["status"] == self.auto._code("staging") \
+                or a["enroute_at"] is not None or a["onscene_at"] is not None:
+            return False
+        marked = self.auto._marked_at(iid, f"unit:{u['name']}")
+        if marked is not None and marked > (a["assigned_at"] or 0.0) + 1.0:
+            return False                                # (the person who put it on set no status with that)
+        return self.store.one("SELECT 1 AS x FROM auto_steps s JOIN auto_talking t ON t.step_id = s.id WHERE "
+                              "s.incident_id = ? AND s.unit_id = ? AND s.undone_at IS NOT NULL", (iid, u["id"])) is None
+
+    # -- the look --------------------------------------------------------------------------------------------------
+
+    def sweep(self) -> None:
+        """Under AutoDispatch's lock."""
+        if not self.on():
+            return
+        self.yield_()
+        calls = self._calls()
+        rigs = self._rigs(calls)
+        if not rigs:
+            return
+        row = self.auto._row()                          # (nothing said while PCFD dispatched)
+        switched = row["updated_at"] if row else 0.0
+        lines = [x for x in self._lines(calls, [r for r, _, _ in rigs]) if x.at >= switched]
+        for rig, u, a in rigs:
+            self._log(rig, lines)
+            if self.store.one("SELECT 1 AS x FROM auto_talking WHERE assignment_id = ?", (a["id"],)) \
+                    or not self._dispatched(rig.call, u, a):
+                continue
+            got = judge(rig, calls, lines, self.cad.hints.phrases, self.clock())
+            if got is None:
+                continue
+            tied = self._tied(got.line)
+            if tied and not tied & set(got.calls):
+                continue                                # another call's, for a reason of its own
+            if got.action == "ask":
+                self._ask(got, u, a)
+            else:
+                self._set(got, u, a)
+
+    def _tied(self, tid: str) -> set[int]:
+        """The open calls the radio log has it on for a reason of its own."""
+        return {r["incident_id"] for r in self.store.q(
+            "SELECT l.incident_id FROM radio_links l JOIN incidents i ON i.id = l.incident_id WHERE l.traffic_id = ? AND "
+            "l.why IN ('manual', 'mention', 'fireground', 'airport') AND i.status IN ('pending', 'active')", (tid,))}
+
+    def _log(self, rig: Rig, lines: list[Line]) -> None:
+        """The rig's exchanges since the page, on its call's radio log: never one already on another call, or one a
+        person took off this one."""
+        since = [x for x in lines if x.at >= rig.since]
+        for x, with_it in exchanges(since, rig.code, self.cad.hints.phrases):
+            for y, why, unit in ((x, "unit", rig.code), *((y, "dispatcher", rig.code) for y in with_it)):
+                if self.store.one("SELECT 1 AS x FROM radio_links WHERE traffic_id = ? UNION ALL SELECT 1 FROM "
+                                  "radio_link_exclusions WHERE traffic_id = ? AND incident_id = ?",
+                                  (y.id, y.id, rig.call)):
+                    continue
+                with self.store.tx() as db:
+                    self.cad.comms._auto(db, y.id, rig.call, why, unit)
+                self.cad.comms.rev += 1
+
+    def _set(self, got: Verdict, u: dict, a: dict) -> None:
+        L, iid = self.store.lists, got.calls[0]
+        code = self.auto._code(got.intent)
+        if not code:
+            return
+        heard = f"heard {_hms(got.at)}"
+        said = f"“{got.said}”" if got.action == "words" else "talked with 60 Control"
+        was = self.store.unit(u["id"])
+        try:
+            self.store.set_unit_status(u["id"], code, OP, why=f"Status from radio ({heard}, {said})", by="radio",
+                                       cause=oos_cause("radio", f"radio {said}", got.intent, got.line, iid))
+        except OosLocked:
+            return
+        col = {"enroute": "enroute_at", "onscene": "onscene_at"}.get(L.role(code), "")
+        if col:
+            with self.store.tx() as db:
+                db.execute(f"UPDATE assignments SET {col} = ? WHERE id = ?", (got.at, a["id"]))
+                self.store.dispatch_not_after_status(db, a["id"])
+        sid = self.auto._step(iid, "status", "radio", f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}: "
+                              f"{said}", got.at, unit=u, prev=was["status"], status=code, col=col, ref=got.line,
+                              event_kind="status")
+        with self.store.tx() as db:
+            db.execute("INSERT INTO auto_talking (assignment_id, incident_id, unit_id, step_id, traffic_id, prev, "
+                       "prev_at, marked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (a["id"], iid, u["id"], sid, got.line,
+                       was["status"], was["status_at"], int(got.action == "respond")))
+        self.cad.radiolog.units_soon(iid)
+
+    def _ask(self, got: Verdict, u: dict, a: dict) -> None:
+        for iid in got.calls:
+            self.auto._step(iid, KIND, "radio", f"{u['name']} talked with 60 Control: responding?", got.at, unit=u,
+                            ref=REF + got.line, own_event=True, operator=OP)
+        with self.store.tx() as db:
+            db.execute("INSERT INTO auto_talking (assignment_id, incident_id, unit_id, traffic_id) VALUES (?, ?, ?, ?)",
+                       (a["id"], a["incident_id"], u["id"], got.line))
+
+    # -- afterwards ------------------------------------------------------------------------------------------------
+
+    def _live(self) -> list[dict]:
+        """The statuses still shown unconfirmed."""
+        return self.store.q("SELECT t.*, s.status, s.made_at, s.unit FROM auto_talking t JOIN auto_steps s ON s.id = "
+                            "t.step_id JOIN units u ON u.id = t.unit_id JOIN assignments a ON a.id = t.assignment_id "
+                            "WHERE t.marked = 1 AND s.undone_at IS NULL AND u.status = s.status AND a.cleared_at IS NULL")
+
+    def confirm(self, iid: int, uid: int) -> None:
+        """Something else says it too: the mark goes."""
+        with self.store.tx() as db:
+            db.execute("UPDATE auto_talking SET marked = 0 WHERE incident_id = ? AND unit_id = ? AND marked = 1",
+                       (iid, uid))
+
+    def yield_(self) -> None:
+        """Before words are read, and on each sweep: a live mark confirmed, or taken back when the radio no longer
+        reads that way (words that say something else, another rig's radio after all)."""
+        live = self._live()
+        if not live or not self.on():
+            return
+        calls = self._calls()
+        rigs = {a["id"]: rig for rig, _, a in self._rigs(calls)}
+        if not rigs:
+            return
+        lines = self._lines(calls, list(rigs.values()))
+        P = self.cad.hints.phrases
+        for m in live:
+            rig = rigs.get(m["assignment_id"])
+            if rig is None:
+                continue
+            mine = [x for x in lines if x.at >= rig.since]
+            marked = self.auto._marked_at(m["incident_id"], f"unit:{m['unit']}")
+            if marked is not None and marked > m["made_at"]:
+                self.confirm(m["incident_id"], m["unit_id"])
+            elif says_otherwise(mine, rig.code, P) \
+                    or m["traffic_id"] not in {x.id for x, _ in exchanges(mine, rig.code, P)}:
+                self._take_back(m)
+            elif self.auto.county_or_words_responding({m["incident_id"]}, rig.code, m["unit_id"]) \
+                    or any(f.intent == "enroute" for x in mine if x.control or x.rigs == (rig.code,)
+                           for f in _read(x, rig.code, P)[1]):
+                self.confirm(m["incident_id"], m["unit_id"])
+
+    def _take_back(self, m: dict) -> None:
+        """The rig as it was before, the time it was Dispatched since too, so that the words are judged as if this had
+        never been."""
+        iid, now = m["incident_id"], self.clock()
+        u = self.store.unit(m["unit_id"])
+        with self.store.tx() as db:
+            db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (m["prev"], m["prev_at"], u["id"]))
+            db.execute("UPDATE assignments SET enroute_at = NULL WHERE id = ?", (m["assignment_id"],))
+            self.store._history(db, u["id"], u["status"], m["prev"], iid, OP, now, "the radio says otherwise")
+            db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?", (now, OP, m["step_id"]))
+            self.store._event(db, iid, "status", f"{u['name']} back to dispatched: the radio says otherwise", OP,
+                              u["id"], now)
+            db.execute("DELETE FROM auto_talking WHERE assignment_id = ?", (m["assignment_id"],))
+        self.store.restore_placeholders(iid, u["id"], OP)
+
+    # -- shown and answered ----------------------------------------------------------------------------------------
+
+    def decorate(self, incs: list[dict]) -> None:
+        """inc["auto"]["responding_asks"] = [{id, unit, text}]; an assignment shown unconfirmed: "unconfirmed"."""
+        marked = {m["assignment_id"] for m in self._live()}
+        asks = self.store.q("SELECT s.id, s.incident_id, s.unit, s.unit_id, s.text FROM auto_steps s JOIN assignments a "
+                            "ON a.unit_id = s.unit_id AND a.cleared_at IS NULL JOIN units u ON u.id = s.unit_id WHERE "
+                            "s.kind = ? AND s.undone_at IS NULL", (KIND,))
+        role = self.store.lists.role
+        asks = [x for x in asks if role(self.store.unit(x["unit_id"])["status"]) == "dispatched"]
+        for inc in incs:
+            for a in inc.get("assignments") or []:
+                if a.get("id") in marked:
+                    a["unconfirmed"] = True
+            if inc.get("auto") is not None:
+                inc["auto"]["responding_asks"] = [
+                    {"id": x["id"], "unit": x["unit"], "text": x["text"]} for x in asks
+                    if x["incident_id"] == inc["id"] and inc["status"] in ("pending", "active")]
+
+    def answer(self, iid: int, sid: int, responding: bool, operator: str = "") -> dict:
+        """Under AutoDispatch's lock. Yes: responding on this call, a person's; the other calls' questions go too."""
+        if not isinstance(responding, bool):
+            raise CadError("responding: true or false")
+        s = self.store.one("SELECT * FROM auto_steps WHERE id = ? AND incident_id = ? AND kind = ?", (sid, iid, KIND))
+        if s is None:
+            raise CadError("nothing asked on this event")
+        if s["undone_at"] is not None:
+            raise CadError("already answered")
+        if responding:
+            L = self.store.lists
+            u = self.store.unit(s["unit_id"])
+            if self.store.incident(iid)["status"] not in ("pending", "active"):
+                raise CadError("the call is closed")
+            if L.role(u["status"]) != "dispatched":
+                raise CadError(f"{u['name']} is {L.status_phrase(u['status'], u['name'], u['board'])} now")
+            self.auto.mark_units(iid, [u["name"]], operator)
+            self.store.set_unit_status_on(u["id"], self.auto._code("enroute"), iid, operator, by=PERSON,
+                                          why=f"Status from radio (heard {_hms(s['at'])})")
+        now = self.clock()
+        with self.store.tx() as db:
+            db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?", (now, operator, sid))
+            if responding:
+                db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE kind = ? AND unit_id = ? AND "
+                           "ref = ? AND undone_at IS NULL", (now, operator, KIND, s["unit_id"], s["ref"]))
+            else:
+                self.store._event(db, iid, "auto", f"{s['unit']} responding? dismissed", operator, at=now)
+        return {"ok": True, "step": sid, "incident_id": iid, "unit": s["unit"]}

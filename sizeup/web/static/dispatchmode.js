@@ -1,6 +1,6 @@
 // Dispatch modes (#311, sizeup/cad/automode.py). The state push carries "dispatch_mode": {mode, label, short, modes,
 // at, by}; each incident "auto": {tracked, paged_at, steps: [{id, at, kind, source, unit, status, text, event_id, undone,
-// undo}], close_pending, release_pending: {id, at, source, units, text}}.
+// undo}], close_pending, release_pending: {id, at, source, units, text}, responding_asks: [{id, unit, text}]}.
 //
 //   DispatchMode.header(node, st, deps)        the header's switch: 60 Control | PCFD (dispatchers and admins)
 //   DispatchMode.pill(node, st)                the wall board's (/monitor) read-only pill: "60 Control dispatching"
@@ -10,6 +10,7 @@
 //                                              "Units heard are back · close?"
 //                                              (one click), while pending
 //   DispatchMode.releaseRow(inc, deps)         "Mutual aid returned: release R40?" (Release, ✕), while pending
+//   DispatchMode.askRows(inc, deps)            "E61 responding?" (Responding, ✕), one row a rig asked about
 //   DispatchMode.sig(inc, key)                 what to redraw on (the step's undo state)
 "use strict";
 
@@ -167,13 +168,50 @@ window.DispatchMode = (() => {
 
   function unitChip(inc, a, deps) {
     const s = unitStep(inc, a);
-    return s ? chip(inc, s, deps) : null;
+    const c = s ? chip(inc, s, deps) : null;
+    if (!a.unconfirmed) return c;                       // Responding on the sound alone (talking.py)
+    const u = el("span", "auto-src unsure", "unconfirmed");
+    u.title = "Talked with 60 Control, words not understood. Goes when its words, the county, a person or its location agree";
+    const w = el("span", "auto-step");
+    w.append(...[c, u].filter(Boolean));
+    return w;
+  }
+
+  // "E61 responding?": it talked with 60 Control and which call, or whether, is not clear. One tap on the call
+  function askRows(inc, deps) {
+    return ((inc.auto && inc.auto.responding_asks) || []).map((q) => {
+      const row = el("div", "qs warn auto-close");
+      row.title = q.text;
+      row.append(el("span", "", `${q.unit} responding?`));
+      if (deps.readonly || !deps.canDo("dispatch")) return row;
+      for (const [responding, text, cls, tip] of [[true, "Responding", "mini", `${q.unit} responding to this call`],
+        [false, "✕", "mini auto-undo", `Dismiss: ${q.unit} responding?`]]) {
+        const b = el("button", cls, text);
+        b.type = "button";
+        b.title = tip;
+        b.setAttribute("aria-label", tip);
+        b.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          b.disabled = true;
+          try {
+            await deps.api("POST", `/api/cad/incident/${inc.id}/radio-responding`, { step: q.id, responding, operator: deps.operator() });
+            deps.toast(responding ? `${q.unit} responding` : "Dismissed", "ok");
+          } catch (err) {
+            b.disabled = false;
+            deps.toast(`Not done: ${err.message}`, "err");
+          }
+        });
+        row.append(b);
+      }
+      return row;
+    });
   }
 
   function sig(inc, key) {
     const s = typeof key === "number" ? steps(inc).find((x) => x.event_id === key) : unitStep(inc, key);
     const p = s && s.ask_release && inc.auto.release_pending;
-    return s ? `${s.id}${s.undone ? "u" : ""}${inc.status}${p ? p.units.join() : ""}` : "";
+    const u = typeof key !== "number" && key.unconfirmed ? "?" : "";
+    return s ? `${s.id}${s.undone ? "u" : ""}${inc.status}${p ? p.units.join() : ""}${u}` : u;
   }
 
   // The queue card (console and wall board): "County in service · close?" with one click, while one is pending
@@ -200,5 +238,5 @@ window.DispatchMode = (() => {
     return row;
   }
 
-  return { header, pill, eventChip, unitChip, sig, closeRow, releaseRow };
+  return { header, pill, eventChip, unitChip, sig, closeRow, releaseRow, askRows };
 })();
