@@ -869,6 +869,7 @@ def peak_hz(x, rate=16000):
     return np.fft.rfftfreq(len(x), 1 / rate)[np.argmax(spec)]
 
 
+@pytest.mark.real_say
 @pytest.mark.skipif(not (shutil.which("say") and shutil.which("afconvert")), reason="macOS say/afconvert not here")
 def test_dispatch_audio_tones_then_voice_twice(tmp_path):
     tones = [(349.1, 1.0), (311.1, 3.0)]
