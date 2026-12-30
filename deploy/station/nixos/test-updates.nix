@@ -21,7 +21,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = { memorySize = 4096; cores = 4; diskSize = 8192; useNixStoreImage = true; writableStore = true; };
     boot.loader.grub.enable = false;
     system.build.installBootLoader = lib.mkForce "${pkgs.coreutils}/bin/true";
-    sizeup.station.build = lib.mkDefault first;
+    sizeup.station.build = lib.mkOverride 900 first;           # over the flake's own (1000), under the two below
     environment.etc."sizeup-builds.json".source = lib.mkForce (pkgs.writeText "builds.json" (builtins.toJSON {
       url = "http://builds:8080";
       key = lib.trim (builtins.readFile "${key}/public");
