@@ -182,10 +182,11 @@ window.DispatchMode = (() => {
     return ((inc.auto && inc.auto.responding_asks) || []).map((q) => {
       const row = el("div", "qs warn auto-close");
       row.title = q.text;
-      row.append(el("span", "", `${q.unit} responding?`));
+      const what = q.scene ? "on scene" : "responding";
+      row.append(el("span", "", `${q.unit} ${what}?`));
       if (deps.readonly || !deps.canDo("dispatch")) return row;
-      for (const [responding, text, cls, tip] of [[true, "Responding", "mini", `${q.unit} responding to this call`],
-        [false, "✕", "mini auto-undo", `Dismiss: ${q.unit} responding?`]]) {
+      for (const [responding, text, cls, tip] of [[true, q.scene ? "On scene" : "Responding", "mini", `${q.unit} ${what} at this call`
+        .replace("responding at", "responding to")], [false, "✕", "mini auto-undo", `Dismiss: ${q.unit} ${what}?`]]) {
         const b = el("button", cls, text);
         b.type = "button";
         b.title = tip;
@@ -195,7 +196,7 @@ window.DispatchMode = (() => {
           b.disabled = true;
           try {
             await deps.api("POST", `/api/cad/incident/${inc.id}/radio-responding`, { step: q.id, responding, operator: deps.operator() });
-            deps.toast(responding ? `${q.unit} responding` : "Dismissed", "ok");
+            deps.toast(responding ? `${q.unit} ${what}` : "Dismissed", "ok");
           } catch (err) {
             b.disabled = false;
             deps.toast(`Not done: ${err.message}`, "err");

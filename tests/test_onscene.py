@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from sizeup.cad import eta, export
-from sizeup.cad.talking import Line, Reach, Riding, expected_s, further_exchanges, judge_onscene
+from sizeup.cad.talking import Line, Reach, Riding, expected_s, further_exchanges, judge_onscene, says_located
 from tests.test_auto_release import by_hand, control, says, steps, undo
 from tests.test_group_release import ASKS, BACK, back, questions
 from tests.test_incident_sources import T0
@@ -159,7 +159,7 @@ def test_a_live_fix_at_the_call_confirms_and_alone_does_nothing(rig):
 @pytest.mark.parametrize("words,status,unconfirmed", [
     ("Engine 61 on location.", "OL", False),
     ("Engine 61 returning.", "AV", False),
-    ("Engine 61 holding.", "DP", False),   # (told to stay: it never went)
+    ("Engine 61 holding.", "RS", True),    # (said later: responding stays)
 ])
 def test_text_that_comes_after_wins(rig, words, status, unconfirmed):
     iid = gone(rig)
@@ -209,3 +209,43 @@ def test_all_other_units_back_asks_for_the_unconfirmed_one(rig):
     assert rig.status("E61") == "OL"
     [q] = questions(rig, iid)
     assert "E61" in q["text"]
+
+
+# -- its own words: "location" -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("words,yes", [
+    ("Six points on location.", True), ("This one is on location", True), ("that's a six-long location", True),
+    ("Engine 61 location.", True), ("What's your location?", False), ("Your location", False), ("Location?", False),
+    ("Not on location yet.", False), ("Responding to that location.", False), ("Engine 62 on location.", False),
+    ("Will advise once on location.", False), ("Fifty the other one.", False),
+])
+def test_says_located(words, yes):
+    assert says_located(L(1, words), "E61", P) is yes
+
+
+def test_its_own_location_needs_no_answer_but_the_drive():
+    alone = pair(50) + [L(250, "six points on location")]
+    assert got(alone) == (250, False)
+    v = judge_onscene(RIDE, pair(50) + [L(80, "six points on location")], P, T0 + 400, Reach(200.0, "road"))
+    assert (v.ask, v.located, v.at - T0) == (True, True, 80)
+    assert got(pair(50) + [L(80, "six points on location")], reach=Reach()) == (80, False)
+
+
+def test_a_dispatched_rig_saying_location_goes_on_scene(rig):
+    iid = call(rig)
+    says(rig, "307-3-call_3-t0", 200, "that's a six-long location", rig_="E61")
+    assert onscene(rig, iid)[:2] == ("OL", True)
+
+
+def test_too_early_it_asks_one_tap(rig):
+    iid = call(rig)
+    place(rig, iid, 3.0)
+    talk(rig, 100)
+    says(rig, "307-3-call_3-t0", 140, "six points on location", rig_="E61")
+    assert onscene(rig, iid)[0] == "RS"
+    [q] = rig.cad.full(iid)["auto"]["responding_asks"]
+    assert (q["unit"], q["scene"]) == ("E61", True)
+    out = rig.cad.radio_responding(iid, {"step": q["id"], "responding": True, "operator": "JD"})
+    assert out["what"] == "on scene" and rig.status("E61") == "OL"
+    assert rig.cad.full(iid)["auto"]["responding_asks"] == []

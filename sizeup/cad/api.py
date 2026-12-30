@@ -795,7 +795,7 @@ def _on_incident(m, b, o, c):
         return (f"Released mutual aid units on {ev}: {', '.join(o.get('released') or [])}" if o.get("released")
                 else f"Dismissed the mutual aid release on {ev}"), n
     if act == "radio-responding":
-        return f"{'Set' if b.get('responding') else 'Dismissed'} {o.get('unit', '')} responding on {ev}", n
+        return f"{'Set' if b.get('responding') else 'Dismissed'} {o.get('unit', '')} {o.get('what') or 'responding'} on {ev}", n
     if act == "auto-undo":
         return f"Undid an automatic step on {ev}", n
     if act == "return":

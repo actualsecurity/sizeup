@@ -7,9 +7,11 @@ judge() decides, over plain values (Line, Rig, Call): a replay over past calls c
              ANSWER_S with no other radio between, or called it by name up to CALL_S before. No words at all still
              counts; a transcript still to come is waited for (PENDING_S)
     not      said before the page (a call without one: before it began) or before the rig was last released; a line that
-             names only other units. Nothing at all once the words it understood say something else: the rig's own (on
-             location, returning, in service, holding, a question, ...), or anybody's telling it, or all units, to hold,
-             stay, cancel or go back. Those keep their own path
+             names only other units. Nothing once that exchange, or a line before it, says something else: the rig's own
+             words (on location, returning, in service, holding, a question, ...), or anybody telling it, or all units,
+             to hold, stay, cancel or go back; nor when 60 Control holds or cancels within it; nor once the rig itself
+             says it is not going. Anything said later keeps its own path (a rig that arrived never goes back to
+             Dispatched)
     window   the first exchange up to AUTO_S after the rig was on the call (a rig added later: its earlier ones count):
              Responding. After that, up to ASK_S more: asked. The known responding times are nearly all inside 10 minutes
     call     the place it, or 60 Control in the same exchange, names (address, place, street, cross street); else the
@@ -30,8 +32,8 @@ sets nothing here (#1642). An unconfirmed On scene is asked about, not kept, by 
 no first-on-scene time in the reports.
 
 The status is unconfirmed until the rig's words or 60 Control's say responding, the county's list does, a person sets
-it or its place does; the mark then goes quietly. Words that say something else and come afterwards take it back first
-(yield_(), before they are read), so they apply to a Dispatched rig whichever arrived first. A person's change stays,
+it or its place does; the mark then goes quietly. A late or corrected text that says the exchange wasn't that takes it
+back first (yield_(), before the words are read), so they apply to a Dispatched rig whichever arrived first. A person's change stays,
 and their undo holds.
 """
 
@@ -68,6 +70,7 @@ FIX_NEAR_S = 60.0           # ... and it counts only for words said this near it
 ASSUMED_S = 1200.0          # an assumed rig may be going to any call opened this long before it spoke
 KIND = "responding?"
 REF = "talk:"
+SCENE_REF = "talk-scene:"   # an "on scene?" question's
 OP = "Radio · auto"
 GOING = ("enroute", "onscene", "staging")
 
@@ -88,6 +91,11 @@ CREATE TABLE IF NOT EXISTS auto_talking (     -- what the rule did for a rig on 
 _THERE = re.compile(r"(?<![\w'])(?:on[\s-](?:the\s+)?(?:location|scene)|at[\s-](?:the\s+)?(?:location|scene)|arriv\w+)"
                     r"(?![\w'])", re.I)
 _ASKS = re.compile(r"\?|(?<![\w'])(?:what(?:'s| is)?|where|say again|confirm|advise)(?![\w'])", re.I)
+# the rig's own "location" that is about its arrival, not a question, another place or the way there
+_LOCATION = re.compile(r"(?<![\w'])location(?![\w'])(?!\s*\?)(?!\s+of(?![\w']))", re.I)
+_NOT_ARRIVED = re.compile(r"(?<![\w'])(?:(?:your|what(?:'s| is)?|which|where)\s+(?:is\s+)?(?:the\s+)?location|"
+                          r"to\s+(?:the|that|this|your)\s+location|(?:once|when|until)\s+(?:\w+\s+){0,3}location)"
+                          r"(?![\w'])", re.I)
 _OTHER = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel\w*|disregard|hold|holding|stay\w*|"
                     r"remain\w*|stand(?:ing)?[\s-]?by|return\w*|(?:in|out\s+of)[\s-]+service|available|quarters|clear|"
                     r"staging|staged|"
@@ -96,10 +104,12 @@ _OTHER = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel
 _STOP = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain\w*|stand(?:ing)?[\s-]?by|cancel\w*|disregard|"
                    r"not\s+(?:needed|required)|(?:go|head|get|be)\s+back|return\w*|released|in[\s-]+service|"
                    r"in\s+quarters)(?![\w'])", re.I)
-# ... and of those, what still counts when said after the exchange: it never went. (Going back or in service later is the
-# rig's own path from Responding, and the responding time stays.)
+# 60 Control to the rig within its own exchange, named or not: it isn't going
 _HELD = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain(?:s|ing)?(?!\s+(?:units|companies|apparatus))|"
-                   r"stand(?:ing)?[\s-]?by|cancel\w*|disregard|negative|unable|not\s+responding)(?![\w'])", re.I)
+                   r"stand(?:ing)?[\s-]?by|cancel\w*|disregard)(?![\w'])", re.I)
+# the rig's own plain "not going", when the same words are not about where it is or being back in service
+_REFUSES = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel\w*)(?![\w'])", re.I)
+_PLACED = re.compile(r"(?<![\w'])(?:location|scene|service)(?![\w'])", re.I)
 _ALL = re.compile(r"(?<![\w'])(?:all\s+(?:the\s+)?(?:(?:other|remaining)\s+)?(?:units|companies|apparatus)|"
                   r"(?:other|remaining)\s+(?:units|companies)|all\s+others|every(?:one|body))(?![\w'])", re.I)
 # words of a place's name that name no place by themselves
@@ -171,28 +181,56 @@ def _read(line: Line, code: str, phrases: Phrases) -> tuple[frozenset, list, str
     return named, found + [f for f in cleared if code in f.units], text
 
 
-def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, later: bool = False, there: bool = False) -> str:
-    """The id of a line whose words say the rig isn't simply going, else "". later: lines after its exchange, where only
-    words that say it never went count. there: on location is no such word."""
-    stop = _HELD if later else _STOP
+def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, there: bool = False) -> str:
+    """The id of a line whose words say the rig isn't simply going, else "". there: on location is no such word."""
     for x in lines:
         if not x.text.strip():
             continue
         named, found, text = _read(x, code, phrases)
         own = not x.control and x.rigs == (code,)
-        if own and not later and (not named or code in named):
+        if own and (not named or code in named):
             fine = ("enroute", "onscene") if there else ("enroute",)
             if any(f.intent not in fine for f in found) or "?" in text or _OTHER.search(text) \
                     or (not there and _THERE.search(text)) \
                     or any(QUESTION_START.match(s) for s in SENTENCE.findall(text)):
                 return x.id
         for sentence in SENTENCE.findall(text):
-            if not stop.search(sentence):
+            if not _STOP.search(sentence):
                 continue
             said = {c for _, _, c in phrases.named(sentence)}
-            if code in said or _ALL.search(sentence) or (later and x.rigs == (code,) and not said):
+            if code in said or _ALL.search(sentence):
                 return x.id
     return ""
+
+
+def refuses(lines: Sequence[Line], code: str, phrases: Phrases) -> str:
+    """The id of the rig's own line that says plainly it isn't going, else ""."""
+    for x in lines:
+        if not x.control and x.rigs == (code,) and x.text.strip():
+            named, _, text = _read(x, code, phrases)
+            if (not named or code in named) and _REFUSES.search(text) and not _PLACED.search(text):
+                return x.id
+    return ""
+
+
+def says_located(x: Line, code: str, phrases: Phrases) -> bool:
+    """The rig's own words put it on location, however garbled the rest ("six points on location"): no other unit of
+    ours named, no question, no refusal, nothing else understood."""
+    if x.control or x.rigs != (code,) or not x.text.strip():
+        return False
+    named, found, text = _read(x, code, phrases)
+    return bool(_LOCATION.search(text)) and not (named - {code}) and not _NOT_ARRIVED.search(text) \
+        and not _REFUSES.search(text) and "?" not in text and not any(f.intent != "onscene" for f in found)
+
+
+def not_going(x: Line, with_it: Sequence[Line], lines: Sequence[Line], code: str, phrases: Phrases) -> bool:
+    """Whether that exchange of the rig's can't be read as it going: it or a line before it says otherwise, 60 Control
+    holds or cancels it within it, or the rig itself refuses, then or since. Anything else said later keeps its own
+    path and leaves Responding as it is."""
+    cut = max(y.at for y in (x, *with_it))
+    return bool(says_otherwise([y for y in lines if y.at <= cut], code, phrases)
+                or any(y.control and _HELD.search(y.text) for y in with_it)
+                or refuses([y for y in lines if y.at > cut], code, phrases))
 
 
 def exchanges(lines: Sequence[Line], code: str, phrases: Phrases) -> list[tuple[Line, tuple[Line, ...]]]:
@@ -300,27 +338,29 @@ def judge(rig: Rig, calls: Sequence[Call], lines: Sequence[Line], phrases: Phras
     """What the radio says of this Dispatched rig. calls: every open call automation works; lines: the fire channels'
     transmissions since rig.since (more may be given). None: nothing to do (or not yet)."""
     lines = sorted((x for x in lines if rig.since <= x.at <= now), key=lambda x: (x.at, x.id))
+    found = exchanges(lines, rig.code, phrases)
     said = []                                           # understood: responding, on location, staging
     for x in lines:
         if x.control or x.rigs == (rig.code,):
             said += [(x, f) for f in _read(x, rig.code, phrases)[1] if f.intent in GOING]
+    if found:                                           # (what it says on the call after that is that path's)
+        said = [(x, f) for x, f in said if x.at < rig.put_at or x.at <= found[0][0].at]
     if said:
         if any(x.at >= rig.put_at for x, _ in said):
             return None                                 # said while on the call: statushints.py's own
         x, f = said[-1]
-        if says_otherwise([y for y in lines if y.at > x.at], rig.code, phrases):
-            return None                                 # something else since
+        if says_otherwise([y for y in lines if y.at > x.at and y.rigs == (rig.code,)], rig.code, phrases):
+            return None                                 # it has said something else itself since
         picked = _call_for(rig, calls, x.text, x.at)
         if picked is None:
             return None
         sure, cands = picked
         return Verdict("words" if sure else "ask", cands, x.at, x.id, f.intent, f.said)
-    if says_otherwise(lines, rig.code, phrases):
-        return None
-    found = exchanges(lines, rig.code, phrases)
     if not found:
         return None
     x, with_it = found[0]
+    if not_going(x, with_it, lines, rig.code, phrases):
+        return None
     if any(y.pending and now - y.at < PENDING_S for y in (x, *with_it)):
         return None
     if x.at > rig.put_at + AUTO_S + ASK_S:
@@ -385,6 +425,7 @@ class Further:
     otherwise: bool                   # its words, or the answer, say something else
     again: bool                       # they say responding: the first report again
     pending: float | None = None      # a transcript of it still to come: said at
+    located: bool = False             # says_located(): taken without an answer, and however soon after responding
 
 
 @dataclass(frozen=True)
@@ -392,6 +433,8 @@ class Onscene:
     at: float
     line: str
     confirmed: bool                   # 60 Control's words or a live fix say it too
+    ask: bool = False                 # it says on location before it could be there: asked
+    located: bool = False             # by the word "location" from its own radio
 
 
 def expected_s(start, call, p, turnout: bool = False, road_s: float | None = None) -> float | None:
@@ -407,17 +450,28 @@ def further_exchanges(ride: Riding, lines: Sequence[Line], phrases: Phrases, now
     lines = sorted((x for x in lines if ride.since <= x.at <= now), key=lambda x: (x.at, x.id))
     base = ride.responding_at if ride.responding_at is not None else ride.since
     out = []
-    for i, (x, with_it) in enumerate(exchanges(lines, ride.code, phrases)):
-        if x.at <= base + REPEAT_S:
+    pairs = exchanges(lines, ride.code, phrases)
+    first = {x.id: i == 0 for i, (x, _) in enumerate(pairs)}
+    have = {x.id for x, _ in pairs}
+    alone = [(x, ()) for x in lines if x.id not in have and says_located(x, ride.code, phrases)]
+    for x, with_it in sorted([*pairs, *alone], key=lambda p: (p[0].at, p[0].id)):
+        located = says_located(x, ride.code, phrases)
+        if x.at <= base + (0.0 if located else REPEAT_S):
             continue
         answers = [_read(y, ride.code, phrases)[2] for y in with_it if y.at >= x.at]
         answer = ""
         for text in (t for t in answers if t.strip()):
             answer = "question" if _ASKS.search(text) else "on_scene" if _THERE.search(text) else "other"
         waits = [y.at for y in (x, *with_it) if y.pending and now - y.at < PENDING_S]
-        out.append(Further(x.id, x.at, x.at - base, max(0.0, x.end - x.at), all(y.at >= x.at for y in with_it), i == 0,
-                           answer, bool(says_otherwise((x, *with_it), ride.code, phrases, there=True)),
-                           any(f.intent == "enroute" for f in _read(x, ride.code, phrases)[1]), min(waits, default=None)))
+        other = bool(says_otherwise((x, *with_it), ride.code, phrases, there=True)) \
+            or any(y.control and _HELD.search(y.text) for y in with_it) \
+            or any(y.control and _HELD.search(y.text) and (ride.code in _read(y, ride.code, phrases)[0]
+                                                          or _ALL.search(y.text))
+                   for y in lines if base < y.at < x.at)
+        out.append(Further(x.id, x.at, x.at - base, max(0.0, x.end - x.at), all(y.at >= x.at for y in with_it),
+                           first.get(x.id, not pairs), answer, other,
+                           any(f.intent == "enroute" for f in _read(x, ride.code, phrases)[1]), min(waits, default=None),
+                           located))
     return out
 
 
@@ -427,20 +481,26 @@ def judge_onscene(ride: Riding, lines: Sequence[Line], phrases: Phrases, now: fl
     (off): a rig whose only exchange came late, responding never known (responding_at None), on a call the county shows
     on location: that one exchange is taken as the arrival."""
     base = ride.responding_at if ride.responding_at is not None else ride.since
-    if says_otherwise([x for x in lines if base <= x.at <= now], ride.code, phrases, later=True):
+    if refuses([x for x in lines if base < x.at <= now], ride.code, phrases):
         return None
+    early = None
     for f in further_exchanges(ride, lines, phrases, now):
-        if f.pending is not None:
+        if f.pending is not None and not f.located:
             return None
         if f.otherwise or f.again:
             continue
         if f.answer == "on_scene":
-            return Onscene(f.at, f.line, True)
+            return Onscene(f.at, f.line, True, located=f.located)
         if reach.live_m is not None and reach.live_at is not None and abs(f.at - reach.live_at) <= FIX_NEAR_S:
             if reach.live_m <= AT_M:
-                return Onscene(f.at, f.line, True)
+                return Onscene(f.at, f.line, True, located=f.located)
             if reach.live_m > FAR_M:
                 continue
+        if f.located:                       # its own words: only the drive can speak against them
+            if reach.expected_s is not None and f.elapsed_s < TOO_EARLY * reach.expected_s:
+                early = early or Onscene(f.at, f.line, False, ask=True, located=True)
+                continue
+            return Onscene(f.at, f.line, False, located=True)
         if f.answer == "question" or not f.by_rig or f.elapsed_s > LATEST_S:
             continue
         only = late_only and ride.responding_at is None and f.first and county_at is not None and county_at <= f.at + 120.0
@@ -449,7 +509,7 @@ def judge_onscene(ride: Riding, lines: Sequence[Line], phrases: Phrases, now: fl
                 return Onscene(f.at, f.line, False)
         elif not f.first or only:     # no estimate: its only exchange may as well be the responding report
             return Onscene(f.at, f.line, False)
-    return None
+    return early
 
 
 # -- on the CAD --------------------------------------------------------------------------------------------------------
@@ -574,8 +634,6 @@ class Talking:
         lines = [x for x in self._lines(calls, [r for r, _ in rigs]) if x.at >= switched]
         self._due = min((x.at + PENDING_S for x in lines if x.pending and x.at + PENDING_S > now), default=float("inf"))
         self._log([r for r, _ in rigs], lines)
-        if arriving:
-            self._arrive(calls, rigs, lines)
         for rig, a in rigs:
             if a["done"] or not going:
                 continue
@@ -590,27 +648,37 @@ class Talking:
                 self._ask(got, u, a)
             else:
                 self._set(got, u, a)
+        if arriving:
+            self._arrive(self._rigs(calls), lines)          # (read again: one may just have gone responding)
 
     # -- on scene --------------------------------------------------------------------------------------------------
 
-    def _arrive(self, calls: list[Call], rigs: list, lines: list[Line]) -> None:
+    def _arrive(self, rigs: list, lines: list[Line]) -> None:
+        """Responding rigs, and Dispatched ones whose own words put them on location."""
         L = self.store.lists
         for rig, a in rigs:
-            if L.role(a["status"]) != "enroute" or a["status"] == self.auto._code("staging") or a["onscene_at"] is not None \
-                    or a["arrived"]:
+            role = L.role(a["status"])
+            if role not in ("dispatched", "enroute") or a["status"] == self.auto._code("staging") \
+                    or a["onscene_at"] is not None or a["arrived"]:
                 continue
-            ride = Riding(rig.code, rig.call, rig.since, rig.put_at, a["enroute_at"])
+            ride = Riding(rig.code, rig.call, rig.since, rig.put_at, a["enroute_at"] if role == "enroute" else None)
             found = further_exchanges(ride, lines, self.cad.hints.phrases, self.clock())
-            if not found:
+            if not any(f.located or role == "enroute" for f in found):
                 continue                                # (nothing to judge: no route or fix is looked at)
             got = judge_onscene(ride, lines, self.cad.hints.phrases, self.clock(), self._reach(ride, a))
-            if got is None:
+            if got is None or (role == "dispatched" and not got.located):
                 continue
             marked = self.auto._marked_at(rig.call, f"unit:{rig.code}")
             tied = self._tied(got.line)
-            if (marked is not None and marked >= got.at) or (tied and rig.call not in tied):
+            if (marked is not None and marked >= got.at and marked > rig.put_at + 1.0) or (tied and rig.call not in tied):
                 continue
-            self._set_onscene(got, self.store.unit(a["unit_id"]), a)
+            u = self.store.unit(a["unit_id"])
+            if not got.ask:
+                self._set_onscene(got, u, a)
+            elif self.store.one("SELECT 1 AS x FROM auto_steps WHERE kind = ? AND unit_id = ? AND ref = ?",
+                                (KIND, u["id"], SCENE_REF + got.line)) is None:
+                self.auto._step(rig.call, KIND, "radio", f"{u['name']} says on location: on scene?", got.at, unit=u,
+                                ref=SCENE_REF + got.line, own_event=True, operator=OP)
 
     def _reach(self, ride: Riding, a: dict) -> Reach:
         """Where the maps have it, read and not changed: the route's drive time, else from its station; a live fix."""
@@ -759,11 +827,13 @@ class Talking:
             rig, a = rigs[m["assignment_id"]]
             mine = [x for x in lines if x.at >= rig.since]
             marked = self.auto._marked_at(m["incident_id"], f"unit:{m['unit']}")
-            pair = [(x, w) for x, w in exchanges(mine, rig.code, P) if x.id == m["traffic_id"]]
+            pair = [(x, w) for x, w in exchanges(mine, rig.code, P) if x.id == m["traffic_id"]] \
+                or [(x, ()) for x in mine if x.id == m["traffic_id"] and says_located(x, rig.code, P)]
             if marked is not None and marked > m["made_at"]:
                 self.confirm_onscene(m["incident_id"], m["unit_id"])
             elif not pair or says_otherwise((pair[0][0], *pair[0][1]), rig.code, P, there=True) \
-                    or says_otherwise([x for x in mine if m["at"] < x.at <= m["at"] + AUTO_S], rig.code, P, later=True):
+                    or any(y.control and _HELD.search(y.text) for y in pair[0][1]) \
+                    or refuses([x for x in mine if x.at > m["at"]], rig.code, P):
                 self._take_back(m, "auto_onscene", "onscene_at", "responding")
             elif self.auto.county_or_words({m["incident_id"]}, rig.code, m["unit_id"], "onscene") \
                     or any(_THERE.search(y.text) for y in (pair[0][0], *pair[0][1])):
@@ -801,15 +871,11 @@ class Talking:
                 self.confirm(m["incident_id"], m["unit_id"])
 
     def _no_longer(self, tid: str, lines: list[Line], code: str) -> bool:
-        """The radio doesn't read that way any more: that exchange is gone, it or what came before says something else,
-        or soon after it the rig was to stay."""
+        """The radio doesn't read that way any more: that exchange is gone (another rig's radio after all), or
+        not_going()."""
         P = self.cad.hints.phrases
         pair = next(((x, w) for x, w in exchanges(lines, code, P) if x.id == tid), None)
-        if pair is None:
-            return True
-        cut = max(y.at for y in (pair[0], *pair[1]))
-        return bool(says_otherwise([y for y in lines if y.at <= cut], code, P)
-                    or says_otherwise([y for y in lines if cut < y.at <= pair[0].at + AUTO_S], code, P, later=True))
+        return pair is None or not_going(*pair, lines, code, P)
 
     def _take_back(self, m: dict, table: str = "auto_talking", col: str = "enroute_at", back: str = "dispatched") -> None:
         """The rig as it was before, the time it was Dispatched since too, so that the words are judged as if this had
@@ -832,18 +898,21 @@ class Talking:
     def decorate(self, incs: list[dict]) -> None:
         """inc["auto"]["responding_asks"] = [{id, unit, text}]; an assignment shown unconfirmed: "unconfirmed"."""
         marked = {m["assignment_id"] for t in ("auto_talking", "auto_onscene") for m in self._live(t)}
-        asks = self.store.q("SELECT s.id, s.incident_id, s.unit, s.unit_id, s.text FROM auto_steps s JOIN assignments a "
+        asks = self.store.q("SELECT s.id, s.incident_id, s.unit, s.unit_id, s.text, s.ref FROM auto_steps s JOIN assignments a "
                             "ON a.unit_id = s.unit_id AND a.cleared_at IS NULL JOIN units u ON u.id = s.unit_id WHERE "
                             "s.kind = ? AND s.undone_at IS NULL", (KIND,))
         role = self.store.lists.role
-        asks = [x for x in asks if role(self.store.unit(x["unit_id"])["status"]) == "dispatched"]
+        for x in asks:
+            x["scene"] = x["ref"].startswith(SCENE_REF)
+        asks = [x for x in asks if role(self.store.unit(x["unit_id"])["status"]) in
+                (("dispatched", "enroute") if x["scene"] else ("dispatched",))]
         for inc in incs:
             for a in inc.get("assignments") or []:
                 if a.get("id") in marked:
                     a["unconfirmed"] = True
             if inc.get("auto") is not None:
                 inc["auto"]["responding_asks"] = [
-                    {"id": x["id"], "unit": x["unit"], "text": x["text"]} for x in asks
+                    {"id": x["id"], "unit": x["unit"], "text": x["text"], "scene": x["scene"]} for x in asks
                     if x["incident_id"] == inc["id"] and inc["status"] in ("pending", "active")]
 
     def answer(self, iid: int, sid: int, responding: bool, operator: str = "") -> dict:
@@ -855,15 +924,17 @@ class Talking:
             raise CadError("nothing asked on this event")
         if s["undone_at"] is not None:
             raise CadError("already answered")
+        scene = s["ref"].startswith(SCENE_REF)
+        what = "on scene" if scene else "responding"
         if responding:
             L = self.store.lists
             u = self.store.unit(s["unit_id"])
             if self.store.incident(iid)["status"] not in ("pending", "active"):
                 raise CadError("the call is closed")
-            if L.role(u["status"]) != "dispatched":
+            if L.role(u["status"]) not in (("dispatched", "enroute") if scene else ("dispatched",)):
                 raise CadError(f"{u['name']} is {L.status_phrase(u['status'], u['name'], u['board'])} now")
             self.auto.mark_units(iid, [u["name"]], operator)
-            self.store.set_unit_status_on(u["id"], self.auto._code("enroute"), iid, operator, by=PERSON,
+            self.store.set_unit_status_on(u["id"], self.auto._code("onscene" if scene else "enroute"), iid, operator, by=PERSON,
                                           why=f"Status from radio (heard {_hms(s['at'])})")
         now = self.clock()
         with self.store.tx() as db:
@@ -872,5 +943,5 @@ class Talking:
                 db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE kind = ? AND unit_id = ? AND "
                            "ref = ? AND undone_at IS NULL", (now, operator, KIND, s["unit_id"], s["ref"]))
             else:
-                self.store._event(db, iid, "auto", f"{s['unit']} responding? dismissed", operator, at=now)
-        return {"ok": True, "step": sid, "incident_id": iid, "unit": s["unit"]}
+                self.store._event(db, iid, "auto", f"{s['unit']} {what}? dismissed", operator, at=now)
+        return {"ok": True, "step": sid, "incident_id": iid, "unit": s["unit"], "what": what}
