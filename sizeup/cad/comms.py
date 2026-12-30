@@ -689,7 +689,7 @@ class Comms:
         tiered: dict[str, str] = {}
         for k in range(0, len(ids), 500):
             chunk = list(ids[k:k + 500])
-            tiered.update((r["id"], r["tier"]) for r in self.store.q(
+            tiered.update((r["id"], r["tier"]) for r in self.store.look(
                 f"SELECT id, tier FROM radio_traffic WHERE id IN ({','.join('?' * len(chunk))}) AND system NOT IN "
                 "('', 'analog', 'airband', ?) AND talkgroup IS NOT NULL", (*chunk, sources.COUNTY)))
         if not tiered:
@@ -706,7 +706,7 @@ class Comms:
         for k in range(0, len(ids), 500):
             chunk = list(ids[k:k + 500])
             for tier, d in keep.items():
-                out.update(r["id"] for r in self.store.q(
+                out.update(r["id"] for r in self.store.look(
                     f"SELECT id FROM radio_traffic WHERE id IN ({','.join('?' * len(chunk))}) AND tier = ? AND start >= ?",
                     (*chunk, tier, now - d * 86400)))
         return out
@@ -1330,7 +1330,7 @@ class Comms:
         for cond, params, days in self._groups(tpol, apol):
             cutoff, after = now - days * 86400, float("-inf")
             while True:
-                looked = self.store.q(
+                looked = self.store.look(
                     f"SELECT rowid AS r, id, system, start FROM radio_traffic WHERE {cond} AND start < ? AND start >= ? "
                     f"AND id NOT IN (SELECT l.traffic_id FROM radio_links l WHERE {SURE_LINK}){not_fixed} "
                     f"AND NOT (start >= ? AND ({record})) ORDER BY start LIMIT ?",
@@ -1369,20 +1369,20 @@ class Comms:
         or hand-corrected (corrections_kept: the training set's audio), or a noted intel event's (NOTED)."""
         out: set[str] = set()
         fixed = self.corrections_kept()
-        noted = self.noted_kept()
+        # read once, not per 500 ids: with thousands of notes that was most of a pass (7 of 10 s measured)
+        noted = {r["value"] for r in self.store.look(NOTED)} if self.noted_kept() else set()
         for k in range(0, len(ids), 500):
             chunk = list(ids[k:k + 500])
             marks = ",".join("?" * len(chunk))
             sql = (f"SELECT l.traffic_id AS id FROM radio_links l WHERE l.traffic_id IN ({marks}) AND {SURE_LINK} "
                    f"UNION SELECT id FROM radio_traffic WHERE id IN ({marks}) AND (emergency = 1 OR kept != '')")
-            out.update(r["id"] for r in self.store.q(sql, chunk * 2))
+            out.update(r["id"] for r in self.store.look(sql, chunk * 2))
             if fixed:
-                out.update(r["id"] for r in self.store.q(
+                out.update(r["id"] for r in self.store.look(
                     f"SELECT traffic_id AS id FROM stt_corrections WHERE traffic_id IN ({marks})", chunk))
-            if noted:
-                out.update(r["value"] for r in self.store.q(f"SELECT value FROM ({NOTED}) WHERE value IN ({marks})", chunk))
+            out.update(noted.intersection(chunk))
             try:
-                out.update(r["id"] for r in self.store.q(f"SELECT traffic_id AS id FROM alarms WHERE traffic_id IN ({marks})", chunk))
+                out.update(r["id"] for r in self.store.look(f"SELECT traffic_id AS id FROM alarms WHERE traffic_id IN ({marks})", chunk))
             except Exception:  # (a CAD without the alarms table yet)
                 pass
         return out

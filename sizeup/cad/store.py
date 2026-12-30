@@ -611,6 +611,7 @@ class Store:
         self.clock_keeps = None      # (iid) -> this one's Until closes nothing: the county's words on a PCFD call (notices)
         self.db.close_lock = self.lock       # any close of it (shutdown(), a test's db.close()) waits for the lock (#740)
         self._closed = False
+        self._look, self._look_shut, self._look_lock = None, False, threading.Lock()       # look()'s own connection
         # state_rev: what the console's state is built from (Cad.state): it moves with rev (and with every `rev += 1`
         # anywhere), except for a transaction that said its write is no part of that state (quiet_for_state(): a
         # transmission on no incident and not in the 60 Control feed), so such a write rebuilds nothing
@@ -1138,6 +1139,10 @@ class Store:
     def shutdown(self) -> None:
         """The connection closed, under the lock (no write is cut off halfway). Again: nothing. (Not close(): that one
         closes an incident.)"""
+        with self._look_lock:                          # first: the writer's close stays the last one (its checkpoint)
+            look, self._look, self._look_shut = self._look, None, True
+            if look is not None:
+                look.close()
         with self.lock:
             if not self._closed:
                 self._closed = True
@@ -1170,6 +1175,22 @@ class Store:
     def q(self, sql: str, args=()) -> list[dict]:
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, args)]
+
+    def look(self, sql: str, args=()) -> list[dict]:
+        """q() for the background's long reads (the audio retention's): what is committed, on a read-only connection of
+        its own, so no page waits for them on the store's lock. Never inside a tx() that has to see its own writes."""
+        if self.path == ":memory:":
+            return self.q(sql, args)
+        with self._look_lock:
+            if self._look is None:
+                if self._look_shut:
+                    raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+                db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+                db.row_factory = sqlite3.Row
+                db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
+                db.execute("PRAGMA query_only = 1")
+                self._look = db
+            return [dict(r) for r in self._look.execute(sql, args)]
 
     def one(self, sql: str, args=()) -> dict | None:
         rows = self.q(sql, args)

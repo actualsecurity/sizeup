@@ -1620,7 +1620,7 @@ class HubApp(SecondReading, App):
         for p in list(self.pages):                     # pages from before #64: rows in Radio too
             self._page_to_cad(p, replace=False)
         app_mod._mark("hub pages")
-        self._clean_hub()
+        self._clean_hub(audio=False)                   # (the audio's retention: the janitor's first pass, 10 min on)
         app_mod._mark("hub clean")
         # where the hub's CPU goes (#425, sizeup/perf.py): by thread, always on; a profile on demand; a log line an hour
         from sizeup.perf import Perf
@@ -4685,13 +4685,16 @@ class HubApp(SecondReading, App):
                 return sourcekeys.service(str(r.get("group") or ""), key=st.source)
         return sourcekeys.service(key=st.source)
 
-    def _clean_hub(self, background: bool = False, now: float | None = None) -> None:
+    def _clean_hub(self, background: bool = False, now: float | None = None, audio: bool = True) -> None:
+        """The hub's own history kept to its limit, and the audio retention. audio=False at the start: it took 3-4 s of
+        every takeover with nobody served meanwhile, and nothing waits for it."""
         now = time.time() if now is None else now
         self.store.prune(now - self.keep_s)
         with self._lock:
             while self.pages and self.pages[-1].end < now - self.keep_s:
                 self.pages.pop()
-        self._audio_retention(now, background)
+        if audio:
+            self._audio_retention(now, background)
         self.sync()
 
     def offpeak(self, now: float) -> bool:
@@ -4981,10 +4984,13 @@ class HubApp(SecondReading, App):
 
     def _hub_janitor(self) -> None:
         while not self._stopping.wait(600):
+            t0 = time.monotonic()
             try:
                 self._clean_hub(background=True)
             except Exception as e:  # cleanup must never take the display down
                 self.hub.log(f"hub: cleanup error: {type(e).__name__}: {e}")
+            if (took := time.monotonic() - t0) >= 1:
+                self.hub.log(f"hub: cleanup took {took:.1f} s")
             try:                                  # the app's ended sign-ins (#558), where the sign-in is built
                 if prune := getattr(self, "mobile_prune", None):
                     prune()

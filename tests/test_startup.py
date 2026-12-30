@@ -205,6 +205,54 @@ def test_records_are_clips_on_an_event_an_alarm_or_an_emergency(tmp_path):
     assert c.comms.kept_for_events(["on-event", "loose", "emerg", "unknown"]) == {"on-event", "emerg"}
 
 
+def test_the_audio_retention_never_waits_for_the_stores_lock_nor_holds_it(tmp_path):
+    """Its look-ups went one by one through the CAD's only connection: every page and phone waited 1-6 s, 10 min after each start."""
+    import threading
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    for tid in ("loose", "emerg"):
+        c.record_traffic(tx(tid, clock.t))
+    with c.store.tx() as db:
+        db.execute("UPDATE radio_traffic SET emergency = 1 WHERE id = 'emerg'")
+    got = []
+    t = threading.Thread(target=lambda: got.append((c.comms.kept_for_events(["loose", "emerg"]),
+                                                    c.comms.context_clips(["loose", "emerg"], {"text": 30.0}))), daemon=True)
+    c.comms.corrections_kept = c.comms.noted_kept = lambda: False        # (these two: a glance at the settings, under the lock)
+    with c.store.lock:                                                    # a page being built
+        t.start()
+        t.join(10)
+        assert got == [({"emerg"}, {})]
+
+
+def test_look_sees_what_is_committed_never_writes_and_closes_with_the_store(tmp_path):
+    import sqlite3
+    c = cad(tmp_path, Clock())
+    c.store.meta_put("k", "one")
+    ask = "SELECT value FROM meta WHERE key = 'k'"
+    assert c.store.look(ask) == [{"value": "one"}]
+    c.store.meta_put("k", "two")
+    assert c.store.look(ask) == [{"value": "two"}]
+    with pytest.raises(sqlite3.OperationalError):
+        c.store.look("DELETE FROM meta")
+    c.store.shutdown()
+    with pytest.raises(sqlite3.ProgrammingError):
+        c.store.look(ask)
+
+
+def test_a_hub_start_leaves_the_audio_retention_to_the_janitor(tmp_path, monkeypatch):
+    from sizeup.cloud.hub import HubApp
+    monkeypatch.setattr(gis_mod.Gis, "_run", lambda self: None)
+    passes = []
+    monkeypatch.setattr(HubApp, "_audio_retention", lambda self, now, background=False: passes.append(background) or 0)
+    app = make_app(hub_cfg(tmp_path, gis_layers=()))
+    try:
+        assert passes == []                                # 3-4 s of every takeover, before anyone was served
+        app._clean_hub(background=True)
+        assert passes == [True]
+    finally:
+        app.stop()
+
+
 def test_the_hub_prunes_off_peak_in_batches_and_vacuums_only_then(tmp_path, monkeypatch):
     monkeypatch.setattr(gis_mod.Gis, "_run", lambda self: None)
     app = make_app(hub_cfg(tmp_path, gis_layers=(), audio_prune_batch=5))
