@@ -133,10 +133,10 @@ const Responding = (() => {
     }
   }
   function offButton(d) {
-    const b = el("button", "sm duty-off", "Take off duty");
+    const b = el("button", "sm duty-off", "Off");
     b.type = "button";
     b.dataset.person = endId(d);
-    b.title = "They stay off until they leave the firehouse and come back, or go on duty themselves.";
+    b.title = "Take off duty. They stay off until they leave the firehouse and come back, or go on duty themselves.";
     b.setAttribute("aria-label", `Take ${Who.parts(d).name} off duty`);
     b.addEventListener("click", () => takeOff(d, b));
     return b;

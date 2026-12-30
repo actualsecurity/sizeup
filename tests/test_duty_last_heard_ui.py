@@ -143,8 +143,8 @@ def test_take_off_duty_asks_sends_once_and_says_an_error(browser, site):  # noqa
     button = pg.locator("#duty-list .duty-off")
     button.wait_for()
     assert button.count() == 1 and duty_row(pg, "Val").locator(".duty-off").count() == 0
-    assert button.inner_text() == "Take off duty"
-    assert button.get_attribute("title") == ("They stay off until they leave the firehouse and come back, "
+    assert button.inner_text() == "Off"
+    assert button.get_attribute("title") == ("Take off duty. They stay off until they leave the firehouse and come back, "
                                              "or go on duty themselves.")
     button.click()
     box = pg.locator(".dialog[role=alertdialog]")
