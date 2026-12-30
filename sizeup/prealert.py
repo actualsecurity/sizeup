@@ -91,6 +91,8 @@ MATCH_BEFORE_S = 120           # an event made this long before the ring still m
 PAIR_CLOCK_S = 3               # the two paths' copies of a ring name ring times this close
 PAIR_NO_CLOCK_S = 120          # ... and, when one names none, rang this close
 PAIR_MAX_S = 600               # never paired further apart, whatever a device's clock says
+ARM_GRACE_S = 60.0          # a device up less than this may not be armed yet (it needs 3 s of quiet line): the
+                            # firmware's own "Ring detector NOT armed" comes at 60 s
 HUB_STALE_S = 15 * 60          # the hub path in use (a heartbeat every 5 min): silent this long warns
 HUB_SEEN = 64                  # this many event ids kept (not rings: theirs are in prealert_copies)
 # the zone abbreviations a crew message may name (the station's own) -> hours from UTC
@@ -426,6 +428,11 @@ def parse_status(msg: dict) -> dict:
     return out
 
 
+def _detector_like(f: dict) -> bool:
+    """A status message about the detector not being able to see a ring (stuck, not armed)."""
+    return f.get("code") in DETECTOR_CODES or any(fault.search(f.get("title") or "") for fault, _ in RECOVERIES)
+
+
 def named_time(text: str) -> float | None:
     """The ring time a crew message names ("... at 2026-06-26 14:03:21 EDT."), in the zone it names (so the repeated
     hour of a clock change is two different times); None: none, or a zone not in ZONES."""
@@ -703,6 +710,7 @@ class PreAlerts:
             if not dup:
                 if ev["status"] and at >= heard.get("status_at", 0):
                     heard.update(status=ev["status"], status_at=at)
+                self._hub_ntfy(h, ev["status"].get("ntfy"), at)
                 if not ring:
                     self._hub_health(h, ev, cid, at)
                     h["seen"] = [*seen, cid][-HUB_SEEN:]
@@ -711,6 +719,17 @@ class PreAlerts:
         if not dup:
             self.on_change()
         return dup, pid
+
+    @staticmethod
+    def _hub_ntfy(h: dict, ntfy: str | None, at: float) -> None:
+        """Whether ntfy takes the device's crew page, as any event's status says: "refused" holds until one says "ok"
+        (the firmware's ntfy_refused fault only comes once ntfy accepts again, so this is the only live sign)."""
+        was = h.get("ntfy_refused")
+        if ntfy == "refused" and at >= h.get("ntfy_ok", 0):
+            h["ntfy_refused"] = {"since": was["since"] if was else at, "at": max(at, was["at"] if was else at)}
+        elif ntfy == "ok" and at >= (was or {}).get("at", 0):
+            h.pop("ntfy_refused", None)
+            h["ntfy_ok"] = max(at, h.get("ntfy_ok", 0))
 
     def _hub_health(self, h: dict, ev: dict, cid: str, at: float) -> None:
         """What a heartbeat, boot, fault, recovery or note says, into the health (h). An older one than what is there
@@ -739,6 +758,8 @@ class PreAlerts:
         w, det = h.get("warning"), h.get("detector")
         # the detector (#608): a heartbeat says whether it is armed and its line is free
         bad = "line_stuck" if st.get("line") == "stuck" else "not_armed" if st.get("armed") is False else ""
+        if bad == "not_armed" and st.get("up_s", ARM_GRACE_S) < ARM_GRACE_S:
+            bad = ""            # just started: not armed yet is not a fault yet (the next heartbeat says)
         raised = ""
         if kind == "heartbeat":
             if bad:
@@ -753,7 +774,7 @@ class PreAlerts:
             same = det is not None and det["code"] == raised
             h["detector"] = {"kind": "other", "code": raised, "at": at, "since": det["since"] if same else at, "id": cid,
                              "title": CODE_WORDS[raised], "message": ev["text"]}
-        if kind == "fault" and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}") and at >= (w or {}).get("at", 0):
+        if kind == "fault" and code not in DETECTOR_CODES and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}") and at >= (w or {}).get("at", 0):
             h["warning"] = s
         elif kind == "recovered":
             if w and at > w["at"] and ((code not in ("", "other") and w.get("code") == code)
@@ -765,7 +786,7 @@ class PreAlerts:
     def hub_forget(self) -> None:
         """The key revoked: what the device said on the hub path stops counting, the health is ntfy's alone again."""
         with self._lock:
-            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen")}
+            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen", "ntfy_refused", "ntfy_ok")}
             if h != self.health:
                 self._save_health(h)
         self.on_change()
@@ -789,6 +810,8 @@ class PreAlerts:
                # one "last heard", whichever path brought it (the daily ntfy heartbeat counts too)
                "heard_at": self._last_alive(heard)["at"] if heard else None,
                **{k: st[k] for k in ("armed", "line", "version", "rssi", "ntfy") if k in st}}
+        if heard and self.health.get("ntfy_refused"):
+            out["ntfy"] = "refused"
         if ring:
             out["ring"] = {"at": ring["at"], "first": ring["first"], "test": bool(ring["test"]),
                            "hub_at": ring["hub_at"], "ntfy_at": ring["ntfy_at"]}
@@ -797,22 +820,40 @@ class PreAlerts:
             out.update(state=t["state"], word=t["word"])
         return out
 
-    def health_alert(self, now: float | None = None) -> dict | None:
-        """For station health (sizeup/cloud/health.py, pushed to our own status topic), while the hub path is in use:
-        the device has gone silent on both paths, or says something is wrong."""
+    def health_alert(self, now: float | None = None, on: frozenset = frozenset()) -> dict | None:
+        """For station health (sizeup/cloud/health.py, pushed to our own status topic): {key: alert} while the hub path
+        is in use ({}: all well; None: not in use). A key each, so one already open or just cleared never hides another:
+        tapout:detector and tapout:ntfy (the crew is NOT paged: critical), tapout:silent and tapout:fault (warnings).
+        on: the keys open now: "silent" stays on across a hub restart, which alone would start its 15 min again."""
         now = self.clock() if now is None else now
         heard = self.hub_heard()
         if heard is None:
             return None
+        out = {}
         last = self._last_alive(heard)["at"]      # (it falls back to ntfy when the hub doesn't take a message)
-        if now - max(last, self.started) > HUB_STALE_S:
-            return {"severity": "warning", "title": "Tapout silent",
-                    "text": f"nothing from the ring detector since {_hms(last)}", "since": last}
-        if f := self.fault(now):
-            return {"severity": "warning", "title": f"Tapout: {_short(f['title']) or 'warning'}",
-                    "text": _short(f.get("message") or "", 300) or "the ring detector reports a fault",
-                    "since": f.get("since", f["at"])}
-        return None
+        since = last if "tapout:silent" in on else max(last, self.started)
+        if now - since > HUB_STALE_S:
+            out["tapout:silent"] = {"severity": "warning", "title": "Tapout silent",
+                                    "text": f"nothing from the ring detector since {_hms(last)}", "since": last}
+        reported = self._reported(now)
+        detector = self.health.get("detector")
+        if reported and _detector_like(reported):     # (the hub didn't take it: it came by ntfy)
+            detector, reported = detector or reported, None
+        for key, severity, f in (("tapout:detector", "critical", detector),
+                                 ("tapout:ntfy", "critical", self._refused()),
+                                 ("tapout:fault", "warning", reported)):
+            if f:
+                title = _short(f["title"]) or "warning"
+                out[key] = {"severity": severity, "title": title if title.startswith("Tapout ") else f"Tapout: {title}",
+                            "text": _short(f.get("message") or "", 300) or "the ring detector reports a fault",
+                            "since": f.get("since", f["at"])}
+        return out
+
+    def _refused(self) -> dict | None:
+        """ntfy refusing the crew page, as a fault."""
+        r = self.health.get("ntfy_refused")
+        return r and {"kind": "other", "code": "ntfy_refused", "at": r["at"], "since": r["since"],
+                      "title": "ntfy is refusing the crew page", "message": "The crew is NOT being paged by ntfy."}
 
     def device_row(self) -> dict:
         """Settings > Platform > Health's row for the device itself."""
@@ -975,12 +1016,20 @@ class PreAlerts:
         STUCK active", "Ring detector NOT armed", ...; not NOT_A_FAULT) or an unexpected restart, when nothing ended it:
         a later heartbeat or restart, or its recovery ("Detector line recovered", RECOVERIES). A normal-priority message
         (an OTA step) says nothing about it. One older than the stale window is over too (the heartbeat would have
-        ended it): never a warning for ever."""
+        ended it): never a warning for ever. With the hub path in use, what means the crew won't be paged comes first,
+        and only the device's status ends it."""
         now = self.clock() if now is None else now
+        if self.hub_heard() is not None:
+            if det := self.health.get("detector"):
+                return det          # only the device's own "armed, line free" ends it (#608)
+            if refused := self._refused():
+                return refused
+        return self._reported(now)
+
+    def _reported(self, now: float) -> dict | None:
+        """The warning or unexpected restart in effect."""
         h = self.health
         hb, boot, w, rec = h.get("heartbeat"), h.get("boot"), h.get("warning"), h.get("recovered")
-        if (det := h.get("detector")) and self.hub_heard() is not None:
-            return det          # only the device's own "armed, line free" ends it (#608)
         ends = [x["at"] for x in (hb, boot) if x]
         if w and rec and rec.get("of") == w.get("id"):
             ends.append(rec["at"])

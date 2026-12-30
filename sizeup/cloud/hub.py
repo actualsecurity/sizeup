@@ -1536,7 +1536,7 @@ class HubApp(SecondReading, App):
         self.cad.sources.paging_ok = self.hub.connected
         self.cad.sources.trigger = self._sources_poll_now      # a pre-alert here: the station's adapters poll now
         self.health.sources = self.cad.sources.panel
-        self.health.tapout = lambda: self.prealert.health_alert() if self.prealert is not None else None
+        self.health.tapout = lambda **kw: self.prealert.health_alert(**kw) if self.prealert is not None else None
         # the intel engine's counters, a line per pack: in scope / considered (sizeup/intel/counters.py); first, a warning
         # row when intel pushes go nowhere (no intel topic of its own, or one refused: notify.Pushes.intel_health); then
         # the Listen links' self-test and cleanup (sizeup/intel/listen.py health()); and last, the local model behind the

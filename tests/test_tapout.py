@@ -304,6 +304,10 @@ def test_the_csv_and_the_ids(rig):
 # -- health ----------------------------------------------------------------------------------------------------------
 
 
+def titles(rig):
+    return [a["title"] for a in (rig.pa.health_alert() or {}).values()]
+
+
 def beat(rig, eid, ago=0.0, type="heartbeat", **kw):
     status = {"armed": True, "line": "idle", "version": "9.9.9", "rssi": -60, "seq": 4}
     status.update(kw.pop("status", {}))
@@ -312,16 +316,17 @@ def beat(rig, eid, ago=0.0, type="heartbeat", **kw):
 
 def test_silence_warns_after_15_minutes_counted_from_this_start(rig):
     beat(rig, "a-1")
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    assert rig.pa.tapout()["state"] == "ok" and not rig.pa.health_alert()
     rig.clock.t += HUB_STALE_S + 30
     assert rig.pa.tapout()["word"].startswith("no heartbeat for")
-    assert rig.pa.health_alert()["title"] == "Tapout silent"
-    rig.start()                                     # a deploy: not raised by it
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    assert titles(rig) == ["Tapout silent"]
+    rig.start()                                     # a deploy: not raised by it, and one open stays open
+    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() == {}
+    assert list(rig.pa.health_alert(on=frozenset({"tapout:silent"}))) == ["tapout:silent"]
     rig.clock.t += HUB_STALE_S + 30
-    assert rig.pa.health_alert()["title"] == "Tapout silent"
+    assert titles(rig) == ["Tapout silent"]
     beat(rig, "a-2")
-    assert rig.pa.health_alert() is None
+    assert rig.pa.health_alert(on=frozenset({"tapout:silent"})) == {}
 
 
 def test_status_messages_that_fall_back_to_ntfy_keep_it_heard(rig):
@@ -329,7 +334,7 @@ def test_status_messages_that_fall_back_to_ntfy_keep_it_heard(rig):
     rig.clock.t += HUB_STALE_S - 60
     rig.pa.status({"id": "s1", "time": rig.clock(), "title": "Tapout heartbeat", "message": "seq 2"})
     rig.clock.t += 120
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    assert rig.pa.tapout()["state"] == "ok" and not rig.pa.health_alert()
 
 
 def test_with_no_key_the_health_is_as_it_was(rig):
@@ -338,20 +343,20 @@ def test_with_no_key_the_health_is_as_it_was(rig):
     beat(rig, "a-1")
     rig.clock.t += HUB_STALE_S + 30
     rig.pa.hub_key = lambda: None
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    assert rig.pa.tapout()["state"] == "ok" and not rig.pa.health_alert()
     assert rig.pa.device_row()["why"] == "not set up" and rig.pa.device_view()["in_use"] is False
 
 
 def test_a_key_the_device_never_used_changes_nothing(rig):
     rig.pa.status({"id": "s1", "time": rig.clock() - 3600, "title": "Tapout heartbeat", "message": "seq 1"})
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    assert rig.pa.tapout()["state"] == "ok" and not rig.pa.health_alert()
     assert rig.pa.device_row()["state"] == "starting"
 
 
 def test_only_armed_with_a_free_line_ends_a_detector_fault(rig):
     beat(rig, "a-1", status={"armed": False})
     assert rig.pa.tapout()["fault"] and "not armed" in rig.pa.tapout()["word"]
-    assert rig.pa.health_alert()["title"] == "Tapout: Ring detector not armed"
+    assert titles(rig) == ["Tapout: Ring detector not armed"]
     rig.clock.t += 300
     rig.pa.hub_event(DEVICE, event(eid="a-2", type="heartbeat"))                  # says nothing about it
     rig.pa.status({"id": "s1", "time": rig.clock(), "title": "Tapout heartbeat", "message": "seq 1"})   # nor ntfy's
@@ -609,10 +614,10 @@ def test_a_detector_fault_reaches_station_health(hub):
     token = hub.app.cad.tapout.add("tapout-hq")
     assert http(url(hub), "POST", body("a-1", "heartbeat", status={"armed": False}), token)[0] == 200
     hub.app.health.tick()
-    assert hub.app.health.active["tapout"]["title"] == "Tapout: Ring detector not armed"
+    assert hub.app.health.active["tapout:detector"]["title"] == "Tapout: Ring detector not armed"
     assert http(url(hub), "POST", body("a-2", "heartbeat", ago_s=0, status={"armed": True, "line": "idle"}), token)[0] == 200
     hub.app.health.tick()
-    assert "tapout" not in hub.app.health.active
+    assert "tapout:detector" not in hub.app.health.active
 
 
 # -- the admin's -----------------------------------------------------------------------------------------------------
@@ -663,14 +668,14 @@ def test_the_hub_takes_every_event_the_firmware_builds(rig):
     rig.start()
     send(boot)
     send(beat1)
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+    assert rig.pa.tapout()["state"] == "ok" and not rig.pa.health_alert()
     send(report)
     assert rig.pa.tapout()["word"].startswith("restarted unexpectedly")
     send(crash)
-    assert rig.pa.health_alert() is not None
+    assert rig.pa.health_alert()
     rig.clock.t += 300
     send(beat2)                                                     # ends both, as today
-    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None and rig.pa.fault() is None
+    assert rig.pa.tapout()["state"] == "ok" and not rig.pa.health_alert() and rig.pa.fault() is None
     rig.clock.t = RANG + 2
     send(ring)
     send(test_ring)
@@ -720,7 +725,7 @@ def test_an_ntfy_heartbeat_does_not_bring_back_the_long_window_or_a_second_last_
     rig.pa.status({"id": "s1", "time": rig.clock(), "title": "Tapout heartbeat", "message": "seq 1"})
     assert rig.pa.device_view()["heard_at"] == rig.clock() and rig.pa.tapout()["at"] == rig.clock()
     rig.clock.t += HUB_STALE_S + 30
-    assert rig.pa.health_alert()["title"] == "Tapout silent" and rig.pa.tapout()["state"] == "warn"
+    assert titles(rig) == ["Tapout silent"] and rig.pa.tapout()["state"] == "warn"
 
 
 def test_a_device_whose_clock_stands_still_never_hides_a_later_call(rig):

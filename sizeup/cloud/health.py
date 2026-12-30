@@ -77,6 +77,8 @@ notice when it clears:
                   MIN_LITESTREAM, SIZEUP_LITESTREAM_WARNING): an image with the old pin
     replication_checks  the hub runs with SIZEUP_HANDOFF_SKIP_REPLICATION_CHECKS=1 (docs/cloud.md: an       warning
                   operator's override for a false positive, to be removed)
+    tapout:<what> the ring detector posting to the hub (sizeup/prealert.py health_alert): detector (stuck or   critical
+                  not armed) and ntfy (the crew page refused) are critical; silent and fault are warnings
 
 While the station is silent (or before it first reports) the other conditions keep the state they had:
 nothing starts or clears on old data.
@@ -258,13 +260,13 @@ SETTLE_S = 15 * 60.0        # #340: "Recovered" only once an alert has stayed cl
 SETTLE_FLAPPING_S = 30 * 60.0   # ... this long for one flapping:
 FLAP_N = 3                  # back this many times ...
 FLAP_WINDOW_S = 3600.0      # ... within this long
-HUB_OWN = ("silent", "id_mismatch", "transcribe", "aws_budget80", "aws_budget", "mobile_config", "tapout")   # decided on the hub's own data, the station silent or not
+HUB_OWN = ("silent", "id_mismatch", "transcribe", "aws_budget80", "aws_budget", "mobile_config")   # decided on the hub's own data, the station silent or not
 REPLICA_STALE = 3.0         # the Replicas row says "stale" when the last check is this many leader intervals old
 
 
 def hub_own(key: str) -> bool:
     """Decided on the hub's own data (the replicas too: "replica:cad"), the station silent or not."""
-    return key in HUB_OWN or str(key).startswith("replica:")
+    return key in HUB_OWN or str(key).startswith(("replica:", "tapout:"))
 MUTE_SECTION = "alert_mutes"    # the CAD settings section of the mutes (sizeup/cad/settings.py _mutes_op)
 # The alert kinds an admin may mute (#340): the part of an alert's key before ":" (aws_budget80 is aws_budget's).
 MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "stt_backlog": "Speech-to-text behind",
@@ -280,9 +282,9 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "transcribe": "Amazon Transcribe failing", "aws_budget": "Amazon Transcribe monthly limit",
               "hub_errors": "Hub errors", "litestream": "Litestream too old",
               "replication_checks": "Takeover checks skipped",
-              "metrics_shift": "Signal shift warnings",
-              "tapout": "Tapout ring detector"}   # #606: Health hints only, never pushed; muted: not shown
-MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off")   # critical ones: muted for a time
+              "tapout": "Tapout ring detector",
+              "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
+MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off", "tapout")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
 # the mute list's hover (Settings > Platform > Alerts > Pushes > Mute alerts)
 MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting its causes (SDR gone, trunk-recorder down, "
@@ -292,6 +294,8 @@ MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting it
               "p25down": "Another P25 system (MRRS) down 5 min: urgent push. Fire/EMS 15 and paging stay on \"Dispatch "
                          "coverage\": muting one never mutes the other",
               "silent": "Also mutes the station's dispatch-lost push (\"station silent\")",
+              "tapout": "All of the ring detector's alerts: silent, detector stuck or not armed, ntfy refusing the "
+                        "crew page, faults",
               "off": "Fire/EMS 15 or paging switched Off: one push (urgent when auto set it Off)"}
 COVER_KINDS = ("cover", "p25down")   # dispatch coverage's alerts: our dispatch (cover:<job>), another P25 system
                                      # (p25down:<label>): counted, pushed, reminded and cleared alike; muted apart
@@ -1365,8 +1369,8 @@ class StationHealth:
                                                                                   if bud.get("reserve_text") else ""),
                                      "since": float(bud.get("limit_since") or now)}
         out.update(self._replica_alerts())                       # the hub's own too
-        if self.tapout is not None and (tp := self.tapout()):    # ... and Tapout's own posts (sizeup/prealert.py)
-            out["tapout"] = tp
+        if self.tapout is not None:                              # ... and Tapout's own posts (sizeup/prealert.py)
+            out.update(self.tapout(on=frozenset(self.active)) or {})
         lw = os.environ.get("SIZEUP_LITESTREAM_WARNING", "").strip()   # the hub's supervisor (sizeup/handoff.py)
         if lw:
             out["litestream"] = {"severity": "warning", "title": "Litestream too old", "text": lw[:300],
@@ -2176,6 +2180,17 @@ class StationHealth:
         and it left the config: Use it, a group saved without it), not because it came back: said as such, pushed when
         the alert was, and never "Recovered"."""
         kind, _, serial = key.partition(":")
+        if kind == "tapout":                             # gone because its key is, not because the fault is
+            if self.tapout is not None and self.tapout() is not None:
+                return False
+            a["removed"] = True
+            self.log(f"health: {a['title']}: the Tapout key is revoked: not a recovery")
+            n = self.notifier
+            if a.get("pushed") and n is not None and n.enabled:
+                n.send(f"No longer watched: {a['title']}", f"Tapout key revoked. {a['title']} since "
+                       f"{_hhmm(a['since'])} was not seen to end.", priority=3, tags=("information_source", "sizeup"),
+                       who=a.get("who"))
+            return True
         if kind != "sdr" or not m.get("shared") or not m.get("dongles") or not m.get("reported"):
             return False
         if any(d["serial"] == serial for d in m["dongles"]) or any(str(x.get("serial")) == serial for x in m.get("usb") or []):

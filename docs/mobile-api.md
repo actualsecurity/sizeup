@@ -743,13 +743,22 @@ An `id` (or ntfy message id) seen before does nothing, also after a restart. A r
 recorded and alerts nobody. Both arrival times are kept (table `prealert_copies`); Settings shows which came first. A
 press of the incoming-page button (4.1) joins the ring whichever copy makes it.
 
-**Health.** A heartbeat every 5 minutes. The hub path is **in use** once the active key has posted; then 15 minutes of
-silence (counted from no earlier than the hub's start) warns, on Health and as a push to our own status topic (alert
-kind `tapout`, which can be muted). A heartbeat ends a detector fault only when it says `armed: true` and the line isn't
-stuck, and raises one when it says otherwise (#608). The device's restart report (a `fault`, `restart_unexpected`)
-counts as ntfy's "Tapout restarted UNEXPECTEDLY" does: the next heartbeat ends it, and so for its crash report. A status
-message that still comes by ntfy counts as heard and changes neither the window nor which "last heard" is shown. Revoking the key returns the health to what the ntfy status topic
-says.
+**Health.** A heartbeat every 5 minutes. The hub path is **in use** once the active key has posted. Then each of these
+is its own Health alert, several at once if they hold, pushed to our own status topic (one alert kind, `tapout`, muted
+for a time only):
+
+| alert | severity | holds while |
+|---|---|---|
+| `tapout:detector` | critical | the detector can't see a ring: the line is stuck, or not armed. A heartbeat ends it only when it says `armed: true` and the line isn't stuck (#608) |
+| `tapout:ntfy` | critical | ntfy refuses the crew page: from any event whose `status.ntfy` is `refused` until one says `ok` |
+| `tapout:silent` | warning | nothing heard by either path for 15 minutes, counted from no earlier than the hub's start; one already open stays open across a restart |
+| `tapout:fault` | warning | the newest other fault, or an unexpected restart: the next heartbeat ends it. The restart report (a `fault`, `restart_unexpected`) counts as ntfy's "Tapout restarted UNEXPECTEDLY" does, and so for its crash report |
+
+A heartbeat from a device up less than 60 s (`status.up_s`) that says "not armed" raises nothing: it arms after 3 s of
+quiet line, and its own "Ring detector NOT armed" fault comes at 60 s. A status message that still comes by ntfy counts
+as heard and changes neither the window nor which "last heard" is shown. Critical ones are reminded as other critical
+alerts are. Revoking the key ends all of them ("No longer watched", not "Recovered"), and the health is what the ntfy
+status topic says again.
 
 **On the device** (its own repository). The crew page is sent first; the hub post starts once that first attempt has
 ended and retries with the same `id` for 2 minutes. Status messages go to the hub, and to ntfy when the hub didn't take
