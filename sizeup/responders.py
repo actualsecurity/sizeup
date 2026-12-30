@@ -287,10 +287,14 @@ class CadCalls:
                            "ORDER BY a.id DESC LIMIT 1", (unit["id"], *cards))
         if a is None:
             return None
-        went = next(t for t in (a["enroute_at"], a["onscene_at"], a["assigned_at"]) if t is not None)
+        went = next((t for t in (a["enroute_at"], a["onscene_at"]) if t is not None), None)
+        if went is None:
+            return None          # put on it and never rolled: in quarters is where it has been all along
         quarters, cleared = self.store.quarters_status(), a["cleared_at"]
-        closes = [r["closed_at"] for r in self.store.q(f"SELECT closed_at FROM incidents WHERE id IN ({marks}) AND closed_at "
-                                                       "IS NOT NULL", cards)]
+        # (every close there was: a reopening takes closed_at off the call, not what the close released)
+        closes = [r["at"] for r in self.store.q(
+            f"SELECT closed_at AS at FROM incidents WHERE id IN ({marks}) AND closed_at IS NOT NULL UNION ALL SELECT at "
+            f"FROM events WHERE incident_id IN ({marks}) AND kind IN ('closed', 'dismissed')", (*cards, *cards))]
         back = None
         for r in self.store.q(
                 "SELECT new_status, at, incident_id, operator FROM unit_history h WHERE unit_id = ? AND at > ? AND NOT "

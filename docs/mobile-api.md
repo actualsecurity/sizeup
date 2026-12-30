@@ -3118,7 +3118,7 @@ that word, so that nobody standing in the firehouse drops off and comes on again
 - **Their rig** is the one their answer to that call names (picked, or written by the app), else the one their account
   is tied to. "Not coming", "Not in the rig", "to the scene" with no rig (their own car), a chief's car, or a rig that
   was never put on that call: the 30 minutes alone.
-- **Back** is the in-quarters status (by radio, a person or the county) dated after the rig went out on that call, or
+- **Back** is the in-quarters status (by radio, a person or the county) dated after the rig rolled to that call (en route or on scene; one only put on it was never out), or
   its chosen phone being at its station. "Available" or "in service" alone is not back, and neither is the status that
   comes with the call's close (#453), the full department rule's or the app's own.
 - **Corrected or undone:** a later status that puts the rig back on the call, or elsewhere without a new call, takes

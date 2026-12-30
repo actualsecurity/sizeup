@@ -259,3 +259,36 @@ def test_a_call_everybody_cleared_and_nobody_closed_holds_until_the_rig_is_back(
         returned = hub.clock()
     hub.wait(10)
     assert hub.mine()["until"] == (returned + 2 * MIN if back else left + 4 * H)
+
+
+def test_a_rig_that_was_put_on_the_call_and_never_rolled_is_not_back(hub):
+    """Set in quarters, by a person or at the close, it has not come back from anywhere: its person, still out, keeps
+    the thirty minutes."""
+    arrived(hub)
+    hub.wait(H)
+    iid = call(hub.cad, "E60")["id"]
+    hub.picks(iid, "E60")
+    left = hub.clock()
+    hub.at("", inside=False)
+    hub.wait(10 * MIN)
+    hub.status(hub.home)
+    hub.wait(10)
+    assert hub.mine()["on"] and hub.mine()["until"] == left + 4 * H
+    closed = hub.close(iid)
+    hub.wait(10)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_a_release_made_by_a_close_is_no_return_after_a_reopening_either(hub):
+    iid, left = gone(hub)
+    hub.close(iid)
+    hub.status(hub.home)                                        # (made with the close)
+    hub.wait(5 * MIN)
+    hub.cad.store.reopen(iid, "x")
+    hub.wait(10)
+    assert hub.mine()["on"] and hub.mine()["until"] == left + 4 * H
+    hub.status("AV")
+    hub.wait(MIN)
+    hub.status(hub.home)                                        # a real return, after the reopening
+    hub.wait(10)
+    assert hub.mine()["until"] == hub.clock() - 10 + 2 * MIN
