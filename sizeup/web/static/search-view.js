@@ -364,7 +364,9 @@ window.SearchView = (() => {
     tr.addEventListener("click", () => openIntel(e.id));
     tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === tr) openIntel(e.id); });
     const cat = el("td", "il-cat");
-    cat.append(el("span", "chip sv-ichip", "Intel"), " ", e.label || e.category);
+    cat.append(el("span", "chip sv-ichip", "Intel"), " ",
+      // (a phone's with a press on it: the one title, prealert.js)
+      e.page && window.PreAlert ? PreAlert.title({ source: e.category === "incoming_page" ? "Incoming page" : "", page: e.page }) : e.label || e.category);
     cat.title = `${e.pack_label} · ${e.category}`;
     const lv = el("span", `chip il-lv il-lv-${e.level}`, e.level);
     const town = e.precision === "town";       // no place heard: "<Town> (talker)" / "(handoff)" (sizeup/intel/model.py shown_place)

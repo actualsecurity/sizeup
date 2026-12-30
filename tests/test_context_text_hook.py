@@ -184,8 +184,8 @@ def test_the_consumers_own_guards_still_hold_for_a_context_row(c):
     c.comms.on_text = None                                   # the consumers run only when this test calls them
     c.record_traffic(ours("307-1-call_1-t0", t, "Engine 62 on location") | {"rig": "E62", "unit": "E62"})
     c.record_traffic(dict(tx("307-2-call_2-t0", t + 1, "Fire/EMS 15", unit="60 Ctrl OP 6", tg=307,
-                             text="Engine 64, 60 Control"), ours=True, service="fire", group="Fire"))
-    # said: E62 (on the call) on location; called: 60 Control opening a call to E64 (not on one)
+                             text="Port Chester, 60 Control"), ours=True, service="fire", group="Fire"))
+    # said: E62 (on the call) on location; called: 60 Control calling the department
     said, called = (c.store.one("SELECT * FROM radio_traffic WHERE id = ?", (x,))
                     for x in ("307-1-call_1-t0", "307-2-call_2-t0"))
     ctx_said, ctx_called = _copy_as_context(c, said["id"], "metro-g1"), _copy_as_context(c, called["id"], "metro-g2")
@@ -196,8 +196,10 @@ def test_the_consumers_own_guards_still_hold_for_a_context_row(c):
     assert c.store.q("SELECT * FROM status_hints") == []
     # the positive control: the same rows of ours
     assert [h["unit"] for h in c.hints.consider(said["id"])] == ["E62"]
-    assert c.sources.consider_radio(called["id"]) is not None
     assert inc["id"] in c.radiolog.matches(said)
+    with c.store.tx() as db:                                 # (a possible incoming only with no call of ours open, #1624)
+        db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (inc["id"],))
+    assert c.sources.consider_radio(called["id"]) is not None
     assert [r["traffic_id"] for r in c.store.q("SELECT traffic_id FROM status_hints")] == [said["id"]]
     assert [r["ref"] for r in c.store.q("SELECT ref FROM incoming")] == [called["id"]]
     assert c.store.q("SELECT * FROM radio_links WHERE traffic_id LIKE 'metro-%'") == []

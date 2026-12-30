@@ -140,7 +140,7 @@
   "sizeup/cad/api.py: /api/cad/places",
   "sizeup/cad/api.py: /api/cad/places/map",
   "sizeup/cad/api.py: /api/cad/prealert/(\\d{1,9})/dismiss",
-  "sizeup/cad/api.py: /api/cad/prealerts/(airport|intel)/(\\d{1,9})",
+  "sizeup/cad/api.py: /api/cad/prealerts/(airport|intel|phone|radio)/(\\d{1,9})",
   "sizeup/cad/api.py: /api/cad/premise",
   "sizeup/cad/api.py: /api/cad/premise(?:/(\\d{1,9})(?:/(ack))?)?",
   "sizeup/cad/api.py: /api/cad/preplan",
