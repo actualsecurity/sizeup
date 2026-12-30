@@ -162,6 +162,7 @@ in
       wantedBy = [ "timers.target" ];
       timerConfig = { OnBootSec = "5min"; OnUnitInactiveSec = "15min"; AccuracySec = "1min"; };
     };
+    system.switch.enable = lib.mkForce true;                   # how update.py changes systems (left out of test machines)
     nix.settings.allowed-users = [ "root" ];                   # nothing else here installs anything
     environment.etc."sizeup-build".text = cfg.build + "\n";
     environment.etc."sizeup-release".source = release;

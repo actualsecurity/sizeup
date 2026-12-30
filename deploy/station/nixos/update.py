@@ -399,8 +399,10 @@ class NixUpdater(base.Updater):
 
     def activate(self, name: str, leaving: str = "") -> None:
         system = self.store / name
-        if not (system / "bin/switch-to-configuration").exists():
+        if not system.is_dir():
             raise base.StepError(f"{name} isn't on this disk any more")
+        if not (system / "bin/switch-to-configuration").exists():
+            raise base.StepError(f"{name} has nothing to switch to it with")
         self.keep_only(name, leaving if self._bad else "")
         tool, restart = str(system / "bin/switch-to-configuration"), self.needs_restart(name)
         # (4: some service didn't start, any service. Whether sizeup did is asked next, in healthy())
