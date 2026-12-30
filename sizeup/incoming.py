@@ -8,7 +8,7 @@ pre-alert is as it was. No thread and no feed of its own. Writes go through the 
 
     prealerts            the pre-alert, as for a ring; one made by a press has ntfy_id "button:<person>:<key>"
     incoming_pages       the press on a pre-alert (who, when, cancelled, what the sender says it is), the ring's time, the
-                         newest source's time
+                         newest source's time, when the first press joined the open ring
     incoming_page_keys   what each press's key got, so a retry can never alert twice
 
 The phones are not told here: the push service reads the pre-alerts (words() says what the button changes) and may set
@@ -16,7 +16,7 @@ The phones are not told here: the push service reads the pre-alerts (words() say
 from __future__ import annotations
 
 import sqlite3
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from sizeup.cad import profiles
 from sizeup.cad.store import CadError
@@ -33,7 +33,7 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS incoming_pages (prealert_id INTEGER PRIMARY KEY, ring_at REAL, paged_at REAL NOT NULL, "
     "person_id INTEGER NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, callsign TEXT NOT NULL DEFAULT '', "
     "cancelled_at REAL, last_at REAL NOT NULL, another_call INTEGER NOT NULL DEFAULT 0, "
-    "type TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')",
+    "type TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', joined_at REAL)",
     "CREATE TABLE IF NOT EXISTS incoming_page_keys (person_id INTEGER NOT NULL, key TEXT NOT NULL, prealert_id INTEGER, "
     "result TEXT NOT NULL, accepted_at REAL, at REAL NOT NULL, cancel TEXT, PRIMARY KEY (person_id, key))",
 )
@@ -45,10 +45,20 @@ class IncomingError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
-def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> tuple[str, float] | None:
-    """For whoever tells the phones about pre-alert `pid`: (the notification's body, when its newest source was) when
-    the button is on it; None: the phone alone, as before. type_name (code -> name) puts the call's type first when the
-    sender gave one. Never their note: a notification is read on a locked phone. Reads only."""
+class Words(NamedTuple):
+    """A notification's words for a pre-alert with the button on it, and when its newest source was."""
+    title: str                  # while the pre-alert stands
+    body: str                   # while it stands: the call's type is in the title, so not said twice
+    ended: str                  # once it has ended (its title says how): the type leads the body
+    newest: float
+    joined: float               # when the first press joined the open ring: the phones hear it once more. 0: none did
+
+
+def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> Words | None:
+    """For whoever tells the phones about pre-alert `pid`: what the button makes of its notification; None: the phone
+    alone, as before (also when the press was withdrawn: the words are the phone's again). type_name (code -> name)
+    names the call's type when the sender gave one. Never their name or note: a notification is read on a locked phone.
+    Reads only."""
     try:
         r = store.one("SELECT * FROM incoming_pages WHERE prealert_id = ?", (pid,))
     except sqlite3.OperationalError:              # the feature has never been on here
@@ -56,10 +66,12 @@ def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> tup
     if r is None:
         return None
     if r["ring_at"] is not None and r["cancelled_at"]:             # (withdrawn, and what its sender said with it)
-        return "Station phone ringing", r["last_at"]
+        phone = "Station phone ringing"
+        return Words("Possible call", phone, phone, r["last_at"], r.get("joined_at") or 0.0)
     body = SOURCE if r["ring_at"] is None else "Station phone ringing and incoming page"
     kind = type_name(r["type"]) if type_name is not None and r.get("type") else ""     # (no column: from before it)
-    return (f"{kind} · {body}" if kind else body), r["last_at"]
+    return Words(f"Incoming call: {kind}" if kind else "Incoming call", body,
+                 f"{kind} · {body}" if kind else body, r["last_at"], r.get("joined_at") or 0.0)
 
 
 def _line(text: str) -> str:
@@ -82,7 +94,8 @@ class IncomingPages:
                 self.store.db.execute(stmt)
             have = {r[1] for r in self.store.db.execute("PRAGMA table_info(incoming_pages)")}
             for col, kind in (("another_call", "INTEGER NOT NULL DEFAULT 0"), ("type", "TEXT NOT NULL DEFAULT ''"),
-                              ("note", "TEXT NOT NULL DEFAULT ''")):       # a table from before the press recorded it
+                              ("note", "TEXT NOT NULL DEFAULT ''"),        # a table from before the press recorded it
+                              ("joined_at", "REAL")):
                 if col not in have:
                     self.store.db.execute(f"ALTER TABLE incoming_pages ADD COLUMN {col} {kind}")
 
@@ -310,20 +323,23 @@ class IncomingPages:
 
     def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float, another_call: bool, kind: str,
              note: str) -> int:
-        shown, ring_at, last = _shown(who["name"]), None, at
+        shown, ring_at, last, joined = _shown(who["name"]), None, at, None
         if pid is None:
             pid = db.execute("INSERT INTO prealerts (ntfy_id, topic, at, received_at, source, title, message, test, status, "
                              "note) VALUES (?, '', ?, ?, ?, 'INCOMING PAGE', ?, 0, 'open', '')",
                              (f"button:{who['id']}:{key}", at, now, SOURCE, f"Sent by {shown}")).lastrowid
         else:
-            p = db.execute("SELECT p.at, i.ring_at FROM prealerts p LEFT JOIN incoming_pages i ON i.prealert_id = p.id "
-                           "WHERE p.id = ?", (pid,)).fetchone()
+            p = db.execute("SELECT p.at, i.ring_at, p.status, i.prealert_id, i.joined_at FROM prealerts p LEFT JOIN "
+                           "incoming_pages i ON i.prealert_id = p.id WHERE p.id = ?", (pid,)).fetchone()
             ring_at = p[1] if p[1] is not None else p[0]       # no press row yet: the row is the ring's
             last = max(at, ring_at)
+            # the first press on an open ring, and no other one: a row already there keeps what it has
+            joined = last if p[3] is None and p[2] == "open" else p[4]
         db.execute("INSERT OR REPLACE INTO incoming_pages (prealert_id, ring_at, paged_at, person_id, key, name, callsign, "
-                   "cancelled_at, last_at, another_call, type, note) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                   "cancelled_at, last_at, another_call, type, note, joined_at) VALUES "
+                   "(?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
                    (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last, int(another_call), kind,
-                    note))
+                    note, joined))
         said = self._said({"type": kind, "note": note})
         self.pa._log(db, f"Incoming page sent by {shown}" + (f": {said}" if said else ""), operator=self.settings.recorded(who["name"], who["email"]), at=at)
         return pid

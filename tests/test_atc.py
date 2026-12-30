@@ -40,6 +40,7 @@ from sizeup.radio.am import AM_RATE, CarrierSquelch, AmReceiver, Upsampler
 from sizeup.radio.fm import FRAME, RATE, Channel
 from tests.test_app import FakeWhisper, cfg, wait
 from tests.test_sdr_auto_assign import DONGLES, P25, rig  # noqa: F401 (rig: the fixture)
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 STATION = ROOT / "deploy" / "station"
@@ -774,7 +775,7 @@ def test_aws_by_default_with_its_own_vocabulary_and_the_reserve():
 
 def before_233() -> str:
     from tests.test_fg2 import before_260
-    t = before_260((STATION / "config.station.toml").read_text())
+    t = before_260(first_station())
     t = re.sub(r"\n\[\[radio\.channels\]\]\nlabel = \"HPN Tower\".*?\n\n", "\n\n", t, flags=re.S)
     t = t.replace(', "hpn tower"]', "]")
     d = tomllib.loads(t)

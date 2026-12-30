@@ -13,12 +13,14 @@
 # Secrets are never in this file: /etc/sizeup/station.env (sizeup-station secrets).
 
 [station]
-id = "pcfd-hq"                     # the hub keys this station's token, history and outbox on it: never change it
-name = "Port Chester FD South End"  # shown in Settings, health and alerts
-# Where the station PC and its antennas are: the South End firehouse, 51-53 Grace Church St (#271), not HQ. Our ADS-B
-# receiver's position (readsb --lat/--lon). Leave out for these defaults.
-lat = 40.99600
-lon = -73.66453
+# The hub keys this station's token, history and outbox on the id: never change it once it has posted. "" = the id in
+# this station's own token (sz1.<id>.<secret>, Settings > Platform > Stations); "new-station" until it has one.
+id = ""
+name = ""                          # shown in Settings, health and alerts; "" = the id
+# Where this station's PC and antennas are: our ADS-B receiver's position (readsb --lat/--lon). Set both before naming
+# an ADS-B dongle.
+# lat = 41.00000
+# lon = -73.70000
 # Follow the hub's build by itself (deploy/station/README.md "Updating"): the exact commit the hub
 # runs, built beside the running release, switched in a quiet moment, switched back if it doesn't
 # come up. false = stay put (so does `sizeup-station autoupdate off`, or a station on another --ref).
@@ -33,15 +35,13 @@ port = 8091
 [radio]
 rtl_fm = "/opt/sizeup/rtl-sdr/bin/rtl_fm"
 # Every RTL-SDR plugged in gets a row of switches in the web app (a channel, Fire/EMS 15 via
-# trunk-recorder, or Off). A new dongle gets a job by itself: FG1, then the county P25 system, then
-# South 2, then FG2, then HPN Tower, whichever no plugged-in dongle has (all covered: Off), so a
-# replacement for a dead FG1 dongle gets FG1. A job picked by a person (here or on the hub's monitor), Off included, is
-# kept across restarts and never changed by this (deploy/station/README.md).
+# trunk-recorder, or Off). On a new station each starts Off until a person picks its job, so it never takes over
+# another station's (deploy/station/README.md). A job picked (Off included) is kept across restarts.
 sdrs = "auto"
-sdr_names = { v4 = "V4", adsb = "V3", "00000001" = "V3 #2" }   # names in the web app (by serial)
+sdr_names = {}                     # names in the web app, by serial: { "00000001" = "Roof" }
 sdr_ignore = []
 start_mode = "South 2"            # only with listed serials (not "auto"): the first one's job at a fresh start
-auto_assign = true                # false: new dongles start Off until a mode is picked
+auto_assign = false               # true: a new dongle takes the next free job in auto_assign_order by itself
 auto_assign_order = ["fg1", "p25", "south2", "fg2", "hpn tower"]
 
 [[radio.channels]]

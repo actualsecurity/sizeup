@@ -33,6 +33,7 @@ from sizeup.radio.fm import FRAME, RATE, Channel
 from sizeup.tz import TZ
 from tests.test_atc import FIVE, envelope
 from tests.test_sdr_auto_assign import DONGLES, rig  # noqa: F401 (rig: the fixture)
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 STATION = ROOT / "deploy" / "station"
@@ -528,7 +529,7 @@ def test_the_templates_have_the_names_and_the_sets(tmp_path, monkeypatch):
 
 def as_260() -> str:
     from tests.test_fg2 import before_275
-    return before_275((STATION / "config.station.toml").read_text())
+    return before_275(first_station())
 
 
 def new_release(tmp_path) -> Path:
@@ -554,7 +555,7 @@ def test_an_installed_station_is_renamed_and_given_its_sets_once(tmp_path, monke
     assert "airband_multichannel" not in text                        # never turned on by the update
     after = load(conf)
     (tmp_path / "t").mkdir()
-    tpl = {x.label: x for x in load(installed(tmp_path / "t", monkeypatch, (STATION / "config.station.toml").read_text())).channels}
+    tpl = {x.label: x for x in load(installed(tmp_path / "t", monkeypatch, first_station())).channels}
     for c in after.channels:                                          # what a new install has
         assert (c.label, c.mhz, c.schedule, c.also, c.device) == \
             (tpl[c.label].label, tpl[c.label].mhz, tpl[c.label].schedule, tpl[c.label].also, tpl[c.label].device)
@@ -585,7 +586,7 @@ def test_it_waits_while_the_release_to_go_back_to_cant_read_also(tmp_path, monke
 
 def test_it_waits_for_approach_ground_and_never_marks_itself_done_without_it(tmp_path, monkeypatch):
     from tests.test_fg2 import before_260, installed
-    conf = installed(tmp_path, monkeypatch, before_260((STATION / "config.station.toml").read_text()))
+    conf = installed(tmp_path, monkeypatch, before_260(first_station()))
     marks = tmp_path / "etc" / "config-updates"
     marks.write_text("fg2\ntones-47\nhpn-atc\nadsb-receiver\nsouth-end\n")    # #260's channels not there yet
     old = tmp_path / "rel-233"

@@ -709,11 +709,11 @@ def test_a_closed_event_is_recorded_only_and_an_old_open_one_is_an_incident(tmp_
 # -- pre-alerts ---------------------------------------------------------------------------------------------------------
 
 
-def traffic(cad, tid, text, start, dispatcher=1, talkgroup=307, turn=None):
+def traffic(cad, tid, text, start, dispatcher=1, talkgroup=307, turn=None, channel="Fire/EMS 15"):
     with cad.store.tx() as db:
         db.execute("INSERT INTO radio_traffic (id, call_id, turn, start, end, channel, talkgroup, dispatcher, text, updated_at) "
-                   "VALUES (?, ?, ?, ?, ?, 'Fire/EMS 15', ?, ?, ?, ?)",
-                   (tid, "c-" + tid.split("-")[0] if turn is not None else "", turn, start, start + 4, talkgroup,
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (tid, "c-" + tid.split("-")[0] if turn is not None else "", turn, start, start + 4, channel, talkgroup,
                     dispatcher, text, start))
     return cad.sources.consider_radio(tid)
 
@@ -723,9 +723,10 @@ def test_radio_pre_alerts_are_possible_incoming_notices_never_incidents(tmp_path
     cad = rig.cad
     n = traffic(cad, "a-t0", "Port Chester, incoming additional alarm", T0)
     assert n["status"] == "open" and n["text"] == "Port Chester, incoming additional alarm"
-    n = traffic(cad, "b-t0", "Engine 60, 60 Control", T0 + 5, turn=0)              # dispatch opening a call to us
-    assert n["text"] == "Calling E60: Engine 60, 60 Control"
-    assert traffic(cad, "b-t2", "Engine 60, 60 Control, copy", T0 + 9, turn=2) is None   # answering: not a pre-alert
+    n = traffic(cad, "b-t0", "60 Control to headquarters", T0 + 5, turn=0)         # dispatch opening a call to us
+    assert n["text"] == "Calling headquarters: 60 Control to headquarters"
+    assert traffic(cad, "b-t2", "Port Chester, 60 Control, copy", T0 + 9, turn=2) is None   # answering: not a pre-alert
+    assert traffic(cad, "g-t0", "Engine 60, 60 Control", T0 + 9, turn=0) is None     # a unit's number (#1624)
     assert traffic(cad, "c-t0", "Engine 60 on location", T0 + 9, dispatcher=0, turn=0) is None
     assert traffic(cad, "d-t0", "Engine 60, 60 Control", T0 + 9, talkgroup=999) is None   # not the feed's talkgroups
     assert traffic(cad, "e-t0", "Ossining, incoming additional alarm", T0 + 9) is None  # not us
@@ -736,6 +737,100 @@ def test_radio_pre_alerts_are_possible_incoming_notices_never_incidents(tmp_path
     assert made is not None
     assert cad.sources.state()["incoming"] == []           # answered by the incident
     assert {r["status"] for r in cad.store.q("SELECT status FROM incoming")} == {"matched"}
+
+
+@pytest.mark.parametrize("said, kept", [
+    ("Port Chester, 60 Control", "Port Chester"),
+    ("60 Control to Rye Brook headquarters", "Rye Brook"),
+    ("PC, 60 Control", "PC"),
+    ("Stand by for a page, Port Chester", "Port Chester"),       # an announced page to us
+    ("Engine 60, 60 Control", ""),                               # a unit's number
+    ("23 91, 60 Control", ""),
+    ("60 Control to Engine 60, respond to Port Chester", ""),    # to a unit, our town only its place
+    ("60 Control to Engine 60 headquarters", ""),
+    ("Engine 60, incoming additional alarm", "E60"),            # an announced page: the name as ever
+    ("60 Control to headquarters, all Port Chester units back in service", ""),     # a release
+    ("Port Chester, all units in-service", ""),
+    ("Port Chester, you are released", ""),
+    ("60 Control to Rye headquarters", ""),                      # another department's
+    ("Harrison, 60 Control, contact headquarters", ""),
+])
+def test_possible_incoming_only_for_the_department_being_called(tmp_path, said, kept):
+    rig = Rig(tmp_path)
+    n = traffic(rig.cad, "a-t0", said, T0, turn=0)
+    assert bool(n) == bool(kept), n
+    if kept and not src.INCOMING.search(said):
+        assert n["text"] == f"Calling {kept}: {said}"
+
+
+def test_an_announced_page_is_a_notice_during_a_call_of_ours_and_from_anyone(tmp_path):
+    rig = Rig(tmp_path)
+    cad = rig.cad
+    inc = cad.create({"type": "STRU", "address": "17 Quillfeather Ln", "operator": "op"})
+    cad.dispatch(inc["id"], {"unit_ids": [rig.uid("E60")], "operator": "op"})
+    assert cad.store.incident(inc["id"])["status"] == "active"
+    assert traffic(cad, "a-t0", "Port Chester, incoming additional alarm", T0)
+    assert traffic(cad, "b-t0", "Stand by for a page, Port Chester", T0 + 1, dispatcher=0)        # an unknown speaker
+    assert traffic(cad, "c-t2", "Port Chester, incoming second alarm", T0 + 2, turn=2)            # not opening
+    assert traffic(cad, "p-t0", "Port Chester, stand by for a page", T0 + 3, dispatcher=0, talkgroup=None,
+                   channel="South 2")
+    assert traffic(cad, "d-t0", "Port Chester, 60 Control", T0 + 4, turn=0) is None               # a plain call is
+
+
+@pytest.mark.parametrize("said, kept", [
+    ("Porchester, stand by for an additional alarm", True),                      # our name misheard
+    ("Fort Chester stand by for another alarm", True),
+    ("Arrivals units, stand by for an additional assignment", True),             # no name of ours at all
+    ("Stand by for another alarm", True),
+    ("Stand by for an additional alarm at 5 Harrison Avenue", True),             # a street, not the town
+    ("Command to 60 Control, transmit a second alarm", False),                   # anybody's request, none of it ours
+    ("Port Chester command to 60 Control, transmit a second alarm", True),
+    ("Harrison, stand by for an additional alarm", False),
+    ("Rye Fire Department, stand by for another alarm", False),
+    ("Engine 12, stand by for an additional assignment", False),
+    ("Harrison and Port Chester, stand by for an additional alarm", True),
+    ("Harrison and Porchester, stand by for an additional alarm", True),
+    ("Engine 12 and Engine 60, stand by for another alarm", True),
+])
+def test_an_announcement_on_60_control_needs_no_name_of_ours(tmp_path, said, kept):
+    rig = Rig(tmp_path)
+    cad = rig.cad
+    inc = cad.create({"type": "STRU", "address": "17 Quillfeather Ln", "operator": "op"})
+    cad.dispatch(inc["id"], {"unit_ids": [rig.uid("E60")], "operator": "op"})
+    row = traffic(cad, "a-t0", said, T0)
+    assert (row["text"] == said) if kept else row is None                        # the words as heard
+
+
+def test_every_announcement_is_a_card_of_its_own(tmp_path):
+    """Never folded into one that is up: the later one may be ours after one with no name, or an escalation."""
+    rig = Rig(tmp_path)
+    for i, said in enumerate(("Stand by for a page", "Port Chester, stand by for a page",
+                              "Port Chester, incoming additional alarm", "Port Chester, incoming additional alarm")):
+        assert traffic(rig.cad, f"{i}-t0", said, T0 + 20 * i)["ref"] == f"{i}-t0"
+    assert len(rig.cad.sources.incoming(T0 + 61)) == 4
+    assert traffic(rig.cad, "p-t0", "Stand by for a page", T0 + 2000, talkgroup=None, channel="South 2") is None
+
+
+@pytest.mark.parametrize("opening", ["60 Control calling {}", "60 Control calling {} headquarters",
+                                     "60 Control to the {} Fire Department", "This is 60 Control for {}",
+                                     "Attention {}, 60 Control", "60 Control paging {}"])
+def test_the_ways_60_control_opens_a_call_to_the_department(tmp_path, opening):
+    matcher = Rig(tmp_path).cad.feed.matcher
+    assert matcher.calls_dept(opening.format("Port Chester")) == "Port Chester"
+    assert matcher.calls_dept(opening.format("Engine 60")) == ""                  # a unit
+    assert matcher.calls_dept(opening.format("Engine 60, Port Chester")) == ""
+    assert matcher.calls_dept(opening.format("Harrison")) == ""                   # another town's department
+
+
+def test_a_plain_call_is_silenced_only_by_a_call_opened_in_the_last_hours(tmp_path):
+    rig = Rig(tmp_path)
+    cad = rig.cad
+    assert cad.create({"type": "STRU", "address": "17 Quillfeather Ln", "operator": "op"})["status"] == "pending"
+    rig.at(src.CALL_OPEN_S + 3600)                             # left in Pending for 7 h
+    assert traffic(cad, "a-t0", "Port Chester, 60 Control", cad.clock(), turn=0)
+    cad.create({"type": "STRU", "address": "3 Sample Ct", "operator": "op"})
+    assert traffic(cad, "b-t0", "Port Chester, 60 Control", cad.clock() + 1, turn=0) is None
+    assert traffic(cad, "c-t0", "Port Chester, stand by for a page", cad.clock() + 2, dispatcher=0)
 
 
 def test_radio_notices_expire(tmp_path):

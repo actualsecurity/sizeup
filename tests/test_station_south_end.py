@@ -13,6 +13,7 @@ import pytest
 from sizeup.cloud import configupdate
 from sizeup.config import STATION_LL, ConfigError, load
 from sizeup.radio import adsbd
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "deploy" / "station" / "config.station.toml"
@@ -29,7 +30,7 @@ def south_end() -> tuple[float, float]:
 
 def before_271() -> str:
     """The station template as it was before #271 (what /etc/sizeup/config.toml was made from)."""
-    t = TEMPLATE.read_text()
+    t = first_station()
     t = re.sub(r'^name = "Port Chester FD South End".*$', f'name = "{OLD}"', t, count=1, flags=re.M)
     t = re.sub(r"^# Where the station PC.*?\nlon = [-0-9.]+\n", "", t, count=1, flags=re.M | re.S)
     t = re.sub(r'^(id = "pcfd-hq").*$', r"\1", t, count=1, flags=re.M)
@@ -54,14 +55,11 @@ def test_the_default_station_position_is_the_south_end_firehouse():
     assert STATION_LL == pytest.approx(south_end(), abs=1e-5) and adsbd.REF == pytest.approx(STATION_LL, abs=1e-5)
 
 
-@pytest.mark.parametrize("path", ["config.example.toml", "deploy/station/config.station.toml"])
-def test_the_templates_say_south_end_and_keep_the_id(path, tmp_path, monkeypatch):
+def test_the_first_station_and_the_example_say_south_end_and_keep_the_id(tmp_path, monkeypatch):
     monkeypatch.setenv("SIZEUP_STATE_DIR", str(tmp_path / "state"))
-    text = (ROOT / path).read_text().replace("/var/lib/sizeup/trunk-recorder/talkgroups.csv",
-                                            f"{ROOT}/deploy/trunk-recorder/talkgroups.csv")
-    c = load(ROOT / path) if path == "config.example.toml" else load(installed(tmp_path, monkeypatch, text))
-    assert (c.station_id, c.station_name) == ("pcfd-hq", NEW) and c.station_ll == pytest.approx(south_end(), abs=1e-5)
-    assert OLD not in text
+    for c in (load(ROOT / "config.example.toml"), load(installed(tmp_path, monkeypatch, first_station()))):
+        assert (c.station_id, c.station_name) == ("pcfd-hq", NEW) and c.station_ll == pytest.approx(south_end(), abs=1e-5)
+    assert OLD not in (ROOT / "config.example.toml").read_text() + TEMPLATE.read_text()
 
 
 def test_station_lat_lon_are_both_or_neither_and_in_the_area(tmp_path):

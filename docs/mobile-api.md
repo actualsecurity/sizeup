@@ -592,23 +592,35 @@ sent, and by whom, not "Phone ringing".
 
 **What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
-`prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
-who pressed is on the screen it opens.
+`prealert:<id>`, updated in place. It sounds when the pre-alert first alerts, and once more when the first press joins a
+ring that is still open (decided 2026-12-29). It names the source, never a person; who pressed is on the screen it opens.
+
+That second sound is at the level a press on its own has, on every phone that has the ring, and replaces the
+notification in place. Only that first press gives rise to it: not a change of type, another person's press, a
+withdrawal or a ring that follows the press. A phone hears it once at most: a press after a withdrawal adds nothing on a
+phone that has heard it. A phone it has not reached yet (the send was refused) hears it when a press stands again. None is
+made once the call is in, the pre-alert has ended or while the press is withdrawn. A phone that never got the ring gets
+one sound for both. A send SNS gave no answer to goes again without the sound.
 
 A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
 critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still
-arrives, with the ordinary sound. The station phone's ring is never held back.
+arrives, with the ordinary sound. That limit covers the sound of a press that joins a ring. The station phone's ring is
+never held back.
 
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
 | Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
-| Button pressed | Possible call | Incoming page | `new` | the same |
-| The second source arrives | Possible call | Station phone ringing and incoming page | `changed` | `active`, no sound |
+| Button pressed | Incoming call | Incoming page | `new` | the same |
+| Button pressed on an open ring (first press) | Incoming call | Station phone ringing and incoming page | `new` | as a press alone |
+| The ring arrives after the press | Incoming call | Station phone ringing and incoming page | `changed` | `active`, no sound |
 | Cancelled, but the phone rang | Possible call | Station phone ringing | `changed` | `active`, no sound |
 | Matched | The call is in | the source, as before | `ended` | `passive`, no sound; `incident` opens the call |
 | Dismissed | Dismissed | the source | `ended` | `passive`, no sound |
 | Cancelled | Cancelled | Incoming page | `ended` | `passive`, no sound |
 | Expired | No call came | the source | `ended` | `passive`, no sound |
+
+While a press stands, a type its sender gave is in the title ("Incoming call: Structure fire") and the body is the source
+alone. Once the pre-alert has ended the title says how, and the type leads the body ("Structure fire · Incoming page").
 
 It expires as section 4.3 says for `prealert` (5 minutes, the default pre-alert window); a second source restarts the
 window, and the change carries the new `expires_at`. Changes and endings go to the phones that were alerted, for what is
@@ -644,8 +656,8 @@ may press again at once after a cancel, their own or anyone's (decided 2026-12-2
 `types`) and a note of up to 200 characters. Both are optional, with the press or after it while the page is open, and
 never hold up or refuse a press: a type the hub no longer has is left out, a long note is cut. Unconfirmed.
 
-- The **type** leads the notification's body ("Structure fire · Incoming page"). Given after the press, it changes the
-  notification in place without a sound.
+- The **type** is in the notification's title ("Incoming call: Structure fire"), and leads its body once it has ended.
+  Given after the press, or changed, it changes the notification in place without a sound.
 - The **note** is the sender's own words, so it is never in a notification: only in the app and at the console.
 - Both go with a cancel, and are kept in the event log and the CSV export.
 - An older hub has no `types`: the app then offers and sends none.
@@ -860,7 +872,8 @@ time, its level or its All clear cannot be read, only Health says so.
 no `sound`; an end never has one, whatever the phone had before. `rev` counts up: ignore an older one. An end goes only
 to phones that were sent the alert. An alert **sounds again** (`phase: new`) when a non-emergency event becomes an
 emergency (counted from the upgrade, however old the call), a mayday is heard on a radio whose button already alerted,
-an airport alert level is declared or raised, the radio pre-alert is pushed again, or a closed or dismissed call is
+an airport alert level is declared or raised, the radio pre-alert is pushed again, an incoming page first joins a ringing
+pre-alert (section 4.1), or a closed or dismissed call is
 reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
 sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
@@ -3057,13 +3070,13 @@ began (`now - for_s`).
 
 | What | Rule |
 |---|---|
-| Going on | 5 minutes after arriving, still at it. `since` is the arrival; `place` the firehouse; `until` 12 h after the phone's last word that it is there (below) |
-| A short visit | left less than 5 minutes after arriving: the duty ends at once, or never starts |
+| Going on | 2 minutes after arriving (5 until the admin found that too long at a firehouse), still at it. `since` is the arrival; `place` the firehouse; `until` 12 h after the phone's last word that it is there (below) |
+| A short visit | left less than 2 minutes after arriving: the duty ends at once, or never starts |
 | Leaving | the duty ends 30 minutes after leaving (`until` says so at once); back inside that, it carries on |
 | A department call | while a call of ours is open during those 30 minutes, they count from its close; never more than 4 h after leaving |
-| Another firehouse | after 5 minutes there, the place changes; `since` stays; `until` follows the phone's last word there |
+| Another firehouse | after 2 minutes there, the place changes; `since` stays; `until` follows the phone's last word there |
 | Silence | it ends 12 h after the phone's last word that it is there; while the phone goes on saying so it stays, past 24 h too; a word after that puts them on again |
-| A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 5 minutes to wait if they were there when it ran out |
+| A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
 | Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
 
 **By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
@@ -3390,7 +3403,7 @@ a firehouse, and stands there for its 30 minutes after leaving, so it mans the r
 **Location counts as a tap does (#1602).** An automatic duty, from the moment it begins, mans what a duty tapped at that
 firehouse would. So does a phone at a firehouse beside a duty by hand that says **no firehouse**: the list keeps what the
 person said, and here they are at the firehouse (for `crew`, the only rig on their list there, and a station answer), by
-the same times as an automatic duty (5 minutes there, 30 after leaving, the call hold, the limit after silence). When
+the same times as an automatic duty (2 minutes there, 30 after leaving, the call hold, the limit after silence). When
 they tapped plays no part: a new tap that still says no firehouse keeps it, and one that names a firehouse, or "off", ends
 it. A duty by hand that names a firehouse stands as said. A duty by location silent for
 longer than `DUTY_COUNTS_S` counts as no duty here, though it may still be listed: they are then like anyone in the area.

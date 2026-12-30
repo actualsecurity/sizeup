@@ -509,7 +509,7 @@ GET  /api/cad/intel/export.csv|.jsonl     ?from=&to= and the Intel page's filter
 GET  /api/cad/incident/<id>/intel         the intel events linked to the incident (near_incident, incident_id) and
                                           their notes; anyone signed in
 POST /api/cad/intel/<id>/dismiss          {verdict?}  a pre-alert that is nothing (dispatchers and admins)
-GET  /api/cad/prealerts/<kind>/<id>       a pre-alert's More info (kind airport | intel; /cad#prealert/<kind>/<id>): its
+GET  /api/cad/prealerts/<kind>/<id>       a pre-alert's More info (kind airport | intel | phone | radio; /cad#prealert/<kind>/<id>): its
                                           context bundle (sizeup/context_bundle.py: why, the transmissions and their
                                           audio, before / after, the place, site history, now, the outcome). Anyone
                                           signed in (403 otherwise, as the radio pre-alerts), every level (the Intel
@@ -576,7 +576,7 @@ HINT = re.compile(r"/api/cad/hint/(\d{1,9})/(accept|dismiss)")
 OOS_NOTICE = re.compile(r"/api/cad/oos-notice/(\d{1,9})/(service|dismiss)")      # automation refused (sizeup/cad/oos.py)
 INTEL_EVENT = re.compile(r"/api/cad/intel/(\d{1,9})/(dismiss|feedback)")        # radio pre-alerts (sizeup/intel)
 INTEL_AIRCRAFT = re.compile(r"/api/cad/intel/(\d{1,9})/aircraft")              # an airport event's aircraft, picked
-PREALERT_INFO = re.compile(r"/api/cad/prealerts/(airport|intel)/(\d{1,9})")      # a pre-alert's More info page
+PREALERT_INFO = re.compile(r"/api/cad/prealerts/(airport|intel|phone|radio)/(\d{1,9})")      # a pre-alert's More info page
 INTEL_NOTES = re.compile(r"/api/cad/intel/(\d{1,9})/notes")                     # an intel event's notes (notes.py)
 INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done|/alias)?")        # ... one note: edit, delete, done, alias
 INTEL_EXPORT = re.compile(r"/api/cad/intel/export\.(csv|jsonl)")

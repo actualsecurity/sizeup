@@ -8,6 +8,10 @@ or fetches anything new; every list is capped.
 
 Kinds (the event's stable identity is (kind, id); the id is the table's own):
 
+    phone     prealerts (sizeup/prealert.py) with its incoming_pages press: the ring, who raised it, how it ended
+    radio     incoming (sizeup/cad/sources.py, "Possible incoming"): the transmission heard, how it ended
+              (both a shorter bundle: summary, open, outcome, and trigger or phone: sizeup/intel/prerows.py)
+
     airport   airport_alerts (sizeup/cad/airport_alerts.py): HPN ATC, ADS-B emergencies, 60 Control's airport alert
               levels. Evidence kept: the transmissions as snippets ({id, at, channel, text, hits, context}: the text
               itself, so it outlives the radio log), the aircraft named (a snapshot each, with its fix time), the
@@ -67,7 +71,7 @@ from sizeup.intel.events import VOTE_ROWS
 from sizeup.intel.model import lowest
 
 SCHEMA_VERSION = 1
-KINDS = ("airport", "intel")
+KINDS = ("airport", "intel", "phone", "radio")
 OPEN = ("queued", "pending", "active")
 # before / after the trigger, each side, per source (airport_alerts' source, or "intel"); a caller may pass its own
 WINDOW_S = {"atc": 300.0, "radio": 300.0, "adsb": 600.0, "intel": 600.0}
@@ -974,11 +978,18 @@ def build(cad, kind: str, pid: int, *, admin: bool = False, may: str = "viewer",
         raise NotFound(f"no radio pre-alert {pid}")
     now = cad.clock() if now is None else float(now)
     w = {**WINDOW_S, **(windows or {})}
-    body, rev = (_airport if kind == "airport" else _intel)(cad, int(pid), admin, may, now, w)
+    if kind in ("phone", "radio"):           # the other pre-alerts (#1624): short, signed in as the Intel page
+        from sizeup.intel import prerows
+        got = sourcekeys.may_see_context(cad.comms.context_broadcast) and prerows.bundle(cad, kind, int(pid))
+        if not got:
+            raise NotFound(f"no {kind} pre-alert {pid}")
+        body, rev = got
+    else:
+        body, rev = (_airport if kind == "airport" else _intel)(cad, int(pid), admin, may, now, w)
     # the cursor: what is shown, hashed (the time-free parts: the "now" section's as_of is left out), so a poll can
     # tell a change without the whole bundle; a later PR's updates log appends against (kind, id)
     stable = {k: v for k, v in body.items() if k != "now"}
-    stable["now"] = {k: v for k, v in body["now"].items() if k != "as_of"}
+    stable["now"] = {k: v for k, v in body.get("now", {}).items() if k != "as_of"}
     digest = hashlib.sha256(json.dumps([rev, stable], sort_keys=True, default=str).encode()).hexdigest()[:16]
     return {"schema": SCHEMA_VERSION, "event": {"kind": kind, "id": int(pid)}, "url": page_path(kind, pid),
             "generated_at": now, "cursor": digest, **body}

@@ -62,7 +62,7 @@ terminator: Phase 1's TDU, or on Phase 2 (MRRS) `MAC_HANGTIME` (it leaves `MAC_E
 isn't decoded and the next radio keys up on the same voice channel, stock 5.2.0 goes on writing the same
 transmission and the new radio's ID (from the voice channel's link control, or Phase 2's `MAC_PTT`) only replaces the
 old one, so both talkers end up in one `srcList` entry credited to the later radio, and the live grants can't help
-when the next radio keyed without one. `install-linux.sh` (`tr_patch`) patches `gr_blocks/transmission_sink.*`; what
+when the next radio keyed without one. `install-linux.sh` applies `deploy/station/trunk-recorder.patch` to `gr_blocks/transmission_sink.*`; what
 it does is set per system, in that system's `config.json`:
 
 ```json

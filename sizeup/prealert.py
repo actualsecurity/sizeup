@@ -813,6 +813,9 @@ class PreAlerts:
         items = self._rows("p.at >= ?", (now - LIST_S,), 50)
         if self.page is not None:
             self.page.decorate(items)
+            for p in items:          # the type its sender chose, by name: the console's title (static/prealert.js)
+                if "page" in p and (kind := self.page.row(p["id"]).get("type")):
+                    p["page"]["type"] = self.cad.lists.name("event_types", kind)
         return {"time": now, "source": SOURCE, "expire_s": self.expire_s, "items": items,
                 "open": [p for p in items if p["status"] == "open"],
                 "tapout": self.tapout(now),
