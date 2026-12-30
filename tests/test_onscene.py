@@ -272,3 +272,30 @@ def test_service_that_comes_after_takes_it_back(rig):
     assert onscene(rig, iid)[:2] == ("OL", True)
     control(rig, "307-4-call_4-t0", 306, "Service 1412.")
     assert onscene(rig, iid)[0] == "RS"
+
+
+def test_the_window_keeps_a_live_marks_line_after_a_later_rig_leaves(rig):
+    iid = call(rig, units=("E61",))
+    talk(rig, 100)
+    rig.at(900)
+    rig.cad.store.assign(iid, [rig.uid("E62")], "Lt. Test", verb="dispatched")
+    talk(rig, 1860, n=3)
+    assert onscene(rig, iid) == ("OL", True, T0 + 1860)
+    rig.at(1900)
+    by_hand(rig, "E62", "AV")
+    rig.tick()
+    says(rig, "307-9-call_9-t0", 1910, "Copy that.", control=True)
+    assert onscene(rig, iid) == ("OL", True, T0 + 1860)
+
+
+def test_a_person_setting_it_back_clears_the_on_scene_time(rig):
+    iid = gone(rig)
+    talk(rig, 300, n=3)
+    rig.at(330)
+    by_hand(rig, "E61", "RS")
+    assert onscene(rig, iid) == ("RS", False, None)
+    rig.at(900)
+    by_hand(rig, "E61", "OL")
+    assert onscene(rig, iid) == ("OL", False, T0 + 900)
+    [row] = [r for r in export._incidents(rig.cad.store, False) if r["id"] == iid]
+    assert row["t_onscene"] == T0 + 900

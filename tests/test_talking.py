@@ -7,7 +7,9 @@ import pytest
 
 from sizeup.cad.feed import load_cfg
 from sizeup.cad.lists import load
+from sizeup.cad.store import CadError
 from sizeup.cad.statushints import Phrases
+from sizeup.fence import FencedWrite
 from sizeup.cad.talking import Call, Line, Rig, calls_named, exchanges, judge, says_otherwise
 from tests.test_auto_release import WHO, by_hand, own_call, says, steps, undo, wait
 from tests.test_early_accept import restart
@@ -417,3 +419,51 @@ def test_a_refusal_word_about_something_else_leaves_responding(rig, words):
 ])
 def test_going_back_in_service_is_not_going(words, answer, action):
     assert got([L(100, words), L(105, answer, control=True)]) == action
+
+
+@pytest.mark.parametrize("home", [False, True])
+def test_a_question_goes_with_the_assignment_it_was_asked_of(rig, home):
+    a = call(rig)
+    talk(rig, 700)                                              # late: asked on A
+    sid = ask_id(rig, a)
+    if home:
+        by_hand(rig, "E61", "AQ")
+        rig.at(700 + 38 * 60)
+    rig.county(units=("E61",), eid="B1", location="800 Sample Road")
+    b = rig.cad.store.one("SELECT MAX(id) AS i FROM incidents")["i"]
+    if rig.cad.store.unit(rig.uid("E61"))["incident_id"] != b:
+        rig.cad.store.set_unit_status_on(rig.uid("E61"), "DP", b, "Lt. Test", by="person")
+    assert a != b and asks(rig, a) == [] and asks(rig, b) == []
+    with pytest.raises(CadError):
+        rig.cad.radio_responding(a, {"step": sid, "responding": True, **WHO})
+    assert rig.cad.store.unit(rig.uid("E61"))["incident_id"] == b and rig.status("E61") == "DP"
+
+
+def test_a_fenced_write_leaves_no_status_without_its_step_and_mark(rig, monkeypatch):
+    iid = call(rig)
+    auto, failed = rig.cad.auto, []
+    name = "_step_in" if hasattr(auto, "_step_in") else "_step"
+    orig = getattr(auto, name)
+
+    def once(*a, **kw):
+        if not failed and "responding" in str(a):
+            failed.append(1)
+            raise FencedWrite("not the leader")
+        return orig(*a, **kw)
+    monkeypatch.setattr(auto, name, once)
+    talk(rig, 100)
+    assert failed
+    rig.tick()
+    assert state(rig, "E61", iid) == ("RS", True, T0 + 100)
+    assert [s for s in steps(rig, iid, "status") if s["unit"] == "E61" and s["undo"]]
+
+
+def test_a_person_setting_it_back_clears_the_time(rig):
+    iid = call(rig)
+    talk(rig, 100)
+    rig.at(130)
+    by_hand(rig, "E61", "DP")
+    assert state(rig, "E61", iid) == ("DP", False, None)
+    rig.at(500)
+    by_hand(rig, "E61", "RS")
+    assert state(rig, "E61", iid) == ("RS", False, T0 + 500)

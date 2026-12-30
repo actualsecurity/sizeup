@@ -1144,18 +1144,25 @@ class AutoDispatch:
               status: str = "", col: str = "", ref: str = "", event_kind: str = "", own_event: bool = False,
               operator: str = "") -> int:
         with self.store.tx() as db:
-            eid = None
-            if own_event:
-                self.store._event(db, iid, "auto", text, operator, at=at)
-                eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-            elif event_kind:
-                q = "SELECT MAX(id) FROM events WHERE incident_id = ? AND kind = ?" + (" AND unit_id = ?" if unit else "")
-                eid = db.execute(q, (iid, event_kind, *([unit["id"]] if unit else []))).fetchone()[0]
-            cur = db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, unit, unit_id, prev, status, col, "
-                             "ref, text, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (iid, at, self.clock(), kind, source, unit["name"] if unit else "", unit["id"] if unit else None,
-                              prev, status, col, ref, text, eid))
-            return cur.lastrowid
+            return self._step_in(db, iid, kind, source, text, at, unit, prev, status, col, ref, event_kind, own_event,
+                                 operator)
+
+    def _step_in(self, db, iid: int, kind: str, source: str, text: str, at: float, unit: dict | None = None,
+                 prev: str = "", status: str = "", col: str = "", ref: str = "", event_kind: str = "",
+                 own_event: bool = False, operator: str = "") -> int:
+        """_step inside the caller's transaction."""
+        eid = None
+        if own_event:
+            self.store._event(db, iid, "auto", text, operator, at=at)
+            eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        elif event_kind:
+            q = "SELECT MAX(id) FROM events WHERE incident_id = ? AND kind = ?" + (" AND unit_id = ?" if unit else "")
+            eid = db.execute(q, (iid, event_kind, *([unit["id"]] if unit else []))).fetchone()[0]
+        cur = db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, unit, unit_id, prev, status, col, "
+                         "ref, text, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (iid, at, self.clock(), kind, source, unit["name"] if unit else "", unit["id"] if unit else None,
+                          prev, status, col, ref, text, eid))
+        return cur.lastrowid
 
     def _on_here(self, iid: int, uid: int) -> dict | None:
         return self.store.one("SELECT * FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL", (iid, uid))

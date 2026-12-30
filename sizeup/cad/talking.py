@@ -74,18 +74,6 @@ SCENE_REF = "talk-scene:"   # an "on scene?" question's
 OP = "Radio · auto"
 GOING = ("enroute", "onscene", "staging")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS auto_talking (     -- what the rule did for a rig on a call, once per assignment
-  assignment_id INTEGER PRIMARY KEY,
-  incident_id INTEGER NOT NULL,
-  unit_id INTEGER NOT NULL,
-  step_id INTEGER,                            -- its status step (auto_steps); NULL: asked
-  traffic_id TEXT NOT NULL,
-  prev TEXT NOT NULL DEFAULT '',              -- the status and since when, before the step (taken back as it was)
-  prev_at REAL,
-  marked INTEGER NOT NULL DEFAULT 0           -- 1: shown unconfirmed
-);
-"""
 
 # what a rig's own understood words may say beside responding: then it isn't ours to judge
 _THERE = re.compile(r"(?<![\w'])(?:on[\s-](?:the\s+)?(?:location|scene)|at[\s-](?:the\s+)?(?:location|scene)|arriv\w+)"
@@ -553,8 +541,6 @@ class Talking:
     def __init__(self, auto):
         self.auto, self.cad, self.store, self.clock = auto, auto.cad, auto.store, auto.clock
         self._seen, self._due = None, 0.0               # nothing written and no transcript awaited: nothing to look at
-        with self.store.lock:
-            self.store.db.executescript(SCHEMA)
 
     def on(self, switch: str = "talking_on") -> bool:
         if not getattr(self.cad, switch, True) or not self.auto._sure_60():
@@ -596,11 +582,12 @@ class Talking:
             tgs |= {c["tg"] for c in chans}
         return tgs, set(cfg.channels)
 
-    def _lines(self, calls: list[Call], rigs: list[Rig]) -> list[Line]:
+    def _lines(self, calls: list[Call], rigs: list[tuple[Rig, dict]], live: Sequence[dict] = ()) -> list[Line]:
         """The fire channels' transmissions that can matter for those rigs: from the earliest page to the last window's
         end (not a whole day's radio for a call left open)."""
-        since = min(r.since for r in rigs)
-        until = max(r.put_at for r in rigs) + AUTO_S + ASK_S + ANSWER_S
+        since = min([r.since for r, _ in rigs] + [m["at"] - CALL_S for m in live])
+        until = max([r.put_at + AUTO_S + ASK_S for r, _ in rigs] + [m["at"] + AUTO_S for m in live]
+                    + [a["enroute_at"] + LATEST_S for _, a in rigs if a["enroute_at"] is not None]) + ANSWER_S
         tgs, names = self._channels(calls)
         out = []
         for r in self.store.look(
@@ -658,6 +645,13 @@ class Talking:
         if not heard and rev == self._seen and now < self._due:
             return
         self._seen, self._due = rev, float("inf")
+        try:
+            self._look_again(now)
+        except BaseException:
+            self._seen = None                           # (a write refused: done again at the next look)
+            raise
+
+    def _look_again(self, now: float) -> None:
         going, arriving = self.on(), self.on("talking_onscene_on")
         if not going and not arriving:
             return
@@ -668,7 +662,7 @@ class Talking:
             return
         row = self.auto._row()                          # (nothing said while PCFD dispatched)
         switched = row["updated_at"] if row else 0.0
-        lines = [x for x in self._lines(calls, [r for r, _ in rigs]) if x.at >= switched]
+        lines = [x for x in self._lines(calls, rigs, self._live("auto_onscene") + self._live()) if x.at >= switched]
         self._due = min((x.at + PENDING_S for x in lines if x.pending and x.at + PENDING_S > now), default=float("inf"))
         self._log([r for r, _ in rigs], lines)
         for rig, a in rigs:
@@ -752,21 +746,22 @@ class Talking:
             return
         said = "talked with 60 Control again"
         was = self.store.unit(u["id"])
-        try:
-            self.store.set_unit_status(u["id"], code, OP, why=f"Status from radio (heard {_hms(got.at)}, {said})",
-                                       by="radio", cause=oos_cause("radio", f"radio {said}", "onscene", got.line, iid))
-        except OosLocked:
-            return
-        with self.store.tx() as db:
+        def also(db):
             db.execute("UPDATE assignments SET onscene_at = ? WHERE id = ?", (got.at, a["id"]))
             self.store.dispatch_not_after_status(db, a["id"])
-        sid = self.auto._step(iid, "status", "radio", f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}: "
-                              f"{said}", got.at, unit=u, prev=was["status"], status=code, col="onscene_at",
-                              ref=got.line, event_kind="status")
-        with self.store.tx() as db:
+            sid = self.auto._step_in(db, iid, "status", "radio", f"{u['name']} "
+                                     f"{L.status_phrase(code, u['name'], u['board'])}: {said}", got.at, unit=u,
+                                     prev=was["status"], status=code, col="onscene_at", ref=got.line,
+                                     event_kind="status")
             db.execute("INSERT OR REPLACE INTO auto_onscene (assignment_id, incident_id, unit_id, step_id, traffic_id, "
                        "prev, prev_at, marked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (a["id"], iid, u["id"], sid, got.line,
                        was["status"], was["status_at"], int(not got.confirmed)))
+        try:
+            self.store.set_unit_status(u["id"], code, OP, why=f"Status from radio (heard {_hms(got.at)}, {said})",
+                                       by="radio", cause=oos_cause("radio", f"radio {said}", "onscene", got.line, iid),
+                                       then=also)
+        except OosLocked:
+            return
         self.cad.radiolog.units_soon(iid)
 
     def _tied(self, tid: str) -> set[int]:
@@ -807,30 +802,30 @@ class Talking:
         heard = f"heard {_hms(got.at)}"
         said = f"“{got.said}”" if got.action == "words" else "talked with 60 Control"
         was = self.store.unit(u["id"])
-        try:
-            self.store.set_unit_status(u["id"], code, OP, why=f"Status from radio ({heard}, {said})", by="radio",
-                                       cause=oos_cause("radio", f"radio {said}", got.intent, got.line, iid))
-        except OosLocked:
-            return
         col = {"enroute": "enroute_at", "onscene": "onscene_at"}.get(L.role(code), "")
-        if col:
-            with self.store.tx() as db:
+
+        def also(db):
+            if col:
                 db.execute(f"UPDATE assignments SET {col} = ? WHERE id = ?", (got.at, a["id"]))
                 self.store.dispatch_not_after_status(db, a["id"])
-        sid = self.auto._step(iid, "status", "radio", f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}: "
-                              f"{said}", got.at, unit=u, prev=was["status"], status=code, col=col, ref=got.line,
-                              event_kind="status")
-        with self.store.tx() as db:
+            sid = self.auto._step_in(db, iid, "status", "radio", f"{u['name']} "
+                                     f"{L.status_phrase(code, u['name'], u['board'])}: {said}", got.at, unit=u,
+                                     prev=was["status"], status=code, col=col, ref=got.line, event_kind="status")
             db.execute("INSERT INTO auto_talking (assignment_id, incident_id, unit_id, step_id, traffic_id, prev, "
                        "prev_at, marked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (a["id"], iid, u["id"], sid, got.line,
                        was["status"], was["status_at"], int(got.action == "respond")))
+        try:
+            self.store.set_unit_status(u["id"], code, OP, why=f"Status from radio ({heard}, {said})", by="radio",
+                                       cause=oos_cause("radio", f"radio {said}", got.intent, got.line, iid), then=also)
+        except OosLocked:
+            return
         self.cad.radiolog.units_soon(iid)
 
     def _ask(self, got: Verdict, u: dict, a: dict) -> None:
-        for iid in got.calls:
-            self.auto._step(iid, KIND, "radio", f"{u['name']} talked with 60 Control: responding?", got.at, unit=u,
-                            ref=REF + got.line, own_event=True, operator=OP)
         with self.store.tx() as db:
+            for iid in got.calls:
+                self.auto._step_in(db, iid, KIND, "radio", f"{u['name']} talked with 60 Control: responding?", got.at,
+                                   unit=u, ref=REF + got.line, own_event=True, operator=OP)
             db.execute("INSERT INTO auto_talking (assignment_id, incident_id, unit_id, traffic_id) VALUES (?, ?, ?, ?)",
                        (a["id"], a["incident_id"], u["id"], got.line))
 
@@ -859,13 +854,13 @@ class Talking:
             return
         calls = self._calls()
         rigs = {a["id"]: (rig, a) for rig, a in self._rigs(calls)}
-        lines = self._lines(calls, [rig for rig, _ in rigs.values()]) if rigs else []
+        lines = self._lines(calls, list(rigs.values()), live) if rigs else []
         P = self.cad.hints.phrases
         for m in live:
-            if m["assignment_id"] not in rigs:
-                continue
+            if m["assignment_id"] not in rigs or all(x.id != m["traffic_id"] for x in lines):
+                continue                                # (a line that isn't read says nothing)
             rig, a = rigs[m["assignment_id"]]
-            mine = [x for x in lines if x.at >= rig.since]
+            mine = [x for x in lines if x.at >= min(rig.since, m["at"] - CALL_S)]
             marked = self.auto._marked_at(m["incident_id"], f"unit:{m['unit']}")
             pair = [(x, w) for x, w in exchanges(mine, rig.code, P) if x.id == m["traffic_id"]] \
                 or [(x, ()) for x in mine if x.id == m["traffic_id"] and says_located(x, rig.code, P)]
@@ -890,16 +885,16 @@ class Talking:
         if not live or not self.on():
             return
         calls = self._calls()
-        rigs = {a["id"]: rig for rig, a in self._rigs(calls)}
+        rigs = {a["id"]: (rig, a) for rig, a in self._rigs(calls)}
         if not rigs:
             return
-        lines = self._lines(calls, list(rigs.values()))
+        lines = self._lines(calls, list(rigs.values()), live)
         P = self.cad.hints.phrases
         for m in live:
-            rig = rigs.get(m["assignment_id"])
-            if rig is None:
+            if m["assignment_id"] not in rigs or all(x.id != m["traffic_id"] for x in lines):
                 continue
-            mine = [x for x in lines if x.at >= rig.since]
+            rig = rigs[m["assignment_id"]][0]
+            mine = [x for x in lines if x.at >= min(rig.since, m["at"] - CALL_S)]
             marked = self.auto._marked_at(m["incident_id"], f"unit:{m['unit']}")
             if marked is not None and marked > m["made_at"]:
                 self.confirm(m["incident_id"], m["unit_id"])
@@ -935,12 +930,20 @@ class Talking:
 
     # -- shown and answered ----------------------------------------------------------------------------------------
 
+    def _open_asks(self) -> list[dict]:
+        """The questions still standing: the rig is still on the assignment it was asked about, never off a call since."""
+        return self.store.q(
+            "SELECT s.id, s.incident_id, s.unit, s.unit_id, s.text, s.ref FROM auto_steps s JOIN assignments a "
+            "ON a.unit_id = s.unit_id AND a.cleared_at IS NULL WHERE s.kind = ? AND s.undone_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM assignments x WHERE x.unit_id = s.unit_id AND x.cleared_at >= s.made_at) "
+            "AND CASE WHEN substr(s.ref, 1, ?) = ? THEN a.incident_id = s.incident_id AND a.assigned_at <= s.made_at "
+            "ELSE EXISTS (SELECT 1 FROM auto_talking t WHERE t.assignment_id = a.id AND t.step_id IS NULL AND "
+            "? || t.traffic_id = s.ref) END", (KIND, len(SCENE_REF), SCENE_REF, REF))
+
     def decorate(self, incs: list[dict]) -> None:
         """inc["auto"]["responding_asks"] = [{id, unit, text}]; an assignment shown unconfirmed: "unconfirmed"."""
         marked = {m["assignment_id"] for t in ("auto_talking", "auto_onscene") for m in self._live(t)}
-        asks = self.store.q("SELECT s.id, s.incident_id, s.unit, s.unit_id, s.text, s.ref FROM auto_steps s JOIN assignments a "
-                            "ON a.unit_id = s.unit_id AND a.cleared_at IS NULL JOIN units u ON u.id = s.unit_id WHERE "
-                            "s.kind = ? AND s.undone_at IS NULL", (KIND,))
+        asks = self._open_asks()
         role = self.store.lists.role
         for x in asks:
             x["scene"] = x["ref"].startswith(SCENE_REF)
@@ -971,6 +974,8 @@ class Talking:
             u = self.store.unit(s["unit_id"])
             if self.store.incident(iid)["status"] not in ("pending", "active"):
                 raise CadError("the call is closed")
+            if all(x["id"] != sid for x in self._open_asks()):
+                raise CadError(f"{u['name']} has moved on since it was asked")
             if L.role(u["status"]) not in (("dispatched", "enroute") if scene else ("dispatched",)):
                 raise CadError(f"{u['name']} is {L.status_phrase(u['status'], u['name'], u['board'])} now")
             self.auto.mark_units(iid, [u["name"]], operator)
