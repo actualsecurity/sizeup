@@ -5,6 +5,7 @@ Firefox (skipped where Playwright isn't installed). Everything here is invented.
 SIZEUP_SHOTS=<dir>: screenshots of an invented call."""
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
@@ -15,6 +16,7 @@ from tests.test_console_responders import Console, browser, open_page  # noqa: F
 from tests.test_radios import tx
 
 pytestmark = pytest.mark.hand_dispatch_gate
+SHOTS = os.environ.get("SIZEUP_SHOTS", "")
 
 
 class Site(Console):
@@ -27,11 +29,11 @@ class Site(Console):
         return self.cad.store.one("SELECT incident_id FROM source_reports WHERE source = 'county' AND ref = ?",
                                   (eid,))["incident_id"]
 
-    def heard(self, tid, ago, rig="", control=False):
+    def heard(self, tid, ago, rig="", control=False, words=""):
         """One transmission whose words weren't understood."""
         self.cad.record_traffic(tx(tid, time.time() - ago, source="Fire/EMS 15", tg=307, text="", rig=rig, unit=rig))
         self.cad.store.db.execute("UPDATE radio_traffic SET text = ?, dispatcher = ?, status = '' WHERE id = ?",
-                                  ("Copy that." if control else "Fifty the other one.", int(control), tid))
+                                  (words or ("Copy that." if control else "Fifty the other one."), int(control), tid))
         self.cad._on_text(tid)
 
     def talk(self):
@@ -83,3 +85,32 @@ def test_the_unconfirmed_mark(browser, site):  # noqa: F811
     assert pg.errors == []
     pg.context.close()
 
+
+
+def test_the_on_scene_question_and_its_switch(browser, site):  # noqa: F811
+    iid = site.county("A1", "12 Invented Avenue", ("E61", "E63"))
+    station = site.cad.firehouses[0]
+    with site.cad.store.tx() as db:                           # five minutes' drive from the firehouse
+        db.execute("UPDATE incidents SET lon = ?, lat = ? WHERE id = ?",
+                   (station["ll"][0], station["ll"][1] + 3.0 / 111.2, iid))
+    site.cad.store.lists.station = lambda name: station["name"]
+    site.cad.routes = None
+    site.talk()
+    site.heard("307-3-call_3-t0", 5, rig="E61", words="that's a six-long location")
+    pg = open_page(browser, site)
+    pg.click(f"li.qi[data-key='{iid}']", position={"x": 20, "y": 12})
+    ask = pg.locator("#d-release .auto-close", has_text="E61 on scene?")
+    ask.wait_for()
+    assert ask.get_by_role("button", name="E61 on scene at this call").is_visible()
+    shot(pg, "talking-3-onscene-ask")
+    assert pg.errors == []
+    pg.context.close()
+    pg = open_page(browser, site, path="/cad#settings/app/dispatch")
+    card = pg.locator("#settings .s-card", has_text="On scene by radio")
+    card.wait_for()
+    assert card.get_by_role("checkbox").is_checked()
+    if SHOTS:
+        pg.locator("#settings .s-card", has_text="Responding by radio").scroll_into_view_if_needed()
+        card.screenshot(path=f"{SHOTS}/{browser.browser_type.name}-talking-4-settings.png")
+    assert pg.errors == []
+    pg.context.close()
