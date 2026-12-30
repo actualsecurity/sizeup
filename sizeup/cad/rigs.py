@@ -64,6 +64,7 @@ TAP_KEY = "rigs.tap"              # the CAD's meta: operator id -> when their la
 SWITCHED = "switch"               # switch was last turned on (times, never a place), so that a hub taking over refuses
                                   # what was taken before them too
 HOME_KEY = "rigs.home"            # the CAD's meta: the trips home devices have ended, kept across a restart
+HOME_AT_KEY = "rigs.home_at"      # ... and when each was ended
 AT_KEY = "rigs.at"                # the CAD's meta: unit id -> {who, device, unit, call, at, counts, seen, left, tap},
                                   # never a place
 # The firehouse rule (#1384, and #1380's): first guesses, to be set after real calls.
@@ -429,6 +430,16 @@ class Rigs:
     def arrived(self, unit_id: int, cleared_at: float) -> bool:
         """Its device brought it back to its station from that clear: no trip home is left to estimate (Cad.clears)."""
         return self._trips_ended().get(unit_id) == cleared_at
+
+    def home_at(self, unit_id: int, cleared_at: float) -> float | None:
+        """When its device brought it back to its station from that clear; None: it didn't."""
+        return self._ended_at().get(unit_id) if self.arrived(unit_id, cleared_at) else None
+
+    def _ended_at(self) -> dict[int, float]:
+        try:
+            return {int(k): float(v) for k, v in json.loads(self.cad.store.meta_get(HOME_AT_KEY) or "{}").items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
 
     def _trips_ended(self) -> dict[int, float]:
         store = self.cad.store
@@ -869,6 +880,7 @@ class Rigs:
             ended = dict(self._trips_ended())
             ended[u["id"]] = clear["cleared_at"]
             self.cad.store.meta_put(HOME_KEY, json.dumps(ended))
+            self.cad.store.meta_put(HOME_AT_KEY, json.dumps({**self._ended_at(), u["id"]: now}))
             self._done = None
         with self._lock:
             self._held.pop((unit, SOURCE), None)

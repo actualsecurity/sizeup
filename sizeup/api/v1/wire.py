@@ -93,7 +93,8 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
     responders = Responders(mdb, CadPeople(cad.store, cad), calls, blob=S3AreaBlob(bucket) if area and bucket else None,
                             places=lambda: cad.firehouses, rigs=CadRigs(cad) if switches.allows("rig_choice") else None,
                             auto=lambda: switches.allows("area") and switches.allows("responders"), district=district,
-                            department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]))
+                            department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]),
+                            back=lambda iid, person, rig: calls.rig_back(iid, person, rig, fleet.ours(), cad.rigs.home_at))
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     service.consoled = answers
     service.shows_area = lambda: responders.blob is not None and switches.allows("area")

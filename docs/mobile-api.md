@@ -3074,6 +3074,7 @@ began (`now - for_s`).
 | A short visit | left less than 2 minutes after arriving: the duty ends at once, or never starts |
 | Leaving | the duty ends 2 minutes after leaving (`until` says so at once, to the person; it was 30 until 2026-12-29); back inside that, it carries on |
 | A department call | while a call of ours is open during that time, the duty ends 30 minutes after its close, so a crew driving back stays on; never more than 4 h after leaving |
+| Their rig is back | sooner: 2 minutes after their rig for that call is back at its firehouse (below) |
 | Another firehouse | after 2 minutes there, the place changes. `since` stays only if the duty was still running (a department call held it); else it ended 2 minutes after leaving and this is a new one |
 | Silence | ends nothing: it stays until the phone says it left. Others see when the phone was last heard (`heard_at`) |
 | A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
@@ -3093,6 +3094,23 @@ back".)
   that was open then (the table).
 - **Paused or off**, the phone revoked, the person deactivated: at once.
 - **"Off duty" by hand:** at once, and off until they have left and come back.
+
+**After a call, their rig being back (2026-12-29).** The hold of a call ends at the earlier of 30 minutes after its
+close and 2 minutes after the rig they were on for it was back, also while the call is still open. It applies only to
+somebody whose phone has not said it is at a firehouse: a phone's own word always keeps them on. The 2 minutes are for
+that word, so that nobody standing in the firehouse drops off and comes on again.
+
+- **Their rig** is the one their answer to that call names (picked, or written by the app), else the one their account
+  is tied to. "Not coming", "Not in the rig", "to the scene" with no rig (their own car), a chief's car, or a rig that
+  was never put on that call: the 30 minutes alone.
+- **Back** is the in-quarters status (by radio, a person or the county) dated after the rig went out on that call, or
+  its chosen phone being at its station. "Available" or "in service" alone is not back, and neither is the status that
+  comes with the call's close (#453), the full department rule's or the app's own.
+- **Corrected or undone:** a later status that puts the rig back on the call, or elsewhere without a new call, takes
+  the return back and the person is on again, until the call's own 30 minutes.
+- **Not known today:** a county release that leaves a rig in quarters before the close reads as back though it may
+  still be driving; a rig already in quarters when the call closes has no later status, so it counts as not marked
+  back; who is actually aboard, beyond the answer and the tie.
 
 **Nothing ends by time (2026-12-29).** A duty by location, the firehouse kept beside a duty by hand, and in or out all
 stand until the phone says otherwise or one of the above. There were two limits of 12 h after silence (#1602); both are

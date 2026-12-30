@@ -1,0 +1,224 @@
+"""After a department call, duty by location ends 30 minutes after its close, or sooner once the person's rig is back at
+its firehouse (docs/mobile-api.md section 10.3). Invented people and calls."""
+from __future__ import annotations
+
+import pytest
+
+from sizeup import responders as R
+from tests.test_auto_duty import MIN, H, Auto, arrived
+from tests.test_manning_hub import call, uid
+
+
+class Back(Auto):
+    """auto duty, with the rig's return as the CAD's own store tells it and the call a real one."""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        calls, fleet = R.CadCalls(self.cad.store), R.CadRigs(self.cad)
+        self.cad.store.clock = self.cad.clock = self.clock
+        self.r.department = lambda since: calls.department(since, [u["id"] for u in fleet.ours()])
+        self.r.back = lambda iid, person, rig: calls.rig_back(iid, person, rig, fleet.ours(), self.cad.rigs.home_at)
+        self.home = self.cad.eta.quarters_status
+
+    def run(self, rig="E60") -> int:
+        """A call of ours with this rig on it, en route."""
+        iid = call(self.cad, rig)["id"]
+        self.clock.t += 30
+        self.cad.unit_status(uid(self.cad, rig), {"status": "RS"})
+        self.clock.t += 30
+        return iid
+
+    def picks(self, iid, rig="E60", **kw):
+        body = {"status": "responding", "to": "scene", "seq": self.nxt(None), "age_s": 0, **kw}
+        self.r._getting = lambda person, place, unit, i=None: {"rig": {"id": unit, "name": rig}} if unit else {}
+        self.r.scene = True
+        if rig:
+            body["rig"] = str(uid(self.cad, rig))
+        return self.r.set_response(self.id["val"], "p1", iid, body)
+
+    def status(self, status, rig="E60"):
+        self.cad.unit_status(uid(self.cad, rig), {"status": status})
+
+    def close(self, iid):
+        self.cad.close(iid, {"disposition": "COMPLETE", "operator": "x"})
+        return self.clock.t
+
+
+@pytest.fixture
+def hub(tmp_path):
+    return Back(tmp_path)
+
+
+def gone(hub, rig="E60", picks=True):
+    """At the firehouse, a call, and away on it."""
+    arrived(hub)
+    hub.wait(H)
+    iid = hub.run(rig)
+    if picks:
+        hub.picks(iid, rig)
+    left = hub.clock()
+    hub.at("", inside=False)
+    hub.wait(10 * MIN)
+    return iid, left
+
+
+def test_the_rig_back_before_the_close_ends_it_two_minutes_later(hub):
+    iid, left = gone(hub)
+    hub.status(hub.home)
+    back = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == back + 2 * MIN
+    hub.wait(2 * MIN - 10)
+    assert not hub.mine()["on"]
+    hub.close(iid)
+    hub.wait(10)
+    assert not hub.mine()["on"]
+
+
+def test_the_rig_back_after_the_close_ends_the_thirty_minutes_early(hub):
+    iid, left = gone(hub)
+    closed = hub.close(iid)
+    hub.wait(MIN)
+    assert hub.mine()["until"] == closed + 30 * MIN
+    hub.wait(5 * MIN)
+    hub.status(hub.home)
+    back = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == back + 2 * MIN
+
+
+@pytest.mark.parametrize("status", ["AV", None])
+def test_in_service_or_nothing_is_not_back(hub, status):
+    iid, left = gone(hub)
+    if status:
+        hub.status(status)
+    closed = hub.close(iid)
+    hub.wait(10 * MIN)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_a_status_undone_afterwards_puts_them_on_again(hub):
+    iid, left = gone(hub)
+    hub.status(hub.home)
+    hub.wait(10 * MIN)
+    assert not hub.mine()["on"]
+    hub.status(hub.cad.store.lists.status_for("onscene"))      # it was on scene all along
+    hub.wait(10)
+    assert hub.mine()["on"] and hub.mine()["until"] == left + 4 * H
+    closed = hub.close(iid)
+    hub.wait(10)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_the_phone_home_first_wins(hub):
+    iid, left = gone(hub)
+    hub.at()
+    hub.status(hub.home)
+    hub.close(iid)
+    hub.wait(H)
+    assert hub.mine()["on"] and hub.mine()["until"] is None
+
+
+def test_the_rig_home_first_and_the_phone_within_two_minutes(hub):
+    iid, left = gone(hub)
+    since = hub.mine()["since"]
+    hub.status(hub.home)
+    hub.wait(MIN)
+    hub.at()
+    assert hub.mine()["on"] and hub.mine()["since"] == since and hub.mine()["until"] is None
+
+
+def test_a_phone_that_comes_much_later_arrives_anew(hub):
+    gone(hub)
+    hub.status(hub.home)
+    hub.wait(10 * MIN)
+    there = hub.clock()
+    hub.at()
+    assert not hub.mine()["on"]
+    hub.wait(2 * MIN)
+    assert hub.mine()["on"] and hub.mine()["since"] == there
+
+
+def test_two_calls_one_after_the_other_each_go_by_their_own(hub):
+    first, left = gone(hub)
+    second = hub.run("E61")                                  # another rig's: the person is not on this one
+    closed = hub.close(first)
+    hub.status(hub.home)
+    hub.wait(10)
+    assert hub.mine()["on"] and hub.mine()["until"] == left + 4 * H
+    closed = hub.close(second)
+    hub.wait(10)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_changed_rigs_the_one_picked_last_counts(hub):
+    iid, left = gone(hub)
+    hub.picks(iid, "E61")
+    hub.status(hub.home, "E60")
+    hub.wait(10)
+    assert hub.mine()["until"] == left + 4 * H               # E61 never went: nothing is known of their rig
+    hub.cad.store.assign(iid, [uid(hub.cad, "E61")], "x")
+    hub.status("RS", "E61")
+    hub.wait(MIN)
+    hub.status(hub.home, "E61")
+    back = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == back + 2 * MIN
+
+
+def test_own_car_and_nobody_answering_with_no_tie_have_the_thirty_minutes(hub):
+    iid, left = gone(hub, picks=False)
+    hub.picks(iid, None)
+    hub.status(hub.home)
+    closed = hub.close(iid)
+    hub.wait(10)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_the_rig_the_account_is_tied_to_counts_with_no_answer(hub):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'E60' WHERE id = ?", (hub.id["val"],))
+    iid, left = gone(hub, picks=False)
+    hub.status(hub.home)
+    back = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == back + 2 * MIN
+
+
+def test_left_after_the_rig_was_already_back(hub):
+    arrived(hub)
+    iid = hub.run()
+    hub.picks(iid)
+    hub.status(hub.home)
+    hub.wait(5 * MIN)
+    left = hub.clock()
+    hub.at("")
+    assert hub.mine()["until"] == left + 2 * MIN
+
+
+def test_the_release_at_the_close_is_not_the_rig_back(hub):
+    iid, left = gone(hub)
+    closed = hub.close(iid)
+    hub.wait(10 * MIN)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_a_county_release_at_the_close_is_not_the_rig_back(hub):
+    """In quarters set with the close itself (#453): the rig is still on the road."""
+    iid, left = gone(hub)
+    hub.status(hub.home)
+    closed = hub.close(iid)
+    hub.wait(10 * MIN)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_not_in_the_rig_leaves_the_thirty_minutes(hub):
+    iid, left = gone(hub)
+    with hub.mdb._lock:
+        hub.mdb.db.execute("CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT, unit TEXT, incident INTEGER, at REAL)")
+        hub.mdb.db.execute("INSERT INTO responder_follow_no (person, unit, incident) VALUES (?, ?, ?)",
+                           (hub.id["val"], str(uid(hub.cad, "E60")), iid))
+    hub.status(hub.home)
+    closed = hub.close(iid)
+    hub.wait(10)
+    assert hub.mine()["until"] == closed + 30 * MIN
