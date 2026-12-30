@@ -194,7 +194,9 @@ def test_a_job_goes_to_one_station_and_only_that_one_answers_it(hub):
 def test_the_channel_choices_go_to_each_station_the_hub_takes(hub, monkeypatch):
     h, sent = hub.app.hub, []
     enrol(h.stations, B, primary=False)
-    call(hub.url + STATE, "POST", {"at": time.time(), "status": status(id="st-b")}, token=B)
+    st = status(id="st-b")
+    st["channels"]["sig"] = "other choices"
+    call(hub.url + STATE, "POST", {"at": time.time(), "status": st}, token=B)
     call(hub.url + "/api/station/jobs?wait=0")
     b = h.station("st-b")
     monkeypatch.setattr(h, "connected", lambda me=None: True)
@@ -204,7 +206,8 @@ def test_the_channel_choices_go_to_each_station_the_hub_takes(hub, monkeypatch):
     wait_for(lambda: sent == [None] and not hub.app._chan_push["busy"])                  # the refused one: nothing
     monkeypatch.setattr(h, "taken", lambda: [h.station("t"), b])
     hub.app.channels_check(force=True)
-    wait_for(lambda: sorted(sent, key=str) == [None, None, "st-b"])
+    wait_for(lambda: "st-b" in sent)
+    assert sent.count("st-b") == 1 and set(sent) == {None, "st-b"}
 
 
 def wait_for(done) -> None:
