@@ -3,7 +3,7 @@ flip, ID alias) and, with split on, "Unit ID changed on Voice Channel", are info
 counted per system with the calls they came in, and said once an hour (and when trunk-recorder is stopped) as one line
 of counts, for the review that decides splitting per system; the same counts since sizeup started in Settings > Radios
 (systems.Activity). Synthetic lines in trunk-recorder 5.2.0's shape (log_header, then the patch's own words,
-deploy/station/install-linux.sh tr_patch); the radio IDs in them are made up."""
+deploy/station/trunk-recorder.patch); the radio IDs in them are made up."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 """One row per transmission when several radios key up on one trunk-recorder call (#638).
 
 trunk-recorder writes one WAV + JSON per call; srcList / freqList place each transmission in it ("pos": the sum of
-the earlier transmissions' lengths). The station's build is patched (deploy/station/install-linux.sh tr_patch) so a
+the earlier transmissions' lengths). The station's build is patched (deploy/station/trunk-recorder.patch) so a
 new radio ID on the voice channel ends the transmission even when no terminator was decoded (Phase 2 TDMA ends one
 only on MAC_HANGTIME), so each talker is its own srcList entry. These calls are written the way that build writes
 them: synthetic audio (one tone per transmission, so a clip shows which transmission it holds), invented radio IDs.
@@ -192,10 +192,7 @@ def rows_by_id(app, ids):
 
 
 def the_patch() -> str:
-    sh = (ROOT / "deploy" / "station" / "install-linux.sh").read_text()
-    m = re.search(r"^tr_patch\(\) \{\n  cat <<'PATCH'\n(.*?)^PATCH\n\}\n", sh, re.S | re.M)
-    assert m, "tr_patch() not found"
-    return m.group(1)
+    return (ROOT / "deploy" / "station" / "trunk-recorder.patch").read_bytes().decode()
 
 
 def test_the_patch_is_a_well_formed_diff_of_the_transmission_sink():
@@ -242,10 +239,6 @@ def test_the_installer_applies_the_patch_before_the_build_and_names_the_build_by
     assert 'want="trunk-recorder $TR_TAG $TR_COMMIT${TR_PATCH_ID:+ patch $TR_PATCH_ID}"' in build
     assert '"${low[@]}" cmake --build "$src/build"' in build and "low=(nice -n 10)" in build
     assert 'TR_B="$TR_PLAIN_B${TR_PATCH_ID:+-p$TR_PATCH_ID}"' in sh
-    out = subprocess.run(["bash", "-c", 'eval "$(awk \'/^tr_patch\\(\\) \\{/{on=1} on{print} on&&/^}$/{exit}\' "$1")";'
-                          ' tr_patch', "-", str(ROOT / "deploy" / "station" / "install-linux.sh")],
-                         capture_output=True, text=True, check=True).stdout
-    assert out == the_patch()
 
 
 def test_ci_tests_the_patch_on_the_real_sink_and_switches_between_builds():

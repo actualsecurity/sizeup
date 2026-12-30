@@ -31,6 +31,7 @@ from sizeup.radio.fm import FRAME, RATE, Channel
 from sizeup.tz import TZ
 from tests.test_atc import FIVE, envelope
 from tests.test_sdr_auto_assign import DONGLES, P25, rig  # noqa: F401 (rig: the fixture)
+from tests.station_template import first_station
 
 ROOT = Path(__file__).resolve().parent.parent
 STATION = ROOT / "deploy" / "station"
@@ -262,7 +263,7 @@ def test_they_are_choices_and_never_auto_assigned(rig):
 
 def before_260() -> str:
     from tests.test_fg2 import before_260 as strip
-    return strip((STATION / "config.station.toml").read_text())
+    return strip(first_station())
 
 
 NOT_275 = "airband-sets\n"     # #275's update, marked done: these tests are about #260's
@@ -467,7 +468,7 @@ def test_an_approach_transcript_widens_the_layer():
 
 def test_the_template_block_and_the_update_agree():
     from tests.test_fg2 import before_275
-    tpl = tomllib.loads(before_275((STATION / "config.station.toml").read_text()))["radio"]["channels"]
+    tpl = tomllib.loads(before_275(first_station()))["radio"]["channels"]
     upd = tomllib.loads("".join(b for _l, _m, b in configupdate.APPROACH_GROUND))["radio"]["channels"]
     assert [c for c in tpl if c["label"] in {"NY Approach", "NY Approach 124.65", "HPN Ground"}] == upd
     assert json.dumps(configupdate.APPROACH_SCHEDULE) == json.dumps(upd[0]["schedule"])

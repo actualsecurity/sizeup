@@ -19,6 +19,8 @@
   whisper model: small.en-q5_1 (default), large-v3-turbo-q5_0 or base.en.
 .PARAMETER Ref
   Branch or tag of the sizeup repo to run (default main).
+.PARAMETER Repo
+  The sizeup repo's URL. Left out: a new station reads it over HTTPS, an installed one keeps what it saved.
 .PARAMETER MemoryGB
   Memory for the WSL VM (default 8 of the 16 GB).
 .PARAMETER Processors
@@ -33,7 +35,7 @@ param(
     [ValidateSet("small.en-q5_1", "large-v3-turbo-q5_0", "base.en")]
     [string]$Model = "small.en-q5_1",
     [string]$Ref = "main",
-    [string]$Repo = "git@github.com:actualsecurity/sizeup.git",
+    [string]$Repo = "",
     [int]$MemoryGB = 8,
     [int]$Processors = 0,
     [switch]$NoPassword,
@@ -130,11 +132,11 @@ if ((Resolve-Path $here).Path.TrimEnd('\') -ne $Stage.TrimEnd('\')) {
 Get-ChildItem -Path $Stage -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
 # Linux reads these: LF line endings, UTF-8 without BOM, whatever the copy did to them.
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-Get-ChildItem -Path $Stage -Recurse -File | Where-Object { $_.Extension -in @(".sh", ".toml", ".service", ".timer", ".conf", "") } | ForEach-Object {
+Get-ChildItem -Path $Stage -Recurse -File | Where-Object { $_.Extension -in @(".sh", ".toml", ".service", ".timer", ".conf", ".patch", "") } | ForEach-Object {
     $text = [IO.File]::ReadAllText($_.FullName)
     if ($text.Contains("`r`n")) { [IO.File]::WriteAllText($_.FullName, $text.Replace("`r`n", "`n"), $utf8) }
 }
-foreach ($f in @("install-linux.sh", "config.station.toml", "windows\wsl-keepalive.ps1", "windows\usb-attach.ps1")) {
+foreach ($f in @("install-linux.sh", "trunk-recorder.patch", "config.station.toml", "windows\wsl-keepalive.ps1", "windows\usb-attach.ps1")) {
     if (-not (Test-Path (Join-Path $Stage $f))) { Fail "$f is missing from ${here}: copy the whole deploy\station folder" }
 }
 Copy-Item -Force (Join-Path $Stage "windows\wsl-keepalive.ps1") (Join-Path $Home_ "wsl-keepalive.ps1")
@@ -162,7 +164,8 @@ foreach ($feature in @("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatf
 $ResumeTask = "sizeup-install-resume"
 if ($restart) {
     Step "A restart is needed"
-    $argList = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$Stage\install-windows.ps1`" -Resume -Distro `"$Distro`" -Model $Model -Ref `"$Ref`" -Repo `"$Repo`" -MemoryGB $MemoryGB -Processors $Processors"
+    $argList = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$Stage\install-windows.ps1`" -Resume -Distro `"$Distro`" -Model $Model -Ref `"$Ref`" -MemoryGB $MemoryGB -Processors $Processors"
+    if ($Repo) { $argList += " -Repo `"$Repo`"" }
     if ($NoPassword) { $argList += " -NoPassword" }
     $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argList
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
@@ -370,8 +373,9 @@ if (-not $up) { Fail "systemd isn't running in $Distro (check /etc/wsl.conf, the
 
 # -- 7. the station inside WSL ---------------------------------------------------------------------
 Step "The station inside $Distro (install-linux.sh: builds take 20-40 minutes the first time)"
-Write-SizeupLog "It will show a GitHub deploy key to add, then ask for the hub token: answer in this window."
-$linuxArgs = @("-d", $Distro, "-u", "root", "--exec", "bash", "$stageLinux/install-linux.sh", "--model", $Model, "--ref", $Ref, "--repo", $Repo)
+Write-SizeupLog "It will ask for the hub token: answer in this window."
+$linuxArgs = @("-d", $Distro, "-u", "root", "--exec", "bash", "$stageLinux/install-linux.sh", "--model", $Model, "--ref", $Ref)
+if ($Repo) { $linuxArgs += @("--repo", $Repo) }
 if ((Invoke-Wsl $linuxArgs) -ne 0) { Fail "install-linux.sh failed inside $Distro (its log: /var/log/sizeup-install.log in WSL)" }
 
 # -- 8. done ---------------------------------------------------------------------------------------

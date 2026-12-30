@@ -397,8 +397,10 @@ def test_config_auto_assign_defaults_on_and_reads_the_order(tmp_path):
 
 
 def test_station_config_turns_it_on(tmp_path, monkeypatch):
+    from tests.station_template import first_station
     from tests.test_station_install import station_config
-    c = station_config(tmp_path, monkeypatch)
+    c = station_config(tmp_path, monkeypatch, first_station())          # the first station: on; a new one: off
+    assert not station_config(tmp_path, monkeypatch).sdr_auto_assign
     assert c.sdr_auto and c.sdr_auto_assign and c.sdr_auto_order == ("FG1", P25, "South 2", "FG2", "HPN Tower")
 
 

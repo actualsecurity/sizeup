@@ -15,7 +15,7 @@ side by side: the new release is built and checked next to the running one, then
              /usr/local/lib/sizeup/autoupdate.py, run by the system python3 (stdlib only), outside the
              sizeup process: restarting sizeup can't kill it half-way.
                1. nothing to do: no want, already on it, paused, or this sha failed before
-               2. git fetch into /opt/sizeup/repo.git (root's bare clone, the read-only deploy key); the
+               2. git fetch into /opt/sizeup/repo.git (root's bare clone; HTTPS, or SSH with its deploy key); the
                   sha must be on origin/main (git merge-base --is-ancestor): only what the hub can run
                3. stage: that commit's own install-linux.sh --stage SHA builds
                   /opt/sizeup/releases/<sha> (the code from git; the current venv as hard links unless
@@ -736,14 +736,16 @@ class Updater:
     # -- the outside world (tests replace these) ---------------------------------------------------------
 
     def git(self, *args: str, check: bool = True, timeout: float = 600) -> str:
-        """git in /opt/sizeup/repo.git, as root (root's clone, root's copy of the deploy key). A run past timeout (or
+        """git in /opt/sizeup/repo.git, as root (root's clone; over SSH, root's copy of the deploy key; over HTTPS
+        no key, and it never prompts). A run past timeout (or
         one that can't start) is a StepError like any failure ("" with check=False): never an exception that would
         leave a run half-way (the network down while an update waits)."""
         ssh = (f"ssh -i {self.p.deploy_key} -o IdentitiesOnly=yes -o UserKnownHostsFile={self.p.known_hosts} "
                "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15")
         try:
             r = subprocess.run(["git", "--no-replace-objects", f"--git-dir={self.p.repo}", *args], capture_output=True,
-                               text=True, timeout=timeout, env=dict(os.environ, GIT_SSH_COMMAND=ssh))
+                               text=True, timeout=timeout,
+                               env=dict(os.environ, GIT_SSH_COMMAND=ssh, GIT_TERMINAL_PROMPT="0"))
         except subprocess.TimeoutExpired:
             if check:
                 raise StepError(f"git {args[0]}: timed out after {timeout:g} s") from None

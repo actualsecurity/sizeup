@@ -20,6 +20,7 @@ on:
       - "tests/test_system_python.py"
       - ".github/workflows/station-install.yml"
       - ".github/scripts/station-update.sh"
+      - ".github/scripts/station-update-from-main.sh"
   pull_request:
     paths:
       - "deploy/station/**"
@@ -31,6 +32,7 @@ on:
       - "tests/test_system_python.py"
       - ".github/workflows/station-install.yml"
       - ".github/scripts/station-update.sh"
+      - ".github/scripts/station-update-from-main.sh"
   workflow_dispatch:
 
 permissions:
@@ -50,7 +52,7 @@ jobs:
         run: |
           shellcheck -x deploy/station/install-linux.sh deploy/station/sizeup-station deploy/station/health-check.sh \
             deploy/station/start-station deploy/station/start-whisper deploy/trunk-recorder/unit-event.sh \
-            .github/scripts/station-update.sh
+            .github/scripts/station-update.sh .github/scripts/station-update-from-main.sh
       - name: PowerShell parse
         shell: pwsh
         run: |
@@ -63,6 +65,24 @@ jobs:
           }
           exit $bad
 
+  # what a running station does when this is merged: the commit before, installed and started, updates itself to this one
+  update-from-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: the installed updater switches to this change
+        run: |
+          sudo git config --global --add safe.directory '*'
+          sudo bash .github/scripts/station-update-from-main.sh "$GITHUB_SHA^1" "$GITHUB_SHA"
+      - if: always()
+        run: |
+          sudo cat /var/log/sizeup-update.log /var/lib/sizeup-update/state.json || true
+          sudo journalctl -u sizeup-update -u sizeup-station --no-pager -n 200 || true
+          sudo tail -n 100 /var/log/sizeup-install.log || true
+
   install:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -70,6 +90,44 @@ jobs:
       - uses: actions/checkout@v4
       - name: install-linux.sh --ci
         run: sudo deploy/station/install-linux.sh --ci --from-dir "$GITHUB_WORKSPACE"
+      - name: a new station (no id of its own, dongles Off, the code over HTTPS with no key)
+        run: |
+          sudo grep -qxF "SIZEUP_REPO=https://github.com/actualsecurity/sizeup.git" /etc/sizeup/install.conf
+          sudo test ! -e /etc/sizeup/deploy_key
+          ls /opt/sizeup/builds | grep -Eqx "trunk-recorder-.*-p$(sha256sum deploy/station/trunk-recorder.patch | cut -c1-8)"
+          # the id: a placeholder without a token, the token's with one (an invented token)
+          load() {
+            sudo runuser -u sizeup -- env -C /opt/sizeup/current HOME=/var/lib/sizeup PYTHONPATH=/opt/sizeup/current \
+              SIZEUP_STATE_DIR=/var/lib/sizeup SIZEUP_STATION_TOKEN="$1" /opt/sizeup/current/venv/bin/python -c '
+          from sizeup.config import load
+          c = load("/etc/sizeup/config.toml")
+          print(c.station_id, c.sdr_auto_assign, repr(c.aircraft_sdr), c.vessels_receiver)'
+          }
+          test "$(load "")" = "new-station False '' False"
+          test "$(load "sz1.ci-second.$(printf 'a%.0s' {1..43})")" = "ci-second False '' False"
+      - name: an installed station keeps its config and its SSH URL through a repair
+        run: |
+          set -o pipefail
+          sudo cp -p /etc/sizeup/config.toml /tmp/config.new
+          sudo cp -p /etc/sizeup/install.conf /tmp/install.new
+          sudo sed -i -e 's/^id = ""/id = "ci-first"/' -e 's/^name = ""/name = "CI first station"/' \
+            -e 's/^auto_assign = false/auto_assign = true/' /etc/sizeup/config.toml
+          sudo sed -i '/^SIZEUP_REPO=/d' /etc/sizeup/install.conf      # (from before the URL was saved: SSH)
+          before=$(sudo sha256sum /etc/sizeup/config.toml)
+          sudo deploy/station/install-linux.sh --ci --from-dir "$GITHUB_WORKSPACE" | tee /tmp/repair.log
+          test "$(sudo sha256sum /etc/sizeup/config.toml)" = "$before"
+          sudo grep -qxF "SIZEUP_REPO=git@github.com:actualsecurity/sizeup.git" /etc/sizeup/install.conf
+          grep -q "trunk-recorder: up to date" /tmp/repair.log
+          sudo cp -p /tmp/config.new /etc/sizeup/config.toml
+          sudo cp -p /tmp/install.new /etc/sizeup/install.conf
+      - name: a config that a power cut left empty is made again, never kept
+        run: |
+          set -o pipefail
+          sudo truncate -s 0 /etc/sizeup/config.toml
+          sudo deploy/station/install-linux.sh --ci --from-dir "$GITHUB_WORKSPACE" | tee /tmp/empty.log
+          grep -q "was empty" /tmp/empty.log
+          sudo cmp /etc/sizeup/config.toml /tmp/config.new
+          test "$(sudo stat -c '%U:%G %a' /etc/sizeup/config.toml)" = "root:sizeup 640"
       - name: again (repair is a no-op rebuild-wise)
         run: |
           set -o pipefail

@@ -275,14 +275,8 @@ sink0=$(mtime "$obj/gr_blocks/transmission_sink.cc.o")
 built0=$(grep -c "Building CXX" /var/log/sizeup-install.log || true)
 echo "before F: talkgroup.o $untouched, transmission_sink.o $sink0, $built0 objects compiled so far"
 gitc reset -q --hard "$A"
-python3 - "$SRC/deploy/station/install-linux.sh" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-t = re.sub(r"(tr_patch\(\) \{\n)  cat <<'PATCH'\n.*?\nPATCH\n\}", lambda m: m.group(1) + "  :\n}", s, count=1, flags=re.S)
-assert t != s
-open(p, "w").write(t)
-PY
+# the explicit switch (install-linux.sh TR_STOCK_MARK): a missing or empty file stops the install, never stock
+echo "# sizeup: no patch, build stock trunk-recorder" > "$SRC/deploy/station/trunk-recorder.patch"
 F=$(push F)
 trpid=$(tr_pid)
 hub_runs "$F"
@@ -298,7 +292,7 @@ check "trunk-recorder's service restarted (it runs another build)" test "$(tr_pi
 check "the patched build stays for A" test -d "$patched"
 
 say "G: the patch back: its build reused, nothing compiled"
-gitc checkout -q "$A" -- deploy/station/install-linux.sh
+gitc checkout -q "$A" -- deploy/station/trunk-recorder.patch
 G=$(push G)
 built=$(mtime "$obj/gr_blocks/transmission_sink.cc.o")
 hub_runs "$G"
