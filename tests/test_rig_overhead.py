@@ -228,6 +228,19 @@ out.enroute = Object.fromEntries(["E60", "E63", "E64", "L31"].map((u) => [u, [cl
 
 
 @needs_node
+def test_live_and_responding_is_red_and_solid(tmp_path):
+    """#1661: the red class on a live fix responding, not on an estimate or on location; live is never dashed."""
+    o = run(tmp_path, PRE + r"""
+zoomTo(15.5);
+out.run = ["E60", "E63", "E64", "L31"].filter((u) => cls(u).includes("run"));
+""", with_now(page_state()))
+    assert o["run"] == ["E63", "E64"]
+    css = (STATIC / "cadmap.css").read_text()
+    assert ".cm-rig.rv.at-position:not(.stale) .cm-veh .b { stroke: rgba(8, 10, 12, 0.92); stroke-width: 1px; stroke-dasharray: none; }" in css
+    assert ".cm-rig.rv.at-position.run:not(.stale) .cm-veh .b { fill: #E8101C;" in css
+
+
+@needs_node
 def test_full_detail_only_close_in(tmp_path):
     o = run(tmp_path, PRE + r"""
 const near = () => rm.map.getContainer().classList.contains("cm-near");
