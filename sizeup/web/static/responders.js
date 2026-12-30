@@ -11,6 +11,8 @@ const Responding = (() => {
   const COUNTS = [["to_station", "To station"], ["to_scene", "To scene"], ["arrived", "Arrived"], ["not_coming", "Not coming"]];
   const TIP = "Members' answers from the phone app";
   let data = null, tag = "", timer = 0, busy = false, fails = 0, okAt = 0, stale = false, refused = false, asked = null;
+  let edits = 0, manDrawn = "";           // our own changes of the list; the manned marks' words as last drawn
+  const ending = new Set();               // whose "Take off duty" is being asked or sent
 
   const on = () => !BOARD && !refused && !!(cad.who && cad.who.responders) && canDo("active");
   function wanted() {                       // a closed call being looked at: its answers are asked for by id
@@ -91,6 +93,55 @@ const Responding = (() => {
       fill(el("ol", "list"), callOf(x.id))]));
   }
 
+  // ---- a phone not heard from (automatic duty has no time limit, so a dead phone stays on until somebody sees it) ----
+  function heard(p) {                        // "" under 6 h, or where the hub doesn't say (`heard_at`)
+    const h = p.heard_at ? Math.floor((serverNow() - p.heard_at) / 3600) : 0;
+    return h < 6 ? "" : `Last heard ${h < 48 ? `${h} h` : `${Math.floor(h / 24)} days`} ago`;
+  }
+  // the manned marks name people without `heard_at`: theirs is the one list row by the same name, unit and callsign
+  function heardOf(p) {
+    const same = (x) => ["name", "callsign", "primary_unit"].every((k) => (x[k] || "") === (p[k] || ""));
+    const rows = [...data.duty, ...(data.area || [])].filter(same);
+    return rows.length === 1 ? heard(rows[0]) : "";
+  }
+  const heardLine = (li, p) => {
+    const words = heard(p);
+    if (!words) return;
+    li.classList.add("more");
+    li.append(el("span", "duty-heard dim", words));
+  };
+
+  // ---- taking somebody off duty: all that is assumed of the hub's side is here ----
+  const endId = (d) => (d.can_end === true && (d.person || d.id)) || "";
+  async function takeOff(d, button) {
+    const id = endId(d);
+    if (ending.has(id)) return;
+    ending.add(id);
+    try {
+      if (!await UI.confirm(`Take ${Who.parts(d).name} off duty?`, { ok: "Take off duty" })) return;
+      const now = document.querySelector(`#duty-list .duty-off[data-person="${CSS.escape(String(id))}"]`) || button;
+      const list = await UI.busy(api("POST", "/api/cad/duty/off", { person: id }), now);
+      edits += 1;                            // an answer already on its way is from before
+      if (data && list && Array.isArray(list.duty)) data = { ...data, ...list };
+      tag = "";
+      draw();
+      later(0);
+    } catch (e) {
+      UI.toast(e.message, "err");
+    } finally {
+      ending.delete(id);
+    }
+  }
+  function offButton(d) {
+    const b = el("button", "sm duty-off", "Off");
+    b.type = "button";
+    b.dataset.person = endId(d);
+    b.title = "Take off duty. They stay off until they leave the firehouse and come back, or go on duty themselves.";
+    b.setAttribute("aria-label", `Take ${Who.parts(d).name} off duty`);
+    b.addEventListener("click", () => takeOff(d, b));
+    return b;
+  }
+
   // ---- on duty ----
   const dutyOpen = () => store(FOLD_KEY) !== "0";
   function duty() {
@@ -106,7 +157,8 @@ const Responding = (() => {
     show($("#duty-stale"), stale);
     const list = $("#duty-list");
     show(list, open);
-    const s = JSON.stringify([Who.sig(), items.map((d) => [d, fmtTime(d.until)])]);
+    // (heard_at moves with every report of a phone: only its words redraw the rows)
+    const s = JSON.stringify([Who.sig(), items.map((d) => [{ ...d, heard_at: 0 }, heard(d), fmtTime(d.until)])]);
     if (list._sig === s) return;
     list._sig = s;
     if (!items.length) return void list.replaceChildren(el("li", "empty", "None"));
@@ -122,14 +174,19 @@ const Responding = (() => {
       const end = el("span", "duty-end", d.until === null ? "" : `to ${fmtTime(d.until)}`);
       if (d.until !== null) end.title = "On duty until";
       li.append(who, ...(t ? [t] : []), at, end);
+      if (endId(d)) {
+        li.classList.add("more");
+        li.append(offButton(d));
+      }
+      heardLine(li, d);
       return li;
     }));
   }
-  // in the area and not on duty: names only, the hub sends no place and no time
+  // in the area and not on duty: names only, the hub sends no place (and a time only for a phone long not heard)
   function area(near, open) {
     show($("#area"), open && near.length > 0);
     setText($("#area-n"), ` · ${near.length}`);
-    const list = $("#area-list"), s = JSON.stringify([Who.sig(), near]);
+    const list = $("#area-list"), s = JSON.stringify([Who.sig(), near.map((p) => [{ ...p, heard_at: 0 }, heard(p)])]);
     if (list._sig === s) return;
     list._sig = s;
     list.replaceChildren(...near.map((p) => {
@@ -139,6 +196,7 @@ const Responding = (() => {
       who.append(...Who.spaced(Who.nodes(p, { callsign: false, titled: false })));
       who.title = [[w.name, w.unit, w.callsign].filter(Boolean).join(" · "), ...Who.hover(p)].join("\n");
       li.append(who, ...(t ? [t] : []));
+      heardLine(li, p);
       return li;
     }));
   }
@@ -156,11 +214,12 @@ const Responding = (() => {
   };
   const manSig = (id) => {
     const m = manning(id);
-    return m ? JSON.stringify([m, Who.sig(), (m.coming || []).map((c) => fmtTime(c.eta_at))]) : "";
+    return m ? JSON.stringify([m, Who.sig(), manWho(m)]) : "";
   };
   // who and how many: [[words, what they are]]
   function manWho(m) {
-    const driver = (p, eta) => [Who.text(p, { callsign: false }), eta ? `Driver · ETA ${fmtTime(eta)}` : "Driver"];
+    const driver = (p, eta) => [Who.text(p, { callsign: false }),
+      ["Driver", eta && `ETA ${fmtTime(eta)}`, heardOf(p)].filter(Boolean).join(" · ")];
     return [...(m.by || []).map((p) => driver(p)), ...(m.coming || []).map((c) => driver(c.person, c.eta_at)),
       ...[[m.crew, m.crew === 1 ? "other on duty" : "others on duty"], [m.crew_coming, "crew coming"],
         [m.area, m.area === 1 ? "driver in the area" : "drivers in the area"]]            // (the hub counts only drivers)
@@ -183,7 +242,10 @@ const Responding = (() => {
     return slot;
   }
 
+  const manWords = () => JSON.stringify(Object.values((data && data.manning) || {}).map((m) => manWho(m)));
+
   function draw() {
+    manDrawn = manWords();
     if (cad.state) { renderQueue(); renderUnits(); }
     card();
     coming();
@@ -202,7 +264,7 @@ const Responding = (() => {
     timer = 0;
     if (!on() || document.hidden) return;     // asked again by the next render, or when the page is shown
     busy = true;
-    const call = wanted();
+    const call = wanted(), before = edits;
     let again = EVERY_MS;
     try {
       const r = await fetch(`/api/cad/responders${call ? `?call=${call}` : ""}`,
@@ -217,14 +279,19 @@ const Responding = (() => {
       if (!r.ok) throw new Error(String(r.status));
       const t = r.headers.get("ETag") || "";
       const fresh = !data || !t || t !== tag;
-      if (fresh) data = await r.json();
-      tag = t;
-      asked = call;
-      fails = 0;
-      okAt = Date.now();
-      const was = stale;
-      stale = false;
-      if (fresh || was) draw(); else { card(); coming(); duty(); }   // (unchanged: a duty that ran out still leaves)
+      const got = fresh ? await r.json() : null;
+      if (before !== edits) again = 0;       // asked before our own change: ask again
+      else {
+        if (fresh) data = got;
+        tag = t;
+        asked = call;
+        fails = 0;
+        okAt = Date.now();
+        const was = stale;
+        stale = false;
+        // (unchanged: a duty that ran out still leaves, and a silent phone's hours go up)
+        if (fresh || was || manWords() !== manDrawn) draw(); else { card(); coming(); duty(); }
+      }
     } catch (e) {
       fails += 1;
       again = Math.min(EVERY_MS * 2 ** fails, BACKOFF_MAX_MS);
