@@ -942,6 +942,11 @@ window.PreplanDocs = (() => {
     redraw();
     loadSearch();
   }
+  // the map was made after the page (preplan.js remap): the documents already read go on it
+  function remap() {
+    const pm = st.search && st.search.where && searchPlanMap();
+    if (pm) pm.sync();
+  }
   function closeSearch() {
     if (!st.search) return;
     lookRead.forget();
@@ -992,5 +997,5 @@ window.PreplanDocs = (() => {
     seen = now;
   });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st.align && !ev.defaultPrevented) { ev.preventDefault(); cancelAlign(); } });
-  return { ...api_, card, search, closeSearch, view, syncSite, cancelSite, listRow };
+  return { ...api_, card, search, remap, closeSearch, view, syncSite, cancelSite, listRow };
 })();

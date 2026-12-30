@@ -592,23 +592,35 @@ sent, and by whom, not "Phone ringing".
 
 **What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
-`prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
-who pressed is on the screen it opens.
+`prealert:<id>`, updated in place. It sounds when the pre-alert first alerts, and once more when the first press joins a
+ring that is still open (decided 2026-12-29). It names the source, never a person; who pressed is on the screen it opens.
+
+That second sound is at the level a press on its own has, on every phone that has the ring, and replaces the
+notification in place. Only that first press gives rise to it: not a change of type, another person's press, a
+withdrawal or a ring that follows the press. A phone hears it once at most: a press after a withdrawal adds nothing on a
+phone that has heard it. A phone it has not reached yet (the send was refused) hears it when a press stands again. None is
+made once the call is in, the pre-alert has ended or while the press is withdrawn. A phone that never got the ring gets
+one sound for both. A send SNS gave no answer to goes again without the sound.
 
 A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
 critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still
-arrives, with the ordinary sound. The station phone's ring is never held back.
+arrives, with the ordinary sound. That limit covers the sound of a press that joins a ring. The station phone's ring is
+never held back.
 
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
 | Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
-| Button pressed | Possible call | Incoming page | `new` | the same |
-| The second source arrives | Possible call | Station phone ringing and incoming page | `changed` | `active`, no sound |
+| Button pressed | Incoming call | Incoming page | `new` | the same |
+| Button pressed on an open ring (first press) | Incoming call | Station phone ringing and incoming page | `new` | as a press alone |
+| The ring arrives after the press | Incoming call | Station phone ringing and incoming page | `changed` | `active`, no sound |
 | Cancelled, but the phone rang | Possible call | Station phone ringing | `changed` | `active`, no sound |
 | Matched | The call is in | the source, as before | `ended` | `passive`, no sound; `incident` opens the call |
 | Dismissed | Dismissed | the source | `ended` | `passive`, no sound |
 | Cancelled | Cancelled | Incoming page | `ended` | `passive`, no sound |
 | Expired | No call came | the source | `ended` | `passive`, no sound |
+
+While a press stands, a type its sender gave is in the title ("Incoming call: Structure fire") and the body is the source
+alone. Once the pre-alert has ended the title says how, and the type leads the body ("Structure fire · Incoming page").
 
 It expires as section 4.3 says for `prealert` (5 minutes, the default pre-alert window); a second source restarts the
 window, and the change carries the new `expires_at`. Changes and endings go to the phones that were alerted, for what is
@@ -644,8 +656,8 @@ may press again at once after a cancel, their own or anyone's (decided 2026-12-2
 `types`) and a note of up to 200 characters. Both are optional, with the press or after it while the page is open, and
 never hold up or refuse a press: a type the hub no longer has is left out, a long note is cut. Unconfirmed.
 
-- The **type** leads the notification's body ("Structure fire · Incoming page"). Given after the press, it changes the
-  notification in place without a sound.
+- The **type** is in the notification's title ("Incoming call: Structure fire"), and leads its body once it has ended.
+  Given after the press, or changed, it changes the notification in place without a sound.
 - The **note** is the sender's own words, so it is never in a notification: only in the app and at the console.
 - Both go with a cancel, and are kept in the event log and the CSV export.
 - An older hub has no `types`: the app then offers and sends none.
@@ -860,7 +872,8 @@ time, its level or its All clear cannot be read, only Health says so.
 no `sound`; an end never has one, whatever the phone had before. `rev` counts up: ignore an older one. An end goes only
 to phones that were sent the alert. An alert **sounds again** (`phase: new`) when a non-emergency event becomes an
 emergency (counted from the upgrade, however old the call), a mayday is heard on a radio whose button already alerted,
-an airport alert level is declared or raised, the radio pre-alert is pushed again, or a closed or dismissed call is
+an airport alert level is declared or raised, the radio pre-alert is pushed again, an incoming page first joins a ringing
+pre-alert (section 4.1), or a closed or dismissed call is
 reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
 sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
@@ -1767,10 +1780,11 @@ feature, or with an older hub or app, the choice works as today.
 | `PUT /api/v1/me/rig/position`, `.../rig/phone` | unchanged requests; `phase` and `ask` in what comes back |
 | `GET /api/v1/rigs` | optional `people`: who is on the way or at a firehouse |
 
-**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1 only: they are not
-asked, never listed and never stand for another rig.
+**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1: they never stand
+for another rig. On their way to the firehouse they can be shown in their own car, with their own yes (below).
 
-**Consent.** `rig_sharing` is in the snapshot only for those people, `unasked` from the start, before any pick. The app
+**Consent.** `rig_sharing` is in the snapshot only for those people (and a tied person's chosen phone,
+[below](#a-tied-person-on-their-way-in-their-own-car)), `unasked` from the start, before any pick. The app
 asks once, up front, on its Calls screen in a quiet moment ("Share your location while responding?"), and says what is
 shared, when, and who sees it: never on a call's page, and not while a call of ours is open. After that it is changed
 only in the app's settings.
@@ -1920,6 +1934,45 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
 
+#### A tied person on their way, in their own car
+
+Somebody tied to a rig (6.1's tie; not a chief's car, which is 10.3's) who answers "to the station" is shown on the way
+exactly as somebody who picked a rig: in `people`, `on_way` with the place, `at_firehouse` without one.
+
+**Consent of its own.** Being shown in one's own car is more than the rig's location, so it takes its own yes: the same
+`rig_sharing` and `PUT /api/v1/me/rig/sharing`. **Only the chosen rig phone is given `rig_sharing`** (another phone of
+theirs could not be listed, and keeps 6.1's screens). Without `on` for that phone everything is as in 6.1. An app from
+before this asks the same question, whose words already say "on the way to the firehouse"; nothing is taken as a yes
+that the person did not tap. **Their no takes them off the list and never stops or changes the rig's location.**
+
+**The yes is for this tie alone.** It is kept apart from the rig pick's (person, phone, the unit tied to, yes or no,
+when) and counts only while the person is tied to that unit. A yes said before the tie, to a rig pick or as a chief, or
+for another rig, is not this one: the hub says `unasked` and they are asked again. A tied yes is never a rig pick's once
+the tie goes. Untying or moving the tie removes it, so tying the same unit again asks again. A no is written for both. Signing out, revoking the phone and deactivating the person remove both.
+
+**Listed** while all of this holds: their latest standing "responding" or "arrived" on an open call, by hand, is "to the
+station" from the chosen phone, with their own rig or none (the rig shown is theirs; another rig picked is
+`getting_other`, as above); that phone's sharing is `on`; the Settings switch is on; the rig is in service; and there is
+a firehouse (the answer's `place`, else the rig's station). Fixes count only from taken after the answer, the yes and
+the switch. `at_firehouse` is two fixes there, or their `arrived`.
+
+**Off the list** once they are in the rig (the phone counts for it under 6.1, or "I'm in the rig" tapped after it was
+seen at the firehouse), once it has left the firehouse, on "Not in the rig", when the answer no longer stands (not
+coming, to the scene, withdrawn, the call closed, another rig), on a newer "not coming" to a call they had said they were coming to (a first no to a call they never
+accepted changes nothing), and 45 minutes (`FOLLOW_ON_WAY_S`) after the "to the
+station" tap.
+
+**What the app is told.** `my_rig` says `sharing_own_car: true` to that phone, so the app knows its switch is not
+the rig's: a no stops nothing but the showing, also while the hub can't be reached. `my_rig` and each position answer
+carry `own_car` (`on_way` or `at_firehouse`) while they
+are shown, with `my_rig.place`. `share` is then true for the chosen phone also while the unit does not share, so the app
+sends; the answer's response carries that `my_rig`. `kept` stays about the rig's place alone. The app says "You're
+shown on your way".
+
+**The place** is held apart, as for anybody on the way: in memory, never in `Cad.positions`, and it reaches no
+recommendation, status, route or time. Kept in `hub.sqlite`: that this answer's phone was seen at the firehouse, or
+that the showing is over; ids and times, never a place.
+
 #### In the rig until they aren't (#1401)
 
 A crew takes a rig out (a drill, fuel, errands), or is on one call and is sent to another. The
@@ -1984,8 +2037,10 @@ rig's place.
 as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
 the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
 the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
-radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it;
-one only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
+radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it,
+except one the app itself put on as Dispatched (their own or another's pick to the station) with nothing said of it
+since: "with the rig" is their word, and it goes to Responding once their phone is in it, still app-only.
+One only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
 anyone else has said the rig is there. "Not in the rig" or a changed answer by hand takes off what the app put on.
 
 **From one call to the next it is one step.** With the same rig on another call, what the app put on leaves the first
@@ -2021,9 +2076,13 @@ All three also make the rig responding, when nothing else has. A tap alone gives
 leaving without a transmission, or a transmission without the phone leaving, is not enough. A second phone leaving with
 it replaces nothing: it only settles which phone gives the place and which stands by, as above.
 
-**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. Until that phone
-is the rig its place is used for this rule alone: not on any map, not as the rig's, and a tied person is never listed
-among people on the way. It is kept as every other place is (memory only, never written).
+**Sharing** starts at the answer for a tied person too, and the answer's response carries its `my_rig`. For them "to the station" need name no rig: with none it is their own (the first
+tap, "Close", a tile), for 60 minutes from the tap (`FOLLOW_PICK_S`; an answer that names the rig has no such limit), while
+the rig is in service. While the rig is on a call, their answer for that call comes before a newer one to another. An automatic answer
+(`auto`) starts nothing. An answer from a lock screen is by hand and the hub can't tell it from one in the app: nothing
+is read at the tap, because the app isn't open, and reading starts when it is next opened within that time. Until that phone
+is the rig its place is used for this rule alone: not on any map and not as the rig's. A tied person is listed among
+people on the way only with their own yes ([above](#a-tied-person-on-their-way-in-their-own-car)). It is kept as every other place is (memory only, never written).
 
 **At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
 accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof
@@ -2918,7 +2977,8 @@ dispatch, keys no transmitter and raises no push.
   the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
   may be taken, as by anyone.
 - **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
-  status until that phone is `in_rig`. A status is never set back.
+  status until that phone is `in_rig`. A rig the app put on as Dispatched, with nothing said of it since, also goes to
+  Responding on "Responding with the rig" (#1401) once the phone is in it. A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
 - **A person, the radio or the county decide afterwards.** Once any of them has taken it off this call, the app never
   puts it back on this call (`removed`).
@@ -3010,27 +3070,60 @@ began (`now - for_s`).
 
 | What | Rule |
 |---|---|
-| Going on | 5 minutes after arriving, still at it. `since` is the arrival; `place` the firehouse; `until` 24 h after the arrival |
-| A short visit | left less than 5 minutes after arriving: the duty ends at once, or never starts |
+| Going on | 2 minutes after arriving (5 until the admin found that too long at a firehouse), still at it. `since` is the arrival; `place` the firehouse; `until` 12 h after the phone's last word that it is there (below) |
+| A short visit | left less than 2 minutes after arriving: the duty ends at once, or never starts |
 | Leaving | the duty ends 30 minutes after leaving (`until` says so at once); back inside that, it carries on |
 | A department call | while a call of ours is open during those 30 minutes, they count from its close; never more than 4 h after leaving |
-| Another firehouse | after 5 minutes there, the place changes; `since` stays; `until` is 24 h after this arrival |
-| Forgotten | it ends 24 h after the arrival whatever happens; the same stay does not start another |
+| Another firehouse | after 2 minutes there, the place changes; `since` stays; `until` follows the phone's last word there |
+| Silence | it ends 12 h after the phone's last word that it is there; while the phone goes on saying so it stays, past 24 h too; a word after that puts them on again |
+| A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
 | Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
 
 **By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
-or leaving never changes it. A stay starts automatic duty only if it **began after** the person's last hand statement
-and, where that was "on", after it ended. So "off" tapped at the firehouse holds until they have left and come back, and
-a late or repeated report cannot undo it. The hub needs no flag for this, only the two times. (The phone counts an
-absence under 10 minutes as the same stay, so a wandering fix at the edge is not "leaving and coming back".)
+or leaving never changes it, nor does silence: it keeps its own end. After "off" a stay starts automatic duty only if it
+**began after** the tap. So "off" tapped at the firehouse holds until they have left and come back, and a late or
+repeated report cannot undo it. An "on" that has **run out** holds nothing back (#1602): while the phone still says they
+are at a firehouse, however the stay began, automatic duty takes over at that moment (the hub looks every 10 s). (The
+phone counts an absence under 10 minutes as the same stay, so a wandering fix at the edge is not "leaving and coming
+back".)
 
-**Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
+**How a duty by location ends** (the duty is the person's on the list, and the rig's in 10.6):
+
+- **Leaving:** 30 minutes after, later while a department call is open (the table).
+- **Silence:** 12 h after the phone last said it is at that firehouse.
+- **Paused or off:** at once.
+- **"Off duty" by hand:** at once, and off until they have left and come back.
+
+**Two limits after silence (#1602).** A silent phone reads the same as a person still there, so each has its own constant
+in `sizeup/responders.py`: how long they **count** for a manned rig (`DUTY_COUNTS_S`) and how long they are **shown** on
+duty (`DUTY_SHOWN_S`), the first at most the second. Both are 12 h until the admin decides. "The phone's last word" is
+when it found what its newest report with `at` says; a report without `at` does not move it. Others are never told it.
+
+**What makes a phone that stays put say anything** (read from the app's code, 2026-12-28; not tried on a phone):
+
+- The app coming to the front while signed in: it takes a look and sends, with a new `seq`. The look renews the finding
+  only if iOS gives a fix within 50 m that is clear about the firehouse.
+- iOS saying it is in or out of one of the watched circles. That happens at a crossing; nothing promises it while the
+  phone stays put.
+- With sizeup-ios #122, also a time iOS runs the app anyway: an alert's background wake (`content-available`), a
+  background app refresh (asked for about hourly while automatic duty is on), a wake to send something waiting, an
+  alert's answer button, a cold launch by a Shortcut, location updates while sharing for a rig. At most once an hour,
+  and only from a fresh position within 50 m that by itself settles what is sent. An app without #122 sends from these
+  only what had not got through, so it confirms nothing.
+- None of it is promised. After a force-quit, or with Background App Refresh off, there is no wake; iOS may delay or
+  drop any of them; a refresh may come hours later or never. Whether iOS gives a position in a background wake is not
+  verified on a real phone.
+
+So a quiet night can mean no word for more than 12 h from somebody still there, who then drops off. The hub sends no
+silent push today. One would be the only way to ask a still phone to speak (hub work, not built; iOS allows a few an
+hour at most).
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
 firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
-**Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival, is only in the area's overwritten object
+**Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival and the firehouse kept beside a duty by hand
+that says none (10.6), is only in the area's overwritten object
 (10.4), as it is now. Nothing of it is in `hub.sqlite`: there is no history of when anyone came or went. Duty set by
 hand is kept 1 year as before. **What others see** of an automatic duty: that the person is on duty and where, with
 `until` null; when it ends is told to that person only (`mine`).
@@ -3112,9 +3205,9 @@ stays, for a client built before this.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
   its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off. A new
   phone taking over the sharing ends an automatic duty until that phone reports a stay itself.
-- **Age and expiry.** A value expires 12 h after it was found. The phone confirms it whenever it can run; iOS
-  does not promise when, so a working phone that stays put can still expire. A phone that is dead or has no signal keeps
-  its last value, with its age, until then.
+- **Age and expiry.** A value expires 12 h after it was found. The phone confirms it when it can run, which iOS does
+  not promise (10.3, "What makes a phone that stays put say anything"), so a working phone that stays put can still
+  expire. A phone that is dead or has no signal keeps its last value, with its age, until then.
 - **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
   not sent, and the others may still see the old value until it arrives or expires.
 - **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it
@@ -3295,6 +3388,7 @@ unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-
 |---|---|---|
 | on duty at a firehouse, any of ours | `manned`, if they drive it | `could_be` |
 | on duty at no firehouse, in the area (10.4) | `manned`, if they drive it | `could_be` |
+| a duty by location silent longer than it counts (10.3), in the area | `could_be` | `could_be` |
 | on duty at no firehouse, not known to be in the area | `could_be` | `could_be` |
 | in the area, not on duty | `could_be` | `could_be` |
 | a chief on duty (their car), wherever or nowhere | `manned` | `could_be` |
@@ -3305,6 +3399,14 @@ unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-
 rig's own, and from no firehouse ("Not at a firehouse") while the area (10.4) has them in. Only their phone says that:
 with sharing off or paused, gone quiet, or the `area` flag off, such a duty is `could_be`. An automatic duty is always at
 a firehouse, and stands there for its 30 minutes after leaving, so it mans the rig that long.
+
+**Location counts as a tap does (#1602).** An automatic duty, from the moment it begins, mans what a duty tapped at that
+firehouse would. So does a phone at a firehouse beside a duty by hand that says **no firehouse**: the list keeps what the
+person said, and here they are at the firehouse (for `crew`, the only rig on their list there, and a station answer), by
+the same times as an automatic duty (2 minutes there, 30 after leaving, the call hold, the limit after silence). When
+they tapped plays no part: a new tap that still says no firehouse keeps it, and one that names a firehouse, or "off", ends
+it. A duty by hand that names a firehouse stands as said. A duty by location silent for
+longer than `DUTY_COUNTS_S` counts as no duty here, though it may still be listed: they are then like anyone in the area.
 
 **A chief's own car is `manned` whenever its chief is in the area** (10.4), on duty or not, and also while they are on
 their way to the station for it (decided 2026-12-27). It then has no `area`, and no `by` unless somebody mans it in
@@ -3330,8 +3432,8 @@ coming" never takes the place of an answer to another call):
 - **`coming` ends with nobody there** when they cancel ("not coming", withdrawn) or change to "to the scene", when the
   call closes, or when the answer itself runs out, as answers do (2 h after the later of the tap and the ETA). Then
   the rig is back to what duty says. "Not in the rig" (6.1 or 6.2) cancels the pick, and whoever said it does not
-  count for that unit in any way until their next answer or change of duty (an automatic one's too; an answer an
-  automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
+  count for that unit in any way until their next answer or change of duty (an automatic one's too, but not its taking
+  over from a duty by hand that ran out, which no person did; an answer an automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
   they said. A station answer is left out a day after the tap; "to the scene" stands as long as the call is open.
   Location that stops arriving ends nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or
@@ -3371,8 +3473,8 @@ Manning}`, where `people` carries each person's counted unit, the rigs they driv
 /api/v1/units`, the snapshot and the website all take its result.
 
 **Cost.** Worked out on the responders' thread when something it reads has changed (units and calls, duty, answers,
-what 6.2 has found of a picked rig's phone, the area, people and company rigs) or the next duty, area value or
-returning hour runs out: at once on the first change, then at most once a second. The number of reads does not grow
+what 6.2 has found of a picked rig's phone, the area, people and company rigs) or the next duty, limit on a duty by
+location, area value or returning hour runs out: at once on the first change, then at most once a second. The number of reads does not grow
 with the number of units (it does with open calls and the people who answered them), and every `GET` answers from
 memory.
 
@@ -3393,6 +3495,11 @@ list runs to more pages), so with 60 phones at most 60, those showing Units all 
 (a 304 where nothing differs). A burst of changes is two events, so at most 120; changes that never stop are one event
 every 10 s, at most 360 a minute. A phone with no live stream adds none.
 
+**Who is in the area, on the website (#1602).** With `area` on, `GET /api/cad/responders` also has `area`: the people in
+the area (10.4) who are not on duty, in the order of `GET /api/v1/area`, each by the fields that name a person on its
+duty list (`name`, `callsign`, and with profiles on `company`, `rank`, `quals`, `primary_unit`) and nothing else: no
+time, firehouse or position. Without the flag there is no `area` key. Its `ETag` moves as the area does.
+
 **Who sees it:** whoever sees the units and the duty list today, which is everyone signed in. The website has it as
 `manning` (unit id to the same object, names as that list shows them) in `GET /api/cad/responders`, where its duty list
 comes from, so the board's own state and its speed are untouched. The wall board has no duty list and shows none.
@@ -3403,8 +3510,8 @@ shows who.
 
 **The area is a number only,** also when it is 1. A rig with one driver and `area: 1` says that this person is in the
 area. The app's area list already names everyone who is in to every signed-in member (10.4), so that much is not new
-there; what can be read from the two together is that they drive the rig, and on the website, which shows nothing of the
-area today, that somebody who drives it is near. Accepted so that a lone driver nearby still shows. A chief's car is
+there; what can be read from the two together is that they drive the rig. The website lists the same names (above).
+Accepted so that a lone driver nearby still shows. A chief's car is
 one person's: `manned` with no `by` says, on the website too, that its chief is near or there. Accepted (2026-12-27). The same goes for a rig
 `manned` by somebody on duty at no firehouse: with their name in `by`, it says they are in the area.
 

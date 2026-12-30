@@ -1524,7 +1524,8 @@ def test_a_linked_context_clip_is_never_an_attachment(two):
     assert 'f"WHERE t.system IN {OURS_SQL} AND t.end < ?' in todo_sql
     app.cad.store.db.execute("UPDATE radio_traffic SET end = end - 3600, start = start - 3600")
     att.sync_radio()
-    assert not [k for k in put if "9211" in k]
+    ours = {r["id"] for r in app.cad.store.q("SELECT id FROM attachments WHERE ref = ?", (fire,))}
+    assert all(k.split("/")[2] in ours for k in put)          # (every object is a row of our own transmission's)
     assert not app.cad.store.q("SELECT * FROM attachments WHERE ref = ?", (pd,))
 
 

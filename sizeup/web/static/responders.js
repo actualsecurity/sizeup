@@ -100,7 +100,9 @@ const Responding = (() => {
     const now = serverNow();
     const items = data.duty.filter((d) => d.until === null || d.until > now);     // (null: automatic duty)
     const open = box.classList.contains("open");
-    setText($("#duty-n"), `· ${items.length}`);
+    const near = data.area || [];            // (absent: off on this hub)
+    setText($("#duty-n"), `· ${items.length}` + (near.length && !open ? ` · ${near.length} in the area` : ""));
+    area(near, open);
     show($("#duty-stale"), stale);
     const list = $("#duty-list");
     show(list, open);
@@ -120,6 +122,23 @@ const Responding = (() => {
       const end = el("span", "duty-end", d.until === null ? "" : `to ${fmtTime(d.until)}`);
       if (d.until !== null) end.title = "On duty until";
       li.append(who, ...(t ? [t] : []), at, end);
+      return li;
+    }));
+  }
+  // in the area and not on duty: names only, the hub sends no place and no time
+  function area(near, open) {
+    show($("#area"), open && near.length > 0);
+    setText($("#area-n"), ` · ${near.length}`);
+    const list = $("#area-list"), s = JSON.stringify([Who.sig(), near]);
+    if (list._sig === s) return;
+    list._sig = s;
+    list.replaceChildren(...near.map((p) => {
+      const t = Who.titles(p), w = Who.parts(p);
+      const li = el("li", "duty-row" + (t ? " titled" : ""));
+      const who = el("span", "duty-who");
+      who.append(...Who.spaced(Who.nodes(p, { callsign: false, titled: false })));
+      who.title = [[w.name, w.unit, w.callsign].filter(Boolean).join(" · "), ...Who.hover(p)].join("\n");
+      li.append(who, ...(t ? [t] : []));
       return li;
     }));
   }

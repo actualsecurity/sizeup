@@ -150,7 +150,11 @@ def test_what_was_sent_stays_said_after_push_is_switched_off(button):
 def test_a_press_on_a_ring_the_phones_already_have(button):
     button.ring()
     assert button.now() == sent(1)
-    assert button.tap() == sent(1)
+    assert button.tap() == sent(1)         # (they have the ring's; the press's own send, with its sound, is still to go)
+    button.hub.tick()
+    button.hub.tick()
+    assert button.now() == sent(1)
+    assert [sound for *_, sound, _ in button.pages()] == [True, True]
 
 
 def test_a_press_already_matched_to_its_call(button):
@@ -242,6 +246,6 @@ def test_the_hub_answers_for_a_press_from_its_own_outbox(real):
     end = time.monotonic() + 10
     while time.monotonic() < end and real.push._busy:
         time.sleep(0.02)
-    assert [p["aps"]["alert"]["title"] for _, p, _ in real.sns.sent] == ["Possible call"]
+    assert [p["aps"]["alert"]["title"] for _, p, _ in real.sns.sent] == ["Incoming call"]
     s, listed = real.api("GET", "/api/v1/incoming-page", tok)
     assert s == 200 and listed["items"][0]["delivery"] == sent(1), listed

@@ -580,3 +580,204 @@ def test_a_fence_never_fails_the_tap(rode):
     rode.mdb.may_write = lambda: False
     rode.kept.not_in(rode.ava, "E61")
     rode.kept.in_rig(rode.ava, "E61")
+
+
+# -- at a firehouse by location, with no tap (#1602) ---------------------------------------------------------------
+
+def arrives(hub, who, ago=0.0):
+    """Their phone, sharing on, says it is at HQ."""
+    if hub.r.area(who.id, who.phone)["mine"]["sharing"] != "on":
+        hub.r.set_sharing(who.id, who.phone, {"sharing": "on", "seq": hub.next(), "age_s": 0})
+    hub.r.report_area(who.id, who.phone, {"inside": True, "at": hub.house, "for_s": ago, "seq": hub.next(), "age_s": 0})
+
+
+def later(hub, seconds):
+    hub.clock.t += seconds
+    hub.r.reconcile()                  # (the service paces its own by real time)
+    hub.turn()
+
+
+def drivers(hub, **units):
+    out = []
+    for name, unit in units.items():
+        who = hub.member(f"{name} Sample", unit)
+        hub.cad.unit_station(uid(hub.cad, unit), {"station": HQ})
+        out.append(who)
+    return out
+
+
+def named(got):
+    return [p["name"] for p in got.get("by", [])]
+
+
+def other_house(hub):
+    return next(f["id"] for f in hub.cad.firehouses if f.get("id") and f["id"] != hub.house)
+
+
+@pytest.mark.parametrize("before", ["nothing", "hand at no firehouse", "hand at another"])
+def test_a_driver_at_a_firehouse_by_location_mans_the_rig_like_one_who_tapped(hub, before):
+    ava, = drivers(hub, Ava="E60")
+    if before != "nothing":
+        place = None if before == "hand at no firehouse" else other_house(hub)
+        hub.r.set_duty(ava.id, ava.phone, {"on": True, "place": place, "until": hub.clock() + 600, "seq": hub.next(),
+                                            "age_s": 0})
+        later(hub, 700)
+    arrives(hub, ava)
+    later(hub, 1)
+    assert hub.units(ava)["E60"]["manning"] == {"state": "could_be", "area": 1}       # a number, no name
+    later(hub, R.ARRIVE_S)
+    got = hub.units(ava)["E60"]["manning"]
+    assert got["state"] == "manned" and named(got) == ["Ava Sample"] and "area" not in got
+
+
+def test_on_by_hand_at_no_firehouse_then_at_one_counts_there(hub):
+    """By hand wins on the list; for the rigs, the firehouse their phone has them at counts."""
+    ava, ben = drivers(hub, Ava="E60", Ben="E61")
+    hub.duty(ben)
+    hub.r.set_duty(ava.id, ava.phone, {"on": True, "place": None, "seq": hub.next(), "age_s": 0})
+    later(hub, 60)
+    assert hub.units(ben)["E61"]["manning"].get("crew") is None
+    arrives(hub, ava)
+    later(hub, R.ARRIVE_S)
+    assert hub.units(ben)["E61"]["manning"]["crew"] == 1
+    got = hub.units(ben)["E60"]["manning"]                       # the only rig on their list kept there
+    assert got["state"] == "manned" and named(got) == ["Ava Sample"]
+    mine = hub.r.duty(ava.id, ava.phone)["mine"]
+    assert mine["place"] is None and "auto" not in mine and mine["until"] is not None
+    hub.r.report_area(ava.id, ava.phone, {"inside": False, "at": "", "for_s": 0, "seq": hub.next(), "age_s": 0})
+    later(hub, 60)
+    assert hub.units(ben)["E61"]["manning"]["crew"] == 1         # it stays 30 minutes, as an automatic one does
+    later(hub, R.LEAVE_S)
+    assert hub.units(ben)["E61"]["manning"].get("crew") is None
+
+
+def by_hand(hub, who, **said):
+    hub.r.set_duty(who.id, who.phone, {"on": True, **said, "seq": hub.next(), "age_s": 0})
+
+
+def state_of(hub, who):
+    return hub.units(who)["E60"]["manning"]
+
+
+def counted_at_hq(hub, who):
+    """Manning E60 from HQ: the only rig on their list kept there counts its crew of one for E61."""
+    got = state_of(hub, who)
+    return got["state"] == "manned" and hub.r.counted_duty()[0][who.id] == hub.house
+
+
+@pytest.mark.parametrize("tap", [
+    {"until": 9},                          # a new end, sent without a place
+    {"place": None},                       # "Not at a firehouse", as sent while the app was still finding them
+])
+def test_a_new_tap_that_still_says_no_firehouse_keeps_the_one_they_are_at(hub, tap):
+    ava, = drivers(hub, Ava="E60")
+    by_hand(hub, ava, place=None)
+    arrives(hub, ava)
+    later(hub, R.ARRIVE_S)
+    assert counted_at_hq(hub, ava)
+    if "until" in tap:
+        tap = {"until": hub.clock() + 3600}
+    by_hand(hub, ava, **tap)
+    later(hub, 2)
+    assert counted_at_hq(hub, ava)
+    assert hub.r.duty(ava.id, ava.phone)["mine"]["place"] is None        # the list says what they said
+
+
+@pytest.mark.parametrize("ago", [0, 3600])
+def test_a_tap_after_the_stay_began_counts_there_too(hub, ago):
+    """Within the five minutes, or long after arriving."""
+    ava, = drivers(hub, Ava="E60")
+    arrives(hub, ava, ago=ago)
+    hub.clock.t += 60
+    by_hand(hub, ava, place=None)
+    later(hub, 1)
+    assert hub.r.counted_duty()[0][ava.id] == (hub.house if ago else None)
+    later(hub, R.ARRIVE_S)
+    assert counted_at_hq(hub, ava)
+
+
+@pytest.mark.parametrize("said", ["another firehouse", "off"])
+def test_a_tap_that_names_a_firehouse_or_says_off_ends_it(hub, said):
+    ava, = drivers(hub, Ava="E60")
+    by_hand(hub, ava, place=None)
+    arrives(hub, ava)
+    later(hub, R.ARRIVE_S)
+    if said == "off":
+        hub.duty(ava, on=False)
+    else:
+        by_hand(hub, ava, place=other_house(hub))
+    later(hub, 2)
+    assert hub.r.counted_duty()[0].get(ava.id) != hub.house
+    assert not hub.r._read()[0]["beside"]
+
+
+def test_the_takeover_of_a_run_out_duty_does_not_lift_not_in_the_rig(hub):
+    ava, = drivers(hub, Ava="E60")
+    by_hand(hub, ava, place=hub.house, until=hub.clock() + 900)
+    arrives(hub, ava)
+    hub.clock.t += 60
+    hub.kept.not_in(ava.id, "E60")
+    later(hub, 2)
+    off_it = hub.units(ava)["E60"].get("manning")
+    later(hub, 900)
+    assert hub.r.duty(ava.id, ava.phone)["mine"]["auto"]
+    assert hub.units(ava)["E60"].get("manning") == off_it and (off_it or {}).get("state") != "manned"
+    # ... and their leaving and coming back is a change of duty, as ever
+    hub.r.report_area(ava.id, ava.phone, {"inside": True, "at": "", "for_s": 0, "seq": hub.next(), "age_s": 0})
+    later(hub, 60)
+    arrives(hub, ava)
+    later(hub, 2)
+    assert state_of(hub, ava)["state"] == "manned"
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_a_report_that_only_confirms_does_not_rebuild_the_website_answer(hub, hand):
+    ava, = drivers(hub, Ava="E60")
+    if hand:
+        by_hand(hub, ava, place=None)
+    arrives(hub, ava)
+    later(hub, R.ARRIVE_S)
+    hub.clock.t += 5 - hub.clock.t % 5                  # (the answer is made again every 5 s whatever happens)
+    hub.turn()                                          # ... 2 s on, and 2 more at the next
+    before, version = hub.service.console(), hub.r.version()
+    arrives(hub, ava, ago=hub.clock() - hub.r._read()[0]["people"][ava.id]["house_since"])
+    hub.r.reconcile()
+    hub.turn()
+    assert hub.r.version() == version and hub.service.console() is before
+
+
+def test_a_silent_phone_stops_counting_and_a_duty_by_hand_does_not(hub, monkeypatch):
+    monkeypatch.setattr(R, "DUTY_COUNTS_S", 3600.0)             # counts for less long than it is shown
+    ava, ben = drivers(hub, Ava="E60", Ben="E61")
+    arrives(hub, ava)
+    hub.duty(ben)
+    later(hub, R.ARRIVE_S)
+    assert hub.units(ben)["E60"]["manning"]["state"] == "manned"
+    later(hub, 3600)
+    assert hub.units(ben)["E60"]["manning"] == {"state": "could_be", "area": 1, "crew": 1}
+    assert ava.id in [x["person"]["id"] for x in hub.r.duty(ben.id, ben.phone)["items"]]       # still shown
+    assert hub.units(ben)["E61"]["manning"]["state"] == "manned"
+    arrives(hub, ava, ago=3900)
+    later(hub, 2)
+    assert hub.units(ben)["E60"]["manning"]["state"] == "manned"
+
+
+def test_the_website_lists_who_is_in_the_area_and_not_on_duty(hub):
+    ava, ben, cy = hub.member("Ava Sample", "E60"), hub.member("Ben Sample", "E61"), hub.member("Cy Sample", "L31")
+    hub.turn()
+    assert hub.service.console()["area"] == []
+    hub.in_area(ava)
+    hub.in_area(ben)
+    hub.duty(ben)
+    hub.turn()
+    got = hub.service.console()
+    assert got["area"] == [{"name": "Ava Sample", "callsign": ""}]
+    assert [x["name"] for x in got["duty"]] == ["Ben Sample"]
+    hub.r.set_sharing(ava.id, ava.phone, {"sharing": "paused", "seq": hub.next(), "age_s": 0})
+    assert hub.service.console()["area"] == []
+    hub.in_area(cy)
+    assert [x["name"] for x in hub.service.console()["area"]] == ["Cy Sample"]
+    hub.clock.t += R.AREA_S
+    assert hub.service.console()["area"] == []
+    hub.flags["area"] = False
+    assert "area" not in hub.service.console()

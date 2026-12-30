@@ -44,11 +44,23 @@ properties:
       Only for a choice, and with `rig_follow` a tie. True: ask "Are you in <name>?" and send the answer with PUT /api/v1/me/rig/phone. Left out:
       false. With `rig_follow` it is true only when this phone and the rig are apart, for a tied phone too: "Still in
       <name>?".
+  sharing_own_car:
+    type: boolean
+    description: >
+      True for a tied person's chosen phone (not a chief's car): its `rig_sharing` is about being shown in their own car
+      alone, so their no never stops this unit's location (section 6.2). Left out: false.
+  own_car:
+    type: string
+    enum: [on_way, at_firehouse]
+    description: >
+      Only for a tied person's chosen phone with `rig_sharing` on, with `response_location` (section 6.2, "A tied person on
+      their way"): they are shown in their own car, on the way or at the firehouse. Left out: they are not. Read an
+      unknown value as none.
   place:
-    description: "Only for a choice: the firehouse they are going to or were at."
+    description: "For a choice, and with `own_car`: the firehouse they are going to or were at."
     $ref: ./DutyPlace.yaml
   incident_id:
     type: string
     description: >
-      Only for a choice: the call it was picked for. With `rig_follow` for a tied phone too, and it moves to the call the
+      For a choice, the call it was picked for; with `own_car`, the call they answered. With `rig_follow` for a tied phone too, and it moves to the call the
       rig is put on next while this phone is in it.

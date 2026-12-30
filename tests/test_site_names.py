@@ -371,8 +371,11 @@ def test_a_note_typed_stays_when_the_same_building_is_searched_by_name(browser, 
     pg = open_page(browser, named)
     note_typed(pg, named, "104 Example Ave")
     go(pg, NAME)
-    pg.wait_for_timeout(1500)
-    assert not pg.is_visible(".dialog[role=alertdialog]") and pg.is_visible("#si-note-form textarea")
+    # The list shows while the name is looked up (several reads), then the building's page again, under the address the
+    # place has: wait for that, however long the reads take, the note on it
+    pg.wait_for_function("BldgEdit.state.place.startsWith('104-106') && "
+                         "!!document.querySelector('#si-note-form textarea')?.offsetParent")
+    assert not pg.is_visible(".dialog[role=alertdialog]")
     assert pg.input_value("#si-note-form textarea") == "Side bell"
 
 

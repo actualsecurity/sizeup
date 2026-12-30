@@ -925,6 +925,10 @@ otherwise.
   without a sign-in or a service token. The rest of the hostname (UI, CAD API) is behind sign-in. Access
   answering the station with its login page shows up on the station as "hub sent something that isn't
   JSON: is Cloudflare Access letting the station through?".
+* **Cloudflare's bot protection** comes before Access and answers a program with a challenge only a browser passes (403,
+  header `cf-mitigated: challenge`), whatever its tokens. `/api/station/*` must be left out of it. A station that meets
+  it says "Cloudflare is blocking this station (bot protection)" in its log, on its page and in `sizeup-station doctor`,
+  goes on recording and tries again as in any outage.
 * The hub binds `127.0.0.1` inside the task: only the cloudflared sidecar reaches it.
 * With `access_team` + `access_aud` set, the hub itself also checks every person's Access token
   (below): reaching the origin around Access gets a 401, not the CAD.
@@ -1480,14 +1484,19 @@ wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"
 - **Clip hand-off.** A stream ends with its clip: `clip` (id, `offset_s`: the clip's air start minus the stream's start,
   at least -0.3 s), so the player never plays both. A closed stream with no clip ends `lost` after 180 s (CLOSED_HOLD_S). A key-up or fragment that is no row of its own ends `dropped`; an
   encrypted call ends `dropped` at once; a gap, a cut or a lapsed want ends `lost`.
+- **Start.** A stream starts after 0.16 s of voice over -45 dBFS or 0.32 s of sound over -56 dBFS (#1598: a talker whose radio
+  comes in low), measured before any gain. One begun on faint sound is lifted to the clip's level by what it has heard so
+  far (a steady noise is not), no 20 ms of it more than 5 dB over that level (`LowVoice`).
 - **Cap and tiers.** 8 streams in all, FM and P25 together (#1145). At the cap a new stream of a higher rank cuts the
   newest of the lowest rank (it ends `lost`); at an equal rank the new one is refused. Rank is the listener's level
   (Priority > Normal), then the kind: paging > FM = P25 > airband. A closed stream (audio over, end pending) holds no slot.
 - **Logs.** Station: `p25 live: on for <systems>` at start and an hourly `p25 live: last hour: N datagrams (bad),
-  N streams announced, N never announced (silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
+  N streams announced (N on faint sound), N never announced (N with a little sound, the rest silent), N refused; ended: ...; started over 1.5 s late: ...` (counts only), and
   `p25 live: a stream started N s late: <reason> (N s); wanted for N s`, a line per reason a minute at most: a quiet start; a
   faint one (speech under the announce level); the tap gave it late; the lane refused it first; its audio came late; its
-  first POST was slow or failed. One the lane refused and never took: `p25 live: a transmission of N s never went live:
+  first POST was slow or failed. One of a second or more in which too little was heard to start: `p25 live: a transmission
+  of N s not announced: N s of it came, loudest N dBFS, N s over -45, N s over -56` (before any gain; little of it came: its
+  audio got lost on the way, not too faint), one a minute at most. One the lane refused and never took: `p25 live: a transmission of N s never went live:
   <reason>; a phones' key; N up; over N s later` (how long the lane went on refusing after it; FM and airband: `<label>: live
   wanted, no stream: ...` with the same). The lane itself: `live lane: slow uplink: a POST took N s (N KB of audio, N
   streams); phones' streams held off for N s`, `live lane: slow uplink over after N s: ...`, `live lane: a stream let in never went
@@ -1911,6 +1920,8 @@ It re-checks right after a claim, and hands the job back if its own work came. W
 `transcript_pending: "pool"`:
 - A context clip, when its own queue is 60 s behind and the hub says a worker elsewhere could take a clip that long now.
 - A clip it would shed, under the same condition. Otherwise it is skipped here as before; there is never a round trip back to the sender.
+- First, at a stop, pages (one in its continuation window too) and Fire/EMS clips still waiting get up to 8 s with the station's whisper while the radios still
+  receive (`App._stt_settle`, #1623). Once the FM and airband receivers are off, nothing waits for whisper any more.
 - What it stops with (`App._stt_handoff`, #712's stop path). Pre-alert classes go only when the hub said lately that a GPU worker is idle and quick, one clip per such worker. Anything else goes while there is room. The rest is saved to `stt-queue.json` (written with fsync, and an unreadable one is kept as `.bad`). The next start queues it again at its own class, alerts as ever; a saved clip that already has its text is skipped. **A clip saved at stop reaches the hub only after the station restarts.**
 
   The clip whisper is on gets 3 s. If whisper finishes it before the exit, its text goes up first and the hub keeps that one: a transmission is applied once.
@@ -2461,7 +2472,12 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     - An emergency button or mayday on the call is not touched: its banner stays until a person acknowledges it (a
       heard mayday until All clear), and the app keeps listing one with no All clear on a call the county closed.
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
-    it is returning, in service or available, one 60 Control clears by name, one the feed gives an in-service time or
+    it is returning, in service or available, one 60 Control clears by name, ones still dispatched or responding when
+  "all units" (or "all others", "the remaining units", "the balance", "everybody else") are said to go back, return, be in
+  service, clear, available, 10-8 or going "on service" by 60 Control, or by a unit 60 Control then repeats or acknowledges, and the speaker,
+  a unit named, the radio log or the call's own channel ties it to the call (`grouprelease.py`; never the speaker, a unit
+  named or a kind of unit named; an order to continue or come in keeps that unit, before or just after; by itself only when those words end their sentence with nobody tasked or checked, else
+  asked; nothing for a question, a condition, a check of a place or people, or another command), one the feed gives an in-service time or
     has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
     all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
     returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.
@@ -2750,7 +2766,9 @@ CAD store's meta `dvr_pins`, so a deploy keeps them); the ones someone is watchi
 (30) after. Snapshot-only cameras (the county's) are not recorded. Eight workers record side by side, each camera
 on its own 4 s cadence (measured: 12 cameras keep up with no gaps). A camera's own session never goes through the
 live viewers' segment cache. A chunklist that fails is asked again at once with a new session; three failures in
-a row, the camera waits (15 s doubling to 5 min). A stream whose sequence starts over is carried on.
+a row, the camera waits (15 s doubling to 5 min; to 60 s for one recorded in the last hour). A source that stops
+answering while other cameras record is one line when it stops and one when it is back, not a hub error (#1608);
+Settings > Station > Health shows the minutes lost per camera. A stream whose sequence starts over is carried on.
 
 A rolling window per camera (`dvr_window_min`, 120), a cap over all (`dvr_max_gb`, 6) and 3 GB of disk always
 left free, made room for before each write: the oldest go first; when nothing more can go, recording stops and
@@ -4361,8 +4379,10 @@ gauge_station = "8516945"        # Kings Point (the gauge)
 
 `sizeup/attachments.py`: what is attached to an incident is kept the same way whatever its kind, in a private S3
 bucket (`SIZEUP_ATTACHMENTS_BUCKET`, sizeup-aws `14-dvr-storage.sh`: Block Public Access, SSE-S3, versioning, TLS
-only, Object Lock in governance mode for 365 days, lifecycle: expire after 365 days), under
-`attachments/<incident id>/<attachment id>/`, for a year:
+only, Object Lock in governance mode for 365 days; lifecycle, sizeup-aws `19-incident-audio-forever.sh`: only objects
+tagged `keep=1y` expire, and the hub tags none, so S3 removes nothing on its own), under
+`attachments/<incident id>/<attachment id>/`. Radio audio stays until an admin deletes it (#440); camera clips are
+listed and played for a year.
 
 - **camera**: a range of a DVR recording (at most 60 min, within what is recorded), saved by a dispatcher or admin
   (`POST /api/cad/cameras/<id>/dvr/clip {from, to, incident_id, note}`): the recorded segments concatenated as they
@@ -4373,7 +4393,20 @@ only, Object Lock in governance mode for 365 days, lifecycle: expire after 365 d
   `audio.wav`, `transmission.json` (transcript and the alternative one, talker, radio ID, rig, channel, talkgroup)
   and `manifest.json`. Once per incident and transmission (a deleted one is never copied again). A failed copy is
   tried again after 60 s doubling to an hour; S3's own trouble (network, 5xx, 403) never counts, a refusal counts
-  (5 at most); a round stops at its first failure. Kept a year whatever `audio.sqlite`'s retention.
+  (5 at most); a round stops at its first failure. However old the transmission; with no live clip left, the audio is
+  taken from another incident's copy (a merge, a later link).
+
+**How long radio audio is kept** (#440): a copy on an incident never expires (`expires_at` 0), whatever
+`audio.sqlite`'s retention, and it plays in the incident and the radio log (`/api/audio/<id>.wav`) once the live clip
+is gone. A person taking a transmission off an incident deletes nothing: the copy gets a date, a year from when it was
+saved and 30 days from the unlink at least; linked again, it is kept for good again. Links dropped by the app itself
+(a merge, re-linking, an operating channel taken off) leave the copy kept. Copies from before #440 are set the same
+way by the first sweep. **Delete audio** on the incident (platform admins, asked first;
+`POST /api/cad/incident/<id>/audio/delete`): that incident's radio copies (and those of the incidents merged into it)
+and live clips, for good, audited; a transmission another incident still has (a copy there that isn't deleted, or on it
+and not deleted there) keeps its live clip and that copy, and the answer says which; transcripts, camera clips and
+another system's audio stay.
+Another P25 system's audio is never copied and follows its own retention.
 
 Every PUT has SSE, Content-MD5 and the SHA-256 checksum. The CAD store has the record (`attachments`: kind, source,
 range, sha256 of every object, who and when, note, status) and the audit (`attachment_audit`: attach, view,
@@ -4948,7 +4981,7 @@ with the department):
 | a clip on no event | **30 days** on the hub (12 h before #414), or its channel's / talkgroup's days | `audio_keep_hours = 720` (`deploy/hub/config.hub.toml`); **Settings > Platform > Storage > Audio retention** (#414) |
 | a clip that is a record: on a CAD event (any link: unit, dispatcher, airport, manual, page), with an alarm, or with the emergency button / an emergency window's keep | **365 days**, or its channel's days if longer | `audio_keep_event_days = 365` (0..400; 0 = forever, in S3 the bucket's 400-day hard max) |
 | a clip whose transcript an admin corrected (`stt_corrections`, below) | a record like the row above, while **Keep corrected clips** is on (the default) | **Settings > App > Console > Records > Transcript corrections** |
-| a clip attached to an incident | its copy in the attachments bucket: a year ([Incident attachments](#incident-attachments-323)), whatever this says | |
+| a clip on an incident | its copy in the attachments bucket: until an admin deletes it ([Incident attachments](#incident-attachments-323)), whatever this says | |
 | dispatch audio (with the dispatch log) | forever (unchanged); unused previews as long as the clips (30 days; the task's disk copy a day) | |
 | the size cap `[cloud] audio_max_mb` (500) | the bytes **still in `audio.sqlite`** (all of them without S3): drops the oldest clips **that aren't records** only; records over it are kept and the log says so | |
 
@@ -5073,7 +5106,7 @@ the bytes in `audio.sqlite` (`SIZEUP_AUDIO_DIR=<folder>` puts them in a local fo
 * **The bucket's lifecycle**: a **hard max of 400 days** on `audio/clip/`. Settings allows at most 365 days per
   channel, and `[storage] audio_keep_event_days` at most 400 (the config refuses more); `0` (forever) is forever in
   `audio.sqlite` only: in S3 the lifecycle still ends it at 400 days, and the hub says so at start (the incident's
-  attachments are kept a year in their own bucket). Dispatch audio has none (kept with the dispatch log; its orphans
+  copy is kept until an admin deletes it, in its own bucket). Dispatch audio has none (kept with the dispatch log; its orphans
   stay: the sweep never touches them). Incomplete uploads aborted after a day. No cheaper storage class: at ~50 KB a clip,
   Standard-IA's 128 KB minimum and 30-day minimum would cost more than they save.
 * **The migration**: the rows from before #414 are the uploader's backlog, moved by the leader only, throttled as
@@ -5314,7 +5347,7 @@ Tests: `tests/test_fenced_reads.py`, `tests/test_store_tx_robust.py`, `tests/tes
 **Where the time goes** (#264): one log line each, `handoff: drain timing: app … · sync … · litestream … · release
 … (…; N s since SIGTERM)` on the old task, `handoff: takeover timing: plan … · catch-up … · verify … · promote … ·
 litestream … · init-state … · replicated … · listen … · app … · connector …` on the new one, and in the app `warm-up timing:`
-(standby), `startup timing:` (gate to serving, App.__init__'s parts: cad, providers, speech-to-text, hub, …) and
+(standby), `startup timing:` (gate to serving, App.__init__'s parts: cad, providers, speech-to-text, hub, hub rows / pages / clean, …) and
 `stop timing:`.
 
 **What a person sees.** Measured on the first deploys (taskdef 65, 69): about 70 s in all, ~20 s of the old app's
@@ -5646,7 +5679,7 @@ account's own values). Each is run by hand, once unless noted, and is safe to ru
 | 16 | `16-adapter-password.sh` | changes an adapter credential (any time) | the same |
 | 17 | `17-adapter-rotate-key.sh` | rotates the station's access key, in two runs (any time) | the same |
 | 18 | `18-audio-storage.sh` | the audio bucket, its lifecycle, the task role's policy | [Audio in S3](#audio-in-s3-414) |
-| 19 | `19-incident-audio-forever.sh` | the attachments bucket's lifecycle by a `keep` tag, and tagging for the task role | not used by this tree yet: attachments here are kept a year |
+| 19 | `19-incident-audio-forever.sh` | the attachments bucket's lifecycle by a `keep` tag, and tagging for the task role | [Incident attachments](#incident-attachments-323): radio audio stays until an admin deletes it |
 | 20 | `20-hub-password-write.sh` | lets the hub write (never read) the adapter's password | Settings > Station > Adapter (`sizeup/cloud/adapterpass.py`, #465) |
 | 21 | `21-google-maps-key.sh` | a street-view browser key into SSM | not used by this tree yet |
 | 22 | `22-preplan-docs.sh` | changes nothing: checks the backups bucket is fit for site documents | [Pre-plan points and site documents](#pre-plan-points-and-site-documents-456-459) |

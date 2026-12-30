@@ -53,7 +53,7 @@ window.AudioContext = class {
   }
   createOscillator() {
     const c = this, o = { frequency: {}, type: '', connect(g) { o.g = g; return g; },
-      start(t) { if (!c.siren) return; window.__notes.push({ type: o.type, hz: o.frequency.value, at: +(t - c.currentTime).toFixed(3),
+      start(t) { if (!c.siren) return; window.__notes.push({ type: o.type, hz: o.frequency.value, at: +(t - c.currentTime).toFixed(3), when: t,
                  steps: o.g.steps.map(([k, v, s]) => [k, v, +(s - t).toFixed(3)]), wall: performance.now(), state: c.state }); },
       stop() {} };
     return o;
@@ -95,16 +95,19 @@ def first_burst(pg, site, tid):
 
 
 def strip(notes):
-    return [{k: v for k, v in n.items() if k not in ("wall", "state")} for n in notes]
+    return [{k: v for k, v in n.items() if k not in ("wall", "state")} for n in notes]      # ("when": the clock's)
 
 
 def same_siren(a, b, tol=0.005):
-    """The same notes and steps; times (rounded to ms from the context's clock) within tol s: 0.98 vs 0.979 on CI."""
+    """The same notes and steps. When each is scheduled, from the burst's first: within tol s. How far ahead it was as
+    it was made ("at") is that less the time the page took to get there: up to 50 ms sooner, never later."""
     a, b = strip(a), strip(b)
     assert len(a) == len(b), (a, b)
     for x, y in zip(a, b):
         assert (x["type"], x["hz"]) == (y["type"], y["hz"]), (a, b)
-        assert abs(x["at"] - y["at"]) <= tol, (a, b)
+        assert abs((x["when"] - a[0]["when"]) - (y["when"] - b[0]["when"])) <= tol, (a, b)
+        for n, first in ((x, a[0]), (y, b[0])):
+            assert -0.05 <= n["at"] - (n["when"] - first["when"] + 0.02) <= 0.001, (a, b)
         assert [s[:2] for s in x["steps"]] == [s[:2] for s in y["steps"]], (a, b)
         assert all(abs(s[2] - t[2]) <= tol for s, t in zip(x["steps"], y["steps"])), (a, b)
 

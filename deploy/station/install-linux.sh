@@ -305,7 +305,7 @@ fi
 on_disk() {
   local t0
   t0=$(date +%s%N)
-  sync -f "$@" 2>/dev/null || sync
+  sync -f "$@" || die "not everything could be written to the disk (full, or failing?): stopped before $(basename "$1") counts as done"
   say "on disk in $(( ($(date +%s%N) - t0) / 1000000 )) ms ($(basename "$1"))"
 }
 # put SOURCE TARGET MODE OWNER GROUP: the whole file or none of it
@@ -1296,8 +1296,9 @@ if [ ! -s "$CONF" ]; then            # (an empty one is what a power cut leaves:
 elif ! cmp -s "$CONF" "$REL/deploy/station/config.station.toml"; then
   say "config: keeping your $CONF (the current template is $CONF.dist)"
 fi
-# (a new box: the talkgroups the config names, before the preflight loads it)
-[ -s "$TR_DIR/talkgroups.csv" ] || as_user install -m 0644 "$REL/deploy/trunk-recorder/talkgroups.csv" "$TR_DIR/talkgroups.csv"
+# (a new box: the talkgroups the config names, before the preflight loads it. An empty one is left to activate, which
+# writes it anew each time and then sees the change: trunk-recorder is restarted with the full list)
+[ -f "$TR_DIR/talkgroups.csv" ] || as_user install -m 0644 "$REL/deploy/trunk-recorder/talkgroups.csv" "$TR_DIR/talkgroups.csv"
 preflight "$REL"
 # The station's incident-source adapter (#301), when its key is set up: into a copy of this release (side by side,
 # sizeup/cloud/autoupdate.py, the same as an automatic update). Never fatal here: without it, the release runs as is.

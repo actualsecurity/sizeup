@@ -86,8 +86,8 @@ def test_speech_left_out_a_gap_or_a_late_want_is_never_called_quiet(run_dir):  #
     x = np.concatenate([quiet(3.0), talk(2.0)])
     dgs = blocks(S, x)
     cases = {
-        # a talker under the announce level (-45 dBFS) for 3 s, then nearer: the clip plays it as loud as the rest
-        "faint": [d_start(), *blocks(S, np.concatenate([talk(3.0, -52.0), talk(2.0, -38.0)]))],
+        # a talker under the faintest level announced (-56 dBFS) for 3 s, then nearer: the clip plays it as loud as the rest
+        "faint": [d_start(), *blocks(S, np.concatenate([talk(3.0, -66.0), talk(2.0, -38.0)]))],
         "gap": [d_start(), *dgs[:4], *dgs[5:]],                         # a datagram lost in the part left out
         "first lost": [d_start(), *dgs[1:]],
         "late want": [d_start(offset=8000), *blocks(S, x, at=8000)],
@@ -183,7 +183,7 @@ X = np.concatenate([quiet(3.0, 4), talk(3.0)])
 def test_a_quiet_start_heard_live_is_heard_and_missed_speech_still_plays(run_dir):  # noqa: F811
     got = heard(run_dir, [d_start(), *blocks(S, X), d_end(S, len(X))], 6.0)
     assert got["quiet"] > 1.9 and got["heard"] and not got["late"]
-    faint = np.concatenate([talk(3.0, -52.0), talk(3.0)])               # said, but under the announce level: missed
+    faint = np.concatenate([talk(3.0, -66.0), talk(3.0)])               # said, but under the announce level: missed
     got = heard(run_dir, [d_start(), *blocks(S, faint), d_end(S, len(faint))], 6.0)
     assert got["late"] and not got["heard"] and "quiet" not in got and got["lostAt"] == 0
     got = heard(run_dir, [d_start(offset=16000), *blocks(S, X[16000:], at=16000), d_end(S, len(X))], 6.0)      # a late want
@@ -216,11 +216,11 @@ def said_in(x: np.ndarray, at: float, ms: int, dbfs: float) -> np.ndarray:
 LEAD = np.concatenate([quiet(3.0, 2), talk(3.0)])
 MISSED = {
     "the review's word": said_in(np.concatenate([quiet(2.94), talk(3.0)]), 0.3, 140, -30.0),
-    "the review's bump": said_in(np.concatenate([talk(2.5, -52.0), talk(3.0)]), 2.5, 20, -10.0),
+    "the review's bump": said_in(np.concatenate([talk(2.5, -66.0), talk(3.0)]), 2.5, 20, -10.0),
     **{f"{ms} ms at {db} dBFS, {at} s in": said_in(LEAD, at, ms, db)
        for ms, db, at in ((60, -30, 0.0), (60, -45, 0.71), (80, -60, 1.0), (120, -20, 1.503), (200, -45, 0.33), (200, -70, 1.2))},
     "short sounds": said_in(said_in(said_in(LEAD, 0.2, 30, -35), 0.8, 30, -35), 1.4, 30, -35),
-    **{f"faint at {db}": said_in(np.concatenate([talk(2.5, db), quiet(0.5), talk(3.0, -38)]), 3.01, 20, -8.0) for db in (-50, -54, -58)},
+    **{f"faint at {db}": said_in(np.concatenate([talk(2.5, db), quiet(0.5), talk(3.0, -38)]), 3.01, 20, -8.0) for db in (-62, -66, -70)},
 }
 
 
@@ -296,7 +296,7 @@ def test_a_late_start_says_its_reason_once_a_minute_and_counts_in_the_hour(run_d
     assert "the tap gave it late (3.0 s)" in s2[0]
     _, _, _, s3 = late(run_dir, [d_start(), *blocks(S, talk(1.0))], clock=lambda i: 2.5 + i * 0.18)
     assert "its audio came late (2.5 s)" in s3[0]
-    _, _, _, s4 = late(run_dir, [d_start(), *blocks(S, np.concatenate([talk(3.0, -52.0), talk(1.0)]))])
+    _, _, _, s4 = late(run_dir, [d_start(), *blocks(S, np.concatenate([talk(3.0, -66.0), talk(1.0)]))])
     assert "a faint start, under the announce level (" in s4[0]
     _, _, _, s5 = late(run_dir, [d_start(), *blocks(S, talk(1.0))])
     assert s5 == []                                                     # on time: nothing
@@ -805,3 +805,261 @@ def test_the_p25_voice_costs_less_than_fms():
         p25.append(u - t)
         fm.append(time.thread_time() - u)
     assert min(p25) < 1.5 * min(fm)
+
+
+# -- a talker whose radio comes in low (#1598) ----------------------------------------------------------------------------
+
+def streamed(rx, ln, n: int, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """(live, its clip from there, s into it that its first sound went) of one transmission through the receiver."""
+    got, at = [], []
+    rx.codec, real = lambda: CODEC_PCM16, ln.chunk
+    ln.chunk = lambda sid, doc: got.append(doc) or real(sid, doc)
+    feed(rx, [d_start(sid=A_HI | n, k=n)])
+    for i, d in enumerate(blocks(A_HI | n, x)):
+        feed(rx, [d])
+        if got and not at:
+            at.append((i + 1) * 0.18)
+    feed(rx, [d_end(A_HI | n, len(x))])
+    ln.chunk = real
+    y = pcm16_decode(b"".join(d["data"] for d in got))
+    z = radio_voice_gain(np.repeat(x / 32768.0, 2), deemph=False)[0][::2]
+    return y, z[len(x) - len(y):], at[0] if at else -1.0
+
+
+def taught(rx, kind: str) -> None:
+    """The talkgroup's gain by its last 16 clips."""
+    rng = np.random.default_rng(9)
+    for n in range(0 if kind == "empty" else 16):
+        db = {"usual": -38.0, "loud": -28.0, "varied": -38.0 + rng.uniform(-8, 8)}[kind]
+        x = np.repeat(talk(3.0, db, seed=n) / 32768.0, 2)
+        rx.learn(COUNTY, 101, f"c{n}", x, radio_voice_gain(x, deemph=False)[1])
+
+
+def rms_db(x: np.ndarray, a: float, b: float) -> float:
+    return 20 * np.log10(np.sqrt(np.mean(x[int(a * 8000):int(b * 8000)] ** 2)) + 1e-9)
+
+
+def loudest(x: np.ndarray) -> float:
+    """The third loudest 20 ms, dBFS."""
+    return float(np.sort(10 * np.log10((x[:len(x) // 160 * 160].reshape(-1, 160) ** 2).mean(axis=1) + 1e-12))[-3])
+
+
+HISTORY = ("usual", "loud", "varied", "empty")
+
+
+@pytest.mark.parametrize("history", HISTORY)
+@pytest.mark.parametrize("db", [-50, -53, -56])
+def test_a_low_talker_plays_live_from_the_first_word_as_loud_as_the_clip(run_dir, db, history):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    taught(rx, history)
+    x = talk(3.0, db, seed=80)
+    y, z, at = streamed(rx, ln, 1, x)
+    assert len(y) == len(x) and 0 < at < 1.0                            # nothing of it left out
+    assert abs(off(y, z, 0, 1)) < 2.5 and abs(off(y, z, 1, 3)) < 2.5
+    assert rx.counts["announced_faint"] == 1 and rx.counts["never_announced"] == 0
+
+
+def faint_noise(secs: float, db: float, seed: int = 5) -> np.ndarray:
+    return np.round(np.random.default_rng(seed).standard_normal(int(secs * 8000)) * 10 ** (db / 20) * 32768).astype("<i2")
+
+
+@pytest.mark.parametrize("history", HISTORY)
+@pytest.mark.parametrize("lead,db", [(-51, -38), (-55, -38), (-55, -28), (-51, -42), ("soft words", -38)])
+def test_a_usual_talker_after_a_faint_noise_opens_with_no_blast(run_dir, lead, db, history):  # noqa: F811
+    """The review's: the first 0.1 s was 9 to 13 dB over the clip, half of its samples past the knee."""
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    taught(rx, history)
+    e = talk(0.7, -50, seed=6) if lead == "soft words" else faint_noise(0.7, lead)
+    y, z, _at = streamed(rx, ln, 1, np.concatenate([e, talk(3.0, db, seed=81)]))
+    assert rx.counts["announced_faint"] == 1 and len(y) == len(z)
+    assert loudest(y) - loudest(z) < 3.0 and np.mean(np.abs(y[5600:7200]) > 0.6) < 0.12
+    assert rms_db(y, 0.7, 0.9) - rms_db(z, 0.7, 0.9) < 8.0 and abs(rms_db(y, 1.7, 3.7) - rms_db(z, 1.7, 3.7)) < 3.0
+
+
+@pytest.mark.parametrize("db", [-48, -51, -54])
+def test_a_steady_noise_before_the_first_word_is_not_lifted(db):
+    x = np.concatenate([faint_noise(1.0, db), talk(2.0, -38, seed=83)]) / 32768.0
+    y, usual = (np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+                for v in (livep25.LowVoice(10 ** (22 / 20)), P25Voice(10 ** (22 / 20))))
+    assert np.allclose(y[:7000], usual[:7000])
+
+
+def test_a_low_talker_with_short_loud_blocks_is_capped_before_they_play():
+    v = livep25.LowVoice(10 ** (22 / 20))
+    x = np.concatenate([talk(1.0, -53, seed=84), a_sound("tone", 60, -20) * 32768.0, talk(1.0, -53, seed=85)]) / 32768.0
+    v.prime(x[:4000])
+    y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    e = 10 * np.log10((y[:len(y) // 160 * 160].reshape(-1, 160) ** 2).mean(axis=1) + 1e-12)
+    assert e.max() < livep25.TARGET_DB + livep25.PEAK_DB + 1.0
+
+
+@pytest.mark.parametrize("word,gap", [(0.3, 0.7), (1.0, 2.0)])
+def test_noise_in_a_pause_never_brings_the_lift_back(run_dir, word, gap):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    taught(rx, "usual")
+    x = np.concatenate([quiet(0.7), talk(word, -38, seed=7), quiet(gap), talk(2.0, -38, seed=57)])
+    y, z, _at = streamed(rx, ln, 1, x + faint_noise(len(x) / 8000, -54)[:len(x)])
+    p = 0.7 + word
+    assert rx.counts["announced_faint"] == 1
+    for a, b in ((p + 0.1, p + gap - 0.05), (p + gap, p + gap + 0.1), (p + gap, p + gap + 1.0)):
+        assert rms_db(y, a, b) - rms_db(z, a, b) < 4.0, (a, b)
+
+
+def test_a_stream_offered_again_in_a_silence_gets_no_lift():
+    v = livep25.LowVoice(10 ** (22 / 20))
+    v.prime(quiet(0.18) / 32768.0)
+    x = np.concatenate([quiet(0.18), talk(1.0, -38, seed=8)]) / 32768.0
+    y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    u = P25Voice(10 ** (22 / 20))
+    u.prime(x[:1440])
+    w = np.concatenate([u(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    assert loudest(y) - loudest(w) < 3.0
+
+
+def swaying(secs: float, db: float, by: float, seed: int = 1) -> np.ndarray:
+    """A sound whose 20 ms blocks sway by +-`by` dB: an even voice, an engine."""
+    rng, n = np.random.default_rng(seed), int(secs * 50)
+    lv = np.repeat(db + rng.uniform(-by, by, n), 160)
+    return rng.standard_normal(len(lv)) * 10 ** (lv / 20)
+
+
+def gain_steps(v, x: np.ndarray, n: int = 1440) -> np.ndarray:
+    """The gain at each block's end, dB, less the one before."""
+    v.prime(x[:4000])
+    g = 20 * np.log10(np.concatenate([v.gains(x[i:i + n]) for i in range(0, len(x), n)]))
+    return np.diff(g[159::160])
+
+
+@pytest.mark.parametrize("gain_db", [22, 12])
+@pytest.mark.parametrize("by", [1.0, 1.5, 2.0, 3.0, 4.0])
+def test_the_lift_comes_up_in_small_steps_and_does_not_flip(by, gain_db):
+    """The review's: an even voice or a fluttering engine switched it on and off, up to 25 dB in one block."""
+    for seed in range(4):
+        d = gain_steps(livep25.LowVoice(10 ** (gain_db / 20), 0.0, 3.0), swaying(12.0, -52, by, seed))
+        assert d.max() < livep25.LIFT_DB + 0.5 and np.sum(np.abs(d) > 6.0) == 0 and np.sum(d > 2.5) < 12
+
+
+def test_a_low_talker_with_an_even_voice_is_up_within_a_second_or_so():
+    late = []
+    for seed in range(8):
+        x = swaying(3.0, -52, 2.0, seed)
+        v = livep25.LowVoice(10 ** (12 / 20), 0.0, 3.0)
+        v.prime(x[:4000])
+        y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+        late.append(rms_db(y, 1.2, 2.0) - livep25.TARGET_DB)
+    assert np.median(late) > -3.0, late
+
+
+@pytest.mark.parametrize("n", [161, 320, 1111, 1440, 2000])
+def test_a_low_talkers_gain_is_smooth_however_the_audio_is_cut(n):
+    x = talk(4.0, -53, seed=86) / 32768.0
+    d = gain_steps(livep25.LowVoice(10 ** (12 / 20), 0.0, 3.0), x, n)
+    assert np.abs(d).max() < 3.5
+
+
+def test_a_peak_in_a_leftover_of_a_few_samples_does_not_pull_the_gain_down():
+    x = talk(2.0, -53, seed=88) / 32768.0
+    g = []
+    for peak in (0.0, 0.1):
+        v = livep25.LowVoice(10 ** (12 / 20), 0.0, 3.0)
+        v.prime(x[:4000])
+        for i in range(0, 8000, 1600):
+            v.gains(x[i:i + 1600])
+        y = x[8000:8162].copy()
+        y[-1] = peak                                                    # (two samples past the block)
+        g.append(v.gains(y)[-1])
+    assert abs(20 * np.log10(g[1] / g[0])) < 1.0
+
+
+def test_the_lift_goes_to_the_talkgroups_own_level():
+    x = talk(3.0, -53, seed=87) / 32768.0
+    y = []
+    for offset in (0.0, -5.0):
+        v = livep25.LowVoice(10 ** (17 / 20), offset)
+        v.prime(x[:4000])
+        y.append(np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)]))
+    assert rms_db(y[0], 1, 3) - rms_db(y[1], 1, 3) == pytest.approx(5.0, abs=1.0)
+
+
+def test_a_murmur_under_the_faintest_level_gets_no_lift():
+    """(a stream offered again in a pause: all it has is the room behind the microphone)"""
+    x = talk(1.0, -72, seed=9) / 32768.0
+    v = livep25.LowVoice(10 ** (22 / 20))
+    v.prime(x[:1440])
+    y = np.concatenate([v(x[i:i + 1440]) for i in range(0, len(x), 1440)])
+    assert rms_db(y, 0, 1) - rms_db(x, 0, 1) < 24.0
+
+
+def test_a_low_talker_teaches_the_talkgroup_nothing(run_dir):  # noqa: F811
+    """(its usual talkers would open too loud)"""
+    rx, *_ = rig(run_dir, want=[KEY])
+    taught(rx, "usual")
+    was = rx.gains.mean(KEY, "p25", livep25.SPREAD_DB)[0]
+    for n in range(8):
+        rx.learn(COUNTY, 101, f"low{n}", np.repeat(talk(3.0, -53, seed=n) / 32768.0, 2), 10 ** (37 / 20))
+    assert rx.gains.mean(KEY, "p25", livep25.SPREAD_DB)[0] == pytest.approx(was, rel=0.01)
+
+
+def test_a_faint_kerchunk_hiss_and_an_encrypted_call_still_start_nothing(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    for n, x in enumerate((said_in(quiet(1.0), 0.2, 280, -48.0), quiet(4.0, 32768 * 10 ** (-60 / 20)), quiet(4.0)), 1):
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x), d_end(A_HI | n, len(x))])
+    assert ln._streams == {} and rx.counts["never_announced"] == 3 and rx.counts["never_faint"] == 1
+
+
+def test_a_usual_talker_never_opens_at_a_gain_of_its_own(run_dir, monkeypatch):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    taught(rx, "usual")
+    made = []
+    monkeypatch.setattr(livep25, "LowVoice", lambda *a: made.append(a))
+    feed(rx, [d_start(), *blocks(S, talk(2.0, -38, seed=82))])
+    assert not made and rx.counts["announced"] == 1 and rx.counts["announced_faint"] == 0
+
+
+def test_the_hourly_line_tells_faint_from_silent(run_dir):  # noqa: F811
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    said, rx.log = [], lambda m: said.append(m)
+    for n, x in enumerate((talk(2.0, -52, seed=3), quiet(1.0), said_in(quiet(1.0), 0.2, 100, -48.0)), 1):
+        feed(rx, [d_start(sid=A_HI | n, k=n), *blocks(A_HI | n, x), d_end(A_HI | n, len(x))])
+    rx.report()
+    assert "1 streams announced (1 on faint sound), 2 never announced (1 with a little sound, the rest silent)" in said[-1]
+
+
+def test_a_transmission_not_announced_says_how_loud_it_was_and_how_much_of_it_came(run_dir):  # noqa: F811
+    """#1598: one with clear voice in its recording never went live, and nothing told a faint one from lost audio."""
+    clock = [1000.0]
+    rx, ln, *_ = rig(run_dir, want=[KEY])
+    rx.mono = lambda: clock[0]
+    said, rx.log = [], lambda m: said.append(m)
+
+    def one(n, x, keep=None):
+        b = blocks(A_HI | n, x)
+        feed(rx, [d_start(sid=A_HI | n, k=n), *(b if keep is None else b[:keep]), d_end(A_HI | n, len(x))])
+        rx._flush_notes()
+        clock[0] += livep25.LATE_LOG_S + 1
+        out, said[:] = [m for m in said if "not announced" in m], []
+        return out
+    (faint,) = one(1, said_in(quiet(3.0), 0.5, 280, -48.0))
+    assert "a transmission of 3.0 s not announced: 3.0 s of it came, loudest -4" in faint
+    assert "0.00 s over -45" in faint and "s over -56" in faint and "0.00 s over -56" not in faint
+    (lost,) = one(2, talk(3.0, -30, seed=5), keep=0)                # loud, but none of it arrived
+    assert lost.endswith("3.0 s not announced: 0.0 s of it came")
+    assert one(3, quiet(0.6)) == []                                 # a kerchunk: nothing to say
+    assert one(4, talk(2.0, -38, seed=6)) == []                     # went live
+    assert rx.counts["announced"] == 1
+    # one the tap itself stopped sending (encrypted, not wanted any more): its audio wasn't lost
+    for n, reason in ((5, 1), (6, 2)):
+        feed(rx, [d_start(sid=A_HI | n, k=n), d_end(A_HI | n, 24000, reason)])
+    # joined 5 s in: what came is measured against what could have come
+    feed(rx, [d_start(sid=A_HI | 7, k=7, offset=40000), *blocks(A_HI | 7, quiet(1.5), at=40000), d_end(A_HI | 7, 52000)])
+    rx._flush_notes()
+    (joined,) = [m for m in said if "not announced" in m]
+    assert "1.5 s not announced: 1.5 s of it came, silent" in joined
+    assert rx.counts["never_announced"] == 6
+    assert "307" not in faint + lost and str(KEY) not in faint + lost
+
+
+def test_the_loudest_block_counts_a_short_last_one_and_the_level_judged():
+    x = np.concatenate([quiet(0.18), np.full(80, 3277, "<i2")])
+    assert livep25.loudest(x) == pytest.approx(0.1, rel=0.01) and livep25.loudest(x[:0]) == 0.0
+    assert livep25.voiced(x[-80:]) == 80 and livep25.loudest(x[-80:]) >= livep25._VOICE

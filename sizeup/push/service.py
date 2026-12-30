@@ -996,7 +996,7 @@ class PushService:
             sound = rule.NORMAL
             title = title.replace("All clear: ", "Already cleared: ", 1)[:sources.TITLE_MAX]
         # a press matched to its call at once still warns: silent on a phone that has heard that call critically
-        ended, told, heard_as = bool(rec["ended"]), False, None
+        ended, told, heard_as, body = bool(rec["ended"]), False, None, rec["body"]
         if page and page["status"] == "matched" and ended and not (got and got["level"]):
             call = self._given(key[1], self._call_of(f"dispatch:{page['incident_id']}"))
             ended = False
@@ -1004,9 +1004,13 @@ class PushService:
             if call and call["level"] >= rule.LOUD and not page["another_call"]:
                 sound, told = rule.SILENT, True
             else:
-                sound, title = rule.LOUD, "Possible call"
+                sound, title, body = rule.LOUD, page["title"], page["body"]    # (in the words of one still open)
+        # a press that joined a ring, heard by a phone that has the ring: not once it is over or the press withdrawn
+        joins = bool(page and got and got["level"] and rec["step"] > got["step"])
+        if joins and (page["cancelled_at"] or page["status"] != "open"):     # (read now, maybe after the watcher's look)
+            sound = rule.SILENT
         # one person's presses sound critically once in PRESS_AGAIN_S; the next still sounds, ordinarily. Never a ring
-        if page and page["ring_at"] is None and sound == rule.LOUD and not got and page["others"]:
+        if page and sound == rule.LOUD and page["others"] and (joins or (page["ring_at"] is None and not got)):
             marks = ",".join("?" * len(page["others"]))
             if self.store.one(f"SELECT 1 AS x FROM push_given WHERE device_id = ? AND call IN ({marks}) AND level >= ? "
                               "AND sound_at > ?", (key[1], *page["others"], rule.LOUD, now - PRESS_AGAIN_S)):
@@ -1020,11 +1024,14 @@ class PushService:
             return None, None
         # a critical sound waiting at Apple for a phone that is off is not to arrive past a mayday's 4 h
         expires = min(row["expires"], rec["held"]) if rec["held"] and sound == rule.LOUD else row["expires"]
-        return {"title": title, "body": rec["body"], "kind": rec["kind"],
+        return {"title": title, "body": body, "kind": rec["kind"],
                 "push_id": got["push_id"] if got else rec["push_id"],
                 "rev": max(rec["rev"], got["rev"] + 1) if got else rec["rev"],     # (it ignores an older one)
                 "at": max(rec["fresh"], rec["reopened"]), "expires": expires, "drill": bool(rec["drill"]),
-                "test": "", "incident": rec["incident"], "ended": ended and not cleared, "sound": sound, "given": heard_as or sound, "respond": self.respond()}, rec
+                "test": "", "incident": rec["incident"], "ended": ended and not cleared, "sound": sound,
+                "given": heard_as or sound,
+                # (the step this send's sound is for, when it is a joining press's: see _send)
+                "joins": rec["step"] if joins and sound else 0, "respond": self.respond()}, rec
 
     def _is_notice(self, incident) -> bool:
         try:
@@ -1090,16 +1097,25 @@ class PushService:
             had = self._given(key[1], key[0])
             self._give(key[1], key[0], 0, 0, 0.0, view["rev"], view["push_id"])
         stamp = None                   # set once a send with a sound is about to be published
+        joins = 0                      # set once a joining press's sound is about to be published
         try:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
             if rec is not None and payload.phase(view) == "new":     # before it goes: not knowing counts as made
                 stamp = self.clock()
                 self._loud(key[1], key[0], stamp)
+            # one press is never heard twice: counted as heard before it goes, so no answer, a restart or another
+            # hub taking over sends it again without the sound (the phone has the ring's). Taken back when refused
+            if rec is not None and view["joins"]:
+                joins = view["joins"]
+                self._give(key[1], key[0], 0, joins, 0.0, view["rev"], view["push_id"])
             view["sent_at"] = round(self.clock(), 3)   # this attempt's own, a retry's too
             self._client().publish(phone["endpoint"], payload.message(view, level, phone["env"]),
                                    payload.attributes(view, level, phone["env"], self.clock()))
         except snsmod.SnsError as e:
+            if joins and not (snsmod.transient(e) or e.code == "BadAnswer"):
+                self.store.run("UPDATE push_given SET step = ? WHERE device_id = ? AND call = ?",
+                               (had["step"], key[1], self._call_of(key[0])))
             if rec is not None and had is None and not (snsmod.transient(e) or e.code == "BadAnswer"):
                 self.store.run("DELETE FROM push_given WHERE device_id = ? AND call = ? AND level = 0",
                                (key[1], key[0]))          # refused: it has nothing

@@ -364,9 +364,11 @@ def test_when_who_has_seen_what_cannot_be_told_nothing_folds_away(browser, site,
     site.app_ack(a, "Jordan")
     if fault == "hub":
         def broken(iids):
+            # never read them, as far as this test goes: forgotten at every failed read, as a push's read begun before
+            # the fault can still end after it and leave its answer as the last good one (then rightly served)
+            site.cad._acks_good = None
             raise OSError("disk")
         monkeypatch.setattr(site.r, "acknowledged", broken)
-        site.cad._acks_good = None                                       # (never read them: the hub's own push may have)
         site.r.ack_rev += 1
     else:
         monkeypatch.setattr(site.cad.settings, "whoami", lambda email: (_ for _ in ()).throw(CadError("no")))
@@ -375,8 +377,11 @@ def test_when_who_has_seen_what_cannot_be_told_nothing_folds_away(browser, site,
     pg.set_default_timeout(20000)
     pg.route(lambda url: not url.startswith(site.hub.url), lambda route: route.abort())
     pg.goto(site.hub.url + "/cad")
-    pg.wait_for_selector(f"{NEW}[data-key='{b}']")
-    assert sorted(keys_of(pg, NEW)) == sorted([a, b]) and pg.locator(".q-ack").count() == 0
+    # both shown in full, no button: the first draw can be from a state published before, or from before the page
+    # learnt that who it is cannot be had
+    pg.wait_for_function("([sel, want]) => String([...document.querySelectorAll(sel)].map((e) => +e.dataset.key).sort("
+                         "(x, y) => x - y)) === want && !document.querySelector('.q-ack')",
+                         arg=[NEW, f"{min(a, b)},{max(a, b)}"])
     assert not pg.is_visible("#q-notice-n") or pg.inner_text("#q-notice-n") == ""
     ctx.close()
 

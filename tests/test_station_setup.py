@@ -215,6 +215,26 @@ def test_nothing_is_believed_before_its_files_are_on_the_disk():
     assert 'say "on disk in ' in _function("on_disk")
 
 
+def test_a_flush_that_fails_stops_the_install():
+    """A full or failing disk: no marker after it. (A plain `sync` reports no error, so it is no way out.)"""
+    text = (STATION / "install-linux.sh").read_text()
+    run = "\n".join(["set -eu", re.search(r"^die\(\).*$", text, re.M)[0], 'say() { echo "$*"; }', "date() { echo 5000000; }",
+                     'sync() { echo "sync $*"; [ "$1" != -f ] || return $RC; }', _function("on_disk"), "on_disk /a/b /c", "echo marker"])
+    ok, bad = (subprocess.run(["bash", "-c", run], env={"RC": rc, "PATH": os.environ["PATH"]}, capture_output=True, text=True)
+               for rc in ("0", "1"))
+    assert ok.returncode == 0 and ok.stdout.splitlines() == ["sync -f /a/b /c", "on disk in 0 ms (b)", "marker"]
+    assert bad.returncode != 0 and "marker" not in bad.stdout and "on disk in" not in bad.stdout, bad
+    assert "could be written to the disk" in bad.stdout + bad.stderr
+
+
+def test_an_empty_talkgroup_list_is_refilled_where_trunk_recorder_sees_the_change():
+    """Refilled before activate takes trunk-recorder's signature, the running one would keep the empty list."""
+    text = (STATION / "install-linux.sh").read_text()
+    assert '[ -s "$TR_DIR/talkgroups.csv" ]' not in text
+    act = _function("activate")
+    assert act.index("tr_was=$(tr_sig)") < act.index('"$TR_DIR/talkgroups.csv"') < act.index('trunk_recorder_service "$tr_was"')
+
+
 def test_put_leaves_the_whole_file_or_none(tmp_path):
     """The config's writer: the name appears only with the content, whatever fails before."""
     src, dst = tmp_path / "template", tmp_path / "etc" / "config.toml"

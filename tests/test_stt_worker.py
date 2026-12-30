@@ -1081,10 +1081,17 @@ def test_gaming_mid_job_hands_back_a_long_class_at_once(tmp_path, hub, whisper):
 
 def test_pause_mid_job_also_hands_back(tmp_path, hub, whisper):
     cfg = make_cfg(tmp_path, hub, whisper)
-    whisper.delay = 1.0
-    whisper.before = lambda f: W.Control(cfg.control_path).set(paused=True) if len(f["file"]) > 40000 else None
+    whisper.delay = 30.0                                    # it never finishes by itself: only the pause hands back
+    paused = threading.Event()
+
+    def pause(f):
+        if len(f["file"]) > 40000:                          # the job's decode (the health check's is shorter)
+            W.Control(cfg.control_path).set(paused=True)
+            paused.set()
+    whisper.before = pause
     hub.add_job("clip-p", tone_wav(1.5), lease_s=6.0)
     with running(W.Worker(cfg, run=no_smi)):
+        assert paused.wait(5), "the job's decode never began"       # (the worker's start is not what is timed)
         wait_for(lambda: hub.calls("/release"), timeout=0.8, what="released")
     assert hub.calls("/release")[0][3]["why"] == "paused: manual"
 
