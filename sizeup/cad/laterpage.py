@@ -59,10 +59,18 @@ def _key(address: str):
     return place_key(address)
 
 
+def _two_streets(a: frozenset, b: frozenset) -> bool:
+    """A town's street list has both names, each as it is said: two streets, however alike."""
+    from sizeup.cad.sources import STREETS
+    return a != b and any({a, b} <= {st[2] for _, st, _ in rows} for rows in STREETS.values())
+
+
 def _one_street(mine: tuple, theirs: tuple) -> bool:
     """Two numbered addresses' keys (sources.place_key) on one street: the same name (run together either way too; a
     sound-alike is the older rules' business), the same directions, and no suffix said on both that differs."""
     from sizeup.cad import pagematch
+    if _two_streets(mine[4], theirs[4]):
+        return False
     return bool(pagematch.spellings(mine[4]) & pagematch.spellings(theirs[4])) and mine[2] == theirs[2] \
         and mine[5] == theirs[5] and not (mine[3] and theirs[3] and mine[3] != theirs[3])
 

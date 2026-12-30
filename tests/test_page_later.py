@@ -229,3 +229,21 @@ def test_the_countys_event_listing_the_rig_itself_gets_it_once(tmp_path):
     assert "L31" in rigs(rig, b) and "L31" not in rigs(rig, a) and "E60" in rigs(rig, a)
     on = rig.cad.store.q("SELECT unit_id FROM assignments WHERE cleared_at IS NULL")
     assert len(on) == len({r["unit_id"] for r in on})
+
+
+def test_two_streets_the_list_has_are_never_one_place():
+    src.set_streets({"port chester": ["Parkview Rd", "Park View Rd"]})
+    theirs = call(1, "12 PARKVIEW RD")
+    assert page_call(page("12 Park View Road"), [theirs, call(2, "9 MODELTON ST", units=("L31",))]) is None
+    assert page_call(page("12 Parkview Road"), [theirs]) == Join(1, "same")
+
+
+def test_separate_takes_a_joined_later_page_apart_and_it_stays(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(), fresh=True)
+    card = rig.cad.store.q("SELECT card_id FROM page_joins")[0]["card_id"]
+    rig.cad.sources.unmerge_page(card, "JD")
+    rig.cad.from_monitor(rig.monitor.incidents[-1])
+    assert sorted(i["id"] for i in calls(rig)) == [a, card] and not worse(rig, a)

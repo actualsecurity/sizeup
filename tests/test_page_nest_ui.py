@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from sizeup.cad import automode
 from sizeup.cad import sources as src
 from sizeup.dispatch import parse
 from sizeup.incidents import IncidentStore
@@ -23,6 +24,8 @@ PAGE = ("Port Chester Fire Department, full response, 47 Dummerford Avenue, Exam
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
+    # PCFD dispatching: in 60 Control dispatching a page at a county call's place is that call's (#1665)
+    monkeypatch.setattr(automode, "DEFAULT", "pcfd")
     old, unindexed = src.STREETS, src._UNINDEXED
     src.set_streets(MAP)
     s = Site(tmp_path, monkeypatch)
