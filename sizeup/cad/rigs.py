@@ -830,7 +830,7 @@ class Rigs:
         nobody has put it there."""
         unit, uid = row["rig_unit"], tap["unit_id"]
         key = (tap["person"], device)
-        if self.choice.apart(key, uid, tap["acted_at"]) or self.choice.heard(tap["incident"], unit, tap["acted_at"]) is None:
+        if self.choice.apart(key, uid, tap["acted_at"]) or self.choice.radio_for(tap["incident"], uid, unit, tap["acted_at"]) is None:
             return
         if not self.choice.was_there(key, uid, tap["incident"]):     # their word and the radio: the rig, not the phone
             self.choice.set_apart(key, tap["acted_at"])

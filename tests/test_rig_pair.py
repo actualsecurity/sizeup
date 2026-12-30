@@ -490,3 +490,79 @@ def test_manning_reads_what_the_pair_wrote_as_a_rig_that_went(hub, north):
     hub.cad.close(inc["id"], {"operator": "x", "disposition": "COMPLETE"})
     rows = hub.cad.store.manning_clears(0.0, [], 900.0)
     assert [r["went"] for r in rows if r["unit_id"] == uid(hub.cad, "E60")] == [1]
+
+
+# -- a tap waiting for the radio dies once the rig has been elsewhere ----------------------------------------------
+
+
+def elsewhere(hub, inc_first, silent_clear=True):
+    """The county sends E60 to a second call after the tap, and clears it before any key-up."""
+    hub.clock.t += 60
+    second = a_call(hub)
+    county(hub, second, "E60")
+    if silent_clear:
+        hub.clock.t += 60
+        hub.cad.close(second["id"], {"operator": "x", "disposition": "COMPLETE"})
+    hub.turn()
+    return second
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+def test_a_waiting_tap_is_dead_once_the_rig_has_been_on_another_call(hub, cleared):
+    inc = a_call(hub)
+    tap(hub, inc)
+    elsewhere(hub, inc, cleared)
+    radio(hub)
+    assert on(hub, inc) is None and (cleared is False or status(hub) != "enroute")
+    assert "waits" not in (mine(hub) or {}) and not hub.f.positions()
+
+
+def test_a_tied_waiting_tap_dies_the_same_way(tmp_path):
+    hub = silent(tmp_path)
+    inc = a_call(hub)
+    tied_tap(hub, inc)
+    elsewhere(hub, inc)
+    radio(hub)
+    assert on(hub, inc) is None and status(hub) != "enroute"
+
+
+def test_a_rig_already_on_the_call_is_not_moved_to_responding_by_a_dead_tap(hub):
+    inc = a_call(hub)
+    county(hub, inc, "E60")
+    tap(hub, inc)
+    elsewhere(hub, inc)
+    radio(hub)
+    assert not [x for x in whys(hub, inc) if "App and radio" in x]
+
+
+def test_an_assumed_rig_elsewhere_does_not_kill_the_tap(hub):
+    inc = a_call(hub)
+    tap(hub, inc)
+    hub.clock.t += 60
+    second = a_call(hub)
+    hub.cad.store.assign(second["id"], [uid(hub.cad, "E60")], "Full department · auto",
+                         rule={"at": {uid(hub.cad, "E60"): hub.clock.t}})
+    at = radio(hub)
+    confirmed_responding(hub, inc, at)
+
+
+def test_another_phones_sighting_does_not_erase_a_waiting_ones(hub):
+    inc = a_call(hub)
+    tap(hub, inc)
+    hub.clock.t += 2 * 3600
+    lat, lon = hub.home
+    hub.f.sighted((hub.ben, PD), hub.f._unit(str(uid(hub.cad, "E60"))),
+                  {"lat": lat, "lon": lon, "at": hub.clock.t, "accuracy": 10.0})
+    at = radio(hub)
+    confirmed_responding(hub, inc, at)
+    assert mine(hub)["phase"] == "in_rig"
+
+
+def test_a_card_merged_into_this_one_is_the_same_call(hub, monkeypatch):
+    inc = a_call(hub)
+    tap(hub, inc)
+    hub.clock.t += 60
+    other_card = a_call(hub)
+    county(hub, other_card, "E60")
+    monkeypatch.setattr(hub.f, "_family", lambda iid: {inc["id"], other_card["id"]})
+    assert not hub.f.moved_on(inc["id"], uid(hub.cad, "E60"), 0.0)

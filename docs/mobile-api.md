@@ -2075,6 +2075,12 @@ already in the rig when its next call comes is not asked for this again. While t
 - "Not in the rig" takes back what the pair wrote and no more: the status and its time (not while another phone is in
   the rig, nor once the county or the radio has it responding), and then what the pair had put on or confirmed comes
   off or goes back to assumed. A changed answer afterwards takes nothing off.
+- **A tap waiting for the radio is dead once that rig has been on another call since** (put on it since, or cleared
+  from it since): a later key-up, "in quarters" say, is not about the first call. One only assumed by the full
+  department rule, or only the app's, doesn't count, and a card merged into this one is the same call. `my_rig` then has
+  `share` false, `reason` `not_on_call`; a new tap starts again.
+- Known limits: "Not coming" after the pair takes nothing off (it is confirmed; "Not in the rig" does). A phone seen at
+  the rig's firehouse that then drives off alone still lends its place when the radio is heard.
 - A rig out of service is refused (`out_of_service`). One on another call is not moved, and they are asked "In <rig>?"
   once the radio has been heard.
 - Before the radio, `my_unit` says `waiting` for a rig on no call and `on` for one already on it.

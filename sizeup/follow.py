@@ -34,7 +34,7 @@ from typing import NamedTuple
 from sizeup import area_circles
 from sizeup.cad import eta, mapview, rigradio
 from sizeup.cad import rigs as rig
-from sizeup.cad.store import CadError, assumed
+from sizeup.cad.store import CadError, app_only, assumed
 
 
 class Stand(NamedTuple):
@@ -86,6 +86,7 @@ def _to_edge(pos: dict, geometry: dict) -> float:
     return best
 
 
+SIGHTING_KEEP_S = 7 * 86400.0    # ... and forgotten after this: longer than a tap waits on an open call
 SIGHTING_EVERY_S = 30.0   # a phone staying at a firehouse is noted this often
 CAME_FAR_M = 500.0        # one fix this far off is "away" by itself; nearer, two in a row
 RETRY_S = 180.0           # a status that failed to write is tried again this long
@@ -370,6 +371,8 @@ class Follow:
             share, reason = False, mark["refused"]
         elif self.apart(key, unit["id"], pick["acted_at"]):     # moved by the pair, but this phone isn't its (#1482)
             share, reason = False, "not_at_station"
+        elif self.waiting(key, unit["id"], pick["acted_at"]) and self.moved_on(incident, unit["id"], pick["acted_at"]):
+            share, reason = False, "not_on_call"
         elif self.waiting(key, unit["id"], pick["acted_at"]):
             if now - pick["acted_at"] > rig.FOLLOW_PICK_S:     # the radio still counts; the places are no longer asked
                 share, reason = False, "not_on_call"
@@ -424,7 +427,7 @@ class Follow:
             if row is not None and 0 <= at - row[0] < SIGHTING_EVERY_S or row is not None and at < row[0] \
                     or not self.responders.mdb.may_write():
                 return
-            self._write(("DELETE FROM responder_follow_there WHERE at < ?", (self.cad.clock() - rig.FOLLOW_PICK_S,)),
+            self._write(("DELETE FROM responder_follow_there WHERE at < ?", (self.cad.clock() - SIGHTING_KEEP_S,)),
                         ("INSERT OR REPLACE INTO responder_follow_there (person, device, unit, at) VALUES (?, ?, ?, ?)",
                          (*key, str(unit["id"]), at)))
         except Exception as e:  # noqa: BLE001 - never costs the phone its answer
@@ -442,7 +445,8 @@ class Follow:
     def waits(self, key, unit_id: int, incident: int, tapped: float) -> bool:
         """Is the rig's radio all that is missing for this tap to move the rig (`my_rig.waits`)?"""
         row = self._pair_of(key, unit_id, tapped)
-        if row is None or row[0] or self.heard(incident, self._unit(str(unit_id))["name"], tapped) is not None:
+        if row is None or row[0] or self.moved_on(incident, unit_id, tapped) \
+                or self.heard(incident, self._unit(str(unit_id))["name"], tapped) is not None:
             return False
         unit, cards = self._unit(str(unit_id)), self._family(incident)
         elsewhere = self.cad.store.one(
@@ -464,12 +468,28 @@ class Follow:
             self._warn(e)
             return None
 
+    def moved_on(self, incident: int, unit_id: int, tapped: float) -> bool:
+        """Has the rig been on another call since the tap (put on it since, or cleared from it since; one only assumed or
+        only the app's doesn't count)? A tap still waiting for the radio is dead then: a later key-up is not about its
+        call."""
+        cards = self._family(incident)
+        return self.cad.store.one(
+            f"SELECT 1 AS x FROM assignments a WHERE a.unit_id = ? AND a.incident_id NOT IN "
+            f"({','.join('?' * len(cards))}) AND (a.assigned_at >= ? OR a.cleared_at > ?) AND NOT {assumed('a')} "
+            f"AND NOT {app_only('a')} LIMIT 1", (unit_id, *cards, tapped, tapped)) is not None
+
+    def radio_for(self, incident: int, unit_id: int, unit: str, tapped: float) -> float | None:
+        """heard(), for a tap still waiting: None once the rig has moved on."""
+        return None if self.moved_on(incident, unit_id, tapped) else self.heard(incident, unit, tapped)
+
     def tied_waiting(self, unit: str) -> dict | None:
         """A tied person's near "with the rig" still waiting for the radio: their phone goes on sharing."""
         pick = self.tied_pick(unit)
         if not pick or self.cad.clock() - pick["acted_at"] > rig.FOLLOW_PICK_S:
             return None
         key = (pick["person"], pick["device"])
+        if self.moved_on(pick["incident"], pick["unit_id"], pick["acted_at"]):
+            return None
         return pick if self.waiting(key, pick["unit_id"], pick["acted_at"]) else None
 
     def tied_waits(self, person: str, device: str, unit: str) -> bool:
@@ -1258,7 +1278,7 @@ class Follow:
                 self._save(key, {**mark, "refused": "too_far"})
                 return
             self.wait(key, st.unit["id"], st.since_pick)
-        if self.heard(st.incident, st.unit["name"], st.since_pick) is None:
+        if self.radio_for(st.incident, st.unit["id"], st.unit["name"], st.since_pick) is None:
             return
         if not self.was_there(key, st.unit["id"], st.incident):      # their word and the radio: the rig, not the phone
             self.set_apart(key, st.since_pick)
