@@ -446,10 +446,13 @@ class Talking:
         until = max(r.put_at for r in rigs) + AUTO_S + ASK_S + ANSWER_S
         tgs, names = self._channels(calls)
         out = []
-        for r in self.store.look("SELECT * FROM radio_traffic WHERE start >= ? AND start <= ? ORDER BY start",
-                              (since, until)):
+        for r in self.store.look(
+                'SELECT id, start, "end", channel, talkgroup, system, dispatcher, voice, rig, text, corr_text, status FROM '
+                "radio_traffic WHERE start >= ? AND start <= ? AND (talkgroup IN (SELECT value FROM json_each(?)) OR "
+                "(talkgroup IS NULL AND channel IN (SELECT value FROM json_each(?)))) ORDER BY start",
+                (since, until, json.dumps(sorted(tgs)), json.dumps(sorted(names)))):
             tg = r["talkgroup"]
-            if (tg not in tgs if tg is not None else r["channel"] not in names) or sourcekeys.is_context(r):
+            if sourcekeys.is_context(r):
                 continue
             control = bool(r["dispatcher"] or r["voice"])       # (voice: 60 Control under a rig's ID, #1484)
             rigs = () if control else tuple(x.strip() for x in (r["rig"] or "").split(",") if x.strip())

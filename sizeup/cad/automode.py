@@ -198,6 +198,7 @@ CREATE TABLE IF NOT EXISTS auto_steps (
   undone_by TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS auto_steps_incident ON auto_steps(incident_id);
+CREATE INDEX IF NOT EXISTS auto_steps_kind_unit ON auto_steps(kind, unit_id);   -- the questions asked (talking.py)
 CREATE TABLE IF NOT EXISTS auto_runs (         -- co-runs: one call run in two of our towns, each run's report as last
   incident_id INTEGER NOT NULL,                 -- processed (sources.py "cross town": both live on one incident)
   ref TEXT NOT NULL,
