@@ -686,11 +686,12 @@ class AutoDispatch:
             return this in srcs
         return src in srcs                                   # (a call tracked before reports were told apart)
 
-    def on_page(self, iid: int | None, units=(), at: float | None = None) -> None:
+    def on_page(self, iid: int | None, units=(), at: float | None = None, named: bool = False) -> None:
         """A page attached to an incident a feed has, in 60 Control mode, on a tracked one: still queued, it is taken as a
         feed report would take it (a page attached: accepted when it has a type); then "paged", and the units the page
         names that are exactly on our boards (as _ours: codes, spoken names, aliases) are dispatched at the page's time
-        (#365; _assign: never twice, never a cleared one back, never off another open call)."""
+        (#365; _assign: never twice, never a cleared one back, never off another open call). named: an upgrade page's
+        own units, the first time (#1650): one of them taken off comes back."""
         if not iid:
             return
         try:
@@ -714,7 +715,8 @@ class AutoDispatch:
                             u = ours.get(_key(name))
                             if u is not None:
                                 self._assign(iid, u, at, "Paging · auto", f"dispatched (named on the page {_hm(at)})"
-                                             if at else "dispatched (named on the page)")
+                                             if at else "dispatched (named on the page)",
+                                             sent="named on the upgrade page" if named else "")
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
         self.sweep()
