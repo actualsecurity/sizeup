@@ -359,7 +359,8 @@ class NixUpdater(base.Updater):
         """Back to system NAME; "" when it answers. sha is on record as failed BEFORE the switch: it may restart the PC, and
         what runs then must not try sha again."""
         self._failed(st, sha, why)
-        self.save(st, state="failed", hold=None)
+        last = st["last"] if isinstance(st.get("last"), dict) else {}
+        self.save(st, state="failed", hold=None, last=dict(last, result="rolled back", why=why))
         return self._switch_back(name, leaving)
 
     def _interrupted(self, st: dict) -> None:
@@ -367,22 +368,24 @@ class NixUpdater(base.Updater):
         name, build = self.current()
         to, frm = str(st.get("to") or ""), str(st.get("from") or "")
         tag = f"update {base.short(self.build_of(frm))} -> {base.short(to)}"
+        last = st["last"] if isinstance(st.get("last"), dict) else {}
         if to and base.same_build(build, to) and frm != name:
             why = self.healthy(build)
             if not why:
                 self.result(f"{tag}: ok, after a restart of the PC")
-                self.save(st, state="current", current=build, pending=None)
+                self.save(st, state="current", current=build, pending=None, last=dict(last, result="ok", why=""))
                 self.prune()
                 return
             back = self._back(st, to, why, frm, name)
             self.result(f"{tag}: FAILED after a restart of the PC ({why}): back on {base.short(self.build_of(frm))}: "
                         + ("ok" if not back else f"FAILED TOO: {back}"))
+            self.save(st, last=dict(last, result="rolled back" if not back else "rollback failed", why=why))
         elif st.get("phase") == "switch" and to and self.history()[-1:] != [name]:
             # the newest system isn't the one that runs: the boot loader went back to this one
             why = "it did not come up after a restart of the PC"
             self._failed(st, to, why)
             self.result(f"{tag}: {why}: back on {base.short(build)}")
-            self.save(st, state="failed", current=build)
+            self.save(st, state="failed", current=build, last=dict(last, result="rolled back", why=why))
             try:
                 self.command(["nix-env", "--profile", str(self.profile), "--set", str(self.store / name)])
             except base.StepError as e:

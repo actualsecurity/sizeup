@@ -213,6 +213,7 @@ def test_the_boot_loader_went_back_so_that_build_is_not_tried_again(pc):
     pc.ran.clear()                                                           # it starts with the old system again
     assert pc.run() == 0
     assert B in pc.load()["failed"] and not pc.did("reboot") and pc.history()[-1] == pc.current()[0]
+    assert pc.load()["last"]["result"] == "rolled back" and pc.load()["last"]["to"] == B
 
 
 def test_a_new_kernel_with_a_sick_sizeup_restarts_twice_and_never_again(pc):
@@ -226,7 +227,7 @@ def test_a_new_kernel_with_a_sick_sizeup_restarts_twice_and_never_again(pc):
         pc.run()
     pc.boots(a)
     pc.ran.clear()
-    assert pc.run() == 0 and pc.ran == [] and B in pc.load()["failed"]
+    assert pc.run() == 0 and pc.ran == [] and B in pc.load()["failed"] and pc.load()["last"]["result"] == "rolled back"
 
 
 def test_a_power_cut_before_the_switch_tries_again(pc):
