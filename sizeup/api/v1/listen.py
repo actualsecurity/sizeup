@@ -21,7 +21,7 @@ import time
 from sizeup import sourcekeys
 from sizeup.cloud import liveaudio
 
-from . import audio, holdstats, listenclips, missed, paging, talkers
+from . import audio, holdstats, listenclips, listenpage, missed, paging, talkers
 from .errors import error
 from .paging import BadRequest
 
@@ -77,6 +77,7 @@ class Listen:
         self.sent: listenclips.Sent | None = None   # ... and, asked for recordings, what it has had
         self.named: dict[str, tuple] = {}      # sid -> (the talker's time, the unit) last said of it
         self.weighed: dict[str, tuple] = {}    # sid -> what its talker was last picked from: not again until it changes
+        self.pages = listenpage.Pages()        # what it has been told of the pages going out
         self.holds = missed.Holds()            # ... and, asked for recordings, what was said to be coming (#1509)
         self.opened = 0.0                      # when (the hub's clock): nothing keyed before it is held for
 
@@ -422,6 +423,7 @@ class Body:
                         self.seen.add((kind, ident))
                         out.append((None, _line({"type": "alert", "kind": kind, "id": ident, "at": at})))
             first = False
+            out += self._pages()
             rows = None                        # (#1394) read before the streams are followed: a row's stream is older
             new = listen.sent is not None and (look or fresh.news != seen)      # a row just written, or one awaited
             look = False
@@ -462,6 +464,16 @@ class Body:
             elif mono() - wrote >= QUIET_LINE_S:
                 wrote = mono()
                 yield b"\n"
+
+    def _pages(self) -> list:
+        """The `page` lines due now (listenpage.py): from the hub's memory, so asked on every turn of the loop."""
+        state, told = getattr(self.cad, "paging", None), self.listen.pages
+        pages = state() if state is not None else []
+        if not pages and not told.told:
+            return []
+        mine = self.listen.channels
+        channels = {c: mine[c] for c in told.channels(pages) if c in mine and self._recorded(c)}
+        return [(channel, _line(line)) for channel, line in told.due(pages, channels)]
 
     def _follow(self, relay, channels: dict, marks: dict, told: set) -> list:
         """(relay.cond held) The streams' news for this listen, noted as air time it now has (#1394)."""
