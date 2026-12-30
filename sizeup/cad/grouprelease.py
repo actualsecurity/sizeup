@@ -857,7 +857,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             self.auto.mark_units(iid, names, operator)
             for u, _ in units:
                 self.store.set_unit_status(u["id"], L.free_for(u["name"], u["board"]), operator,
-                                           why="All other units back", by=PERSON)
+                                           why="All other units back", by=PERSON, release=True)
         self._close_questions(iid, operator)
         with self.store.tx() as db:
             if release:                                  # the same words' question on another call

@@ -207,7 +207,7 @@ def test_the_units_still_on_their_way_come_off(rig):
     by_hand(rig, "E60", "RS")                             # a person's just before them
     back(rig, 200)
     assert on_call(rig, iid) == ["E58", "E60"]           # on location stays
-    assert rig.status("E61") == "AV" and rig.status("R40") == "AV"
+    assert rig.status("E61") == "AQ" and rig.status("R40") == "AV"     # E61 never went (#1655); R40 responded
     s = steps(rig, iid, "status", "E61")[-1]
     assert s["source"] == "radio" and BACK in s["text"]
     assert any(e["text"].startswith("All other units back (60 Control") and e["text"].endswith("E61, R40 released")
@@ -689,7 +689,7 @@ def test_the_whole_call(rig, restarts):
     line(rig, 4, 628, "614 in service", rig_="E61")
     line(rig, 5, 636, "62 received", rig_="E62")
     assert on_call(rig, iid) == ["E14", "E64"] and release(rig, iid) is None
-    assert sorted(s["unit"] for s in steps(rig, iid, "status") if s["status"] == "AV") == ["E60", "E61", "E62", "E63"]
+    assert sorted(s["unit"] for s in steps(rig, iid, "status") if s["status"] == "AQ") == ["E60", "E61", "E62", "E63"]
     undo(rig, iid, steps(rig, iid, "status", "E63")[-1])
     assert on_call(rig, iid) == ["E14", "E63", "E64"]
 

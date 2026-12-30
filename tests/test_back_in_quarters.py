@@ -1,0 +1,210 @@
+"""A rig off a call: At quarters when it never went, Available until it is back when it did (#1655)."""
+import pytest
+
+from sizeup.cad import offcall, rigs
+from sizeup.cad.service import Cad, Settings
+from tests.test_group_release import line, rig  # noqa: F401 (the fixture)
+from tests.test_radios import Clock, _event_with, cad, uid
+
+HOUR = 3600.0
+
+
+def close(c, iid):
+    return c.close(iid, {"disposition": c.lists.disposition_codes[0], "operator": "JD"})
+
+
+def status(c, name):
+    return next(u["status"] for u in c.store.units() if u["name"] == name)
+
+
+def set_status(c, name, st):
+    c.unit_status(uid(c, name), {"status": st, "operator": "JD"})
+
+
+def last(c, name):
+    return c.store.q("SELECT old_status, new_status, incident_id, operator FROM unit_history WHERE unit_id = ? "
+                     "ORDER BY id DESC LIMIT 1", (uid(c, name),))[0]
+
+
+# -- the decisions ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("went, q, before, out, got", [
+    (False, "AQ", "", False, ("AQ", False)),      # never went
+    (True, "AQ", "", False, ("AV", False)),       # went: on its way back
+    (False, "AQ", "AV", False, ("AV", True)),     # a person had it out driving
+    (False, "AQ", "", True, ("AV", False)),       # still on the way back from an earlier call
+    (False, "", "", False, ("AV", False)),        # no in-quarters status: nothing changes
+])
+def test_left_to(went, q, before, out, got):
+    assert offcall.left_to(went, "AV", q, before, out) == got
+
+
+@pytest.mark.parametrize("age, back, arrived, hand, later, got", [
+    (HOUR, HOUR, False, False, False, True),
+    (HOUR - 1, HOUR, False, False, False, False),
+    (HOUR * 9, 0.0, False, False, False, False),  # off
+    (HOUR * 9, HOUR, False, True, True, False),   # a person's stays
+    (10.0, 0.0, True, False, False, True),        # its device at the firehouse
+    (10.0, HOUR, True, True, False, True),        # ... released by a person, then home
+    (10.0, HOUR, True, True, True, False),        # ... said Available after that
+])
+def test_due(age, back, arrived, hand, later, got):
+    assert offcall.due(1000.0, 1000.0 + age, back, arrived, hand, later) is got
+
+
+@pytest.mark.hand_dispatch_gate
+def test_its_radio_says_in_quarters_off_every_call(rig):
+    rig.cad.store.set_unit_status(uid(rig.cad, "E60"), "AV", "JD", by="person")
+    rig.at(100)
+    line(rig, 1, 90, "Engine 60 in quarters", rig_="E60")
+    assert rig.status("E60") == "AQ"
+
+
+# -- on the CAD ------------------------------------------------------------------------------------------------
+
+def test_never_went_is_at_quarters_and_went_is_available_for_an_hour(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E60", "E61"], clock)
+    set_status(c, "E60", "RS")
+    clock.t += 300
+    close(c, a["id"])
+    assert status(c, "E60") == "AV" and status(c, "E61") == "AQ"
+    clock.t += HOUR - 1
+    assert c.to_quarters() == []
+    clock.t += 1
+    lines = len(c.full(a["id"])["events"])
+    assert c.to_quarters() == ["E60"]
+    assert status(c, "E60") == "AQ" and len(c.full(a["id"])["events"]) == lines
+    assert last(c, "E60") == {"old_status": "AV", "new_status": "AQ", "incident_id": None, "operator": offcall.OP}
+    assert c.to_quarters() == []
+
+
+def test_available_set_by_a_person_stays(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    set_status(c, "E60", "AV")                       # out driving
+    a = _event_with(c, ["E60", "E61"], clock)
+    set_status(c, "E61", "RS")
+    set_status(c, "E61", "AV")                       # said back in service after the call
+    close(c, a["id"])
+    assert status(c, "E60") == "AV"
+    clock.t += 5 * HOUR
+    assert c.to_quarters() == []
+    assert status(c, "E60") == "AV" and status(c, "E61") == "AV"
+
+
+def test_an_app_answer_alone_is_never_went(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E60"], clock)
+    e60 = uid(c, "E60")
+    aid = c.store.one("SELECT id FROM assignments WHERE unit_id = ?", (e60,))["id"]
+    with c.store.tx() as db:                         # one only the app has put on (chiefcars.py)
+        db.execute("INSERT INTO app_units (assignment_id, person, seq, added_at) VALUES (?, 'p', 1, ?)", (aid, clock.t))
+    c.store.set_unit_status(e60, "RS", "JD \u00b7 app answer", by="app")
+    assert status(c, "E60") == "RS" and c.store.app_put_since(e60, 0)
+    close(c, a["id"])
+    assert status(c, "E60") == "AQ"
+
+
+def test_a_new_call_stops_the_timer_and_a_restart_loses_nothing(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E60", "E61"], clock)
+    set_status(c, "E60", "RS")
+    set_status(c, "E61", "RS")
+    close(c, a["id"])
+    clock.t += 600
+    b = _event_with(c, ["E60"], clock)
+    c.shutdown()
+    clock.t += 2 * HOUR
+    c = Cad(Settings(db=str(tmp_path / "cad.sqlite")), log=lambda m: None, clock=clock)
+    assert c.to_quarters() == ["E61"]
+    assert status(c, "E60") == "DP"
+    close(c, b["id"])                                # never went to the second, and long back from the first
+    assert status(c, "E60") == "AQ"
+
+
+def test_never_went_to_a_second_call_while_still_on_the_way_back(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E60"], clock)
+    set_status(c, "E60", "RS")
+    close(c, a["id"])
+    clock.t += 300
+    b = _event_with(c, ["E60"], clock)
+    clock.t += 60
+    close(c, b["id"])
+    assert status(c, "E60") == "AV"
+    clock.t += HOUR
+    assert c.to_quarters() == ["E60"]
+
+
+def test_chiefs_cars_and_other_departments_are_left_alone(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["2391", "E14"], clock)
+    close(c, a["id"])
+    assert status(c, "2391") == "AV" and status(c, "E14") == "AV"
+    clock.t += 5 * HOUR
+    assert c.to_quarters() == []
+
+
+def test_the_minutes_are_one_setting_and_zero_is_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(rigs, "RETURN_MAX_S", rigs.RETURN_MAX_S)
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    c.settings.post("dispatch", {"action": "set", "key": "back_min", "value": 30, "operator": "JD"})
+    assert rigs.RETURN_MAX_S == 1800.0
+    a = _event_with(c, ["E60"], clock)
+    set_status(c, "E60", "RS")
+    close(c, a["id"])
+    clock.t += 1800
+    assert c.to_quarters() == ["E60"]
+    c.settings.post("dispatch", {"action": "set", "key": "back_min", "value": 0, "operator": "JD"})
+    assert rigs.RETURN_MAX_S == HOUR                 # on the way back still lasts an hour
+    b = _event_with(c, ["E61"], clock)
+    set_status(c, "E61", "RS")
+    close(c, b["id"])
+    clock.t += 9 * HOUR
+    assert c.to_quarters() == []
+
+
+def test_released_before_the_update(tmp_path):
+    """Rows from before unit_hand: automation's and a close's Available goes At quarters, a person's own stays."""
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    set_status(c, "E62", "AV")
+    a = _event_with(c, ["E60", "E61"], clock)
+    set_status(c, "E60", "RS")
+    set_status(c, "E61", "RS")
+    clock.t += 10
+    set_status(c, "E61", "AV")
+    clock.t += 10
+    close(c, a["id"])
+    clock.t += 2 * HOUR
+    with c.store.tx() as db:                         # as the old code left it
+        db.execute("DELETE FROM unit_hand")
+        db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(clock.t), offcall.SINCE_KEY))
+    assert c.to_quarters() == ["E60"]
+
+
+def test_arrived_at_the_firehouse(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    a = _event_with(c, ["E60"], clock)
+    set_status(c, "E60", "RS")
+    close(c, a["id"])
+    clock.t += 60
+    assert c.store.to_quarters({uid(c, "E60"): clock.t - 60}) == ["E60"]
+
+
+def test_a_rig_that_never_went_is_not_shared_as_on_its_way_back(tmp_path):
+    from tests.test_rig_location import make
+    clock = Clock()
+    c = make(tmp_path, clock)[0]
+    a = _event_with(c, ["E60"], clock)
+    clock.t += 900                                   # on it long, never responding
+    close(c, a["id"])
+    assert c.rigs.sharing("E60").reason == "in_quarters"

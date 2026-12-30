@@ -50,7 +50,8 @@ FEED_RANK = 1
 
 ON_CALL_MAX_S = 6 * 3600.0        # an on-call share ends this long after the unit was put on the call, closed or not
 TAKEN_BACK_S = 5 * 60.0           # put on a call and off it this soon, never responding: it had not left, no way back
-RETURN_MAX_S = 3600.0             # ... a returning one this long after clearing at most (else the drive home + margin)
+RETURN_MAX_S = 3600.0             # ... a returning one this long after clearing at most (else the drive home + margin);
+                                  # Settings > Dispatch's back_min (settings.py sets it): then at quarters (offcall.py)
 MIN_ARRIVAL_S = 2.0               # a unit's fixes are taken at most this often (by when they arrive here)
 GOOD_M = 50.0                     # one fix this good at the firehouse is enough (`rig_signs`)
 MAX_ACCURACY_M = 100.0            # a fix said to be less accurate than this is refused
@@ -471,7 +472,8 @@ class Rigs:
             return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
         # back in quarters: its device said so, or the status has been since it cleared (not the release itself, #453),
         # whatever it says later
-        if self.arrived(u["id"], clear["cleared_at"]) or (in_quarters and not mapview._released_with(u, clear)):
+        if self.arrived(u["id"], clear["cleared_at"]) or (in_quarters and (not mapview._released_with(u, clear)
+                                                                           or self._never_left(u["id"], clear))):
             return Sharing(False, "in_quarters", None)
         if back.get(u["id"], 0) > clear["cleared_at"] + mapview.QUARTERS_GRACE_S:
             return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
@@ -484,6 +486,11 @@ class Rigs:
         if now < until:
             return Sharing(True, "returning", until)
         return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
+
+    def _never_left(self, unit_id: int, clear: dict) -> bool:
+        """At quarters from a release itself, not a person's word: a release says so for a rig that never went (#1655)."""
+        return (clear.get("enroute_at") is None and clear.get("onscene_at") is None
+                and not self.cad.store.status_by_hand(unit_id))
 
     def _is_car(self, unit: str) -> bool:
         return self.car is not None and self.car.is_car(unit)

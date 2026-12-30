@@ -284,7 +284,7 @@ class MaReturn:
             self.auto.mark_units(iid, names, operator)
             for u in units:
                 self.store.set_unit_status(u["id"], L.free_for(u["name"], u["board"]), operator,
-                                           why="Mutual aid returned", by=PERSON)
+                                           why="Mutual aid returned", by=PERSON, release=True)
         with self.store.tx() as db:
             db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?", (self.clock(), operator, sid))
             if not release:

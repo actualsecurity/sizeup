@@ -52,7 +52,7 @@ def test_e63_cancelled_enroute_goes_back_to_available_when_its_call_closes(tmp_p
     c.unit_status(uid(c, "E63"), {"status": "CE", "operator": "JD"})
     clock.t += 300
     close(c, a["id"])
-    assert status(c, "E63") == "AV" and status(c, "E60") == "AV"
+    assert status(c, "E63") == "AV" and status(c, "E60") == "AQ"     # E63 responded, E60 never went (#1655)
     # The CE record stays in its history, on this call; the release is the same entry as any unit's on close.
     h = history(c, "E63")
     assert [(r["old_status"], r["new_status"]) for r in h] == [("AV", "DP"), ("DP", "RS"), ("RS", "CE"), ("CE", "AV")]
@@ -76,7 +76,8 @@ def test_close_releases_cancelled_and_cancelled_enroute_and_not_the_others(tmp_p
     clock.t += 10
     close(c, a["id"])
     got = {n: status(c, n) for n in ("E60", "E61", "E62", "E63", "E64", "L31")}
-    assert got == {"E60": "AV", "E61": "AV", "E62": "AQ", "E63": "AV", "E64": "AV", "L31": "OS"}
+    # never went: at quarters (#1655). E61 was cancelled en route (it had gone), E63 set Available by a person
+    assert got == {"E60": "AQ", "E61": "AV", "E62": "AQ", "E63": "AV", "E64": "AQ", "L31": "OS"}
     assert c.store.unit(uid(c, "L31"))["out_of_service"] == "pump"
     assert [r["new_status"] for r in history(c, "E62")] == ["DP", "AQ"]     # At quarters says where it is: kept
     assert texts(c, a["id"])[-1].endswith("; cleared E60, E61, E64")
@@ -240,7 +241,7 @@ def test_startup_repair_releases_units_stuck_on_a_closed_call(tmp_path):
     logs = []
     c = start(tmp_path, clock, logs)
     got = {n: status(c, n) for n in ("E63", "E60", "E61", "E62", "E64", "L31")}
-    assert got == {"E63": "AV", "E60": "AV", "E61": "AQ", "E62": "OS", "E64": "DP", "L31": "ST"}
+    assert got == {"E63": "AV", "E60": "AQ", "E61": "AQ", "E62": "OS", "E64": "DP", "L31": "ST"}
     number = c.full(a["id"])["number"]
     h = history(c, "E63")[-1]
     assert (h["old_status"], h["new_status"], h["incident_id"], h["operator"]) == ("CE", "AV", a["id"], "")
@@ -289,7 +290,7 @@ def test_startup_repair_dismissed_vanished_and_dangling(tmp_path):
                        "WHERE unit_id = ?)", (e61,))
     c.store.db.execute("PRAGMA foreign_keys = ON")
     out = c.store.release_stale()
-    assert {r["unit"]: (r["from"], r["to"]) for r in out} == {"E63": ("CE", "AV"), "E60": ("DP", "AV"), "E61": ("CE", "AV")}
+    assert {r["unit"]: (r["from"], r["to"]) for r in out} == {"E63": ("CE", "AV"), "E60": ("DP", "AQ"), "E61": ("CE", "AV")}
     num = c.full(a["id"])["number"]
     assert history(c, "E63")[-1]["note"] == f"released: call {num} was dismissed"
     assert history(c, "E61")[-1]["note"] == "released: its call is no longer there"

@@ -2519,7 +2519,9 @@ function sEta(e) {
     (v) => sPost("dispatch", { action: "set", key: "quarters_status", value: v }, `In quarters: ${v || "none"}`), "In-quarters status");
   rows.append(line("In-quarters status", qs, q, "quarters_status", q.default || "none"));
   return sCard(sCardHead("Arrival estimates", e.order.value === "nearest" ? "nearest first" : "run card order",
-    sHelp(`${e.note} A rig that cleared a call is taken to be driving home for the drive back plus the return margin `
+    sHelp(`${e.note} A rig released from a call it never went to is at quarters at once; one that went, once its radio or `
+      + "its phone says so, else after the minutes below. Available set by a person stays. A rig that cleared a call is "
+      + "taken to be driving home for the drive back plus the return margin "
       + "(no turnout from there); the in-quarters status (it ends a return) puts it home at once. Rigs with no home station "
       + "come after those with one.")),
     rows);
