@@ -577,18 +577,19 @@ def handler_paths(fn) -> tuple[set[str], set[str]]:
 
 
 def dispatchers() -> dict:
-    """The hub's three dispatchers and the prefix each hands on: Hub.handle (sizeup/cloud/hub.py) hands
-    /api/station/stt/ to WorkerApi.handle (sizeup/cloud/sttworkers.py), which hands /api/station/stt/infer/ to the LLM
+    """The hub's dispatchers and the prefix each hands on: Hub.handle (sizeup/cloud/hub.py) hands /api/station/tapout/
+    to TapoutApi.handle (sizeup/cloud/tapout.py) and /api/station/stt/ to WorkerApi.handle (sizeup/cloud/sttworkers.py), which hands /api/station/stt/infer/ to the LLM
     lane's handle (sizeup/cloud/infer.py)."""
-    from sizeup.cloud import infer, sttworkers
+    from sizeup.cloud import infer, sttworkers, tapout
     from sizeup.cloud.hub import Hub
-    return {Hub.handle: {"/api/station/stt/"}, sttworkers.WorkerApi.handle: {"/api/station/stt/infer/"},
+    return {Hub.handle: {"/api/station/stt/", "/api/station/tapout/"}, tapout.TapoutApi.handle: set(),
+            sttworkers.WorkerApi.handle: {"/api/station/stt/infer/"},
             infer.Lane.handle: set()}
 
 
 def served_paths() -> set[str]:
     """Every concrete path under /api/station/ the hub's code routes, read from its dispatchers. A prefix handed to
-    anything else fails here: a fourth dispatcher has to be added to dispatchers() before its routes can be listed."""
+    anything else fails here: a new dispatcher has to be added to dispatchers() before its routes can be listed."""
     out: set[str] = set()
     for fn, hands_on in dispatchers().items():
         paths, prefixes = handler_paths(fn)
@@ -648,7 +649,8 @@ class Live:
         h.stations.rename(STATION, "North firehouse")    # (HubRun added it, with OWN)
         self.own = OWN
         self.worker = h.workers.add(WORKER, "GPU box")
-        self.tokens = {"sz1": self.own, "status": status_token(self.own), "sw1": self.worker}
+        self.tokens = {"sz1": self.own, "status": status_token(self.own), "sw1": self.worker,
+                       "tp1": self.hub.app.cad.tapout.add("tapout-1")}
         self.answer_with = answer_with          # (may be set later: the hub's answers from then on)
         self.seen: list[tuple[bytes, int, bytes]] = []
         self.worker_seen: list[tuple[str, bytes, int, bytes]] = []

@@ -258,7 +258,7 @@ SETTLE_S = 15 * 60.0        # #340: "Recovered" only once an alert has stayed cl
 SETTLE_FLAPPING_S = 30 * 60.0   # ... this long for one flapping:
 FLAP_N = 3                  # back this many times ...
 FLAP_WINDOW_S = 3600.0      # ... within this long
-HUB_OWN = ("silent", "id_mismatch", "transcribe", "aws_budget80", "aws_budget", "mobile_config")   # decided on the hub's own data, the station silent or not
+HUB_OWN = ("silent", "id_mismatch", "transcribe", "aws_budget80", "aws_budget", "mobile_config", "tapout")   # decided on the hub's own data, the station silent or not
 REPLICA_STALE = 3.0         # the Replicas row says "stale" when the last check is this many leader intervals old
 
 
@@ -280,7 +280,8 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "transcribe": "Amazon Transcribe failing", "aws_budget": "Amazon Transcribe monthly limit",
               "hub_errors": "Hub errors", "litestream": "Litestream too old",
               "replication_checks": "Takeover checks skipped",
-              "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
+              "metrics_shift": "Signal shift warnings",
+              "tapout": "Tapout ring detector"}   # #606: Health hints only, never pushed; muted: not shown
 MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
 # the mute list's hover (Settings > Platform > Alerts > Pushes > Mute alerts)
@@ -875,6 +876,7 @@ class StationHealth:
         self._gaps_saved = 0.0
         self._adsb_said: tuple | None = None         # (cause, holder) of the station's ADS-B decoder as last logged (#262)
         self.sources: Callable[[], dict] | None = None   # the incident sources' panel (#297, sizeup/cad/sources.py)
+        self.tapout: Callable[[], dict | None] | None = None     # the ring detector posting to the hub: HubApp sets it
         self.feeds: Callable[[], list] | None = None     # map feeds with a fallback (#362: MTA TrainTime -> GTFS-realtime)
         self.intel: Callable[[], list] | None = None     # the intel engine's line per pack (sizeup/intel/counters.py row())
         self._stt_oldest = 0.0                       # the whisper backlog's oldest clip's wait, as last reported
@@ -1363,6 +1365,8 @@ class StationHealth:
                                                                                   if bud.get("reserve_text") else ""),
                                      "since": float(bud.get("limit_since") or now)}
         out.update(self._replica_alerts())                       # the hub's own too
+        if self.tapout is not None and (tp := self.tapout()):    # ... and Tapout's own posts (sizeup/prealert.py)
+            out["tapout"] = tp
         lw = os.environ.get("SIZEUP_LITESTREAM_WARNING", "").strip()   # the hub's supervisor (sizeup/handoff.py)
         if lw:
             out["litestream"] = {"severity": "warning", "title": "Litestream too old", "text": lw[:300],

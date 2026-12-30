@@ -952,6 +952,8 @@ A station proves who it is to the hub twice on every request:
 | A station's own token | `sz1.<id>.<secret>`: the format version, the station id, 43 random characters (256 bits) | `SIZEUP_STATION_TOKEN` in `/etc/sizeup/station.env` (root 0600), as before | only its SHA-256, in `hub.sqlite` table `stations` | every `/api/station/` route, as station `<id>` |
 | Its status token | 64 hex digits: HMAC-SHA256 of the token (`python -m sizeup.cloud.health status-token`) | nowhere: it is the deploy check's GitHub secret `SIZEUP_STATUS_TOKEN` | only its SHA-256, same row | `GET /api/station/status` only |
 | Cloudflare Access service token | a Client ID and Secret | `SIZEUP_ACCESS_CLIENT_ID` / `_SECRET` in `station.env` | nothing (Cloudflare checks it) | the `/api/station/` path at the edge |
+| A speech-to-text worker's token | `sw1.<id>.<secret>` | (on the GPU worker) | SHA-256, `stt_workers` | `/api/station/stt/` only |
+| Tapout's key (the ring detector, not a station) | `tp1.<id>.<secret>`, made in Settings > Platform > Stations > Tapout | (on the device) | SHA-256, `tapout_keys`, made by the first add | `POST /api/station/tapout/events` and `GET .../hello` only; its own Access service token ([mobile-api.md](mobile-api.md) 4.2) |
 
 The hub never stores a station's token, only `sha256(token)`. A hash of 256 random bits can't be turned back or
 guessed, so a slow password hash or a pepper would add nothing: those protect secrets a person chose. A copy of

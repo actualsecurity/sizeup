@@ -362,6 +362,10 @@ POST /api/cad/stations                    {action: add {id, name?} | rename {id,
                                           delete {id} (a revoked one)}: a signed-in admin only. add / rotate answer
                                           {token, status_token} (no-store), the one time they are shown. In the
                                           Settings audit (System) and the person's activity: the action and id, no token
+GET  /api/cad/tapout                      Settings > Platform > Stations > Tapout (sizeup/cloud/tapout.py): the ring
+                                          detector's keys (never a hash) and its state. The hub's only; a signed-in admin
+POST /api/cad/tapout                      {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
+                                          delete {id}}: a signed-in admin only. add / rotate answer {token}
 GET  /api/cad/stt-workers                 Settings > Station > STT workers (sizeup/cloud/sttworkers.py, #639): each GPU worker
                                           (id, name, created, rotated, revoked, last used, its live state, its
                                           settings from the hub: config {rev, values} and config_view) and the pool's
@@ -613,6 +617,7 @@ ADMIN_READS = {
     "/api/cad/adapter-password": "the station adapter's password is for admins (Settings > Platform > Stations > Adapter)",   # server.py
     "/api/cad/stations": "stations and their tokens are for admins (Settings > Platform > Stations)",
     "/api/cad/stt-workers": "speech-to-text workers and their tokens are for admins (Settings > Platform > Speech-to-text > Workers)",
+    "/api/cad/tapout": "Tapout's key is for admins (Settings > Platform > Stations > Tapout)",
     "/api/cad/metrics": "the station's signal metrics are for admins (Settings > Platform > Stations > Signal)",
     "/api/cad/intel": "the radio pre-alert rules are in Settings > Platform > Alerts > Intel",   # #411: rule phrases
     "/api/cad/intel/export.csv": "the intel export is for admins",           # notes, names, transcripts at once
@@ -674,6 +679,7 @@ WRITES = (
     (re.compile(r"/api/cad/adapter-password"), "platform"),                 # the station adapter's password (server.py)
     (re.compile(r"/api/cad/stations"), "platform"),                         # stations' tokens (sizeup/cloud/stations.py)
     (re.compile(r"/api/cad/stt-workers"), "platform"),                      # GPU workers' tokens (sizeup/cloud/sttworkers.py)
+    (re.compile(r"/api/cad/tapout"), "platform"),                           # the ring detector's key (sizeup/cloud/tapout.py)
     (re.compile(r"/api/cad/health/dismiss"), "platform"),                   # Health's Dismiss: station health is the platform's
     (re.compile(r"/api/cad/profile"), "active"),                            # one's own company (#1273): the sign-in's row only
     (re.compile(r"/api/cad/devices"), "active"),                            # revoke a device: own, or an app admin's (#558)
@@ -1053,6 +1059,8 @@ DOES = (
     (re.compile(r"/api/cad/stt-workers"), lambda m, b, o, c: (
         f"STT workers: {_clip(str(b.get('action') or ''), 20)}"
         + (f" {_clip(b.get('id'), 40)}" if b.get("id") else ""), "")),
+    (re.compile(r"/api/cad/tapout"), lambda m, b, o, c: (
+        f"Tapout: {_clip(str(b.get('action') or ''), 20)}" + (f" {_clip(b.get('id'), 40)}" if b.get("id") else ""), "")),
     (re.compile(r"/api/talkgroup"), lambda m, b, o, c: (f"Talkgroup {_clip(b.get('source') or b.get('tg'), 40)}: {_toggles(b) or 'no change'}", "")),
     (re.compile(r"/api/talkgroup-group"), lambda m, b, o, c: (f"Talkgroups {_clip(b.get('group'), 40)}: {_toggles(b) or 'no change'}", "")),
     (re.compile(r"/api/mode"), lambda m, b, o, c: (f"Radio mode: {_clip(b.get('mode'), 30)}" + (f" ({_clip(b['sdr'], 30)})" if b.get("sdr") else ""), "")),
@@ -1666,6 +1674,17 @@ class CadApi:
                 s["pool_whisper"] = bool(on.get(s["id"], False))
         return _json(200, out)
 
+    def _tapout(self, who) -> tuple[int, bytes, str]:
+        """GET /api/cad/tapout: Settings > Platform > Stations > Tapout (sizeup/cloud/tapout.py): its keys (never a hash)
+        and what the device last said. The hub's only, and only for an admin with a verified sign-in."""
+        reg = getattr(self.cad, "tapout", None)
+        if reg is None:
+            return _json(404, {"error": "Tapout posts to the hub"})
+        if (why := self._signed_admin(who)) is not None:
+            return _json(403, {"error": why})
+        pa = getattr(self.cad, "prealert", None)
+        return _json(200, dict(reg.panel(), device=pa.device_view() if pa is not None else None))
+
     def _stt_workers(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/stt-workers: Settings > Station > STT workers (sizeup/cloud/sttworkers.py, #639). The hub's only,
         and only for an admin with a verified sign-in. Never a hash."""
@@ -1718,6 +1737,8 @@ class CadApi:
                 return self._stations(who)
             if path == "/api/cad/stt-workers":
                 return self._stt_workers(who)
+            if path == "/api/cad/tapout":
+                return self._tapout(who)
             if path == "/api/cad/devices" and getattr(self.cad, "devices", None) is not None:
                 return self._devices(who)
             if path == "/api/cad/metrics":
@@ -1902,7 +1923,7 @@ class CadApi:
         # intel note (_email, notes.py), the app's site adds (_author, _key, _ctx, #1327)
         for k in [k for k in body if k.startswith("_")]:
             del body[k]
-        if path in ("/api/cad/stations", "/api/cad/stt-workers") and not signed:
+        if path in ("/api/cad/stations", "/api/cad/stt-workers", "/api/cad/tapout") and not signed:
             return _json(403, {"error": "Platform admins only: sign in"})     # a station's keys: never without a verified admin
         try:
             if signed:                             # signed in: that's the operator, not what the page typed
@@ -2038,6 +2059,13 @@ class CadApi:
                 return c.stt_workers.act(body, op, lambda k, old, new: c.settings.note(op, "system", k, old, new),
                                          on_revoke=pool)
             except WorkerError as e:
+                raise CadError(str(e)) from None
+        if path == "/api/cad/tapout" and getattr(c, "tapout", None) is not None:
+            from sizeup.cloud.tapout import TapoutError
+            op = str(body.get("operator") or "")
+            try:     # in the Settings audit (System): what was done to which key, never a token
+                return c.tapout.act(body, op, lambda k, old, new: c.settings.note(op, "system", k, old, new))
+            except TapoutError as e:
                 raise CadError(str(e)) from None
         if path == "/api/cad/incident":
             return c.create(body)

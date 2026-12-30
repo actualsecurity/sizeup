@@ -100,7 +100,7 @@ window.PreAlert = (() => {
   function row(p, deps) {
     const li = el("li", "pa" + (p.test ? " test" : ""));
     li.dataset.key = String(p.id);
-    li.title = [p.title, p.message, `ntfy ${p.ntfy_id}`].filter(Boolean).join("\n");
+    li.title = [p.title, p.message, /^hub:/.test(p.ntfy_id) ? "Sent to the hub by Tapout" : `ntfy ${p.ntfy_id}`].filter(Boolean).join("\n");
     if (window.Icon) li.append(Icon("bell"));
     const src = !pressed(p) ? p.source : `${how(p)} · ${p.page.by}`;
     const said = pressed(p) && p.page.said ? [el("span", "pa-said", p.page.said)] : [];    // the sender's own words

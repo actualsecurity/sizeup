@@ -51,7 +51,8 @@ const S_NAV = [
       ["health", "Health", { p: "station", stab: "health", need: "hub" }], ["logs", "Logs", { p: "station", stab: "logs", need: "hub" }]]],
     ["stations", "Stations", [
       ["stations", "Stations", { p: "station", stab: "stations", need: "hub" }], ["link", "Hub link", { p: "station", stab: "link", need: "nothub" }],
-      ["adapter", "Adapter", { p: "station", stab: "adapter", need: "hub" }], ["receivers", "Receivers", { p: "radios", rtab: "receivers" }],
+      ["adapter", "Adapter", { p: "station", stab: "adapter", need: "hub" }],
+      ["tapout", "Tapout", { p: "station", stab: "tapout", need: "hub" }], ["receivers", "Receivers", { p: "radios", rtab: "receivers" }],
       ["squelch", "Squelch", { p: "radios", rtab: "squelch" }], ["signal", "Signal", { p: "radios", rtab: "signal" }]]],
     ["stt", "Speech-to-text", [
       ["workers", "Workers", { p: "station", stab: "workers", need: "hub" }], ["engines", "Engines and re-run", { p: "radios", rtab: "stt" }],
@@ -3613,6 +3614,7 @@ function sStationPanel(panel) {
   if (S.stab === "logs" && window.StationLogsView) StationLogsView.mount($("#s-station-logs"));
   if (S.stab === "stations" && window.StationsCard) StationsCard.mount($("#s-station-stations"));
   if (S.stab === "workers" && window.SttWorkersCard) SttWorkersCard.mount($("#s-station-workers"));   // GPU workers (#639)
+  if (S.stab === "tapout" && window.TapoutCard) TapoutCard.mount($("#s-station-tapout"));   // the ring detector
   if (S.stab === "adapter" && window.AdapterPasswordCard) AdapterPasswordCard.mount($("#s-station-adapter"));
   if (S.stab === "link") sStation();
 }

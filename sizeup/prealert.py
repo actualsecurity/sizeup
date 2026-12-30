@@ -24,6 +24,14 @@ DB), overridden by SIZEUP_PREALERT_RING_TOPIC / _STATUS_TOPIC, else [prealert] r
 (sizeup/notify.py Pushes.prealert_topics). A topic not set = that feed is off (NoFeed), and Health says "not configured";
 a change in Settings is picked up within seconds (sync_topics). They are also protected: notify.py never publishes to them.
 
+TWO PATHS. With a Tapout key made (sizeup/cloud/tapout.py) the device also posts to the hub (hub_event). A ring that
+arrives both ways is ONE pre-alert: whichever copy comes first makes it (one row, one alert, one log line), the other
+only records its arrival (table prealert_copies) and changes nothing of the row. Copies are paired by the ring time both
+name (PAIR_CLOCK_S), one to one, test rings only with test rings; a copy that names none takes the newest unpaired one
+of the other path within PAIR_NO_CLOCK_S. prealerts.ntfy_id keeps what made the row ("hub:<device>:<event id>" for one
+the hub path made). While the hub path is in use (an active key the device has been heard on) its health goes stale
+after HUB_STALE_S, counted from no earlier than this hub's start.
+
 READ ONLY. The ring topic is the fire crew's real alert channel: sizeup never publishes to it, or to
 Tapout's status topic (user, 2026-10-08: "never send to it, we can read from it though"). Every request in
 this module is a GET (_get, the only place a request is made; tests/test_prealert.py checks it). The one
@@ -63,7 +71,7 @@ import json
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -80,6 +88,18 @@ FIRST_SINCE = "10m"            # the first connection's window (later ones: sinc
 LIST_S = 24 * 3600             # shown and in the state
 KEEP_S = 90 * 24 * 3600        # kept in the database (the CSV export)
 MATCH_BEFORE_S = 120           # an event made this long before the ring still matches it
+PAIR_CLOCK_S = 3               # the two paths' copies of a ring name ring times this close
+PAIR_NO_CLOCK_S = 120          # ... and, when one names none, rang this close
+PAIR_MAX_S = 600               # never paired further apart, whatever a device's clock says
+HUB_STALE_S = 15 * 60          # the hub path in use (a heartbeat every 5 min): silent this long warns
+HUB_SEEN = 64                  # this many event ids kept (not rings: theirs are in prealert_copies)
+# the zone abbreviations a crew message may name (the station's own) -> hours from UTC
+ZONES = {"EDT": -4, "EST": -5, "UTC": 0, "GMT": 0}
+NAMED_TIME = re.compile(r"\bat (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([A-Z]{2,5})\b")
+DETECTOR_CODES = ("line_stuck", "not_armed")
+CODE_WORDS = {"line_stuck": "Detector line stuck", "not_armed": "Ring detector not armed", "low_memory": "Low memory",
+              "page_failed": "Crew page failed", "page_late": "Crew page late", "ntfy_refused": "ntfy refused the page",
+              "restart_unexpected": "Tapout restarted unexpectedly", "update": "Update"}
 # Tapout's high-priority status messages that are not faults (it is fine): an OTA image no newer than what runs
 NOT_A_FAULT = re.compile(r"\bOTA REJECTED\b.*\bnot newer than\b.*\brunning\b", re.I | re.S)
 # A fault -> the message that ends it: (the fault's title, searched; the recovery's title, matched whole). Titles are
@@ -112,6 +132,19 @@ CREATE TABLE IF NOT EXISTS prealerts (
   note TEXT NOT NULL DEFAULT ''         -- dismissed: why, expired: "received late"
 );
 CREATE INDEX IF NOT EXISTS prealerts_at ON prealerts(at);
+CREATE TABLE IF NOT EXISTS prealert_copies (
+  prealert_id INTEGER PRIMARY KEY,
+  test INTEGER NOT NULL,
+  first TEXT NOT NULL,                  -- hub | ntfy: the path whose copy came first
+  hub_id TEXT UNIQUE,                   -- "hub:<device>:<event id>"
+  hub_at REAL,                          -- when it arrived
+  hub_rang REAL,                        -- when it says the phone rang (the hub's clock)
+  hub_clock REAL,                       -- the ring time it names (NULL: none)
+  ntfy_id TEXT UNIQUE,
+  ntfy_at REAL,
+  ntfy_rang REAL,
+  ntfy_clock REAL
+);
 """
 CSV_COLUMNS = ["Rang", "Received", "Source", "Title", "Message", "Test", "Outcome", "Outcome at", "Seconds to outcome",
                "Incident #", "Operator", "Note", "ntfy id"]
@@ -393,6 +426,19 @@ def parse_status(msg: dict) -> dict:
     return out
 
 
+def named_time(text: str) -> float | None:
+    """The ring time a crew message names ("... at 2026-06-26 14:03:21 EDT."), in the zone it names (so the repeated
+    hour of a clock change is two different times); None: none, or a zone not in ZONES."""
+    m = NAMED_TIME.search(text)
+    if not m or m.group(2) not in ZONES:
+        return None
+    try:
+        d = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return d.replace(tzinfo=timezone(timedelta(hours=ZONES[m.group(2)]))).timestamp()
+
+
 # -- the pre-alerts ----------------------------------------------------------------------------------------
 
 
@@ -418,6 +464,8 @@ class PreAlerts:
         self._thread: threading.Thread | None = None
         self.on_change: Callable[[], None] = lambda: None       # make_server: push the screens now
         self.page = None        # the incoming-page button (sizeup/incoming.py IncomingPages): set only when it is on
+        self.hub_key: Callable[[], str | None] = lambda: None   # the hub: the active Tapout key's id (cloud/tapout.py)
+        self.started = self.clock()
         with self.store.lock:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
@@ -537,6 +585,7 @@ class PreAlerts:
     def prune(self) -> int:
         with self.store.lock:
             n = self.store.db.execute("DELETE FROM prealerts WHERE at < ?", (self.clock() - KEEP_S,)).rowcount
+            self.store.db.execute("DELETE FROM prealert_copies WHERE prealert_id NOT IN (SELECT id FROM prealerts)")
         if self.page is not None:
             self.page.prune(self.clock() - KEEP_S)
         return n
@@ -547,29 +596,43 @@ class PreAlerts:
         self.store._event(db, iid, "prealert", text, operator, at=at)
 
     def ring(self, msg: dict) -> dict | None:
-        """A message on the ring topic: a new pre-alert (None: seen before)."""
+        """A message on the ring topic: a new pre-alert (None: seen before, or the other path's copy made it)."""
         mid = str(msg.get("id") or "")[:64]
         if not mid:
             return None
         r = parse_ring(msg)
+        r["clock"] = named_time(r["message"])
+        pid, how = self._ring("ntfy", mid, str(msg.get("topic") or self.ring_stream.topic)[:64], r)
+        return self.get(pid) if how == "new" else None
+
+    def _ring(self, path: str, cid: str, topic: str, r: dict) -> tuple[int, str]:
+        """One path's copy of a ring (path "ntfy" | "hub", cid: its own id) -> (the pre-alert, "seen" before |
+        "paired": the other path made it | "new": this copy made it or joined the button's, and so alerts). Pairing
+        comes first: before the button's row and before a new one."""
         now = self.clock()
         late = now - r["at"] > self.expire_s       # replayed after an outage: on record, not news
-        topic = str(msg.get("topic") or self.ring_stream.topic)[:64]
+        mine = (cid, now, r["at"], r["clock"])
         with self._lock:
             with self.store.tx() as db:
-                pid = None      # (the button on, and pressed for this call: its pre-alert is the ring's too)
-                if (self.page is not None and not late and not r["test"]
-                        and db.execute("SELECT 1 FROM prealerts WHERE ntfy_id = ?", (mid,)).fetchone() is None):
-                    pid = self.page.join_ring(db, mid, topic, SOURCE, r, now)
+                seen = db.execute(f"SELECT prealert_id FROM prealert_copies WHERE {path}_id = ? UNION ALL "
+                                  "SELECT id FROM prealerts WHERE ntfy_id = ?", (cid, cid)).fetchone()
+                if seen is not None:
+                    return seen[0], "seen"
+                if (pid := self._pair(db, path, r)) is not None:
+                    db.execute(f"UPDATE prealert_copies SET {path}_id = ?, {path}_at = ?, {path}_rang = ?, "
+                               f"{path}_clock = ? WHERE prealert_id = ?", (*mine, pid))
+                    return pid, "paired"
+                # (the button on, and pressed for this call: its pre-alert is the ring's too)
+                if self.page is not None and not late and not r["test"]:
+                    pid = self.page.join_ring(db, cid, topic, SOURCE, r, now)
                 if pid is None:
-                    cur = db.execute("INSERT OR IGNORE INTO prealerts (ntfy_id, topic, at, received_at, source, title, "
-                                     "message, test, status, outcome_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                     (mid, topic, r["at"], now, SOURCE, r["title"], r["message"], int(r["test"]),
+                    pid = db.execute("INSERT INTO prealerts (ntfy_id, topic, at, received_at, source, title, message, "
+                                     "test, status, outcome_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (cid, topic, r["at"], now, SOURCE, r["title"], r["message"], int(r["test"]),
                                       "expired" if late else "open", now if late else None,
-                                      "received late" if late else ""))
-                    if not cur.rowcount:
-                        return None
-                    pid = cur.lastrowid
+                                      "received late" if late else "")).lastrowid
+                db.execute(f"INSERT OR REPLACE INTO prealert_copies (prealert_id, test, first, {path}_id, {path}_at, "
+                           f"{path}_rang, {path}_clock) VALUES (?, ?, ?, ?, ?, ?, ?)", (pid, int(r["test"]), path, *mine))
                 self._log(db, f"Phone pre-alert ({SOURCE}){' TEST' if r['test'] else ''}: {r['title']}"
                               + (f": {r['message']}" if r["message"] else ""), at=r["at"])
                 if late:
@@ -581,7 +644,164 @@ class PreAlerts:
                 self._match_recent(pid, r["at"])
                 # Never a reason to check the CAD feed early (the user's decision): the incident sources are not poked
         self.on_change()
-        return self.get(pid)
+        return pid, "new"
+
+    def _pair(self, db, path: str, r: dict) -> int | None:
+        """The other path's copy of this ring still waiting for one: its pre-alert, or None. By the ring time both name,
+        the closest (PAIR_CLOCK_S); when one of the two names none, the newest within PAIR_NO_CLOCK_S. Only its own
+        kind (test or not)."""
+        other = "hub" if path == "ntfy" else "ntfy"
+        rows = db.execute(f"SELECT prealert_id, {other}_rang, {other}_clock FROM prealert_copies WHERE {other}_id IS NOT "
+                          f"NULL AND {path}_id IS NULL AND test = ? AND ABS({other}_rang - ?) <= ? "
+                          f"ORDER BY {other}_rang DESC, prealert_id DESC", (int(r["test"]), r["at"], PAIR_MAX_S)).fetchall()
+        clock = r["clock"]
+        if clock is not None:
+            close = [(abs(x[2] - clock), i, x[0]) for i, x in enumerate(rows)
+                     if x[2] is not None and abs(x[2] - clock) <= PAIR_CLOCK_S]
+            if close:
+                return min(close)[2]
+        return next((x[0] for x in rows
+                     if (clock is None or x[2] is None) and abs(x[1] - r["at"]) <= PAIR_NO_CLOCK_S), None)
+
+    # -- the hub path (sizeup/cloud/tapout.py) ----------------------------------------------------------
+
+    def hub_event(self, device: str, ev: dict) -> tuple[bool, int | None]:
+        """One checked event from Tapout's own post -> (seen before, the ring's pre-alert). Raises what a write raises
+        (a task that is not the leader: FencedWrite)."""
+        cid = f"hub:{device}:{ev['id']}"
+        now = self.clock()
+        at = now - ev["ago_s"]
+        ring, pid, dup = ev["type"] == "ring", None, False
+        if ring:
+            named = datetime.fromtimestamp(ev["at"] if ev["at"] is not None else at, TZ)
+            r = {"at": at, "clock": ev["at"], "test": ev["test"],
+                 "title": ("[TEST] " if ev["test"] else "") + "STATION PHONE RINGING",
+                 "message": ev["text"] or f"Incoming call on the station line at {named:%Y-%m-%d %H:%M:%S %Z}."}
+            pid, how = self._ring("hub", cid, "", r)
+            dup = how == "seen"
+        with self._lock:
+            h = dict(self.health)
+            seen = h.get("seen") or []
+            dup = dup or cid in seen
+            heard = h.get("hub") or {}
+            if heard.get("device") != device:
+                heard = {"device": device}
+            heard = dict(heard, at=now)
+            if not dup:
+                if ev["status"] and at >= heard.get("status_at", 0):
+                    heard.update(status=ev["status"], status_at=at)
+                if not ring:
+                    self._hub_health(h, ev, cid, at)
+                    h["seen"] = [*seen, cid][-HUB_SEEN:]
+            h["hub"] = heard
+            self._save_health(h)
+        if not dup:
+            self.on_change()
+        return dup, pid
+
+    def _hub_health(self, h: dict, ev: dict, cid: str, at: float) -> None:
+        """What a heartbeat, boot, fault, recovery or note says, into the health (h). An older one than what is there
+        (a late retry) changes nothing of it."""
+        kind, code, st = ev["type"], ev["code"], ev["status"]
+        s = {"kind": kind if kind in ("heartbeat", "boot") else "other", "at": at, "id": cid, "code": code,
+             "title": ev["title"] or CODE_WORDS.get(code) or {"heartbeat": "Tapout heartbeat", "boot": "Tapout restarted",
+                                                              "fault": "Warning"}.get(kind, kind),
+             "message": ev["text"], "priority": 4 if kind == "fault" else 3}
+        if "seq" in st and kind == "heartbeat":
+            s["seq"] = st["seq"]
+        elif "boots" in st and kind == "boot":
+            s["seq"] = st["boots"]
+        if kind == "boot" and code == "restart_unexpected":
+            s["unexpected"] = True
+        if kind in ("heartbeat", "boot") and at >= (h.get(kind) or {}).get("at", 0):
+            h[kind] = s
+        if at >= (h.get("last") or {}).get("at", 0):
+            h["last"] = s
+        w, det = h.get("warning"), h.get("detector")
+        # the detector (#608): a heartbeat says whether it is armed and its line is free
+        bad = "line_stuck" if st.get("line") == "stuck" else "not_armed" if st.get("armed") is False else ""
+        raised = ""
+        if kind == "heartbeat":
+            if bad:
+                raised = bad
+            elif st.get("armed") is True and at >= h.get("detector_ok", 0):
+                h["detector_ok"] = at
+                if det and at >= det["at"]:
+                    h.pop("detector")
+        elif kind == "fault" and code in DETECTOR_CODES:
+            raised = code
+        if raised and at >= h.get("detector_ok", 0) and at >= (det or {}).get("at", 0):
+            same = det is not None and det["code"] == raised
+            h["detector"] = {"kind": "other", "code": raised, "at": at, "since": det["since"] if same else at, "id": cid,
+                             "title": CODE_WORDS[raised], "message": ev["text"]}
+        if kind == "fault" and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}") and at >= (w or {}).get("at", 0):
+            h["warning"] = s
+        elif kind == "recovered":
+            if w and at > w["at"] and ((code not in ("", "other") and w.get("code") == code)
+                                       or _recovers(s["title"], w["title"])):
+                h["recovered"] = dict(s, of=w.get("id"))
+            if det and at >= det["at"] and code == det["code"] and not bad:
+                h.pop("detector")
+
+    def hub_forget(self) -> None:
+        """The key revoked: what the device said on the hub path stops counting, the health is ntfy's alone again."""
+        with self._lock:
+            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen")}
+            if h != self.health:
+                self._save_health(h)
+        self.on_change()
+
+    def hub_heard(self) -> dict | None:
+        """What the hub path in use last said {device, at, status?}; None: not in use (no active key, or the device has
+        never posted with it): exactly the ntfy-only behaviour."""
+        h = self.health.get("hub")
+        if not h:
+            return None
+        key = self.hub_key()
+        return h if key and h.get("device") == key else None
+
+    def device_view(self) -> dict:
+        """Settings > Platform > Stations > Tapout: what the device last said, and the last ring's two arrivals."""
+        heard = self.hub_heard()
+        st = (heard or {}).get("status") or {}
+        ring = self.store.one("SELECT c.first, c.hub_at, c.ntfy_at, c.test, p.at FROM prealert_copies c JOIN prealerts p "
+                              "ON p.id = c.prealert_id ORDER BY p.at DESC, p.id DESC LIMIT 1")
+        out = {"in_use": heard is not None, "heard_at": heard["at"] if heard else None,
+               **{k: st[k] for k in ("armed", "line", "version", "rssi", "ntfy") if k in st}}
+        if ring:
+            out["ring"] = {"at": ring["at"], "first": ring["first"], "test": bool(ring["test"]),
+                           "hub_at": ring["hub_at"], "ntfy_at": ring["ntfy_at"]}
+        if heard:
+            t = self.tapout()
+            out.update(state=t["state"], word=t["word"])
+        return out
+
+    def health_alert(self, now: float | None = None) -> dict | None:
+        """For station health (sizeup/cloud/health.py, pushed to our own status topic): the hub path in use has gone
+        silent, or the device says something is wrong."""
+        now = self.clock() if now is None else now
+        heard = self.hub_heard()
+        if heard is None:
+            return None
+        if now - max(heard["at"], self.started) > HUB_STALE_S:
+            return {"severity": "warning", "title": "Tapout silent",
+                    "text": f"nothing from the ring detector since {_hms(heard['at'])}", "since": heard["at"]}
+        if f := self.fault(now):
+            return {"severity": "warning", "title": f"Tapout: {_short(f['title']) or 'warning'}",
+                    "text": _short(f.get("message") or "", 300) or "the ring detector reports a fault",
+                    "since": f.get("since", f["at"])}
+        return None
+
+    def device_row(self) -> dict:
+        """Settings > Platform > Health's row for the device itself."""
+        row = {"key": "tapout", "label": "Tapout (to the hub)", "at": None}
+        if not self.hub_key():
+            return {**row, "state": "not configured", "why": "not set up"}
+        heard = self.hub_heard()
+        if heard is None:
+            return {**row, "state": "starting", "why": "key made, nothing heard yet"}
+        t = self.tapout()
+        return {**row, "state": "error" if t["state"] == "warn" else "ok", "why": t["word"], "at": heard["at"]}
 
     def _match_recent(self, pid: int, at: float) -> None:
         """A call already made just before the ring (60 Control was quicker) matches it at once."""
@@ -719,11 +939,14 @@ class PreAlerts:
                     and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}")
                     and (not w or s["at"] >= w.get("at", 0))):
                 h["warning"] = s                    # the firmware's "high" status: a device fault (fault())
-            self.health = h
-            with self.store.lock:
-                self.store.db.execute("INSERT INTO meta (key, value) VALUES ('tapout_status', ?) "
-                                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (json.dumps(h),))
+            self._save_health(h)
         self.on_change()
+
+    def _save_health(self, h: dict) -> None:
+        with self.store.lock:
+            self.store.db.execute("INSERT INTO meta (key, value) VALUES ('tapout_status', ?) "
+                                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (json.dumps(h),))
+        self.health = h
 
     def fault(self, now: float | None = None) -> dict | None:
         """The device fault in effect: the newest high-priority status message ("ALERT DELIVERY FAILED", "Detector line
@@ -734,6 +957,8 @@ class PreAlerts:
         now = self.clock() if now is None else now
         h = self.health
         hb, boot, w, rec = h.get("heartbeat"), h.get("boot"), h.get("warning"), h.get("recovered")
+        if (det := h.get("detector")) and self.hub_heard() is not None:
+            return det          # only the device's own "armed, line free" ends it (#608)
         ends = [x["at"] for x in (hb, boot) if x]
         if w and rec and rec.get("of") == w.get("id"):
             ends.append(rec["at"])
@@ -751,7 +976,10 @@ class PreAlerts:
         with its title: "Tapout: ALERT DELIVERY FAILED, 3 min ago", "Tapout: restarted unexpectedly 2 min ago"."""
         now = self.clock() if now is None else now
         h = self.health
+        heard = self.hub_heard()
         alive = [x for x in (h.get("heartbeat"), h.get("boot"), h.get("last")) if x]
+        if heard:
+            alive.append({"kind": "heard", "at": heard["at"]})
         last = max(alive, key=lambda x: x["at"]) if alive else None
         hb = h.get("heartbeat")
         parts = []
@@ -770,7 +998,7 @@ class PreAlerts:
                 parts.append(f"cleared by the heartbeat {_ts(hb['at'])} "
                              "(a heartbeat doesn't prove the detector is armed)")
         feed = self.status_stream
-        if not self.ring_stream.topic and not feed.topic:
+        if not self.ring_stream.topic and not feed.topic and not heard:
             return {"state": "unconfigured", "word": "not configured", "at": None,
                     "detail": "No pre-alert topic is set: Settings > Platform > Alerts > Pushes (admins)"}
         if feed.topic and not feed.connected and feed.down_since is not None:
@@ -794,14 +1022,18 @@ class PreAlerts:
                                 *([detail] if detail else [])])
         if last["kind"] == "other" and not (w and w.get("id") == last.get("id") and now - w["at"] < LIST_S):
             detail = "; ".join([f"last message {_ts(last['at'])}: {last['title']}", *parts])
-        if age > self.stale_s:
+        stale = age > self.stale_s
+        if heard:
+            stale = now - max(last["at"], self.started) > HUB_STALE_S
+        if stale:
             return {"state": "warn", "word": f"no heartbeat for {_ago(age)}", "at": last["at"], "detail": detail}
         if self.ring_stream.topic and not self.ring_stream.connected and self.ring_stream.down_since is not None:
             return {"state": "warn", "word": f"ring feed offline since {_hms(self.ring_stream.down_since)}",
                     "at": last["at"], "detail": detail}
         if f := self.fault(now):
-            word = (f"restarted unexpectedly {_ago(now - f['at'])} ago" if f["kind"] == "boot"
-                    else f"{_short(f['title']) or 'warning'}, {_ago(now - f['at'])} ago")
+            ago = _ago(now - f.get("since", f["at"]))
+            word = (f"restarted unexpectedly {ago} ago" if f["kind"] == "boot"
+                    else f"{_short(f['title']) or 'warning'}, {ago} ago")
             return {"state": "warn", "word": word, "at": last["at"], "detail": detail, "fault": True}
         return {"state": "ok", "word": f"ok, {what} {_ago(age)} ago", "at": last["at"], "detail": detail}
 
@@ -836,6 +1068,13 @@ class PreAlerts:
             return r["note"]
         return "; ".join(x for x in (r["note"], self.page.csv_note(r["id"])) if x)
 
+    def _csv_ntfy(self, r: dict) -> str:
+        """The ntfy id column: a pre-alert the hub path made shows its ntfy copy's, once that came."""
+        if not r["ntfy_id"].startswith("hub:"):
+            return r["ntfy_id"]
+        c = self.store.one("SELECT ntfy_id FROM prealert_copies WHERE prealert_id = ?", (r["id"],))
+        return (c and c["ntfy_id"]) or "(sent to the hub)"
+
     def csv(self) -> bytes:
         """GET /api/cad/export/prealerts.csv: every ring kept (90 days) with its outcome, oldest first."""
         rows = list(reversed(self._rows("1 = 1", (), 100000)))
@@ -847,5 +1086,5 @@ class PreAlerts:
                         r["status"], _ts(r["outcome_at"]),
                         f"{r['outcome_at'] - r['at']:.0f}" if r["outcome_at"] else "",
                         r["incident_number"] or (f"#{r['incident_id']}" if r["incident_id"] else ""),
-                        r["operator"], self._csv_note(r), r["ntfy_id"]])
+                        r["operator"], self._csv_note(r), self._csv_ntfy(r)])
         return buf.getvalue().encode("utf-8-sig")
