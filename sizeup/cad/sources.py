@@ -197,6 +197,11 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
                headquarters of ours (never a unit) to open an exchange, never a release, and only while no call of ours
                opened in the last CALL_OPEN_S is pending or active (notices aren't calls). Kept KEEP_EVENTS_S for the Intel page (sizeup/intel/prerows.py)
                (the phone pre-alert has its own list)
+
+"Upgrade of your last alarm" (#1650, sizeup/cad/upgrade.py): a page that says so goes onto the call it is about before
+any of the rules above (the address it says, its own page or not and whatever its type; with no usable address the
+newest open paged call), as a merge a person can undo; the call sounds again (worse.upgraded) and gets the full
+department. An address elsewhere, two calls it could be, or a call just closed: its own card, "Upgrade of #N?".
 """
 
 from __future__ import annotations

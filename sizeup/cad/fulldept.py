@@ -17,6 +17,8 @@ gets, so automation puts them on, as dispatched.
             the latest reading of a department decides, both ways: rigs named take its set off, a full department puts
             it on, back too. After that a page naming a rig adds it and takes nothing off, and only a later page that
             says "full department" puts back a department narrowed away (any full department page adds one that wasn't)
+    upgrade "upgrade of your last alarm" (#1650) only adds, whenever it airs: the set's 10 minutes count from that page,
+            and rigs a person put on by hand don't keep it off
     once    the set goes on once (auto_full). After that only a pair and the spare are looked at again (at any age)
     assumed a rig on by this rule alone that nothing says went (sizeup/cad/store.py assumed()): another call takes it
             (the county lists it, a page names it, it is heard responding there, a person, a newer full department); a

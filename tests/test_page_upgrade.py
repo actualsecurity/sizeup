@@ -298,3 +298,18 @@ def test_news_that_makes_it_worse_still_sounds(tmp_path):
     rig.at(480)
     rig.page("p2", "Port Chester, update on your last alarm, the occupant is not breathing.", fresh=True)
     assert [i["id"] for i in calls(rig)] == [a] and worse(rig, a)["label"] == "Not breathing"
+
+
+def test_a_call_closed_a_moment_ago_is_not_reopened_and_a_card_asks(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(60)
+    if rig.cad.store.incident(a)["status"] == "queued":
+        rig.cad.store.accept(a, "JD")
+    rig.cad.store.close(a, rig.cad.lists.disposition_codes[0] if isinstance(rig.cad.lists.disposition_codes, tuple)
+                        else rig.cad.lists.disposition_codes()[0], "JD")
+    rig.at(200)
+    rig.page("p2", up())                                        # the monitor takes it for the first page's
+    assert rig.cad.store.incident(a)["status"] == "closed"
+    card = next(i for i in calls(rig) if i["id"] != a)
+    offer = state_inc(rig, card["id"])["merge_offer"]
+    assert offer["into"] == a and offer["upgrade"] and offer["closed"] and not offer.get("answered")
