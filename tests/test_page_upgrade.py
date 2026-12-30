@@ -1,0 +1,269 @@
+""""Upgrade of your last alarm" (#1650): the second page goes on the open call, which sounds again and gets the full
+department, instead of a second card. sizeup/cad/upgrade.py, Sources, worse.upgraded, fulldept.
+
+Synthetic only: made-up streets, businesses, numbers and times."""
+
+from __future__ import annotations
+
+import pytest
+
+from sizeup.cad import sources as src
+from sizeup.cad.upgrade import Call, Choice, read_upgrade, which_call
+from tests.test_incident_sources import T0, Rig
+from tests.test_page_feed_score import state_inc
+from tests.test_street_only import feed_event, open_incidents
+
+MAP = {"port chester": ["Sampleford Ave", "Modelton St", "Specimen Pl", "Patternwood Ave"]}
+FIRST = "Port Chester Fire Department, 47 Sampleford Avenue, commercial alarm. Time out 1431."
+UP = "Port Chester, upgrade of your last alarm, a full department response, {where}, structure fire. Time out 1439."
+
+
+@pytest.fixture(autouse=True)
+def streets():
+    old, unindexed = src.STREETS, src._UNINDEXED
+    src.set_streets(MAP)
+    yield
+    src.STREETS, src._UNINDEXED = old, unindexed
+
+
+def up(where: str = "47 Sampleford Avenue") -> str:
+    return UP.format(where=where)
+
+
+# -- the phrase --------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("said", [
+    "upgraded your last alarm", "upgrade of your last alarm", "upgrade of your alarm", "upgrade your left alarm",
+    "upgraded Vlasso Alarm", "update last assignment", "Upgrade to the last assignment",
+    "Mark up here the last alarm. Full department respond", "upgrade. Full assignment to standby at headquarters",
+    "on a re-dispatch. Now a full department response", "re-dispatch upgraded to a full department response"])
+def test_the_phrase_as_speech_to_text_writes_it(said):
+    assert read_upgrade(f"Port Chester, {said}, 47 Sampleford Avenue") == "upgrade"
+
+
+@pytest.mark.parametrize("said,kind", [
+    ("update on your last alarm, the caller says it is out", "news"),
+    ("your last alarm at 47 Sampleford Avenue has been canceled", "cancel"),
+    ("upgrade canceled on your last alarm", "cancel"),
+    ("upgrading to an alert level 2", ""),
+    ("full department response, 47 Sampleford Avenue, commercial alarm", ""),
+    ("re-dispatch, your ladder, 47 Sampleford Avenue", ""),
+    ("", "")])
+def test_what_is_no_upgrade(said, kind):
+    assert read_upgrade(said) == kind
+
+
+# -- which call ----------------------------------------------------------------------------------------------------------
+
+
+def call(i, address="47 SAMPLEFORD AVE", age=480, paged=True, closed=None, depts=()):
+    return Call(i, (address,), 1000.0 - age, paged, depts, None if closed is None else 1000.0 - closed)
+
+
+@pytest.mark.parametrize("said,calls,want", [
+    (["47 Sampleford Avenue"], [call(1, paged=False)], (1, None)),
+    (["4747 Sampleford Avenue"], [call(1)], (1, None)),                       # the number said twice
+    (["Sampleford Avenue"], [call(1)], (1, None)),
+    ([], [call(1, age=900), call(2, age=100)], (2, None)),                    # no address: the newest paged
+    ([], [call(1, paged=False)], (None, None)),
+    ([], [call(1, age=7 * 3600)], (None, None)),
+    (["12 Modelton Street"], [call(1)], (None, 1)),                           # elsewhere: never joined, asked
+    (["49 Sampleford Avenue"], [call(1)], (None, 1)),
+    (["47 Sampleford Avenue"], [call(1), call(2, age=60)], (None, 2)),        # two calls there
+    (["47 Sampleford Avenue"], [call(1, closed=300)], (None, 1)),             # closed: not reopened
+    (["47 Sampleford Avenue"], [call(1, closed=3600)], (None, None)),
+    (["12 Modelton Street"], [call(1), call(2, "12 MODELTON ST", paged=False)], (2, None)),
+])
+def test_which_call(said, calls, want):
+    got = which_call(said, 1000.0, calls)
+    assert (got.join, got.ask) == want, got
+
+
+def test_another_department_or_town_is_never_joined_without_the_address():
+    assert which_call([], 1000.0, [call(1, depts=("port chester",))], departments=("rye brook",)).join is None
+    assert which_call([], 1000.0, [call(1)], other_town=True) == Choice(why="another town, no address")
+
+
+# -- the whole path ------------------------------------------------------------------------------------------------------
+
+
+def scene(tmp_path, first=True, mode="60control"):
+    rig = Rig(tmp_path)
+    if mode:
+        rig.cad.auto.set_mode(mode, "test")
+    a = feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ="ALARM/COMM")
+    if first:
+        rig.at(30)
+        rig.page("p1", FIRST)
+    return rig, a
+
+
+def calls(rig):
+    return [i for i in rig.incidents() if i["status"] not in ("dismissed",)]
+
+
+def worse(rig, iid):
+    return state_inc(rig, iid).get("worse")
+
+
+def lines(rig, iid):
+    return [e["text"] for e in rig.cad.store.q("SELECT text FROM events WHERE incident_id = ? ORDER BY id", (iid,))]
+
+
+def phone_title(rig, iid):
+    from sizeup.push import sources as push
+    got = {x.incident: x for x in push.dispatches(rig.cad, rig.clock.t, 0.0) if not x.merged_into}
+    return got[str(iid)]
+
+
+@pytest.mark.parametrize("dt", [90, 480])
+def test_the_second_page_goes_on_the_open_call(tmp_path, dt):
+    rig, a = scene(tmp_path)
+    rig.at(dt)
+    before = phone_title(rig, a).raised
+    got = rig.page("p2", up(), fresh=True)
+    assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
+    assert worse(rig, a)["label"].startswith("Upgrade: full department response")
+    assert any(x.startswith("Upgraded ") for x in lines(rig, a))
+    assert state_inc(rig, a)["scope"]["short"] == "Full dept"
+    alert = phone_title(rig, a)
+    assert alert.title.startswith("Upgrade: full department response") and alert.raised > before
+
+
+def test_once_though_read_twice_and_corrected(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    rig.page("p2", up(), fresh=True)
+    told = worse(rig, a)["at"]
+    rig.at(500)
+    inc = rig.monitor.incidents[-1]
+    rig.cad.from_monitor(inc)                                   # the second engine's reading
+    inc.page_text[-1] = up() + " Smoke showing."
+    rig.cad.from_monitor(inc)
+    rig.at(530)
+    rig.page("p3", up(), fresh=True)                            # and sent out again
+    assert worse(rig, a)["at"] == told and [i["id"] for i in calls(rig)] == [a]
+    assert sum(x.startswith("Upgraded ") for x in lines(rig, a)) == 1
+
+
+def test_the_monitor_takes_it_for_the_same_page(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(90)
+    rig.page("p2", up())                                        # merged into the first page's monitor incident
+    assert [i["id"] for i in calls(rig)] == [a] and worse(rig, a)["label"].startswith("Upgrade")
+
+
+def test_no_address_goes_on_the_newest_paged_call(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    rig.page("p2", "Port Chester, upgrade of your last alarm, a full department response.", fresh=True)
+    assert [i["id"] for i in calls(rig)] == [a] and worse(rig, a)
+
+
+def test_another_address_gets_its_own_card_with_the_question(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    p = rig.page("p2", up("12 Modelton Street"), fresh=True)["id"]
+    offer = state_inc(rig, p)["merge_offer"]
+    assert p != a and offer["into"] == a and offer["upgrade"] and not worse(rig, a)
+    rig.cad.sources.merge_page(p, a, "JD")                      # "Add to #N"
+    assert [i["id"] for i in calls(rig)] == [a]
+
+
+@pytest.mark.parametrize("text", ["Port Chester, update on your last alarm, the occupant has a key.",
+                                  "Port Chester, your last alarm at 47 Sampleford Avenue has been canceled."])
+def test_news_and_a_cancel_alert_nothing(tmp_path, text):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    rig.page("p2", text, fresh=True)
+    assert not worse(rig, a)
+
+
+@pytest.mark.parametrize("county_first", [True, False])
+def test_the_county_changing_it_at_the_same_moment_is_one_alert(tmp_path, county_first):
+    rig, a = scene(tmp_path)
+
+    def county():
+        feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60", "L31"), typ="STRU/COMM")
+
+    rig.at(470)
+    if county_first:
+        county()
+        rig.at(490)
+        first = phone_title(rig, a).raised
+        rig.page("p2", up(), fresh=True)
+    else:
+        rig.page("p2", up(), fresh=True)
+        first = phone_title(rig, a).raised
+        rig.at(490)
+        county()
+    assert phone_title(rig, a).raised == first and [i["id"] for i in calls(rig)] == [a]
+    on = [r["unit_id"] for r in rig.cad.store.q("SELECT unit_id FROM assignments WHERE incident_id = ? AND "
+                                                "cleared_at IS NULL", (a,))]
+    assert len(on) == len(set(on))
+
+
+def test_the_full_department_goes_on_and_a_taken_off_rig_stays_off(tmp_path):
+    rig, a = scene(tmp_path)
+    off = rig.uid("E60")
+    rig.cad.store.clear(a, [off], "JD") if hasattr(rig.cad.store, "clear") else None
+    rig.at(900)
+    before = {u["name"] for u in rig.cad.store.units() if u["incident_id"] == a}
+    rig.page("p2", up(), fresh=True)
+    rig.cad.auto.sweep()
+    after = {u["name"] for u in rig.cad.store.units() if u["incident_id"] == a}
+    assert len(after) > len(before) and before <= after
+
+
+def test_separate_takes_it_apart_and_it_stays_apart(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    rig.page("p2", up(), fresh=True)
+    card = state_inc(rig, a)["upgraded_by"][0]["card"]
+    rig.cad.sources.unmerge_page(card, "JD")
+    assert sorted(i["id"] for i in calls(rig)) == [a, card] and not worse(rig, a)
+    rig.cad.from_monitor(rig.monitor.incidents[-1])
+    assert sorted(i["id"] for i in calls(rig)) == [a, card] and not worse(rig, a)
+
+
+def test_pcfd_dispatching_attaches_and_alerts_and_puts_no_rigs(tmp_path):
+    rig, a = scene(tmp_path, mode="")
+    rig.cad.store.accept(a, "JD") if rig.cad.store.incident(a)["status"] == "queued" else None
+    rig.at(480)
+    rig.page("p2", up(), fresh=True)
+    assert worse(rig, a) and not [u for u in rig.cad.store.units() if u["incident_id"] == a]
+
+
+def test_a_page_card_with_no_county_call_takes_it(tmp_path):
+    rig = Rig(tmp_path)
+    a = rig.page("p1", FIRST)["id"]
+    rig.at(480)
+    rig.page("p2", up(), fresh=True)
+    assert [i["id"] for i in calls(rig)] == [a] and worse(rig, a)
+    rig.at(500)
+    rig.cad.from_monitor(rig.monitor.incidents[-1])
+    assert "upgrade of your last alarm" not in (rig.cad.store.incident(a)["remarks"] or "")
+
+
+def test_a_card_waiting_says_its_call_closed_and_is_no_longer_new(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    p = rig.page("p2", up("12 Modelton Street"), fresh=True)["id"]
+    rig.at(900)
+    rig.cad.store.close(a, "JD", "complete")
+    offer = state_inc(rig, p)["merge_offer"]
+    assert offer["closed"] and offer["answered"] and p in rig.cad.sources.offer_closed()
+    assert phone_title(rig, p).told_only
+    rig.cad.sources.merge_page(p, a, "JD")
+    assert rig.cad.store.incident(p)["status"] == "dismissed"
+    assert rig.cad.store.incident(a)["status"] == "closed"
+
+
+def test_a_second_page_at_the_same_address_without_the_phrase_asks_in_the_call(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(480)
+    p = rig.page("p2", "Port Chester, 47 Sampleford Avenue, water condition. Time out 1439.", fresh=True)["id"]
+    assert state_inc(rig, p)["nested_in"]["into"] == a
+    q = rig.page("p3", "Port Chester, 49 Sampleford Avenue, water condition.", fresh=True)["id"]
+    assert not state_inc(rig, q).get("nested_in")

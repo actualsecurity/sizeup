@@ -324,6 +324,7 @@ def upgrade(inc, seen_tones) -> bool:
     type than the page before it; a full dispatch said (FULL_WORDS: "full department / response / assignment", "all
     units respond", "general alarm", "all hands"); or no units named in two readings in a row (one
     lossy reading is plausible, two independent ones much less)."""
+    from sizeup.cad.upgrade import UPGRADE, read_upgrade
     from sizeup.dispatch import parse
     tones = {base_name(t) for t in getattr(inc, "tone_departments", None) or () if t}
     if seen_tones and tones - set(seen_tones):
@@ -331,7 +332,7 @@ def upgrade(inc, seen_tones) -> bool:
     texts = list(getattr(inc, "page_text", None) or [])
     if not texts:
         return False
-    if said_full(texts[-1], [*tones, *(getattr(inc, "departments", None) or ())]):
+    if read_upgrade(texts[-1]) == UPGRADE or said_full(texts[-1], [*tones, *(getattr(inc, "departments", None) or ())]):
         return True
     if len(texts) < 2:
         return False
