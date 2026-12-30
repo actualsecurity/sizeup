@@ -3888,17 +3888,23 @@ class Sources:
         page = self.later_page(at, location, data)
         theirs = bool(data.get("other_town")) or str((data.get("f") or {}).get("type_note") or "").startswith("mutual aid")
         got = laterpage.page_call(page, [c for c in self.open_calls() if c.id != exclude], theirs)
-        return got.id if got else None
+        if got is None or (data.get("f") or {}).get("type") == "AIRPORT" \
+                and self.store.incident(got.id)["type"] != "AIRPORT":     # an aircraft is not the building's call
+            return None
+        if self._vetoed(self.store.incident(got.id), location, data):     # another town, mutual aid, another place
+            return None
+        return got.id
 
     def later_page(self, at: float, location: str, data: dict):
         from sizeup.cad.laterpage import Page
-        return Page(location, at, " ".join(str(x) for x in data.get("words") or ()), frozenset(data.get("units") or ()))
+        return Page(location, at, " ".join(str(x) for x in data.get("words") or ()), frozenset(data.get("units") or ()),
+                    tuple(data.get("towns") or ()))
 
     def record_join(self, card: int, into: int, page, rigs: list[int]) -> None:
         with self.store.tx() as db:
             db.execute("INSERT OR REPLACE INTO page_joins (card_id, into_id, at, page, rigs, known) VALUES "
                        "(?, ?, ?, ?, ?, (SELECT MAX(id) FROM incidents))",
-                       (card, into, page.at, json.dumps({"said": page.said, "text": page.text,
+                       (card, into, page.at, json.dumps({"said": page.said, "text": page.text, "towns": page.towns,
                                                          "units": sorted(page.units)}), json.dumps(rigs)))
 
     def own_events(self, iid: int) -> list[dict]:
@@ -3914,7 +3920,7 @@ class Sources:
         event, out = self._open_call(event), []
         for r in rows:
             d = json.loads(r["page"])
-            page = laterpage.Page(d["said"], r["at"], d["text"], frozenset(d["units"]))
+            page = laterpage.Page(d["said"], r["at"], d["text"], frozenset(d["units"]), tuple(d.get("towns") or ()))
             joined = self.store.incident(r["into_id"])
             if laterpage.own_event(page, self._open_call(joined), event) and self.store.one(
                     "SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id = ? AND merged_at IS NOT NULL AND "

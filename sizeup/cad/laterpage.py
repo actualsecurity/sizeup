@@ -29,6 +29,7 @@ class Page:
     at: float
     text: str = ""                        # its words
     units: frozenset = frozenset()        # the rigs it names
+    towns: tuple[str, ...] = ()           # where it may be: named, else its tones' towns
 
 
 @dataclass(frozen=True)
@@ -58,47 +59,61 @@ def _key(address: str):
     return place_key(address)
 
 
+def _one_street(mine: tuple, theirs: tuple) -> bool:
+    """Two numbered addresses' keys (sources.place_key) on one street: the same name (run together either way too; a
+    sound-alike is the older rules' business), the same directions, and no suffix said on both that differs."""
+    from sizeup.cad import pagematch
+    return bool(pagematch.spellings(mine[4]) & pagematch.spellings(theirs[4])) and mine[2] == theirs[2] \
+        and mine[5] == theirs[5] and not (mine[3] and theirs[3] and mine[3] != theirs[3])
+
+
+def _in_town(page: Page, address: str) -> bool:
+    """The call's town is one the page may be in (unknown on either side: not against)."""
+    from sizeup.cad.sources import _town, _towns_agree
+    town = _town(address)
+    return _towns_agree(page.said, address) and not (town and page.towns and not _town(page.said)
+                                                     and town.lower() not in {t.lower() for t in page.towns})
+
+
 def same_place(page: Page, call: Open) -> bool:
     """The page's place is the call's: its address (number doubled, or one digit off), or the call's named place."""
     from sizeup.cad.fuzzy import misread
-    from sizeup.cad.sources import Sources, _towns_agree
     from sizeup.cad.upgrade import fit
     mine = _key(page.said)
     for address in call.addresses:
-        if not address or not _towns_agree(page.said, address):
+        if not address or not _in_town(page, address):
             continue
-        if fit(page.said, address) == "same":
-            return True
         theirs = _key(address)
-        if mine and theirs and mine[0] == theirs[0] == "addr" and Sources._like_street(mine[4], theirs[4]) \
-                and misread(mine[1], theirs[1]):
+        numbered = mine and theirs and mine[0] == theirs[0] == "addr"
+        if numbered and not _one_street(mine, theirs):
+            continue
+        if fit(page.said, address) == "same" or numbered and misread(mine[1], theirs[1]):
             return True
     words = f" {_plain(page.said)} {_plain(page.text)} "
     return any(len(n) >= 6 and f" {n} " in words for n in map(_plain, call.names))
 
 
 def _street_only(page: Page, call: Open) -> bool:
-    from sizeup.cad.sources import Sources, _towns_agree
     mine = _key(page.said)
     if not mine or mine[0] != "addr" or mine[1] or not mine[3]:         # a street with its suffix, no number
         return False
-    return any((k := _key(a)) and k[0] == "addr" and Sources._like_street(mine[4], k[4])
-               and _towns_agree(page.said, a) for a in call.addresses if a)
+    return any((k := _key(a)) and k[0] == "addr" and _one_street(mine, k)
+               and _in_town(page, a) for a in call.addresses if a)
 
 
 def near_place(page: Page, call: Open) -> bool:
     """A few numbers away on the same street, or on a cross street of the call."""
-    from sizeup.cad.sources import Sources, _towns_agree
+    from sizeup.cad.sources import Sources
     from sizeup.dispatch import SUFFIX
     mine = _key(page.said)
     if not mine or mine[0] != "addr":
         return False
     for address in call.addresses:
         k = _key(address)
-        if not k or k[0] != "addr" or not _towns_agree(page.said, address):
+        if not k or k[0] != "addr" or not _in_town(page, address):
             continue
         a, b = re.sub(r"\D", "", mine[1] or ""), re.sub(r"\D", "", k[1] or "")
-        if a and b and abs(int(a) - int(b)) <= FEW_NUMBERS and Sources._like_street(mine[4], k[4]):
+        if a and b and abs(int(a) - int(b)) <= FEW_NUMBERS and _one_street(mine, k):
             return True
     for cross in re.split(r"\s+and\s+|\s*[/&]\s*", str(call.crosses or "").lower()):
         words = frozenset(re.findall(r"[a-z0-9]+", re.sub(rf"\b(?:{SUFFIX})\b\.?", " ", cross)))
