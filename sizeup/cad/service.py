@@ -46,7 +46,8 @@ from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
 from sizeup.cad.notices import Notices
 from sizeup.cad.routenotices import RouteNotices
-from sizeup.cad.footprints import Footprints
+from sizeup.cad.footprints import LOTS, Footprints
+from sizeup.cad import livespot
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
@@ -62,6 +63,8 @@ from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
 from sizeup.cad import pagenest, pageplace
+from sizeup.cad import fulldept as fulldept_mod
+from sizeup.cad import upgrade as upgrade_mod
 from sizeup.cad import worse as worse_mod
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
@@ -436,6 +439,9 @@ class Cad:
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
         self.parking = streetspot.Parking()      # where rigs on location park on the street (the maps only)
+        # where a live rig, and a person in their own car, are drawn (#1661, sizeup/cad/livespot.py): in memory only
+        self.livespots = livespot.Spots()
+        self.peoplespots = livespot.Spots(park=False)
         self._parked_rows = None
         # [cloud] role = "hub" (sizeup/cloud/hub.py): the voice is Amazon Polly's, rendered here
         # (tts_engine "polly"), else the station's: remote_voice(job) -> (WAV bytes, "Voice: ...") or
@@ -1081,6 +1087,7 @@ class Cad:
         tags = {c: j["tag"] for j in self.lists.joint_response.values() for c in j["units"]}
         out = mapview.map_slice(units, incs, self.lists.role, self.firehouses, pos, now, joint=lambda c: tags.get(c, ""),
                                 clears=self.clears(now), params=self.eta, display=self.map_display, lists=self.lists)
+        self._on_street(out["markers"])
         if self.routes is not None:
             try:        # before for_map: an arrived rig's route, the way it came, is still there
                 self.parking.apply(out, incs, self.routes.graph(), self.routes.call_of, self.routes.path_of,
@@ -1093,6 +1100,38 @@ class Cad:
                 self.log(f"CAD: routes: {errkind(e)}")
             self.route_notices.look()
         return out
+
+    def _on_street(self, markers: list[dict]) -> None:
+        """A live rig's marker gets "spot", where it is drawn (#1661). lat / lon stay the fix: nothing decides from
+        the spot."""
+        try:
+            homes = {f["name"]: f["ll"] for f in self.firehouses}
+            live = [m for m in markers if m["place"] == "position"]
+            spots = self.livespots.apply([(m["unit"], {k: m[k] for k in ("lat", "lon", "at", "speed", "heading") if k in m},
+                                           homes.get(m["station"]), m["icon"]) for m in live], *self._ground())
+            for m in live:
+                if m["unit"] in spots:
+                    m["spot"] = spots[m["unit"]]
+        except Exception as e:  # noqa: BLE001 - drawn as reported then
+            self.log(f"CAD: live places: {errkind(e)}")
+
+    def _ground(self) -> tuple:
+        """(the road graph or None, buildings(lat, lon), lot(lat, lon)) for livespot."""
+        fp = self.footprints
+        return (self.routes.graph() if self.routes is not None else None, fp.at_point,
+                lambda lat, lon: any(fp.at_point(lat, lon, layer) for layer in LOTS))
+
+    def street_people(self, people: list[dict]) -> list[dict]:
+        """Follow.people() with "spot" on those drawn on the street (#1661): the same rule, never as a rig."""
+        try:
+            there = [p for p in people if p.get("lat") is not None]
+            spots = self.peoplespots.apply([(p["person"]["id"], {k: p[k] for k in ("lat", "lon", "at")}, None, None)
+                                            for p in there], *self._ground())
+            return [dict(p, spot=spots[p["person"]["id"]]) if p.get("lat") is not None and p["person"]["id"] in spots
+                    else p for p in people]
+        except Exception as e:  # noqa: BLE001 - as reported then
+            self.log(f"CAD: live places: {errkind(e)}")
+            return people
 
     def look_routes(self) -> None:
         """The routes to the calls worked out with no console asking (notices.sweep: a street notice is up and a rig
@@ -1125,6 +1164,7 @@ class Cad:
         incs = self.store.q("SELECT id, number, status, lat, lon FROM incidents WHERE status IN ('queued', 'pending', 'active')")
         markers = mapview.map_slice(self.store.units(), incs, self.lists.role, self.firehouses, self._positions(now), now,
                                     clears=self.clears(now), params=self.eta, lists=self.lists)["markers"]
+        self._on_street(markers)
         if self.routes is None:
             return markers
         trips = self._with_trips({m["unit"]: {"where": m["place"], "ll": [m["lon"], m["lat"]], "station": m["station"],
@@ -3239,7 +3279,10 @@ class Cad:
     def from_monitor(self, inc) -> dict | None:
         """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
         notes: list[str] = []
+        owed = self._upgrades_owed(inc)
         ev = self._from_monitor(inc, notes)
+        if ev and owed:
+            self._page_upgraded(ev["id"], inc, owed)
         if ev:
             self._page_also(ev["id"], inc, notes)
             ev = self.store.incident(ev["id"])
@@ -3250,6 +3293,104 @@ class Cad:
                     if not db.execute("SELECT 1 FROM events WHERE incident_id = ? AND text = ?", (ev["id"], x)).fetchone():
                         self.store._event(db, ev["id"], "tones", x, "Paging", at=self.clock())
         return ev
+
+    # -- "upgrade of your last alarm" (sizeup/cad/upgrade.py, #1650) -----------------------------------------------
+
+    def _upgrades_owed(self, inc) -> list[tuple[str, str, float]]:
+        """(page, its words, when it aired) for each page of this monitor incident that says upgrade and was not acted
+        on yet."""
+        try:
+            pages, texts = list(getattr(inc, "pages", None) or []), list(getattr(inc, "page_text", None) or [])
+            starts = list(getattr(inc, "page_starts", None) or []) or [inc.opened] * len(texts)
+            return [(str(p), t, s) for p, t, s in zip(pages, texts, starts) if self._ours(inc)
+                    and upgrade_mod.read_upgrade(t) == upgrade_mod.UPGRADE and not worse_mod.upgrade_read(self.store, p)]
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: upgrade page: {type(e).__name__}")
+            return []
+
+    def _upgrade_data(self, inc) -> dict:
+        """What Sources needs to tell which call a page on the last alarm is about."""
+        texts = list(getattr(inc, "page_text", None) or [])
+        tones = [t for t in getattr(inc, "tone_departments", None) or () if t]
+        other = False
+        try:
+            full = self.auto.full
+            ours = set(full._sets())
+            said = [fulldept_mod.said_of(t, ours, full._other_towns(), toned=True) for t in texts]
+            other = any(o for _, o in said)
+        except Exception as e:  # noqa: BLE001 - unknown: the address still decides
+            self.log(f"CAD: upgrade page: {type(e).__name__}")
+        return {"words": texts, "other_town": other,
+                "depts": sorted({scope_mod.dept_key(base_name(t)) for t in tones})}
+
+    def _page_upgraded(self, iid: int, inc, owed: list[tuple[str, str, float]], card: int | None = None) -> None:
+        """The pages that say upgrade, on the call they landed on: announced (worse.upgraded), their named rigs
+        dispatched even where a person took one off. Its own new card needs no second alert."""
+        try:
+            cur = self.store.incident(iid)
+            # the page whose own card this is (its alert is the card's own): that one only
+            made_by = str((list(getattr(inc, "pages", None) or []) or [""])[0])
+            first = (list(getattr(inc, "page_text", None) or []) or [""])[0]
+            own_card = card is None and cur["source_ref"] == f"monitor:{inc.id}" \
+                and upgrade_mod.read_upgrade(first) == upgrade_mod.UPGRADE
+            for page, text, start in owed:
+                if worse_mod.upgrade_read(self.store, page):
+                    continue
+                own = own_card and page == made_by
+                if own or self.clock() - start > worse_mod.FRESH_S:
+                    worse_mod.upgrade_seen(self.store, page, iid, own=own)
+                    continue
+                if cur["status"] == "closed":                  # not reopened by itself: a card with the question
+                    self._upgrade_card(cur, inc, page, text, start)
+                    continue
+                units = scope_mod.latest_units(inc, self.scope.roster()) if text == inc.page_text[-1] else []
+                full = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
+                worse_mod.upgraded(self, iid, page, text,
+                                   "full department response" if full else ", ".join(units), card)
+                if card is None and units and cur["status"] in ("queued", "pending", "active"):
+                    self.auto.on_page(iid, units, start, named=True)
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: upgrade page: {type(e).__name__}")
+
+    def _upgrade_card(self, call: dict, inc, page: str, text: str, start: float) -> None:
+        """An upgrade of a call that closed (the monitor took the page for that call's own): its own card, asking."""
+        ref = f"monitor:{inc.id}:{page}"
+        if self.store.by_source_ref(ref) is not None:
+            worse_mod.upgrade_seen(self.store, page, call["id"])
+            return
+        f = {k: call[k] or "" for k in ("type", "subtype", "address", "address_raw", "cross_street", "unit")}
+        f.update(type_note="", remarks=f"60 Control page {_hm(start)}: {text}"[:4000], lat=call["lat"], lon=call["lon"],
+                 geo_label=call["geo_label"] or "")
+        data = {"f": f, "ref": ref, "pages": [page], "lines": [f["remarks"]]}
+        with self.sources._lock:
+            self.sources.ask_card(f"{inc.id}:{page}", start, data, call["id"],
+                                  lambda: self._create_from_page(data))
+            made = self.store.by_source_ref(ref)
+            worse_mod.upgrade_seen(self.store, page, made["id"] if made else call["id"], own=made is not None)
+
+    def _join_upgrade(self, how: str, into: int, card: int, inc, f: dict, lines: list[str], at: float,
+                      owed: list[tuple[str, str, float]]) -> None:
+        """The page's card put on the call it is about: an upgrade sounds it again, with its scope and rigs; news only
+        puts the page there. One call of sources._lock from the card's making: no alert for a new call."""
+        upgrade = how == upgrade_mod.UPGRADE
+        if upgrade:
+            self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
+        self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
+        self.sources.join_upgrade(card, into)
+        if upgrade:
+            self._page_enrich(into, inc, f, lines)
+            units = scope_mod.latest_units(inc, self.scope.roster())
+            self.auto.on_page(into, units, at, named=True)
+        else:
+            have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'",
+                                                    (into,))}
+            with self.store.tx() as db:
+                for x in dict.fromkeys(str(x)[:2000] for x in lines):
+                    if x not in have:
+                        self.store._event(db, into, "tones", x, "Paging", at=self.clock())
+        self.sources.upgrade_applied(card, into)
 
     def _from_monitor(self, inc, notes: list[str]) -> dict | None:
         """A monitor incident (60 Control page) for one of our departments -> a queued CAD event,
@@ -3361,9 +3502,16 @@ class Cad:
             # The paging decoder is the backup (#297, sizeup/cad/sources.py): it attaches to the incident a feed has
             # for it, else makes its own at once (never held), noted "possibly the same as" a near one it may not join.
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
-                    "towns": list(towns), "lines": lines}
+                    "towns": list(towns), "lines": lines, **self._upgrade_data(inc)}
             late = self._page_late(inc)
-            how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
+            owed = self._upgrades_owed(inc)
+            with self.sources._lock:                      # (a card put on its call at once: never seen as a new call)
+                how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
+                if how in (upgrade_mod.UPGRADE, upgrade_mod.NEWS):
+                    card = self._create_from_page(data, late)
+                    self.sources.created_by_page(str(inc.id), card, [])
+                    self._join_upgrade(how, got, card, inc, f, lines, at, owed)
+                    return self.store.incident(got)
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):   # a finished call: its line and clip only
                     return self.store.incident(got)
@@ -3391,9 +3539,14 @@ class Cad:
         if old["source_ref"] == ref and old["status"] == "queued" and not self.sources._has_feed(old["id"]):
             # its own card, made from less than it says now (the tones half, a first reading): matched again (#365)
             data = {"f": f, "ref": ref, "pages": list(getattr(inc, "pages", []) or []), "type_heard": inc.incident_type,
-                    "towns": list(towns), "lines": lines}
-            how, got = self.sources.rematch_page(str(inc.id), old["id"], at, f["address_raw"] or heard,
-                                                 list(inc.units or []), data)
+                    "towns": list(towns), "lines": lines, **self._upgrade_data(inc)}
+            owed = self._upgrades_owed(inc)
+            with self.sources._lock:
+                how, got = self.sources.rematch_page(str(inc.id), old["id"], at, f["address_raw"] or heard,
+                                                     list(inc.units or []), data)
+                if how in (upgrade_mod.UPGRADE, upgrade_mod.NEWS):
+                    self._join_upgrade(how, got, old["id"], inc, f, lines, at, owed)
+                    return self.store.incident(got)
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):
                     return self.store.incident(got)
@@ -3402,7 +3555,7 @@ class Cad:
                 return self.store.incident(got)
         if self._page_finished_on(old["id"], inc, lines):   # a finished call: its line and clip only, nothing else moves
             return self.store.incident(old["id"])
-        if self.sources._has_feed(old["id"]):          # a feed's incident: the repeat enriches it (#365), its scope (#370)
+        if self.sources._has_feed(old["id"]) or self.sources.joined_onto(ref, old["id"]):   # a feed's incident: the repeat enriches it (#365), its scope (#370)
             self._page_enrich(old["id"], inc, f, lines)
             self.auto.on_page(old["id"], list(inc.units or []), at)
         else:
@@ -3413,8 +3566,8 @@ class Cad:
             self.sources.reheard(old["id"], {"f": f, "lines": lines}, f["address_raw"] or heard)   # new words count too
         if byid and old["source_ref"] != ref:          # the same page again, on the card an earlier reading made: as it is
             return old
-        if old["status"] != "queued":
-            return old
+        if old["status"] != "queued" or self.sources.joined_onto(ref, old["id"]):
+            return old                                 # (a page put on a page's card changes none of its fields)
         auth = self.sources.authority(old["id"])
         if auth is not None and auth < PAGING_RANK:    # a feed's fields rule it: the page's repeat changes nothing
             return old
@@ -3608,10 +3761,10 @@ class Cad:
         """The latest page is a stand-by or relocation one that doesn't say this call's address (cad/worse.py)."""
         return worse_mod.elsewhere((list(getattr(inc, "page_text", None) or []) or [""])[-1], card)
 
-    def _page_worse(self, iid: int, inc, f: dict) -> None:
+    def _page_worse(self, iid: int, inc, f: dict, card: int | None = None) -> None:
         """A page's words on an open call: announced when they make it worse (cad/worse.py)."""
         try:
-            worse_mod.on_page(self, iid, inc, f)
+            worse_mod.on_page(self, iid, inc, f, card=card)
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does

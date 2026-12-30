@@ -26,6 +26,8 @@ import json
 import re
 
 from sizeup.cad import pagenest
+from sizeup.cad.upgrade import UPGRADE as UPGRADE_SAID
+from sizeup.cad.upgrade import read_upgrade
 from sizeup.dispatch import INCIDENT_TYPES, SUFFIX, _norm
 from sizeup.stt_quality import assess
 
@@ -39,6 +41,11 @@ OPEN = ("queued", "pending", "active")
 FRESH_S = 15 * 60.0                            # a page older than this is no news (a replay, a backlog)
 PERSON_S = 4 * 3600.0                          # a person retyping a call older than this is putting the record right
 LATE_S = 60 * 60.0                             # the county retyping a call older than this: no phone alert
+UPGRADE = "upgrade:"                           # incident_worse.step of a page's upgrade (+ the page's id)
+# the county's change sounded this long before the upgrade page: no second sound, unless the page says something worse
+# (the other order needs no window: what the page said is on the call, so the county saying it is nothing new)
+SAME_MOMENT_S = 120.0
+UPGRADE_REPEAT_S = 300.0                       # the upgrade page sent again: no second alert
 
 SCHEMA = (
     """
@@ -55,6 +62,8 @@ CREATE TABLE IF NOT EXISTS incident_worse (
   cleared_at REAL,                      -- a person corrected the type since
   PRIMARY KEY (incident_id, step))""",
     "CREATE TABLE IF NOT EXISTS incident_worse_pages (page_id TEXT PRIMARY KEY, at REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS page_upgrades (page_id TEXT PRIMARY KEY, incident_id INTEGER NOT NULL, at REAL NOT NULL, "
+    "own INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS incident_worse_fixed (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS incident_worse_follow (card_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
     "before TEXT NOT NULL, after TEXT NOT NULL)",
@@ -425,6 +434,8 @@ def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, a
         db.execute("INSERT OR REPLACE INTO incident_worse (incident_id, step, at, label, told, heard, phone_at) VALUES "
                    "(?, ?, ?, ?, 1, ?, ?)", (iid, step, at, said, int(phone), at if phone else None))
     text = f"Now: {said}"
+    if any(k.startswith(UPGRADE) for k in fresh):
+        text = f"Upgraded {_hm(at)}: {said.removeprefix('Upgrade: ')}"
     store._event(db, iid, "auto" if by else "edit", text, operator, at=at)
     eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     if by and db.execute("SELECT 1 FROM sqlite_master WHERE name = 'auto_steps'").fetchone():
@@ -432,6 +443,82 @@ def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, a
                              "after": list(after)})
         db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, ref, text, event_id) "
                    "VALUES (?, ?, ?, 'worse', ?, ?, ?, ?)", (iid, at, at, by, before, text, eid))
+
+
+def _hm(at: float) -> str:
+    from sizeup.cad.sources import _hm as hm
+    return hm(at)
+
+
+def upgrade_read(store, page_id: str) -> bool:
+    """This upgrade page was acted on already (read twice, corrected later: once per page)."""
+    return store.one("SELECT 1 AS x FROM page_upgrades WHERE page_id = ?", (str(page_id),)) is not None
+
+
+def upgrade_seen(store, page_id: str, iid: int, own: bool = False) -> None:
+    """Acted on, with no alert of its own (its own new card, an old page). own: iid is a card this page made."""
+    with store.tx() as db:
+        _mark(db, page_id, iid, store.clock(), own)
+
+
+def _mark(db, page_id: str, iid: int, at: float, own: bool = False) -> None:
+    db.execute("INSERT OR IGNORE INTO page_upgrades (page_id, incident_id, at, own) VALUES (?, ?, ?, ?)",
+               (str(page_id), iid, at, int(own)))
+
+
+def upgrade_cards(store, ids: list[int]) -> set[int]:
+    """Of these events, the cards an upgrade page made (no call to join): their alert says Upgrade."""
+    return {r["incident_id"] for r in store.q(
+        "SELECT incident_id FROM page_upgrades WHERE own = 1 AND incident_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(ids)),))}
+
+
+def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None) -> None:
+    """A page says the open call grew ("upgrade of your last alarm"): it sounds again, saying so (the console, the
+    phones: as a call that got worse), once per page. what: "full department response", the rigs named, or "". card:
+    the page's own card being put on the call (its Undo takes the announcement back)."""
+    store = cad.store
+    if upgrade_read(store, page_id):
+        return
+    inc = store.incident(iid)
+    now = store.clock()
+    if inc["status"] not in OPEN or store.notice(iid):
+        upgrade_seen(store, page_id, iid)
+        return
+    step = UPGRADE + str(page_id)
+    said = f"Upgrade: {what}" if what else "Upgrade"
+    found = newly(store, inc, word_steps(text, inc["type"], inc["subtype"]), inc["type"], "radio")
+    if not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
+                               "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
+        upgrade_seen(store, page_id, iid)                  # the page sent out again, nothing worse in it
+        return
+    fields: dict = {}
+    if not _hand_typed(store, cad.sources, inc):
+        to = follow(inc["type"], inc["subtype"], found)
+        if to:
+            fields = {"type": to[0], "subtype": to[1], "type_note": ""}
+        if not inc["emergency"]:
+            fields["emergency"] = 1
+    just = store.one("SELECT 1 AS x FROM incident_upgrades WHERE incident_id = ? AND at >= ?",
+                     (iid, now - SAME_MOMENT_S)) is not None      # the county's change sounded a moment ago
+    after = store.update_incident(iid, fields, "Paging", log=False, announce=False) if fields else inc
+    with store.tx() as db:
+        if card is not None and fields:
+            db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES (?, ?, ?, ?)",
+                       (card, iid, json.dumps([inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]),
+                        json.dumps([after["type"], after["subtype"]])))
+        if just and not found:                             # one alert: the one standing says upgrade too
+            seen(db, iid, {**found, step: said}, now, src=card)
+            db.execute("UPDATE incident_worse SET label = label || ', upgrade' WHERE incident_id = ? AND told = 1 AND "
+                       "undone_at IS NULL AND phone_at >= ?", (iid, now - SAME_MOMENT_S))
+            store._event(db, iid, "tones", f"Upgraded {_hm(now)}: {what or 'said on a page'}", "Paging", at=now)
+        else:
+            record(store, db, inc, {step: said, **found}, now, "radio", "Paging",
+                   (after["type"], after["subtype"]))
+            if card is not None:
+                db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND at = ? AND told = 1",
+                           (card, iid, now))
+        _mark(db, page_id, iid, now)                       # with the announcement: a refused write leaves it owed
 
 
 def told(store, ids: list[int], phone: bool = False) -> dict[int, dict]:
@@ -492,8 +579,9 @@ def undo(cad, inc: dict, step: dict, operator: str) -> None:
                    (store.clock(), iid, at))
 
 
-def on_page(cad, iid: int, incident, f: dict) -> None:
-    """A page's words on an open call (incident: the monitor's; f: the page's own fields). Each page once."""
+def on_page(cad, iid: int, incident, f: dict, card: int | None = None) -> None:
+    """A page's words on an open call (incident: the monitor's; f: the page's own fields). Each page once. card: the
+    page's own card being put on the call (its Undo takes back what these words did)."""
     store = cad.store
     inc = store.incident(iid)
     now = store.clock()
@@ -505,12 +593,33 @@ def on_page(cad, iid: int, incident, f: dict) -> None:
     for page, text, start in zip(pages, texts, starts):
         if store.one("SELECT 1 AS x FROM incident_worse_pages WHERE page_id = ?", (str(page),)):
             continue
+        if read_upgrade(text) == UPGRADE_SAID and not upgrade_read(store, page):
+            continue                                       # its upgrade says it, once (upgraded())
         if now - start <= FRESH_S and not (fixed and start <= fixed["at"]) and not assess(text) and not elsewhere(text, inc):
             for step, said in word_steps(text, inc["type"], inc["subtype"]).items():
                 if found.get(step) != "Working fire":
                     found[step] = said
     said = f.get("subtype") or "" if f.get("type") == "STRU" else ""
     apply(cad, inc, found, "radio", "Paging", said=said)
+    if card is not None:
+        _from_card(store, inc, card, found)
+
+
+def _from_card(store, before: dict, card: int, found: dict) -> None:
+    """The steps just announced and the type change they made are the card's (unmerge takes them off)."""
+    iid = before["id"]
+    after = store.incident(iid)
+    with store.tx() as db:
+        for step in found:
+            db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND step = ? AND told = 1 AND src IS NULL",
+                       (card, iid, step))
+        if [after["type"], after["subtype"], after["emergency"]] != [before["type"], before["subtype"], before["emergency"]]:
+            now = json.dumps([after["type"], after["subtype"]])
+            if not db.execute("UPDATE incident_worse_follow SET after = ? WHERE card_id = ? AND into_id = ?",
+                              (now, card, iid)).rowcount:
+                db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES "
+                           "(?, ?, ?, ?)", (card, iid, json.dumps([before["type"], before["subtype"], before["emergency"],
+                                                                   before["type_note"]]), now))
 
 
 def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -> None:

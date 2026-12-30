@@ -24,6 +24,8 @@
               (a time after it, or an acknowledgement); otherwise the units right before the status, else the talker.
               Nothing carries past . ; ? !, and callsigns with only a space between ("23 91 Engine 61 responding")
               are the one called, then who is talking: the last one only ("and" keeps a list)
+    words     a unit's number in words, as said ("six four", "sixty-four", "two, three, nine, two"), is read as its
+              digits (Phrases.in_digits), only where they name a unit; what is shown and every position stay as written
     number    a bare number before the phrase ("64 on scene") is the talker's unit only when its radio is that unit
               (E64); a chief's 4-digit number off in the last digit only, same department prefix, and no unit any
               board knows ("2390 on location" from 2391's radio) is his too
@@ -66,8 +68,8 @@ from datetime import datetime
 from pathlib import Path
 
 from sizeup.logerr import kind as errkind
-from sizeup import sourcekeys, stt_correct
-from sizeup.cad.feed import load_cfg, unit_forms
+from sizeup import sourcekeys, stt_correct, stt_terms
+from sizeup.cad.feed import STREET_NAME, STREET_WORDS, load_cfg, unit_forms
 from sizeup.cad.lists import ListsError
 from sizeup.cad.statusrepair import repair
 from sizeup.cad.oos import cause as oos_cause
@@ -248,6 +250,19 @@ TO_BEFORE = re.compile(r"(?<![\w'])to\s*$", re.I)
 RANK = {"dispatched": 1, "": 1, "enroute": 2, "staging": 2, "onscene": 3, "command": 4}
 NEEDS_CALL = ("onscene", "staging", "command")     # off any call, with no call on the channel: not suggested
 CALLED = "called"          # who: only called before another unit's status: a suggestion, never taken by automation
+# -- number words (Phrases.in_digits)
+_WORD_N = "|".join(sorted([*stt_terms._ONES, *stt_terms._TENS, "hundred", "thousand"], key=len, reverse=True))
+NUMBER_RUN = re.compile(rf"(?<![\w'’])(?:{_WORD_N})(?!\w)(?:(?:\s*,\s*|[\s-]+)(?:{_WORD_N})(?!\w))*", re.I)
+ONE_NUMBER = re.compile(rf"(?:{_WORD_N})(?!\w)", re.I)
+# a number said of something else: a count or a measure after it, a short number before it
+COUNTED = re.compile(r"[\s-]*(?:(?:more\b|people|persons?|patients?|members|occupants|victims|personnel|firefighters|"
+                     r"vehicles|cars|units|engines|lines|story|stories|floors|minutes?|mins?|seconds|hours?|feet|foot|"
+                     r"blocks|miles|percent|ppm|on\s*board|aboard)\b|o'?clock\b|[\s-]*\d{1,2}(?![\d:]))", re.I)
+# ... and before a bare one, what makes it an address, a time or a count ("at sixteen twelve", "route two eighty")
+NOT_BARE_AFTER = re.compile(r"(?:\b(?:at|in|number|no\.?|box|exit|route|channel|floor|apartment|apt|suite|room|unit|station|"
+                            r"mile|time|about|approximately|around|until|since|of)|#|\d)[\s-]*$", re.I)
+NOT_TO = re.compile(r"\bto\s*$", re.I)        # "to sixty-four": who is called, or where; 4 digits are a chief's
+STREET_AFTER = re.compile(r"\s*,?\s+" + STREET_NAME + r"(?:" + STREET_WORDS + r"|post)(?!\w)", re.I)
 
 
 @dataclass
@@ -315,6 +330,9 @@ class Phrases:
                       for c, sp in units.items()]
         self.codes = set(units)
         self.spoken = dict(units)
+        # the bare numbers that can mean a unit: its own ("64": E64), a chief's department prefix (own_number)
+        self.numbers = {m[1] for c in units if (m := re.fullmatch(r"[A-Z]{0,2}(\d{2,4})", c))}
+        self.prefixes = {c[:3] for c in units if c.isdigit() and len(c) == 4}
         # every unit number any board knows (ours, Rye Brook's, mutual aid's): a heard one is never someone else's
         self.known_numbers = set(known_numbers) | {re.sub(r"\D", "", c) for c in units if c.isdigit()}
         # (text, talker, dispatcher, fine_ok given, ...) -> (fixed, fixes, the answers it was made with); one
@@ -366,8 +384,75 @@ class Phrases:
         return (len(own) == len(heard) == 4 and own[:3] == heard[:3] and own[3] != heard[3]
                 and heard not in self.known_numbers)
 
+    def in_digits(self, text: str) -> tuple[str, Callable[..., int]]:
+        """(the text with the number words that say a unit as its digits, back): back(a position in it, end=False) is
+        that position in `text`. A run of number words is read whole, or as its comma-separated parts, the longest
+        first: "two, three, nine, two", "six four, six one"; never a piece of words said without a comma."""
+        done: list[tuple[int, int, int, int]] = []          # (start, end) in the new text, (start, end) in the old
+        out, pos, length = [], 0, 0
+        for run in NUMBER_RUN.finditer(text):
+            parts = [(run.start() + m.start(), run.start() + m.end())
+                     for m in re.finditer(r"[^,\s][^,]*(?<!\s)", run[0])]
+            if parts and re.match(r"\s*control\b", text[run.end():], re.I):    # "... sixty control": 60 Control's name
+                a, b = parts.pop()
+                if m := re.search(r"[\s-]+(?:sixty)$", text[a:b], re.I):
+                    parts.append((a, a + m.start()))
+                elif text[a:b].lower() != "sixty":
+                    parts.append((a, b))
+            i = 0
+            while i < len(parts):
+                a = parts[i][0]
+                head = "".join([*out, text[pos:a]])
+                for j in range(len(parts), i, -1):
+                    b = parts[j - 1][1]
+                    digits = self._unit_digits(head, text[a:b], text[b:])
+                    if digits:
+                        done.append((len(head), len(head) + len(digits), a, b))
+                        out += [text[pos:a], digits]
+                        length = len(head) + len(digits)
+                        pos, i = b, j
+                        break
+                else:
+                    i += 1
+
+        def back(at: int, end: bool = False) -> int:
+            shift = 0
+            for a, b, old_a, old_b in done:
+                if at < a or (at == a and not end):
+                    break
+                if at < b or (at == b and end):
+                    return old_b if end else old_a
+                shift = old_b - b
+            return at + shift
+        return "".join(out) + text[pos:], back
+
+    def _unit_digits(self, head: str, words: str, tail: str) -> str:
+        """The digits of number words that say a unit here, else "": after its kind of rig, or a bare number the digits
+        would be read from too (never an address, a time, a count, "ten four")."""
+        said = [w.lower() for w in ONE_NUMBER.findall(words)]
+        if "hundred" in said or "thousand" in said or said[0] == "ten" and len(said) > 1 or COUNTED.match(tail):
+            return ""
+        digits = stt_terms._digits(said)
+        if not 1 <= len(digits) <= 4:
+            return ""
+        cand = head + digits + tail
+        for _, rx in self.units:                             # "Tower ladder 2", "Engine 64", "23 91"
+            if any(m.end() == len(head) + len(digits) and m.start() < len(head)
+                   for m in rx.finditer(cand, max(0, len(head) - 20))):
+                return digits
+        if said == ["sixty"] or len(digits) < 2 or NOT_BARE_AFTER.search(head) or STREET_AFTER.match(tail):
+            return ""                                        # ("sixty" alone: 60 Control)
+        if len(digits) < 4 and NOT_TO.search(head):
+            return ""
+        return digits if digits in self.numbers or len(digits) == 4 and digits[:3] in self.prefixes else ""
+
     def named(self, text: str) -> list[tuple[int, int, str]]:
         """(start, end, code) of every unit of ours the text names, in order (the longest at a place)."""
+        new, back = self.in_digits(text)
+        return [(back(a), back(b, True), c) for a, b, c in self._named(new)]
+
+    def _named(self, text: str) -> list[tuple[int, int, str]]:
+        """named(), of a text already in digits."""
         spans = sorted(((m.start(), m.end(), c) for c, rx in self.units for m in rx.finditer(text)), key=lambda s: (s[0], -s[1]))
         out: list[tuple[int, int, str]] = []
         for s in spans:
@@ -386,12 +471,14 @@ class Phrases:
         return named[0][2]
 
     def find(self, text: str) -> list[Found]:
+        written = text or ""
+        text, back = self.in_digits(written)
         out: list[Found] = []
         listed: list[str] = []          # the units of ours a run of clauses has only named so far ("Engine 61, Ladder 31,")
         addressee: list[str] = []       # the sentence's leading "<callsign>,": who is being called
         fresh = True                    # at a sentence's start
-        near_not, urgent = bool(NEAR_NOT.search(text or "")), bool(URGENT.search(text or ""))
-        for m in CLAUSE.finditer(text or ""):
+        near_not, urgent = bool(NEAR_NOT.search(text)), bool(URGENT.search(text))
+        for m in CLAUSE.finditer(text):
             clause = m.group(0)
             body = clause.rstrip()
             ends = body[-1:] in (".", ";", "!", "?", "\n") or clause.endswith("\n")
@@ -399,7 +486,7 @@ class Phrases:
             if not body.strip() or body.endswith("?") or QUESTION_START.match(body):
                 listed, addressee = [], []
                 continue
-            named = self.named(clause)
+            named = self._named(clause)
             only = self._only_units(clause, named)
             if only is not None:
                 if ends:
@@ -434,6 +521,11 @@ class Phrases:
                 if f is not None:
                     f.at, f.near, f.addressee = m.start() + s, near, list(called)
                     f.timed = bool(READBACK.match(text[m.start() + e:]))
+                    # shown, and placed, as written
+                    whole = written[back(m.start()):back(m.end(), True)]
+                    f.said = " ".join(whole.strip(" ,").split())[:SAID_MAX]
+                    f.phrase = " ".join(written[back(f.at):back(m.start() + e, True)].split()).lower()
+                    f.at = back(f.at)
                     if before and last_end == 0 and (f.lead == "start" or (f.lead == "unit" and named and named[0][2] == f.units[0]
                                                                            and not clause[:named[0][0]].strip(" ,"))):
                         f.listed = list(before)                 # "Engine 61, Ladder 31 on location": who gets it, _read
@@ -447,17 +539,17 @@ class Phrases:
         m = WORK.search(text, at)
         if m is None:
             return False
-        said = {c for _, _, c in self.named(text[:at])}
+        said = {c for _, _, c in self._named(text[:at])}
         starts = [x.start() for x in OTHERS.finditer(text, at)
-                  if not {c for _, _, c in self.named(x.group(0))} & said]
-        starts += [at + a for a, b, c in self.named(text[at:]) if c not in said and not re.match(r"['’]", text[at + b:])
+                  if not {c for _, _, c in self._named(x.group(0))} & said]
+        starts += [at + a for a, b, c in self._named(text[at:]) if c not in said and not re.match(r"['’]", text[at + b:])
                    and re.search(r"[,.;!?\n]\s*(?:and\s+)?$", text[at:at + a])]
         return m.start() < min(starts, default=len(text) + 1) and not self._only_report(text[said_from:])
 
     def _only_report(self, text: str) -> bool:
         """Nothing but finished reports, unit names, the free words and closing ones."""
         parts, last = [], 0
-        for a, b, _ in self.named(text):
+        for a, b, _ in self._named(text):
             if a >= last:
                 parts.append(text[last:a])
                 last = b
@@ -469,12 +561,14 @@ class Phrases:
         """60 Control's words: the units of ours it sends back by name (CLEARED_YOU, CLEARED_THEY), read sentence by
         sentence; "Rescue 40. You can go back in service." is one said in two."""
         out: list[Found] = []
-        if URGENT.search(text or ""):
+        written = text or ""
+        text, back = self.in_digits(written)
+        if URGENT.search(text):
             return out
         before: list[str] = []                           # a sentence that is only units of ours, just before
-        for m in SENTENCE.finditer(text or ""):
+        for m in SENTENCE.finditer(text):
             s = m.group(0).rstrip(".;!\n ")
-            named = self.named(s)
+            named = self._named(s)
             only = self._only_units(s, named)
             if only is not None:
                 before = only
@@ -499,8 +593,9 @@ class Phrases:
                 units = []
             if units and not s.endswith("?") and not re.match(r"\s*(?:when|once|after|until|as\s+soon|if)\b", text[m.end():], re.I) \
                     and not self.at_work(text, m.end() - 1, m.end() - 1):
-                said = " ".join(s.split())[:SAID_MAX]
-                out.append(Found("free", "back in service", said, list(dict.fromkeys(units)), lead="unit", at=m.start()))
+                said = " ".join(written[back(m.start()):back(m.start() + len(s), True)].split())[:SAID_MAX]
+                out.append(Found("free", "back in service", said, list(dict.fromkeys(units)), lead="unit",
+                                 at=back(m.start())))
         return out
 
     @staticmethod

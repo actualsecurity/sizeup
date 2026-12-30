@@ -56,6 +56,7 @@ try:                                   # the house-number range reader (sizeup/g
 except ImportError:
     _houserange = None
 
+LOTS = ("parking", "driveways")             # where a rig off the street is drawn as reported (cad/livespot.py)
 LAYER, PARCELS = "buildings", "parcels"     # sizeup/gis.py DEFAULT_LAYERS
 CELL = 0.0005                # the grid's cell, degrees (about 55 m x 42 m here)
 NEAR_M = 15.0                # an address point (or pin) in no footprint: the nearest footprint this close, ...
@@ -322,7 +323,7 @@ class Footprints:
         self._lock = threading.Lock()
         self._grids: dict[str, tuple[object, Grid]] = {}          # layer -> (its rev, the grid)
         self._tl = threading.local()
-        self._building: dict[str, threading.Lock] = {LAYER: threading.Lock(), PARCELS: threading.Lock()}   # one build each
+        self._building: dict[str, threading.Lock] = {k: threading.Lock() for k in (LAYER, PARCELS, *LOTS)}   # one build each
         self._addr: tuple[object, Grid | None, dict, dict] = (None, None, {}, {})   # (gazetteer, grid, by street, by number)
         self._addr_building = threading.Lock()                    # one build
         self.warm_addr: tuple | None = None                       # the standby's (gazetteer, *index_addresses), likewise
@@ -344,7 +345,7 @@ class Footprints:
         """Index the layers and the address points now (the app's layer loader, in the background, once the GIS cache is
         read), so the first push after a start doesn't. Never raises."""
         try:
-            for layer in (LAYER, PARCELS):
+            for layer in (LAYER, PARCELS, *LOTS):
                 self._build(layer, pace=_rest)
             self._addresses()
         except Exception as e:  # noqa: BLE001 - the push indexes them itself
@@ -408,6 +409,15 @@ class Footprints:
             return (self.cad.lists.town_of(muni) or muni).lower()
         except Exception:  # noqa: BLE001 - no lists: the gazetteer's own name
             return (muni or "").lower()
+
+    def at_point(self, lat: float, lon: float, layer: str = LAYER) -> list[dict]:
+        """The geometries of a layer's polygons over a point (ours over the county's buildings); [] without the layer."""
+        _, grid = self._grid(layer)
+        if grid is None:
+            return []
+        if layer == LAYER:
+            grid = self.cad.own_buildings.overlay(grid)
+        return [f.geometry for f in self._containing(grid, lat, lon)]
 
     # -- a call's location --------------------------------------------------------------------------------------------
 

@@ -214,6 +214,9 @@ POST /api/cad/incident/<id>/merge         {into, nested?, operator?} (nested tru
                                           is (the card's "Merge into #N", sizeup/cad/pagematch.py): its page goes there,
                                           the card dismissed | {undo: true, operator?} that merge undone (the card queued
                                           again). Dispatchers and admins; 400 for a card with units on it
+                                          An "Upgrade of #N?" card, or one whose call closed while it waited
+                                          (merge_offer {upgrade, closed}), may go onto a closed one; a call a page
+                                          was put on by itself lists it (upgraded_by [{card}]: undo takes it apart)
 POST /api/cad/incident/<id>/separate      {operator?} a page shown inside a county call's card ("Same call?", incident
                                           nested_in {into, ref, address, why}, sizeup/cad/pagenest.py), or one taken back
                                           out of it (incident apart {into, ref}), queued or accepted, kept as its own
@@ -1496,7 +1499,7 @@ class CadApi:
             ok = False
         if not ok:
             return _json(403, {"error": f"{rbac.TITLE['active']}: who is on the way"})
-        body = json.dumps({"people": follow.people()}, separators=(",", ":")).encode()
+        body = json.dumps({"people": self.cad.street_people(follow.people())}, separators=(",", ":")).encode()
         return 200, body, JSON, {"Cache-Control": "no-store"}
 
     def _responders(self, service, query: str, who) -> tuple:

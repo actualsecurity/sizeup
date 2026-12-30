@@ -393,4 +393,16 @@ refuse a `--json` path inside the repo, and print aggregates only:
 .venv/bin/python tools/stt_eval.py --db ~/sizeup-restore/cad.sqlite --json ~/sizeup-restore/stt.json
 ```
 
+**Before a channel's speech model is changed:** read the hard cases with the new model. They are private radio clips kept
+outside the repo (`--cases DIR` or `$SIZEUP_STT_CASES`; by default `sizeup-data/stt-hard-cases` beside it). It needs
+llama.cpp and whisper.cpp on this machine and touches neither the hub nor the GPU worker:
+
+```sh
+.venv/bin/python tools/stt_cases.py --model qwen3-asr-1.7b-q8_0 --download
+```
+
+It fails (exit 1) when the model reads an alarm phrase ("mayday") in a clip that has none, in any of the several ways it
+reads each clip, or misses one that is there. Exit 2: it could not be run whole, which is no pass. `--show` prints the
+texts, for this terminal only.
+
 **Deploys, the station, the replicas:** [`cloud.md`](cloud.md) and [`../deploy/station/README.md`](../deploy/station/README.md).
