@@ -219,7 +219,9 @@ def test_the_cads_alarms_status_hints_possible_incoming_and_transmit_off(tmp_pat
     [h] = c.state()["status_hints"]
     assert h["unit"] == "E64"
     logs.forbid(h["said"])                                       # its phrase: the words, not the marker
-    # possible incoming: dispatch opening a call to us on the feed's talkgroup
+    # possible incoming: dispatch opening a call to us on the feed's talkgroup (with no call of ours open, #1624)
+    with c.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (inc["id"],))
     n = feed_traffic(c, "a-t0", f"Port Chester, incoming additional alarm, {MARK}", now)
     assert n and n["status"] == "open"
     seen = logs.text()

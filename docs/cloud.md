@@ -2204,6 +2204,11 @@ line rings it posts to ntfy.sh; sizeup reads that feed (`sizeup/prealert.py`, `[
 config) and shows each ring as a **pre-alert**: a possible incoming call, often before 60 Control
 pages it.
 
+**The website's title** (#1624, `static/prealert.js` `title()`: the card, the header, the toast with the chime, the Intel
+page's row and the pre-alert's page): "Phone ringing"; once somebody presses the incoming page, "Incoming call: <type>"
+(no type chosen: "Incoming call"), with "Phone ringing + incoming page", who and their words below; withdrawn, the
+ring's words again. The chime sounds once per pre-alert and once more when the first press joins a ring already heard.
+
 **Read only.** The ring topic is the fire crew's real alert channel (its name lives in Settings, not in the repo): sizeup only subscribes
 (every request is a `GET`, checked by `tests/test_prealert.py`) and never publishes to it or to any
 ntfy topic. Don't post to it by hand "to test" either: it pages the crew. Tests use a local fake
@@ -2406,9 +2411,18 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
 - **Measurement:** each source's first-seen time per incident, and its lead over paging. Settings > Station > Health
   shows both. A feed's first-seen time is the adapter's own (`FeedEvent.first_seen`, the station's clock) when it gives
   a believable one (not later than the hand-off, at most 15 min before it), else when the runner got the event.
-- **Pre-alerts never make an incident.** These include a dispatcher on the feed's talkgroups opening a call to us,
-  "incoming additional alarm" or "stand by for a page" naming us, and the phone ring. They show as "Possible incoming"
-  at the top of the 60 Control column.
+- **Pre-alerts never make an incident.** These are the phone ring, the incoming page and "Possible incoming", at the
+  top of the 60 Control column. "Possible incoming" only when it is worth it (#1624): an announced page
+  ("incoming additional alarm", "stand by for a page"), whoever says it, also during a call (on the feed's talkgroups
+  no name of ours is needed, speech-to-text loses it; only one naming another town or another's unit and nothing of ours
+  is left out; each one is a card of its own; on a paging channel it must name us); else, on the
+  feed's talkgroups, 60 Control calling the department or a headquarters of ours (never a unit) to open an exchange,
+  never a release ("all units in service"), and only while no call of ours opened in the last 6 hours is pending or
+  active (notices aren't calls).
+- **Each has a page and stays on the Intel page** (#1624, `sizeup/intel/prerows.py`): possible incoming
+  (`/cad#prealert/radio/<id>`), phone ringing and incoming page (`/cad#prealert/phone/<id>`; a ring and a press joined are
+  one). Their cards open it. Rows of the Intel page's list, filters, counts, paging and Search, read from their own tables
+  (no copy in `intel_events`), signed in as that page is, kept 90 days as the events are; test rings are not listed.
 
 ### Dispatch modes and the per-incident radio log (#311)
 
