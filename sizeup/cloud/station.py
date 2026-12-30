@@ -245,6 +245,7 @@ def _is_num(v) -> bool:
 # the value it last gave stays (said once per field); absent (or null) is what it always was: a hub without it.
 ANSWER = {
     "build": (lambda v: isinstance(v, str), "a string"),
+    "turn": (lambda v: isinstance(v, dict), "an object"),
     "caps": (lambda v: isinstance(v, list) and all(isinstance(c, str) for c in v), "a list of strings"),
     "services": (lambda v: isinstance(v, dict), "an object"),
     "pool": (lambda v: isinstance(v, dict), "an object"),
@@ -486,7 +487,8 @@ class StationLink:
         if not isinstance(r, dict):
             return self._wrong("answer")
         self._good("answer")
-        for field, apply in (("build", self.updates.hub), ("caps", self._set_caps),
+        for field, apply in (("turn", self.updates.turn),     # (#1618; before the build: autoupdate.py read_turn)
+                             ("build", self.updates.hub), ("caps", self._set_caps),
                              ("services", self._set_services),     # (a hub before this sends none: kept as they were)
                              ("pool", self._set_pool),             # (#639 phase 2; older: none)
                              ("station", self.adopt),

@@ -125,6 +125,7 @@ from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
+from sizeup.cloud.turns import Turns
 from sizeup.cloud.secondread import SAID, SecondReading
 from sizeup.cloud import sttworkers as sttworkers_mod
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
@@ -414,6 +415,7 @@ class Hub:
         # each station's own state (#1071 H1): the primary's ("" until the hub knows one), and those only shown
         self._primary = self._new_state(self.stations.primary_id())
         self._primary.epoch, self._primary.seq = self._load_cursor(self._primary.id)
+        self.turns = Turns(app.mdb, self.taken, log=log)     # one station updates at a time (#1618)
         self._others: dict[str, StationState] = {}
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
         self._restore_talkgroups()
@@ -1178,6 +1180,7 @@ class Hub:
                            + ([liveaudio.CAP, liveaudio.CAP_PCM16] if self.relay is not None else []),
                            "pool": self.app.pool_word(sid or (p.id if p is not None else "")),
                            "services": dict(getattr(getattr(self.app, "cad", None), "radio_services", None) or {}),
+                           "turn": self.turns.word(me),       # (#1618; to go on an answer it got: never kept by it)
                            **({"station": sid or p.id} if p is not None and (sid or p.id) else {}),
                            **({"refused": refused, "reason": "; ".join(why)} if refused else {})})
 
