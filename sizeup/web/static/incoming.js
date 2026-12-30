@@ -51,8 +51,10 @@ window.Incoming = (() => {
       li.title = `${x.source}: ${x.text}`;
       if (window.Icon) li.append(Icon("bell"));
       // the link to its page (prealert.js): the notice's own number, after the state's "r"
-      const what = window.PreAlert ? PreAlert.words(li, `radio/${x.id.slice(1)}`, deps.readonly) : el("span", "pa-what");
-      what.append(el("b", "pa-t", "Possible incoming"), el("span", "pa-src", `${x.source} · ${deps.time(x.at)} · ${x.text}`));
+      const said = [el("b", "pa-t", "Possible incoming"), el("span", "pa-src", `${x.source} · ${deps.time(x.at)} · ${x.text}`)];
+      let what;
+      if (window.PreAlert) what = PreAlert.words(li, `radio/${x.id.slice(1)}`, deps.readonly, ...said);
+      else { what = el("span", "pa-what"); what.append(...said); }
       const age = el("span", "pa-age");
       if (window.PreAlert) PreAlert.ticking(age, x.at);          // prealert.js ticks it
       li.append(what, age);

@@ -83,7 +83,8 @@
   .pa-what { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pa-t { color: var(--text); }
   .pa-link { cursor: pointer; }                                     /* the card opens its page */
-  .pa-open { color: inherit; text-decoration: none; }
+  .pa-open { display: block; overflow: hidden; text-overflow: ellipsis; color: inherit; text-decoration: none; }
+  .pa-open:focus-visible { outline-offset: -2px; }                  /* (the words' box cuts what is outside it) */
   .pa-link:hover .pa-t { text-decoration: underline; }
   .pa-src { display: block; color: var(--text-2); font-size: var(--fs-xs); line-height: var(--lh-xs); overflow: hidden; text-overflow: ellipsis; }
   .pa-said { display: block; color: var(--text); white-space: normal; overflow-wrap: anywhere; }   /* what the sender of an incoming page said */

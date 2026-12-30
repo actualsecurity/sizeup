@@ -11,7 +11,7 @@
 //   PreAlert.title(p)                        what a pre-alert is called: the card, the header, the toast with the chime,
 //                                            its row on the Intel page and its page all say this
 //   PreAlert.ticking(node, at)               an age that ticks (incoming.js's too)
-//   PreAlert.words(li, "phone/12", readonly) a card's words as the link to its page (prealert-info.js; incoming.js's too)
+//   PreAlert.words(li, "phone/12", readonly, ...) a card's words as the link to its page (prealert-info.js; incoming.js's too)
 //
 // The ages tick here (each node from ticking(), [data-pa-at]), on the server's clock.
 "use strict";
@@ -53,13 +53,16 @@ window.PreAlert = (() => {
 
   // a card's words: the link to the pre-alert's own page (/cad#prealert/<path>), kept on the Intel page after the card
   // is gone. A click anywhere on the card but its buttons follows it; the wall board's opens the console in its own tab
-  function words(li, path, readonly) {
-    const a = el("a", "pa-what pa-open");
+  // The link is inside the words' box, never the box: the card's own children stay its words, its age and its buttons
+  function words(li, path, readonly, ...nodes) {
+    const box = el("span", "pa-what"), a = el("a", "pa-open");
     a.href = `${readonly ? "/cad" : ""}#prealert/${path}`;
     if (readonly) { a.target = "_blank"; a.rel = "noopener"; }
     li.classList.add("pa-link");
     li.addEventListener("click", (ev) => { if (!ev.target.closest("a, button")) a.click(); });
-    return a;
+    a.append(...nodes);
+    box.append(a);
+    return box;
   }
 
   function column(list, health, pa, deps) {
@@ -99,10 +102,10 @@ window.PreAlert = (() => {
     li.dataset.key = String(p.id);
     li.title = [p.title, p.message, `ntfy ${p.ntfy_id}`].filter(Boolean).join("\n");
     if (window.Icon) li.append(Icon("bell"));
-    const text = words(li, `phone/${p.id}`, deps.readonly);
     const src = !pressed(p) ? p.source : `${how(p)} · ${p.page.by}`;
-    text.append(el("b", "pa-t", title(p)), el("span", "pa-src", `${src} · ${deps.time(p.at)}`));
-    if (pressed(p) && p.page.said) text.append(el("span", "pa-said", p.page.said));    // the sender's own words
+    const said = pressed(p) && p.page.said ? [el("span", "pa-said", p.page.said)] : [];    // the sender's own words
+    const text = words(li, `phone/${p.id}`, deps.readonly, el("b", "pa-t", title(p)),
+                       el("span", "pa-src", `${src} · ${deps.time(p.at)}`), ...said);
     li.append(text, ticking(el("span", "pa-age"), p.at));
     if (deps.readonly) return li;
     // the × as on the other pre-alert cards (icons.js Icon.button: named, its hover says what it does)
