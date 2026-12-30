@@ -155,6 +155,13 @@ APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assi
 LEFT_SCHEMA = "CREATE TABLE IF NOT EXISTS app_left (assignment_id INTEGER PRIMARY KEY)"
 LEFT_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_left_gone AFTER DELETE ON assignments BEGIN "
                 "DELETE FROM app_left WHERE assignment_id = old.id; END")
+
+# On scene taken from a rig's further exchange (talking.py). marked 1: shown unconfirmed
+ONSCENE_SCHEMA = ("CREATE TABLE IF NOT EXISTS auto_onscene (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER NOT "
+                  "NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT NULL DEFAULT "
+                  "'', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
+ONSCENE_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS auto_onscene_gone AFTER DELETE ON assignments BEGIN "
+                   "DELETE FROM auto_onscene WHERE assignment_id = old.id; END")
 # (the operator of the app's own writes ends with one of these: the answer's, and "Not in the rig" undoing a step)
 APP_OPS = ("\u00b7 app answer", "\u00b7 app")
 
@@ -169,6 +176,12 @@ def app_only(a: str = "a") -> str:
     a hub without this code, after a rollback, may have moved the unit since.)"""
     return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS (SELECT 1 FROM app_units WHERE "
             f"assignment_id = {a}.id AND confirmed_at IS NULL))")
+
+
+def scene_unsure(a: str = "a") -> str:
+    """SQL: the assignments row `a` is On scene on the radio's sound alone (talking.py): asked about, not kept, and no
+    first-on-scene time."""
+    return f"(EXISTS (SELECT 1 FROM auto_onscene WHERE assignment_id = {a}.id AND marked = 1))"
 
 
 def assumed(a: str = "a") -> str:
@@ -686,6 +699,8 @@ class Store:
         self.db.execute(FIRMED_SCHEMA)
         self.db.execute(FIRMED_TRIGGER)
         self.db.execute(FULL_INDEX)
+        self.db.execute(ONSCENE_SCHEMA)
+        self.db.execute(ONSCENE_TRIGGER)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
                 self.db.execute(stmt)

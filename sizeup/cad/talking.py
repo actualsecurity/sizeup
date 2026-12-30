@@ -23,6 +23,12 @@ be named later and its text may come later, so sweep() looks at every rig of our
 rows: done once (auto_talking, by assignment), and a restart loses nothing. It also puts the rig's exchanges since the
 page on the call's radio log.
 
+On scene (its own switch) is the second step, over plain values too: judge_onscene(). A rig that is Responding and has a
+further exchange of its own, not before half the drive to the call has passed (Reach: the maps' road estimate, or a live
+fix), goes On scene at the time it spoke, unconfirmed; a live fix at the call with the exchange: confirmed. A fix alone
+sets nothing here (#1642). An unconfirmed On scene is asked about, not kept, by a release of "all other units", and is
+no first-on-scene time in the reports.
+
 The status is unconfirmed until the rig's words or 60 Control's say responding, the county's list does, a person sets
 it or its place does; the mark then goes quietly. Words that say something else and come afterwards take it back first
 (yield_(), before they are read), so they apply to a Dispatched rig whichever arrived first. A person's change stays,
@@ -38,6 +44,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from sizeup import sourcekeys, stt_correct
+from sizeup.cad import eta, mapview
 from sizeup.cad.autorelease import unit_key
 from sizeup.cad.comms import WAITING
 from sizeup.cad.oos import cause as oos_cause
@@ -52,6 +59,12 @@ CALL_S = 30.0               # ... or it called the rig by name this long before 
 AUTO_S = 600.0              # said up to this long after the rig was on the call: Responding by itself
 ASK_S = 1200.0              # ... and this much longer: asked
 PENDING_S = 90.0            # a transcript still to come is waited for this long
+REPEAT_S = 30.0             # on scene: an exchange this soon after responding is the same report again
+TOO_EARLY = 0.5             # ... and one before this much of the expected drive is no arrival (measured, #1643)
+LATEST_S = 1800.0           # ... nor one this long after responding
+AT_M = 150.0                # a live fix this near the call: there
+FAR_M = 250.0               # ... farther than this: not there
+FIX_NEAR_S = 60.0           # ... and it counts only for words said this near its time
 ASSUMED_S = 1200.0          # an assumed rig may be going to any call opened this long before it spoke
 KIND = "responding?"
 REF = "talk:"
@@ -72,9 +85,12 @@ CREATE TABLE IF NOT EXISTS auto_talking (     -- what the rule did for a rig on 
 """
 
 # what a rig's own understood words may say beside responding: then it isn't ours to judge
+_THERE = re.compile(r"(?<![\w'])(?:on[\s-](?:the\s+)?(?:location|scene)|at[\s-](?:the\s+)?(?:location|scene)|arriv\w+)"
+                    r"(?![\w'])", re.I)
+_ASKS = re.compile(r"\?|(?<![\w'])(?:what(?:'s| is)?|where|say again|confirm|advise)(?![\w'])", re.I)
 _OTHER = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel\w*|disregard|hold|holding|stay\w*|"
                     r"remain\w*|stand(?:ing)?[\s-]?by|return\w*|(?:in|out\s+of)[\s-]+service|available|quarters|clear|"
-                    r"on[\s-](?:the\s+)?(?:location|scene)|at[\s-](?:the\s+)?(?:location|scene)|arriv\w+|staging|staged|"
+                    r"staging|staged|"
                     r"command|radio\s+check|test(?:ing)?)(?![\w'])", re.I)
 # said to a rig, or of it, by anybody: it stays, is cancelled or goes back
 _STOP = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain\w*|stand(?:ing)?[\s-]?by|cancel\w*|disregard|"
@@ -155,9 +171,9 @@ def _read(line: Line, code: str, phrases: Phrases) -> tuple[frozenset, list, str
     return named, found + [f for f in cleared if code in f.units], text
 
 
-def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, later: bool = False) -> str:
+def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, later: bool = False, there: bool = False) -> str:
     """The id of a line whose words say the rig isn't simply going, else "". later: lines after its exchange, where only
-    words that say it never went count."""
+    words that say it never went count. there: on location is no such word."""
     stop = _HELD if later else _STOP
     for x in lines:
         if not x.text.strip():
@@ -165,7 +181,9 @@ def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, later: bo
         named, found, text = _read(x, code, phrases)
         own = not x.control and x.rigs == (code,)
         if own and not later and (not named or code in named):
-            if any(f.intent != "enroute" for f in found) or "?" in text or _OTHER.search(text) \
+            fine = ("enroute", "onscene") if there else ("enroute",)
+            if any(f.intent not in fine for f in found) or "?" in text or _OTHER.search(text) \
+                    or (not there and _THERE.search(text)) \
                     or any(QUESTION_START.match(s) for s in SENTENCE.findall(text)):
                 return x.id
         for sentence in SENTENCE.findall(text):
@@ -332,6 +350,108 @@ def _call_for(rig: Rig, calls: Sequence[Call], text: str, at: float) -> tuple[bo
     return len(on) == 1 and on[0].id == rig.call, tuple(sorted(c.id for c in on))
 
 
+# -- on scene ----------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Riding:
+    """A Responding rig of ours on a call."""
+    code: str
+    call: int
+    since: float                      # the call's page, or its last release
+    put_at: float                     # when it was on the call
+    responding_at: float | None       # when it said, or was set, responding; None: not known
+
+
+@dataclass(frozen=True)
+class Reach:
+    """Where the rig should be by now."""
+    expected_s: float | None = None   # expected_s(): counted from responding_at (from the page: with turnout)
+    source: str | None = None         # "fix" | "road" | "line" | None
+    live_m: float | None = None       # a live fix's distance to the call, metres
+    live_at: float | None = None      # ... and its time
+
+
+@dataclass(frozen=True)
+class Further:
+    """An exchange of the rig's own after it went responding: every sign that may tell an arrival apart."""
+    line: str
+    at: float
+    elapsed_s: float                  # since responding (not known: since the page)
+    spoke_s: float                    # how long the rig talked
+    by_rig: bool                      # the rig opened it (else 60 Control called it)
+    first: bool                       # its first exchange since the page
+    answer: str                       # 60 Control's words: "on_scene" | "question" | "other" | "" (none understood)
+    otherwise: bool                   # its words, or the answer, say something else
+    again: bool                       # they say responding: the first report again
+    pending: float | None = None      # a transcript of it still to come: said at
+
+
+@dataclass(frozen=True)
+class Onscene:
+    at: float
+    line: str
+    confirmed: bool                   # 60 Control's words or a live fix say it too
+
+
+def expected_s(start, call, p, turnout: bool = False, road_s: float | None = None) -> float | None:
+    """How long from responding to on scene: the drive from start (its station, or where it set out; [lon, lat]) to the
+    call, by road (road_s) else the straight line; turnout: counted from the page. None: not known."""
+    drive = road_s if road_s is not None else eta.drive_s(start, call, p) if start and call else None
+    if drive is None:
+        return None
+    return drive + (p.turnout_min * 60.0 if turnout else 0.0)
+
+
+def further_exchanges(ride: Riding, lines: Sequence[Line], phrases: Phrases, now: float) -> list[Further]:
+    lines = sorted((x for x in lines if ride.since <= x.at <= now), key=lambda x: (x.at, x.id))
+    base = ride.responding_at if ride.responding_at is not None else ride.since
+    out = []
+    for i, (x, with_it) in enumerate(exchanges(lines, ride.code, phrases)):
+        if x.at <= base + REPEAT_S:
+            continue
+        answers = [_read(y, ride.code, phrases)[2] for y in with_it if y.at >= x.at]
+        answer = ""
+        for text in (t for t in answers if t.strip()):
+            answer = "question" if _ASKS.search(text) else "on_scene" if _THERE.search(text) else "other"
+        waits = [y.at for y in (x, *with_it) if y.pending and now - y.at < PENDING_S]
+        out.append(Further(x.id, x.at, x.at - base, max(0.0, x.end - x.at), all(y.at >= x.at for y in with_it), i == 0,
+                           answer, bool(says_otherwise((x, *with_it), ride.code, phrases, there=True)),
+                           any(f.intent == "enroute" for f in _read(x, ride.code, phrases)[1]), min(waits, default=None)))
+    return out
+
+
+def judge_onscene(ride: Riding, lines: Sequence[Line], phrases: Phrases, now: float, reach: Reach = Reach(),
+                  county_at: float | None = None, late_only: bool = False) -> Onscene | None:
+    """What the radio says of this Responding rig. county_at: the county's "on location" time for the call. late_only
+    (off): a rig whose only exchange came late, responding never known (responding_at None), on a call the county shows
+    on location: that one exchange is taken as the arrival."""
+    base = ride.responding_at if ride.responding_at is not None else ride.since
+    if says_otherwise([x for x in lines if base <= x.at <= now], ride.code, phrases, later=True):
+        return None
+    for f in further_exchanges(ride, lines, phrases, now):
+        if f.pending is not None:
+            return None
+        if f.otherwise or f.again:
+            continue
+        if f.answer == "on_scene":
+            return Onscene(f.at, f.line, True)
+        if reach.live_m is not None and reach.live_at is not None and abs(f.at - reach.live_at) <= FIX_NEAR_S:
+            if reach.live_m <= AT_M:
+                return Onscene(f.at, f.line, True)
+            if reach.live_m > FAR_M:
+                continue
+        if f.answer == "question" or not f.by_rig or f.elapsed_s > LATEST_S:
+            continue
+        only = late_only and ride.responding_at is None and f.first and county_at is not None and county_at <= f.at + 120.0
+        if reach.expected_s is not None:
+            if f.elapsed_s >= TOO_EARLY * reach.expected_s and (not f.first or ride.responding_at is not None or only):
+                return Onscene(f.at, f.line, False)
+        elif not f.first or only:     # no estimate: its only exchange may as well be the responding report
+            return Onscene(f.at, f.line, False)
+    return None
+
+
 # -- on the CAD --------------------------------------------------------------------------------------------------------
 
 
@@ -342,8 +462,8 @@ class Talking:
         with self.store.lock:
             self.store.db.executescript(SCHEMA)
 
-    def on(self) -> bool:
-        if not getattr(self.cad, "talking_on", True) or not self.auto._sure_60():
+    def on(self, switch: str = "talking_on") -> bool:
+        if not getattr(self.cad, switch, True) or not self.auto._sure_60():
             return False
         self.cad.hints._refresh()
         return self.cad.hints.cfg.enabled
@@ -410,7 +530,8 @@ class Talking:
         for a in self.store.q(f"SELECT a.id, a.incident_id, a.unit_id, a.assigned_at, a.dispatched_at, a.enroute_at, "
                               f"a.onscene_at, u.name, u.status, {assumed('a')} AS assumed, (SELECT MAX(x.cleared_at) "
                               "FROM assignments x WHERE x.unit_id = a.unit_id) AS left_at, EXISTS (SELECT 1 FROM "
-                              "auto_talking t WHERE t.assignment_id = a.id) AS done FROM assignments a JOIN units u ON "
+                              "auto_talking t WHERE t.assignment_id = a.id) AS done, EXISTS (SELECT 1 FROM auto_onscene o WHERE "
+                              "o.assignment_id = a.id) AS arrived FROM assignments a JOIN units u ON "
                               "u.id = a.unit_id WHERE a.cleared_at IS NULL AND a.incident_id IN "
                               "(SELECT value FROM json_each(?)) ORDER BY a.id", (json.dumps(list(began)),)):
             if a["name"] not in codes or L.placeholder(a["name"]) or L.response(a["name"]) != "fire":
@@ -440,7 +561,8 @@ class Talking:
         if not heard and rev == self._seen and now < self._due:
             return
         self._seen, self._due = rev, float("inf")
-        if not self.on():
+        going, arriving = self.on(), self.on("talking_onscene_on")
+        if not going and not arriving:
             return
         self.yield_()
         calls = self._calls()
@@ -452,8 +574,10 @@ class Talking:
         lines = [x for x in self._lines(calls, [r for r, _ in rigs]) if x.at >= switched]
         self._due = min((x.at + PENDING_S for x in lines if x.pending and x.at + PENDING_S > now), default=float("inf"))
         self._log([r for r, _ in rigs], lines)
+        if arriving:
+            self._arrive(calls, rigs, lines)
         for rig, a in rigs:
-            if a["done"]:
+            if a["done"] or not going:
                 continue
             got = judge(rig, calls, lines, self.cad.hints.phrases, self.clock())
             if got is None or not self._dispatched(a):
@@ -466,6 +590,76 @@ class Talking:
                 self._ask(got, u, a)
             else:
                 self._set(got, u, a)
+
+    # -- on scene --------------------------------------------------------------------------------------------------
+
+    def _arrive(self, calls: list[Call], rigs: list, lines: list[Line]) -> None:
+        L = self.store.lists
+        for rig, a in rigs:
+            if L.role(a["status"]) != "enroute" or a["status"] == self.auto._code("staging") or a["onscene_at"] is not None \
+                    or a["arrived"]:
+                continue
+            ride = Riding(rig.code, rig.call, rig.since, rig.put_at, a["enroute_at"])
+            found = further_exchanges(ride, lines, self.cad.hints.phrases, self.clock())
+            if not found:
+                continue                                # (nothing to judge: no route or fix is looked at)
+            got = judge_onscene(ride, lines, self.cad.hints.phrases, self.clock(), self._reach(ride, a))
+            if got is None:
+                continue
+            marked = self.auto._marked_at(rig.call, f"unit:{rig.code}")
+            tied = self._tied(got.line)
+            if (marked is not None and marked >= got.at) or (tied and rig.call not in tied):
+                continue
+            self._set_onscene(got, self.store.unit(a["unit_id"]), a)
+
+    def _reach(self, ride: Riding, a: dict) -> Reach:
+        """Where the maps have it, read and not changed: the route's drive time, else from its station; a live fix."""
+        inc = self.store.incident(ride.call)
+        to = [inc["lon"], inc["lat"]] if inc.get("lat") is not None and inc.get("lon") is not None else None
+        base = ride.responding_at if ride.responding_at is not None else ride.since
+        p, routes = self.cad.eta, self.cad.routes
+        road, source = None, None
+        got = routes.drive_of(ride.code, ride.call) if routes is not None else None
+        if got is not None:
+            secs, by, t0 = got
+            road, source = (secs if t0 is None else max(0.0, t0 + secs - base)), by
+        start = None
+        if road is None and to:
+            station = self.store.unit(a["unit_id"])["station"]
+            start = next((f["ll"] for f in self.cad.firehouses if station and f["name"] == station), None)
+            if start and routes is not None:
+                r = routes.to_one({ride.code: start}, to, inc, quarters={ride.code: station}).get(ride.code)
+                road = r[0] if r else None
+            source = ("road" if road is not None else "line") if start else None
+        secs = expected_s(start, to, p, turnout=ride.responding_at is None, road_s=road)
+        pos = mapview.fresh_position((self.cad.positions() or {}).get(ride.code), self.clock()) if to else None
+        if pos is None:
+            return Reach(secs, source)
+        return Reach(secs, "fix", eta.haversine_km([pos["lon"], pos["lat"]], to) * 1000.0, pos["at"])
+
+    def _set_onscene(self, got: Onscene, u: dict, a: dict) -> None:
+        L, iid = self.store.lists, a["incident_id"]
+        code = self.auto._code("onscene")
+        if not code:
+            return
+        said = "talked with 60 Control again"
+        was = self.store.unit(u["id"])
+        try:
+            self.store.set_unit_status(u["id"], code, OP, why=f"Status from radio (heard {_hms(got.at)}, {said})",
+                                       by="radio", cause=oos_cause("radio", f"radio {said}", "onscene", got.line, iid))
+        except OosLocked:
+            return
+        with self.store.tx() as db:
+            db.execute("UPDATE assignments SET onscene_at = ? WHERE id = ?", (got.at, a["id"]))
+            self.store.dispatch_not_after_status(db, a["id"])
+        sid = self.auto._step(iid, "status", "radio", f"{u['name']} {L.status_phrase(code, u['name'], u['board'])}: "
+                              f"{said}", got.at, unit=u, prev=was["status"], status=code, col="onscene_at",
+                              ref=got.line, event_kind="status")
+        with self.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO auto_onscene (assignment_id, incident_id, unit_id, step_id, traffic_id, "
+                       "prev, prev_at, marked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (a["id"], iid, u["id"], sid, got.line,
+                       was["status"], was["status_at"], int(not got.confirmed)))
+        self.cad.radiolog.units_soon(iid)
 
     def _tied(self, tid: str) -> set[int]:
         """The open calls the radio log has it on for a reason of its own."""
@@ -534,9 +728,9 @@ class Talking:
 
     # -- afterwards ------------------------------------------------------------------------------------------------
 
-    def _live(self) -> list[dict]:
+    def _live(self, table: str = "auto_talking") -> list[dict]:
         """The statuses still shown unconfirmed."""
-        return self.store.q("SELECT t.*, s.status, s.made_at, s.unit FROM auto_talking t JOIN auto_steps s ON s.id = "
+        return self.store.q(f"SELECT t.*, s.status, s.made_at, s.unit, s.at FROM {table} t JOIN auto_steps s ON s.id = "
                             "t.step_id JOIN units u ON u.id = t.unit_id JOIN assignments a ON a.id = t.assignment_id "
                             "WHERE t.marked = 1 AND s.undone_at IS NULL AND u.status = s.status AND a.cleared_at IS NULL")
 
@@ -546,9 +740,42 @@ class Talking:
             db.execute("UPDATE auto_talking SET marked = 0 WHERE incident_id = ? AND unit_id = ? AND marked = 1",
                        (iid, uid))
 
+    def confirm_onscene(self, iid: int, uid: int) -> None:
+        with self.store.tx() as db:
+            db.execute("UPDATE auto_onscene SET marked = 0 WHERE incident_id = ? AND unit_id = ? AND marked = 1",
+                       (iid, uid))
+
+    def _yield_onscene(self) -> None:
+        live = self._live("auto_onscene")
+        if not live or not self.on("talking_onscene_on"):
+            return
+        calls = self._calls()
+        rigs = {a["id"]: (rig, a) for rig, a in self._rigs(calls)}
+        lines = self._lines(calls, [rig for rig, _ in rigs.values()]) if rigs else []
+        P = self.cad.hints.phrases
+        for m in live:
+            if m["assignment_id"] not in rigs:
+                continue
+            rig, a = rigs[m["assignment_id"]]
+            mine = [x for x in lines if x.at >= rig.since]
+            marked = self.auto._marked_at(m["incident_id"], f"unit:{m['unit']}")
+            pair = [(x, w) for x, w in exchanges(mine, rig.code, P) if x.id == m["traffic_id"]]
+            if marked is not None and marked > m["made_at"]:
+                self.confirm_onscene(m["incident_id"], m["unit_id"])
+            elif not pair or says_otherwise((pair[0][0], *pair[0][1]), rig.code, P, there=True) \
+                    or says_otherwise([x for x in mine if m["at"] < x.at <= m["at"] + AUTO_S], rig.code, P, later=True):
+                self._take_back(m, "auto_onscene", "onscene_at", "responding")
+            elif self.auto.county_or_words({m["incident_id"]}, rig.code, m["unit_id"], "onscene") \
+                    or any(_THERE.search(y.text) for y in (pair[0][0], *pair[0][1])):
+                self.confirm_onscene(m["incident_id"], m["unit_id"])
+            elif (r := self._reach(Riding(rig.code, rig.call, rig.since, rig.put_at, a["enroute_at"]), a)).live_m \
+                    is not None and r.live_m <= AT_M:
+                self.confirm_onscene(m["incident_id"], m["unit_id"])
+
     def yield_(self) -> None:
         """Before words are read, and on each sweep: a live mark confirmed, or taken back when the radio no longer
         reads that way (words that say something else, another rig's radio after all)."""
+        self._yield_onscene()
         live = self._live()
         if not live or not self.on():
             return
@@ -584,26 +811,27 @@ class Talking:
         return bool(says_otherwise([y for y in lines if y.at <= cut], code, P)
                     or says_otherwise([y for y in lines if cut < y.at <= pair[0].at + AUTO_S], code, P, later=True))
 
-    def _take_back(self, m: dict) -> None:
+    def _take_back(self, m: dict, table: str = "auto_talking", col: str = "enroute_at", back: str = "dispatched") -> None:
         """The rig as it was before, the time it was Dispatched since too, so that the words are judged as if this had
         never been."""
         iid, now = m["incident_id"], self.clock()
         u = self.store.unit(m["unit_id"])
         with self.store.tx() as db:
             db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (m["prev"], m["prev_at"], u["id"]))
-            db.execute("UPDATE assignments SET enroute_at = NULL WHERE id = ?", (m["assignment_id"],))
+            db.execute(f"UPDATE assignments SET {col} = NULL WHERE id = ?", (m["assignment_id"],))
             self.store._history(db, u["id"], u["status"], m["prev"], iid, OP, now, "the radio says otherwise")
             db.execute("UPDATE auto_steps SET undone_at = ?, undone_by = ? WHERE id = ?", (now, OP, m["step_id"]))
-            self.store._event(db, iid, "status", f"{u['name']} back to dispatched: the radio says otherwise", OP,
+            self.store._event(db, iid, "status", f"{u['name']} back to {back}: the radio says otherwise", OP,
                               u["id"], now)
-            db.execute("DELETE FROM auto_talking WHERE assignment_id = ?", (m["assignment_id"],))
-        self.store.restore_placeholders(iid, u["id"], OP)
+            db.execute(f"DELETE FROM {table} WHERE assignment_id = ?", (m["assignment_id"],))
+        if col == "enroute_at":
+            self.store.restore_placeholders(iid, u["id"], OP)
 
     # -- shown and answered ----------------------------------------------------------------------------------------
 
     def decorate(self, incs: list[dict]) -> None:
         """inc["auto"]["responding_asks"] = [{id, unit, text}]; an assignment shown unconfirmed: "unconfirmed"."""
-        marked = {m["assignment_id"] for m in self._live()}
+        marked = {m["assignment_id"] for t in ("auto_talking", "auto_onscene") for m in self._live(t)}
         asks = self.store.q("SELECT s.id, s.incident_id, s.unit, s.unit_id, s.text FROM auto_steps s JOIN assignments a "
                             "ON a.unit_id = s.unit_id AND a.cleared_at IS NULL JOIN units u ON u.id = s.unit_id WHERE "
                             "s.kind = ? AND s.undone_at IS NULL", (KIND,))

@@ -2232,6 +2232,7 @@ function sDispatch(panel) {
     d.weather_speak ? sWeatherSpeak(d.weather_speak) : null,
     d.full_department ? sFullDept(d.full_department) : null,
     d.radio_responding ? sRadioResponding(d.radio_responding) : null,
+    d.radio_onscene ? sRadioOnscene(d.radio_onscene) : null,
     S.data.reminders ? sReminders(S.data.reminders) : null);
   sPreview();
 }
@@ -2316,6 +2317,18 @@ function sRadioResponding(f) {
     sHelp("A dispatched rig whose own radio talks with 60 Control within 10 minutes of being on the call goes Responding, "
       + "unconfirmed until its words, the county, a person or its location say the same. Later, or with two calls it "
       + "could be, it is asked. Words that say something else always win.")), lab);
+}
+
+// Whether a Responding rig that talks with 60 Control again goes On scene (sizeup/cad/talking.py). On by default.
+function sRadioOnscene(f) {
+  const [lab, cb] = sCheck("On scene when a responding rig talks with 60 Control again", f.value,
+    "60 Control mode: also when its words weren't understood");
+  cb.addEventListener("change", () => sPost("dispatch", { action: "set", key: "radio_onscene", value: cb.checked },
+    `On scene by radio ${cb.checked ? "on" : "off"}`));
+  return sCard(sCardHead("On scene by radio", f.value ? "on" : "off",
+    sHelp("A responding rig whose own radio talks with 60 Control again, once half its drive to the call has passed, goes "
+      + "On scene, unconfirmed until its words, the county, a person or its location say the same. A release of all other "
+      + "units asks about it.")), lab);
 }
 
 // A National Weather Service warning said once by the dispatch voice (weather.js, #132): played where a console is

@@ -1714,12 +1714,17 @@ class AutoDispatch:
             or any(m["unit_id"] == uid and m["incident_id"] in cards for m in self.talking._live())
 
     def county_or_words_responding(self, cards: set[int], name: str, uid: int) -> bool:
+        return self.county_or_words(cards, name, uid, "enroute")
+
+    def county_or_words(self, cards: set[int], name: str, uid: int, intent: str) -> bool:
+        """The rig's own understood words, or the county's time for it: responding (enroute) or on location."""
+        said = "responding" if intent == "enroute" else "on_location"
         for card in cards:
             a = self._on_here(card, uid)
             if a is not None and self.store.one(
-                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = 'enroute' AND who IN "
+                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = ? AND who IN "
                     "('talker', 'named') AND outcome != 'dismissed' AND heard_at >= ? AND "
-                    "(incident_id IS NULL OR incident_id = ?)", (uid, a["assigned_at"], card)):
+                    "(incident_id IS NULL OR incident_id = ?)", (uid, intent, a["assigned_at"], card)):
                 return True
             for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),
                       *self.store.q("SELECT seen FROM auto_runs WHERE incident_id = ?", (card,))]:
@@ -1727,7 +1732,7 @@ class AutoDispatch:
                 units = [_key(n) for n in seen.get("units") or []]
                 times = {_key(n): v for n, v in (seen.get("unit_times") or {}).items()}
                 mine = times.get(_key(name)) or (seen.get("times") if units == [_key(name)] and not times else None)
-                if (mine or {}).get("responding") is not None:
+                if (mine or {}).get(said) is not None:
                     return True
         return False
 
