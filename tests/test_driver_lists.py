@@ -69,13 +69,15 @@ def test_the_flag_is_known_off_and_needs_the_rig_choice():
     assert rbac.SECTION_TIER["driver_lists"] == "app"
 
 
-def test_a_list_offers_only_those_and_no_list_none(on):
+def test_a_list_offers_only_those_and_no_list_all(on):
     iid = on.hub.call()
-    assert names(on, iid) == [] and choice(on, iid)["from_list"] is True and choice(on, iid)["places"]
+    everything = names(on, iid)
+    assert {"E91", "L92", "U93", "M94"} <= set(everything) and "from_list" not in choice(on, iid)
     give(on, "val", "U93", "M94", "E91")                                     # several, of any kind
     assert names(on, iid) == ["E91", "M94", "U93"] and choice(on, iid)["from_list"] is True
+    assert choice(on, iid)["places"]
     give(on, "val", "U93", "M94", "E91", action="remove")
-    assert names(on, iid) == []
+    assert names(on, iid) == everything and "from_list" not in choice(on, iid)
 
 
 def test_a_list_is_enough_to_be_asked(on):
@@ -95,19 +97,17 @@ def test_only_our_own_rigs_can_be_listed(on, unit):
     assert stored(on, "val") == ""
 
 
-def test_a_tie_puts_nothing_on_the_list(on):
+def test_a_tied_person_is_offered_the_list_and_their_unit(on):
     iid = on.hub.call()
     with on.cad.store.tx() as db:
         db.execute("UPDATE operators SET rig_unit = 'L92' WHERE id = ?", (on.hub.id["val"],))
     give(on, "val", "E91")
-    assert names(on, iid) == ["E91"]
+    assert names(on, iid) == ["E91", "L92"]
 
 
 def test_a_rig_not_on_the_list_is_left_out_and_the_answer_stands(on):
     iid = on.hub.call()
-    give(on, "val", "L92")
     before = pick(on, iid, "L92")
-    give(on, "val", "L92", action="remove")
     give(on, "val", "E91")
     assert before["rig"]["name"] == "L92" and choice(on, iid)["from_list"]
     assert [x["rig"]["name"] for x in listed(on, iid)["items"]] == ["L92"]    # picked before: it stands
@@ -257,6 +257,17 @@ def test_no_kinds_are_set_until_an_admin_sets_them(on):
     assert [q["kinds"] for q in on.cad.settings.profile_lists()["quals"]] == [[], [], []]
 
 
+@pytest.mark.parametrize("rank,quals", [("", "ecc"), ("lieutenant", "ecc"), ("lieutenant", ""), ("", "lcc")])
+def test_without_a_list_everybody_asked_is_offered_what_they_were_whatever_the_kinds(on, rank, quals):
+    iid = on.hub.call()
+    everything = names(on, iid)
+    set_kinds(on, "ecc", "engine")
+    set_kinds(on, "lcc", "ladder", "tower")
+    profile(on, "val", rank=rank, quals=quals)
+    assert names(on, iid) == everything and "from_list" not in choice(on, iid)
+    assert pick(on, iid, "L92")["rig"]["name"] == "L92"                        # outside their kinds: kept
+
+
 def test_a_list_counts_and_the_qualifications_then_dont(on):
     iid = on.hub.call()
     profile(on, "val", quals="ecc")
@@ -299,9 +310,7 @@ def test_an_edit_without_kinds_leaves_them_and_an_empty_list_clears_them(on):
 
 def test_a_pick_sent_again_keeps_the_rig_their_list_no_longer_has(on):
     iid = on.hub.call()
-    give(on, "val", "L92")
     assert pick(on, iid, "L92")["rig"]["name"] == "L92"
-    give(on, "val", "L92", action="remove")
     give(on, "val", "E91")
     assert pick(on, iid, "L92", seq=2)["rig"]["name"] == "L92"                # an ETA changed, say
     assert "rig" not in pick(on, iid, "U93", seq=3)                           # another one not listed
@@ -364,40 +373,25 @@ def test_off_their_list_it_is_not_taken_and_their_companys_come_first(on):
     assert got.get("my_unit") is None
 
 
-# -- only the list says who drives what (#1678) -------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("rank,quals", [("lieutenant", ""), ("", "ecc"), ("lieutenant", "ecc,lcc,rcc")])
-def test_no_rank_or_qualification_offers_a_rig_without_a_list(on, rank, quals):
-    iid = on.hub.call()
-    profile(on, "val", rank=rank, quals=quals)
-    got = choice(on, iid)
-    assert got["rigs"] == [] and got["from_list"] is True and got["places"]
-    assert "rig" not in pick(on, iid, "L92")
-
-
-def test_a_list_needs_no_qualification(on):
-    iid = on.hub.call()
-    give(on, "jordan", "E91")
-    assert names(on, iid, JORDAN) == ["E91"] and pick(on, iid, "E91", who=JORDAN)["rig"]["name"] == "E91"
+# -- crew: not the rig's driver as far as is known (#1678) --------------------------------------------------------------
 
 
 def crew(api, iid):
     return {x["person"]["name"]: x.get("crew", False) for x in listed(api, iid)["items"]}
 
 
-def test_whoever_picks_a_rig_somebody_already_has_is_crew(on):
+def test_crew_is_whoever_does_not_drive_it_and_the_second_driver(on):
     iid = on.hub.call()
     give(on, "val", "E91", "L92")
     give(on, "jordan", "E91")
     assert "crew" not in pick(on, iid, "E91")
     on.hub.clock.t += 30
-    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True
+    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True             # a second driver
     assert crew(on, iid) == {"Val": False, "Jordan": True}
     on.hub.clock.t += 30
     pick(on, iid, "E91", seq=2)                            # sent again (a new ETA): still the first
     assert crew(on, iid) == {"Val": False, "Jordan": True}
-    pick(on, iid, "L92", seq=3)                            # another rig: the next in order is no longer crew
+    assert "crew" not in pick(on, iid, "L92", seq=3)       # another rig: the next driver is no longer crew
     assert crew(on, iid) == {"Val": False, "Jordan": False}
     on.hub.clock.t += 30
     assert pick(on, iid, "E91", seq=4)["crew"] is True     # and the other way round now
@@ -405,3 +399,22 @@ def test_whoever_picks_a_rig_somebody_already_has_is_crew(on):
     status, got, _ = on.call("PUT", f"/api/v1/me/incidents/{iid}/response", JORDAN,
                              answer(5, status="not_coming", to=None))
     assert status == 200 and crew(on, iid) == {"Val": False, "Jordan": False}
+
+
+def test_somebody_without_the_rig_on_their_list_is_crew_also_when_first(on):
+    iid = on.hub.call()
+    profile(on, "jordan", rank="lieutenant")               # offered every rig, drives none
+    give(on, "val", "E91")
+    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True
+    on.hub.clock.t += 30
+    assert "crew" not in pick(on, iid, "E91")              # its driver, though second
+    assert crew(on, iid) == {"Val": False, "Jordan": True}
+
+
+def test_without_driver_lists_the_second_is_crew(on):
+    on.cad.driver_lists = False
+    profile(on, "jordan", rank="lieutenant")
+    iid = on.hub.call()
+    assert "crew" not in pick(on, iid, "E91")
+    on.hub.clock.t += 30
+    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True

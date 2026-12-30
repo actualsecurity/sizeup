@@ -36,7 +36,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     units    [{name, car, house, left, oos}]: the department's apparatus and tied chiefs' cars. house: its own
              firehouse's id or None. left: it is out, or returning. oos: out of service (an unmanned one is not: the
              people on duty for it are who would man it).
-    people   id -> {counts: the unit shown with them | None, drives: the rigs they drive (driverlists.rights(), and a
+    people   id -> {counts: the unit shown with them | None, drives: the rigs they drive (driverlists.drives(), and a
              chief's own car), home: their company's home firehouse id | None, tie: the unit their phone is tied to | None,
              not_in: units they have said they aren't in, since their last answer or duty change}
     duty     id -> the firehouse they are on duty at (None: none), on duty only
@@ -471,7 +471,7 @@ class Manning:
             counts = counted.get(row["id"])          # the unit shown with them: it never makes them its driver
             tie = row["rig_unit"] or None
             # who drives what is one rule (#1678): the driver list, and nothing else; a chief's own car is apart
-            drives = set(driverlists.rights(set(driverlists.codes(row.get("rigs")))).drives) if lists_on else set()
+            drives = set(driverlists.drives(driverlists.codes(row.get("rigs")))) if lists_on else set()
             drives |= {c for c in (tie, counts) if c in cars}
             people[str(row["id"])] = {"counts": counts, "drives": drives, "home": homes.get(row.get("company")),
                                       "tie": tie}

@@ -27,9 +27,10 @@ properties:
   crew:
     type: boolean
     description: >
-      True: as far as is known, this person is not the rig's driver. Today that is: somebody else had the same `rig` on
-      this call before them and still does. It follows the answers as they change (the first one stops coming or takes
-      another rig: the next is no longer crew). Left out: nothing is said. It changes nothing about the rig's place.
+      True: as far as is known, this answer is not the `rig`'s driver. With `driver_lists`: the rig isn't on the
+      person's driver list (also when they are the only one with it), or another of its drivers had it on this call
+      before them. Without it: somebody else had it first. It follows the answers as they change. Left out: nothing is
+      said (read as the driver, or not known). It changes nothing about the rig's place.
   by_hub:
     type: boolean
     description: >
