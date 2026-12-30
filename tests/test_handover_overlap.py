@@ -152,12 +152,14 @@ def test_a_bad_image_whose_app_keeps_dying_never_gets_the_leader_stopped(world, 
 # -- never zero connectors ------------------------------------------------------------------------------------------
 
 def test_the_old_connector_stays_up_until_the_new_leader_serves_never_none_between(world, tmp_path):
-    a = Task(world, "A", tmp_path).start()
+    # nothing here may depend on the runner's speed: no lease runs out (FAST's is 0.6 s, and a stalled renew fenced A
+    # before its SIGTERM: exit 3), and no SIGKILL deadline or app wait is near
+    a = Task(world, "A", tmp_path, lease=ENDLESS_LEASE, STOP_TIMEOUT_S=600.0).start()
     until(lambda: a.sup.role == "active")
     world.build_delay["B"] = 1.0                                         # B's app answers "updating" a while first
-    b = Task(world, "B", tmp_path, APP_READY_S=5.0).start()
+    b = Task(world, "B", tmp_path, lease=ENDLESS_LEASE, APP_READY_S=60.0, INIT_S=60.0).start()
     until(lambda: b.sup.role == "standby" and b.sup.warm())
-    a.sup.t["OVERLAP_S"] = handoff.OVERLAP_S      # the real cap (bounded by FAST's STOP_TIMEOUT_S: ECS's SIGKILL)
+    a.sup.t["OVERLAP_S"] = handoff.OVERLAP_S      # the real cap
     with Connectors(a, b) as seen:
         a.sup.on_term()
         until(lambda: b.sup.role == "active", what="B active")
