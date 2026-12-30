@@ -13,8 +13,8 @@ from tests.test_responders import Hub
 @pytest.fixture
 def hub(tmp_path):
     hub = Auto(tmp_path)
-    hub.gone = set()
-    hub.r.live = lambda device, said: device not in hub.gone
+    hub.gone, hub.away = set(), set()          # signed out; SNS has it as gone, for now
+    hub.r.live = lambda device, said: False if device in hub.gone else None if device in hub.away else True
     return hub
 
 
@@ -120,11 +120,16 @@ def test_only_a_registration_sns_has_dropped_counts_as_gone(tmp_path):
     assert svc.gone() == {"a": 60.0}
     Store.rows[1].update(disabled=50.0)
     assert svc.gone() == {}                                        # most of them at once: a fault of ours
+    Store.rows += [{"device_id": d, "disabled": None, "refused": None} for d in "defg"]
+    assert svc.gone() == {}                                        # two within minutes, of seven: a fault too
+    Store.rows[1].update(disabled=5000.0)
+    assert svc.gone() == {"a": 60.0, "b": 5000.0}                  # apart: each its own
 
 
 @pytest.mark.parametrize("signed_in,gone_at,said,counts", [
     (True, None, 100.0, True), (False, None, 100.0, False),        # not signed in: whatever a hook did
-    (True, 200.0, 100.0, False), (True, 200.0, 300.0, True)])      # the app spoke since SNS refused it
+    (True, 200.0, 100.0, None), (True, 200.0, 300.0, True),        # gone for now; the app spoke since SNS refused it
+    (True, -7 * 86400.0, -8 * 86400.0, False)])                    # gone for days: gone for good
 def test_what_a_phone_said_counts_while_signed_in_and_there(monkeypatch, signed_in, gone_at, said, counts):
     from sizeup.api.v1 import wire
 
@@ -137,4 +142,44 @@ def test_what_a_phone_said_counts_while_signed_in_and_there(monkeypatch, signed_
             return signed_in
 
     monkeypatch.setattr(wire.push_service, "installed", lambda: Push())
+    monkeypatch.setattr(wire, "epoch", lambda: 1000.0)
     assert wire._live(Auth())("p1", said) is counts
+
+
+def test_a_phone_gone_for_now_counts_nowhere_and_nothing_is_thrown_away(hub):
+    arrived(hub)
+    hub.away.add("p1")
+    hub.wait(10)
+    assert not hub.mine()["on"] and listed(hub) == [] and hub.r.counted_duty() == ({}, [])
+    hub.wait(H)
+    hub.away.clear()                                          # it registered again at its next launch
+    hub.wait(10)
+    assert hub.mine()["on"] and listed(hub) == ["Val"]
+
+
+@pytest.mark.parametrize("silent", [7 * H, H])
+def test_off_duty_by_another_takes_a_long_silent_phone_out_of_the_area_too(hub, silent):
+    start = arrived(hub)
+    hub.wait(silent)
+    hub.r.end_duty(hub.id["val"], "Jordan")
+    assert not hub.mine()["on"]
+    assert listed(hub) == ([] if silent > 6 * H else ["Val"])
+    hub.wait(10)
+    assert listed(hub) == ([] if silent > 6 * H else ["Val"])
+    confirm(hub, start)
+    assert listed(hub) == ["Val"] and not hub.mine()["on"]
+
+
+def test_off_duty_by_another_works_before_the_first_look_after_a_restart(hub):
+    arrived(hub)
+    hub.r._cache = None
+    hub.r.end_duty(hub.id["val"], "Jordan")
+    hub.wait(10)
+    assert not hub.mine()["on"]
+
+
+def test_off_duty_by_another_says_so_when_it_cannot_look(hub):
+    arrived(hub)
+    hub.r._cache, hub.blob.fail = None, True
+    with pytest.raises(R.Unavailable):
+        hub.r.end_duty(hub.id["val"], "Jordan")

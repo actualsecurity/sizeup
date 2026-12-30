@@ -312,12 +312,14 @@ class PushService:
 
     def gone(self) -> dict[str, float]:
         """device -> when SNS last refused a registration it has disabled: APNs' word that the app is not there any more.
-        Nothing while most phones are refused at once: that is a fault of ours, not phones gone. A send that failed or was
-        slow disables nothing, nor does a phone that does not allow notifications. Cleared by the app registering again or
+        Not those refused within REFUSED_S of another, nor any while most phones are: that is a fault of ours (the key,
+        one environment), not phones gone. A send that failed or was slow disables nothing, nor does a phone that does not allow notifications. Cleared by the app registering again or
         a later send being taken."""
         rows = self.store.q("SELECT device_id, disabled, refused FROM push_phones")
         dead = {r["device_id"]: r["refused"] or r["disabled"] for r in rows if r["disabled"] is not None}
-        return dead if len(dead) * 2 <= len(rows) else {}
+        if len(dead) * 2 > len(rows):
+            return {}
+        return {d: t for d, t in dead.items() if not any(o != d and abs(u - t) < REFUSED_S for o, u in dead.items())}
 
     def working(self, device_id: str) -> bool:
         """Does this device have a registration that works? Push is on; SNS has not disabled or refused it since the app

@@ -3097,15 +3097,17 @@ back".)
 - **The sign-in ends** (revoked, signed out, idle 30 days, or its 180 days): asked wherever a value is read, so it does
   not depend on a hook having run. What the phone said counts on no list and for no rig.
 - **The app is gone:** SNS disables a phone's alert registration when APNs says the app is not there, which the hub
-  learns at its next push to it. From then what it said before counts no longer (within 30 s). A failed or slow send,
-  and a phone that does not allow notifications, end nothing; nor is anybody dropped while most phones are refused at
-  once (a fault of the hub's own).
+  learns at its next push to it. While it is so, what the phone said counts nowhere (within 30 s) and is kept: a new
+  registration at the app's next launch brings it back. After 6 days it is thrown away. A failed or slow send, and a
+  phone that does not allow notifications, change nothing. Phones refused within 10 minutes of each other, or most of
+  them, are a fault of the hub's own and nobody is gone.
 - **"Off duty" by hand:** at once, and off until they have left and come back.
 - **Taken off by a dispatcher or an admin** (the console, `POST /api/cad/duty/off` `{"person": id}`, leader only): the
   same as their own "Off duty", kept with who did it. The phone's own count is not touched, so a tap it made before and
   has yet to send does not undo it. Answers what `GET /api/cad/responders` answers
   that person (`duty`, `calls`, and `area` and `manning` where the hub has them). In the duty rows `person` comes only
-  together with `can_end: true`, for somebody who may; nobody else is told an id. Not on duty any more: no error.
+  together with `can_end: true`, for somebody who may; nobody else is told an id. Not on duty any more: no error. Where the phone has been silent for
+  more than 6 hours, its "in the area" goes too, until it speaks again; one heard lately stays in the area.
 - **Automatic duty or the area switched off and on again** (or the hub without its bucket for a while): what a phone
   said before does not come back; it has to say it again.
 
