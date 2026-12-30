@@ -922,7 +922,7 @@ class AutoDispatch:
             self.log(f"CAD: group release: {type(e).__name__}")
         try:
             with self._lock:
-                self.talking.sweep()
+                self.talking.sweep(heard=True)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: radio responding: {type(e).__name__}")
 

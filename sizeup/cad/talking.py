@@ -44,7 +44,7 @@ from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.radiolog import PLACE_STOP, WORD, _ordered, _seq, _tokens, address_hit, place_hit
 from sizeup.cad.sources import ABBR, INTERSECTION, NOISE, PAGING, SUFFIXES, _street, match_address, street_part
 from sizeup.cad.statushints import QUESTION_START, SENTENCE, Phrases, _hms
-from sizeup.cad.store import PERSON, CadError, OosLocked
+from sizeup.cad.store import PERSON, CadError, OosLocked, assumed
 from sizeup.geo.houserange import same_number
 
 ANSWER_S = 20.0             # 60 Control's answer starts within this of the end of the rig's words
@@ -332,6 +332,7 @@ def _call_for(rig: Rig, calls: Sequence[Call], text: str, at: float) -> tuple[bo
 class Talking:
     def __init__(self, auto):
         self.auto, self.cad, self.store, self.clock = auto, auto.cad, auto.store, auto.clock
+        self._seen, self._due = None, 0.0               # nothing written and no transcript awaited: nothing to look at
         with self.store.lock:
             self.store.db.executescript(SCHEMA)
 
@@ -344,25 +345,28 @@ class Talking:
     # -- what is stored, as plain values ---------------------------------------------------------------------------
 
     def _calls(self) -> list[Call]:
+        """The open calls automation works. A few reads however many there are (this runs on the sweep)."""
+        L, ours = self.store.lists, self.auto._ours()
+        rows = self.store.q("SELECT i.id, i.created_at, i.type, i.emergency, i.address, i.address_raw, i.place, "
+                            "i.place_address, i.cross_street, a.paged_at, (SELECT MIN(x.dispatched_at) FROM assignments x "
+                            "WHERE x.incident_id = i.id) AS first FROM incidents i JOIN auto_incidents a ON "
+                            "a.incident_id = i.id WHERE i.status IN ('pending', 'active') AND a.tracked_at IS NOT NULL "
+                            "ORDER BY i.id")
+        listed: dict[int, set] = {}
+        for s in self.store.q("SELECT incident_id, data FROM source_reports WHERE source != ? AND merged_into = '' AND "
+                              "incident_id IN (SELECT value FROM json_each(?))",
+                              (PAGING, json.dumps([r["id"] for r in rows]))):
+            listed.setdefault(s["incident_id"], set()).update(
+                ours[k]["name"] for n in json.loads(s["data"] or "{}").get("units") or [] if (k := unit_key(n)) in ours)
         out = []
-        for r in self.store.q("SELECT i.id, i.created_at, i.address, i.address_raw, i.place, i.place_address, "
-                              "i.cross_street, a.paged_at FROM incidents i JOIN auto_incidents a ON a.incident_id = i.id "
-                              "WHERE i.status IN ('pending', 'active') AND a.tracked_at IS NOT NULL ORDER BY i.id"):
-            iid = r["id"]
-            if self.auto._notif_held(iid):
+        for r in rows:
+            if not r["emergency"] and L.is_notification(r["type"]):    # (as automode._notif_held)
                 continue
             began = r["paged_at"]
             if began is None:
-                first = self.store.one("SELECT MIN(dispatched_at) AS t FROM assignments WHERE incident_id = ?", (iid,))["t"]
-                began = min(t for t in (first, r["created_at"]) if t is not None)
-            listed = set()
-            ours = self.auto._ours()
-            for s in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND "
-                                  "merged_into = ''", (iid, PAGING)):
-                listed |= {ours[k]["name"] for n in json.loads(s["data"] or "{}").get("units") or []
-                           if (k := unit_key(n)) in ours}
-            out.append(Call(iid, began, match_address(r), r["place"] or "", r["place_address"] or "",
-                            r["cross_street"] or "", frozenset(listed)))
+                began = min(t for t in (r["first"], r["created_at"]) if t is not None)
+            out.append(Call(r["id"], began, match_address(r), r["place"] or "", r["place_address"] or "",
+                            r["cross_street"] or "", frozenset(listed.get(r["id"], ()))))
         return out
 
     def _channels(self, calls: list[Call]) -> tuple[set, set]:
@@ -391,59 +395,67 @@ class Talking:
                             rigs, control, text, not text and (r["status"] or "") in WAITING))
         return out
 
-    def _rigs(self, calls: list[Call]) -> list[tuple[Rig, dict, dict]]:
-        """(Rig, unit, assignment) of every rig of ours on those calls, whatever its status."""
-        L, out = self.store.lists, []
-        codes = self.cad.hints.phrases.codes
+    def _rigs(self, calls: list[Call]) -> list[tuple[Rig, dict]]:
+        """(Rig, row) of every rig of ours on those calls, whatever its status. row: the open assignment, with "name",
+        "status" and "done" (the rule has had it)."""
+        L, codes = self.store.lists, self.cad.hints.phrases.codes
         began = {c.id: c.at for c in calls}
-        for c in calls:
-            for a in self.store.q("SELECT * FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (c.id,)):
-                u = self.store.unit(a["unit_id"])
-                if u["response"] != "fire" or u["name"] not in codes or L.placeholder(u["name"]):
-                    continue
-                left = self.store.one("SELECT MAX(cleared_at) AS t FROM assignments WHERE unit_id = ?", (u["id"],))["t"]
-                out.append((Rig(u["name"], c.id, max(began[c.id], left or 0.0),
-                                max(a["assigned_at"] or 0.0, a["dispatched_at"] or 0.0),
-                                self.store.is_assumed(c.id, u["id"])), u, a))
+        out = []
+        for a in self.store.q(f"SELECT a.id, a.incident_id, a.unit_id, a.assigned_at, a.dispatched_at, a.enroute_at, "
+                              f"a.onscene_at, u.name, u.status, {assumed('a')} AS assumed, (SELECT MAX(x.cleared_at) "
+                              "FROM assignments x WHERE x.unit_id = a.unit_id) AS left_at, EXISTS (SELECT 1 FROM "
+                              "auto_talking t WHERE t.assignment_id = a.id) AS done FROM assignments a JOIN units u ON "
+                              "u.id = a.unit_id WHERE a.cleared_at IS NULL AND a.incident_id IN "
+                              "(SELECT value FROM json_each(?)) ORDER BY a.id", (json.dumps(list(began)),)):
+            if a["name"] not in codes or L.placeholder(a["name"]) or L.response(a["name"]) != "fire":
+                continue
+            iid = a["incident_id"]
+            out.append((Rig(a["name"], iid, max(began[iid], a["left_at"] or 0.0),
+                            max(a["assigned_at"] or 0.0, a["dispatched_at"] or 0.0), bool(a["assumed"])), a))
         return out
 
-    def _dispatched(self, iid: int, u: dict, a: dict) -> bool:
+    def _dispatched(self, a: dict) -> bool:
         """Dispatched and nothing a person did with it since it was put on."""
-        L = self.store.lists
-        if L.role(u["status"]) != "dispatched" or u["status"] == self.auto._code("staging") \
+        iid = a["incident_id"]
+        if self.store.lists.role(a["status"]) != "dispatched" or a["status"] == self.auto._code("staging") \
                 or a["enroute_at"] is not None or a["onscene_at"] is not None:
             return False
-        marked = self.auto._marked_at(iid, f"unit:{u['name']}")
+        marked = self.auto._marked_at(iid, f"unit:{a['name']}")
         if marked is not None and marked > (a["assigned_at"] or 0.0) + 1.0:
             return False                                # (the person who put it on set no status with that)
         return self.store.one("SELECT 1 AS x FROM auto_steps s JOIN auto_talking t ON t.step_id = s.id WHERE "
-                              "s.incident_id = ? AND s.unit_id = ? AND s.undone_at IS NOT NULL", (iid, u["id"])) is None
+                              "s.incident_id = ? AND s.unit_id = ? AND s.undone_at IS NOT NULL", (iid, a["unit_id"])) is None
 
     # -- the look --------------------------------------------------------------------------------------------------
 
-    def sweep(self) -> None:
-        """Under AutoDispatch's lock."""
+    def sweep(self, heard: bool = False) -> None:
+        """Under AutoDispatch's lock. heard: a transcript just came, so look whatever was seen."""
+        rev, now = self.store.rev, self.clock()
+        if not heard and rev == self._seen and now < self._due:
+            return
+        self._seen, self._due = rev, float("inf")
         if not self.on():
             return
         self.yield_()
         calls = self._calls()
-        rigs = self._rigs(calls)
+        rigs = self._rigs(calls) if calls else []
         if not rigs:
             return
         row = self.auto._row()                          # (nothing said while PCFD dispatched)
         switched = row["updated_at"] if row else 0.0
-        lines = [x for x in self._lines(calls, [r for r, _, _ in rigs]) if x.at >= switched]
-        for rig, u, a in rigs:
-            self._log(rig, lines)
-            if self.store.one("SELECT 1 AS x FROM auto_talking WHERE assignment_id = ?", (a["id"],)) \
-                    or not self._dispatched(rig.call, u, a):
+        lines = [x for x in self._lines(calls, [r for r, _ in rigs]) if x.at >= switched]
+        self._due = min((x.at + PENDING_S for x in lines if x.pending and x.at + PENDING_S > now), default=float("inf"))
+        self._log([r for r, _ in rigs], lines)
+        for rig, a in rigs:
+            if a["done"]:
                 continue
             got = judge(rig, calls, lines, self.cad.hints.phrases, self.clock())
-            if got is None:
+            if got is None or not self._dispatched(a):
                 continue
             tied = self._tied(got.line)
             if tied and not tied & set(got.calls):
                 continue                                # another call's, for a reason of its own
+            u = self.store.unit(a["unit_id"])
             if got.action == "ask":
                 self._ask(got, u, a)
             else:
@@ -455,19 +467,29 @@ class Talking:
             "SELECT l.incident_id FROM radio_links l JOIN incidents i ON i.id = l.incident_id WHERE l.traffic_id = ? AND "
             "l.why IN ('manual', 'mention', 'fireground', 'airport') AND i.status IN ('pending', 'active')", (tid,))}
 
-    def _log(self, rig: Rig, lines: list[Line]) -> None:
-        """The rig's exchanges since the page, on its call's radio log: never one already on another call, or one a
+    def _log(self, rigs: list[Rig], lines: list[Line]) -> None:
+        """Each rig's exchanges since the page, on its call's radio log: never one already on another call, or one a
         person took off this one."""
-        since = [x for x in lines if x.at >= rig.since]
-        for x, with_it in exchanges(since, rig.code, self.cad.hints.phrases):
-            for y, why, unit in ((x, "unit", rig.code), *((y, "dispatcher", rig.code) for y in with_it)):
-                if self.store.one("SELECT 1 AS x FROM radio_links WHERE traffic_id = ? UNION ALL SELECT 1 FROM "
-                                  "radio_link_exclusions WHERE traffic_id = ? AND incident_id = ?",
-                                  (y.id, y.id, rig.call)):
-                    continue
-                with self.store.tx() as db:
-                    self.cad.comms._auto(db, y.id, rig.call, why, unit)
-                self.cad.comms.rev += 1
+        want = []
+        for rig in rigs:
+            since = [x for x in lines if x.at >= rig.since]
+            for x, with_it in exchanges(since, rig.code, self.cad.hints.phrases):
+                want += [(x.id, rig.call, "unit", rig.code), *((y.id, rig.call, "dispatcher", rig.code) for y in with_it)]
+        if not want:
+            return
+        ids = json.dumps([w[0] for w in want])
+        linked = {r["traffic_id"] for r in self.store.q(
+            "SELECT traffic_id FROM radio_links WHERE traffic_id IN (SELECT value FROM json_each(?))", (ids,))}
+        off = {(r["traffic_id"], r["incident_id"]) for r in self.store.q(
+            "SELECT traffic_id, incident_id FROM radio_link_exclusions WHERE traffic_id IN (SELECT value FROM "
+            "json_each(?))", (ids,))}
+        for tid, iid, why, unit in want:
+            if tid in linked or (tid, iid) in off:
+                continue
+            linked.add(tid)
+            with self.store.tx() as db:
+                self.cad.comms._auto(db, tid, iid, why, unit)
+            self.cad.comms.rev += 1
 
     def _set(self, got: Verdict, u: dict, a: dict) -> None:
         L, iid = self.store.lists, got.calls[0]
@@ -525,7 +547,7 @@ class Talking:
         if not live or not self.on():
             return
         calls = self._calls()
-        rigs = {a["id"]: rig for rig, _, a in self._rigs(calls)}
+        rigs = {a["id"]: rig for rig, a in self._rigs(calls)}
         if not rigs:
             return
         lines = self._lines(calls, list(rigs.values()))
