@@ -838,10 +838,11 @@ queue):
   `deploy <sha>` job got past "Roll the ECS service" (even if its replica or station check failed after). Automatic
   deploys come only from a push run on main.
 * **A group of merges is one restart (#1600).** Each deploy restarts the hub, so `pick` first waits for commits merged
-  after this one that are still in their tests, and then takes the newest that passed. It waits at most 20 min after
-  this commit's own tests passed (`--hold 20`), and only for commits merged within 20 min after it. When they fail or
+  after this one that are still in their tests, and then takes the newest that passed. It waits at most 30 min after
+  this commit's own tests passed (`--hold 30`), and only for commits merged within 30 min after it. When they fail or
   are cancelled, it goes on at once with the newest that passed. The run's log says what it waits for and until when.
-  Replayed over the last 100 merges (2026-12-26 to 28): 35 restarts instead of 57.
+  Replayed over the last 100 merges (2026-12-26 to 28), with 20 min: 35 restarts instead of 57. It is 30 since a group
+  of seven merged within a minute, whose tests ended 21 min apart, restarted the hub twice (2026-12-29).
 * **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip, tested or not. Automatic runs
   ahead of it make way: a waiting one within about half a minute, the others as they start. One already building
   finishes first (about 7 min). If your run fails or you cancel it, start a new one: the runs that made way deployed
