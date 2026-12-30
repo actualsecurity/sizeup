@@ -212,6 +212,7 @@ class GuardedConnection(sqlite3.Connection):
         self.dirty = False                     # a write (not bookkeeping) not yet committed or rolled back (#1100)
         self._said = -1e18
         self.close_lock: threading.RLock | None = None
+        self.before_close: Callable[[], object] | None = None    # the owner's other connections to the file go first
         self.watch: tuple[frozenset[str], Callable[[], object]] | None = None
         self._watched = False                  # a watched table changed, not yet committed or rolled back
 
@@ -222,6 +223,8 @@ class GuardedConnection(sqlite3.Connection):
         other thread in that window calls into the dropped cache: a SIGSEGV, not an exception. Under the owner's lock a
         close waits for the statement (or transaction) of whoever holds it; one after the close raises
         ProgrammingError ("closed database"), which a worker's own error handling takes."""
+        if self.before_close is not None:
+            self.before_close()
         lock = self.close_lock
         if lock is None:
             super().close()

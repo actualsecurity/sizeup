@@ -5750,7 +5750,9 @@ class Worker:
             try:
                 state = self.state()
                 now = self.clock()
-                self.keep_awake.want(state != ("paused", "manual") and not self.stopped)
+                # (a stop is close()'s: it resets the idle timer first. Released here, as for a pause, an idle PC could
+                # sleep before the task starts the worker again)
+                self.keep_awake.want(state != ("paused", "manual"))
                 sig = (state, self.llm_ok, self.keep_awake.held)   # (the LLM or keep-awake changing: told at once)
                 if sig != last_state:
                     if last_state is not None and state != last_state[0]:

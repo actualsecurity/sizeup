@@ -284,7 +284,10 @@ def fenced_hub(tmp_path, keys, monkeypatch):
 
     def fence() -> None:
         put(-1)
-        h.app.fence._read_at = -1e9                                  # read the lease file again now, not in 0.5 s
+        # read the lease file again now, not in 0.5 s. Under the fence's lock: another thread of the app may be in a read
+        # of the old lease, and would set the time of its read over this, its old answer then standing for 0.5 s
+        with h.app.fence._mu:
+            h.app.fence._read_at = -1e9
         assert not h.app.fence.ok()
     h.fence = fence
     h.dir = tmp_path / "hub"

@@ -1032,7 +1032,7 @@ def test_a_link_confirmed_during_the_prune_keeps_its_transmission(tmp_path, monk
     c.comms.audio_default_days = 30
     for k in range(3):
         c.record_traffic(tx(f"FG1-{k}", clock.t - 400 * DAY))
-    real_q = c.store.q
+    real_q = c.store.look
 
     def q(sql, args=()):
         out = real_q(sql, args)
@@ -1042,7 +1042,7 @@ def test_a_link_confirmed_during_the_prune_keeps_its_transmission(tmp_path, monk
                           "'manual', 'x')", (inc["id"],))
         return out
 
-    monkeypatch.setattr(c.store, "q", q)
+    monkeypatch.setattr(c.store, "look", q)
     assert c.comms.prune() == 2
     assert {r["id"] for r in real_q("SELECT id FROM radio_traffic")} == {"FG1-1"}
 
