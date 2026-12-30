@@ -46,7 +46,8 @@ from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
 from sizeup.cad.notices import Notices
 from sizeup.cad.routenotices import RouteNotices
-from sizeup.cad.footprints import Footprints
+from sizeup.cad.footprints import LOTS, Footprints
+from sizeup.cad import livespot
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
@@ -434,6 +435,9 @@ class Cad:
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
         self.parking = streetspot.Parking()      # where rigs on location park on the street (the maps only)
+        # where a live rig, and a person in their own car, are drawn (#1661, sizeup/cad/livespot.py): in memory only
+        self.livespots = livespot.Spots()
+        self.peoplespots = livespot.Spots(park=False)
         self._parked_rows = None
         # [cloud] role = "hub" (sizeup/cloud/hub.py): the voice is Amazon Polly's, rendered here
         # (tts_engine "polly"), else the station's: remote_voice(job) -> (WAV bytes, "Voice: ...") or
@@ -1079,6 +1083,7 @@ class Cad:
         tags = {c: j["tag"] for j in self.lists.joint_response.values() for c in j["units"]}
         out = mapview.map_slice(units, incs, self.lists.role, self.firehouses, pos, now, joint=lambda c: tags.get(c, ""),
                                 clears=self.clears(now), params=self.eta, display=self.map_display, lists=self.lists)
+        self._on_street(out["markers"])
         if self.routes is not None:
             try:        # before for_map: an arrived rig's route, the way it came, is still there
                 self.parking.apply(out, incs, self.routes.graph(), self.routes.call_of, self.routes.path_of,
@@ -1091,6 +1096,38 @@ class Cad:
                 self.log(f"CAD: routes: {errkind(e)}")
             self.route_notices.look()
         return out
+
+    def _on_street(self, markers: list[dict]) -> None:
+        """A live rig's marker gets "spot", where it is drawn (#1661). lat / lon stay the fix: nothing decides from
+        the spot."""
+        try:
+            homes = {f["name"]: f["ll"] for f in self.firehouses}
+            live = [m for m in markers if m["place"] == "position"]
+            spots = self.livespots.apply([(m["unit"], {k: m[k] for k in ("lat", "lon", "at", "speed", "heading") if k in m},
+                                           homes.get(m["station"]), m["icon"]) for m in live], *self._ground())
+            for m in live:
+                if m["unit"] in spots:
+                    m["spot"] = spots[m["unit"]]
+        except Exception as e:  # noqa: BLE001 - drawn as reported then
+            self.log(f"CAD: live places: {errkind(e)}")
+
+    def _ground(self) -> tuple:
+        """(the road graph or None, buildings(lat, lon), lot(lat, lon)) for livespot."""
+        fp = self.footprints
+        return (self.routes.graph() if self.routes is not None else None, fp.at_point,
+                lambda lat, lon: any(fp.at_point(lat, lon, layer) for layer in LOTS))
+
+    def street_people(self, people: list[dict]) -> list[dict]:
+        """Follow.people() with "spot" on those drawn on the street (#1661): the same rule, never as a rig."""
+        try:
+            there = [p for p in people if p.get("lat") is not None]
+            spots = self.peoplespots.apply([(p["person"]["id"], {k: p[k] for k in ("lat", "lon", "at")}, None, None)
+                                            for p in there], *self._ground())
+            return [dict(p, spot=spots[p["person"]["id"]]) if p.get("lat") is not None and p["person"]["id"] in spots
+                    else p for p in people]
+        except Exception as e:  # noqa: BLE001 - as reported then
+            self.log(f"CAD: live places: {errkind(e)}")
+            return people
 
     def look_routes(self) -> None:
         """The routes to the calls worked out with no console asking (notices.sweep: a street notice is up and a rig
@@ -1123,6 +1160,7 @@ class Cad:
         incs = self.store.q("SELECT id, number, status, lat, lon FROM incidents WHERE status IN ('queued', 'pending', 'active')")
         markers = mapview.map_slice(self.store.units(), incs, self.lists.role, self.firehouses, self._positions(now), now,
                                     clears=self.clears(now), params=self.eta, lists=self.lists)["markers"]
+        self._on_street(markers)
         if self.routes is None:
             return markers
         trips = self._with_trips({m["unit"]: {"where": m["place"], "ll": [m["lon"], m["lat"]], "station": m["station"],

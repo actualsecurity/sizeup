@@ -154,6 +154,12 @@ built; M2 is not (see the status table at the top).
     heading and speed (glide.js, as aircraft are). Up to 300 s (`POSITION_MAX_AGE_S`) it is stale: hollow, faded, its
     age on the chip. Older, the rig is placed by its status again. Follow and the rings work the same with or without
     a fix. `Cad._feed_position(fix)` feeds one in for tests and local dev only.
+  - **Drawn on the street (#1661).** A live rig is drawn on the street its fix is near (45 m; 90 m from inside a
+    building): in its lane while moving, on the fix's side while standing, staying on the street it was on. In a parking
+    lot, a driveway, on a service road, far from any street or in its own firehouse it is drawn as reported. A rig that
+    drove and stopped stays there while its phone goes on at walking pace, until it drives again or is 400 m off.
+    Responding or returning it is solid fire engine red. Only the drawing: the marker's `lat` / `lon` stay the fix, and
+    `spot` beside them says where it is drawn (`sizeup/cad/livespot.py`; memory only).
   - **The probable path (#360).** Each rig going to a call (dispatched or responding) gets a route by road from its fix,
     or from its status position (its station, or where it was returning), to the call's point, drawn dashed in its
     status colour from its mark; the follow chip adds "~3 min · 1.2 mi". The road graph is OpenStreetMap's roads for
