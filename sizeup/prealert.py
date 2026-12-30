@@ -777,15 +777,16 @@ class PreAlerts:
         return out
 
     def health_alert(self, now: float | None = None) -> dict | None:
-        """For station health (sizeup/cloud/health.py, pushed to our own status topic): the hub path in use has gone
-        silent, or the device says something is wrong."""
+        """For station health (sizeup/cloud/health.py, pushed to our own status topic), while the hub path is in use:
+        the device has gone silent on both paths, or says something is wrong."""
         now = self.clock() if now is None else now
         heard = self.hub_heard()
         if heard is None:
             return None
-        if now - max(heard["at"], self.started) > HUB_STALE_S:
+        last = self._last_alive(heard)["at"]      # (it falls back to ntfy when the hub doesn't take a message)
+        if now - max(last, self.started) > HUB_STALE_S:
             return {"severity": "warning", "title": "Tapout silent",
-                    "text": f"nothing from the ring detector since {_hms(heard['at'])}", "since": heard["at"]}
+                    "text": f"nothing from the ring detector since {_hms(last)}", "since": last}
         if f := self.fault(now):
             return {"severity": "warning", "title": f"Tapout: {_short(f['title']) or 'warning'}",
                     "text": _short(f.get("message") or "", 300) or "the ring detector reports a fault",
@@ -969,6 +970,14 @@ class PreAlerts:
             return boot
         return None
 
+    def _last_alive(self, heard: dict | None) -> dict | None:
+        """The newest thing that proves Tapout is alive: a status message by either path (heard: hub_heard())."""
+        h = self.health
+        alive = [x for x in (h.get("heartbeat"), h.get("boot"), h.get("last")) if x]
+        if heard:
+            alive.append({"kind": "heard", "at": heard["at"]})
+        return max(alive, key=lambda x: x["at"]) if alive else None
+
     def tapout(self, now: float | None = None) -> dict:
         """{state: ok | warn | unknown, word, detail}: "Tapout: ok, heartbeat 12 min ago" and the like.
         Only what was heard: never heard -> "no heartbeat yet". Any message on the status topic (a heartbeat, a restart,
@@ -977,10 +986,7 @@ class PreAlerts:
         now = self.clock() if now is None else now
         h = self.health
         heard = self.hub_heard()
-        alive = [x for x in (h.get("heartbeat"), h.get("boot"), h.get("last")) if x]
-        if heard:
-            alive.append({"kind": "heard", "at": heard["at"]})
-        last = max(alive, key=lambda x: x["at"]) if alive else None
+        last = self._last_alive(heard)
         hb = h.get("heartbeat")
         parts = []
         if hb:

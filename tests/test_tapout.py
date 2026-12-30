@@ -321,6 +321,14 @@ def test_silence_warns_after_15_minutes_counted_from_this_start(rig):
     assert rig.pa.health_alert() is None
 
 
+def test_status_messages_that_fall_back_to_ntfy_keep_it_heard(rig):
+    beat(rig, "a-1")
+    rig.clock.t += HUB_STALE_S - 60
+    rig.pa.status({"id": "s1", "time": rig.clock(), "title": "Tapout heartbeat", "message": "seq 2"})
+    rig.clock.t += 120
+    assert rig.pa.tapout()["state"] == "ok" and rig.pa.health_alert() is None
+
+
 def test_with_no_key_the_health_is_as_it_was(rig):
     rig.pa.status({"id": "s1", "time": rig.clock() - 3600, "title": "Tapout heartbeat", "message": "seq 1"})
     assert rig.pa.tapout()["state"] == "ok"
