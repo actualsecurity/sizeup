@@ -3099,16 +3099,19 @@ back".)
   not depend on a hook having run. What the phone said counts on no list and for no rig.
 - **The app is gone:** SNS disables a phone's alert registration when APNs says the app is not there, which the hub
   learns at its next push to it. While it is so, what the phone said counts nowhere (within 30 s) and is kept: a new
-  registration at the app's next launch brings it back. After 6 days it is thrown away. A failed or slow send, and a
-  phone that does not allow notifications, change nothing. Phones refused within 10 minutes of each other, or most of
-  them, are a fault of the hub's own and nobody is gone.
+  registration at the app's next launch brings it back. 6 days after the first refusal it is thrown away, and after
+  push has forgotten the registration it still does not count: only a new report or a new registration does. A failed
+  or slow send, and a phone that does not allow notifications, change nothing. 3 or more phones first refused within
+  10 minutes of each other, or most of them, are taken for a fault of the hub's own for a day; after it they are gone
+  if a send to another phone has been accepted since.
 - **"Off duty" by hand:** at once, and off until they have left and come back.
 - **Taken off by a dispatcher or an admin** (the console, `POST /api/cad/duty/off` `{"person": id}`, leader only): the
   same as their own "Off duty", kept with who did it. The phone's own count is not touched, so a tap it made before and
   has yet to send does not undo it. Answers what `GET /api/cad/responders` answers
   that person (`duty`, `calls`, and `area` and `manning` where the hub has them). In the duty rows `person` comes only
   together with `can_end: true`, for somebody who may; nobody else is told an id. Not on duty any more: no error. Where the phone has been silent for
-  more than 6 hours, its "in the area" goes too, until it speaks again; one heard lately stays in the area.
+  more than 6 hours, its "in the area" goes too, until it speaks again; one heard lately stays in the area until it
+  has been silent that long.
 - **Automatic duty or the area switched off and on again** (or the hub without its bucket for a while): what a phone
   said before does not come back; it has to say it again.
 

@@ -1951,6 +1951,9 @@ class Responders:
                 consent, entry = self._sharing(p), state["people"][p]
                 if p not in active or self._value(consent, entry) is None and not self._away(consent, entry):
                     del state["people"][p]
+                elif self.clock() - entry["at"] > SILENT_S and (hand := self._hand(p)) \
+                        and hand["body"].get("by") and not hand["body"]["on"]:
+                    del state["people"][p]    # taken off by another and silent long since: a dead phone's
             for p in sorted({*state["people"], *state["auto"], *state["beside"]}):
                 if p in active and self.auto():
                     self._step(state, p, calls)
