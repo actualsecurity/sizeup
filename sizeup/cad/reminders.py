@@ -148,7 +148,8 @@ def candidates(cfg: dict, incs: list[dict], units: list[dict], lists) -> list[di
         if st == "pending" and not inc.get("notice") and R["pending"]["on"] \
                 and not any(not a.get("cleared_at") for a in inc.get("assignments") or ()):
             add("pending", pending_since(inc), iid, num)
-        if st == "queued" and R["queued"]["on"] and not inc.get("county_closed"):
+        if st == "queued" and R["queued"]["on"] and not inc.get("county_closed") \
+                and not (inc.get("merge_offer") or {}).get("answered"):      # its call closed since: no nag
             add("queued", inc["created_at"], iid, num)
         if st in ("pending", "active") and inc.get("until_at") and R["until"]["on"]:
             add("until", inc["until_at"], iid, num)

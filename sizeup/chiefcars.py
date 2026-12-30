@@ -528,6 +528,8 @@ class ChiefCars:
             if where == "no" and not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND "
                                                     f"{assumed('a')}", (there["id"],)):
                 return self._keep(eff, person, card, want, "on", rs=1)     # (assumed: a yes may still come)
+            if self.follow.moved_on(there["incident_id"], want, eff["acted_at"]):
+                return self._keep(eff, person, card, want, "on", rs=1)     # (the tap is dead: the rig has moved on)
             heard = None
             if where in ("in", "apart"):
                 heard = self.follow.heard(there["incident_id"], unit["name"], eff["acted_at"])
@@ -560,6 +562,8 @@ class ChiefCars:
         if scene:
             if pair and oos:
                 return not_put("out_of_service")
+            if pair and self.follow.moved_on(iid, want, eff["acted_at"]):
+                return not_put("busy")                             # (on another call since the tap: it is dead)
             where = self.follow.in_rig(person, eff["device"], want)
             if where == "no":
                 return not_put("no_location")
