@@ -3074,10 +3074,12 @@ began (`now - for_s`).
 | A short visit | left less than 2 minutes after arriving: the duty ends at once, or never starts |
 | Leaving | the duty ends 2 minutes after leaving (`until` says so at once, to the person; it was 30 until 2026-12-29); back inside that, it carries on |
 | A department call | while a call of ours is open during that time, the duty ends 30 minutes after its close, so a crew driving back stays on; never more than 4 h after leaving |
+| A card nobody has accepted | with no unit on it, it holds until 30 minutes after it was made and no longer (a forgotten or doubled page ends by itself; a crew that rolls before the dispatcher accepts stays on). Accepted, it is a call like any other |
 | Another firehouse | after 2 minutes there, the place changes. `since` stays only if the duty was still running (a department call held it); else it ended 2 minutes after leaving and this is a new one |
 | Silence | ends nothing: it stays until the phone says it left. Others see when the phone was last heard (`heard_at`) |
 | A duty by hand runs out | still at a firehouse by the phone's word: automatic duty takes over then, with no 2 minutes to wait if they were there when it ran out |
 | Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
+| Signed out, or the app gone | a sign-in that is revoked, idle or run out counts nowhere, and so does a phone SNS has since refused as gone |
 
 **By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
 or leaving never changes it, nor does silence: it keeps its own end. After "off" a stay starts automatic duty only if it
@@ -3092,14 +3094,27 @@ back".)
 - **Leaving:** 2 minutes after, from when the phone says it left; 30 minutes after the close of a department call
   that was open then (the table).
 - **Paused or off**, the phone revoked, the person deactivated: at once.
+- **The sign-in ends** (revoked, signed out, idle 30 days, or its 180 days): asked wherever a value is read, so it does
+  not depend on a hook having run. What the phone said counts on no list and for no rig.
+- **The app is gone:** SNS disables a phone's alert registration when APNs says the app is not there, which the hub
+  learns at its next push to it. From then what it said before counts no longer (within 30 s). A failed or slow send,
+  and a phone that does not allow notifications, end nothing; nor is anybody dropped while most phones are refused at
+  once (a fault of the hub's own).
 - **"Off duty" by hand:** at once, and off until they have left and come back.
+- **Taken off by a dispatcher or an admin** (the console, `POST /api/cad/duty/off` `{"person": id}`, leader only): the
+  same as their own "Off duty", kept with who did it. The phone's own count is not touched, so a tap it made before and
+  has yet to send does not undo it. Answers what `GET /api/cad/responders` answers
+  that person (`duty`, `calls`, and `area` and `manning` where the hub has them). In the duty rows `person` comes only
+  together with `can_end: true`, for somebody who may; nobody else is told an id. Not on duty any more: no error.
+- **Automatic duty or the area switched off and on again** (or the hub without its bucket for a while): what a phone
+  said before does not come back; it has to say it again.
 
 **Nothing ends by time (2026-12-29).** A duty by location, the firehouse kept beside a duty by hand, and in or out all
 stand until the phone says otherwise or one of the above. There were two limits of 12 h after silence (#1602); both are
 gone. So a phone that is dead, out of reach, force-quit, or that missed its own leaving **stays on duty and counts for a
 manned rig** until it says otherwise or somebody taps. In place of the limit, the duty and area lists carry `heard_at`,
 the time of the phone's newest report and nothing else, for a screen to say when it was long ago. (A report without
-`at` moves it too.) An "out" counts however late it arrives; an "in" found 12 h ago or more turns nothing on.
+`at` moves it too.) It is left out for somebody a call still holds after leaving, since it would tell when they left. An "out" counts however late it arrives; an "in" found 12 h ago or more turns nothing on.
 
 A hub from before this requires a number in a stored record's `until`, so a record of somebody still there goes on
 carrying 12 h after the phone's last word; this hub reads `until` only once they have left. After a rollback the old

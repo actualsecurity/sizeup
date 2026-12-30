@@ -41,8 +41,11 @@ class Auto(Hub):
 
     def page(self, status="active") -> int:
         with self.cad.store.tx() as db:
-            return db.execute("INSERT INTO incidents (number, type, status, created_at, source, source_ref) VALUES "
-                              "('T-9', 'STRU', ?, ?, 'monitor', ?)", (status, self.clock(), f"monitor:{self.clock()}")).lastrowid
+            n = db.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+            return db.execute("INSERT INTO incidents (number, type, status, created_at, accepted_at, source, source_ref) "
+                              "VALUES (?, 'STRU', ?, ?, ?, 'monitor', ?)",
+                              (f"T-9{n}", status, self.clock(), None if status == "queued" else self.clock(),
+                               f"monitor:{n}")).lastrowid
 
 
 @pytest.fixture
@@ -790,3 +793,90 @@ def test_a_store_that_hangs_holds_only_a_few_of_the_apps_request_slots(hub):
     # the extra ones gave their request slots back after about PLACE_WAIT_S, while the store still hung
     assert [a for a, _ in turned_away] == [R.BUSY_RETRY_S] * (8 - R.WRITERS)
     assert all(R.PLACE_WAIT_S - 0.1 <= took < R.PLACE_WAIT_S + 2 for _, took in turned_away), turned_away
+
+
+@pytest.mark.parametrize("after_leaving", [False, True])
+def test_taken_off_by_somebody_else_holds_until_they_have_left_and_come_back(hub, after_leaving):
+    start = arrived(hub)
+    iid = hub.page()
+    hub.wait(H)
+    if after_leaving:
+        hub.at("")                                            # held by the call
+    assert hub.r.end_duty(hub.id["val"], "Jordan") is None
+    assert not hub.mine()["on"]
+    if not after_leaving:
+        confirm(hub, start)
+        hub.wait(10 * MIN)
+        assert not hub.mine()["on"]
+        hub.at("")
+        hub.wait(20 * MIN)
+    hub.wait(MIN)
+    hub.at()
+    hub.wait(2 * MIN)
+    assert hub.mine()["on"] and hub.mine()["auto"]
+
+
+def close(hub, iid, status="closed"):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = ?, closed_at = ? WHERE id = ?", (status, hub.clock(), iid))
+
+
+@pytest.mark.parametrize("leaves", ["before both", "after both"])
+def test_a_second_card_left_waiting_does_not_hold_for_hours(hub, leaves):
+    """A call, a second page for it that makes its own card which nobody accepts, the call closed: left before that,
+    off 30 minutes after the close; left after, no longer than 30 minutes after the second card was made."""
+    arrived(hub)
+    first = hub.page()
+    hub.wait(10 * MIN)
+    if leaves == "before both":
+        hub.at("")
+    second_made = hub.clock()
+    hub.page("queued")
+    hub.wait(5 * MIN)
+    close(hub, first)
+    closed = hub.clock()
+    hub.wait(5 * MIN)
+    if leaves == "after both":
+        left = hub.clock()
+        hub.at("")
+        end = max(left + 2 * MIN, second_made + 30 * MIN)
+    else:
+        end = max(closed, second_made) + 30 * MIN
+    assert hub.mine()["until"] == end
+    hub.wait(end - hub.clock())
+    assert not hub.mine()["on"]
+
+
+def test_a_crew_that_leaves_before_the_card_is_accepted_stays_on_and_accepted_late_it_is_a_call(hub):
+    arrived(hub)
+    made = hub.clock()
+    iid = hub.page("queued")
+    hub.wait(3 * MIN)
+    left = hub.clock()
+    hub.at("")
+    assert hub.mine()["until"] == made + 30 * MIN
+    hub.wait(20 * MIN)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'pending', accepted_at = ? WHERE id = ?", (hub.clock(), iid))
+    hub.wait(MIN)
+    assert hub.mine()["until"] == left + 4 * H
+
+
+@pytest.mark.parametrize("what", ["a unit on it", "dismissed", "joined into the call"])
+def test_a_card_not_accepted_with_a_unit_on_it_or_done_away_with(hub, what):
+    arrived(hub)
+    first = hub.page()
+    second = hub.page("queued")
+    left = hub.clock()
+    hub.at("")
+    hub.wait(MIN)
+    close(hub, first)
+    closed = hub.clock()
+    if what == "a unit on it":
+        with hub.cad.store.tx() as db:
+            db.execute("INSERT INTO assignments (incident_id, unit_id, assigned_at) VALUES (?, 1, ?)", (second, left))
+        assert hub.mine()["until"] == left + 4 * H
+    else:
+        hub.cad.store.dismiss(second, into=first if what == "joined into the call" else None)
+        hub.wait(MIN)
+        assert hub.mine()["until"] == closed + 30 * MIN
