@@ -263,9 +263,12 @@ class All(Cars):
 
     heard = True                                    # the rig's radio keys up with each tap
 
-    def with_rig(self, inc, who=None, phone=PC, unit="E60", **kw):
-        if self.heard:
+    def answer(self, inc, to="scene", unit=None, who=None, phone=P1, status="responding", **kw):
+        if self.heard and unit and to == "scene" and status == "responding" and self.r.scene:
             keyed(self, unit)
+        return super().answer(inc, to, unit, who, phone, status, **kw)
+
+    def with_rig(self, inc, who=None, phone=PC, unit="E60", **kw):
         return self.answer(inc, who=who or self.cy, phone=phone, unit=unit, **kw)
 
     def near_call(self, who=None, phone=PC, north=500.0, turn=True):
@@ -339,7 +342,6 @@ def test_a_chiefs_own_car_behaves_as_before_and_with_the_rig_takes_the_rig_inste
     inc = going(hub)
     assert hub.on(inc) and hub.mine(inc)["state"] == "on"
     hub.answer(inc, unit="E60")                                     # "with the rig": their car comes off
-    keyed(hub)
     hub.near_call(hub.ava, P1)
     assert hub.on(inc) is None and hub.on(inc, "E60")
     hub.answer(inc)                                                 # plain "to scene" again
