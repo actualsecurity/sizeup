@@ -41,8 +41,11 @@ class Auto(Hub):
 
     def page(self, status="active") -> int:
         with self.cad.store.tx() as db:
-            return db.execute("INSERT INTO incidents (number, type, status, created_at, source, source_ref) VALUES "
-                              "('T-9', 'STRU', ?, ?, 'monitor', ?)", (status, self.clock(), f"monitor:{self.clock()}")).lastrowid
+            n = db.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+            return db.execute("INSERT INTO incidents (number, type, status, created_at, accepted_at, source, source_ref) "
+                              "VALUES (?, 'STRU', ?, ?, ?, 'monitor', ?)",
+                              (f"T-9{n}", status, self.clock(), None if status == "queued" else self.clock(),
+                               f"monitor:{n}")).lastrowid
 
 
 @pytest.fixture
@@ -66,7 +69,7 @@ def test_on_two_minutes_after_arriving(hub):
     assert not hub.mine()["on"]
     hub.wait(1)
     mine = hub.mine()
-    assert mine["auto"] and mine["since"] == start and mine["until"] == start + 12 * H
+    assert mine["auto"] and mine["since"] == start and mine["until"] is None
     assert mine["place"] == {"id": "one", "name": "Station 1"}
     items = hub.r.duty(hub.id["casey"], "c1")["items"]
     assert [x["person"]["name"] for x in items] == ["Val"] and "auto" not in items[0]
@@ -89,18 +92,33 @@ def test_a_short_visit_never_starts_or_ends_at_once(hub):
     assert not hub.mine()["on"]
 
 
-def test_off_thirty_minutes_after_leaving_and_back_inside_carries_on(hub):
+def test_off_two_minutes_after_leaving_and_back_inside_carries_on(hub):
+    assert R.LEAVE_S == 2 * MIN and R.AFTER_CALL_S == 30 * MIN and R.HOLD_S == 4 * H
     start = arrived(hub)
     hub.wait(H)
     left = hub.clock()
     hub.at("")
-    assert hub.mine()["until"] == left + 30 * MIN
-    hub.wait(20 * MIN)
+    assert hub.mine()["until"] == left + 2 * MIN
+    hub.wait(MIN)
     hub.at()
-    assert hub.mine()["until"] == hub.clock() + 12 * H and hub.mine()["since"] == start
+    assert hub.mine()["until"] is None and hub.mine()["since"] == start
     hub.wait(H)
     hub.at("", inside=False)
-    hub.wait(31 * MIN)
+    hub.wait(2 * MIN - 1)
+    assert hub.mine()["on"]
+    hub.wait(1)
+    assert not hub.mine()["on"]
+
+
+def test_the_two_minutes_count_from_the_leaving_not_from_the_report(hub):
+    arrived(hub)
+    hub.wait(H)
+    left = hub.clock() - MIN
+    hub.at("", ago=MIN)
+    assert hub.mine()["until"] == left + 2 * MIN
+    hub.at()
+    hub.wait(H)
+    hub.at("", ago=2 * MIN)
     assert not hub.mine()["on"]
 
 
@@ -109,17 +127,41 @@ def test_a_department_call_holds_it_and_never_past_four_hours(hub):
     hub.wait(H)
     left = hub.clock()
     hub.at("")
-    hub.wait(10 * MIN)
-    iid = hub.page()
     hub.wait(MIN)
+    iid = hub.page()
+    hub.wait(10)
     assert hub.mine()["until"] == left + 4 * H
     hub.wait(H)
     hub.set_status(iid, "closed")
     closed = hub.clock()
     hub.wait(MIN)
     assert hub.mine()["until"] == closed + 30 * MIN
-    hub.wait(30 * MIN)
+    hub.wait(29 * MIN)
     assert not hub.mine()["on"]
+
+
+@pytest.mark.parametrize("open_for", [1, 10 * MIN])
+def test_leaving_just_before_a_call_closes_still_has_thirty_minutes_from_the_close(hub, open_for):
+    arrived(hub)
+    iid = hub.page()
+    hub.wait(H)
+    hub.at("")
+    hub.wait(open_for)
+    hub.set_status(iid, "closed")
+    closed = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def test_leaving_after_a_call_closed_is_two_minutes(hub):
+    arrived(hub)
+    iid = hub.page()
+    hub.wait(H)
+    hub.set_status(iid, "closed")
+    hub.wait(10)
+    left = hub.clock()
+    hub.at("")
+    assert hub.mine()["until"] == left + 2 * MIN
 
 
 def test_a_call_that_is_not_the_departments_holds_nothing(hub):
@@ -128,7 +170,7 @@ def test_a_call_that_is_not_the_departments_holds_nothing(hub):
     hub.at("")
     hub.call()
     hub.wait(MIN)
-    assert hub.mine()["until"] == left + 30 * MIN
+    assert hub.mine()["until"] == left + 2 * MIN
 
 
 def test_a_long_call_ends_at_four_hours(hub):
@@ -139,17 +181,44 @@ def test_a_long_call_ends_at_four_hours(hub):
     assert not hub.mine()["on"]
 
 
-def test_another_firehouse_changes_the_place_after_two_minutes(hub):
-    start = arrived(hub)
+def test_another_firehouse_is_off_between_the_two_and_on_there_after_two_minutes(hub):
+    arrived(hub)
     hub.wait(H)
     hub.at("")
     hub.wait(10 * MIN)
+    assert not hub.mine()["on"]
     there = hub.clock()
+    hub.at("two")
+    hub.wait(2 * MIN)
+    mine = hub.mine()
+    assert mine["place"]["id"] == "two" and mine["since"] == there and mine["until"] is None
+
+
+def test_during_a_call_another_firehouse_changes_the_place_and_since_stays(hub):
+    start = arrived(hub)
+    iid = hub.page()
+    hub.wait(H)
+    hub.at("")
+    hub.wait(10 * MIN)
     hub.at("two")
     assert hub.mine()["place"]["id"] == "one"
     hub.wait(2 * MIN)
     mine = hub.mine()
-    assert mine["place"]["id"] == "two" and mine["since"] == start and mine["until"] == there + 12 * H
+    assert mine["place"]["id"] == "two" and mine["since"] == start and mine["until"] is None
+    hub.set_status(iid, "closed")
+    hub.wait(H)
+    assert hub.mine()["on"]
+
+
+def test_back_within_ten_minutes_with_the_same_stay_is_on_again_at_once(hub):
+    """The phone counts an absence under 10 minutes as the same stay and says when that began."""
+    start = arrived(hub)
+    hub.wait(H)
+    hub.at("")
+    hub.wait(5 * MIN)
+    assert not hub.mine()["on"]
+    confirm(hub, start)
+    assert hub.mine()["auto"] and hub.mine()["since"] == start
 
 
 def confirm(hub, start, house="one"):
@@ -157,65 +226,92 @@ def confirm(hub, start, house="one"):
     return hub.at(house, ago=hub.clock() - start)
 
 
-def test_the_two_limits_of_a_duty_by_location():
-    assert R.DUTY_COUNTS_S == 12 * H and R.DUTY_SHOWN_S == 12 * H
-    assert R.DUTY_COUNTS_S <= R.DUTY_SHOWN_S and R.AREA_S == 12 * H
+def heard(hub):
+    return {x["person"]["name"]: x.get("heard_at") for x in hub.r.duty(hub.id["casey"], "c1")["items"]}
 
 
-def test_it_ends_after_the_phones_last_word_not_after_arriving(hub):
-    arrived(hub)
-    assert hub.mine()["until"] == hub.clock() - 2 * MIN + 12 * H
-    hub.wait(12 * H - 2 * MIN - 1)
-    assert hub.mine()["on"]
-    hub.wait(1)
-    assert not hub.mine()["on"]
+def test_a_silent_phone_ends_nothing(hub):
+    start = arrived(hub)
+    hub.wait(7 * 24 * H)
+    mine = hub.mine()
+    assert mine["on"] and mine["auto"] and mine["since"] == start and mine["until"] is None
+    assert heard(hub) == {"Val": start}
+    listed = hub.r.area(hub.id["casey"], "c1")["items"]
+    assert [(x["person"]["name"], x["heard_at"], "expires_at" in x) for x in listed] == [("Val", start, False)]
+    own = hub.r.area(hub.id["val"], "p1")
+    assert own["mine"]["inside"] is True and own["mine"]["expires_at"] is None
+    assert own["items"][0]["reported_at"] == start
+    assert hub.r.counted_duty() == ({hub.id["val"]: "one"}, [])
 
 
-def test_a_phone_that_goes_on_confirming_stays_on_past_a_day(hub):
+def test_heard_at_moves_with_every_report_and_is_not_a_change_of_duty(hub):
     start = arrived(hub)
     changed = hub.mine()["updated_at"]
-    for _ in range(4):
-        hub.wait(11 * H)
-        confirm(hub, start)
-    mine = hub.mine()
-    assert mine["on"] and mine["since"] == start and mine["until"] == hub.clock() + 12 * H
-    assert mine["updated_at"] == changed                      # saying it again is not a change of duty
-
-
-def test_a_report_that_says_nothing_of_firehouses_does_not_move_the_end(hub):
-    start = arrived(hub)
+    hub.wait(11 * H)
+    confirm(hub, start)
+    assert heard(hub) == {"Val": hub.clock()}
+    assert hub.mine()["updated_at"] == changed
     hub.wait(H)
     hub.r.report_area(hub.id["val"], "p1", {"inside": True, "seq": hub.nxt(None), "age_s": 0})
-    assert hub.mine()["until"] == start + 12 * H
+    assert heard(hub) == {"Val": hub.clock()} and hub.mine()["on"]
 
 
-def test_a_late_confirmation_counts_from_when_the_phone_found_it(hub):
-    start = arrived(hub)
-    hub.wait(5 * H)
-    found = hub.clock() - 2 * H
-    hub.at(ago=found - start, age=2 * H)
-    assert hub.mine()["until"] == found + 12 * H
+def test_a_duty_by_hand_says_no_heard_at(hub):
+    hub.duty(True, who="casey", phone="c1")
+    assert hub.r.duty(hub.id["casey"], "c1")["items"][0].get("heard_at") is None
 
 
-def test_a_word_after_the_silence_puts_them_on_again(hub):
-    start = arrived(hub)
-    hub.wait(20 * H)
-    assert not hub.mine()["on"]
-    confirm(hub, start)
-    assert hub.mine()["auto"] and hub.mine()["since"] == start
-
-
-def test_leaving_after_a_long_confirmed_stay_still_has_its_thirty_minutes(hub):
-    start = arrived(hub)
-    for _ in range(3):
-        hub.wait(11 * H)
-        confirm(hub, start)
-    hub.wait(11 * H + 59 * MIN)
+def test_leaving_after_days_of_silence_still_ends_it(hub):
+    arrived(hub)
+    hub.wait(3 * 24 * H)
     left = hub.clock()
     hub.at("")
-    assert hub.mine()["until"] == left + 30 * MIN
-    hub.wait(30 * MIN)
+    assert hub.mine()["until"] == left + 2 * MIN
+    hub.wait(2 * MIN)
     assert not hub.mine()["on"]
+
+
+def test_an_out_that_arrives_very_late_still_counts_and_an_in_does_not(hub):
+    arrived(hub)
+    hub.wait(30 * H)
+    assert hub.at("", ago=20 * H, age=20 * H, inside=False)["result"] == "applied"
+    assert not hub.mine()["on"]
+    assert hub.at(ago=13 * H, age=13 * H)["result"] == "superseded"
+    assert not hub.mine()["on"]
+
+
+def stored(hub):
+    return json.loads(hub.blob.data)
+
+
+def test_what_a_hub_from_before_this_reads(hub):
+    """It drops a record by "until", which it requires to be a number."""
+    arrived(hub)
+    record = stored(hub)["auto"][hub.id["val"]]
+    assert record["left"] is None and record["until"] == record["there"] + 12 * H
+
+
+def test_a_record_of_a_hub_from_before_this_has_no_end_while_they_are_there(hub):
+    start = arrived(hub)
+    state = stored(hub)
+    state["auto"][hub.id["val"]]["until"] = hub.clock() + MIN
+    state["n"] += 1
+    hub.blob.put(json.dumps(state).encode(), hub.blob.get()[1])
+    hub.wait(H)
+    assert hub.mine()["on"] and hub.mine()["since"] == start and hub.mine()["until"] is None
+
+
+def test_a_leaving_stored_with_thirty_minutes_is_brought_to_two(hub):
+    arrived(hub)
+    hub.wait(H)
+    left = hub.clock()
+    hub.at("")
+    state = stored(hub)
+    state["auto"][hub.id["val"]]["until"] = left + 30 * MIN
+    state["n"] += 1
+    hub.blob.put(json.dumps(state).encode(), hub.blob.get()[1])
+    hub.wait(10)
+    assert hub.mine()["until"] == left + 2 * MIN
 
 
 def test_a_duty_by_hand_that_ran_out_at_the_firehouse_is_taken_over(hub):
@@ -227,7 +323,7 @@ def test_a_duty_by_hand_that_ran_out_at_the_firehouse_is_taken_over(hub):
     hub.wait(1)
     mine = hub.mine()
     assert mine["auto"] and mine["since"] == start and mine["place"]["id"] == "one"
-    assert mine["until"] == start + 12 * H
+    assert mine["until"] is None
     assert [x["person"]["name"] for x in hub.r.duty(hub.id["casey"], "c1")["items"]] == ["Val"]
 
 
@@ -259,11 +355,12 @@ def test_nothing_takes_over_for_someone_who_has_left(hub):
     assert not hub.mine()["on"]
 
 
-def test_nothing_takes_over_from_a_phone_long_silent(hub):
+def test_a_silent_phone_that_last_said_it_was_there_takes_over_however_long_ago(hub):
+    start = hub.clock()
     hub.at()
-    hub.duty(True)                                             # no end: 24 h
-    hub.wait(24 * H + MIN)
-    assert not hub.mine()["on"]
+    hub.duty(True, until=start + 24 * H)
+    hub.wait(25 * H)
+    assert hub.mine()["auto"] and hub.mine()["since"] == start
 
 
 def test_silence_never_ends_a_duty_set_by_hand(hub):
@@ -411,10 +508,10 @@ def test_others_are_told_neither_when_it_ends_nor_when_they_were_found(hub):
     arrived(hub)
     hub.at("")
     items = hub.r.duty(hub.id["casey"], "c1")["items"]
-    assert items[0]["until"] is None and items[0]["place"]["id"] == "one" and hub.mine()["until"] == hub.clock() + 30 * MIN
+    assert items[0]["until"] is None and items[0]["place"]["id"] == "one" and hub.mine()["until"] == hub.clock() + 2 * MIN
     hub.at()
-    assert set(hub.r.area(hub.id["casey"], "c1")["items"][0]) == {"person"}
-    assert set(hub.r.area(hub.id["val"], "p1")["items"][0]) == {"person", "reported_at", "expires_at"}
+    assert set(hub.r.area(hub.id["casey"], "c1")["items"][0]) == {"person", "heard_at"}
+    assert set(hub.r.area(hub.id["val"], "p1")["items"][0]) == {"person", "heard_at", "reported_at"}
 
 
 def test_switching_area_off_hides_it_at_once_and_ends_it(hub):
@@ -428,7 +525,7 @@ def test_switching_area_off_hides_it_at_once_and_ends_it(hub):
 def test_out_of_the_area_ends_it_like_leaving(hub):
     arrived(hub)
     hub.report(inside=False)
-    assert hub.mine()["until"] == hub.clock() + 30 * MIN
+    assert hub.mine()["until"] == hub.clock() + 2 * MIN
 
 
 def test_a_county_call_our_page_joined_holds_it(hub):
@@ -696,3 +793,90 @@ def test_a_store_that_hangs_holds_only_a_few_of_the_apps_request_slots(hub):
     # the extra ones gave their request slots back after about PLACE_WAIT_S, while the store still hung
     assert [a for a, _ in turned_away] == [R.BUSY_RETRY_S] * (8 - R.WRITERS)
     assert all(R.PLACE_WAIT_S - 0.1 <= took < R.PLACE_WAIT_S + 2 for _, took in turned_away), turned_away
+
+
+@pytest.mark.parametrize("after_leaving", [False, True])
+def test_taken_off_by_somebody_else_holds_until_they_have_left_and_come_back(hub, after_leaving):
+    start = arrived(hub)
+    iid = hub.page()
+    hub.wait(H)
+    if after_leaving:
+        hub.at("")                                            # held by the call
+    assert hub.r.end_duty(hub.id["val"], "Jordan") is None
+    assert not hub.mine()["on"]
+    if not after_leaving:
+        confirm(hub, start)
+        hub.wait(10 * MIN)
+        assert not hub.mine()["on"]
+        hub.at("")
+        hub.wait(20 * MIN)
+    hub.wait(MIN)
+    hub.at()
+    hub.wait(2 * MIN)
+    assert hub.mine()["on"] and hub.mine()["auto"]
+
+
+def close(hub, iid, status="closed"):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = ?, closed_at = ? WHERE id = ?", (status, hub.clock(), iid))
+
+
+@pytest.mark.parametrize("leaves", ["before both", "after both"])
+def test_a_second_card_left_waiting_does_not_hold_for_hours(hub, leaves):
+    """A call, a second page for it that makes its own card which nobody accepts, the call closed: left before that,
+    off 30 minutes after the close; left after, no longer than 30 minutes after the second card was made."""
+    arrived(hub)
+    first = hub.page()
+    hub.wait(10 * MIN)
+    if leaves == "before both":
+        hub.at("")
+    second_made = hub.clock()
+    hub.page("queued")
+    hub.wait(5 * MIN)
+    close(hub, first)
+    closed = hub.clock()
+    hub.wait(5 * MIN)
+    if leaves == "after both":
+        left = hub.clock()
+        hub.at("")
+        end = max(left + 2 * MIN, second_made + 30 * MIN)
+    else:
+        end = max(closed, second_made) + 30 * MIN
+    assert hub.mine()["until"] == end
+    hub.wait(end - hub.clock())
+    assert not hub.mine()["on"]
+
+
+def test_a_crew_that_leaves_before_the_card_is_accepted_stays_on_and_accepted_late_it_is_a_call(hub):
+    arrived(hub)
+    made = hub.clock()
+    iid = hub.page("queued")
+    hub.wait(3 * MIN)
+    left = hub.clock()
+    hub.at("")
+    assert hub.mine()["until"] == made + 30 * MIN
+    hub.wait(20 * MIN)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'pending', accepted_at = ? WHERE id = ?", (hub.clock(), iid))
+    hub.wait(MIN)
+    assert hub.mine()["until"] == left + 4 * H
+
+
+@pytest.mark.parametrize("what", ["a unit on it", "dismissed", "joined into the call"])
+def test_a_card_not_accepted_with_a_unit_on_it_or_done_away_with(hub, what):
+    arrived(hub)
+    first = hub.page()
+    second = hub.page("queued")
+    left = hub.clock()
+    hub.at("")
+    hub.wait(MIN)
+    close(hub, first)
+    closed = hub.clock()
+    if what == "a unit on it":
+        with hub.cad.store.tx() as db:
+            db.execute("INSERT INTO assignments (incident_id, unit_id, assigned_at) VALUES (?, 1, ?)", (second, left))
+        assert hub.mine()["until"] == left + 4 * H
+    else:
+        hub.cad.store.dismiss(second, into=first if what == "joined into the call" else None)
+        hub.wait(MIN)
+        assert hub.mine()["until"] == closed + 30 * MIN

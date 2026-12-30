@@ -15,7 +15,7 @@ import os
 import os
 import threading
 import time
-from typing import Mapping
+from typing import Callable, Mapping
 
 from sizeup.area_blob import S3AreaBlob
 from sizeup.chiefcars import ChiefCars
@@ -70,6 +70,15 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     return svc
 
 
+def _live(auth) -> Callable[[str, float], bool]:
+    """(device, when it last spoke) -> does what it said still count: its sign-in can still refresh (not revoked, signed
+    out, idle or run out: asked here, whatever a revoke hook did)."""
+    def live(device: str, said: float) -> bool:
+        return auth is None or bool(auth.session_live(device))
+
+    return live
+
+
 def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderService | None:
     """Responder status and duty (#567) and "in the area" (#1223, #1275): None unless this is the hub with `responders`
     or `area` on. Its thread stops with the app; building it writes nothing."""
@@ -93,7 +102,9 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
     responders = Responders(mdb, CadPeople(cad.store, cad), calls, blob=S3AreaBlob(bucket) if area and bucket else None,
                             places=lambda: cad.firehouses, rigs=CadRigs(cad) if switches.allows("rig_choice") else None,
                             auto=lambda: switches.allows("area") and switches.allows("responders"), district=district,
-                            department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]))
+                            department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]),
+                            back=lambda iid, person, rig: calls.rig_back(iid, person, rig, fleet.ours(), cad.rigs.home_at),
+                            live=_live(auth))
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     service.consoled = answers
     service.shows_area = lambda: responders.blob is not None and switches.allows("area")

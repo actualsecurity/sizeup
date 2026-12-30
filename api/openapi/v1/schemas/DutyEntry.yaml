@@ -6,6 +6,9 @@ properties:
     $ref: ./Person.yaml
   since: {type: number}
   until: {type: [number, "null"], description: "Hub clock. Null: no end set, or an automatic duty, whose end is the person's own."}
+  heard_at:
+    type: number
+    description: "An automatic duty only, hub clock: when their phone last said anything. Silence ends nothing, so a screen can say when this was long ago. Not required."
   place:
     description: "Where they are on duty; null: not at a firehouse. Not required."
     oneOf:

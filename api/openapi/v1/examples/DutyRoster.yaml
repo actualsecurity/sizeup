@@ -7,6 +7,11 @@ items:
     since: 1767204000.0
     until: 1767247200.0
     place: {id: example-engine-1, name: Example Engine Co. 1}
+  - person: {id: "13", name: Jordan Example, callsign: ""}
+    since: 1767200000.0
+    until: null
+    heard_at: 1767202000.0
+    place: {id: example-engine-1, name: Example Engine Co. 1}
 mine: {"on": false, since: null, until: null, updated_at: null, place: null}
 places:
   - {id: example-engine-1, name: Example Engine Co. 1, lat: 10.0, lon: 20.0}

@@ -1,7 +1,7 @@
 type: object
 description: >
-  Who is in the area now. Only members inside, with a report that has not expired, are listed: outside, paused,
-  off and gone quiet all look the same to others (not listed). No paging.
+  Who is in the area now. Only members whose phone last said they are inside are listed: outside, paused and
+  off all look the same to others (not listed). Silence takes nobody off (see heard_at). No paging.
 required: [items, mine, boundary, server_time, rev, last_seq]
 properties:
   items:
@@ -12,8 +12,9 @@ properties:
       properties:
         person:
           $ref: ./Person.yaml
+        heard_at: {type: number, description: "When their phone last said this, hub clock. Not required."}
         reported_at: {type: number, description: "Only on the asking person's own row."}
-        expires_at: {type: number, description: "Only on the asking person's own row; others go by the next fetch."}
+        expires_at: {type: number, description: "Not sent: a value does not expire. A hub from before this sends it, on the asking person's own row."}
   mine:
     $ref: ./AreaMine.yaml
   boundary:
