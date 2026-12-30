@@ -1215,6 +1215,8 @@ class StationLink:
         except Exception as e:  # noqa: BLE001 - a report
             out["logship"] = {"state": "error", "reason": type(e).__name__}
         out["metrics"] = self.metrics_link.stats()
+        if (hold := self.hold()) is not None:
+            out["hold"] = hold                          # (what a restart would cut off now: the hub's turns, #1071)
         try:
             out["health"] = station_metrics(app, self.metrics)
         except Exception as e:  # health is a report: never in the way of the status itself
@@ -1226,6 +1228,16 @@ class StationLink:
         if talkgroups:
             out["talkgroups"] = app.talkgroups_state() if app.p25 else []
         return out
+
+    def hold(self) -> dict | None:
+        """{hard}: what the updater never switches during (stationmode.py station_hold), and a page the hub hasn't taken
+        yet; None when it can't be told."""
+        from sizeup.cloud.stationmode import station_hold       # (it imports this module)
+        try:
+            hard, n = list(station_hold(self.app)["hard"]), self.outbox.waiting("page")
+        except Exception:  # noqa: BLE001 - a report: never in the way of the status itself
+            return None
+        return {"hard": hard + ([f"{n} page(s) not at the hub yet"] if n else [])}
 
     def _state(self) -> None:
         client = self._client(10.0)

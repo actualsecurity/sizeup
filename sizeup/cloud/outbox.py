@@ -871,6 +871,11 @@ class Outbox:
             n, oldest = self.db.execute("SELECT COUNT(*), MIN(at) FROM outbox").fetchone()
         return int(n), oldest
 
+    def waiting(self, kind: str) -> int:
+        """Events of this kind waiting."""
+        with self._lock:
+            return int(self.db.execute("SELECT COUNT(*) FROM outbox WHERE kind = ?", (kind,)).fetchone()[0])
+
     def close(self) -> None:
         """Stopped in order: this opener's marker out (release), then the file closed."""
         with self._lock:
