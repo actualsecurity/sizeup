@@ -17,6 +17,8 @@ gets, so automation puts them on, as dispatched.
             the latest reading of a department decides, both ways: rigs named take its set off, a full department puts
             it on, back too. After that a page naming a rig adds it and takes nothing off, and only a later page that
             says "full department" puts back a department narrowed away (any full department page adds one that wasn't)
+    upgrade "upgrade of your last alarm" (#1650) only adds, whenever it airs: the set's 10 minutes count from that page,
+            and rigs a person put on by hand don't keep it off
     once    the set goes on once (auto_full). After that only a pair and the spare are looked at again (at any age)
     assumed a rig on by this rule alone that nothing says went (sizeup/cad/store.py assumed()): another call takes it
             (the county lists it, a page names it, it is heard responding there, a person, a newer full department); a
@@ -45,6 +47,7 @@ from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, kind_asked, latest_units, said_full
 from sizeup.cad.sources import PAGING, is_placeholder
 from sizeup.cad.store import CadError, app_left, assumed
+from sizeup.cad.upgrade import UPGRADE, read_upgrade
 from sizeup.dispatch import WHOLE, YOUR_RIG, _norm, parse
 from sizeup.radio.tones import base_name
 
@@ -290,7 +293,7 @@ class FullDept:
             kind, said = FULL, True
             full = sorted({*full, *by_name})
         ours, named = self.auto._ours(), []
-        if kind == UNITS:
+        if kind == UNITS or read_upgrade(text) == UPGRADE:         # (an upgrade's rigs are named beside "full")
             for n in latest_units(inc, self.cad.scope.roster()):
                 if (u := ours.get(self._key(n))) is not None:
                     named.append(u["name"])
@@ -300,6 +303,7 @@ class FullDept:
                "role": sorted(toned - own - by_name),
                "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock(),
                "by_kind": by_kind, "engines": engines,
+               "upgrade": read_upgrade(text) == UPGRADE,         # (#1650) adds, never narrows; its own time counts
                "your": bool(YOUR_RIG.search(_norm(text))), "town": bool(by_kind and parsed.town),
                "lent": []}                                        # the rigs asked for by kind alone (lent())
         for n in self.cad.scope.kind_rigs(inc):
@@ -318,7 +322,7 @@ class FullDept:
             new.update(heard=old["heard"], town=old.get("town", False) or new["town"],
                        covered=sorted({*old["covered"], *new["covered"]}),
                        mutual=old["mutual"] or new["mutual"])
-        elif kind == FULL and not whole and self._repeat_of_kind(iid, page):
+        elif kind == FULL and not whole and not new["upgrade"] and self._repeat_of_kind(iid, page):
             new.update(kind="", full=[], said=False)
         with self.store.tx() as db:
             db.execute("INSERT OR REPLACE INTO auto_full_pages (incident_id, page, data) VALUES (?, ?, ?)",
@@ -376,9 +380,10 @@ class FullDept:
         decides: dict[str, dict] = {}
         later: dict[str, bool] = {}
         later_named: set = set()
+        upgraded: dict[str, float] = {}
         window, other = None, False
         for x in sorted(pages, key=lambda x: x.get("read", x["heard"])):    # (stable: a tie goes by the order written)
-            if x["heard"] - start <= REPEAT_S:
+            if x["heard"] - start <= REPEAT_S and not x.get("upgrade"):
                 if x["kind"] or x.get("other"):
                     window = x
                     for d in {*x["covered"], *(self._dept(c) for c in x["named"])}:
@@ -390,6 +395,8 @@ class FullDept:
                 other = other or x.get("other", False)
                 for d in x["full"]:
                     later[d] = bool(later.get(d) or x["said"])
+                    if x.get("upgrade"):
+                        upgraded[d] = max(upgraded.get(d, 0.0), x["heard"])
                 later_named |= set(x["named"])
         units = {d for d, x in decides.items() if x["kind"] == UNITS}
         full = {d: x["said"] for d, x in decides.items() if x["kind"] == FULL and d in x["full"]}
@@ -397,7 +404,7 @@ class FullDept:
         covered = {d for x in pages for d in x["covered"]}
         engines = {d for d, x in decides.items() if d in x.get("engines", [])}
         engines |= {d for x in pages if x["heard"] - start > REPEAT_S for d in x.get("engines", [])}
-        return {"at": start, "engines": engines, "units": units, "full": full, "later": later, "later_named": later_named,
+        return {"at": start, "upgraded": upgraded, "engines": engines, "units": units, "full": full, "later": later, "later_named": later_named,
                 "kind": UNITS if units else FULL if full else "",
                 "other": other or bool(window and window.get("other")),
                 "lift": {d for d in full if decides[d].get("read", start) - start <= REPEAT_S} | {d for d, v in later.items() if v},
@@ -554,10 +561,11 @@ class FullDept:
         times = {}
         for d in want:
             r = self._mention(runs, d)
-            t = (r and r["at"]) or first
+            t = (pages or {}).get("upgraded", {}).get(d) or (r and r["at"]) or first
             if d in sets and d not in done and d not in gone and now - t <= MAX_AGE_S:
                 times[d] = t
-        if not times or (not done and self._by_hand(iid)):
+        grown = bool(times) and set(times) <= set((pages or {}).get("upgraded", {}))  # rigs put on by hand stay: the rest come
+        if not times or (not done and not grown and self._by_hand(iid)):
             return
         try:
             opened = json.loads(inc["open_srcs"] or "[]")
