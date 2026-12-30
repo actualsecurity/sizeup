@@ -26,6 +26,8 @@ import json
 import re
 
 from sizeup.cad import pagenest
+from sizeup.cad.upgrade import UPGRADE as UPGRADE_SAID
+from sizeup.cad.upgrade import read_upgrade
 from sizeup.dispatch import INCIDENT_TYPES, SUFFIX, _norm
 from sizeup.stt_quality import assess
 
@@ -594,6 +596,8 @@ def on_page(cad, iid: int, incident, f: dict) -> None:
     for page, text, start in zip(pages, texts, starts):
         if store.one("SELECT 1 AS x FROM incident_worse_pages WHERE page_id = ?", (str(page),)):
             continue
+        if read_upgrade(text) == UPGRADE_SAID and not upgrade_read(store, page):
+            continue                                       # its upgrade says it, once (upgraded())
         if now - start <= FRESH_S and not (fixed and start <= fixed["at"]) and not assess(text) and not elsewhere(text, inc):
             for step, said in word_steps(text, inc["type"], inc["subtype"]).items():
                 if found.get(step) != "Working fire":

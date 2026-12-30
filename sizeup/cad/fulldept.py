@@ -291,7 +291,7 @@ class FullDept:
             kind, said = FULL, True
             full = sorted({*full, *by_name})
         ours, named = self.auto._ours(), []
-        if kind == UNITS:
+        if kind == UNITS or read_upgrade(text) == UPGRADE:         # (an upgrade's rigs are named beside "full")
             for n in latest_units(inc, self.cad.scope.roster()):
                 if (u := ours.get(self._key(n))) is not None:
                     named.append(u["name"])

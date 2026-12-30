@@ -3513,8 +3513,8 @@ class Cad:
             self.sources.reheard(old["id"], {"f": f, "lines": lines}, f["address_raw"] or heard)   # new words count too
         if byid and old["source_ref"] != ref:          # the same page again, on the card an earlier reading made: as it is
             return old
-        if old["status"] != "queued":
-            return old
+        if old["status"] != "queued" or self.sources.joined_onto(ref, old["id"]):
+            return old                                 # (a page put on a page's card changes none of its fields)
         auth = self.sources.authority(old["id"])
         if auth is not None and auth < PAGING_RANK:    # a feed's fields rule it: the page's repeat changes nothing
             return old

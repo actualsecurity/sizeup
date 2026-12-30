@@ -9,7 +9,8 @@ import pytest
 
 from sizeup.cad import sources as src
 from sizeup.cad.upgrade import Call, Choice, read_upgrade, which_call
-from tests.test_incident_sources import T0, Rig
+from tests.test_full_department import R
+from tests.test_incident_sources import Rig
 from tests.test_page_feed_score import state_inc
 from tests.test_street_only import feed_event, open_incidents
 
@@ -90,8 +91,7 @@ def test_another_department_or_town_is_never_joined_without_the_address():
 
 def scene(tmp_path, first=True, mode="60control"):
     rig = Rig(tmp_path)
-    if mode:
-        rig.cad.auto.set_mode(mode, "test")
+    rig.cad.auto.set_mode(mode, "test")
     a = feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ="ALARM/COMM")
     if first:
         rig.at(30)
@@ -204,16 +204,39 @@ def test_the_county_changing_it_at_the_same_moment_is_one_alert(tmp_path, county
     assert len(on) == len(set(on))
 
 
-def test_the_full_department_goes_on_and_a_taken_off_rig_stays_off(tmp_path):
-    rig, a = scene(tmp_path)
-    off = rig.uid("E60")
-    rig.cad.store.clear(a, [off], "JD") if hasattr(rig.cad.store, "clear") else None
-    rig.at(900)
-    before = {u["name"] for u in rig.cad.store.units() if u["incident_id"] == a}
-    rig.page("p2", up(), fresh=True)
-    rig.cad.auto.sweep()
-    after = {u["name"] for u in rig.cad.store.units() if u["incident_id"] == a}
-    assert len(after) > len(before) and before <= after
+UP_412 = "Port Chester, upgrade of your last alarm, a full department response, 412 Sample Road, structure fire."
+
+
+@pytest.mark.hand_dispatch_gate
+def test_the_open_call_gets_the_full_department(tmp_path):
+    rig = R(tmp_path)
+    rig.county(units=("E60",))                                  # the county's rig only
+    rig.at(30)
+    rig.paged()
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+    rig.at(900)                                                 # long past the set's own 10 minutes
+    rig.paged("p2", UP_412, new=True)
+    rig.tick()
+    got = rig.rigs()
+    assert {"E60", "E61", "E62", "TL2"} <= set(got) and len(got) == len(set(got)) and len(rig.full_lines()) == 1
+    assert len(rig.cad.store.q("SELECT 1 FROM incidents WHERE status != 'dismissed'")) == 1
+
+
+@pytest.mark.hand_dispatch_gate
+def test_a_taken_off_rig_comes_back_only_when_the_page_names_it(tmp_path):
+    rig = R(tmp_path)
+    rig.county(units=("E60", "E61"))
+    rig.at(30)
+    rig.paged()
+    rig.cad.clear_units(rig.iid(), {"unit_ids": [rig.uid("E60"), rig.uid("E61")], "operator": "Lt. Test"}) \
+        if hasattr(rig.cad, "clear_units") else [rig.person(n, "AQ") for n in ("E60", "E61")]
+    assert rig.rigs() == []
+    rig.at(480)
+    rig.paged("p2", "Port Chester, upgrade of your last alarm, a full department response, Engine 61, 412 Sample Road.",
+              new=True)
+    rig.tick()
+    assert "E61" in rig.rigs() and "E60" not in rig.rigs() and "E62" in rig.rigs()
 
 
 def test_separate_takes_it_apart_and_it_stays_apart(tmp_path):
@@ -228,7 +251,7 @@ def test_separate_takes_it_apart_and_it_stays_apart(tmp_path):
 
 
 def test_pcfd_dispatching_attaches_and_alerts_and_puts_no_rigs(tmp_path):
-    rig, a = scene(tmp_path, mode="")
+    rig, a = scene(tmp_path, mode="pcfd")
     rig.cad.store.accept(a, "JD") if rig.cad.store.incident(a)["status"] == "queued" else None
     rig.at(480)
     rig.page("p2", up(), fresh=True)
@@ -243,7 +266,7 @@ def test_a_page_card_with_no_county_call_takes_it(tmp_path):
     assert [i["id"] for i in calls(rig)] == [a] and worse(rig, a)
     rig.at(500)
     rig.cad.from_monitor(rig.monitor.incidents[-1])
-    assert "upgrade of your last alarm" not in (rig.cad.store.incident(a)["remarks"] or "")
+    assert "commercial alarm" in (rig.cad.store.incident(a)["remarks"] or "")      # the first page's words stay
 
 
 def test_a_card_waiting_says_its_call_closed_and_is_no_longer_new(tmp_path):
@@ -251,7 +274,8 @@ def test_a_card_waiting_says_its_call_closed_and_is_no_longer_new(tmp_path):
     rig.at(480)
     p = rig.page("p2", up("12 Modelton Street"), fresh=True)["id"]
     rig.at(900)
-    rig.cad.store.close(a, "JD", "complete")
+    rig.cad.store.accept(a, "JD") if rig.cad.store.incident(a)["status"] == "queued" else None
+    rig.cad.store.close(a, rig.cad.lists.disposition_codes[0] if isinstance(rig.cad.lists.disposition_codes, tuple) else rig.cad.lists.disposition_codes()[0], "JD")
     offer = state_inc(rig, p)["merge_offer"]
     assert offer["closed"] and offer["answered"] and p in rig.cad.sources.offer_closed()
     assert phone_title(rig, p).told_only

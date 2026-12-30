@@ -32,6 +32,8 @@ says who it paged in one timeline line of kind "tones" (page_line), once.
 
 from __future__ import annotations
 
+from sizeup.cad.upgrade import UPGRADE, read_upgrade
+
 import json
 import re
 
@@ -324,7 +326,6 @@ def upgrade(inc, seen_tones) -> bool:
     type than the page before it; a full dispatch said (FULL_WORDS: "full department / response / assignment", "all
     units respond", "general alarm", "all hands"); or no units named in two readings in a row (one
     lossy reading is plausible, two independent ones much less)."""
-    from sizeup.cad.upgrade import UPGRADE, read_upgrade
     from sizeup.dispatch import parse
     tones = {base_name(t) for t in getattr(inc, "tone_departments", None) or () if t}
     if seen_tones and tones - set(seen_tones):
@@ -390,6 +391,8 @@ class Scope:
         units = latest_units(inc, self.roster())
         text = (list(getattr(inc, "page_text", None) or []) or [""])[-1]
         got = from_page(tones, units, typ, text)
+        if read_upgrade(text) == UPGRADE and got is not None and got[0] == UNITS and said_full(text, [*(tones or ())]):
+            got = from_page(tones, [], typ, text) or got     # "upgrade ... full department, Engine 61": all of it
         if got is None:
             self._read(iid, inc, None)
             return "", True                              # nothing to keep: the line says what it heard

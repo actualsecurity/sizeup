@@ -3886,7 +3886,8 @@ class Sources:
             if nest is None and could:
                 rec["full"] = True                           # decided: a full card, for good (created_by_page)
             if nest is not None:                             # (the score's evidence stays when it named the same call)
-                why = ev.why if ev is not None and ev.inc["id"] == nest[0]["id"] else nest[1]
+                why = ev.why if ev is not None and ev.inc["id"] == nest[0]["id"] and nest[1][0] != SAME_PLACE \
+                    else nest[1]
                 rec["merge_offer"] = {"into": nest[0]["id"], "why": why, "nest": True}
             self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
             return "create", ([inc] if inc is not None else similar)
