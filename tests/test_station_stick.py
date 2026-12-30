@@ -470,3 +470,85 @@ def test_every_question_shows_on_the_screen_not_in_the_journal():
     p.stderr.close()
     os.close(main)
     assert "input(" not in re.sub(r'""".*?"""', "", (NIXOS / "screen" / "screen.py").read_text(), flags=re.S)
+
+
+# -- a dongle's job, at the machine ---------------------------------------------------------------------------------------
+
+STATE = {"radios": [{"label": "FG2", "state": "listening"}],
+         "sdr": {"modes": ["South 2", "FG2", "off"],
+                 "sdrs": [{"serial": "00000101", "mode": "FG2", "present": True}, {"serial": "00000102", "mode": "off", "present": True},
+                          {"serial": "00000103", "mode": "South 2", "present": False}]}}
+
+
+@pytest.fixture
+def at_the_machine(monkeypatch):
+    """sizeup's answers, what the person types, and what was asked of sizeup."""
+    typed, posted, said, answers = [], [], [], []
+
+    def web(path, body=None):
+        if body is None:
+            return STATE
+        posted.append(body)
+        return answers.pop(0) if answers else {"ok": True}
+
+    monkeypatch.setattr(screen, "web", web)
+    monkeypatch.setattr(screen, "ask", lambda q: said.append(q) or (typed.pop(0) if typed else ""))
+    return typed, posted, said, answers
+
+
+def test_the_screen_says_what_each_dongle_does(at_the_machine):
+    assert screen.dongle_lines(screen.dongles()) == ["Dongle 00000101: FG2 (listening)", "Dongle 00000102: off",
+                                                     "Dongle 00000103: not plugged in"]
+    info = {"password": True, "token": True, "dongles": {"rows": []}}
+    assert "No dongle found" in screen.render(info) and any("type D" in ln for ln in screen.render(info))
+
+
+def test_a_dongle_gets_its_job(at_the_machine):
+    typed, posted, said, _ = at_the_machine
+    typed += ["2", "1"]
+    screen.dongle_menu()
+    assert posted == [{"mode": "South 2", "sdr": "00000102"}] and "Done: South 2" in said[-1]
+
+
+@pytest.mark.parametrize("typing", [[""], ["3"], ["0"], ["x"], ["1", ""], ["1", "9"], ["-1"]])
+def test_any_other_answer_changes_nothing(at_the_machine, typing):
+    typed, posted, _, _ = at_the_machine
+    typed += typing
+    screen.dongle_menu()
+    assert posted == []
+
+
+@pytest.mark.parametrize("sure, posts", [("YES", 2), ("y", 1)])
+def test_a_job_sizeup_asks_about_needs_a_yes(at_the_machine, sure, posts):
+    typed, posted, _, answers = at_the_machine
+    typed += ["1", "1", sure]
+    answers.append({"error": "confirm: SDR A runs FG2."})
+    screen.dongle_menu()
+    assert len(posted) == posts and (posts == 1 or posted[-1]["confirm"] is True)
+
+
+def test_a_no_from_sizeup_is_said(at_the_machine):
+    typed, _, said, answers = at_the_machine
+    typed += ["1", "1"]
+    answers.append({"error": "in use"})
+    screen.dongle_menu()
+    assert "Not changed: in use" in said[-1]
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_the_dongle_menu_asks_for_the_password(monkeypatch, tmp_path, right):
+    did = []
+    (tmp_path / "shadow").write_text("station:$y$x:1::::::\n")
+    monkeypatch.setattr(screen, "SHADOW", tmp_path / "shadow")
+    monkeypatch.setattr(screen, "may_change", lambda: right)
+    monkeypatch.setattr(screen, "dongle_menu", lambda: did.append("menu"))
+    monkeypatch.setattr(screen, "ask", lambda *a: "")
+    screen.act("d", {"password": True, "token": True})
+    assert did == (["menu"] if right else [])
+
+
+def test_the_screen_asks_what_sizeup_answers():
+    """The paths and names screen.py uses are the ones sizeup has."""
+    server = (ROOT / "sizeup/web/server.py").read_text()
+    app = (ROOT / "sizeup/app.py").read_text()
+    assert 'path == "/api/mode"' in server and 'path == "/api/state"' in server and 'CONFIRM = "confirm: "' in app

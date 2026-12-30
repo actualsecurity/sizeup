@@ -15,6 +15,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sizeup-station-updates";
+  includeTestScriptReferences = false;                         # else "machine" has the builds before it fetched them
   nodes.machine = { extendModules, lib, ... }: {
     imports = [ station ];
     # a disk of its own, with its own system on it and nothing else
@@ -36,7 +37,7 @@ pkgs.testers.runNixOSTest {
     }).config.system.build.toplevel;
   };
   nodes.builds = { nodes, ... }: {
-    virtualisation = { memorySize = 3072; cores = 4; diskSize = 12288; additionalPaths = [ nodes.machine.system.build.second nodes.machine.system.build.third key ]; };
+    virtualisation = { memorySize = 3072; cores = 4; diskSize = 12288; additionalPaths = [ nodes.machine.system.build.second nodes.machine.system.build.third key ./sign.py ]; };
     networking.firewall.allowedTCPPorts = [ 8080 ];
     environment.systemPackages = [ pkgs.openssl pkgs.python3 ];
     systemd.tmpfiles.rules = [ "d /srv/builds 0755 root root -" ];
