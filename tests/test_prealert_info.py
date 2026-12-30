@@ -290,7 +290,7 @@ def test_the_page_url_for_the_push_is_only_the_kind_and_the_id():
     assert context_bundle.page_url("https://cad.example.org/", "intel", 12) == "https://cad.example.org/cad#prealert/intel/12"
     assert context_bundle.page_url("", "airport", 3) == ""
     with pytest.raises(ValueError):
-        context_bundle.page_path("phone", 1)
+        context_bundle.page_path("weather", 1)
 
 
 # -- the page, in node -------------------------------------------------------------------------------------------------
@@ -522,7 +522,7 @@ global.api = async () => IN;
   const siteHead = $("#pi-site").children[0];
   const unconfirmed = [siteHead.textContent, siteHead.children[0].title];
   console.log(JSON.stringify({{ text, shown, plays, ev, scopes, same, redrawn, unconfirmed, title: $("#pi-title").textContent,
-                               outcome: $("#pi-outcome").textContent, bad: PrealertInfo.parse("phone/1"), ok: PrealertInfo.parse("intel/12"),
+                               outcome: $("#pi-outcome").textContent, bad: PrealertInfo.parse("weather/1"), ok: PrealertInfo.parse("intel/12"),
                                href: PrealertInfo.href("airport", 3) }}));
 }})();
 """

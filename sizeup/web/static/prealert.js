@@ -6,14 +6,18 @@
 //                                            Tapout's health in its header; the wall board (/monitor): above the
 //                                            60 Control feed, no Dismiss; deps: {api, operator, time, readonly}
 //   PreAlert.badge(node, pa)                 the header (console and board): "Phone ringing 0:42"
-//   PreAlert.notify(pa)                      a toast and the chime per new ring (radio.js alert settings)
+//   PreAlert.notify(pa)                      a toast and the chime per new ring (radio.js alert settings), and once more
+//                                            when the first press joins a ring already heard
+//   PreAlert.title(p)                        what a pre-alert is called: the card, the header, the toast with the chime,
+//                                            its row on the Intel page and its page all say this
 //   PreAlert.ticking(node, at)               an age that ticks (incoming.js's too)
+//   PreAlert.words(li, "phone/12", readonly, ...) a card's words as the link to its page (prealert-info.js; incoming.js's too)
 //
 // The ages tick here (each node from ticking(), [data-pa-at]), on the server's clock.
 "use strict";
 
 window.PreAlert = (() => {
-  const st = { skew: 0, seen: null, busy: new Set() };
+  const st = { skew: 0, seen: null, pressed: null, busy: new Set() };
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -47,6 +51,20 @@ window.PreAlert = (() => {
 
   const open = (pa) => (pa && pa.open) || [];
 
+  // a card's words: the link to the pre-alert's own page (/cad#prealert/<path>), kept on the Intel page after the card
+  // is gone. A click anywhere on the card but its buttons follows it; the wall board's opens the console in its own tab
+  // The link is inside the words' box, never the box: the card's own children stay its words, its age and its buttons
+  function words(li, path, readonly, ...nodes) {
+    const box = el("span", "pa-what"), a = el("a", "pa-open");
+    a.href = `${readonly ? "/cad" : ""}#prealert/${path}`;
+    if (readonly) { a.target = "_blank"; a.rel = "noopener"; }
+    li.classList.add("pa-link");
+    li.addEventListener("click", (ev) => { if (!ev.target.closest("a, button")) a.click(); });
+    a.append(...nodes);
+    box.append(a);
+    return box;
+  }
+
   function column(list, health, pa, deps) {
     clock(pa);
     if (health) {
@@ -69,17 +87,25 @@ window.PreAlert = (() => {
   // p.page: the app's incoming-page button is on it (sizeup/incoming.py): {by, at, rang, cancelled, said?}
   const pressed = (p) => p.page && !p.page.cancelled;
   // (a row the button made says so in its source, also when the feature has been switched off since)
-  const what = (p) => p.test ? "Test ring" : !pressed(p) ? (p.source === "Incoming page" ? p.source : "Phone ringing") : p.page.rang ? "Phone ringing + incoming page" : "Incoming page";
+  // p: {source, test?, page?}; page.type: the call's type as its sender chose it. A press that stands names the call;
+  // withdrawn, the ring's own words again
+  function title(p) {
+    if (p.test) return "Test ring";
+    if (!pressed(p)) return p.source === "Incoming page" ? p.source : "Phone ringing";
+    return p.page.type ? `Incoming call: ${p.page.type}` : "Incoming call";
+  }
+  // what happened, under the title of one with a press on it
+  const how = (p) => (p.page.rang ? "Phone ringing + incoming page" : "Incoming page");
 
   function row(p, deps) {
     const li = el("li", "pa" + (p.test ? " test" : ""));
     li.dataset.key = String(p.id);
     li.title = [p.title, p.message, `ntfy ${p.ntfy_id}`].filter(Boolean).join("\n");
     if (window.Icon) li.append(Icon("bell"));
-    const text = el("span", "pa-what");
-    const src = !pressed(p) ? p.source : p.page.rang ? `${p.source} · ${p.page.by}` : p.page.by;
-    text.append(el("b", "pa-t", what(p)), el("span", "pa-src", `${src} · ${deps.time(p.at)}`));
-    if (pressed(p) && p.page.said) text.append(el("span", "pa-said", p.page.said));    // the sender's own words
+    const src = !pressed(p) ? p.source : `${how(p)} · ${p.page.by}`;
+    const said = pressed(p) && p.page.said ? [el("span", "pa-said", p.page.said)] : [];    // the sender's own words
+    const text = words(li, `phone/${p.id}`, deps.readonly, el("b", "pa-t", title(p)),
+                       el("span", "pa-src", `${src} · ${deps.time(p.at)}`), ...said);
     li.append(text, ticking(el("span", "pa-age"), p.at));
     if (deps.readonly) return li;
     // the × as on the other pre-alert cards (icons.js Icon.button: named, its hover says what it does)
@@ -115,25 +141,32 @@ window.PreAlert = (() => {
     node._sig = sig;
     if (!items.length) { node.replaceChildren(); return; }
     const first = items[items.length - 1];                 // the oldest open one
-    const word = items.every((p) => what(p) === what(first)) ? what(first) : "Pre-alert";
+    const word = items.every((p) => title(p) === title(first)) ? title(first) : "Pre-alert";
     node.replaceChildren(el("b", "", items.length > 1 ? `${word} ×${items.length}` : word), " ",
                          ticking(el("span", "pa-age"), first.at));
     node.title = `${first.source}: ${first.message || first.title}`;
   }
 
+  // Once per pre-alert, and once more when the first press joins a ring already heard. Never for another type, a second
+  // press, a withdrawal or the same state again; what is there at the first state (a page reload) is silent
   function notify(pa) {
     const items = open(pa);
     const first = st.seen === null;
-    if (first) st.seen = new Set();
+    if (first) { st.seen = new Set(); st.pressed = new Set(); }
     for (const p of items) {
-      if (st.seen.has(p.id)) continue;
+      const fresh = !st.seen.has(p.id);
+      const joins = !fresh && !st.pressed.has(p.id) && pressed(p) && p.page.rang;
       st.seen.add(p.id);
-      if (!first && !p.test && window.Radio && Radio.prealert) {
-        Radio.prealert(what(p), `${pressed(p) && !p.page.rang ? p.page.by : p.source}: possible incoming call`);
+      if (p.page) st.pressed.add(p.id);
+      if ((fresh || joins) && !first && !p.test && window.Radio && Radio.prealert) {
+        Radio.prealert(title(p), `${pressed(p) && !p.page.rang ? p.page.by : p.source}: possible incoming call`);
       }
     }
-    if (st.seen.size > 200) st.seen = new Set(items.map((p) => p.id));
+    if (st.seen.size > 200) {
+      st.seen = new Set(items.map((p) => p.id));
+      st.pressed = new Set(items.filter((p) => p.page).map((p) => p.id));
+    }
   }
 
-  return { column, badge, notify, ticking };
+  return { column, badge, notify, ticking, words, title, how };
 })();
