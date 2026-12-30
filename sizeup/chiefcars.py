@@ -528,7 +528,9 @@ class ChiefCars:
             if where == "no" and not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND "
                                                     f"{assumed('a')}", (there["id"],)):
                 return self._keep(eff, person, card, want, "on", rs=1)     # (assumed: a yes may still come)
-            heard = self.follow.heard(there["incident_id"], unit["name"], eff["acted_at"]) if where == "in" else None
+            heard = None
+            if where in ("in", "apart"):
+                heard = self.follow.heard(there["incident_id"], unit["name"], eff["acted_at"])
             if heard is None:
                 return self._keep(eff, person, card, want, "waiting")
             return self._pair(person, eff, card, there["id"], want, heard, put=False)
@@ -561,7 +563,7 @@ class ChiefCars:
             where = self.follow.in_rig(person, eff["device"], want)
             if where == "no":
                 return not_put("no_location")
-            if pair and where == "in":
+            if pair and where in ("in", "apart"):
                 heard = self.follow.heard(iid, unit["name"], eff["acted_at"])
             if where == "wait" or pair and heard is None:
                 return self._keep(eff, person, card, want, "waiting")

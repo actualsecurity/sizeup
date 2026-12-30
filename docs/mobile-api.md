@@ -2056,6 +2056,14 @@ rig's place.
 **The pair moves the rig** (#1656), for everyone "Responding with the rig" is offered to; the tap alone never does.
 It is the same while PCFD is dispatching as under 60 Control.
 
+**It lends the phone's place to the rig only if that phone was also seen at that rig's own firehouse for this call**
+(#1482's proofs: one good place within 150 m, the last known one too, or automatic duty having them there), since the
+call came in or at most 5 minutes before (`FOLLOW_BEFORE_S`), as known when the radio is heard. Otherwise the rig is
+moved all the same, their answer stands as any other yes, and nothing says they are in it: `my_rig` has `share` false,
+`reason` `not_at_station` and no `phase`, and arriving afterwards changes nothing until they tap again. A phone that is
+already in the rig when its next call comes is not asked for this again. While the radio is all that is missing,
+`my_rig.waits` is `radio`.
+
 - A rig on no call is put on, and one already on it is moved **forward only**, to Responding, as #1482's step: source
   `rig`, "App and radio HH:MM", one click to undo, never again for that assignment once a person has undone it.
 - It is **confirmed**, not app-only: a person's word and the radio. Its en route time is the start of the transmission

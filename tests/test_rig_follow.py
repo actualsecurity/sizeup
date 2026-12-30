@@ -45,6 +45,13 @@ def keyed(hub, unit="E60"):
 KEYED = itertools.count()
 
 
+def seen_there(hub, who, phone, unit="E60"):
+    """The phone's last known place, at the rig's firehouse: with it the phone may be the rig's (#1656)."""
+    u = hub.f._unit(str(uid(hub.cad, unit)))
+    lat, lon = hub.home
+    hub.f.sighted((who, phone), u, {"lat": lat, "lon": lon, "at": hub.clock.t, "accuracy": 10.0})
+
+
 class FollowHub(Hub):
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
@@ -54,6 +61,7 @@ class FollowHub(Hub):
 
     def with_rig(self, inc, unit="E60", who=None, phone=P1, **more):
         keyed(self, unit)
+        seen_there(self, who or self.ava, phone, unit)
         self.seq += 1
         return self.r.set_response(who or self.ava, phone, inc["id"], {
             "status": "responding", "to": "scene", "rig": str(uid(self.cad, unit)), "seq": self.seq, "age_s": 0, **more})
@@ -262,10 +270,14 @@ class All(Cars):
         self.cy, self.dee = str(person(self.cad, CY)), str(person(self.cad, DEE))
 
     heard = True                                    # the rig's radio keys up with each tap
+    there_first = True                              # ... and the phone was last at the rig's firehouse
 
     def answer(self, inc, to="scene", unit=None, who=None, phone=P1, status="responding", **kw):
-        if self.heard and unit and to == "scene" and status == "responding" and self.r.scene:
-            keyed(self, unit)
+        if unit and to == "scene" and status == "responding" and self.r.scene:
+            if self.heard:
+                keyed(self, unit)
+            if self.there_first and who is not None and self.f._unit(str(uid(self.cad, unit))) is not None:
+                seen_there(self, who, phone, unit)
         return super().answer(inc, to, unit, who, phone, status, **kw)
 
     def with_rig(self, inc, who=None, phone=PC, unit="E60", **kw):

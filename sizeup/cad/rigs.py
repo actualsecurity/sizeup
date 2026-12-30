@@ -83,6 +83,7 @@ FOLLOW_YES_M = 1000.0             # a yes given before the rig was out: from bot
 FOLLOW_NEAR_M = 15_000.0           # "Responding with the rig" (#1401) and a chief's car (chiefcars.py): a place only
                                    # this near the call, the district or a firehouse of ours
 FOLLOW_ANSWER_S = 120.0            # "with the rig": the phone's first place reaches the hub this soon after the tap
+FOLLOW_BEFORE_S = 300.0            # "with the rig": seen at its firehouse at most this long before the call came in
 FOLLOW_STAYED_S = 180.0            # sent to another call, en route this long and the phone hasn't moved
 FOLLOW_MOVED_M = 100.0             # ... this far
 MAX_HELD = 500                    # (units x sources: far more than a department has)
@@ -741,6 +742,10 @@ class Rigs:
             raise FixRefused("not_sharing", f"{unit} is not sharing its location ({share.reason})")
         pos = self._clean(fix, unit, now)
         car = self._is_car(unit)
+        if not car and self.choice is not None:
+            u = self._board(now)[0].get(unit)
+            if u is not None:
+                self.choice.sighted((str(row["id"]), device), u, pos)
         with_rig = None if car or self.choice is None else self.choice.tied_tap(unit)
         if with_rig is not None and not self._counting(unit, email, device):
             not_before = self._with_rig(row, device, with_rig, pos)
@@ -824,7 +829,14 @@ class Rigs:
         """Once the rig's radio has been heard (#1656): the waiting tied phone is the rig, which goes on the call if
         nobody has put it there."""
         unit, uid = row["rig_unit"], tap["unit_id"]
-        if self.choice.heard(tap["incident"], unit, tap["acted_at"]) is None:
+        key = (tap["person"], device)
+        if self.choice.apart(key, uid, tap["acted_at"]) or self.choice.heard(tap["incident"], unit, tap["acted_at"]) is None:
+            return
+        if not self.choice.was_there(key, uid, tap["incident"]):     # their word and the radio: the rig, not the phone
+            self.choice.set_apart(key, tap["acted_at"])
+            if self.choice.put_on is not None:
+                self.choice.put_on(tap["person"], uid, tap["incident"])
+            self.choice.paired(key, tap["acted_at"])
             return
 
         def mark() -> None:

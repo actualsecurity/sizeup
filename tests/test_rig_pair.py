@@ -15,6 +15,7 @@ FAR = 40_000.0
 
 class Silent(All):
     heard = False                                   # the radio is only what a test says
+    there_first = False                             # ... and where the phone was
 
 
 @pytest.fixture
@@ -24,7 +25,7 @@ def hub(tmp_path):
 
 def silent(tmp_path):
     hub = tied(tmp_path)
-    hub.heard = False
+    hub.heard = hub.there_first = False
     return hub
 
 
@@ -51,7 +52,7 @@ def history(hub, unit="E60"):
     return len(hub.cad.store.q("SELECT id FROM unit_history WHERE unit_id = ?", (uid(hub.cad, unit),)))
 
 
-def tap(hub, inc, north=500.0, who=None, phone=PC, unit="E60"):
+def tap(hub, inc, north=20.0, who=None, phone=PC, unit="E60"):
     """The answer, the yes to sharing, and the phone's first place."""
     hub.yes(who or hub.cy, phone)
     hub.with_rig(inc, who=who, phone=phone, unit=unit)
@@ -259,7 +260,7 @@ def test_the_countys_dispatched_rig_goes_on_by_the_pair_never_before_it_was_put_
     hub.clock.t += 5
     tap(hub, inc, None)
     assert status(hub) == "dispatched"
-    hub.near_call()
+    hub.near_call(north=20.0)
     confirmed_responding(hub, inc, put)
     hub.f.say(hub.cy, PC, False)                    # only what the pair wrote comes off
     assert on(hub, inc)["enroute_at"] is None and status(hub) == "dispatched"
@@ -325,7 +326,7 @@ def test_a_console_undo_is_not_written_again(hub):
 
 # -- a tied phone --------------------------------------------------------------------------------------------------
 
-def tied_tap(hub, inc, north=500.0):
+def tied_tap(hub, inc, north=20.0):
     hub.with_rig(inc, who=hub.dee, phone=PD)
     lat, lon = hub.home
     hub.clock.t += 10
@@ -367,3 +368,125 @@ def test_a_tied_phone_the_radio_then_the_tap_and_from_far(tmp_path):
     nothing(hub, inc)
     tied_tap(hub, inc)
     confirmed_responding(hub, inc, at)
+
+
+# -- is the phone the rig's: only if it was also seen at that rig's firehouse for this call (#1482's proofs) -------
+
+def station_places(hub):
+    return "E60" in hub.f.positions()
+
+
+def apart(hub, inc, at, who=None, phone=PC):
+    """Responding, and nothing of this phone's is the rig's."""
+    confirmed_responding(hub, inc, at)
+    got = mine(hub, who, phone)
+    assert not got["share"] and got["reason"] == "not_at_station" and "phase" not in got and "waits" not in got
+    assert not station_places(hub)
+
+
+def test_tapped_in_their_own_car_far_from_the_firehouse_while_the_crew_keys_up(hub):
+    inc = a_call(hub)
+    tap(hub, inc, 5000.0)
+    at = radio(hub)
+    apart(hub, inc, at)
+    hub.near_call(north=5100.0)
+    hub.near_call(north=20.0)                       # getting there afterwards lends it nothing
+    apart(hub, inc, at)
+    assert hub.cars.my_unit(hub.cy, inc["id"])["state"] == "on"
+    hub.f.say(hub.cy, PC, False)                    # their "no" still takes back what the pair wrote
+    assert on(hub, inc) is None
+
+
+def test_the_radio_first_then_a_tap_from_their_own_car(hub):
+    inc = a_call(hub)
+    at = radio(hub)
+    tap(hub, inc, 5000.0)
+    apart(hub, inc, at)
+
+
+def test_tapped_at_the_firehouse(hub):
+    inc = a_call(hub)
+    tap(hub, inc, 20.0)
+    at = radio(hub)
+    confirmed_responding(hub, inc, at)
+    assert mine(hub)["phase"] == "in_rig"
+    hub.near_call(north=500.0)
+    assert station_places(hub)
+
+
+@pytest.mark.parametrize("ago, lent", [(120, True), (3600, False)])
+def test_tapped_on_the_road_after_leaving_the_firehouse_with_it(hub, ago, lent):
+    hub.yes(hub.cy, PC)
+    hub.clock.t += 4000
+    inc = a_call(hub)
+    hub.clock.t += 180
+    hub.with_rig(inc)
+    lat, lon = hub.home                             # the phone's last known place, taken at the firehouse
+    hub.f.take(hub.cy, PC, {"lat": lat, "lon": lon, "at": hub.clock.t - ago, "accuracy": 10.0})
+    hub.near_call(north=1500.0)
+    at = radio(hub)
+    confirmed_responding(hub, inc, at)
+    assert (mine(hub).get("phase") == "in_rig") is lent
+
+
+def test_automatic_duty_at_the_firehouse_is_a_sighting_too(hub, monkeypatch):
+    house = next(f for f in hub.cad.firehouses)
+    monkeypatch.setattr(hub.r, "house_of", lambda person: house.get("id") or house["name"])
+    inc = a_call(hub)
+    tap(hub, inc, 400.0)
+    at = radio(hub)
+    confirmed_responding(hub, inc, at)
+    assert mine(hub)["phase"] == "in_rig"
+
+
+@pytest.mark.parametrize("north, lent", [(20.0, True), (5000.0, False)])
+def test_a_tied_phone_is_the_rig_only_if_seen_at_its_firehouse(tmp_path, north, lent):
+    hub = silent(tmp_path)
+    inc = a_call(hub)
+    tied_tap(hub, inc, north)
+    at = radio(hub)
+    confirmed_responding(hub, inc, at)
+    assert bool(hub.cad.rigs._counting("E60", DEE, PD)) is lent
+    assert hub.cars.my_unit(hub.dee, inc["id"])["state"] == "on"
+
+
+# -- what the app is told while only the radio is missing ----------------------------------------------------------
+
+def test_waits_radio_only_while_the_radio_is_all_that_is_missing(hub):
+    inc = a_call(hub)
+    hub.yes(hub.cy, PC)
+    hub.with_rig(inc)
+    assert "waits" not in mine(hub)                  # no place yet either
+    hub.near_call(north=20.0)
+    assert mine(hub)["waits"] == "radio"
+    radio(hub)
+    assert "waits" not in mine(hub)
+
+
+@pytest.mark.parametrize("why", ["not_in_the_rig", "out_of_service", "too_far", "busy"])
+def test_no_waits_when_more_than_the_radio_is_missing(hub, why):
+    if why == "busy":
+        first = a_call(hub)
+        county(hub, first, "E60")
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+        hub.clock.t += 60
+    inc = a_call(hub)
+    tap(hub, inc, FAR if why == "too_far" else 20.0)
+    if why == "not_in_the_rig":
+        hub.f.say(hub.cy, PC, False)
+    if why == "out_of_service":
+        out = next(s for s in hub.cad.store.lists.status_ids if hub.cad.store.lists.role(s) == "oos")
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": out, "note": "pump"})
+        hub.turn()
+    assert "waits" not in (mine(hub) or {})
+
+
+@pytest.mark.parametrize("north", [20.0, 5000.0])
+def test_manning_reads_what_the_pair_wrote_as_a_rig_that_went(hub, north):
+    inc = a_call(hub)
+    tap(hub, inc, north)
+    radio(hub)
+    hub.clock.t += 60
+    hub.cad.close(inc["id"], {"operator": "x", "disposition": "COMPLETE"})
+    rows = hub.cad.store.manning_clears(0.0, [], 900.0)
+    assert [r["went"] for r in rows if r["unit_id"] == uid(hub.cad, "E60")] == [1]
