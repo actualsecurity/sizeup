@@ -754,7 +754,8 @@ function fillQueueItem(li, inc) {
   const addr = el("div", "qa" + (inc.address ? "" : " dim"), locText(inc) || "No location");
   if (inc.location_qualifier) addr.title = qualTitle(inc.location_qualifier, addrUnit(inc));
   li.replaceChildren(head, type, addr);
-  if (inc.worse && isOpen(inc)) li.append(el("div", "qs q-worse", `Now: ${inc.worse.label}`));   // it turned worse
+  if (inc.worse && isOpen(inc)) li.append(el("div", "qs q-worse", worseText(inc.worse)));   // it turned worse
+  for (const u of (!BOARD && canDo("dispatch") && inc.upgraded_by) || []) li.append(upgradeRow(u));
   const ap = airportLine(inc);
   if (ap) li.append(el("div", "qs ap-line", ap));       // the tower's facts on an airport event (#105)
   const rl = globalThis.Responding && Responding.line(inc);   // who is coming, counted (responders.js)
@@ -773,7 +774,7 @@ function fillQueueItem(li, inc) {
     if (otherHeard(inc).length) li.append(el("div", "qs warn", `Also heard: ${otherHeard(inc).map((a) => a.label).join(" · ")}`));
     const mo = inc.merge_offer;          // the CAD feed's event this page may be (sizeup/cad/pagematch.py): one tap
     if (mo && !BOARD && canDo("dispatch")) li.append(mergeRow(inc, "qs q-merge"));
-    else li.append(el("div", "qs dim", mo ? `Same call as ${mo.ref}?` : "Accept or Dismiss"));
+    else li.append(el("div", "qs dim", mo ? offerText(mo) : "Accept or Dismiss"));
   } else if (!inc.emergency && isOpen(inc)) {
     const u = untilInfo(inc);
     if (u && !(inc.notice && inc.notice_info)) li.append(Object.assign(el("div", u.warn ? "qs warn" : "qs dim", `Until ${u.text}`), { title: u.tip }));
@@ -932,6 +933,16 @@ async function separateIncident(iid) {
 }
 // The attention mark on a call that just turned worse (cad/worse.py), until it is opened or WORSE_MARK_S passes.
 const WORSE_MARK_S = 300;
+const worseText = (w) => (w.label.startsWith("Upgrade") ? w.label : `Now: ${w.label}`);
+// A page put on this call by itself as its upgrade (#1650): one tap takes it apart (the merge's undo).
+function upgradeRow(u) {
+  const row = el("div", "qs q-merge"), b = el("button", "sm", "Separate page");
+  b.type = "button";
+  b.title = "Another call: the upgrade page back on its own card";
+  b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(u.card, { undo: true }).finally(() => { b.disabled = false; }); });
+  row.append(b);
+  return row;
+}
 const worseNew = (inc) => !!inc.worse && isOpen(inc) && inc.id !== cad.sel && serverNow() - inc.worse.at < WORSE_MARK_S;
 function queueExtra(i) {              // what the queue card shows from the call's summary (#217), for its signature
   const o = isOpen(i) ? callSummary(i.id) : null;
@@ -948,7 +959,7 @@ function renderQueue() {
     i.until_at, i.county_closed, untilInfo(i)?.text, i.notice_info && i.notice_info.title, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
-    i.apart && [i.apart.into, i.apart.ref],
+    i.apart && [i.apart.into, i.apart.ref], i.upgraded_by && i.upgraded_by.map((u) => u.card), i.merge_offer && i.merge_offer.closed,
     nestedSig(i.id), i.worse && [i.worse.at, i.worse.label], worseNew(i), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
@@ -1100,14 +1111,16 @@ async function mergeIncident(iid, body) {
     UI.toast(e.message, "err");
   }
 }
+const offerText = (mo) => (mo.closed ? `${mo.ref} closed ${fmtTime(mo.closed)}. ${mo.upgrade ? "Upgrade of it?" : "Same call?"}`
+  : mo.upgrade ? `Upgrade of ${mo.ref}?` : `Same call as ${mo.ref}?`);
 // "Same call as #N?  [Merge into #N]": the evidence in the hover (concise on screen).
 function mergeRow(inc, cls) {
   const mo = inc.merge_offer, row = el("div", cls);
-  const b = el("button", "sm primary", `Merge into ${mo.ref}`);
+  const b = el("button", "sm primary", mo.upgrade || mo.closed ? `Add to ${mo.ref}` : `Merge into ${mo.ref}`);
   b.type = "button";
   b.title = `${mo.address ? `${mo.ref}: ${mo.address}\n` : ""}${mo.why || ""}`;
   b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: mo.into, ...(inc.nested_in ? { nested: true } : {}) }).finally(() => { b.disabled = false; }); });
-  row.append(el("span", "", `Same call as ${mo.ref}?`), " ", b);
+  row.append(el("span", "", offerText(mo)), " ", b);
   if (inc.nested_in && inc.nested_in.into === mo.into) row.append(" ", separateButton(inc, "Another call: its own card"));   // shown inside that call's card: or another call
   else if (apartBeside(inc)) row.append(" ", separateButton(inc, apartTip(inc)));
   return row;
@@ -1273,7 +1286,7 @@ function renderDetail() {
       const sig = JSON.stringify([inc.id, mo, inc.nested_in && inc.nested_in.into, inc.apart, BOARD || !canDo("dispatch")]);
       if (mbox._sig !== sig) {
         mbox._sig = sig;
-        if (BOARD || !canDo("dispatch")) mbox.replaceChildren(el("span", "", `Same call as ${mo.ref}?`));
+        if (BOARD || !canDo("dispatch")) mbox.replaceChildren(el("span", "", offerText(mo)));
         else mbox.replaceChildren(...mergeRow(inc, "").childNodes);
       }
     }
