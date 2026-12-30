@@ -18,6 +18,12 @@ NIXOS = ROOT / "deploy" / "station" / "nixos"
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 
 
+@pytest.fixture(autouse=True)
+def todays_updater(monkeypatch):
+    """main() puts the NixOS updater in the place of today's: back again after each test, for the other files' tests."""
+    monkeypatch.setattr(autoupdate, "Updater", autoupdate.Updater)
+
+
 @pytest.fixture(scope="module")
 def update():
     before = sys.modules.get("autoupdate"), list(sys.path)
