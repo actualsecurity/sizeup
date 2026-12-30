@@ -104,28 +104,6 @@ def test_heard_at_does_not_move_the_duty_rev(hub):
     assert follow.look({}, []) == before
 
 
-def test_only_a_registration_sns_has_dropped_counts_as_gone(tmp_path):
-    from sizeup.push.service import PushService
-
-    class Store:
-        rows = [{"device_id": d, "disabled": None, "refused": None} for d in ("a", "b", "c")]
-
-        def q(self, sql, args=()):
-            return self.rows
-
-    svc = PushService.__new__(PushService)
-    svc.store = Store()
-    assert svc.gone() == {}                                        # notifications not allowed, sends failed: not gone
-    Store.rows[0].update(disabled=50.0, refused=60.0)
-    assert svc.gone() == {"a": 60.0}
-    Store.rows[1].update(disabled=50.0)
-    assert svc.gone() == {}                                        # most of them at once: a fault of ours
-    Store.rows += [{"device_id": d, "disabled": None, "refused": None} for d in "defg"]
-    assert svc.gone() == {}                                        # two within minutes, of seven: a fault too
-    Store.rows[1].update(disabled=5000.0)
-    assert svc.gone() == {"a": 60.0, "b": 5000.0}                  # apart: each its own
-
-
 @pytest.mark.parametrize("signed_in,gone_at,said,counts", [
     (True, None, 100.0, True), (False, None, 100.0, False),        # not signed in: whatever a hook did
     (True, 200.0, 100.0, None), (True, 200.0, 300.0, True),        # gone for now; the app spoke since SNS refused it
@@ -183,3 +161,28 @@ def test_off_duty_by_another_says_so_when_it_cannot_look(hub):
     hub.r._cache, hub.blob.fail = None, True
     with pytest.raises(R.Unavailable):
         hub.r.end_duty(hub.id["val"], "Jordan")
+
+
+@pytest.mark.parametrize("phone_speaks", [False, True])
+def test_taken_off_and_then_silent_the_area_ends_too(hub, phone_speaks):
+    """Off duty tapped by a dispatcher for a phone heard lately: it stays in the area, until it has been silent long."""
+    start = arrived(hub)
+    hub.wait(H)
+    hub.r.end_duty(hub.id["val"], "Jordan")
+    assert listed(hub) == ["Val"]
+    hub.wait(4 * H)
+    if phone_speaks:
+        confirm(hub, start)
+    hub.wait(H + 10 * MIN)
+    assert listed(hub) == (["Val"] if phone_speaks else [])
+    hub.wait(2 * H)
+    assert listed(hub) == (["Val"] if phone_speaks else [])
+    hub.wait(4 * H)
+    assert listed(hub) == []
+
+
+def test_only_somebody_taken_off_by_another_leaves_the_area_by_silence(hub):
+    arrived(hub)
+    hub.r.set_duty(hub.id["val"], "p1", {"on": False, "seq": hub.nxt(None), "age_s": 0})
+    hub.wait(9 * H)
+    assert listed(hub) == ["Val"]

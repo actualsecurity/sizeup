@@ -87,6 +87,8 @@ PRESS_AGAIN_S = 120.0                      # between two critical sounds for one
 ASK_AGAIN_S = 5.0                          # a queued alarm that should not alert just now
 MANY_REFUSED = 3                           # this many phones refused within REFUSED_S: said as one fault
 REFUSED_S = 600
+FAULT_S = 86400                                        # refused together this long, others accepted: gone after all
+GONE_KEEP_S = 200 * 86400                              # past any sign-in (180 days)
 WORKING_S = 30 * 86400                                # a registration counts as working this long (working())
 GAP_MAX_S = 7 * 86400                                 # how far back a gap in watching is counted
 LOOKED_EVERY_S = 60                                   # how often the watcher's last look is written down
@@ -311,15 +313,38 @@ class PushService:
                 "available": {"critical": self.critical_on, "radio": self._radio_ok(st["may"])}}
 
     def gone(self) -> dict[str, float]:
-        """device -> when SNS last refused a registration it has disabled: APNs' word that the app is not there any more.
-        Not those refused within REFUSED_S of another, nor any while most phones are: that is a fault of ours (the key,
-        one environment), not phones gone. A send that failed or was slow disables nothing, nor does a phone that does not allow notifications. Cleared by the app registering again or
-        a later send being taken."""
-        rows = self.store.q("SELECT device_id, disabled, refused FROM push_phones")
-        dead = {r["device_id"]: r["refused"] or r["disabled"] for r in rows if r["disabled"] is not None}
-        if len(dead) * 2 > len(rows):
-            return {}
-        return {d: t for d, t in dead.items() if not any(o != d and abs(u - t) < REFUSED_S for o, u in dead.items())}
+        """device -> since when its registration counts as gone, APNs' word that the app is not there any more: the first
+        refusal of one SNS has disabled, kept also after the registration is forgotten (push_gone). A fault of ours is
+        not that: MANY_REFUSED or more first refused within REFUSED_S of each other, or most phones, unless a day has
+        passed and a send to another phone was accepted since. A send that failed or was slow disables nothing, nor does
+        a phone that does not allow notifications. Cleared by the app registering again or a later send being taken."""
+        out = {r["device_id"]: r["at"] for r in self.store.q("SELECT device_id, at FROM push_gone")} \
+            if self.store.has("push_gone") else {}
+        rows = self.store.q("SELECT device_id, disabled, accepted FROM push_phones")
+        dead = {r["device_id"]: r["disabled"] for r in rows if r["disabled"] is not None}
+        most, now = len(dead) * 2 > len(rows), self.clock()
+        sent = max((r["accepted"] or 0 for r in rows if r["device_id"] not in dead), default=0)
+        together = [(s, s + REFUSED_S) for s in dead.values()
+                    if sum(s <= u <= s + REFUSED_S for u in dead.values()) >= MANY_REFUSED]
+        for device, at in dead.items():
+            fault = most or any(s <= at <= end for s, end in together)
+            if not fault or now - at >= FAULT_S and sent > at:
+                out[device] = at
+        return out
+
+    def _bury(self, device_id: str) -> None:
+        """A disabled registration about to be forgotten: what the phone said before stays uncounted."""
+        self.store.run("INSERT OR REPLACE INTO push_gone (device_id, at) SELECT device_id, disabled FROM push_phones "
+                       "WHERE device_id = ? AND disabled IS NOT NULL", (device_id,))
+
+    def _rejected(self, device_id: str, endpoint: str) -> None:
+        """SNS rejects the phone: disabled keeps the first refusal's time, refused the latest."""
+        self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
+                       "AND endpoint = ?", (self.clock(), self.clock(), device_id, endpoint))
+
+    def _accepted(self, device_id: str) -> None:
+        self.store.run("UPDATE push_phones SET disabled = NULL, accepted = ? WHERE device_id = ?",
+                       (self.clock(), device_id))
 
     def working(self, device_id: str) -> bool:
         """Does this device have a registration that works? Push is on; SNS has not disabled or refused it since the app
@@ -372,6 +397,7 @@ class PushService:
                 # one phone, one row: a token that moved to another sign-in stops reaching the old one
                 for other in self.store.q("SELECT device_id FROM push_phones WHERE endpoint = ? AND device_id != ?",
                                           (arn, device_id)):
+                    self._bury(other["device_id"])
                     self.store.run("DELETE FROM push_phones WHERE device_id = ?", (other["device_id"],))
                     self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (other["device_id"],))
                     self.store.run("DELETE FROM push_given WHERE device_id = ?", (other["device_id"],))
@@ -383,6 +409,7 @@ class PushService:
                                "critical = excluded.critical, updated = excluded.updated",
                                (device_id, email.lower(), env, arn, app, notifications, critical,
                                 old["created"] if old else now, now))
+                self.store.run("DELETE FROM push_gone WHERE device_id = ?", (device_id,))
         if old and old["endpoint"] != arn:
             self._delete(old["endpoint"])
 
@@ -416,6 +443,7 @@ class PushService:
         r = self.store.one("SELECT endpoint FROM push_phones WHERE device_id = ?", (device_id,))
         if r is None:
             return False
+        self._bury(device_id)
         self.store.run("DELETE FROM push_phones WHERE device_id = ?", (device_id,))
         self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (device_id,))
         self.store.run("DELETE FROM push_given WHERE device_id = ?", (device_id,))
@@ -608,6 +636,7 @@ class PushService:
 
     def _prune(self, now: float) -> None:
         self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - GAP_MAX_S - 86400,))
+        self.store.run("DELETE FROM push_gone WHERE at < ?", (now - GONE_KEEP_S,))
         self.store.run("DELETE FROM push_given WHERE call NOT IN (SELECT id FROM push_alerts)")
         self.store.run("DELETE FROM push_outbox WHERE updated < ?", (now - KEEP_S,))
         self.store.run("DELETE FROM push_state WHERE key LIKE 'due:%' AND at < ?", (now - GAP_MAX_S - 86400,))
@@ -1137,8 +1166,7 @@ class PushService:
                     self.store.run("UPDATE push_given SET loud_at = ? WHERE device_id = ? AND call = ? AND "
                                    "loud_at = ?", (had.get("loud_at") or 0.0, key[1], key[0], stamp))
             if e.code in STALE:                        # marked, never deleted here: a bad key rejects every phone
-                self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
-                               "AND endpoint = ?", (self.clock(), self.clock(), phone["device_id"], phone["endpoint"]))
+                self._rejected(phone["device_id"], phone["endpoint"])
             self._fail(f"not accepted: {e.code}")
             if e.code in STALE:
                 self._many_refused()
@@ -1150,8 +1178,7 @@ class PushService:
                 return key[1], view, level
             return None
         # (a refusal stands until the app registers again or, as here, a later send is taken: working())
-        self.store.run("UPDATE push_phones SET disabled = NULL, accepted = ? WHERE device_id = ?",
-                       (self.clock(), phone["device_id"]))
+        self._accepted(phone["device_id"])
         with self.store.locked():
             if rec is not None:                        # what the phone has now (of the call it is part of by now)
                 call = self._call_of(key[0])
