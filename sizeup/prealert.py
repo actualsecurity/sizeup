@@ -651,12 +651,12 @@ class PreAlerts:
 
     def _pair(self, db, path: str, r: dict) -> tuple[int | None, bool]:
         """The pre-alert this copy's ring already has -> (it, or None; whether this path's copy of it is in already).
-        Only its own kind (test or not). With a Tapout key, a ring within PAIR_CLOCK_S of one already recorded IS that
+        Only its own kind (test or not). Once the device posts to the hub, a ring within PAIR_CLOCK_S of one already recorded IS that
         ring, whatever path or id: after a restart the device may send it again under a new one, and it can't page
         twice that close. Without a time: the other path's newest one still waiting, within PAIR_NO_CLOCK_S, one to
         one."""
         clock = r["clock"]
-        if clock is not None and (path == "hub" or self.hub_key()):
+        if clock is not None and (path == "hub" or self.health.get("hub")):     # (in memory: no other database here)
             same = db.execute(f"SELECT prealert_id, {path}_id, hub_clock, ntfy_clock FROM prealert_copies WHERE test = ? "
                               "AND (ABS(hub_clock - ?) <= ? OR ABS(ntfy_clock - ?) <= ?) "
                               "AND ABS(COALESCE(hub_rang, ntfy_rang) - ?) <= ?",       # (a wrong clock never hides a call)

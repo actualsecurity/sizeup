@@ -152,7 +152,9 @@ def test_the_button_with_both_copies_is_one_pre_alert(rig, order, press):
     if press == "between":
         rig.press()
     rig.clock.t += 1
+    before = (rig.sounds(), len(rig.push.sns.sent))
     paths[second]()
+    assert (rig.sounds(), len(rig.push.sns.sent)) == before      # the second copy: no sound, nothing sent
     if press == "after":
         rig.press()
     assert (len(rig.rows()), len(rig.alerts()), len(rig.intel())) == (1, 1, 1)
@@ -730,3 +732,14 @@ def test_a_device_whose_clock_stands_still_never_hides_a_later_call(rig):
     rig.pa.hub_event(DEVICE, event(eid="b-2", ago_s=0.5, at=named))
     rig.look()
     assert (len(rig.rows()), len(rig.alerts())) == (2, 2)
+
+
+def test_a_ring_by_ntfy_never_waits_for_the_key_database(rig):
+    """The key is in another database: reading it under the CAD's lock would hold up the pre-alert and every page."""
+    rig.hub(eid="b-0")
+    rig.clock.t += 60
+    def busy():
+        raise AssertionError("the key was read")
+    rig.pa.hub_key, rig.pa.on_change = busy, lambda: None
+    assert rig.pa.ring(rig.ntfy_msg(rig.clock())) is not None
+    assert len(rig.rows()) == 2
