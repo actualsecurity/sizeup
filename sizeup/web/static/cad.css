@@ -744,6 +744,12 @@
   .duty-row.titled .duty-who { white-space: normal; overflow-wrap: anywhere; }
   .duty-row.titled .who-titles { min-inline-size: 0; }
   .duty-row.titled .duty-at { flex-basis: 4rem; }
+  /* a row with "Take off duty", or a phone not heard for hours: wraps, the hours on a line of their own */
+  .duty-row.more { flex-wrap: wrap; row-gap: var(--s-0); }
+  .duty-row.more .duty-at { flex-basis: 4rem; }
+  .duty-off { flex: none; margin-inline-start: auto; }
+  .duty-end:not(:empty) + .duty-off { margin-inline-start: 0; }
+  .duty-heard { flex: 0 0 100%; }
 
   /* who is talking: the rig's row, its chips */
   .ulist > li.urow.talking { outline: 2px solid var(--ok); outline-offset: -1px; background: color-mix(in srgb, var(--ok) 10%, transparent);

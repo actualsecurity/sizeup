@@ -117,6 +117,26 @@ oneOf:
       sid: {type: string}
       unit: {type: string}
       at: {type: number, description: "Unix seconds, on the same clock as the stream's `at`."}
+  - title: page
+    description: >
+      A page going out now on a picked paging channel: the departments whose tones have been heard, in the order heard
+      and in the console's words. Sent when the first is heard (at once on a listen opened meanwhile), when one is added
+      or corrected, and at its end. `ended` true: stop showing `id`; its departments may then be empty.
+    required: [type, id, channel, departments, ours, ended]
+    properties:
+      type: {const: page}
+      id: {type: string, description: "Names this page; the same until it ends."}
+      channel: {type: string, description: "The channel's key."}
+      departments:
+        type: array
+        items:
+          type: object
+          required: [name, ours]
+          properties:
+            name: {type: string, description: 'A tone pair nobody knows: "unknown 741.3/623.7".'}
+            ours: {type: boolean}
+      ours: {type: boolean, description: "One of them is ours."}
+      ended: {type: boolean}
   - title: alert
     description: An alert is sounding on the person's devices. Make way for it. It carries no content of the alert.
     required: [type, kind, id, at]

@@ -275,6 +275,29 @@ def _no_real_dongles(monkeypatch):
     monkeypatch.setattr(trunkrecd, "SYS_ROOT", "/nonexistent-sysfs")   # (this machine's usbfs limit: a test's own fake)
 
 
+def _no_voice(text: str, voice: str = "", rate_wpm: int = 0):
+    from sizeup.cad.dispatcher import AudioUnavailable
+    raise AudioUnavailable("no text-to-speech in the tests (tests/conftest.py; @pytest.mark.real_say has it): text only")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_say():
+    """Every dispatch a test makes is text only, as on CI: on a Mac each one ran `say` and `afconvert`, and a few runs at
+    once started dozens of speech processes. For the whole session, not per test: a render still going when its test
+    ends mustn't reach the real one. A test's own stand-in (monkeypatch dispatcher.tts) goes over it."""
+    import sizeup.cad.dispatcher as dispatcher
+    real, dispatcher.tts = dispatcher.tts, _no_voice
+    yield real
+    dispatcher.tts = real
+
+
+@pytest.fixture(autouse=True)
+def _real_say_where_marked(request, monkeypatch, _no_real_say):
+    if request.node.get_closest_marker("real_say") is not None:
+        import sizeup.cad.dispatcher as dispatcher
+        monkeypatch.setattr(dispatcher, "tts", _no_real_say)
+
+
 @pytest.fixture(autouse=True)
 def _no_real_keychain(monkeypatch):
     """Tests never read the real macOS Keychain (sizeup/cloud/stationmode.py): every lookup finds
@@ -574,6 +597,7 @@ def pytest_configure(config):            # replay's markers (imported above) and
     replay.pytest_configure(config)
     config.addinivalue_line("markers", "hand_dispatch_gate: keep the 60 Control refusal of a dispatch by hand (automode)")
     config.addinivalue_line("markers", "flaky(issue): a known flaky test (its GitHub issue): one retry when its call fails")
+    config.addinivalue_line("markers", "real_say: a dispatch's voice from this Mac's own `say` (else text only: _no_real_say)")
     config.addinivalue_line("markers", "network: the test may reach the network (tests/netguard.py refuses it otherwise)")
     _stack_on_signals(config)                                     # (#740, above)
 

@@ -110,6 +110,15 @@ _HELD = re.compile(r"(?<![\w'])(?:hold|holding|stay\w*|remain(?:s|ing)?(?!\s+(?:
 # the rig's own plain "not going", when the same words are not about where it is or being back in service
 _REFUSES = re.compile(r"(?<![\w'])(?:not|negative|unable|cannot|can't|won't|cancel\w*)(?![\w'])", re.I)
 _PLACED = re.compile(r"(?<![\w'])(?:location|scene|service)(?![\w'])", re.I)
+# ... and only when they are about going: one of these within a few words of them ...
+_GOES = re.compile(r"(?<![\w'])(?:respond\w*|going|en[\s-]?route|crew\w*|staff\w*|driver\w*|man[\s-]?power|available)"
+                   r"(?![\w'])", re.I)
+_NEAR = 5
+_CANCEL = re.compile(r"(?<![\w'])cancel\w*", re.I)
+# going back in service: no arrival, and no going. (60 Control's "Service <time>" too)
+_IN_SERVICE = re.compile(r"(?<![\w'])(?:in|out\s+of)[\s-]+service(?![\w'])", re.I)
+_SERVICE = re.compile(r"(?<![\w'])service(?![\w'])", re.I)
+_AT_SCENE = re.compile(r"(?<![\w'])(?:location|scene)(?![\w'])", re.I)
 _ALL = re.compile(r"(?<![\w'])(?:all\s+(?:the\s+)?(?:(?:other|remaining)\s+)?(?:units|companies|apparatus)|"
                   r"(?:other|remaining)\s+(?:units|companies)|all\s+others|every(?:one|body))(?![\w'])", re.I)
 # words of a place's name that name no place by themselves
@@ -203,12 +212,35 @@ def says_otherwise(lines: Sequence[Line], code: str, phrases: Phrases, there: bo
     return ""
 
 
+def _not_coming(sentence: str, code: str) -> bool:
+    """A refusal word about going, or a cancel of itself ("cancel 14", "we're cancelled")."""
+    number = re.sub(r"\D", "", code)
+    for m in _CANCEL.finditer(sentence):
+        before, after = sentence[:m.start()].lower(), sentence[m.end():].lower().strip(" .,!")
+        if not after or re.match(rf"(?:us\b|(?:\w+\s+){{0,2}}{number}\b)", after) \
+                or re.search(r"\b(?:we're|we are|i'm|i am|we've been|we were)\s+(?:been\s+|being\s+)?$", before):
+            return True
+    words = sentence.split()
+    text = " ".join(words)
+    refusals = [len(text[:m.start()].split()) for m in _REFUSES.finditer(text) if not m.group().lower().startswith("cancel")]
+    goes = [len(text[:m.start()].split()) for m in _GOES.finditer(text)]
+    return any(abs(a - b) <= _NEAR for a in refusals for b in goes)
+
+
+def back_in_service(x: Line, with_it: Sequence[Line]) -> bool:
+    """The rig's words, or 60 Control's answer to them, are about going back in service."""
+    if _IN_SERVICE.search(x.text) or (_SERVICE.search(x.text) and not _AT_SCENE.search(x.text)):
+        return True
+    return any(y.control and y.at >= x.at and _SERVICE.search(y.text) and not _AT_SCENE.search(y.text) for y in with_it)
+
+
 def refuses(lines: Sequence[Line], code: str, phrases: Phrases) -> str:
-    """The id of the rig's own line that says plainly it isn't going, else ""."""
+    """The id of the rig's own line that says it isn't going, else ""."""
     for x in lines:
         if not x.control and x.rigs == (code,) and x.text.strip():
             named, _, text = _read(x, code, phrases)
-            if (not named or code in named) and _REFUSES.search(text) and not _PLACED.search(text):
+            if (not named or code in named) and not _PLACED.search(text) \
+                    and any(_not_coming(s, code) for s in SENTENCE.findall(text)):
                 return x.id
     return ""
 
@@ -230,6 +262,7 @@ def not_going(x: Line, with_it: Sequence[Line], lines: Sequence[Line], code: str
     cut = max(y.at for y in (x, *with_it))
     return bool(says_otherwise([y for y in lines if y.at <= cut], code, phrases)
                 or any(y.control and _HELD.search(y.text) for y in with_it)
+                or back_in_service(x, with_it)
                 or refuses([y for y in lines if y.at > cut], code, phrases))
 
 

@@ -383,7 +383,8 @@ def test_what_is_said_later_leaves_responding(rig, words, who, control):
     assert a["enroute_at"] == T0 + 100
 
 
-@pytest.mark.parametrize("words", ["Negative.", "We're not going to make it.", "Engine 61 unable."])
+@pytest.mark.parametrize("words", ["We're not going to make it.", "Engine 61 unable to respond.", "Negative on a crew.",
+                                   "Cancel 61.", "We're cancelled.", "We have no driver, cannot go en route."])
 def test_it_says_itself_it_isnt_going(rig, words):
     iid = call(rig)
     talk(rig, 100)
@@ -396,3 +397,23 @@ def test_60_control_holds_it_in_the_same_exchange():
     assert got([L(100), L(105, "Cancel.", control=True)]) is None
     assert got([L(100), L(105, ANSWER, control=True), L(300, "All units back in service.", control=True)]) == "respond"
     assert got([L(100), L(105, ANSWER, control=True), L(300, "Engine 61 on location.")]) == "respond"
+
+
+@pytest.mark.parametrize("words", [
+    "You have the car in the garage but not opening the door.", "Put that one down in the negative.",
+    "Not looking into it. Nothing set up yet.", "Negative.", "Unable to open the hydrant.", "You can cancel the gas company.",
+])
+def test_a_refusal_word_about_something_else_leaves_responding(rig, words):
+    iid = call(rig)
+    talk(rig, 100)
+    says(rig, "307-9-call_9-t0", 300, words, rig_="E61")
+    assert state(rig, "E61", iid)[0] == "RS"
+
+
+@pytest.mark.parametrize("words,answer,action", [
+    ("Thank you.", "Service 1412.", None), ("Thank you.", "You're in service 1412.", None),
+    ("Showing of 61 back in service from there.", ANSWER, None), (GARBLE, "Copy, in service.", None),
+    (GARBLE, "Copy, the gas service is at your location.", "respond"),
+])
+def test_going_back_in_service_is_not_going(words, answer, action):
+    assert got([L(100, words), L(105, answer, control=True)]) == action
