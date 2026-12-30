@@ -81,6 +81,7 @@ OLD_END_S = 12 * 3600.0
 AGE_MAX_S = 86400.0
 FOR_MAX_S = 7 * 86400.0             # how long ago a report may say a stay or an absence began
 ARRIVE_S = 120.0                    # automatic duty (#1275): on this long after arriving at a firehouse
+SILENT_S = 6 * 3600.0             # a phone not heard this long: "Off duty" by another ends its "in the area" too
 LEAVE_S = 120.0                     # ... off this long after leaving
 AFTER_CALL_S = 1800.0               # ... after a department call, this long after its close: a crew driving back stays on
 HOLD_S = 4 * 3600.0                 # ... held while a department call is open, at most this long after leaving
@@ -648,7 +649,7 @@ class Responders:
                  district: Callable[[], list[dict]] = list,
                  department: Callable[[float], list[tuple[float, float | None, bool, int]]] = lambda since: [],
                  back: Callable[[int, str, str], float | None] = lambda iid, person, rig: None,
-                 live: Callable[[str, float], bool] = lambda device, said: True):
+                 live: Callable[[str, float], bool | None] = lambda device, said: True):
         """mdb: the hub's MonitorDb (hub.sqlite). blob: the area object (None: in the area is unavailable). auto: is
         automatic duty on now. No lock is held while the CAD or the object is read or written."""
         self.mdb, self.people, self.calls, self.blob, self.clock = mdb, people, calls, blob, clock
@@ -660,7 +661,8 @@ class Responders:
         self.scene = False              # `rig_follow` (#1401): "Responding with the rig", and answers the hub writes
         self.district, self.department = district, department
         self.back = back                # (call, person, rig or ""): when that rig was back (CadCalls.rig_back)
-        # (device, when it last spoke) -> is it still signed in, and its app not gone since. Asked where a value is read
+        # (device, when it last spoke) -> is it still signed in (False: no), and its app not gone since (None: gone, for
+        # now: nothing of it counts and nothing is thrown away). Asked where a value is read
         self.live = live
         self.started = clock()
         self._announced: frozenset | None = None      # who was in, as last told
@@ -1432,10 +1434,21 @@ class Responders:
         with it."""
         self._leader()
         self._person(person)
+        if self.blob is not None:
+            self._state()                  # (also before the first look after a restart; unreadable: says so)
         items, _ = self.on_duty()
         if not any(x["person"]["id"] == person for x in items):
             return
         now = self.clock()
+        if self.blob is not None:
+            said = self._value(self._sharing(person), self._state()["people"].get(person))
+            if said is not None and now - said["at"] > SILENT_S:
+                # a dead phone's "in the area" would go on counting (a chief's car manned): until it speaks again.
+                # (first: should the write fail, the next try finds them still on duty)
+                def quiet(state):
+                    if state["people"].get(person, {}).get("at") == said["at"]:
+                        del state["people"][person]
+                self._save(quiet)
         body = {"on": False, "since": None, "until": None, "place": None, "by": by}
         with self._tx() as db:
             db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
@@ -1556,6 +1569,11 @@ class Responders:
                 and entry["device"] == consent["device"] and self.live(entry["device"], entry["at"]):
             return entry
         return None
+
+    def _away(self, consent: dict | None, entry: dict) -> bool:
+        """It would count, but its app is gone for now (self.live): kept as it is."""
+        return bool(consent and consent["sharing"] == "on" and entry["gen"] == consent["gen"]
+                    and entry["device"] == consent["device"] and self.live(entry["device"], entry["at"]) is None)
 
     def _mine(self, person: str, device: str) -> dict:
         c = self._sharing(person)
@@ -1835,8 +1853,12 @@ class Responders:
         kind = "beside" if running else "auto"
         record = kept[kind]
         if record and not (consent and consent["sharing"] == "on" and consent["gen"] == record["gen"]
-                           and self.live(consent["device"], self._heard(person, record))
                            and (running or hand_id == record["hand"]) and _kept(record) > now):
+            record = None
+        if record and not (counts := self.live(consent["device"], self._heard(person, record))):
+            if counts is None:             # gone for now: it counts nowhere, and comes back with the registration
+                state[kind][person] = record
+                return
             record = None
         value = self._value(consent, state["people"].get(person))
         house = value.get("house") if value and not value.get("stale") else None
@@ -1926,7 +1948,8 @@ class Responders:
                         state[kind].pop(p, None)
             active, calls = self.people.active(), self._calls()
             for p in list(state["people"]):
-                if p not in active or self._value(self._sharing(p), state["people"][p]) is None:
+                consent, entry = self._sharing(p), state["people"][p]
+                if p not in active or self._value(consent, entry) is None and not self._away(consent, entry):
                     del state["people"][p]
             for p in sorted({*state["people"], *state["auto"], *state["beside"]}):
                 if p in active and self.auto():
