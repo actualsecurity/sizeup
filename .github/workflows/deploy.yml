@@ -12,7 +12,7 @@ name: deploy
 # "queue: max" keeps them all: by default a newer waiting run cancels an older one, a deploy by hand too). The first job,
 # pick, chooses what to deploy when the run actually starts: the NEWEST commit on main (from the one that started this
 # run up to main's tip) whose test push run passed, or nothing when that commit or a newer one is already deployed
-# (tools/deploy_check.py pick, GitHub reads only). It first waits, up to 20 min after this run's tests passed, for
+# (tools/deploy_check.py pick, GitHub reads only). It first waits, up to 30 min after this run's tests passed, for
 # commits merged shortly after and still in their tests (#1600), so a group of merges restarts the hub once. The deploy
 # job is named "deploy <sha>": that is how the next pick knows what was deployed. Then, with the AWS credentials, the
 # guard reads what ECS actually runs and deploys only that commit or a descendant of it (git ancestry): never an older
@@ -50,7 +50,7 @@ jobs:
     # (paused too: pick then only warns, outside the deploy queue, see the concurrency group above)
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 30          # (it may wait: --hold below)
+    timeout-minutes: 45          # (it may wait: --hold below)
     permissions:
       actions: read     # the test and deploy runs (GitHub API, read only)
       contents: read
@@ -77,7 +77,7 @@ jobs:
             echo "sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python3 tools/deploy_check.py pick --repo "$GITHUB_REPOSITORY" --sha "$TESTED" --run-id "$GITHUB_RUN_ID" --hold 20
+          python3 tools/deploy_check.py pick --repo "$GITHUB_REPOSITORY" --sha "$TESTED" --run-id "$GITHUB_RUN_ID" --hold 30
 
   deploy:
     needs: pick

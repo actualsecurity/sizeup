@@ -665,7 +665,8 @@ class DutyFollow(_Timed):
             return {}
         items = svc.responders.on_duty()[0]
         due += [x["until"] for x in items if x["until"] is not None]      # (None: an automatic duty, ended by a write)
-        return {"roster": hmac.new(_DUTY_KEY, rev_of({"items": items}).encode(), hashlib.sha256).hexdigest()[:16]}
+        listed = [{k: v for k, v in x.items() if k != "heard_at"} for x in items]     # (every "still here" moves it)
+        return {"roster": hmac.new(_DUTY_KEY, rev_of({"items": listed}).encode(), hashlib.sha256).hexdigest()[:16]}
 
 
 class IncomingPageFollow(_Timed):

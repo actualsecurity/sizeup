@@ -11,16 +11,18 @@ passes it; a deployed hub takes https app links."""
 
 from __future__ import annotations
 
+import math
 import os
 import os
 import threading
 import time
-from typing import Mapping
+from typing import Callable, Mapping
 
 from sizeup.area_blob import S3AreaBlob
 from sizeup.chiefcars import ChiefCars
 from sizeup.follow import Follow
 from sizeup.manning import Manning
+from sizeup.push import service as push_service
 from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
@@ -70,6 +72,26 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     return svc
 
 
+GONE_S = 30.0                # how often the phones SNS has dropped are read (_live)
+
+
+def _live(auth) -> Callable[[str, float], bool]:
+    """(device, when it last spoke) -> does what it said still count: its sign-in can still refresh (not revoked, signed
+    out, idle or run out: asked here, whatever a revoke hook did), and SNS has not since said its registration is gone
+    (the app deleted; PushService.gone, read at most every GONE_S)."""
+    kept = [-math.inf, {}]
+
+    def live(device: str, said: float) -> bool:
+        if auth is not None and not auth.session_live(device):
+            return False
+        if (now := time.monotonic()) - kept[0] >= GONE_S:
+            push = push_service.installed()
+            kept[:] = now, {} if push is None else push.gone()
+        return kept[1].get(device, -math.inf) < said
+
+    return live
+
+
 def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderService | None:
     """Responder status and duty (#567) and "in the area" (#1223, #1275): None unless this is the hub with `responders`
     or `area` on. Its thread stops with the app; building it writes nothing."""
@@ -94,7 +116,8 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
                             places=lambda: cad.firehouses, rigs=CadRigs(cad) if switches.allows("rig_choice") else None,
                             auto=lambda: switches.allows("area") and switches.allows("responders"), district=district,
                             department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]),
-                            back=lambda iid, person, rig: calls.rig_back(iid, person, rig, fleet.ours(), cad.rigs.home_at))
+                            back=lambda iid, person, rig: calls.rig_back(iid, person, rig, fleet.ours(), cad.rigs.home_at),
+                            live=_live(auth))
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     service.consoled = answers
     service.shows_area = lambda: responders.blob is not None and switches.allows("area")

@@ -363,6 +363,23 @@ def test_the_worker_against_an_older_hub_is_unchanged(tmp_path, hub, whisper):
     assert w.counts["done"] == 1 and k32.flags == [SET, NUDGE, CLEAR]
 
 
+def test_a_stop_while_the_heartbeat_reads_its_state_still_resets_the_idle_timer(tmp_path, hub, whisper):
+    """The heartbeat thread mid-turn when the stop lands: releasing the flag is close()'s, with the reset first."""
+    k32 = FakeKernel32()
+    w = windows_worker(make_cfg(tmp_path, hub, whisper), k32)
+    real, inside = w.state, threading.Event()
+
+    def state():
+        if threading.current_thread().name == "heartbeat" and w.keep_awake.held:
+            inside.set()
+            w._stop.wait(10)
+        return real()
+    with running(w):
+        w.state = state
+        assert inside.wait(10)
+    assert k32.flags == [SET, NUDGE, CLEAR]
+
+
 def pool_with(clock, wid="gpu-1", state="online", ka=None, reason=""):
     p = sttpool.Pool(enabled=lambda cls: True, clock=clock, log=lambda s: None)
     p.seen(wid, state, "m", kind="gpu", keep_awake=ka if ka is not None else {}, reason=reason)

@@ -1615,7 +1615,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             path = urlsplit(self.path).path
             if not self._admit(path):
                 return
-            if same_origin_only and (why := cross_site(self.headers)):
+            if (same_origin_only or path == "/api/cad/duty/off") and (why := cross_site(self.headers)):
                 self.close_connection = True     # the body is left unread
                 return self._send(403, json.dumps({"error": why}).encode(), "application/json")
             if path.startswith("/api/station/") and station is not None:

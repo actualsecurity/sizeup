@@ -79,8 +79,9 @@ class Hub:
 
     def call(self, n=1, status="active") -> int:
         with self.cad.store.tx() as db:
-            return db.execute("INSERT INTO incidents (number, type, status, created_at, source) VALUES (?, 'STRU', ?, ?, 'manual')",
-                              (f"T-{n}", status, self.clock())).lastrowid
+            return db.execute("INSERT INTO incidents (number, type, status, created_at, accepted_at, source) VALUES "
+                              "(?, 'STRU', ?, ?, ?, 'manual')",
+                              (f"T-{n}", status, self.clock(), None if status == "queued" else self.clock())).lastrowid
 
     def set_status(self, iid, status):
         with self.cad.store.tx() as db:

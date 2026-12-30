@@ -222,3 +222,40 @@ def test_not_in_the_rig_leaves_the_thirty_minutes(hub):
     closed = hub.close(iid)
     hub.wait(10)
     assert hub.mine()["until"] == closed + 30 * MIN
+
+
+def waiting_page(hub) -> int:
+    """A second page's own card, nobody has accepted it."""
+    return hub.page("queued")
+
+
+def test_a_waiting_card_does_not_keep_the_hold_once_the_rig_is_back(hub):
+    iid, left = gone(hub)
+    waiting_page(hub)
+    hub.wait(MIN)
+    hub.status(hub.home)
+    back = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == back + 2 * MIN
+
+
+def test_a_card_paged_after_the_rig_was_back_still_holds_until_thirty_minutes_after_it(hub):
+    iid, left = gone(hub)
+    hub.status(hub.home)
+    hub.wait(MIN)
+    made = hub.clock()
+    waiting_page(hub)
+    hub.wait(10)
+    assert hub.mine()["until"] == made + 30 * MIN
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_call_everybody_cleared_and_nobody_closed_holds_until_the_rig_is_back(hub, back):
+    """Without word of the rig it holds up to the 4 hours."""
+    iid, left = gone(hub)
+    hub.status("AV")
+    if back:
+        hub.status(hub.home)
+        returned = hub.clock()
+    hub.wait(10)
+    assert hub.mine()["until"] == (returned + 2 * MIN if back else left + 4 * H)

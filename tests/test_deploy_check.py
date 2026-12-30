@@ -536,7 +536,7 @@ def test_the_pick_job_has_time_for_its_wait():
     import re
     job = workflow("deploy.yml")["jobs"]["pick"]
     hold = float(re.search(r"--hold (\d+)", job["steps"][-1]["run"]).group(1))
-    assert 0 < hold <= 25 and job["timeout-minutes"] >= hold + 10
+    assert 0 < hold <= 30 and job["timeout-minutes"] >= hold + 10
 
 
 def test_the_deploy_workflow_picks_first_and_names_the_job_after_the_commit():
@@ -637,7 +637,7 @@ def test_paused_pick_warns_and_deploys_nothing_and_by_hand_still_deploys(tmp_pat
     for unpaused in ("", "false"):
         said, out, calls = pick_step(tmp_path, GITHUB_EVENT_NAME="workflow_run", DEPLOY_PAUSED=unpaused)
         assert "paused" not in said and out == "sha=PICKED\n"
-        assert calls == f'python3 tools/deploy_check.py pick --repo {REPO} --sha {C[3]} --run-id 5 --hold 20\n'
+        assert calls == f'python3 tools/deploy_check.py pick --repo {REPO} --sha {C[3]} --run-id 5 --hold 30\n'
 
 
 class FakeResponse:
