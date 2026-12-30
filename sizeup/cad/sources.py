@@ -3861,7 +3861,7 @@ class Sources:
             "a.cleared_at IS NULL", (r["id"],))]
         return Open(r["id"], tuple(dict.fromkeys(str(x) for x in places if x)), disp, best is not None,
                     frozenset([*units, *(u for d in feeds for u in d.get("units") or ())]), str(r["cross_street"] or ""),
-                    tuple(dict.fromkeys(names)))
+                    tuple(dict.fromkeys(names)), pagematch.families(r["type"], r["subtype"]))
 
     def open_calls(self) -> list:
         import dataclasses
@@ -3873,6 +3873,8 @@ class Sources:
         for r in self._calls_only(rows):
             if r["id"] in done or r["id"] in nested:
                 continue
+            if self.cad.lists.is_notification(r["type"]) or self.store.notice(r["id"]):
+                continue                                    # nobody goes to it: a page is never part of it
             call, best = self._open_call(r), self._best_feed(r["id"])
             # with a feed down or silent, or the event off its list, nobody can say the county has nothing newer
             live = best is not None and self._feed_fresh(best["source"]) and self._live_feed(r["id"])
@@ -3897,8 +3899,15 @@ class Sources:
 
     def later_page(self, at: float, location: str, data: dict):
         from sizeup.cad.laterpage import Page
+        f = data.get("f") or {}
         return Page(location, at, " ".join(str(x) for x in data.get("words") or ()), frozenset(data.get("units") or ()),
-                    tuple(data.get("towns") or ()))
+                    tuple(data.get("towns") or ()), pagematch.families(f.get("type") or "", f.get("subtype") or ""))
+
+    def says(self, iid: int, page) -> str:
+        """laterpage.says for this call."""
+        from sizeup.cad import laterpage
+        self._towns()
+        return laterpage.says(page, self._open_call(self.store.incident(iid)))
 
     def record_join(self, card: int, into: int, page, rigs: list[int]) -> None:
         with self.store.tx() as db:

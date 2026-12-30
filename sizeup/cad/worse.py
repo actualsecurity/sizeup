@@ -481,7 +481,7 @@ def upgrade_cards(store, ids: list[int]) -> set[int]:
 
 
 def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None, head: str = "Upgrade",
-             always: bool = False) -> None:
+             always: bool = False, note: str = "") -> None:
     """A page says the open call grew ("upgrade of your last alarm"): it sounds again, saying so (the console, the
     phones: as a call that got worse), once per page. what: "full department response", the rigs named, or "". card:
     the page's own card being put on the call (its Undo takes the announcement back)."""
@@ -536,6 +536,10 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
             if card is not None:
                 db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND at = ? AND told = 1",
                            (card, iid, now))
+        if note:                                           # "Page says <its address>": shown with the announcement
+            db.execute("UPDATE incident_worse SET label = label || '. ' || ? WHERE incident_id = ? AND at = ? AND told = 1",
+                       (note, iid, now))
+            store._event(db, iid, "tones", note, "Paging", at=now)
         _mark(db, page_id, iid, now)                       # with the announcement: a refused write leaves it owed
 
 

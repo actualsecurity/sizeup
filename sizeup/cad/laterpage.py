@@ -1,11 +1,12 @@
 """60 Control dispatching (#1665): a page at the place of a call the county has open is that call's, whatever its type
-and however long it has run; the call sounds again. Should the county then show an event of its own for the page, the
+and however long it has run; the call sounds again. Never a notice's. Should the county then show an event of its own for the page, the
 page moves there (own_event). Pure functions: what joins, and what moves. sizeup/cad/sources.py does it.
 
     page_call   "same" place: the address (a house number doubled, or a digit short or over), the named place or
-                complex, or the street with no number and one call there
-                "near": the same street a few numbers away, or a cross street of the call; only when the page names
-                rigs already on it, or nothing else of ours is open
+                complex, or the street with no number and one call there, begun in the last hour
+                "near": the same street a few numbers away, or a cross street of the call; only the same family of
+                call, and when the page names rigs already on it or nothing else of ours is open
+    says        the page's address when its number is not the call's: the call and its alert show it
     own_event   the county's later event at the page's place, dispatched around the page"""
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 AROUND_S = 10 * 60.0        # a county event dispatched this close to a page, either side, may be the page's own
+STREET_ONLY_S = 60 * 60.0   # a street with no number: only a call begun this recently
 FEW_NUMBERS = 10            # house numbers this far apart on one street are close by
 
 # the page says it is another call ("transmit a second alarm" is the same one growing), or is no call to join
@@ -30,6 +32,7 @@ class Page:
     text: str = ""                        # its words
     units: frozenset = frozenset()        # the rigs it names
     towns: tuple[str, ...] = ()           # where it may be: named, else its tones' towns
+    family: frozenset = frozenset()       # of the kind of call it says (pagematch.families)
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class Open:
     units: frozenset = frozenset()        # rigs on it
     crosses: str = ""                     # its cross streets as written
     names: tuple[str, ...] = ()           # its named place or complex
+    family: frozenset = frozenset()       # of its type
 
 
 @dataclass(frozen=True)
@@ -97,8 +101,26 @@ def same_place(page: Page, call: Open) -> bool:
             continue
         if fit(page.said, address) == "same" or numbered and misread(mine[1], theirs[1]):
             return True
+    return _named(page, call)
+
+
+def _named(page: Page, call: Open) -> bool:
     words = f" {_plain(page.said)} {_plain(page.text)} "
     return any(len(n) >= 6 and f" {n} " in words for n in map(_plain, call.names))
+
+
+def says(page: Page, call: Open) -> str:
+    """The page's own number and street when its number is not the call's (the call and its alert show it), else ""."""
+    from sizeup.cad import pagematch
+    from sizeup.cad.sources import halved
+    mine = _key(page.said)
+    if not mine or mine[0] != "addr" or not mine[1]:
+        return ""
+    half = (_key(halved(page.said) or "") or ("", ""))[1]
+    numbers = [k[1] for a in call.addresses if a and (k := _key(a)) and k[0] == "addr" and k[1]]
+    if not numbers or any(pagematch.number_fit(mine[1], n, half) in ("exact", "doubled", "range") for n in numbers):
+        return ""
+    return page.said.split(",")[0].strip()
 
 
 def _street_only(page: Page, call: Open) -> bool:
@@ -140,16 +162,20 @@ def page_call(page: Page, calls: Sequence[Open], theirs: bool = False) -> Join |
         return None
     county = [c for c in calls if c.county and c.dispatched <= page.at + AROUND_S]   # (never one begun since)
     same = [c for c in county if same_place(page, c)]
+    mine = _key(page.said)
+    if mine and mine[0] == "addr" and not mine[1]:           # no number: a recent call, or one whose place is named
+        same = [c for c in same if _named(page, c) or page.at - c.dispatched <= STREET_ONLY_S]
     if not same:
         there = [c for c in county if _street_only(page, c)]
-        same = there if len(there) == 1 else []
+        same = there if len(there) == 1 and page.at - there[0].dispatched <= STREET_ONLY_S else []
     if len(same) > 1:                                      # two there: the one dispatched around the page
         same = [c for c in same if abs(page.at - c.dispatched) <= AROUND_S]
         if len(same) != 1:
             return None
     if same:
         return Join(same[0].id, "same")
-    near = [c for c in county if near_place(page, c) and (page.units & c.units or len(calls) == 1)]
+    near = [c for c in county if near_place(page, c) and page.family & c.family        # the same family of call only
+            and (page.units & c.units or len(calls) == 1)]
     return Join(near[0].id, "near") if len(near) == 1 else None
 
 

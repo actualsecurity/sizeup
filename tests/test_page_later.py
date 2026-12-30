@@ -20,12 +20,15 @@ def streets():
     src.STREETS, src._UNINDEXED = old, unindexed
 
 
-def call(i, address="44 SAMPLEFORD AVE", disp=0.0, county=True, units=("E60",), crosses="", names=()):
-    return Open(i, (address,), disp, county, frozenset(units), crosses, names)
+FIRE = frozenset({"building"})
 
 
-def page(said="44 Sampleford Avenue", at=1800.0, text="", units=()):
-    return Page(said, at, text, frozenset(units))
+def call(i, address="44 SAMPLEFORD AVE", disp=0.0, county=True, units=("E60",), crosses="", names=(), family=FIRE):
+    return Open(i, (address,), disp, county, frozenset(units), crosses, names, family)
+
+
+def page(said="44 Sampleford Avenue", at=1800.0, text="", units=(), family=FIRE):
+    return Page(said, at, text, frozenset(units), (), family)
 
 
 @pytest.mark.parametrize("p,others,want", [
@@ -114,7 +117,8 @@ def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
     assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
     alert = phone_title(rig, a)
     assert alert.raised > before and alert.title.startswith("Update: Alarm") and alert.body == "47 Sampleford Ave"
-    assert "L31" in rigs(rig, a) and worse(rig, a)["label"] == "Update"
+    assert "L31" in rigs(rig, a)
+    assert worse(rig, a)["label"] == ("Update. Page says 4 Sampleford Avenue" if where[0] == "4" and where[1] == " " else "Update")
     assert any(x.startswith("Updated ") for x in lines(rig, a))
 
 
@@ -247,3 +251,97 @@ def test_separate_takes_a_joined_later_page_apart_and_it_stays(tmp_path):
     rig.cad.sources.unmerge_page(card, "JD")
     rig.cad.from_monitor(rig.monitor.incidents[-1])
     assert sorted(i["id"] for i in calls(rig)) == [a, card] and not worse(rig, a)
+
+
+def test_a_street_with_no_number_joins_only_a_call_begun_in_the_last_hour():
+    assert page_call(page("Sampleford Avenue", at=3600.0), [call(1)]) == Join(1, "same")
+    assert page_call(page("Sampleford Avenue", at=3700.0), [call(1)]) is None
+    assert page_call(page(at=6 * 3600.0), [call(1)]) == Join(1, "same")            # with its number: however long
+
+
+def test_close_by_only_the_same_family_of_call():
+    ems = frozenset({"ems"})
+    assert page_call(page("48 Sampleford Avenue"), [call(1, family=ems)]) is None
+    assert page_call(page("48 Sampleford Avenue", family=ems), [call(1)]) is None
+    assert page_call(page("48 Sampleford Avenue", family=frozenset()), [call(1)]) is None
+    assert page_call(page(family=ems), [call(1)]) == Join(1, "same")              # the address itself: any kind
+
+
+def test_a_page_never_joins_a_notice(tmp_path):
+    rig, a = scene(tmp_path)
+    with rig.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET type = 'NOTIF', subtype = '', emergency = 0 WHERE id = ?", (a,))
+    assert rig.cad.sources.open_calls() == []
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(), fresh=True)
+    assert len(calls(rig)) == 2
+
+
+@pytest.mark.parametrize("where,shown", [("48 Sampleford Avenue", "48 Sampleford Avenue"),
+                                         ("4 Sampleford Avenue", "4 Sampleford Avenue")])
+def test_another_number_is_shown_on_the_call_and_its_alert(tmp_path, where, shown):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(where, what="commercial alarm"), fresh=True)
+    assert worse(rig, a)["label"] == f"Update. Page says {shown}"
+    assert phone_title(rig, a).title == f"Update: Alarm · Commercial. Page says {shown}"
+    assert f"Page says {shown}" in lines(rig, a)
+
+
+# -- a page an older rule joins that brings news sounds too --------------------------------------------------------------
+
+
+def test_a_split_takes_the_rig_that_said_it_is_responding_to_the_pages_address(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later("48 Sampleford Avenue", what="commercial alarm"), fresh=True)
+    e60 = rig.uid("E60")
+    rig.at(1830)
+    with rig.cad.store.tx() as db:
+        db.execute("INSERT INTO radio_traffic (id, start, end, channel, rig, text, updated_at) VALUES (?,?,?,?,?,?,?)",
+                   ("t1", rig.cad.clock(), rig.cad.clock() + 3, "Fire/EMS 15", "E60",
+                    "Engine 60 responding to 48 Sampleford", rig.cad.clock()))
+    rig.cad.store.set_unit_status(e60, rig.cad.lists.status_for("enroute"), "JD")
+    was = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (e60,))
+    rig.at(1900)
+    b = feed_event(rig, "B1", "48 SAMPLEFORD AVE", (), typ="ALARM/COMM", dt=1860)
+    now = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (e60,))
+    assert (now["incident_id"], now["enroute_at"]) == (b, was["enroute_at"]) and was["incident_id"] == a != b
+
+
+def test_the_first_page_and_its_plain_repeat_stay_silent(tmp_path):
+    rig, a = scene(tmp_path)
+    before = phone_title(rig, a)
+    rig.at(90)
+    rig.page("p2", FIRST)
+    assert phone_title(rig, a).raised == before.raised == 0 and not worse(rig, a)
+
+
+def test_a_second_page_within_minutes_that_adds_a_rig_sounds(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(90)
+    rig.page("p2", later(what="commercial alarm"))                          # the monitor takes it for the same page
+    assert "L31" in rigs(rig, a) and worse(rig, a)["label"] == "Update"
+    assert phone_title(rig, a).raised > 0
+    rig.cad.from_monitor(rig.monitor.incidents[-1])                         # read again: once
+    assert sum(x.startswith("Updated ") for x in lines(rig, a)) == 1
+
+
+def test_a_split_takes_a_rig_that_is_responding_with_its_times(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(), fresh=True)
+    l31 = rig.uid("L31")
+    rig.at(1830)
+    rig.cad.store.set_unit_status(l31, rig.cad.lists.status_for("enroute"), "JD")
+    was = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (l31,))
+    rig.at(1900)
+    b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
+    now = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (l31,))
+    assert now["incident_id"] == b and was["incident_id"] == a
+    assert (now["dispatched_at"], now["enroute_at"]) == (was["dispatched_at"], was["enroute_at"]) and was["enroute_at"]
+    assert rig.cad.store.unit(l31)["status"] == rig.cad.lists.status_for("enroute")
