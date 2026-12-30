@@ -18,6 +18,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -68,7 +69,7 @@ class Machine:
         argv = ["qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "Haswell-noTSX", "-smp", "4", "-m", "8192",
                 "-display", "none", "-vga", "std",
                 "-monitor", f"unix:{self.mon_path},server=on,wait=off",
-                "-chardev", f"socket,id=s0,path={self.ser_path},server=on,wait=off,logfile={self.serial_log}",
+                "-chardev", f"socket,id=s0,path={self.ser_path},server=on,wait=off",
                 "-serial", "chardev:s0",
                 "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{SSH_FWD}-:22,hostfwd=tcp:127.0.0.1:{WEB_FWD}-:8091",
                 "-device", "e1000e,netdev=net0,id=nic0", "-device", "qemu-xhci,id=xhci"]
@@ -104,7 +105,9 @@ class Machine:
         self._prompt()
         self.ser = socket.socket(socket.AF_UNIX)
         self.ser.connect(str(self.ser_path))
-        self.ser.setblocking(False)
+        # read all the time, and kept here: when its small buffer fills, QEMU sends a letter again and its own log has it twice
+        self.heard = bytearray()
+        threading.Thread(target=self._listen, daemon=True).start()
         self.n = 0
         if not link:
             self.link(False)
@@ -146,15 +149,16 @@ class Machine:
         self.hmp(f"screendump {self.work / f'screen-{self.name}-{what}.ppm'}")
 
     def serial(self) -> str:
-        self._drain()
-        return self.serial_log.read_text(errors="replace")
+        return bytes(self.heard).decode(errors="replace")
 
-    def _drain(self) -> None:
-        try:
-            while self.ser.recv(65536):
+    def _listen(self) -> None:
+        with open(self.serial_log, "ab", buffering=0) as f:
+            try:
+                while got := self.ser.recv(65536):
+                    self.heard += got
+                    f.write(got)
+            except OSError:                               # (the machine is gone)
                 pass
-        except (BlockingIOError, OSError):
-            pass
 
     def wait_serial(self, pattern: str, timeout: float, after: int = 0) -> str:
         end = time.monotonic() + timeout
@@ -176,9 +180,7 @@ class Machine:
         start = len(self.serial())
         # (the marks are split in what is typed, so the shell's echo of the line never looks like them)
         line = f'echo "<<""{tag}"; {command}; echo ">>""{tag} $?"\n'
-        self.ser.setblocking(True)
         self.ser.sendall(line.encode())
-        self.ser.setblocking(False)
         text = self.wait_serial(rf">>{tag} \d+", timeout, start)[start:]
         m = re.search(rf"<<{tag}\r?\n(.*?)>>{tag} (\d+)", text, re.S)
         out, code = (m.group(1).replace("\r", "").strip(), int(m.group(2))) if m else ("", -1)
@@ -208,9 +210,7 @@ class Machine:
 
     def reboot(self) -> None:
         start = len(self.serial())
-        self.ser.setblocking(True)
         self.ser.sendall(b"sync; systemctl reboot\n")
-        self.ser.setblocking(False)
         self.shell(after=start)
 
     def until(self, command: str, timeout: float, every: float = 10, give_up: str = "false") -> None:
