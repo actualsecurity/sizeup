@@ -5,13 +5,14 @@ properties:
   from_list:
     type: boolean
     description: >
-      Only with the `driver_lists` feature. True: an admin gave this person a list of the rigs they drive, and `rigs`
-      holds only those of it that can be taken now, so it may be empty. Left out: false, everyone is offered all.
+      Only with the `driver_lists` feature. True: `rigs` and `scene_rigs` hold only rigs on this person's driver list,
+      which only an admin sets (#1678), so either may be empty; `places` are still theirs to choose. Left out: false,
+      everyone asked is offered all.
   scene_rigs:
     type: array
     description: >
       Only with the `rig_follow` feature (#1401): the rigs this person can answer "Responding with the rig" for, to the
-      scene: of their driver list (else of all the department's apparatus), those available, in quarters or already on
+      scene: of their driver list (without the `driver_lists` feature, of all the department's apparatus), those available, in quarters or already on
       this call in any status. Left out: the app doesn't offer it.
     items:
       $ref: ./RigOption.yaml
@@ -24,9 +25,8 @@ properties:
     type: array
     description: >
       The department's apparatus that is available or in quarters and on no call, or dispatched to this call and not
-      out yet; those first, spares last. Who else is getting one is in `items`. Titles and qualifications do not narrow
-      it. Only a driver list does (`from_list`): then only those on it (and the unit they are tied to), of any kind of
-      the department's own, the person's company's rigs before the others among them (#1475). The list is empty when
-      none of theirs can be taken. `scene_rigs` is in the same order.
+      out yet; those first, spares last. Who else is getting one is in `items`. With `driver_lists`, only those on the
+      person's driver list: no rank, qualification, company or unit shown with their name adds one (#1678). The person's
+      company's rigs are before the others (#1475). `scene_rigs` is in the same order.
     items:
       $ref: ./RigOption.yaml

@@ -24,6 +24,12 @@ properties:
       The rig they are getting, or, to the scene, responding with (#1401). Left out when none was said. More than one
       person can have the same one (a driver and an officer). It says nothing of the unit's status.
     $ref: ./RigRef.yaml
+  crew:
+    type: boolean
+    description: >
+      True: as far as is known, this person is not the rig's driver. Today that is: somebody else had the same `rig` on
+      this call before them and still does. It follows the answers as they change (the first one stops coming or takes
+      another rig: the next is no longer crew). Left out: nothing is said. It changes nothing about the rig's place.
   by_hub:
     type: boolean
     description: >

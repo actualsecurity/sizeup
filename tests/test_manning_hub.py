@@ -401,6 +401,27 @@ def test_with_real_company_rigs(hub):
     assert states(hub) == {"E61": "manned"}
 
 
+@pytest.mark.parametrize("how", ["their company's rig", "a unit set for them"])
+def test_only_the_driver_list_makes_a_driver(hub, how):
+    """Not the company, a rank, a qualification or the unit shown with them (#1678)."""
+    hub.cad.profiles = True
+    ava = hub.member("Ava Sample")
+    post = lambda section, **body: hub.cad.settings.post(section, {"operator": "x", **body})
+    post("profiles", action="add", list="companies", name="Example Engine Co.", firehouse=hub.house)
+    company = hub.cad.settings.profile_lists()["companies"][-1]["id"]
+    post("profiles", action="add_rig", list="companies", id=company, rig="E60")
+    hub.cad.unit_station(uid(hub.cad, "E60"), {"station": HQ})
+    by_hand = how == "a unit set for them"
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET company = ?, primary_unit = ?, rank = 'lieutenant', quals = 'ecc' WHERE id = ?",
+                   ("" if by_hand else company, "E60" if by_hand else "", int(ava.id)))
+        hub.cad.store.rev += 1
+    hub.duty(ava)
+    assert states(hub) == {}
+    post("driver_lists", action="add", id=int(ava.id), unit="E60")
+    assert states(hub) == {"E60": "manned"}
+
+
 # -- after the second look ------------------------------------------------------------------------------------------
 
 

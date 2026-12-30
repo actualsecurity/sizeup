@@ -481,17 +481,16 @@ class CadRigs:
         return self.choosing(person)[:2]
 
     def choosing(self, person: str) -> tuple[bool, set[str] | None, list[str] | None]:
-        """asked(), and for somebody with a driver list their company's rigs, first in what they are offered (None: no
-        list). Asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or both; with
-        `driver_lists`, also whoever has a list of the rigs they drive (#1393), who is offered those and the unit they
-        are tied to. Only a list narrows the choice (#1475): what a qualification's kinds stand for decides what counts
-        as driving (manning.py), never what is offered. No permission role, of the website or the app, is looked at. A CAD from before
-        profiles has no such columns: nobody is. Profiles off: no title counts (what is stored stays, and counts again
-        when they are on). One read, whatever is on."""
+        """asked(), and their company's rigs, first in what they are offered (None: no driver lists). Asked: an officer
+        (any rank on their profile, #1273), a driver by a qualification, or with `driver_lists` whoever has a list of
+        rigs (#1393). With `driver_lists` they are offered only what driverlists.rights() gives them (#1678), which may
+        be nothing: they still say which firehouse. No permission role, of the website or the app, is looked at. A CAD
+        from before profiles has no such columns: nobody is. Profiles off: no title counts (what is stored stays, and
+        counts again when they are on). One read, whatever is on."""
         lists, titles = getattr(self.cad, "driver_lists", False), self.cad.profiles
         if not (lists or titles):
             return False, None, None
-        cols = [*(("rank", "quals", "company") if titles else ()), *(("rigs", "rig_unit") if lists else ())]
+        cols = [*(("rank", "quals", "company") if titles else ()), *(("rigs",) if lists else ())]
         try:
             r = self.store.one(f"SELECT {', '.join(cols)} FROM operators WHERE id = ? AND active = 1", (person,))
         except sqlite3.OperationalError as e:
@@ -500,14 +499,18 @@ class CadRigs:
             raise
         if r is None:
             return False, None, None
-        if lists and (mine := driverlists.codes(r["rigs"])):
-            have = self.cad.settings.profile_lists()["companies"] if titles else []
-            company = next((c["rigs"] for c in have if c["id"] == r["company"]), [])
-            return True, {*mine, r["rig_unit"]}, company
-        if not titles:
+        mine = driverlists.codes(r["rigs"]) if lists else []
+        titled = False
+        if titles and not mine:
+            drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
+            titled = bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(",")))
+        if not (mine or titled):
             return False, None, None
-        drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
-        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, None
+        if not lists:
+            return True, None, None
+        have = self.cad.settings.profile_lists()["companies"] if titles else []
+        company = next((c["rigs"] for c in have if c["id"] == r["company"]), [])
+        return True, set(driverlists.rights(set(mine)).pick), company
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
@@ -949,6 +952,10 @@ class Responders:
             if self.scene and goes == "scene" and status == "arrived" and cur is not None \
                     and cur["body"]["to"] == "scene" and cur["body"].get("rig"):
                 has = {"rig": cur["body"]["rig"]}                                              # ... and in what
+            if has.get("rig"):                  # (since when they have had this rig on this call: who is crew, #1678)
+                was = cur["body"] if cur is not None and (cur["body"].get("rig") or {}).get("id") == has["rig"]["id"] \
+                    else None
+                has = {**has, "rig_at": acted if was is None else was.get("rig_at", cur["acted_at"])}
             return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has,
                     **({"auto": True} if auto else {})}
 
@@ -973,8 +980,12 @@ class Responders:
                                   lambda: self._withdrawn(db, person, scope.since, scope.cuts))
             cur = current()
         self._changed()
-        return {"result": result, "current": self._response(who, cur, call.closed_at or now, auto_answers),
-                "last_seq": self._last_seq(person, device)}
+        shown = self._response(who, cur, call.closed_at or now, auto_answers)
+        if shown is not None and shown.get("rig"):
+            items = self._answers(iid, self.people.active())[1]
+            if any(x["person"]["id"] == person and x.get("crew") for x in items):
+                shown = {**shown, "crew": True}
+        return {"result": result, "current": shown, "last_seq": self._last_seq(person, device)}
 
     def _withdraw(self, person: str, device: str, iid: int, seq: int, age: float) -> dict:
         """Takes back the person's automatic answers to a call, the one still on its way too. Never over an answer by
@@ -1120,17 +1131,37 @@ class Responders:
         marks = ",".join("?" * len(things))
         ids = [r[0] for r in self._rows(f"SELECT DISTINCT person FROM responder_changes WHERE applied = 1 AND thing IN "
                                         f"({marks})", things)]
-        items = []
+        items, since = [], {}
         if ids:
             with self.mdb._lock:
                 rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at, scope.cuts, scope.stood)
                         for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
+            since = {p: row["body"].get("rig_at", row["acted_at"]) for p, row in rows.items() if row is not None}
+        self._crew(scope, items, since)
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
         return call, items, counts
+
+    def _crew(self, scope: Scope, items: list[dict], since: dict[str, float]) -> None:
+        """`crew` (#1678): not the rig's driver as far as is known. Today: somebody else had the same rig on this call
+        before them, and still says so. One who said "Not in the rig" for this call has it no more."""
+        held: dict[str, list] = {}
+        for x in items:
+            if x.get("rig"):
+                held.setdefault(x["rig"]["id"], []).append(x)
+        if not any(len(v) > 1 for v in held.values()):
+            return
+        cards = [int(t[5:]) for t in scope.since]
+        marks = ",".join("?" * len(cards))
+        out = set(self._rows(f"SELECT person, unit FROM responder_follow_no WHERE incident IN ({marks})", cards))
+        for rig_id, those in held.items():
+            those = [x for x in those if (x["person"]["id"], rig_id) not in out]
+            those.sort(key=lambda x: (since[x["person"]["id"]], x["person"]["id"]))
+            for x in those[1:]:
+                x["crew"] = True
 
     # -- acknowledging a notice (#1349): a thing of its own ("ack:<id>"), never among the answers ----------------
 

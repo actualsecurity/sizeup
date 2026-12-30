@@ -29,11 +29,6 @@ NOT_IN = ("CREATE TABLE IF NOT EXISTS responder_not_in (person TEXT NOT NULL, un
 WENT_TOO = ("ST", "OA", "CE")
 
 
-def _qualified(p: dict, code: str) -> bool:
-    """Does a driving qualification, with no list, make them this rig's driver? can: None, any rig."""
-    return p["qualified"] and (p.get("can") is None or code in p["can"])
-
-
 def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dict, now: float) -> dict[str, dict]:
     """unit code -> {state, by?, coming?, area?, crew?, crew_coming?}, people by their ids; a unit nothing is known of
     is left out.
@@ -41,8 +36,8 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     units    [{name, car, house, left, oos}]: the department's apparatus and tied chiefs' cars. house: its own
              firehouse's id or None. left: it is out, or returning. oos: out of service (an unmanned one is not: the
              people on duty for it are who would man it).
-    people   id -> {counts: unit code | None, drives: set of codes, qualified: a driving qualification and no driver
-             list, home: their company's home firehouse id | None, tie: the unit their phone is tied to | None,
+    people   id -> {counts: the unit shown with them | None, drives: the rigs they drive (driverlists.rights(), and a
+             chief's own car), home: their company's home firehouse id | None, tie: the unit their phone is tied to | None,
              not_in: units they have said they aren't in, since their last answer or duty change}
     duty     id -> the firehouse they are on duty at (None: none), on duty only
     area     ids in the area
@@ -92,7 +87,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
                 gone.add(pid)
                 continue
             code = pick["name"]
-            if code in p["drives"] or _qualified(p, code):
+            if code in p["drives"]:
                 if there(pick):
                     manned.setdefault(code, set()).add(pid)
                     at[pid] = place or duty.get(pid) or pick["house"]          # where they said, before where on duty
@@ -109,7 +104,7 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
         if any(u is not None and u["left"] for u in (counts, tie)):   # their rig has left: taken to be with it
             gone.add(pid)
             continue
-        drives = set(p["drives"]) | ({p["counts"]} if p["counts"] and _qualified(p, p["counts"]) else set())
+        drives = set(p["drives"])
         listed, drives = drives, drives - no            # (`counts` stays: no other rig becomes theirs by it)
         in_area = not on and pid in area and pid not in at
         # (their own car, on duty or not, wherever in the area they are: an answer for another rig never gets here)
@@ -462,32 +457,24 @@ class Manning:
     def _work(self, now: float) -> tuple[dict, dict]:
         r = self.responders
         profiles_on, lists_on = self.cad.profiles, getattr(self.cad, "driver_lists", False)
-        cols = ["id", "rig_unit", *(("company", "quals", "primary_unit") if profiles_on else ()), *(("rigs",) if lists_on else ())]
+        cols = ["id", "rig_unit", *(("company", "primary_unit") if profiles_on else ()), *(("rigs",) if lists_on else ())]
         rows = self.store.q(f"SELECT {', '.join(cols)} FROM operators WHERE active = 1")
-        have = self.cad.settings.profile_lists() if profiles_on else {"companies": [], "quals": []}
+        have = self.cad.settings.profile_lists() if profiles_on else {"companies": []}
         sites = {f["name"]: f["id"] for f in self.cad.firehouses if f.get("id")}
         homes = {c["id"]: c.get("firehouse") or None for c in have["companies"]}
-        drivers = {q["id"] for q in have["quals"] if q.get("driver") is True}
         # (with profiles off no company or set unit is read: only the tie counts)
         counted = self.counted(self.store, have["companies"], rows)
         units = self._units(sites, rows, set(counted.values()), now)
         cars = {u["name"] for u in units if u["car"]}
-        people, ours = {}, None
+        people = {}
         for row in rows:
-            listed = set(driverlists.codes(row.get("rigs")))
-            counts = counted.get(row["id"])
-            tied = {row["rig_unit"]} if row["rig_unit"] else set()
-            qualified = not listed and bool(drivers & set((row.get("quals") or "").split(",")))
-            drives = listed | tied
-            if counts in cars:                           # a chief: their own car is theirs to man
-                drives.add(counts)
-            can = None                                   # without a list: the kinds they are qualified for (#1475)
-            if lists_on and qualified:
-                if ours is None:
-                    ours = driverlists.ours(self.store.units(), self.cad.lists.unit_kinds)
-                can = driverlists.by_quals(have["quals"], set((row.get("quals") or "").split(",")), ours)
-            people[str(row["id"])] = {"counts": counts, "drives": drives, "qualified": qualified, "can": can,
-                                      "home": homes.get(row.get("company")), "tie": row["rig_unit"] or None}
+            counts = counted.get(row["id"])          # the unit shown with them: it never makes them its driver
+            tie = row["rig_unit"] or None
+            # who drives what is one rule (#1678): the driver list, and nothing else; a chief's own car is apart
+            drives = set(driverlists.rights(set(driverlists.codes(row.get("rigs")))).drives) if lists_on else set()
+            drives |= {c for c in (tie, counts) if c in cars}
+            people[str(row["id"])] = {"counts": counts, "drives": drives, "home": homes.get(row.get("company")),
+                                      "tie": tie}
         for person, units_ in self._not_in().items():
             if person in people:
                 people[person]["not_in"] = units_
