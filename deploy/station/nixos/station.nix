@@ -41,11 +41,21 @@ let
     mkdir $out
     cp ${file "sizeup/cloud/autoupdate.py"} $out/autoupdate.py
     cp ${./update.py} $out/update.py
+    ln -s ${python.withPackages (p: [ p.pip p.setuptools p.wheel ])}/bin/python3 $out/build-python
   '';
 
   lib-dir = {
     "autoupdate.py" = "${updater}/update.py";
-    "start-station" = script "start-station" "deploy/station/start-station" [ "/opt/sizeup/current" ] [ "${release}" ];
+    # (the one station with the private adapter has it beside the system: update.py)
+    "start-station" = script "start-station" "deploy/station/start-station"
+      [ "/opt/sizeup/current" "export SIZEUP_BUILD PYTHONPATH=\"$rel\"" ]
+      [ "${release}" (lib.concatStringsSep "\n" [
+        "if [ -d /opt/sizeup/adapter ]; then"
+        "  adapter=$(readlink -f /opt/sizeup/adapter)"
+        "  export SIZEUP_ADAPTER_FILE=\"$adapter/ADAPTER.json\""
+        "fi"
+        "export SIZEUP_BUILD PYTHONPATH=\"$rel\${adapter:+:$adapter}\""
+      ]) ];
     "start-whisper" = script "start-whisper" "deploy/station/start-whisper" [ ] [ ];
     "health-check" = script "health-check" "deploy/station/health-check.sh" [ ] [ ];
     "adsbd.py" = file "sizeup/radio/adsbd.py";
@@ -96,7 +106,9 @@ in
 
   config = {
     systemd.units = {
-      "sizeup-station.service" = unit "sizeup-station.service" [ "multi-user.target" ] afterSetup;
+      # (the adapter's credentials, on the station that has it: files for this service only, from /etc/credstore)
+      "sizeup-station.service" = let u = unit "sizeup-station.service" [ "multi-user.target" ] afterSetup; in
+        u // { text = lib.replaceStrings [ "[Service]\n" ] [ "[Service]\nImportCredential=sizeup-adapter.*\n" ] u.text; };
       "sizeup-stt-encode.service" = unit "sizeup-stt-encode.service" [ "sizeup-station.service" ] "";
       "sizeup-trunk-recorder.service" = unit "sizeup-trunk-recorder.service" [ "multi-user.target" ] "After=sizeup-setup.service\n";
       "sizeup-whisper.service" = unit "sizeup-whisper.service" [ "multi-user.target" ]
@@ -134,7 +146,7 @@ in
       wants = [ "network-online.target" ];
       restartIfChanged = false;
       unitConfig.X-StopOnRemoval = false;
-      path = [ config.nix.package config.systemd.package pkgs.coreutils ];
+      path = [ config.nix.package config.systemd.package pkgs.coreutils pkgs.git pkgs.openssh pkgs.gnutar pkgs.util-linux ];
       environment.HOME = "/root";
       serviceConfig = {
         Type = "oneshot";

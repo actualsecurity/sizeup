@@ -283,3 +283,92 @@ def test_the_build_leaves_out_what_no_station_runs():
     known = {p.rstrip("/") for p in autoupdate.NOT_RUNTIME}
     assert left_out - known == {"deploy/station/nixos"}                      # (it IS the system: used, not carried)
     assert known - left_out == {"deploy/station/install-windows.ps1", "deploy/station/uninstall-windows.ps1"}
+
+
+# -- the private adapter, beside the system (a made-up one here) ---------------------------------------------------------
+
+AD = {"repo": "git@github.com:example/adapter.git", "ref": "main", "env": [], "why": ""}
+
+
+def wheel(path: Path, files: dict[str, str]) -> Path:
+    import zipfile
+
+    path.mkdir(parents=True, exist_ok=True)
+    w = path / "example_adapter-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(w, "w") as z:
+        for name, text in {**files, "example_adapter-1.0.dist-info/METADATA": "Name: example-adapter\nVersion: 1.0\n",
+                           "example_adapter-1.0.dist-info/RECORD": ""}.items():
+            z.writestr(name, text)
+    return w
+
+
+@pytest.fixture
+def adapter(pc, tmp_path):
+    """The station has an adapter whose repo is at commit pc.at, whose wheels hold pc.files."""
+    pc.at, pc.files, pc.broken = "1" * 40, {"example_adapter/__init__.py": "x = 1\n"}, set()
+    pc.p.opt.mkdir()
+    pc.adapter = lambda: dict(AD)
+    pc.fetch_adapter = lambda ad: pc.at
+
+    def wheels(ad, commit, rel):
+        d = tmp_path / "wheels" / commit
+        wheel(d, pc.files)
+        return d, "example-adapter"
+
+    pc.wheels = wheels
+    pc.self_check = lambda rel, dist, site=None: {"version": "1.0", "sources": ["example"]}
+    healthy = pc.healthy
+    pc.healthy = lambda sha: "sizeup doesn't answer" if (pc.release_adapter("") or {}).get("commit") in pc.broken else healthy(sha)
+    pc.wants(A)
+    return pc
+
+
+def test_the_adapter_lies_beside_the_system_and_not_in_it(adapter):
+    assert adapter.run() == 0
+    assert adapter.release_adapter("")["commit"] == "1" * 40
+    assert (adapter.adapter_link / "example_adapter/__init__.py").read_text() == "x = 1\n"
+    assert ["systemctl", "restart", "sizeup-station.service"] in adapter.ran and not adapter.did("--set")
+    adapter.ran.clear()
+    assert adapter.run() == 0 and adapter.ran == []                          # nothing new at its ref: no restart
+
+
+def test_an_update_of_sizeup_leaves_the_adapter_alone(adapter):
+    adapter.run()
+    adapter.system(B, n=2)
+    adapter.wants(B)
+    assert adapter.run() == 0 and adapter.current()[1] == B and adapter.release_adapter("")["commit"] == "1" * 40
+
+
+def test_an_adapter_with_which_sizeup_does_not_start_goes_back(adapter):
+    adapter.run()
+    adapter.at, adapter.broken = "2" * 40, {"2" * 40}
+    adapter.run()
+    assert adapter.release_adapter("")["commit"] == "1" * 40 and "2" * 40 in adapter.load()["adapter"]["failed"]
+    adapter.ran.clear()
+    assert adapter.run() == 0 and adapter.ran == []                          # not again until its ref moves
+
+
+@pytest.mark.parametrize("files", [{"json/__init__.py": ""}, {"sizeup/app.py": ""}, {"numpy.py": ""}, {"x.pth": "import os"},
+                                   {"../out.py": ""}, {"sitecustomize.py": ""}])
+def test_an_adapter_that_would_replace_something_is_refused(adapter, files):
+    adapter.files = files
+    adapter.run()
+    assert adapter.release_adapter("") is None and not adapter.did("restart") and adapter.load()["adapter"]["failed"]
+
+
+def test_the_log_for_the_public_never_names_the_adapter(adapter):
+    adapter.run()
+    assert "example" not in json.dumps(adapter.load()["last"])
+
+
+def test_a_station_without_one_has_no_adapter(pc):
+    pc.wants(A)
+    assert pc.run() == 0 and not pc.adapter_link.exists() and pc.ran == []
+
+
+def test_a_second_reader_needs_a_word(update, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(update, "OPT_ADAPTER", tmp_path / "none")
+    monkeypatch.setattr(autoupdate, "main", lambda argv: 0)
+    assert update.main(["adapter", "setup"], ask=lambda q: "yes") == 2 and "Nothing changed" in capsys.readouterr().out
+    assert update.main(["adapter", "setup"], ask=lambda q: "OFF") == 0
+    assert update.main(["adapter", "status"], ask=lambda q: 1 / 0) == 0

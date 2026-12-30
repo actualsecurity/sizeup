@@ -26,7 +26,7 @@ pkgs.testers.runNixOSTest {
       url = "http://builds:8080";
       key = lib.trim (builtins.readFile "${key}/public");
     }));
-    systemd.services.sizeup-update.environment.SIZEUP_UPDATE_SETTLE_S = "0";
+    systemd.services.sizeup-update.environment = { SIZEUP_UPDATE_SETTLE_S = "0"; SIZEUP_ADAPTER_ALLOW_LOCAL = "1"; };
     system.build.second = (extendModules { modules = [{ sizeup.station.build = second; }]; }).config.system.build.toplevel;
     system.build.third = (extendModules {
       modules = [
@@ -113,6 +113,28 @@ pkgs.testers.runNixOSTest {
         assert pids() == before, "an update of sizeup restarted more than sizeup"
         machine.succeed("grep -qx '# mine' /etc/sizeup/config.toml")
 
+    with subtest("a private adapter (a made-up one) beside the system, its credential for sizeup only"):
+        machine.succeed("""
+            set -e
+            mkdir -p /srv/adapter/example_adapter /etc/credstore && cd /srv/adapter
+            printf '%s\\n' '[build-system]' 'requires = ["setuptools"]' 'build-backend = "setuptools.build_meta"' \\
+              '[project]' 'name = "example-adapter"' 'version = "1.0"' \\
+              '[project.entry-points."sizeup.incident_sources"]' 'example = "example_adapter:make"' > pyproject.toml
+            printf '%s\\n' 'def make(*a, **k):' '    return None' > example_adapter/__init__.py
+            git init -q -b main . && git add -A && git -c user.name=t -c user.email=t@example.org commit -qm one
+            install -m 600 /dev/null /etc/sizeup/adapter-deploy-key
+            echo '{"repo": "/srv/adapter", "ref": "main", "env": []}' > /etc/sizeup/adapter-pending.json
+            echo made-up > /etc/credstore/sizeup-adapter.EXAMPLE && chmod 600 /etc/credstore/sizeup-adapter.EXAMPLE
+        """)
+        update("${second}")
+        runs("${second}")
+        assert "installed" in machine.succeed("sizeup-station adapter status"), "no adapter"
+        machine.succeed("test -f /opt/sizeup/adapter/example_adapter/__init__.py")
+        machine.succeed("test -f /run/credentials/sizeup-station.service/sizeup-adapter.EXAMPLE")
+        pid = machine.succeed("systemctl show -p MainPID --value sizeup-station.service").strip()
+        assert "made-up" not in machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")
+        assert pids() == before, "an adapter restarted more than sizeup"
+
     with subtest("one on which sizeup never starts: back by itself, and not again"):
         publish("${third}", 3)
         update("${third}")
@@ -125,5 +147,6 @@ pkgs.testers.runNixOSTest {
     with subtest("back by hand"):
         machine.succeed("sizeup-station rollback >&2")
         runs("${first}")
+        machine.succeed("test -f /opt/sizeup/adapter/ADAPTER.json")
   '';
 }

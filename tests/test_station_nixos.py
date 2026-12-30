@@ -43,7 +43,7 @@ def test_every_service_file_has_its_place():
                  "sizeup-update.path", "sizeup-update.service", "sizeup-update.timer"}      # its own: update.py
     text = (NIXOS / "station.nix").read_text()
     for f in (STATION / "systemd").glob("sizeup-*"):
-        assert (f'"{f.name}" = unit "{f.name}"' in text) != (f.name in elsewhere), f.name
+        assert (f' unit "{f.name}"' in text) != (f.name in elsewhere), f.name
 
 
 @pytest.fixture

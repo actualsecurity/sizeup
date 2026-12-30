@@ -15,6 +15,11 @@ when to switch are used here as they are), but downloads the whole finished syst
     or back  sizeup must answer with the new build, else the system before is switched to again. After a restart of the PC
              the boot loader does that: a new system has three starts to prove itself (good.py)
 
+The incident-source adapter (autoupdate.py "adapter") is private and a system is public, so it is never in one: the station
+that has it keeps it in /opt/sizeup/adapters/<commit>, made from its own repo there, with autoupdate.py's checks, and
+/opt/sizeup/adapter points at the one that runs (start-station puts it on Python's path, after sizeup). It follows its own ref;
+an update of sizeup leaves it alone. ONE station has it: "adapter setup" asks whether it is off everywhere else.
+
 The way back to an older system never needs the network: the last KEEP_SYSTEMS are on the disk. Standard library only.
 """
 
@@ -32,7 +37,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import autoupdate as base  # noqa: E402
 
 PLACE = Path("/etc/sizeup-builds.json")
@@ -42,6 +48,7 @@ RUNNING = Path("/run/current-system")
 BOOTED = Path("/run/booted-system")
 NEXT = Path("/nix/var/nix/gcroots/sizeup-next")               # what is downloaded and not yet switched to is kept
 SYSTEM = re.compile(r"/nix/store/([0-9a-z]{32}-nixos-system-[A-Za-z0-9._+-]{1,150})")
+OPT_ADAPTER = Path("/opt/sizeup/adapter")                    # the adapter that runs here, if this station has it
 KEEP_SYSTEMS = 3
 NO_PLACE = "this build doesn't say where updates come from"
 STARTS_WITH = ("kernel", "initrd", "kernel-modules", "kernel-params")          # another one: only a restart uses it
@@ -114,13 +121,148 @@ class NixUpdater(base.Updater):
     def releases(self) -> list[str]:
         return [name for name in dict.fromkeys(self.history()) if (self.store / name).is_dir()]
 
-    def release_adapter(self, name: str) -> dict | None:
-        return None                                          # (never in a system: systems are public)
-
     def windows(self) -> str:
         return ""
 
-    def adapter_check(self, st: dict, name: str, build: str) -> int:
+    # -- the incident-source adapter: beside the system, never in it ---------------------------------------------
+
+    @property
+    def adapters(self) -> Path:
+        return self.p.opt / "adapters"
+
+    @property
+    def adapter_link(self) -> Path:
+        return self.p.opt / "adapter"
+
+    def release_adapter(self, name: str) -> dict | None:
+        """The one that runs, whichever system does."""
+        d = base.read_state(self.adapter_link / base.ADAPTER_FILE)
+        return d if d.get("commit") else None
+
+    def _adapter_failed_here(self, afailed: dict, name: str) -> bool:
+        return False                                         # (going back to a system doesn't change the adapter)
+
+    # its credentials: the unit always takes what is in the credstore (station.nix), so no file of ours says so
+    def dropin_problem(self) -> str:
+        return ""
+
+    def write_dropin(self, exclude: set[str] = frozenset()) -> bool:
+        return True
+
+    def configupdate(self, *extra: str) -> tuple[int, str]:
+        prev = self.previous()
+        said = subprocess.run([sys.executable, "-I", str(self.p.current / "sizeup/cloud/configupdate.py"), str(self.p.config),
+                               str(self.p.marks), "--leaving", str(self.store / prev / "etc/sizeup-release") if prev else "", *extra],
+                              capture_output=True, text=True, timeout=60, check=False)
+        return said.returncode, (said.stdout + said.stderr).strip()
+
+    def build_wheels(self, rel: Path, src: Path, out: Path) -> None:
+        """As the sizeup user, from what the system has: nothing is fetched, so an adapter that needs more is refused."""
+        for p in (src.parent, out, src, *src.rglob("*")):
+            shutil.chown(p, base.SVC_USER, base.SVC_USER)
+        try:
+            self.command([str(HERE / "build-python"), "-m", "pip", "wheel", "-q", "--no-index", "--no-build-isolation", "--no-deps",
+                          "--no-cache-dir", "--disable-pip-version-check", "-w", str(out), str(src)],
+                         env={"HOME": str(src.parent), "PATH": "/run/current-system/sw/bin", "TMPDIR": str(src.parent)},
+                         cwd=str(src.parent), user=base.SVC_USER, group=base.SVC_USER, extra_groups=[])
+        except base.StepError:                               # (its output is the adapter's: not passed on)
+            raise base.StepError("adapter: wheel build failed") from None
+
+    def put_adapter(self, ad: dict, commit: str, rel: Path) -> Path:
+        """/opt/sizeup/adapters/<commit>: its checked wheels unpacked by root, its self-check passed with this sizeup."""
+        to, tmp = self.adapters / commit, self.adapters / f".new-{commit}"
+        if base.read_state(to / base.ADAPTER_FILE).get("commit") == commit:
+            return to
+        wheels, dist = self.wheels(ad, commit, rel)
+        for d in (tmp, to):
+            shutil.rmtree(d, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        for d in (self.adapters, tmp):
+            d.chmod(0o755)
+        try:
+            taken = {m.lower() for m in sys.stdlib_module_names} | {"sizeup", "numpy"}     # (its directory comes before Python's own)
+            for w in sorted(wheels.glob("*.whl")):
+                if bad := self.wheel_problem(w):
+                    raise base.StepError(f"adapter: wheel refused: {bad}", base.PREFLIGHT_EXIT)
+                if clash := self.wheel_tops(w) & taken:
+                    raise base.StepError(f"adapter: wheel refused: it would replace {', '.join(sorted(clash))[:120]}", base.PREFLIGHT_EXIT)
+                taken |= self.wheel_tops(w)
+                self.install_wheel(tmp, w)
+            got = self.self_check(rel, dist, tmp)
+            (tmp / base.ADAPTER_FILE).write_text(json.dumps({"repo": ad["repo"], "ref": ad["ref"], "commit": commit, "dist": dist,
+                                                             "at": self.clock(), **got}, indent=1, sort_keys=True) + "\n")
+            os.replace(tmp, to)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return to
+
+    def self_check(self, rel: Path, dist: str, site: Path | None = None) -> dict:
+        """Its own check, as the sizeup user and without its credentials."""
+        env = {"PATH": "/run/current-system/sw/bin", "HOME": "/var/lib/sizeup", "PYTHONPATH": f"{rel}:{site or self.adapter_link}",
+               "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+        said = self.command([f"{rel}/venv/bin/python", "-c", base.ADAPTER_CHECK, dist, self.settings().get("role") or "station",
+                             base.ADAPTER_GROUP], timeout=base.ADAPTER_CHECK_S, ok=(0, 3), env=env, cwd=str(rel),
+                            user=base.SVC_USER, group=base.SVC_USER, extra_groups=[])
+        try:
+            d = json.loads(said.splitlines()[-1])
+        except (ValueError, IndexError):
+            d = {}
+        if not isinstance(d, dict) or not d.get("ok"):
+            raise base.StepError(f"adapter self-check: {d.get('why') or 'no answer'}"[:300], base.PREFLIGHT_EXIT)
+        return {"version": str(d.get("version") or "")[:40], "sources": [str(x)[:40] for x in d.get("sources") or []][:20]}
+
+    def point_adapter(self, to: Path | None) -> None:
+        """This adapter (none) from sizeup's next start on, and that start now."""
+        if to is None:
+            self.adapter_link.unlink(missing_ok=True)
+        else:
+            tmp = self.p.opt / ".adapter.new"
+            tmp.unlink(missing_ok=True)
+            tmp.symlink_to(to)
+            os.replace(tmp, self.adapter_link)
+        self.command(["systemctl", "restart", "sizeup-station.service"])
+
+    def change_adapter(self, st: dict, name: str, build: str, ad: dict | None, commit: str) -> int:
+        """The adapter at commit (none), sizeup's build the same. Every word about it stays on the station (autoupdate.py)."""
+        t0, tag = self.clock(), f"adapter change on {base.short(build)}"
+        old = Path(os.path.realpath(self.adapter_link)) if self.adapter_link.exists() else None
+        last = {"at": t0, "from": build, "to": build, "adapter": commit[:12]}
+        to = None
+        if ad is not None:
+            self.adapter_attempt(st, commit)
+            try:
+                to = self.put_adapter(ad, commit, Path(os.path.realpath(self.store / name / "etc/sizeup-release")))
+            except (base.StepError, OSError) as e:
+                self.result(f"{tag}: not changed: it didn't build", detail=self.adapter_fail(st, commit, e, build))
+                self.save(st, state="current", current=build)
+                return 1
+            self.adapter_rec(st)["retry"].pop(commit, None)
+        self.save(st, state="deferred", to=build)
+        go, how = self.pick_moment(st, tag, build, build, build, True)
+        if not go:
+            return 0
+        last["switch_at"] = round(self.clock(), 1)
+        try:
+            self.point_adapter(to)
+            why = self.healthy(build)
+        except base.StepError as e:
+            why = str(e)[:300]
+        if why:
+            if commit:
+                self.adapter_failed(st, commit, why, build)
+            try:
+                self.point_adapter(old)
+                back = self.healthy(build)
+            except base.StepError as e:
+                back = str(e)[:300]
+            self.result(f"{tag}: FAILED ({base.public(why)}): as it was: {'ok' if not back else 'FAILED TOO: ' + back}")
+            self.save(st, state="current", current=build, last=dict(last, result="rolled back" if not back else "rollback failed", why=why))
+            return 1
+        for d in self.adapters.glob("*") if self.adapters.is_dir() else []:
+            if d not in (to, old):
+                shutil.rmtree(d, ignore_errors=True)
+        self.result(f"{tag}: ok in {self.clock() - t0:.0f} s; went: {how['why']}")
+        self.save(st, state="current", current=build, last=dict(last, result="ok", why=""))
         return 0
 
     # -- which build ---------------------------------------------------------------------------------------------
@@ -163,7 +305,8 @@ class NixUpdater(base.Updater):
         name = Path(path).name
         self.command(["nix-store", "--realise", path, "--add-root", str(self.keep), "--option", "substituters", self.url,
                       "--option", "trusted-public-keys", self.key, "--option", "require-sigs", "true",
-                      "--option", "narinfo-cache-negative-ttl", "0"], timeout=2 * 3600)
+                      "--option", "narinfo-cache-negative-ttl", "0",
+                      "--option", "narinfo-cache-positive-ttl", "0"], timeout=2 * 3600)
         if self.build_of(name) != sha:
             raise base.StepError(f"the system the storage names isn't build {base.short(sha)}", base.PREFLIGHT_EXIT)
         self.preflight(self.store / name)
@@ -285,10 +428,12 @@ class NixUpdater(base.Updater):
             if st.get("paused") != NO_PLACE:
                 self.save(st, state="paused", paused=NO_PLACE, current=self.current()[1])
                 self.note(f"auto-update: off: {NO_PLACE}")
-            return 0
+            return self.adapter_check(st, *self.current())   # (it has its own repo)
         return super()._run()
 
     def update(self, st: dict, name: str, build: str, want: str, adapter=None) -> int:
+        if adapter is not None:
+            return self.change_adapter(st, name, build, *adapter)
         t0 = self.clock()
         tag = f"update {base.short(build)} -> {base.short(want)}"
         last = {"at": t0, "from": build, "to": want}
@@ -357,6 +502,18 @@ class NixUpdater(base.Updater):
         return r
 
 
+ONE_READER = """Only ONE station may read this source, never two at once.
+Is it switched off on every other station (sudo sizeup-station adapter remove, or that station is off)?
+Type OFF to go on: """
+
+
+def main(argv: list[str], ask=input) -> int:
+    if argv[:2] == ["adapter", "setup"] and not (OPT_ADAPTER.exists() or ask(ONE_READER).strip() == "OFF"):
+        print("Nothing changed.")
+        return 2
+    base.Updater = NixUpdater                                # (its command line: run, now, status, doctor, on, off, rollback, adapter)
+    return base.main(argv)
+
+
 if __name__ == "__main__":
-    base.Updater = NixUpdater                                # (its command line: run, now, status, doctor, on, off, rollback)
-    sys.exit(base.main())
+    sys.exit(main(sys.argv[1:]))

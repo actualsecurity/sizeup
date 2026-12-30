@@ -8,7 +8,8 @@ tested once, and every station of the same kind runs exactly that. **On trial:**
   `install-linux.sh` pins.
 - `station.nix`: sizeup, the services (the same files as in `../systemd/`), users, the dongles' rules.
 - `setup.py`: before the services start, the config when there is none, and the files under `/var/lib/sizeup`.
-- `test.nix`: all of it in a virtual machine (`.github/workflows/station-nixos.yml`).
+- `update.py`, `builds.json`: updates (below); where the builds are, and the key they must be signed with.
+- `test.nix`, `test-updates.nix`: all of it in virtual machines (`.github/workflows/station-nixos.yml`).
 - `machine.nix`: a PC as a station: its disk, network card and own screen (`screen/`). No remote login.
 - `good.py`: a new system counts as good only when sizeup answers on it. After three failed starts the PC goes back to the
   system before by itself.
@@ -24,4 +25,23 @@ tested once, and every station of the same kind runs exactly that. **On trial:**
 An update of sizeup alone restarts only sizeup: trunk-recorder keeps its control channel and whisper its model. A service
 restarts when the program it runs, or its own file, changed.
 
-**Not here yet:** updates, the county CAD adapter, and AIS-catcher (the ship receiver; on Ubuntu it is installed by hand too).
+## Updates
+
+GitHub builds and tests every commit of main once, signs it and puts it in our storage
+(`.github/workflows/station-builds.yml`). A station takes the one the hub runs:
+
+1. It downloads only what its disk doesn't have. Anything without our signature is refused.
+2. It checks the new build with its own settings, beside the running one.
+3. It waits for the same quiet moment as every station: never during a page or one of our calls just dispatched.
+4. It switches. Only what changed is restarted; another kernel restarts the PC.
+5. If sizeup doesn't answer, it goes back by itself and doesn't try that build again.
+
+`sizeup-station autoupdate status|now|on|off` and `rollback` work as on Ubuntu. A commit that changes nothing a station runs
+(docs, tests, the hub's own files) restarts nothing.
+
+**Off until `builds.json` names the storage** (sizeup-aws step 41 makes it and prints the two values).
+
+**The private county adapter** is never in a build. The one station that has it keeps it beside the system
+(`/opt/sizeup/adapter`), made there from its own repo with `sudo sizeup-station adapter setup`. Only one station may have it.
+
+**Not here yet:** one station at a time (#1618), and AIS-catcher (the ship receiver; on Ubuntu it is installed by hand too).

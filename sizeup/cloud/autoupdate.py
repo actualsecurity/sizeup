@@ -599,7 +599,8 @@ class Watch:
         """The incident-source adapter this release runs, and what the updater last saw (adapter_view: no URL, no
         credentials)."""
         if self._installed is None:          # (a release never changes under a running process: read once)
-            self._installed = read_state(self.release / ADAPTER_FILE)
+            # (NixOS: it lies beside the system, deploy/station/nixos/update.py; start-station says where)
+            self._installed = read_state(os.environ.get("SIZEUP_ADAPTER_FILE") or self.release / ADAPTER_FILE)
         self.state()
         return adapter_view(self._installed or None, self._read[1].get("adapter"))
 
