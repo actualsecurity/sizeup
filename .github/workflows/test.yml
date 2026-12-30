@@ -10,7 +10,8 @@ on:
 permissions:
   contents: read
 
-# A PR's new push cancels its older run. A run on main is NEVER cancelled or queued behind another: each has its own
+# A PR's new push cancels its older run. A run on main whose tests have begun is NEVER cancelled or queued behind
+# another (before that: `settle` below): each has its own
 # group (the run id), so merging PRs back to back tests every merge to the end, and deploy.yml (which starts when
 # one passes) deploys the newest commit that passed. One shared group for main would cancel them: GitHub keeps at
 # most one pending run per group even without cancel-in-progress.
@@ -19,7 +20,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  settle:
+    # Merges come in groups (six or seven within 3 min), and testing each in full took a group 40-60 min instead of ~20:
+    # they shared the runners. So a merge waits 90 s before its tests begin; a newer merge meanwhile takes its place (this
+    # job is cancelled, so the run is "cancelled": deploy.yml's pick neither takes nor waits for it), and only the last
+    # is tested, which holds them all. Past the wait nothing cancels a run, so merges that keep coming never starve the
+    # deploys. A red run then stands for its group: `git bisect` by hand. A pull request doesn't wait (the job still
+    # runs: one skipped would skip everything behind it).
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ${{ github.event_name == 'push' && format('settle-{0}', github.ref) || format('settle-{0}', github.run_id) }}
+      cancel-in-progress: true
+    steps:
+      - if: github.event_name == 'push'
+        run: sleep 90
+
   shard:
+    needs: settle
     # The suite in parallel shards (tools/ci_shard.py): whole test files, balanced by recorded durations, so the
     # same tests run under the same `--dist loadfile`. The shard count is the matrix's own size (strategy.job-total),
     # and the `pytest` job below fails unless every shard passed. Four (#984): with three, one shard's workers held
@@ -139,6 +157,7 @@ jobs:
   # to main and merge_group they run in parallel with the shards as before, so main's latency does not grow. `needs`
   # cannot be conditional, hence a PR variant and a main variant of each, one `if:` apart.
   ui:
+    needs: settle
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/ui.yml
 
@@ -148,6 +167,7 @@ jobs:
     uses: ./.github/workflows/ui.yml
 
   image:
+    needs: settle
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/image.yml
 
@@ -194,8 +214,9 @@ jobs:
   pytest:
     # One check named `pytest`, as before: green only when the shards, the browser jobs (incl. ui (firefox)) and the image job are.
     # No checkout: it only reads the results. The jobs of the other variant are skipped by design; the ones that must run, not.
-    needs: [shard, ui, ui-pr, ui-firefox, image, image-pr]
-    if: always()
+    # (a merge that a newer one replaced in `settle`: no verdict, the run is cancelled, not failed)
+    needs: [settle, shard, ui, ui-pr, ui-firefox, image, image-pr]
+    if: always() && needs.settle.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

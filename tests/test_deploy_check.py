@@ -693,3 +693,20 @@ def test_main_test_runs_are_never_cancelled_only_a_prs():
     ci = (ROOT / ".github" / "workflows" / "test.yml").read_text()
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in ci
     assert "format('test-{0}-{1}', github.ref, github.run_id)" in ci                # main: a group per run
+
+
+def test_only_the_last_merge_of_a_group_is_tested_and_a_test_under_way_is_never_cancelled():
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text())["jobs"]
+    settle = jobs.pop("settle")
+    assert "if" not in settle and "needs" not in settle                    # (skipped, it would skip what needs it)
+    assert settle["concurrency"]["cancel-in-progress"] is True
+    assert "format('settle-{0}', github.ref) ||" in settle["concurrency"]["group"]
+    assert [s.get("if") for s in settle["steps"]] == ["github.event_name == 'push'"]       # a pull request doesn't wait
+    needs = {k: [j["needs"]] if isinstance(j.get("needs"), str) else j.get("needs") or [] for k, j in jobs.items()}
+
+    def after_settle(k):
+        return "settle" in needs[k] or any(after_settle(n) for n in needs[k])
+    assert all(after_settle(k) for k in jobs)                             # nothing takes a runner for a merge replaced
+    assert not any("concurrency" in j for j in jobs.values())             # past the wait nothing cancels
+    assert jobs["pytest"]["if"] == "always() && needs.settle.result != 'cancelled'"     # replaced: cancelled, not red
