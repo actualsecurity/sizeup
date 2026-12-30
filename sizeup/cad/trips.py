@@ -177,11 +177,26 @@ class Trips:
             u = units.get(name)
             if u is None or mapview.is_placeholder(u, self.cad.lists) or not self.may_keep(person, device):
                 continue
+            pair = self._pair(follow, person, device, u)
+            if pair < 0:
+                continue                         # left behind (#1678): not on the list, not in the route
             shown = served.get(name)
             out.append({"person": person, "device": device, "unit": u, "pos": pos, "mark": mark, "tied": tied,
+                        "paired": pair > 0,
                         "served": bool(shown and shown.get("source") == rig.SOURCE and shown["at"] == pos["at"]
                                        and (tied or chosen.get(name, (None,))[0] == (person, device)))})
         return out
+
+    def _pair(self, follow, person: str, device: str, unit: dict) -> int:
+        """#1666's finding for the pick that stands: 1 picked, the rig's radio heard and the phone seen with it; -1 the
+        rig moved without this phone; 0 none, or a hub that doesn't keep it."""
+        pick = follow.picks().get(person) if follow is not None else None
+        if not pick or pick["rig"] != str(unit["id"]) \
+                or not follow._one("SELECT 1 FROM sqlite_master WHERE name = ?", ("responder_follow_pair",)):
+            return 0
+        row = follow._one("SELECT done, apart FROM responder_follow_pair WHERE person = ? AND device = ? AND unit = ? "
+                          "AND tap = ?", (person, device, str(unit["id"]), pick["acted_at"]))
+        return 0 if row is None else -1 if row[1] else int(row[0] == 1)
 
     def _call(self, unit: str) -> dict | None:
         """The assignment the rig is on, else the one it is coming back from; its call's place and type."""
@@ -219,7 +234,7 @@ class Trips:
         houses = self._houses(unit)
         # a rig, never a car; and a phone seen at its firehouse that left it (a tap alone isn't)
         if self.cad.rigs._is_car(name) or unit["kind"] == "chief" or not houses \
-                or not ("seen" in mark and ("left" in mark or "away_at" in mark)):
+                or not (p["paired"] or "seen" in mark and ("left" in mark or "away_at" in mark)):
             return
         before = self._last.get(name)
         if before and at <= before["at"]:
@@ -349,10 +364,14 @@ class Trips:
                 return
         else:
             left = mark.get("left", mark.get("away_at"))
-            if "seen" not in mark or left is None or not houses:
+            # #1666's pair was at the firehouse with the radio heard, and may have no leaving of its own timed
+            untimed = "seen" not in mark or left is None
+            if untimed and not p["paired"] or not houses:
                 return
+            if untimed:
+                left = max(a["assigned_at"], mark.get("since", a["assigned_at"]))
             since = left
-            if mark.get("why") == "rig_radio":
+            if p["paired"] or mark.get("why") == "rig_radio":
                 matched = "rig_radio"
             elif a["enroute_at"] is not None and abs(left - a["enroute_at"]) <= rig.FOLLOW_WENT_OUT_S:
                 matched = "en_route"

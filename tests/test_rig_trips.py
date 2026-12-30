@@ -464,3 +464,51 @@ def test_those_in_a_rig_sent_on_are_listed_on_the_next_call_too(hub):
 
 def test_with_no_admin_yet_a_sign_in_still_sees_nothing(hub):
     assert not json.loads(CadApi(hub.cad).get("/api/cad/whoami", "", who("newcomer"))[1]).get("crew_records")
+
+
+def pair_row(hub, done, apart):
+    """#1666's table, as that branch makes it, with this phone's row for the pick that stands."""
+    ((person, answer),) = hub.f.picks().items()
+    hub.f._write(
+        ("CREATE TABLE IF NOT EXISTS responder_follow_pair (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT "
+         "NOT NULL, tap REAL NOT NULL, done INTEGER NOT NULL DEFAULT 0, apart INTEGER NOT NULL DEFAULT 0, PRIMARY "
+         "KEY (person, device))", ()),
+        ("INSERT INTO responder_follow_pair VALUES (?, ?, ?, ?, ?, ?)",
+         (person, P1, str(uid(hub.cad, "E60")), answer["acted_at"], done, apart)))
+
+
+def with_the_rig(tmp_path, pair=None):
+    """"Responding with the rig", with #1666's table as that branch makes it (pair: (done, apart); None: no table)."""
+    hub = TripHub(tmp_path)
+    hub.r.scene = hub.f.following = True
+    inc = hub.call()
+    hub.yes()
+    hub.pick(inc, to="scene")
+    hub.trips.consent(hub.ava, P1, 1)
+    if pair is not None:
+        pair_row(hub, *pair)
+    hub.go(5, 5)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.go(*ROAD)
+    return hub, inc
+
+
+@pytest.mark.parametrize("pair", [None, (0, 0)])
+def test_without_a_settled_pair_its_own_evidence_decides(tmp_path, pair):
+    hub, inc = with_the_rig(tmp_path, pair)       # never timed leaving the firehouse: not sure
+    assert hub.names(inc) == [] and hub.rows("rig_points") == []
+
+
+def test_picked_heard_and_seen_with_the_rig_is_enough(tmp_path):
+    hub, inc = with_the_rig(tmp_path, (1, 0))
+    assert hub.names(inc) == ["Ava Sample"] and hub.rows("rig_points")
+
+
+@pytest.mark.parametrize("apart", [0, 1])
+def test_the_rig_left_without_them(tmp_path, apart):
+    hub = TripHub(tmp_path)
+    hub.ready(hub.call())
+    pair_row(hub, 0, apart)
+    hub.out()
+    hub.go(*ROAD)                                  # the same ride counts but for what #1666 found
+    assert hub.nothing() == bool(apart)
