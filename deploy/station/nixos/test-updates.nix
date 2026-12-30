@@ -108,7 +108,8 @@ pkgs.testers.runNixOSTest {
         update("${second}")
         runs("${first}")
         machine.fail(f"test -e {SYSTEMS['${second}']}/etc/sizeup-build")
-        assert "signature" in state()["last"]["why"], state()
+        # (nix's words for "not from anybody we trust"; the very same files are taken below, once signed)
+        assert "no substituter" in state()["last"]["why"], state()
 
     with subtest("the hub's build, P25 and speech to text left running"):
         builds.succeed("rm -rf /srv/*.narinfo /srv/nar")         # (else a copy leaves the unsigned ones as they are)
