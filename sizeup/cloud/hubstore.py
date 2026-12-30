@@ -586,7 +586,7 @@ class AudioDb:
                     kept_older_than: float | None = None, batch: int = 200, pause_s: float = 0.0,
                     max_rows: int | None = None, policy=None, now: float | None = None,
                     context: Callable[[list[str]], dict[str, tuple[int, bool]]] | None = None,
-                    context_max_bytes: int | None = None) -> int:
+                    context_max_bytes: int | None = None, confirm: Callable[[list[str]], set[str]] | None = None) -> int:
         """The audio retention (#251, #414, docs/cloud.md "Audio retention"). Clips (kind 'clip'; never the dispatch
         audio) go once older than their own retention: the policy's (sizeup/audiostore.py Retention: the channel's or
         talkgroup's days in Settings, worked out in SQL at every prune, so a change applies to the clips already
@@ -596,7 +596,8 @@ class AudioDb:
         oldest of those that aren't a record. The scan reads SCAN_PAGE rows at a time on the read connection (no
         lock held between pages); store objects go first (DeleteObjects, 1000 a call), then the rows whose objects
         are gone, in transactions of at most `batch` rows, pause_s apart; at most max_rows this call (None: all).
-        The number deleted.
+        The number deleted. confirm: kept() asked once more of each batch about to go, by a read that waits for a
+        write under way: a clip linked or noted since the look stays.
 
         Context audio (#409: another P25 system's clips; context(ids) -> {id: (rank, extended)}: rank 0 goes first,
         extended: its tier still keeps it past its retention) never costs our own audio anything. A tier only extends
@@ -626,7 +627,9 @@ class AudioDb:
                         or (aid in keep and kept_older_than is not None and at < kept_older_than)]
                 if max_rows is not None:
                     gone = gone[:max(0, max_rows - n)]
-                n += self._delete(gone, batch, pause_s)
+                aged = [a for a in gone if a in keep]       # records past even a record's age: nothing to confirm
+                n += self._delete(aged, batch, pause_s) if aged else 0
+                n += self._delete([a for a in gone if a not in keep], batch, pause_s, confirm)
                 if max_rows is not None and n >= max_rows:
                     return n
             if not end:
@@ -667,14 +670,15 @@ class AudioDb:
                 over.append(aid)
                 total -= size
         if over:
-            n += self._delete(over, batch, pause_s)
+            n += self._delete(over, batch, pause_s, confirm)
         if total > self.max_bytes:
             self.over_cap = total                   # the records alone are over the cap: kept (the retention decides)
         return n
 
     over_cap = 0
 
-    def _delete(self, ids: list[str], batch: int, pause_s: float) -> int:
+    def _delete(self, ids: list[str], batch: int, pause_s: float,
+                confirm: Callable[[list[str]], set[str]] | None = None) -> int:
         """The store's objects first: every key a row names, whatever its state (a 'db' row's bytes may have been
         uploaded before a crash); a row whose object couldn't be deleted stays, tried again next time. Then the rows.
         Nothing at all unless we may write."""
@@ -684,6 +688,9 @@ class AudioDb:
         batch = max(1, int(batch))
         for k in range(0, len(ids), DELETE_CHUNK):
             chunk = ids[k:k + DELETE_CHUNK]
+            if confirm is not None:
+                late = _paired(confirm, chunk)
+                chunk = [a for a in chunk if a not in late]
             marks = ",".join("?" * len(chunk))
             keyed = {aid: (key, stored) for aid, key, stored in
                      self._read(f"SELECT id, key, stored FROM audio WHERE key != '' AND id IN ({marks})", chunk)}

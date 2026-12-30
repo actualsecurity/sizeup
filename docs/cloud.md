@@ -838,10 +838,11 @@ queue):
   `deploy <sha>` job got past "Roll the ECS service" (even if its replica or station check failed after). Automatic
   deploys come only from a push run on main.
 * **A group of merges is one restart (#1600).** Each deploy restarts the hub, so `pick` first waits for commits merged
-  after this one that are still in their tests, and then takes the newest that passed. It waits at most 20 min after
-  this commit's own tests passed (`--hold 20`), and only for commits merged within 20 min after it. When they fail or
+  after this one that are still in their tests, and then takes the newest that passed. It waits at most 30 min after
+  this commit's own tests passed (`--hold 30`), and only for commits merged within 30 min after it. When they fail or
   are cancelled, it goes on at once with the newest that passed. The run's log says what it waits for and until when.
-  Replayed over the last 100 merges (2026-12-26 to 28): 35 restarts instead of 57.
+  Replayed over the last 100 merges (2026-12-26 to 28), with 20 min: 35 restarts instead of 57. It is 30 since a group
+  of seven merged within a minute, whose tests ended 21 min apart, restarted the hub twice (2026-12-29).
 * **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip, tested or not. Automatic runs
   ahead of it make way: a waiting one within about half a minute, the others as they start. One already building
   finishes first (about 7 min). If your run fails or you cancel it, start a new one: the runs that made way deployed
@@ -2204,6 +2205,11 @@ line rings it posts to ntfy.sh; sizeup reads that feed (`sizeup/prealert.py`, `[
 config) and shows each ring as a **pre-alert**: a possible incoming call, often before 60 Control
 pages it.
 
+**The website's title** (#1624, `static/prealert.js` `title()`: the card, the header, the toast with the chime, the Intel
+page's row and the pre-alert's page): "Phone ringing"; once somebody presses the incoming page, "Incoming call: <type>"
+(no type chosen: "Incoming call"), with "Phone ringing + incoming page", who and their words below; withdrawn, the
+ring's words again. The chime sounds once per pre-alert and once more when the first press joins a ring already heard.
+
 **Read only.** The ring topic is the fire crew's real alert channel (its name lives in Settings, not in the repo): sizeup only subscribes
 (every request is a `GET`, checked by `tests/test_prealert.py`) and never publishes to it or to any
 ntfy topic. Don't post to it by hand "to test" either: it pages the crew. Tests use a local fake
@@ -2406,9 +2412,18 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
 - **Measurement:** each source's first-seen time per incident, and its lead over paging. Settings > Station > Health
   shows both. A feed's first-seen time is the adapter's own (`FeedEvent.first_seen`, the station's clock) when it gives
   a believable one (not later than the hand-off, at most 15 min before it), else when the runner got the event.
-- **Pre-alerts never make an incident.** These include a dispatcher on the feed's talkgroups opening a call to us,
-  "incoming additional alarm" or "stand by for a page" naming us, and the phone ring. They show as "Possible incoming"
-  at the top of the 60 Control column.
+- **Pre-alerts never make an incident.** These are the phone ring, the incoming page and "Possible incoming", at the
+  top of the 60 Control column. "Possible incoming" only when it is worth it (#1624): an announced page
+  ("incoming additional alarm", "stand by for a page"), whoever says it, also during a call (on the feed's talkgroups
+  no name of ours is needed, speech-to-text loses it; only one naming another town or another's unit and nothing of ours
+  is left out; each one is a card of its own; on a paging channel it must name us); else, on the
+  feed's talkgroups, 60 Control calling the department or a headquarters of ours (never a unit) to open an exchange,
+  never a release ("all units in service"), and only while no call of ours opened in the last 6 hours is pending or
+  active (notices aren't calls).
+- **Each has a page and stays on the Intel page** (#1624, `sizeup/intel/prerows.py`): possible incoming
+  (`/cad#prealert/radio/<id>`), phone ringing and incoming page (`/cad#prealert/phone/<id>`; a ring and a press joined are
+  one). Their cards open it. Rows of the Intel page's list, filters, counts, paging and Search, read from their own tables
+  (no copy in `intel_events`), signed in as that page is, kept 90 days as the events are; test rings are not listed.
 
 ### Dispatch modes and the per-incident radio log (#311)
 
@@ -4973,7 +4988,9 @@ nothing is wrong: it should never happen, and it is the moment to look.
 ### Audio retention
 
 `audio.sqlite` and its S3 bucket (the hub; `sizeup/cloud/hub.py` `_audio_retention`, `hubstore.py`
-`AudioDb.prune_clips`), every 10 min. **The defaults** (`[storage]`, #251; the policy itself is #46's, to be settled
+`AudioDb.prune_clips`), every 10 min, the first 2 min after a start (never before the hub serves: it took 3-4 s of each
+takeover). Its look-ups in `cad.sqlite` read on a connection of their own (`Store.look`), so no page waits for them; a
+pass over 1 s logs `hub: cleanup took N s`. **The defaults** (`[storage]`, #251; the policy itself is #46's, to be settled
 with the department):
 
 | what | kept | setting |

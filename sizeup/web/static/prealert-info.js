@@ -1,8 +1,10 @@
-// A pre-alert's More info page (/cad#prealert/<kind>/<id>; kind airport | intel): its context bundle (GET
+// A pre-alert's More info page (/cad#prealert/<kind>/<id>; kind airport | intel | phone | radio): its context bundle (GET
 // /api/cad/prealerts/<kind>/<id>, sizeup/context_bundle.py), the same data the inference layer reads. Why it fired,
 // the transmissions with their audio (cad.js radioRow: the CAD's own row and player; "Audio expired" once the hub
 // let it go), the channels around it, the place on a small map, site history, what is open near it now, the outcome.
 // Terse: the reasons are in the hovers; a section with nothing says why in one line.
+// phone (the ring, the incoming page) and radio (possible incoming) have a short page (#1624): what happened, what was
+// heard with its audio, the outcome and its event.
 //
 //   PrealertInfo.href(kind, id)   "#prealert/intel/12" (the cards' More info; the push's link: context_bundle.page_url)
 //   PrealertInfo.open(rest)       route() with what follows "#prealert/"; close() when the hash moves on; reload()
@@ -16,12 +18,18 @@
 "use strict";
 
 window.PrealertInfo = (() => {
-  const KINDS = ["airport", "intel"];
+  const KINDS = ["airport", "intel", "phone", "radio"];
   const st = { key: "", seq: 0, data: null, sigs: {}, map: null, mapReady: false, framed: "", waiting: 0 };
-  // (a negative intel id: an airport pre-alert's row among the intel events, sizeup/intel/airrows.py)
-  const href = (kind, id) => (kind === "intel" && id < 0 ? `#prealert/airport/${-id}` : `#prealert/${kind}/${id}`);
+  // (a negative intel id: another pre-alert's row among the intel events: an airport one's minus its own id,
+  // sizeup/intel/airrows.py; a phone's and a possible incoming's in their own ranges, prerows.py PHONE and RADIO)
+  const PHONE = 1e12, RADIO = 2e12;
+  function href(kind, id) {
+    if (kind !== "intel" || id >= 0) return `#prealert/${kind}/${id}`;
+    const n = -id;
+    return n > RADIO ? `#prealert/radio/${n - RADIO}` : n > PHONE ? `#prealert/phone/${n - PHONE}` : `#prealert/airport/${n}`;
+  }
   function parse(rest) {
-    const m = /^(airport|intel)\/(\d{1,9})$/.exec(String(rest || "").replace(/[?#].*$/, ""));
+    const m = /^(airport|intel|phone|radio)\/(\d{1,9})$/.exec(String(rest || "").replace(/[?#].*$/, ""));
     return m ? { kind: m[1], id: Number(m[2]) } : null;
   }
   const tz = () => (cadNow().scene && cadNow().scene.timezone) || "America/New_York";
@@ -61,7 +69,7 @@ window.PrealertInfo = (() => {
   const FOLLOW_MS = 15000, HEAD = 20;
   function stopFollow() { if (st.follow) { clearTimeout(st.follow); st.follow = 0; } }
   function follow(d) {
-    if (!(st.key && d.radio && d.radio.open)) { stopFollow(); return; }   // (only the page opened on one: reload() reads it)
+    if (!(st.key && ((d.radio && d.radio.open) || d.open))) { stopFollow(); return; }   // (only the page opened on one: reload() reads it)
     if (st.follow) return;                        // one pending: a redraw (a live trail's, every 2 s) never puts it off
     st.follow = setTimeout(() => {
       st.follow = 0;
@@ -453,6 +461,30 @@ window.PrealertInfo = (() => {
                  "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome,
                  "pi-aircraft": (d) => [d.aircraft, st.air && st.air.state, st.air && st.air.note] };
 
+  // ---- a phone pre-alert's and a possible incoming's short page (sizeup/intel/prerows.py) -----------------------------
+  function details(d) {
+    const p = d.phone;
+    if (!p) return [];
+    const g = p.page;                                 // the incoming-page button on it
+    return [head("Phone"), dl([
+      ["Rang", p.rang_at ? tm(p.rang_at) : "No", p.message || ""],
+      ["Received", p.late ? `${tm(p.late)} · late` : ""],
+      ["Raised", g ? `${g.by} · ${tm(g.at)}` : "", "Incoming page: the app's button"],
+      ["Said", g ? g.said || "" : ""],
+      ["Cancelled", g && g.cancelled_at ? tm(g.cancelled_at) : ""],
+    ])];
+  }
+  function result(d) {
+    const o = d.outcome;
+    return [head("Outcome"), dl([
+      ["Status", [o.words, o.at ? tm(o.at) : ""].filter(Boolean).join(" · ")],
+      ["Note", o.note || ""],
+      ["Call", o.incident ? incLink(o.incident) : ""],
+    ])];
+  }
+  const SHORT = { "pi-why": details, "pi-trigger": (d) => (d.trigger ? trigger(d) : []), "pi-outcome": result };
+  const SHORT_DATA = { "pi-why": (d) => d.phone, "pi-trigger": (d) => d.trigger, "pi-outcome": (d) => d.outcome };
+
   // ---- the page ----------------------------------------------------------------------------------------------------
   function render(d) {
     if (!d || !d.event) return;
@@ -461,29 +493,35 @@ window.PrealertInfo = (() => {
     follow(d);
     if (window.IntelNotes && d.event.kind === "airport") IntelNotes.mount($("#pi-notes"), d.intel_id || null);
     const s = d.summary;
-    setTextIf($("#pi-title"), s.title || "");
+    const short = d.event.kind === "phone" || d.event.kind === "radio";
+    // (a phone's: the one title, prealert.js, so it follows the press as the card does)
+    const named = d.phone && window.PreAlert ? PreAlert.title({ source: s.source_name, test: d.phone.test, page: d.phone.page }) : s.title;
+    setTextIf($("#pi-title"), named || "");
     const csig = JSON.stringify([s.level, s.source_name, s.at, d.outcome.status, s.drill, d.radio && d.radio.ended]);
     const cbox = $("#pi-chips");
     if (cbox._sig !== csig) {
       cbox._sig = csig;
       const lv = el("span", `chip pi-level ${s.level || ""}`, s.level || "");
       lv.title = "The pre-alert's level";
-      cbox.replaceChildren(...[s.drill ? el("span", "chip", "DRILL") : null, d.event.kind === "airport" ? el("span", "chip", "airport") : null, lv, el("span", "chip", (d.radio && d.radio.ended && d.radio.ended.words) || STATUS[d.outcome.status] || d.outcome.status),
+      cbox.replaceChildren(...[s.drill ? el("span", "chip", "DRILL") : null, d.event.kind === "airport" ? el("span", "chip", "airport") : null, s.level ? lv : null,
+        el("span", "chip", (d.radio && d.radio.ended && d.radio.ended.words) || d.outcome.words || STATUS[d.outcome.status] || d.outcome.status),
         el("span", "dim small", `${s.source_name || ""} · ${tm(s.at)}${s.count > 1 ? ` · ${s.count} tx` : ""}`)].filter(Boolean));
     }
     const gen = $("#pi-gen");
     setTextIf(gen, d.generated_at ? `as of ${tm(d.generated_at)}` : "");
     gen.title = `Bundle v${d.schema} · ${d.cursor}`;
+    const build = short ? SHORT : BUILD, data = short ? SHORT_DATA : DATA;
     for (const id of SECTIONS) {
       const n = $(`#${id}`);
       if (!n) continue;
-      const sig = JSON.stringify(DATA[id](d));
+      const sig = JSON.stringify(data[id] ? data[id](d) : null);
       if (st.sigs[id] === sig) continue;              // unchanged: left as it is (what plays, where it's scrolled)
       st.sigs[id] = sig;
-      const kids = BUILD[id](d);
+      const kids = build[id] ? build[id](d) : [];
       n.replaceChildren(...kids);
       show(n, kids.length > 0);
     }
+    if (short) return void show($("#pi-mapbox"), false);       // no place was heard
     try { mapPoints(d); } catch (e) {                 // no WebGL here: the page without its map
       console.warn("pre-alert map:", e);
       show($("#pi-mapbox"), false);
