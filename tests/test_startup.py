@@ -271,20 +271,21 @@ def test_the_first_clean_up_comes_before_the_next_restart_of_a_busy_day(tmp_path
     from sizeup.cloud import hub as hub_mod
     monkeypatch.setattr(gis_mod.Gis, "_run", lambda self: None)
     app = make_app(hub_cfg(tmp_path, gis_layers=()))
-    waits, passes = [], []
+    waits, passes, metrics = [], [], []
     try:
         class Stop:
             def wait(self, s):
                 waits.append(s)
-                return len(waits) > 2
+                return len(waits) > 3
         monkeypatch.setattr(app, "_clean_hub", lambda background=False: passes.append(background))
+        monkeypatch.setattr(app, "metrics_turn", lambda: metrics.append(sum(waits)))
         with monkeypatch.context() as m:
             m.setattr(app, "_stopping", Stop())
             app._hub_janitor()
     finally:
         app.stop()
-    assert waits == [hub_mod.JANITOR_FIRST_S, 600.0, 600.0] and hub_mod.JANITOR_FIRST_S <= 300
-    assert passes == [True, True]
+    assert waits[0] == hub_mod.JANITOR_FIRST_S <= 300 and sum(waits[:2]) == 600 and waits[2:] == [600, 600]
+    assert passes == [True] * 3 and metrics == [600, 1200]                # the metrics' turn: from 10 min on, as before
 
 
 def test_a_hub_start_leaves_the_audio_retention_to_the_janitor(tmp_path, monkeypatch):

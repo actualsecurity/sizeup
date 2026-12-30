@@ -4986,9 +4986,8 @@ class HubApp(SecondReading, App):
                 self.hub.log(f"stt runs: backup error: {type(e).__name__}: {e}")
 
     def _hub_janitor(self) -> None:
-        wait = JANITOR_FIRST_S
+        first, wait = True, JANITOR_FIRST_S
         while not self._stopping.wait(wait):
-            wait = 600.0
             t0 = time.monotonic()
             try:
                 self._clean_hub(background=True)
@@ -4996,6 +4995,10 @@ class HubApp(SecondReading, App):
                 self.hub.log(f"hub: cleanup error: {type(e).__name__}: {e}")
             if (took := time.monotonic() - t0) >= 1:
                 self.hub.log(f"hub: cleanup took {took:.1f} s")
+            if first:                             # the rest from 10 min on: metrics.sqlite may still be restoring
+                first, wait = False, 600.0 - JANITOR_FIRST_S
+                continue
+            wait = 600.0
             try:                                  # the app's ended sign-ins (#558), where the sign-in is built
                 if prune := getattr(self, "mobile_prune", None):
                     prune()
