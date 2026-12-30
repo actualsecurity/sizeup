@@ -11,7 +11,6 @@ passes it; a deployed hub takes https app links."""
 
 from __future__ import annotations
 
-import math
 import os
 import os
 import threading
@@ -22,7 +21,6 @@ from sizeup.area_blob import S3AreaBlob
 from sizeup.chiefcars import ChiefCars
 from sizeup.follow import Follow
 from sizeup.manning import Manning
-from sizeup.push import service as push_service
 from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
@@ -72,28 +70,11 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     return svc
 
 
-GONE_FINAL_S = 6 * 86400.0   # gone this long: for good (push forgets such a registration after 7 days)
-epoch = time.time            # push's clock
-GONE_S = 30.0                # how often the phones SNS has dropped are read (_live)
-
-
-def _live(auth) -> Callable[[str, float], bool | None]:
-    """(device, when it last spoke) -> does what it said still count: True; None: not while SNS has its registration as
-    gone; False: not any more. Its sign-in can still refresh (not revoked, signed
-    out, idle or run out: asked here, whatever a revoke hook did), and SNS has not since said its registration is gone
-    (the app deleted; PushService.gone, read at most every GONE_S)."""
-    kept = [-math.inf, {}]
-
-    def live(device: str, said: float) -> bool | None:
-        if auth is not None and not auth.session_live(device):
-            return False
-        if (now := time.monotonic()) - kept[0] >= GONE_S:
-            push = push_service.installed()
-            kept[:] = now, {} if push is None else push.gone()
-        at = kept[1].get(device, -math.inf)
-        if at < said:
-            return True
-        return None if epoch() - at < GONE_FINAL_S else False
+def _live(auth) -> Callable[[str, float], bool]:
+    """(device, when it last spoke) -> does what it said still count: its sign-in can still refresh (not revoked, signed
+    out, idle or run out: asked here, whatever a revoke hook did)."""
+    def live(device: str, said: float) -> bool:
+        return auth is None or bool(auth.session_live(device))
 
     return live
 
