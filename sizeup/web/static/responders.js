@@ -37,16 +37,26 @@ const Responding = (() => {
   }
 
   // ---- the incident's card ----
-  function row(x) {
+  function row(x, open, unDriven) {
     const li = el("li", "resp-row" + (x.status === "not_coming" ? " no" : ""));
     const who = el("span", "resp-who");
     who.append(...Who.spaced(Who.nodes(x, { tag: "b" })));       // (rank and quals only where the hub sends them)
+    // (open calls alone: the hub works `crew` out from today's drivers lists, so an edit would change old calls)
+    if (open && x.crew) {                                        // (#1678)
+      const crew = el("span", "resp-crew dim", "crew");
+      crew.title = "Not the rig's driver, as far as is known";
+      who.append(" ", crew);
+    }
     if (Who.hover(x).length) who.title = [Who.text(x), ...Who.hover(x)].join("\n");
     const st = el("span", `chip resp-st ${x.status}`, statusText(x));
     st.title = `Answered ${fmtTime(x.at)}`;
     li.append(who, st);
     const what = [x.station, x.rig].filter(Boolean).join(" · ");
-    if (what) li.append(el("span", "resp-what", what));
+    if (what) {
+      const at = el("span", "resp-what", what);
+      if (open && x.status !== "not_coming" && unDriven.has(x.rig)) at.append(" · ", el("span", "resp-nodriver", "no driver yet"));
+      li.append(at);
+    }
     if (x.status === "responding" && x.eta_at) li.append(el("span", "resp-eta dim", `ETA ${fmtTime(x.eta_at)}`));
     return li;
   }
@@ -58,16 +68,18 @@ const Responding = (() => {
     const none = !c && on() && !!data && !stale && !!inc && isOpen(inc) && !inc.notice;
     show(box, !!c || none);
     if (!c && !none) { box._sig = ""; return; }
-    const s = JSON.stringify([inc.id, c, stale, Who.sig(), c && c.items.map((x) => [fmtTime(x.at), fmtTime(x.eta_at)])]);
+    const s = JSON.stringify([inc.id, isOpen(inc), c, stale, Who.sig(), c && c.items.map((x) => [fmtTime(x.at), fmtTime(x.eta_at)])]);
     if (box._sig === s) return;
     box._sig = s;
     setText($("#d-resp-counts"), c ? countText(c.counts).join(" · ") : "");
     show($("#d-resp-stale"), stale);
-    fill($("#d-resp-list"), c);
+    fill($("#d-resp-list"), c, isOpen(inc));
   }
-  function fill(list, c) {                   // those coming first
+  function fill(list, c, open) {             // those coming first
     const order = (x) => (x.status === "not_coming" ? 1 : 0);
-    list.replaceChildren(...(c ? [...c.items].sort((a, b) => order(a) - order(b)).map(row) : [el("li", "empty", "None")]));
+    const unDriven = PeopleRules.noDriver(c ? c.items : []);
+    list.replaceChildren(...(c ? [...c.items].sort((a, b) => order(a) - order(b)).map((x) => row(x, open, unDriven))
+      : [el("li", "empty", "None")]));
     return list;
   }
 
@@ -81,7 +93,7 @@ const Responding = (() => {
     show(box, calls.length > 0);
     const s = JSON.stringify([!!inc, stale, Who.sig(), calls.map((x) => {
       const c = callOf(x.id);
-      return [x.id, inc ? "" : [incTitle(x), locText(x)], c, c && c.items.map((i) => [fmtTime(i.at), fmtTime(i.eta_at)])];
+      return [x.id, isOpen(x), inc ? "" : [incTitle(x), locText(x)], c, c && c.items.map((i) => [fmtTime(i.at), fmtTime(i.eta_at)])];
     })]);
     if (box._sig === s) return;
     box._sig = s;
@@ -90,7 +102,7 @@ const Responding = (() => {
     show($("#coming-stale"), stale);
     $("#coming-list").replaceChildren(...calls.flatMap((x) => [
       ...(inc ? [] : [el("div", "coming-call", [incTitle(x), locText(x)].filter(Boolean).join(" · "))]),
-      fill(el("ol", "list"), callOf(x.id))]));
+      fill(el("ol", "list"), callOf(x.id), isOpen(x))]));
   }
 
   // ---- a phone not heard from (automatic duty has no time limit, so a dead phone stays on until somebody sees it) ----

@@ -226,6 +226,8 @@ def test_exactly_one_critical_sound_when_either_side_is_an_emergency(tmp_path, m
     if later and county_em:
         pytest.skip("it is an emergency already")
     rig, phones = rig_of(tmp_path, monkeypatch, number=how == "attached")
+    # the county's "PCFD" is the whole department, as the station's data has it: the page's "full response" is no news
+    monkeypatch.setattr(rig.cad.sources, "department_units", lambda: {"PCFD": "Port Chester FD"})
     # the page reads as HAZARD (odor of gas), the county's event is INVEST: each side's urgency by its type
     monkeypatch.setattr(rig.cad.lists, "is_emergency",
                         lambda typ, sub="": {"HAZARD": page_em, "INVEST": county_em}.get(typ, True))
@@ -283,6 +285,8 @@ def test_exactly_one_critical_sound_when_either_side_is_an_emergency(tmp_path, m
 
 def test_an_emergency_page_on_a_quiet_county_call_says_what_the_page_said(tmp_path, monkeypatch):
     rig, phones = rig_of(tmp_path, monkeypatch, number=True)
+    # the county's "PCFD" is the whole department, as the station's data has it: the page's "full response" is no news
+    monkeypatch.setattr(rig.cad.sources, "department_units", lambda: {"PCFD": "Port Chester FD"})
     monkeypatch.setattr(rig.cad.lists, "is_emergency", lambda typ, sub="": typ != "INVEST")
     rig.at(20)
     a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="INVEST/GAS-ODOR")

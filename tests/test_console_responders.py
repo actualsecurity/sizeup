@@ -15,6 +15,7 @@ from sizeup.api.v1.wire import make_responders
 from tests.test_access import hub, jwks, jwt, keys  # noqa: F401 - fixtures
 from tests.test_cad import uid
 from tests.test_cloud import hub_cfg
+from tests.test_reminders_ui import shot
 from tests.test_roles import CASEY, DEE, JORDAN, VAL, people
 from tests.test_settings import post
 
@@ -214,14 +215,15 @@ def browser(request):
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright)")
     with sync_api.sync_playwright() as pw:
         try:
-            b = getattr(pw, request.param).launch()
+            b = getattr(pw, request.param).launch(**({"args": ["--disable-audio-output"]} if request.param == "chromium" else {}))
         except Exception as e:  # noqa: BLE001
             pytest.skip(f"no {request.param} for Playwright: {str(e).splitlines()[0]}")
         yield b
         b.close()
 
 
-def open_page(browser, site, email=JORDAN, width=1600, height=1000, path="/cad"):
+def open_page(browser, site, email=JORDAN, width=1600, height=1000, path="/cad", answers=None):
+    """answers: serves GET /api/cad/responders in the hub's place, from the first request."""
     ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme="dark",
                               extra_http_headers=site.headers(email))
     pg = ctx.new_page()
@@ -230,6 +232,8 @@ def open_page(browser, site, email=JORDAN, width=1600, height=1000, path="/cad")
     pg.errors, pg.asked = [], []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
     pg.on("request", lambda r: pg.asked.append(r.url) if MAP in r.url else None)
+    if answers:
+        pg.route(lambda url: MAP in url, answers)
     pg.goto(site.hub.url + path)
     pg.wait_for_function("typeof cad !== 'undefined' && cad.state && cad.who")
     return pg
@@ -400,5 +404,62 @@ def test_no_feature_no_panel_and_nothing_asked(browser, keys, hub, tmp_path):  #
     pg.wait_for_selector("#d-card:visible")
     pg.wait_for_timeout(1500)
     assert not any(map(pg.is_visible, ("#d-resp", "#coming", "#duty"))) and pg.asked == []
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("width", [1600, 390])
+def test_crew_and_a_rig_with_no_driver(browser, site, width):
+    """`crew` (#1678) put into the hub's answer here."""
+    a = site.call()
+    rig = str(uid(site.cad, "E60"))
+    site.answer(a, place="st1", rig=rig)
+    site.answer(a, "Jordan", place="st1", rig=rig)
+    crew = {"Val", "Jordan"}
+
+    def answer(route):
+        out = site.read(JORDAN)
+        for x in out["calls"][str(a)]["items"]:
+            x.pop("crew", None)
+            if x["name"] in crew:
+                x["crew"] = True
+        route.fulfill(json=out)
+    pg = open_page(browser, site, width=width, height=900, answers=answer)
+    pg.click(f"#q-pending li[data-key='{a}']")
+    box = "#coming-list" if width > 1100 else "#d-resp-list"
+    pg.wait_for_selector(f"{box} .resp-crew")
+    assert pg.locator(f"{box} .resp-crew").all_inner_texts() == ["crew", "crew"]
+    assert pg.locator(f"{box} .resp-nodriver").all_inner_texts() == ["no driver yet"] * 2
+    shot(pg, f"crew-no-driver-{width}", box)
+    crew.discard("Val")
+    site.answer(a, place="st1", rig=rig, eta_s=60)                 # (something new: asked again)
+    pg.wait_for_function(f"document.querySelectorAll('{box} .resp-crew').length === 1")
+    assert pg.locator(f"{box} .resp-nodriver").count() == 0
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_closed_call_says_neither_crew_nor_no_driver(browser, site):
+    """The hub works `crew` out from today's drivers lists: it says nothing true of an old call."""
+    a = site.call()
+    site.answer(a, place="st1", rig=str(uid(site.cad, "E60")))
+
+    def answer(route):
+        out = site.read(JORDAN, route.request.url[len(site.hub.url):])
+        for c in out["calls"].values():
+            for x in c["items"]:
+                x["crew"] = True
+        route.fulfill(json=out)
+    pg = open_page(browser, site, answers=answer)
+    pg.click(f"#q-pending li[data-key='{a}']")
+    pg.wait_for_selector("#coming-list .resp-crew")
+    assert pg.locator("#coming-list .resp-nodriver").count() == 1
+    site.cad.close(a, {"disposition": next(iter(x["code"] for x in site.cad.store.lists.dispositions)), "operator": "JD"})
+    pg.wait_for_function("(id) => !(cad.state.incidents.some((i) => i.id === id && isOpen(i)))", arg=a)
+    pg.evaluate("(id) => selectIncident(id)", a)
+    pg.wait_for_function("document.querySelector('#coming-list .resp-row') && !document.querySelector('#coming-list .resp-crew')")
+    assert pg.locator("#coming-list .resp-nodriver").count() == 0
+    assert "E60" in pg.inner_text("#coming-list .resp-row")
     assert pg.errors == []
     pg.context.close()

@@ -47,6 +47,7 @@ runs on a bare Linux box with Python + numpy.
                                   end?}]} -> {ok, took, dropped, live_want}: into the in-memory ring only (never a store,
                                   a row, speech-to-text). Every answer to it, to /state and to /events carries live_want
                                   {rev, lease_s, channels}: what the signed-in listeners want streamed now
+    GET  /api/station/builds     {key, secret, token, until}: its pass for the NixOS builds (buildspass.py)
     GET  /api/station/hello      {ok}: the token works (the station's Test connection; not counted as "seen")
     /api/station/stt/...         the GPU speech-to-text workers (#639, sizeup/cloud/sttworkers.py): their own tokens
                                  (sw1...), never a station's; claim / audio / extend / complete / release; logs
@@ -108,15 +109,17 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
-from sizeup import channels, sourcekeys, stt_quality, stt_terms, tiers
+from sizeup import channels, sourcekeys, stt_alarmwords, stt_quality, stt_terms, tiers
 from sizeup import tz, updatenotice
 from sizeup import app as app_mod
+from sizeup.cad import alarms, proof
 from sizeup import fence as fence_mod
 from sizeup.app import (AIRBAND_FIRST, CLIP_ID, PENDING_CAP, RENAMED, STATION_AWS, STATION_WHISPER, STT_FIRST,
                         WHISPER_FALLBACK_STATION, App, AwsJob, channels_model, traffic_key)
 from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cad.radios import OTHER_P25, fm_system
 from sizeup.audiostore import STT_SRC
+from sizeup.cloud.buildspass import BuildsPass
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.cutoff import CutOff
@@ -128,6 +131,7 @@ from sizeup.cloud.stationview import StationView
 from sizeup.cloud.turns import Turns
 from sizeup.cloud.secondread import SAID, SecondReading
 from sizeup.cloud import sttworkers as sttworkers_mod
+from sizeup.cloud.tapout import API as TAPOUT_API, TapoutApi, TapoutKeys
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
 from sizeup.incidents import Traffic
 from sizeup.radio.page import page_from_dict
@@ -185,7 +189,8 @@ LATE_FILL_S = 120.0         # (#927) a fill this long after its transmission end
 STATION_ENGINES = (STATION_WHISPER, STATION_AWS)   # a station retext's engine (stt_runs), as it says
 JOB_PATH = re.compile(r"/api/station/jobs/([0-9a-f]{16})")
 # Every route Hub.handle serves, each behind _principal (tests/test_station_identity.py fails on one not listed here)
-STATION_ROUTES = (("GET", "/api/station/status"), ("GET", "/api/station/hello"), ("GET", "/api/station/jobs"),
+STATION_ROUTES = (("GET", "/api/station/status"), ("GET", "/api/station/hello"), ("GET", "/api/station/builds"),
+                  ("GET", "/api/station/jobs"),
                   ("POST", "/api/station/events"), ("POST", "/api/station/state"), ("POST", "/api/station/aircraft"),
                   ("POST", "/api/station/vessels"), ("POST", "/api/station/logs"), ("POST", "/api/station/metrics"),
                   ("POST", "/api/station/stt"),
@@ -402,6 +407,7 @@ class Hub:
         # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use)
         self.stations = StationRegistry(app.mdb, self.status_token, log=log)
         self.stations.on_delete = self._station_deleted
+        self.builds_pass = BuildsPass()
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
         # each station's row on Settings > Station > Stations (#1069, sizeup/cloud/stationview.py): keyed by the token's id
@@ -820,11 +826,12 @@ class Hub:
                      + (f": the station says {m['said'] or '?'}, the token is {m['token']}" if m else ""))
         return _json(401, {"error": str(e), "reason": e.reason})
 
-    def _other_station(self, p: Principal, said: str = "") -> tuple[int, bytes, str]:
+    def _other_station(self, p: Principal, said: str = "", build: str = "") -> tuple[int, bytes, str]:
         """409 {error, reason: multi_station_off}: a station other than the one this hub takes (sizeup/cloud/stations.py
         primary), logged once an hour per station and shown on the Station row (Health). said: the id its status names
         when that isn't its token's (_other_status): an id mismatch, counted and raised as one (Health's "Station
-        rejected"), so a token added under the wrong id is never only "another station"."""
+        rejected"), so a token added under the wrong id is never only "another station". build: this hub's, for the
+        station's own updates."""
         self.stations.refused_other(p.id)
         if said:
             self.stations.mismatched(said, p.id)
@@ -834,7 +841,7 @@ class Hub:
         if now - self._refused_said.get((e.reason, p.id), 0.0) >= REFUSAL_LOG_S:
             self._refused_said[(e.reason, p.id)] = now
             self.log(f"hub: station request refused: {e.reason} (station {p.id})")
-        return _json(409, {"error": str(e), "reason": e.reason})
+        return _json(409, {"error": str(e), "reason": e.reason, **({"build": build} if build else {})})
 
     def _other_status(self, sid: str, body) -> str:
         """A second station's state post (refused, multi_station_off): its status read for its row on the Stations
@@ -946,6 +953,8 @@ class Hub:
     def handle(self, method: str, path: str, query: str, headers, body: Callable[[int], bytes | None] | None):
         if path.startswith(STT_API):                 # a GPU worker (#639): its own token, never a station's; not "seen"
             return self.app.stt_api.handle(method, path, headers, body)
+        if path.startswith(TAPOUT_API):              # Tapout's own key (sizeup/cloud/tapout.py): not a station either
+            return self.app.tapout_api.handle(method, path, headers, body)
         if path == "/api/station/status":            # read only (the deploy check): not "seen", nothing changes
             p = self._principal(headers, read_only=True)
             if not isinstance(p, Principal):
@@ -964,12 +973,20 @@ class Hub:
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
             fence_mod.refuse(f"{method} {path}")
+        if method == "GET" and path == "/api/station/builds":         # (one it doesn't take keeps up to date too)
+            try:
+                got = self.builds_pass.give(p.id)
+            except Exception as e:  # noqa: BLE001 - Amazon's word stays here; the station asks again
+                self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
+                return _json(503, {"error": "the storage for builds doesn't answer"})
+            return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
         if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
             # one station until multi-station (#1071 H3): a second one's copies would be applied and pushed again.
             # Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
             said = self._other_status(p.id, body) if method == "POST" and path == "/api/station/state" else ""
-            return self._other_station(p, said)  # (its status: its row on Settings > Station > Stations, nothing else)
+            # (its status: its row on Settings > Station > Stations, nothing else; the build: it keeps up to date too)
+            return self._other_station(p, said, build=self.build if path == "/api/station/state" and not said else "")
         me = None
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
@@ -1640,6 +1657,10 @@ class HubApp(SecondReading, App):
             self.mdb.db.on_refuse = self.audio.db.on_refuse = self.fence.check    # refused: the process stops (#501)
         self.audio.may_delete = self._may_delete_audio
         self.hub = Hub(self, cfg, log)
+        tapout = self.cad.tapout = TapoutKeys(self.mdb, log=log)      # Tapout's post to the hub; Settings > Stations > Tapout
+        self.tapout_api = TapoutApi(tapout, lambda: self.prealert, self._may_write_audio, log)
+        if self.prealert is not None:
+            self.prealert.hub_key, tapout.on_revoke = tapout.active_id, self.prealert.hub_forget
         # the GPU worker pool (#639, sizeup/sttpool.py): AWS-channel clips and the shed clips' catch-up go to a worker
         # first while one is ready, else the way they went before; off with no worker added (Settings > Station > STT
         # workers). Every transcript is kept as written (sizeup/sttruns.py), its latency per channel on Health.
@@ -1710,6 +1731,7 @@ class HubApp(SecondReading, App):
         self.cad.sources.paging_ok = self.hub.connected
         self.cad.sources.trigger = self._sources_poll_now      # a pre-alert here: the station's adapters poll now
         self.health.sources = self.cad.sources.panel
+        self.health.tapout = lambda **kw: self.prealert.health_alert(**kw) if self.prealert is not None else None
         # the intel engine's counters, a line per pack: in scope / considered (sizeup/intel/counters.py); first, a warning
         # row when intel pushes go nowhere (no intel topic of its own, or one refused: notify.Pushes.intel_health); then
         # the Listen links' self-test and cleanup (sizeup/intel/listen.py health()); and last, the local model behind the
@@ -1727,7 +1749,7 @@ class HubApp(SecondReading, App):
         self.health.intel = intel_rows
         # MTA TrainTime or its fallback (#362); Tapout's phone pre-alert (not configured until an admin sets the topic)
         # and each aircraft source with the FAA registry (#542: last good read, failures and back-off on hover)
-        self.health.feeds = lambda: [self.trains.feed_health()] + ([self.prealert.feed_health()] if self.prealert is not None else []) \
+        self.health.feeds = lambda: [self.trains.feed_health()] + ([self.prealert.feed_health(), self.prealert.device_row()] if self.prealert is not None else []) \
             + (self.aircraft.feed_health() if getattr(self, "aircraft", None) is not None else [])
         # the hub's own error spikes (#285, sizeup/errwatch.py): the same status notifier; main() tees the log into it
         from sizeup import errwatch
@@ -2033,8 +2055,8 @@ class HubApp(SecondReading, App):
         t = next((x for x in list(self.store.loose) + [x for i in self.store.incidents for x in i.traffic]
                   if x.id == cid), None)
         before = None
-        if t is None and not quiet:
-            before = self.cad.store.one("SELECT text, status, end FROM radio_traffic WHERE id = ?", (cid,))
+        if t is None:
+            before = self.cad.store.one("SELECT text, status, end, model FROM radio_traffic WHERE id = ?", (cid,))
         mine = t is not None and "late_fill" not in t.__dict__ and not str(t.text or "").strip()
         if mine:                                  # (its first words: late when long after air)
             t.late_fill = self._late_fill(t.end)  # type: ignore[attr-defined]
@@ -2053,8 +2075,11 @@ class HubApp(SecondReading, App):
                 tr.late = late                                    # type: ignore[attr-defined]
                 first = not str(before.get("text") or "").strip()
                 tr.late_fill = first and self._late_fill(row.get("end"))      # type: ignore[attr-defined]
-                self._alarm(tr, words)
-                if not late and new:
+                if quiet:                                 # (#1697: the catch-up's: an alarm phrase only)
+                    self._alarm_quiet(tr, words, model, (str(before.get("text") or ""), str(before.get("model") or "")))
+                else:
+                    self._alarm(tr, words, model, replaced=bool(new))
+                if not late and new and not quiet:
                     self._atc(tr, new)
         return changed
 
@@ -2214,7 +2239,7 @@ class HubApp(SecondReading, App):
                 tr = t if t is not None else self._traffic_of_row(row)
                 tr.late_fill = late_fill                      # type: ignore[attr-defined]
                 try:
-                    self._alarm(tr, text)
+                    self._alarm(tr, text, model)
                 finally:
                     tr.__dict__.pop("late_fill", None)
             self.hub.log(f"hub: the station's text for {pid}: another engine's first: kept as a run, not the text")
@@ -2275,6 +2300,9 @@ class HubApp(SecondReading, App):
         super()._aws_start(item, pcm, key)
 
     def _aws_done(self, job, text: str, conf) -> None:
+        if job.proof:
+            self._mayday_heard(job.id, text, channels_model(), "aws")
+            return self.sync()
         if job.second:
             self._second_got(job.id, text, conf, "aws", channels_model(), job.vocab_v)
             return self.sync()
@@ -2357,6 +2385,8 @@ class HubApp(SecondReading, App):
                 self._unclear_station.discard(cid)
 
     def _aws_late(self, job, text: str, conf) -> None:
+        if job.proof:
+            return super()._aws_late(job, text, conf)
         if job.second:
             return                                     # (given up on: the page keeps its one reading)
         self._stt_ran(job.id, "aws", channels_model(), text, "done" if text else "no_speech", conf, key=job.channel,
@@ -2388,6 +2418,8 @@ class HubApp(SecondReading, App):
         """Amazon Transcribe couldn't: the station's whisper does it (retranscribe, the text comes back as
         a retext event); a station that can't: "transcription failed", said on the transmission. Timed out on a
         channel that isn't a priority one: AWS's late answer is awaited instead (_whisper_fallback)."""
+        if job.proof:
+            return self._mayday_next(job.id, "aws")
         if job.second:
             return self._second_aws_failed(job.id, why)
         if job.catchup:                            # a shed clip caught up: still skipped, a failed try on its row
@@ -2584,6 +2616,8 @@ class HubApp(SecondReading, App):
     def _station_gave_up(self, tid: str, why: str) -> int:
         """(#927) A transmission whose station text isn't coming: shed ("skipped", the catch-up's), never "error" (a
         flagged error is never run again), its station_wait kept (flagged) so its text still fills it. 1 if marked."""
+        if not self.mdb.is_waiting(tid):          # (#1697: its text or its hand-over to the pool came while we asked)
+            return 0
         item, _key = self._find(tid)
         if item is not None:
             if (getattr(item, "text", "") or "").strip() or item.status not in ("pending", "remote"):
@@ -2883,8 +2917,11 @@ class HubApp(SecondReading, App):
                                                                self._hub_time(getattr(item, "end", None))),
                                               atc.telephony_words())
             ts = self._terms_for_item(item)
-            terms = stt_terms.prompt_terms(ts.terms)[:sttmodels.CONTEXT_MAX] if ts is not None and ts.terms else []
-            job.context = sttmodels.context_list(names, calls, planes, terms)
+            kws = stt_alarmwords.of_app(self)          # (#1693: nothing that raises an alarm, from any of the four)
+            names, calls, planes = (stt_alarmwords.clean_list(x, kws) for x in (names, calls, planes))
+            terms = stt_alarmwords.clean_list(stt_terms.prompt_terms(ts.terms), kws, sttmodels.CONTEXT_MAX) \
+                if ts is not None and ts.terms else []
+            job.context = stt_alarmwords.clean_context(sttmodels.context_list(names, calls, planes, terms), kws)
             # (#869: what of the context names a unit or an aircraft: a ref among them never scores for a model)
             job.extra["ctx_names"] = [*names, *calls, *planes]
             if terms and any(t in job.context for t in terms):
@@ -3078,6 +3115,46 @@ class HubApp(SecondReading, App):
         except Exception:  # noqa: BLE001 - none
             word = {"ready": 0, "max_s": 0.0, "gpu_idle": False, "gpu_idle_n": 0}
         return {"on": reg.enabled(sttpool.LOW), "worker": reg.stations_on(sid), **word}
+
+    # -- a heard mayday's second model (#1664): the other model on the GPU, else AWS ----------------------------------
+
+    def _mayday_steps(self, tid: str, info: dict) -> list:
+        return [self._mayday_gpu, *super()._mayday_steps(tid, info)]
+
+    def _mayday_gpu(self, tid: str, info: dict):
+        """A model a ready GPU worker has loaded and that didn't write the text, ahead of the queue (URGENT). A GPU
+        busy with a background clip refuses it for a moment: tried again, briefly, before AWS."""
+        writer = sttpool.model_id(info["model"].split(" (")[0])
+        loaded = [m for w in list(self.sttpool.workers.values()) if w.kind == "gpu" for m in w.models]
+        model = next((m for m in loaded if sttpool.model_id(m) != writer
+                      and not alarms.WEAK_MODEL.search(sttpool.model_id(m))), "")
+        item = self._find(tid)[0]
+        pcm = self._catchup_pcm(tid, info["key"], info["source"]) if model and item is not None else None
+        if pcm is None:
+            return False
+
+        def done(job: sttpool.Job, res: dict) -> None:
+            if self._model_id(res.get("model")) == writer:      # (the model is a preference: the first again is no
+                self._mayday_next(tid, "gpu")                   # second opinion)
+            else:
+                self._mayday_heard(tid, str(res.get("text") or ""),
+                                   sttpool.model_label(str(res.get("model") or ""), job.worker, "gpu"), "gpu")
+            self.sync()
+        job = sttpool.Job(f"{tid}~alarm", URGENT, info["key"], "traffic", len(pcm) / 8000.0, audio_wait=True,
+                          audio=self._pool_audio_of(tid, None, pcm), on_done=done,
+                          on_fallback=lambda job, why: self._mayday_next(tid, "gpu"), forced=True, gpu_only=True,
+                          avoid=frozenset(self._guard_avoid()), extra={"clip": tid})
+        self._pool_models(job, item, info["key"])
+        job.model = model
+        for again in range(4):
+            if self.sttpool.submit(job):
+                silent = threading.Timer(proof.GPU_WAIT_S, self._mayday_next, (tid,))   # (AWS beside it then)
+                silent.daemon = True
+                silent.start()
+                return "gpu"
+            if again == 3 or self._stopping.wait(0.5):
+                break
+        return False
 
     def _pool_clip(self, item, key: str, wav: bytes | None, cls_name=None, fresh: bool = True) -> None:
         """A clip a station handed to the pool (#639 phase 2: its whisper too busy to keep it, or the station stopping):

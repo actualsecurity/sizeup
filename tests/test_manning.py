@@ -22,8 +22,8 @@ def car(name="99X", **kw):
     return unit(name, None, car=True, **kw)
 
 
-def who(counts=None, drives=(), qualified=False, home=None, tie=None):
-    return {"counts": counts, "drives": set(drives), "qualified": qualified, "home": home, "tie": tie}
+def who(counts=None, drives=(), home=None, tie=None):
+    return {"counts": counts, "drives": set(drives), "home": home, "tie": tie}
 
 
 def answer(to="station", rig=None, place=None, status="responding", at=100.0, **kw):
@@ -219,10 +219,8 @@ def test_with_no_unit_to_count_for_the_only_rig_there_is_theirs():
     assert {m["state"] for m in got.values()} == {"could_be"}
 
 
-def test_a_qualification_with_no_list_counts_for_their_unit_and_no_other():
-    got = run({"a": who("E99", qualified=True)}, duty={"a": H1})
-    assert got == {"E99": {"state": "manned", "by": ["a"]}}
-    assert run({"a": who(None, qualified=True)}, duty={"a": H1}) == {}
+def test_the_unit_they_count_for_makes_nobody_its_driver():
+    assert run({"a": who("E99")}, duty={"a": H1}) == {}
 
 
 def test_one_backup_for_two_companies_has_the_drivers_of_both():

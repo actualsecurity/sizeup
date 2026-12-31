@@ -182,6 +182,8 @@ def test_the_page_card_shows_the_gazetteer_street_but_keeps_the_heard_one(tmp_pa
 def test_an_exactly_right_street_with_another_number_never_joins(tmp_path, typed, heard):
     """A digit more or less is a misread only when the street was misheard too: here it's another house."""
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     a = feed(rig, location=typed, units=("E61", "E58"))
     rig.at(3 * 60)
     p = rig.page("p1", gas_page(where=heard))["id"]

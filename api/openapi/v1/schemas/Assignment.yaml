@@ -23,3 +23,9 @@ properties:
     description: >
       The rig is on the call only by the full department rule and nothing says it went: draw it lighter. Left out
       otherwise, and never on a cleared row. Not to be worked out from the times or the status.
+  unconfirmed:
+    type: boolean
+    description: >
+      The status (Responding or On scene) was worked out, not said (#1672): show it as not confirmed, never as a firm
+      one. Left out once something confirms it, otherwise, and by an older hub. Not to be worked out from the times or
+      the status.

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/actualsecurity/sizeup/main/contracts/schemas/station-builds-answer.schema.json",
+  "title": "Station builds answer",
+  "description": "The hub's 200 answer to GET /api/station/builds (sizeup/cloud/buildspass.py): temporary credentials that only read the private storage of the finished NixOS station builds. SECRET: never logged, never in a status. The station keeps them in a file only root and it can read, for its updater. 404: this hub has no such storage. 503: Amazon didn't answer, ask again.",
+  "x-status": "as-built",
+  "x-version": 1,
+  "x-complete": true,
+  "type": "object",
+  "required": [
+    "key",
+    "secret",
+    "token",
+    "until"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "key": {
+      "type": "string",
+      "minLength": 16,
+      "description": "The access key id."
+    },
+    "secret": {
+      "type": "string",
+      "minLength": 16,
+      "description": "The secret access key."
+    },
+    "token": {
+      "type": "string",
+      "minLength": 16,
+      "description": "The session token."
+    },
+    "until": {
+      "type": "number",
+      "description": "When they end, Unix seconds: an hour after they were made at most."
+    }
+  }
+}

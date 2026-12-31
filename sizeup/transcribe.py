@@ -876,7 +876,7 @@ class AwsTranscriber:
 
     def submit(self, channel: str, item, pcm: np.ndarray, lane: str = "") -> None:
         """lane: a stream of its own beside the channel's (same channel, vocabulary and budget pool), so what goes
-        in it never waits in front of the channel's own transmissions."""
+        in it never waits in front of the channel's own transmissions. One of PLAIN_LANES: without a vocabulary."""
         pcm = np.asarray(pcm, dtype=np.int16)
         now = self.clock()
         job = Job(channel, item, pcm, submitted=now)
@@ -972,7 +972,8 @@ class AwsTranscriber:
 
     def _new_worker(self, channel: str, old: ChannelWorker | None, why: str) -> ChannelWorker:
         """(under _lock) A thread for the channel; one replacing `old` (dead or stuck) takes its jobs."""
-        w = ChannelWorker(self, channel.split("\n")[0])
+        name, _, lane = channel.partition("\n")
+        w = ChannelWorker(self, name, plain=lane in PLAIN_LANES)
         if old is not None:
             moved = old.take_over()
             w.q.extend(moved)
@@ -1151,11 +1152,17 @@ class AwsTranscriber:
             self.log(f"aws transcribe: could not count {sent_s:.0f} s of audio: {errkind(e)}")
 
 
+# a heard mayday's second opinion (App._mayday_aws, #1664): the channels' vocabularies hold "Mayday", and a model asked
+# whether it was said must not be told to expect it (#1693)
+PLAIN_LANES = frozenset({"mayday"})
+
+
 class ChannelWorker(threading.Thread):
     """One channel's stream: feeds its transmissions, maps results back, opens and ends the stream."""
 
-    def __init__(self, owner: AwsTranscriber, channel: str):
+    def __init__(self, owner: AwsTranscriber, channel: str, plain: bool = False):
         super().__init__(name=f"aws-stt-{channel}", daemon=True)
+        self.plain = plain                # no vocabulary (PLAIN_LANES)
         self.o, self.channel = owner, channel
         self.q: deque[Job] = deque()
         self.cv = threading.Condition()
@@ -1271,7 +1278,7 @@ class ChannelWorker(threading.Thread):
     # -- the stream ------------------------------------------------------------------------------------
 
     def _open(self) -> None:
-        vocab = self.o.vocab_for(self.channel)
+        vocab = "" if self.plain else self.o.vocab_for(self.channel)
         url = self.o.url(self.channel, vocab)
         ws = self.o.connect(url, timeout=10.0)
         self.vocab = vocab

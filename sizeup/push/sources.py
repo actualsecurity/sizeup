@@ -296,8 +296,14 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         if r["id"] in upgrades:                                  # an upgrade with no call to put it on
             title = _line(f"Upgrade: {title}", TITLE_MAX)
         if now_is and not ended:
-            said = now_is["label"]
-            title = _line(said if said.startswith("Upgrade") else f"Now: {said}", TITLE_MAX)
+            said, _, heard = now_is["label"].partition(". Page says ")
+            # nothing but the word: the call's type says what (a bare "Upgrade" reads as it did where PCFD dispatches)
+            if said == "Update" or said == "Upgrade" and cad.auto.mode() == "60control":
+                said = f"{said}: {title}"
+            said = said if said.startswith(("Upgrade", "Update:")) else f"Now: {said}"
+            title = _line(f"{said}. Page says {heard}" if heard else said, TITLE_MAX)
+            if heard:                                            # both addresses where the crew looks for one
+                where = f"{where or NO_ADDRESS} · page says {heard.split(', ')[0]}"
         if ended:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)
@@ -477,6 +483,8 @@ def _alarm_words(cad, r: dict, at: float) -> tuple[str, str, bool]:
     mayday = any(w.replace(" ", "").startswith("mayday") for w in words)
     what = " · ".join(x for x in ("MAYDAY" if mayday else "", "Emergency button" if r["emergency"] else "") if x)
     what = what or "Radio emergency"
+    if mayday and r.get("unconfirmed"):                    # (#1664: one model's word, no second answer)
+        what += " (not confirmed)"
     units = _units(cad, r)
     on = f"on {_line(r['channel'], 30)}" if r["channel"] else ""
     place = address_of({"address": r["address"], "address_alert": r["address_alert"], "geo_label": r["geo_label"],

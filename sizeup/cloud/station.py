@@ -296,6 +296,8 @@ def _keep(path: Path | None, text: str) -> bool:
 
 
 class StationLink:
+    not_taken = False            # the hub knows this station and takes another one (_not_taken)
+
     def __init__(self, app, cfg, log: Callable[[str], None] = print,
                  client: Callable[[float], HubClient] | None = None, outbox: Outbox | None = None,
                  updates: Watch | None = None):
@@ -1241,7 +1243,7 @@ class StationLink:
         except Exception:  # noqa: BLE001 - a report: never in the way of the status itself
             return None
         try:
-            if n := self.outbox._waiting("page"):
+            if not getattr(self, "not_taken", False) and (n := self.outbox._waiting("page")):     # (a hub that takes none: not waited for)
                 hard.append(f"{n} page(s) not at the hub yet")
         except Exception:  # noqa: BLE001
             unread.append("outbox")
@@ -1271,7 +1273,9 @@ class StationLink:
             try:
                 r = client.request("POST", "/api/station/state", body, timeout=10.0)
                 self._ok()
+                self.not_taken = False
                 self.apply_answer(r)
+                self._ask_pass()
                 self._left_out(r, "status" in body)
                 left_out = r.get("refused") if isinstance(r, dict) and isinstance(r.get("refused"), list) else []
                 if "status" in body:
@@ -1282,6 +1286,7 @@ class StationLink:
                 backoff.ok()
             except HubError as e:
                 self._fail(e)
+                self._not_taken(e)
                 self._stop.wait(backoff.fail(e))
             self.live_lane.flush_log()          # (the live lane's own lines, off its thread)
             wait = LIVE_REFRESH_S if talking or paging else STATUS_S
@@ -1290,6 +1295,31 @@ class StationLink:
             self._live_wake.wait(wait)
             self._live_wake.clear()
             self._stop.wait(0.05)           # a burst of changes goes up as one update
+
+    def _not_taken(self, e: HubError) -> None:
+        """The hub knows this station and takes another one (multi_station_off): it still keeps up to date. It covers
+        nothing, so it needs no turn."""
+        build = (e.body or {}).get("build")
+        if e.status != 409 or e.reason != "multi_station_off":
+            return
+        self.not_taken = True
+        if isinstance(build, str) and build:
+            self.updates.turn(None)
+            self.updates.hub(build)
+            self._ask_pass()
+
+    def _ask_pass(self) -> None:
+        if self.updates.pass_wanted():
+            threading.Thread(target=self._builds_pass, name="builds-pass", daemon=True).start()
+
+    def _builds_pass(self) -> None:
+        """An hour's pass for the storage of the NixOS builds (buildspass.py); no answer: asked again in a while."""
+        try:
+            self.updates.keep_pass(self._client(20.0).request("GET", "/api/station/builds", timeout=20.0))
+        except HubError as e:
+            if getattr(e, "status", None) == 404:               # (a hub without that storage, or from before it)
+                self.updates.no_pass()
+            self.log(f"auto-update: no pass for the builds: {e}")
 
     # -- jobs from the hub ------------------------------------------------------------------------------
 

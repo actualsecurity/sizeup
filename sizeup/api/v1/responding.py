@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Callable
 
+from sizeup.areachecks import AreaChecks
 from sizeup.responders import RESPONDING_S, Inactive, Invalid, NoSuchCall, ResponderError, Responders  # noqa: F401
 
 from .errors import error
@@ -24,6 +25,7 @@ SWEEP_EVERY_S = 3600.0           # history older than a year goes
 RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 5 minutes are seen
 RECONCILE_MIN_S = 3.0            # ... and no oftener than this, however often calls change
 MAX_BODY = 1024
+CHECKS_BODY = 4096               # a batch of area checks (areachecks.BATCH of them)
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
 CONSOLE_CALLS = 200              # open calls looked at, newest first
 IID = re.compile(r"[0-9]{1,12}")
@@ -38,6 +40,7 @@ class ResponderService:
         self._swept = None
         self._reconciled = None          # (when, the CAD rev)
         self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
+        self.checks = AreaChecks(responders)     # what phones say their automatic duty checks found (#1680)
         self.cars = None                 # chiefcars.ChiefCars, with `chief_cars`
         self.manning = None              # manning.Manning, with `manning`
         self.shows_area: Callable[[], bool] = lambda: False      # the `area` flag, with its store
@@ -51,6 +54,26 @@ class ResponderService:
         if row is None:
             raise Inactive("this account is not active")
         return str(row["id"])
+
+    def named_rigs(self, iid: int, before: float) -> set[int]:
+        """The units named by what each person last said themselves on this call before `before` (a page's split:
+        those stay)."""
+        last = {}
+        for person, text in self.responders._rows(
+                "SELECT person, body FROM responder_changes WHERE applied = 1 AND thing = ? AND acted_at < ? "
+                "ORDER BY acted_at, id", (f"call:{iid}", before)):
+            body = json.loads(text)
+            if not body.get("by_hub"):
+                last[person] = body
+        return {int(u) for b in last.values() if b.get("status") in ("responding", "arrived")
+                and (u := str((b.get("rig") or {}).get("id") or "")).isdigit()}
+
+    def rigs_moved(self, was: int, to: int, units: list[int]) -> None:
+        """Rigs that left one call for another with a page's split (#1665). The answers do what they do when a person
+        moves a rig: the phones in it follow (follow.py), nothing else (#1689 takes the other answers along)."""
+        follow = getattr(self.cad, "follow", None)
+        if follow is not None:
+            follow.follow_rigs()
 
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
@@ -150,6 +173,7 @@ class ResponderService:
         if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
             self._swept = now
             self.responders.sweep()
+            self.checks.sweep()
 
     def _reconcile(self) -> None:
         now, rev = self.clock(), self.cad.store.rev
@@ -173,7 +197,8 @@ def _shown(calls: dict) -> dict:
     """Responders.glance() as the console gets it."""
     return {str(iid): {"counts": c["counts"], "items": [
         {**_name(x["person"]), "status": x["status"], "to": x["to"], "eta_at": x["eta_at"], "at": x["updated_at"],
-         "station": (x.get("place") or {}).get("name"), "rig": (x.get("rig") or {}).get("name")}
+         "station": (x.get("place") or {}).get("name"), "rig": (x.get("rig") or {}).get("name"),
+         **({"crew": True} if x.get("crew") else {})}
         for x in c["items"]]} for iid, c in calls.items()}
 
 
@@ -197,10 +222,10 @@ def _incident(ctx) -> int:
     return int(ctx.params["id"])
 
 
-def _body(ctx):
-    raw = ctx.read(MAX_BODY) if ctx.read is not None else None
+def _body(ctx, most: int = MAX_BODY):
+    raw = ctx.read(most) if ctx.read is not None else None
     if raw is None:                                  # no length, or over the cap
-        raise Invalid(f"a body of at most {MAX_BODY} bytes, with its Content-Length")
+        raise Invalid(f"a body of at most {most} bytes, with its Content-Length")
     try:
         return json.loads(raw)
     except (ValueError, RecursionError):
@@ -264,6 +289,11 @@ def get_area(ctx, service, person, device):
 @_handler
 def put_area_sharing(ctx, service, person, device):
     out = service.responders.set_sharing(person, device, _body(ctx))
+    if out["current"]["sharing"] == "off":
+        try:
+            service.checks.forget(person)        # turned off for good: its checks go too
+        except Exception as e:  # noqa: BLE001 - never costs the answer: the sweep takes them
+            service.log(f"responders: area checks: {type(e).__name__}")
     return 200, {**out, "server_time": time.time()}
 
 
@@ -271,3 +301,9 @@ def put_area_sharing(ctx, service, person, device):
 def put_area(ctx, service, person, device):
     out = service.responders.report_area(person, device, _body(ctx))
     return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_area_checks(ctx, service, person, device):
+    stored = service.checks.add(person, device, _body(ctx, CHECKS_BODY))
+    return 200, {"stored": stored, "server_time": time.time()}

@@ -1925,7 +1925,7 @@ window.CadMap = (() => {
     const addr = el("div", "ov-addr" + (o.address ? "" : " dim"), locText(o) || "No location");
     if (o.location_qualifier) addr.title = qualTitle(o.location_qualifier, o.address);
     li.replaceChildren(head, type, addr);
-    if (o.worse) li.append(el("div", "ov-worse", o.worse.label.startsWith("Upgrade") ? o.worse.label : `Now: ${o.worse.label}`));
+    if (o.worse) li.append(el("div", "ov-worse", /^Up(grade|date)\b/.test(o.worse.label) ? o.worse.label : `Now: ${o.worse.label}`));
     const ap = o.type === "AIRPORT" ? AirportLayer.summary(o, o.subtype ? nameOf("event_subtypes", o.subtype) : "") : "";
     if (ap) li.append(el("div", "ov-airport", ap));       // "Alert 2 · B737 · unsafe gear · 12 min · RWY 16 · 140 souls (Level 5)" (#105)
     const chips = el("div", "chips ov-units");

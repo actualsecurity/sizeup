@@ -95,7 +95,6 @@
   .s-quals { display: flex; flex-wrap: wrap; gap: var(--s-3); border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .s-quals .check { min-block-size: var(--ctl); }
   .s-drives { grid-column: 1 / -1; }
-  .s-kinds { flex: 1 1 100%; padding-inline-start: var(--s-3); }
 
   .chip.s-state.default { --c: var(--dim); }
   .chip.s-state.edited { --c: var(--ok); }
@@ -248,13 +247,23 @@
   .s-person.retired .s-person-row > span:not(.s-p-state) { opacity: 0.62; }
   .s-allusers { align-self: start; display: inline-flex; align-items: center; min-block-size: var(--ctl); }
   .s-phone { column-gap: var(--s-3); }
-  .s-p-alerts { justify-self: start; }
+  .s-p-alerts, .s-p-norig { justify-self: start; }
+  .s-tied { color: var(--warn); }
   .s-seen { margin-block: 0 var(--s-2); }
   .s-person-page { display: flex; flex-direction: column; gap: var(--gutter); }
   .s-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: var(--s-3); align-items: end; }
   .s-fields :is(input[type=text], select) { flex: none; inline-size: 100%; max-inline-size: none; min-block-size: var(--ctl); }
   .s-fields .check { min-block-size: var(--ctl); }
   .s-rig-line { margin-block: var(--s-2) 0; }
+  /* a person's recent duty checks (sChecksCard) */
+  .s-pause { margin-block: 0 var(--s-2); }
+  .s-paused { color: var(--warn); }
+  .s-recent-scroll { max-block-size: calc(var(--ctl) * 10); overflow: auto; }
+  .s-recent table { inline-size: 100%; border-collapse: collapse; }
+  .s-recent :is(th, td) { text-align: start; vertical-align: top; padding: var(--s-1) var(--s-2) var(--s-1) 0;
+    border-block-end: var(--bw) solid var(--line); }
+  .s-recent th { color: var(--dim); font-weight: 400; }
+  .s-c-when { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .s-act { max-block-size: none; }
   .s-act-row {
     display: grid; gap: var(--s-0) var(--s-3); align-items: baseline; padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
@@ -547,6 +556,13 @@
     .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }
     .s-act-ip { justify-self: end; }
     .sm-lab, .sm-url { flex: 1 1 100%; max-inline-size: none; }
+    .s-recent thead { display: none; }
+    .s-recent table, .s-recent tbody { display: block; }
+    .s-recent tr { display: flex; flex-wrap: wrap; column-gap: var(--s-2); padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line); }
+    .s-recent td { padding: 0; border: 0; }
+    .s-recent td:empty { display: none; }
+    .s-recent td[data-l]:not([data-l=""])::before { content: attr(data-l) " "; color: var(--dim); }
+    .s-recent .s-c-missing { flex-basis: 100%; }
     /* Tones: a card a pair (name first, then its tones and marks, its actions at the end) */
     .s-tones thead { display: none; }
     .s-tones, .s-tones tbody { display: block; }

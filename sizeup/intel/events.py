@@ -243,6 +243,11 @@ class MemoryEvents:
     def delivered(self, eid: int, outcome: dict) -> None:
         self.delivery[int(eid)] = dict(outcome)
 
+    def holding(self, tid: str, pack: str, category: str) -> list[Event]:
+        """The events of this pack and category with this row among theirs, open or not (#1664)."""
+        with self._lock:
+            return [e for e in self.rows.values() if e.pack == pack and e.category == category and tid in e.traffic_ids]
+
     def recent_closed(self, pack: str, category: str, since: float) -> list[Event]:
         return [e for e in self.rows.values() if e.status in ("ended", "dismissed") and e.pack == pack
                 and e.category == category and e.updated_at >= since]
@@ -339,6 +344,11 @@ class SqlEvents:
                 self.map_rev += 1
             if listed and self.on_listed is not None:
                 self.on_listed()
+
+    def holding(self, tid: str, pack: str, category: str) -> list[Event]:
+        rows = self.store.q("SELECT * FROM intel_events WHERE pack = ? AND category = ? AND traffic_ids LIKE ? "
+                            "ORDER BY id DESC LIMIT 20", (pack, category, f'%{json.dumps(tid)}%'))
+        return [e for e in map(row_event, rows) if tid in e.traffic_ids]
 
     def recent_closed(self, pack: str, category: str, since: float) -> list[Event]:
         """The events of this pack and category ended or dismissed since then (the mute compares their places)."""

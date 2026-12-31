@@ -40,6 +40,8 @@ def _held(h, monkeypatch):
 def test_another_kind_of_county_call_at_the_misheard_number_decides_nothing(hubs, monkeypatch):
     h = hubs()
     held = _held(h, monkeypatch)
+    # PCFD dispatching: in 60 Control dispatching a page close by the only open call is that call's (#1665)
+    h.app.cad.auto.set_mode("pcfd", "test")
     other = _county(h, "419 SAMPLE ROAD", "ALS")
     typ = h.app.cad.store.incident(other)["type"]
     assert typ in ("ALS", "BLS"), typ

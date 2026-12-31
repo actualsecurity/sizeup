@@ -325,7 +325,10 @@ class SecondReading:
             self._second_applying.add(page.id)          # (before "done": second_owed never sees a gap)
             st["done"] = True
         try:
-            return self._second_choose(page, st, first, second)
+            settled = self._second_choose(page, st, first, second)
+            if self.cad.tests.has(page.id):          # a test notice, and the other engine heard something else (#1682)
+                self._page_test_reread(page.id, self._dispatch(page.raw))
+            return settled
         finally:
             self._second_applying.discard(page.id)
             self._second_asked.pop(page.id, None)
@@ -392,7 +395,7 @@ class SecondReading:
         page.flagged = False  # type: ignore[attr-defined]   (given up on before: this is its text now)
         self._retext(page.id, one["text"], "done", one.get("conf"), one["model"], why="second reading", quiet=had,
                      vocab_v=one.get("vocab_v") or "", reread_page=movable and known, picked=ch.on)
-        if not known and movable and card is None and d is not None:
+        if not known and movable and card is None and d is not None and self._second_card(page) is None:
             with self._lock:
                 half = next((p for p in self.pages if p.id == st.get("tones_half")), None)
             if self._last_tones_only is half:

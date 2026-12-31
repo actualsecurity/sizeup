@@ -104,59 +104,18 @@ def test_an_admin_keeps_app_roles_and_ticks_drivers(on, browser):
     pg.context.close()
 
 
-def test_a_qualification_covers_the_kinds_of_rig_ticked(on, browser):
-    """#1475: ticks from the hub's own kinds, none is every rig, two quick ones are both kept, a refusal puts them back."""
-    def kinds(qual="ecc"):
-        return next(q["kinds"] for q in on.cad.settings.profile_lists()["quals"] if q["id"] == qual)
-
-    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [])
+@pytest.mark.parametrize("width", [1400, 390])
+def test_a_qualification_has_no_rig_ticks(on, browser, width):
+    """#1678: the drivers list alone says who drives what. Kinds stored before stay, unread and unshown."""
+    on.cad.settings_post("profiles", {"list": "quals", "action": "edit", "id": "ecc", "kinds": ["engine"]})
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [], width=width)
     ecc = pg.locator("#s-users li", has=pg.get_by_label("ECC: counts as a driver"))
-    offered = [k["name"] for k in on.cad.settings.page()["profiles"]["unit_kinds"]]
-    assert ecc.locator(".s-kinds .check").all_inner_texts() == offered and "Chief" not in " ".join(offered)
-    assert ecc.locator("legend").inner_text() == "Rigs · every rig" and kinds() == []
-    ids = [k["id"] for k in on.cad.settings.page()["profiles"]["unit_kinds"]][:2]
-    ecc.locator(f"input[value='{ids[1]}']").check()
-    ecc.locator(f"input[value='{ids[0]}']").check()                    # at once: the first may still be on its way
-    pg.wait_for_function("(ids) => S.data.profiles.quals[0].kinds.join() === ids.join()", arg=ids)
-    pg.wait_for_function("(id) => document.querySelector(`[data-key='qual-ecc-${id}']`).checked", arg=ids[1])
-    assert kinds() == ids and kinds("lcc") == []
-    shot(pg, "profiles-kinds-desktop")
-    pg.get_by_label("LCC: counts as a driver").uncheck()               # not a driver's: nothing to cover
-    pg.wait_for_function("document.querySelectorAll('.s-kinds').length === S.data.profiles.quals.filter((q) => q.driver).length")
-    pg.route("**/api/cad/settings/profiles", lambda r: r.fulfill(status=400, content_type="application/json",
-                                                                 body='{"error": "kinds: not unit kinds of ours"}'))
-    ecc.locator(f"input[value='{ids[0]}']").click()
-    pg.wait_for_function("(id) => document.querySelector(`[data-key='qual-ecc-${id}']`).checked", arg=ids[0])
-    pg.unroute("**/api/cad/settings/profiles")
-    assert kinds() == ids and [e for e in pg.errors if "400" not in e] == []
-    for i in ids:
-        ecc.locator(f"input[value='{i}']").uncheck()
-    pg.wait_for_function("S.data.profiles.quals[0].kinds.length === 0")
-    pg.evaluate("document.activeElement.blur()")
-    pg.wait_for_function("document.querySelector('.s-kinds legend').textContent === 'Rigs · every rig'")
-    pg.context.close()
-    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [], width=390)
-    pg.wait_for_selector("#s-users .s-kinds")
-    shot(pg, "profiles-kinds-narrow")
+    ecc.wait_for()
+    assert ecc.locator("fieldset").count() == 0 and ecc.locator("input[type=checkbox]").count() == 1
+    shot(pg, f"quals-{width}", "#s-users")
     assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    pg.context.close()
-
-
-def test_the_last_of_two_quick_ticks_is_what_is_saved(on, browser):
-    """Each save says every kind: a first one slow on its way must not land after the second."""
-    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [])
-    held = []
-    pg.route("**/api/cad/settings/profiles", lambda r: r.continue_() if held else held.append(r))
-    ids = [k["id"] for k in on.cad.settings.page()["profiles"]["unit_kinds"]][:3]
-    ecc = pg.locator("#s-users li", has=pg.get_by_label("ECC: counts as a driver"))
-    for i in ids:
-        ecc.locator(f"input[value='{i}']").check()
-    pg.wait_for_timeout(700)                                           # (time for a second save to overtake the first)
-    held[0].continue_()
-    pg.wait_for_function("(ids) => S.data.profiles.quals[0].kinds.join() === ids.join()", arg=ids, timeout=10000)
-    pg.wait_for_timeout(500)
-    assert next(q["kinds"] for q in on.cad.settings.profile_lists()["quals"] if q["id"] == "ecc") == ids
-    assert ecc.locator("input:checked[data-key^='qual-ecc-']").count() == 3 and pg.errors == []
+    assert next(q["kinds"] for q in on.cad.settings.profile_lists()["quals"] if q["id"] == "ecc") == ["engine"]
+    assert pg.errors == []
     pg.context.close()
 
 

@@ -76,6 +76,12 @@ def rig(tmp_path, gaz, monkeypatch):
     return Dup(tmp_path, gaz)
 
 
+def asking(rig):
+    """PCFD dispatching: the matching rules ask. In 60 Control dispatching a page at a county call's place is that
+    call's (#1665, tests/test_page_later.py)."""
+    rig.cad.auto.set_mode("pcfd", "test")
+
+
 def run(rig, county, text, depts, page_first=False, gap=40):
     if page_first:
         rig.page(text, depts=depts)
@@ -264,6 +270,7 @@ def test_a_mayday_is_never_nested_by_the_units(rig):
 
 
 def test_the_airport_named_is_a_place_and_other_rigs_only_nest(rig):
+    asking(rig)
     call(rig, location="281 SAMPLE RD WHITE_PLAINS", kind="ALARM", units=("E60", "L31"))
     rig.at(40)
     rig.page("Engine 61, Rescue 41, 281281 Sample Road, County Airport parking garage, commercial alarm")
@@ -304,6 +311,7 @@ ORDERS = pytest.mark.parametrize("page_first", [False, True])
                                   "410 Sample Road, Sample Towers, odor of gas", "Sample Road, cardiac arrest",
                                   "40 Sample Road, apartment 3, kitchen fire"])
 def test_another_emergency_on_the_same_rigs_stays_apart(rig, said, tower, page_first):
+    asking(rig)
     assert both(rig, HOUSE, CREW3.replace("Tower 2", tower) + said, page_first)[0] == "apart"    # a Merge at most
 
 
@@ -361,6 +369,7 @@ def test_the_units_tie_never_takes_another_emergency(rig, said, page_first):
                                             ("Sample Mall, commercial alarm", "nested"),
                                             ("Sample Mall, male down", "apart")])
 def test_a_call_with_no_street_needs_its_name_said(rig, said, expected, page_first):
+    asking(rig)
     text = f"Engine 59, Engine 63, Tower Ladder 2, Rescue 41, {said}"
     assert both(rig, MALL, text, page_first)[0] == expected
 
@@ -384,6 +393,7 @@ def test_pain_is_the_rescues_own_word_only_beside_a_person_down(rig, said, expec
 
 @ORDERS
 def test_pain_beside_a_person_down_is_no_word_of_an_alarm(rig, page_first):
+    asking(rig)
     text = "Engine 59, Engine 63, Tower Ladder 2, Rescue 41, Sample Mall for a man down with body pain"
     assert both(rig, MALL, text, page_first)[0] == "apart"
 
@@ -401,6 +411,7 @@ def test_an_aircraft_named_keeps_the_airport_type(said, kind):
 
 @ORDERS
 def test_a_jet_at_the_airport_is_not_the_buildings_alarm(rig, page_first):
+    asking(rig)
     county = dict(location="281 SAMPLE RD WHITE_PLAINS", kind="ALARM", units=("E60", "L31"))
     text = "Engine 61, Rescue 41, 281 Sample Road, County Airport, commercial alarm, jet with hot brakes"
     assert both(rig, county, text, page_first)[0] == "apart"
@@ -414,6 +425,7 @@ def test_parking_is_plain_only_as_a_garage_or_lot(said, heard):
 
 @ORDERS
 def test_outlet_parking_is_not_nested_as_plain_words(rig, page_first):
+    asking(rig)
     text = "Engine 59, Engine 63, Tower Ladder 2, Rescue 41, Sample Mall, outlet parking, commercial alarm"
     assert both(rig, MALL, text, page_first)[0] == "apart"
 
@@ -421,6 +433,7 @@ def test_outlet_parking_is_not_nested_as_plain_words(rig, page_first):
 @ORDERS
 @pytest.mark.parametrize("said, joins", [("cardiac arrest", False), ("kitchen fire", True), ("gas leak", True)])
 def test_a_call_of_unknown_type_is_still_kept_from_a_patient(rig, said, joins, page_first):
+    asking(rig)
     crew = CREW3.replace("Tower 2", "Tower Ladder 2")
     out = both(rig, dict(HOUSE, kind="ODOR/OUTSIDE"), f"{crew}Sample Road, {said}", page_first)[0]
     assert (out == "joined") is joins

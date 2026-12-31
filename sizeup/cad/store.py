@@ -59,6 +59,7 @@ from sizeup.addrunit import shown as shown_address
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import oos as oos_mod
 from sizeup.cad import prefs as prefs_mod
+from sizeup.cad import offcall
 from sizeup.cad import radios as radios_mod
 from sizeup.cad import reminders as reminders_mod
 from sizeup.cad import worse as worse_mod
@@ -156,6 +157,17 @@ APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assi
 LEFT_SCHEMA = "CREATE TABLE IF NOT EXISTS app_left (assignment_id INTEGER PRIMARY KEY)"
 LEFT_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_left_gone AFTER DELETE ON assignments BEGIN "
                 "DELETE FROM app_left WHERE assignment_id = old.id; END")
+
+# On scene taken from a rig's further exchange (talking.py). marked 1: shown unconfirmed
+# ... and Responding from a rig's talk (talking.py): once per assignment. marked 1: shown unconfirmed
+TALKING_SCHEMA = ("CREATE TABLE IF NOT EXISTS auto_talking (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER NOT "
+                  "NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT NULL DEFAULT "
+                  "'', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
+ONSCENE_SCHEMA = ("CREATE TABLE IF NOT EXISTS auto_onscene (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER NOT "
+                  "NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT NULL DEFAULT "
+                  "'', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
+ONSCENE_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS auto_onscene_gone AFTER DELETE ON assignments BEGIN "
+                   "DELETE FROM auto_onscene WHERE assignment_id = old.id; END")
 # (the operator of the app's own writes ends with one of these: the answer's, and "Not in the rig" undoing a step)
 APP_OPS = ("\u00b7 app answer", "\u00b7 app")
 
@@ -170,6 +182,26 @@ def app_only(a: str = "a") -> str:
     a hub without this code, after a rollback, may have moved the unit since.)"""
     return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS (SELECT 1 FROM app_units WHERE "
             f"assignment_id = {a}.id AND confirmed_at IS NULL))")
+
+
+def scene_unsure(a: str = "a") -> str:
+    """SQL: the assignments row `a` is On scene on the radio's sound alone (talking.py): asked about, not kept, and no
+    first-on-scene time."""
+    return f"(EXISTS (SELECT 1 FROM auto_onscene WHERE assignment_id = {a}.id AND marked = 1))"
+
+
+def live_guess(t: str = "t", s: str = "s", u: str = "u", a: str = "a") -> str:
+    """SQL: the status a rig has is still only worked out (talking.py): marked on the row `t` (auto_talking or
+    auto_onscene), its step `s` (auto_steps) not undone and still the status of the unit `u`, the assignment `a` open.
+    The one rule: the rows the console and the app are sent (guessed()) and Talking._live() both use it."""
+    return f"{t}.marked = 1 AND {s}.undone_at IS NULL AND {u}.status = {s}.status AND {a}.cleared_at IS NULL"
+
+
+def guessed(a: str = "a", u: str = "u") -> str:
+    """SQL: live_guess() of either table, for the assignments row `a` of the unit `u`."""
+    return "(" + " OR ".join(f"EXISTS (SELECT 1 FROM {table} g JOIN auto_steps gs ON gs.id = g.step_id WHERE "
+                             f"g.assignment_id = {a}.id AND {live_guess('g', 'gs', u, a)})"
+                             for table in ("auto_talking", "auto_onscene")) + ")"
 
 
 def assumed(a: str = "a") -> str:
@@ -620,6 +652,7 @@ class Store:
         # transmission on no incident and not in the 60 Control feed), so such a write rebuilds nothing
         self.log = print
         self.state_rev = 0
+        self._guess_tables = False          # auto_talking, auto_onscene and auto_steps are all there (_guess_column)
         self._state_quiet = False
         self.rev = 0          # bumped on every committed change (a row written): the page refetches nothing, it's pushed
         # after a transaction is committed / rolled back (tx()); touch(id, system): a row of the radio log changed in
@@ -633,6 +666,10 @@ class Store:
         self.on_assigned = None            # fn(incident id, [unit names]): units just put on it (assign); never raises here
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
+        self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
+        self.feed_aliases = lambda: {}      # the CAD feeds' {code: our unit} (service.py, offcall.alone)
+        self._back = None                 # (what to_quarters last looked at, when to look again)
+        self._old_hand: dict = {}         # unit_history id -> a person's? (offcall.is_hand, rows from before unit_hand)
         self._migrate()
 
     def _migrate(self) -> None:
@@ -678,6 +715,8 @@ class Store:
             self.db.execute(ddl)
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
+        self.db.execute(offcall.SCHEMA)                  # free statuses a person set (#1655)
+        self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (offcall.SINCE_KEY, str(self.clock())))
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
         self.db.execute(FULL_SCHEMA)                      # full department rigs not yet heard from (fulldept.py)
@@ -690,6 +729,9 @@ class Store:
         self.db.execute(FIRMED_SCHEMA)
         self.db.execute(FIRMED_TRIGGER)
         self.db.execute(FULL_INDEX)
+        self.db.execute(TALKING_SCHEMA)
+        self.db.execute(ONSCENE_SCHEMA)
+        self.db.execute(ONSCENE_TRIGGER)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
                 self.db.execute(stmt)
@@ -1218,9 +1260,102 @@ class Store:
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (iid, uid, self.clock() if at is None else at, kind, text, operator, units, places, label))
 
-    def _history(self, db, uid: int, old: str, new: str, iid, operator: str, at: float, note: str = "") -> None:
-        db.execute("INSERT INTO unit_history (at, unit_id, old_status, new_status, incident_id, operator, note) "
+    def _history(self, db, uid: int, old: str, new: str, iid, operator: str, at: float, note: str = "",
+                 hand: bool = False) -> None:
+        cur = db.execute("INSERT INTO unit_history (at, unit_id, old_status, new_status, incident_id, operator, note) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (at, uid, old, new, iid, operator, note))
+        if hand:
+            db.execute("INSERT INTO unit_hand (history_id) VALUES (?)", (cur.lastrowid,))
+
+    # -- leaving a call, back in quarters (offcall.py, #1655) --------------------------------------
+
+    def _quarters_for(self, u) -> str:
+        """The At quarters status of a rig of ours (u: a units row), '' for any other unit or with none set."""
+        L, q = self.lists, self.quarters_status()
+        return q if q and offcall.ours(L, u) and q in L.unit_statuses_for(u["name"], u["board"]) and L.role(q) == "free" else ""
+
+    @staticmethod
+    def _rows(db):
+        return lambda sql, args=(): db.execute(sql, args).fetchall()
+
+    def _leaving(self, db, uid: int, iid, now: float) -> tuple[str, bool]:
+        """(the free status a unit gets off call iid, is it a person's)."""
+        L = self.lists
+        u = dict(db.execute("SELECT * FROM units WHERE id = ?", (uid,)).fetchone())
+        free, q = L.free_for(u["name"], u["board"]), self._quarters_for(u)
+        rows = self._rows(db)
+        if not q or iid is None or offcall.went(rows, L, uid, iid, self.feed_aliases()) or offcall.out_from(
+                rows, L, uid, iid, APP_OPS, self.feed_aliases()):
+            return free, False
+        hand, out = "", False
+        h = offcall.before(self._rows(db), L, uid, iid)
+        if h is not None:
+            if offcall.is_hand(self._rows(db), h, APP_OPS, self._old_hand):
+                hand = h["new_status"]
+            else:
+                out = (h["new_status"] == free and h["incident_id"] not in (None, iid)
+                       and now - h["at"] < (self.back_s() or offcall.AWAY_S) and offcall.went(rows, L, uid, h["incident_id"], self.feed_aliases()))
+        return offcall.left_to(False, free, q, hand, out)
+
+    def _hand_back(self, db, uid: int, iid: int, status: str) -> bool:
+        """Is status, restored as it was before this call, one a person had set?"""
+        h = offcall.before(self._rows(db), self.lists, uid, iid)
+        return h is not None and h["new_status"] == status and offcall.is_hand(self._rows(db), h, APP_OPS, self._old_hand)
+
+    def _know_hand(self, iid: int) -> None:
+        """Before a close's transaction: the slow answers _leaving will want (older rows), on the look() connection."""
+        for a in self.look("SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,)):
+            h = offcall.before(self.look, self.lists, a["unit_id"], iid)
+            if h is not None:
+                offcall.is_hand(self.look, h, APP_OPS, self._old_hand)
+
+    def status_by_hand(self, uid: int) -> bool:
+        """Is the unit's latest status one a person set (not a release, not automation)?"""
+        h = self.one("SELECT * FROM unit_history WHERE unit_id = ? ORDER BY id DESC LIMIT 1", (uid,))
+        return h is not None and offcall.is_hand(self.q, h, APP_OPS, self._old_hand)
+
+    def to_quarters(self, trips: dict | None = None) -> list[str]:
+        """Rigs of ours Available long enough after automation released them, or whose device is at the firehouse
+        (trips: unit id -> the clear it came home from, rigs.py), set At quarters. From stored rows alone; the leader
+        only. -> their names."""
+        if not self.may_write() or not self.quarters_status():
+            return []
+        now, back_s, trips = self.clock(), self.back_s(), trips or {}
+        key = (self.state_rev, self.quarters_status(), back_s, tuple(sorted(trips.items())))
+        if self._back is not None and self._back[0] == key and now < self._back[1]:
+            return []
+        out, later, todo = [], float("inf"), []
+        # (look(): the background's read, no page waits on it; one query: each Available unit off every call, its latest
+        # history row and clear)
+        for u in self.look(
+                "SELECT u.*, h.id AS hid, h.at AS set_at, h.operator AS set_by, (SELECT MAX(cleared_at) FROM assignments a "
+                f"WHERE a.unit_id = u.id AND NOT {assumed('a')}) AS clear FROM units u JOIN unit_history h ON h.id = "
+                "(SELECT MAX(id) FROM unit_history WHERE unit_id = u.id) WHERE u.board = 'main' AND u.status = ? AND "
+                "h.new_status = u.status AND u.status_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.unit_id = u.id AND "
+                "a.cleared_at IS NULL) ORDER BY u.sort, u.id", (self.lists.status_for("free"),)):
+            q = self._quarters_for(u)
+            if not q:
+                continue
+            hand = offcall.is_hand(self.look, {"id": u["hid"], "unit_id": u["id"], "at": u["set_at"], "operator": u["set_by"]},
+                                    APP_OPS, self._old_hand)
+            said = offcall.heard(self.look, u["id"], u["status_at"])     # heard out since: from then, not home
+            since = u["status_at"] if said is None else said
+            cleared = trips.get(u["id"])
+            arrived = said is None and cleared is not None and cleared == u["clear"]
+            if offcall.due(since, now, back_s, arrived, hand, hand and u["set_at"] != u["clear"]):
+                todo.append((u, q))
+            elif not hand and back_s > 0:
+                later = min(later, since + back_s)
+        if todo:
+            with self.tx() as db:
+                for u, q in todo:
+                    if db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ? AND status = ? AND status_at = ?",
+                                  (q, now, u["id"], u["status"], u["status_at"])).rowcount:
+                        self._history(db, u["id"], u["status"], q, None, offcall.OP, now)
+                        out.append(u["name"])
+        # (the key from before the look: a release committed since, by any thread, is looked at next time)
+        self._back = (key, later)
+        return out
 
     # -- units ------------------------------------------------------------------------------------
 
@@ -1617,7 +1752,8 @@ class Store:
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, aid))
             self._event(db, r["iid"], "status", f"{r['name']} off this call, {L.status_phrase(was, r['name'], r['board'])}. "
                         f"{why}", operator, r["uid"], now)
-            self._history(db, r["uid"], r["status"], was, r["iid"], operator, now)
+            self._history(db, r["uid"], r["status"], was, r["iid"], operator, now,
+                          hand=self._hand_back(db, r["uid"], r["iid"], was))
         self._unassigned(r["iid"])
         return True
 
@@ -1685,7 +1821,7 @@ class Store:
             if L.role(r["status"]) != "oos":
                 db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?",    # as it was, and since when
                            (back, r["prev_at"] or now, uid))
-                self._history(db, uid, r["status"], back, iid, operator, now, why)
+                self._history(db, uid, r["status"], back, iid, operator, now, why, hand=self._hand_back(db, uid, iid, back))
         self._unassigned(iid)
         return True
 
@@ -1794,13 +1930,23 @@ class Store:
                 nid, _ = oos_mod.record(self, db, u, by, cause, iid, wanted, self.clock())
             raise OosLocked(u["name"], L.status_phrase(u["status"]), nid)
 
+    def _unhear(self, db, aid: int, role: str) -> None:
+        """A person moves a rig back from a status taken on the radio's sound alone (talking.py): its time goes with
+        it, so the real one is stamped later, and so does the mark."""
+        for table, col, back in (("auto_onscene", "onscene_at", ("dispatched", "enroute")),
+                                 ("auto_talking", "enroute_at", ("dispatched",))):
+            if role in back and db.execute(f"UPDATE {table} SET marked = 0 WHERE assignment_id = ? AND marked = 1",
+                                           (aid,)).rowcount:
+                db.execute(f"UPDATE assignments SET {col} = NULL WHERE id = ?", (aid,))
+
     @_oos_gated(lambda a: ([a["uid"]], a["call"], a["status"]))
     def set_unit_status(self, uid: int, status: str, operator: str = "", note: str = "", why: str = "",
-                        call: int | None = None, by: str = AUTO) -> dict:
+                        call: int | None = None, by: str = AUTO, release: bool = False, then=None) -> dict:
         """The status dropdown. A free or out-of-service status clears the unit off its event;
         dispatched, en route and on scene stamp the assignment's times. why: where the status came from, after the
         chronology line ("Status from radio (heard ...)": a suggestion accepted, sizeup/cad/statushints.py).
-        by: PERSON, or the automation writing (refused on an out-of-service unit: _oos_gated, sizeup/cad/oos.py)."""
+        by: PERSON, or the automation writing (refused on an out-of-service unit: _oos_gated, sizeup/cad/oos.py).
+        release: taken off its call, not said to be Available: status gives way to the one it leaves with (_leaving)."""
         L = self.lists
         if status not in L.status_ids:
             raise CadError(f"unknown status {status!r}; one of {', '.join(L.status_ids)}")
@@ -1817,11 +1963,17 @@ class Store:
         now = self.clock()
         with self.tx() as db:
             a = db.execute("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (uid,)).fetchone()
+            hand = by == PERSON and role == "free" and not release
+            if release and a is not None:
+                status, hand = self._leaving(db, uid, a["incident_id"], now)
+                role = L.role(status)
             db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = ? WHERE id = ?",
                        (status, now, note if role == "oos" else "", uid))
             if a is not None:
                 if role not in ("free", "oos") and by != APP:      # a status on the call: it is really on it
                     self._firm(db, a["id"], now)
+                if by == PERSON:
+                    self._unhear(db, a["id"], role)
                 if role in ON_TIMES and by != APP:       # (the app's own word stamps no time)
                     db.execute(f"UPDATE assignments SET {ON_TIMES[role]} = COALESCE({ON_TIMES[role]}, ?) "
                                "WHERE id = ?", (now, a["id"]))
@@ -1836,8 +1988,10 @@ class Store:
             if iid is not None and status == L.command_status:      # one line: "Command: E63 (from 2392)"
                 text, relieved = self._take_command(db, iid, uid, u["name"], operator, now)
             self._event(db, iid, "status", f"{text}. {why}" if why else text, operator, uid, now)
-            self._history(db, uid, u["status"], status, iid, operator, now, note if role == "oos" else "")
+            self._history(db, uid, u["status"], status, iid, operator, now, note if role == "oos" else "", hand=hand)
             freed = self._release_placeholders(db, iid, uid, status, operator, now)
+            if then is not None:                         # what goes with it, or neither (talking.py)
+                then(db)
         if a is not None and (role in ("free", "oos") or freed):
             self._unassigned(a["incident_id"])
         out = self.unit(uid)
@@ -1866,8 +2020,10 @@ class Store:
             if inc[0]["status"] not in ("pending", "active"):
                 raise CadError("that call isn't open")
             self.assign(incident_id, [uid], operator, by=by)
-            if status == L.status_for("dispatched"):
+            if status == L.status_for("dispatched") and not (by == PERSON and u["incident_id"] == incident_id
+                                                             and u["status"] != status):
                 return self.unit(uid)                       # assign() already set and logged it
+                # (a person's, on a rig already on the call: assign() left its status, so it is set below)
         else:
             with self.tx() as db:
                 a = db.execute("SELECT a.id, a.incident_id FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL",
@@ -2313,10 +2469,10 @@ class Store:
             if L.placeholder(r["name"]):                 # back in quarters once on no other call
                 self._placeholder_off(db, r, iid, operator, now)
                 continue
-            free = L.free_for(r["name"], r["board"])
-            if L.role(r["status"]) != "oos" and r["status"] != free:
-                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (free, now, r["id"]))
-                self._history(db, r["id"], r["status"], free, iid, operator, now)
+            to, hand = self._leaving(db, r["id"], iid, now)
+            if L.role(r["status"]) != "oos" and r["status"] != to:
+                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (to, now, r["id"]))
+                self._history(db, r["id"], r["status"], to, iid, operator, now, hand=hand)
         return [a["name"] for a in on] + [u["name"] for u in left]
 
     def release_stale(self) -> list[dict]:
@@ -2350,7 +2506,8 @@ class Store:
         for r in dangling + stale:
             free = L.free_for(r["name"], r["board"])
             if L.call_bound(r["status"]) and r["status"] != free:
-                todo.setdefault(r["unit_id"], dict(r, to=free))
+                to, hand = self._leaving(self.db, r["unit_id"], r["iid"], self.clock())
+                todo.setdefault(r["unit_id"], dict(r, to=to, hand=hand))
         if not dangling and not todo:
             return []
         now = self.clock()
@@ -2364,7 +2521,7 @@ class Store:
                        else "released: its call is no longer there")
                 db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = '' WHERE id = ? AND status = ?",
                            (r["to"], now, r["unit_id"], r["status"]))
-                self._history(db, r["unit_id"], r["status"], r["to"], r["iid"], "", now, why)
+                self._history(db, r["unit_id"], r["status"], r["to"], r["iid"], "", now, why, hand=r["hand"])
                 self._event(db, None, "status", f"{r['name']} {L.status_phrase(r['to'], r['name'], r['board'])} ({why})",
                             "", r["unit_id"], now)
                 out.append({"unit": r["name"], "from": r["status"], "to": r["to"], "number": r["number"] or ""})
@@ -2381,6 +2538,7 @@ class Store:
         if disposition not in self.lists.disposition_codes:
             raise CadError(f"disposition: {disposition!r} is not one of the dispositions")
         now = self.clock()
+        self._know_hand(iid)
         with self.tx() as db:
             self.close_in(db, iid, disposition, operator, now)
         return self.incident(iid)
@@ -2787,10 +2945,20 @@ class Store:
     @staticmethod
     def _mark_assumed(a: dict) -> dict:
         """An assignment row with `assumed: True` while only the full department rule has it on the call (assumed()),
-        else without the key: what the console and the app draw lighter."""
-        if a.pop("assumed", None):
-            a["assumed"] = True
+        else without the key: what the console and the app draw lighter. `unconfirmed: True` the same way while its
+        status is only worked out (live_guess())."""
+        for key in ("assumed", "unconfirmed"):
+            if a.pop(key, None):
+                a[key] = True
         return a
+
+    def _guess_column(self) -> str:
+        """The `unconfirmed` column of an assignments query (rows a, units u). 0 on a database without the tables yet
+        (one no new build has started on); looked for again until it has them, then never."""
+        if not self._guess_tables:
+            self._guess_tables = len(self.q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN "
+                                            "('auto_talking', 'auto_onscene', 'auto_steps')")) == 3
+        return f"{guessed() if self._guess_tables else 0} AS unconfirmed"
 
     def _attach(self, rows: list[dict], max_events: int = 300) -> list[dict]:
         """Each event with its assignments, chronology and dispatch log."""
@@ -2798,8 +2966,8 @@ class Store:
             return rows
         ids = [r["id"] for r in rows]
         marks = ",".join("?" * len(ids))
-        assigns = self.q(f"SELECT a.*, u.name, u.kind, u.status, u.board, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
-                         f"FROM assignments a JOIN units u ON u.id = a.unit_id "
+        assigns = self.q(f"SELECT a.*, u.name, u.kind, u.status, u.board, a.cleared_at IS NULL AND {assumed('a')} AS assumed, "
+                         f"{self._guess_column()} FROM assignments a JOIN units u ON u.id = a.unit_id "
                          f"WHERE a.incident_id IN ({marks}) ORDER BY a.id", ids)
         events = self.q(f"SELECT * FROM events WHERE incident_id IN ({marks}) ORDER BY at, id", ids)
         disp = self.q(f"SELECT id, incident_id, at, operator, kind, text, unit_ids, audio_path != '' AS has_audio, audio_note, "
@@ -2873,7 +3041,7 @@ class Store:
               for r in rows}
         self._mark_notices(list(by.values()))
         for a in self.q("SELECT a.incident_id, a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, "
-                        f"u.name, u.status, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
+                        f"u.name, u.status, a.cleared_at IS NULL AND {assumed('a')} AS assumed, {self._guess_column()} "
                         "FROM assignments a JOIN units u ON u.id = a.unit_id "
                         "WHERE a.incident_id IN (SELECT value FROM json_each(?)) ORDER BY a.id", (ids,)):
             by[a["incident_id"]]["assignments"].append(self._mark_assumed(a))

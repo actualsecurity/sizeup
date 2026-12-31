@@ -202,6 +202,11 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 any of the rules above (the address it says, its own page or not and whatever its type; with no usable address the
 newest open paged call), as a merge a person can undo; the call sounds again (worse.upgraded) and gets the full
 department. An address elsewhere, two calls it could be, or a call just closed: its own card, "Upgrade of #N?".
+
+In 60 Control dispatching (#1665, sizeup/cad/laterpage.py) a page none of the strict or scored rules join, at the place
+of an open county call, is that call's whatever its type and age (and close by, under terms): page_call. The call
+sounds again, "Update"/"Upgrade". Should the county then show its own event for that page (own_event), the page and
+the rigs it brought move there (split_join) and it sounds as a new call. The record is page_joins.
 """
 
 from __future__ import annotations
@@ -348,6 +353,15 @@ CREATE TABLE IF NOT EXISTS incoming (
   until REAL NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',  -- open | matched | expired
   incident_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS page_joins (       -- a page that joined a county call by its place (#1665, laterpage.py)
+  card_id INTEGER PRIMARY KEY,          -- the page's card, dismissed into it
+  into_id INTEGER NOT NULL,
+  at REAL NOT NULL,                     -- when the page aired
+  page TEXT NOT NULL,                   -- {said, text, units}
+  rigs TEXT NOT NULL DEFAULT '[]',      -- the units it brought onto the call
+  known INTEGER NOT NULL,               -- the newest event's id then: only a later one can be the page's own
+  split_into INTEGER                    -- the county's own event for it, once it showed one
 );
 CREATE TABLE IF NOT EXISTS page_merges (      -- a page's own card and the feed's incident it may be (pagematch.py)
   card_id INTEGER NOT NULL,             -- the page's card
@@ -2004,6 +2018,7 @@ class Sources:
         # on_page_moved(card id, incident id): a page's card moved onto another incident (rematch_page, _sweep_pages;
         # #370: its full department / specific units reading goes with it); None: nobody listens
         self.on_page_moved: Callable[[int, int], None] | None = None
+        self.on_call_reported = None           # (incident id): a county report was applied to it (#1665)
         # on_page_swept(card, incident id, page record): a page's card a feed's event took (_sweep_pages): the CAD
         # enriches the incident as for a page that joined it (transcript, cross streets, 60 Control mode's units)
         self.on_page_swept: Callable[[dict, int, dict], None] | None = None
@@ -2874,7 +2889,15 @@ class Sources:
         """_on_event, then what is nested in a county call's card looked at again (the call may no longer fit it)."""
         with self._lock:
             try:
-                return self._on_event(d)
+                iid = self._on_event(d)
+                if iid and self.on_call_reported is not None:
+                    try:
+                        self.on_call_reported(iid)            # may be the own event of a page on another call (#1665)
+                    except FencedWrite:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - the report stands whatever a listener does
+                        self.log(f"incident sources: call reported: {type(e).__name__}")
+                return iid
             finally:
                 self.settle_nested(recheck=True)
 
@@ -3822,6 +3845,156 @@ class Sources:
             merge_offer={"into": into, "why": ["upgrade: closed"]}))
         self.created_by_page(ref, make(), [])
 
+    # -- a page at the place of a county call (sizeup/cad/laterpage.py, #1665) ----------------------------------------------
+
+    def _open_call(self, r: dict):
+        from sizeup.cad.laterpage import Open
+        feeds = [json.loads(x["data"] or "{}") for x in self.store.q(
+            "SELECT data FROM source_reports WHERE source != ? AND incident_id = ?", (PAGING, r["id"]))]
+        best = self._best_feed(r["id"])
+        disp = (self._disp(json.loads(best["data"] or "{}")) or best["first_seen"]) if best else r["created_at"]
+        places = [match_address(r), r["address"], r["place_address"], r["geo_label"], *self._feed_locations(r["id"])]
+        named = [str(x) for x in (*places, *(d.get("location") for d in feeds)) if x]
+        names = [m.strip() for x in named for m in re.findall(r"@([^:,@()]+)", x)]
+        units = [x["name"] for x in self.store.q(
+            "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND "
+            "a.cleared_at IS NULL", (r["id"],))]
+        return Open(r["id"], tuple(dict.fromkeys(str(x) for x in places if x)), disp, best is not None,
+                    frozenset([*units, *(u for d in feeds for u in d.get("units") or ())]), str(r["cross_street"] or ""),
+                    tuple(dict.fromkeys(names)), pagematch.families(r["type"], r["subtype"]))
+
+    def open_calls(self) -> list:
+        import dataclasses
+        self._towns()
+        rows = self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))})", OPEN)
+        nested = {r["card_id"] for r in self.store.q("SELECT card_id FROM page_merges WHERE nested = 1")}
+        done = self._done_cards()
+        out = []
+        for r in self._calls_only(rows):
+            if r["id"] in done or r["id"] in nested:
+                continue
+            if self.cad.lists.is_notification(r["type"]) or self.store.notice(r["id"]):
+                continue                                    # nobody goes to it: a page is never part of it
+            call, best = self._open_call(r), self._best_feed(r["id"])
+            # with a feed down or silent, or the event off its list, nobody can say the county has nothing newer
+            live = best is not None and self._feed_fresh(best["source"]) and self._live_feed(r["id"])
+            out.append(dataclasses.replace(call, county=live))
+        return out
+
+    def later_choice(self, at: float, location: str, data: dict, exclude: int | None = None) -> int | None:
+        """The county call this page is part of by its place (laterpage.page_call). 60 Control dispatching only."""
+        from sizeup.cad import laterpage
+        auto = getattr(self.cad, "auto", None)
+        if auto is None or auto.mode() != "60control":
+            return None
+        page = self.later_page(at, location, data)
+        theirs = bool(data.get("other_town")) or str((data.get("f") or {}).get("type_note") or "").startswith("mutual aid")
+        got = laterpage.page_call(page, [c for c in self.open_calls() if c.id != exclude], theirs)
+        if got is None or (data.get("f") or {}).get("type") == "AIRPORT" \
+                and self.store.incident(got.id)["type"] != "AIRPORT":     # an aircraft is not the building's call
+            return None
+        if self._vetoed(self.store.incident(got.id), location, data):     # another town, mutual aid, another place
+            return None
+        return got.id
+
+    def later_page(self, at: float, location: str, data: dict):
+        from sizeup.cad.laterpage import Page
+        f = data.get("f") or {}
+        return Page(location, at, " ".join(str(x) for x in data.get("words") or ()), frozenset(data.get("units") or ()),
+                    tuple(data.get("towns") or ()), pagematch.families(f.get("type") or "", f.get("subtype") or ""))
+
+    def says(self, iid: int, page) -> str:
+        """laterpage.says for this call."""
+        from sizeup.cad import laterpage
+        self._towns()
+        return laterpage.says(page, self._open_call(self.store.incident(iid)))
+
+    def other_number(self, iid: int, page) -> bool:
+        """The page's house number is none of this call's."""
+        from sizeup.cad import laterpage
+        return laterpage.other_number(page, self._open_call(self.store.incident(iid)))
+
+    def record_join(self, card: int, into: int, page, rigs: list[int]) -> None:
+        with self.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO page_joins (card_id, into_id, at, page, rigs, known) VALUES "
+                       "(?, ?, ?, ?, ?, (SELECT MAX(id) FROM incidents))",
+                       (card, into, page.at, json.dumps({"said": page.said, "text": page.text, "towns": page.towns,
+                                                         "units": sorted(page.units), "family": sorted(page.family)}),
+                        json.dumps(rigs)))
+
+    def own_events(self, iid: int) -> list[dict]:
+        """The joined pages that county event iid turns out to be the own event of: their page_joins rows."""
+        from sizeup.cad import laterpage
+        rows = self.store.q("SELECT * FROM page_joins WHERE split_into IS NULL AND known < ? AND into_id != ?", (iid, iid))
+        if not rows:
+            return []
+        self._towns()
+        event = self.store.incident(iid)
+        if event["status"] not in OPEN or not self._has_feed(iid) or self.store.notice(iid):
+            return []
+        event, out = self._open_call(event), []
+        for r in rows:
+            d = json.loads(r["page"])
+            page = laterpage.Page(d["said"], r["at"], d["text"], frozenset(d["units"]), tuple(d.get("towns") or ()),
+                                  frozenset(d.get("family") or ()))
+            joined = self.store.incident(r["into_id"])
+            if self._said_worse(r["card_id"], r["into_id"]):
+                continue                          # what it said stays with the call it was said on: nothing is undone
+            if laterpage.own_event(page, self._open_call(joined), event) and self.store.one(
+                    "SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id = ? AND merged_at IS NOT NULL AND "
+                    "undone_at IS NULL", (r["card_id"], r["into_id"])):
+                out.append(r)
+        return out
+
+    def _said_worse(self, card: int, into: int) -> bool:
+        """The page on `into` (its monitor incident) announced something worse or somebody trapped there."""
+        ref = str(self.store.incident(card)["source_ref"] or "").split(":")           # "monitor:<incident>"
+        return len(ref) > 1 and self.store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step = ? "
+                                               "AND undone_at IS NULL", (into, f"{worse_mod.PAGE_SAID}:{ref[1]}")) is not None
+
+    def split_join(self, card: int, into: int, to: int, move=None) -> None:
+        """The page's reports and what they did taken off `into` and put on `to`, its own county event: the card stays
+        dismissed, merged into that one. move(db): the caller's rigs, in the same transaction: all of it or nothing."""
+        with self._lock:
+            m = self.store.one("SELECT * FROM page_merges WHERE card_id = ? AND into_id = ?", (card, into))
+            c, t, new = self.store.incident(card), self.store.incident(into), self.store.incident(to)
+            undo, now = json.loads(m["undo"] or "{}"), self.clock()
+            had = self._scope_row(to)
+            with self.store.tx() as db:
+                for ref in undo.get("refs") or [m["ref"]]:
+                    db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND ref = ? AND incident_id = ?",
+                               (to, PAGING, ref, into))
+                db.execute("DELETE FROM page_merges WHERE card_id = ? AND into_id = ?", (card, into))
+                db.execute("INSERT OR REPLACE INTO page_merges (card_id, into_id, ref, why, offered_at, merged_at, "
+                           "merged_by, undo) VALUES (?, ?, ?, '', ?, ?, ?, ?)",
+                           (card, to, m["ref"], now, now, UPGRADE_BY,
+                            json.dumps(dict(undo, cross_before=new["cross_street"] or "", cross_after=new["cross_street"] or "",
+                                            scope_before=had, scope_after=had, links=[]), default=str)))
+                db.execute("UPDATE incident_merges SET into_id = ? WHERE incident_id = ?", (to, card))
+                db.execute("UPDATE page_joins SET split_into = ? WHERE card_id = ?", (to, card))
+                if move is not None:
+                    move(db)
+                self.store._event(db, into, "feed", f"Page card {_ref(c)} moved to {_ref(new)}: the county has its own "
+                                  "event for it", "Paging", at=now)
+                self.store._event(db, to, "feed", f"Page card {_ref(c)} (first put on {_ref(t)}) is this call's", "Paging",
+                                  at=now)
+            self._put_back(t, undo)
+            rep = self._report(PAGING, m["ref"])
+            rec = json.loads(rep["data"] or "{}") if rep else {}
+            self._full_hook("unmerged", card, into, rec.get("pages") or [])
+            for step in (lambda: worse_mod.unmerge(self.cad, into, card),
+                         lambda: self._page_urgency_undone(into, c, m["ref"])):
+                try:
+                    step()
+                except FencedWrite:
+                    raise
+                except Exception as e:  # noqa: BLE001 - the move stands whatever this does
+                    self.log(f"incident sources: page split: {type(e).__name__}")
+            if rep:
+                self._page_attached(new, dict(rec, at=rep["first_seen"]))
+            self._moved(card, to)
+            self.log(f"incident sources: page event {card} moved from event {into} to its own county event {to}")
+
     def upgrade_applied(self, card: int, into: int) -> None:
         """What the page changed on the call after the join (its scope, cross street), kept for the Undo."""
         r = self.store.one("SELECT undo FROM page_merges WHERE card_id = ? AND into_id = ?", (card, into))
@@ -3881,6 +4054,9 @@ class Sources:
                 self._page_attached(ev.inc, rec)
                 self._matched_by(ev, rec)
                 return "attached", ev.inc["id"]
+            if (later := self.later_choice(at, location, rec)) is not None:     # its place is a county call's (#1665)
+                self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
+                return "later", later
             if ev is not None:                               # weak: the card offers the merge, nothing else changes
                 rec["merge_offer"] = {"into": ev.inc["id"], "why": ev.why}    # (created_by_page: page_merges only)
             elif not open_hit and inc is None and (fin := self.page_finished(at, location, units, typ, data)) is not None:
@@ -4122,6 +4298,12 @@ class Sources:
                 ev = self.page_feed(at, location, rec, exclude=iid)     # scored (pagematch), as page() does
                 if ev is not None and ev.decision == "strong":
                     join = ev.inc
+            if join is None and (full is None or full["why"] != pagenest.SEPARATED) \
+                    and not self._touched_page(iid, data.get("ref") or ""):
+                later = self.later_choice(at, location, rec, exclude=iid)
+                if later is not None and later not in self._separated(iid):
+                    self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
+                    return "later", later
                 elif ev is None and not open_hit and inc is None:
                     join = self.page_finished(at, location, units, typ, rec, exclude=iid)
             apart = self._separated(iid)                     # a person's Separate: never joined into that call
@@ -5888,12 +6070,25 @@ class Sources:
             self._expire()
             self._settle()
             self._full_rigs()
+            self._quarters()
 
     def _full_rigs(self) -> None:
         """Full department rigs (sizeup/cad/fulldept.py): no page yet, a restart, a unit gone out of service."""
         auto = getattr(self.cad, "auto", None)
         if auto is not None and self.cad.may_write():
             auto.sweep()
+
+    def _quarters(self) -> None:
+        """Rigs of ours back from a call set At quarters (Cad.to_quarters, from the stored rows)."""
+        fn = getattr(self.cad, "to_quarters", None)
+        if fn is None:
+            return
+        try:
+            fn()
+        except FencedWrite:                              # not the leader (any more)
+            pass
+        except Exception as e:  # noqa: BLE001 - the ticker never dies
+            self.log(f"back in quarters: {type(e).__name__}")
 
     def _settle(self) -> None:
         """Active events with no unit left on them back to pending (Cad.settle_unstaffed, from the stored assignments)."""

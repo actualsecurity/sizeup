@@ -12,6 +12,8 @@ from sizeup.cad.sources import feed_event_number, later_run, same_place
 from sizeup.dispatch import highway, parse
 from tests.test_dispatch_modes import AutoRig
 from tests.test_incident_sources import T0, Rig
+from tests.test_page_upgrade import phone_title
+from tests.test_street_only import open_incidents
 
 ALARM = "40 EXAMPLE ST"
 TOWNV = {"jurisdiction": "Townville FD", "run_numbers": {"TOWNV": "26-7311"}}
@@ -459,8 +461,12 @@ def test_a_page_that_says_no_direction_against_both_carriageways_is_noted_never_
 ALARM_PAGE = "Engine 64, Ladder 31. Commercial alarm, 40 Example Street. Time out 1432."
 
 
-def test_one_page_per_run_the_second_run_s_page_joins_a_second_page_for_one_run_never(tmp_path):
+# 60 Control dispatching (#1665): a page at an open county call's place is that call's by the place, so the run paged
+# again joins too; under PCFD dispatching it is a card of its own, for a person
+@pytest.mark.parametrize("mode", ["pcfd", "60control"])
+def test_one_page_per_run_the_second_run_s_page_joins_and_a_third_only_by_the_place(tmp_path, mode):
     rig = Rig(tmp_path)
+    rig.cad.auto.set_mode(mode, "test")
     page = rig.page(text=ALARM_PAGE.replace("Engine 64, Ladder 31", "Engine 62"))
     rig.at(50)
     townville_run(rig, dt=-10)
@@ -469,14 +475,22 @@ def test_one_page_per_run_the_second_run_s_page_joins_a_second_page_for_one_run_
     our_run(rig, dt=305)
     rig.at(320)                                     # the second run's page
     assert rig.page("p2", ALARM_PAGE, fresh=True)["id"] == page["id"]
-    rig.at(330)                                     # the same run paged again: a person decides
+    rig.at(330)                                     # the same run paged again
     again = rig.page("p3", ALARM_PAGE.replace("Engine 64", "Engine 63"), fresh=True)
+    if mode == "60control":
+        assert again["id"] == page["id"] and len(open_incidents(rig)) == 1
+        # nothing lost: it sounds, and its words are on the call (both runs are that one call: nothing to split off)
+        assert phone_title(rig, page["id"]).title == "Update: Alarm · Commercial"
+        assert any("Engine 63, Ladder 31" in t for t in lines(rig, page["id"]))
+        return
     assert again["id"] != page["id"] and again["source"] == "60 Control page"
     assert any(t.startswith("Possibly the same as") for t in lines(rig, again["id"]))
 
 
-def test_a_second_page_for_one_run_just_before_its_dispatch_never_joins(tmp_path):
+@pytest.mark.parametrize("mode", ["pcfd", "60control"])
+def test_a_second_page_for_one_run_just_before_its_dispatch(tmp_path, mode):
     rig = Rig(tmp_path)
+    rig.cad.auto.set_mode(mode, "test")
     townville_run(rig)
     [inc] = rig.incidents()
     rig.at(310)
@@ -485,7 +499,10 @@ def test_a_second_page_for_one_run_just_before_its_dispatch_never_joins(tmp_path
     assert rig.page("p2", ALARM_PAGE, fresh=True)["id"] == inc["id"]
     rig.at(300)
     again = rig.page("p3", ALARM_PAGE.replace("Engine 64", "Engine 63"), fresh=True)
-    assert again["id"] != inc["id"]
+    assert (again["id"] == inc["id"]) is (mode == "60control")
+    if mode == "60control":
+        assert any("Engine 63, Ladder 31" in t for t in lines(rig, inc["id"]))
+        assert phone_title(rig, inc["id"]).title == "Update: Alarm · Commercial"
 
 
 def test_another_feed_s_report_of_the_same_run_never_lets_a_second_page_for_it_join(tmp_path):
