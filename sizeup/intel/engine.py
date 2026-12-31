@@ -539,6 +539,7 @@ class IntelEngine:
         self._again = False                   # feed(): this row was read before (a re-text): never counted late again
         self._unkept: set[str] = set()        # _summary: the meta keys a save skipped for their size (said once)
         self._as_fresh = False                # _on_time_push: _fresh says yes
+        self.proof = None                     # tid -> "confirmed" | "unconfirmed" | "" (Alarms.standing, #1664)
         self.unclear = 0                      # unclear transcripts (a loop, noise: sizeup/stt_quality.py): skipped
         self._seen: dict[str, int] = {}
         self.errors = 0
@@ -722,6 +723,63 @@ class IntelEngine:
 
     # -- the live queue ---------------------------------------------------------------------------------------------
 
+    # -- a heard mayday's proof (#1664): the alarms read the same words and say what they are worth ------------------
+
+    def mayday(self, tid: str, how: str, second: str = "") -> None:
+        """The alarms' word on a transmission: "quiet" (no alarm: the Intel page's "possible mayday, not confirmed") or
+        "confirmed" (an event held as unconfirmed is let go). In the intel thread's turn, behind the row itself."""
+        if self._thread is not None and self._thread.is_alive():
+            try:
+                self._q.put_nowait((str(tid), how, str(second or "")))
+                return
+            except queue.Full:
+                self.dropped += 1
+        self._mayday(str(tid), how, str(second or ""))
+
+    def _unproven(self, pack, ev: Event) -> bool:
+        if self.proof is None or pack.name != "fire" or ev.category != "mayday" or not ev.traffic_ids:
+            return False
+        try:
+            return all(self.proof(t) == "unconfirmed" for t in ev.traffic_ids)
+        except Exception as e:  # noqa: BLE001 - can't tell: held by nothing
+            self.log(f"intel: proof: {type(e).__name__}")
+            return False
+
+    def _mayday(self, tid: str, how: str, second: str) -> None:
+        pack = self.pack("fire")
+        if pack is None or self.store is None or "mayday" not in pack.categories:
+            return
+        now = self.clock()
+        with self._lock:
+            evs = self.events.holding(tid, "fire", "mayday")
+            if how == "confirmed":
+                held = [e for e in evs if e.suppressed == "unconfirmed"]
+                for ev in held:
+                    ev.status, ev.note, ev.suppressed, ev.updated_at = "open", "", "", now
+                    self.events.save(ev)
+                if held:
+                    self._seen.pop(tid, None)
+            else:
+                note = "possible mayday, not confirmed · " + (f"second model: “{second}”" if second
+                                                              else "no second answer")
+                if not evs:
+                    row = self.store.one(self._row_sql(), (tid,))
+                    if row is None:
+                        return
+                    at = float(row.get("start") or now)
+                    evs = [Event(domain=pack.domain, pack=pack.name, category="mayday",
+                                 source_key=str(row.get("source") or ""), system=str(row.get("system") or ""),
+                                 service=str(row.get("service") or ""), first_at=at, last_at=at, until=at,
+                                 traffic_ids=[tid], ruleset_hash=self._hash, priority=1)]
+                for ev in evs:
+                    if ev.pushed_at is not None or self.proof is None or not self._unproven(pack, ev):
+                        continue                      # (pushed, or other evidence in it: it stands)
+                    ev.status, ev.mode, ev.suppressed, ev.note, ev.updated_at = "ended", "log", "unconfirmed", note, now
+                    self.events.save(ev)
+                    self.sink.event(ev, "ended")
+        if how == "confirmed" and held:
+            self._one(tid)                            # (read again: the gate now lets it through)
+
     def consider(self, tid) -> None:
         """A transcript arrived or changed (Cad._on_text for our channels, Comms.on_context_text for context ones):
         queued, never waits. It runs on the caller's thread (transcription, the station-apply thread, the AWS
@@ -796,7 +854,9 @@ class IntelEngine:
             finally:
                 self._q.task_done()
 
-    def _one(self, tid: str) -> None:
+    def _one(self, tid) -> None:
+        if isinstance(tid, tuple):            # (the alarms' word on a mayday: mayday())
+            return self._mayday(*tid)
         if not self.leader():                 # a standby, a fenced hub: the leader does it
             return
         if self.store is None:
@@ -1936,6 +1996,12 @@ class IntelEngine:
         only there or in a "place": true category (unplaced, _unplaced). An event already pushed is never held
         (its mode never goes down: it stays on the map and the console). mode: what the rules say now, given back when
         a hold ends (a moving event leaving our incident's place)."""
+        if ev.pushed_at is None and self._unproven(pack, ev):         # (#1664: nothing sent on one model's word)
+            ev.suppressed, ev.mode = "unconfirmed", lowest(ev.mode, "log")
+            return
+        if ev.suppressed == "unconfirmed":
+            ev.suppressed = ""
+            ev.mode = max(ev.mode, mode if mode is not None else self._event_mode(pack, ev), key=mode_rank)
         if ev.pushed_at is None and not self._fresh(pack, ev):
             ev.suppressed, ev.mode = "late", lowest(ev.mode, "log")   # late rows are context, never a push's origin:
             return                                                    # recorded at log

@@ -477,6 +477,8 @@ def _alarm_words(cad, r: dict, at: float) -> tuple[str, str, bool]:
     mayday = any(w.replace(" ", "").startswith("mayday") for w in words)
     what = " · ".join(x for x in ("MAYDAY" if mayday else "", "Emergency button" if r["emergency"] else "") if x)
     what = what or "Radio emergency"
+    if mayday and r.get("unconfirmed"):                    # (#1664: one model's word, no second answer)
+        what += " (not confirmed)"
     units = _units(cad, r)
     on = f"on {_line(r['channel'], 30)}" if r["channel"] else ""
     place = address_of({"address": r["address"], "address_alert": r["address_alert"], "geo_label": r["geo_label"],
