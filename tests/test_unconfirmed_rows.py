@@ -76,7 +76,8 @@ def test_never_on_a_status_somebody_said_or_set(rig):
 def test_a_database_without_the_tables_marks_nothing():
     st = Store(":memory:")                           # no automation started on it: no auto_steps
     iid = st.create_incident(type="STRU", address="12 Invented Avenue")
-    uid = next(u["id"] for u in st.units() if u["name"] == "E61")
+    with st.tx() as db:
+        uid = db.execute("INSERT INTO units (name, kind, spoken, status, status_at) VALUES ('E61', 'engine', 'engine 61', 'AV', 0)").lastrowid
     st.assign(iid, [uid], "Lt. Test")
     for gone_table in ("", "auto_talking", "auto_onscene"):
         if gone_table:
