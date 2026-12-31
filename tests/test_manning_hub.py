@@ -392,7 +392,9 @@ def test_with_real_company_rigs(hub):
         post("profiles", action="assign", id=int(who.id), company=company, rank="", quals=[])
     hub.duty(ava)
     assert states(hub) == {"E60": "manned", "E61": "could_be"}
+    was, hub.cad.driver_lists = hub.cad.driver_lists, False            # (a tie the hub hasn't moved yet, #1503)
     post("rig_location", action="tie", id=int(ava.id), unit="E61")     # her phone's rig leaves: she may be on it
+    hub.cad.driver_lists = was
     hub.cad.unit_status(uid(hub.cad, "E61"), {"status": "RS"})
     assert states(hub) == {}
     hub.cad.unit_status(uid(hub.cad, "E61"), {"status": hub.cad.eta.quarters_status})

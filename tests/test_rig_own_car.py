@@ -440,7 +440,7 @@ def retie(hub, email, unit, phone):
     if not unit:
         post(hub.cad, action="untie", id=person(hub.cad, email))
         return
-    post(hub.cad, action="tie", id=person(hub.cad, email), unit=unit)
+    tie_from_before(hub, email, unit)
     hub.cad.rigs.choose_phone(email, phone)
 
 
