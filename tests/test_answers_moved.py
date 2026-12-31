@@ -425,3 +425,52 @@ def test_without_rig_follow_no_move_is_written_down(hub):
     hub.f.following = True
     hub.f.follow_rigs()
     assert got(hub, b) is None
+
+
+@pytest.mark.parametrize("to", ["station", "scene"])
+def test_a_tap_on_the_old_call_once_the_rig_is_released_stays_there(tmp_path, to):
+    hub = All(tmp_path)
+    a = call(hub.cad, "E60")
+    b = other(hub)
+    hub.clock.t += 5
+    move(hub, b)
+    hub.cad.store.set_unit_status(uid(hub.cad, "E60"), hub.cad.store.lists.status_for("free"), "JD", by=PERSON)
+    hub.clock.t += 25 * 60
+    hub.yes(hub.cy, PC)
+    hub.answer(a, to=to, unit="E60", who=hub.cy, phone=PC)
+    for _ in range(3):
+        hub.clock.t += 10
+        hub.turn()                                            # the cars step too
+    assert answered(hub, a["id"], hub.cy)["rig"]["name"] == "E60" and answered(hub, b["id"], hub.cy) is None
+
+
+@pytest.mark.parametrize("wait,carried", [(60, True), (170, True), (25 * 60, False)])
+def test_a_tap_on_the_old_call_is_carried_only_from_a_screen_not_yet_updated(hub, wait, carried):
+    a = call(hub.cad, "E60")
+    b = other(hub)
+    move(hub, b)
+    hub.clock.t += wait - 5
+    say(hub, a)
+    hub.f.follow_rigs()
+    assert [bool(got(hub, x)) for x in (a, b)] == [not carried, carried]
+
+
+def test_a_tap_on_the_old_call_stays_when_the_rig_is_on_neither(hub):
+    a = call(hub.cad, "E60")
+    b = other(hub)
+    move(hub, b)
+    hub.cad.store.set_unit_status(uid(hub.cad, "E60"), hub.cad.store.lists.status_for("free"), "JD", by=PERSON)
+    say(hub, a)
+    hub.f.follow_rigs()
+    assert got(hub, a) and got(hub, b) is None
+
+
+def test_an_answer_given_before_the_move_is_carried_though_the_rig_was_released_since(hub):
+    a = call(hub.cad, "E60")
+    say(hub, a)
+    b = other(hub)
+    move(hub, b, look=False)
+    hub.clock.t += 5
+    hub.cad.store.set_unit_status(uid(hub.cad, "E60"), hub.cad.store.lists.status_for("free"), "JD", by=PERSON)
+    hub.f.follow_rigs()
+    assert got(hub, a) is None and got(hub, b)

@@ -65,6 +65,7 @@ from sizeup import area_circles
 from sizeup.cad import driverlists, profiles
 from sizeup.fence import FencedWrite, refuse
 
+LATE_TAP_S = 180.0                # a tap on a call a rig just left, from a screen not yet updated (#1689)
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
 DUTY_S = 24 * 3600.0               # duty with no end ends this long after the tap that set it
 DUTY_MAX_S = 7 * 86400.0           # duty can't be set to end later than this after the tap
@@ -1110,13 +1111,14 @@ class Responders:
                                          f"({','.join('?' * len(things))}) ORDER BY person", things)]
 
     def hub_move(self, person: str, was: int, iid: int, rig: str, at: float, out: bool, ridden: bool = False,
-                 gone: bool = True) -> bool:
+                 stale: bool = True) -> bool:
         """A rig left call `was` for call `iid` at `at`: the person's answer naming it goes too (#1689), in one write,
         so it is never on neither call or on both. It stays their own: tapped when they tapped, by their phone; of a phone
         in the rig (ridden) it is the hub's word, as following always made it (#1401). One they
         gave `iid` themselves wins. "Arrived" at the station becomes responding to the scene when the rig is out (out);
-        "arrived" at the scene and "Not in the rig" for it stay. One tapped on `was` after the rig left goes too while the
-        rig is not on `was` again (gone) and they gave `iid` none themselves; else it stays. `was` may be over by now.
+        "arrived" at the scene and "Not in the rig" for it stay. One tapped on `was` after the rig left stays where it was
+        tapped, unless it came within LATE_TAP_S, the rig is on `iid` and not on `was` (stale: such a tap may be carried)
+        and they gave `iid` none themselves. `was` may be over by now.
         Running it again changes nothing. -> the answer left `was`."""
         self._leader()
         if self.calls.state(was) is None or self.calls.state(iid) is None:
@@ -1146,7 +1148,7 @@ class Responders:
             status = body["status"]
             brought = there is not None and bool(there["body"].get("moved"))
             by_hand = there is not None and not any(there["body"].get(k) for k in ("moved", "by_hub", "auto"))
-            if cur["acted_at"] > at and (not gone or by_hand or not names(cur)):
+            if cur["acted_at"] > at and (not stale or cur["acted_at"] > at + LATE_TAP_S or by_hand or not names(cur)):
                 return False                              # (their own word about `was`, given since)
             # (a newer word than the one carried there: about this rig, or taking back the one that was)
             later = brought and cur["acted_at"] > there["acted_at"] and (names(cur) or names(there))

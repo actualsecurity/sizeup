@@ -1547,7 +1547,8 @@ class Follow:
                     with self.cad.store.tx() as db:
                         db.execute("DELETE FROM rig_moves WHERE unit = ? AND was = ? AND at = ?", (unit, was, m["at"]))
                     continue
-                people = self.responders.answering(was)
+                # (only while the rig is on the new call, or has been since the move)
+                people = self.responders.answering(was) if self._on(unit, to, since=m["at"]) else []
             except FencedWrite:
                 raise
             except Exception as e:  # noqa: BLE001 - owed: the next look tries again, and the other moves go on
@@ -1563,6 +1564,13 @@ class Follow:
                     failed = True
                     self._warn(e)
         self._moved_seen = None if failed else key
+
+    def _on(self, unit: int, call: int, since: float | None = None) -> bool:
+        """Is the rig on this call, on any of its cards; since: or has it been at any time after then."""
+        cards = self._family(call)
+        return self.cad.store.one(
+            f"SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id IN ({','.join('?' * len(cards))}) AND "
+            "(cleared_at IS NULL OR cleared_at > ?)", (unit, *cards, math.inf if since is None else since)) is not None
 
     def _open(self, card: int) -> bool:
         """Is the call this card is part of still open."""
@@ -1583,9 +1591,8 @@ class Follow:
                 "SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND onscene_at IS NOT NULL",
                 (unit, was)) is not None:
             return
-        gone = not any(self.cad.store.one("SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND "
-                                          "cleared_at IS NULL", (unit, card)) for card in ours)
-        if not self.responders.hub_move(person, was, to, str(unit), at, out, ridden, gone):
+        stale = self._on(unit, to) and not self._on(unit, was)      # a tap after the move may be a screen not yet updated
+        if not self.responders.hub_move(person, was, to, str(unit), at, out, ridden, stale):
             return
         for device, mark in marks:
             new = {**mark, "pick": to, "call": to}
