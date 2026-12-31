@@ -542,6 +542,7 @@ function sRoute() {
   const open = !!m;
   show($("#settings"), open);
   show(document.querySelector(".cad-main"), !open);
+  S.checks = null;                        // Recent checks starts closed at every visit, and is read again when opened
   document.body.classList.toggle("in-settings", open);
   if (window.renderTabs) renderTabs();
   if (!open) {
@@ -2619,7 +2620,6 @@ function sTitleList(p, list, title, help) {
     else li.append(sBtn("Remove", "", () => sAsk(roles ? sRemoveRole(p, x) : `Remove ${label}? It comes off everyone who has it.`,
       () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
     if (co) li.append(sCompanyRigs(p, x, send));
-    if (list === "quals" && x.driver && (p.unit_kinds || []).length) li.append(sQualKinds(p, x));
     ol.append(li);
   });
   if (!rows.length) ol.append(el("li", "empty", "None"));
@@ -2644,46 +2644,6 @@ function sTitleList(p, list, title, help) {
     if (S.deferred && S.section === "users") sRender(true, true);      // (added with Enter: the new row shows now)
   });
   return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
-}
-
-// The kinds of rig a driver's qualification covers (#1475), a tick a kind; none: every rig. It decides who counts as
-// driving a rig, never which rigs a person is offered.
-function sQualKinds(p, q) {
-  const have = sKindsWant.get(q.id) || sKindsStored(q.id), set = el("fieldset", "s-quals s-kinds");
-  const legend = el("legend", "", have.length ? "Rigs" : "Rigs · every rig");
-  legend.title = "The kinds of rig this counts as a driver for; none selected: every rig. A person's drivers list stays as it is";
-  set.append(legend);
-  const names = new Map([...p.unit_kinds.map((k) => [k.id, k.name]),
-    ...have.filter((id) => !p.unit_kinds.some((k) => k.id === id)).map((id) => [id, `${id} (not offered)`])]);
-  for (const [id, name] of names) {
-    const [label, box] = sCheck(name, have.includes(id));
-    box.value = id;
-    box.dataset.key = `qual-${q.id}-${id}`;
-    box.setAttribute("aria-label", `${q.short}: ${name}`);
-    box.addEventListener("change", () => {
-      // every tick as it stands here, one still being saved too; a kind that isn't offered any more is let go
-      const kinds = [...set.querySelectorAll("input:checked")].map((i) => i.value).filter((k) => p.unit_kinds.some((u) => u.id === k));
-      sSaveKinds(q, kinds);
-    });
-    set.append(label);
-  }
-  return set;
-}
-
-const sKindsStored = (id) => (S.data.profiles.quals.find((x) => x.id === id) || {}).kinds || [];
-const sKindsWant = new Map();            // qualification id -> the kinds ticked, while they are being saved
-// One save at a time, the last ticks after it: each save says every kind, so one overtaken by an older one undid a tick.
-async function sSaveKinds(q, kinds) {
-  const saving = sKindsWant.has(q.id);
-  sKindsWant.set(q.id, kinds);
-  if (saving) return;
-  let sent, ok;
-  do {
-    sent = sKindsWant.get(q.id);
-    ok = await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds: sent }, `${q.short}: rigs saved`, true);
-  } while (ok && sKindsWant.get(q.id) !== sent);
-  sKindsWant.delete(q.id);
-  if (!ok) for (const i of document.querySelectorAll(`#s-users input[data-key^="qual-${q.id}-"]`)) i.checked = sKindsStored(q.id).includes(i.value);
 }
 
 const S_APP_DEFAULT = "firefighter";     // rbac.APP_DEFAULT: everyone's until set, and it stays
@@ -2755,13 +2715,20 @@ function sPersonRow(o) {
   const quiet = Object.assign(el("span", "chip s-state pending s-p-alerts", "Alerts not set up"),
     { hidden: true, title: "None of their signed-in phones has alerts set up" });
   state.append(quiet);
+  const p = S.data.profiles, d = S.data.driver_lists;
+  if (o.active && p && d && sCars() && PeopleRules.drivesNone(p.quals, o.quals, d.lists[o.id], d.units,
+      S.data.rig_location.ties[o.id], sCars())) {   // (#1678)
+    const none = el("span", "chip s-state default s-p-norig", "Drives no rig yet");
+    none.title = "A driving qualification, and no rig ticked on their drivers list";
+    state.append(none);
+  }
   const title = sTitleShort(o), me = sAsWho(o), line = Who.parts(me);
   const name = el("span", "s-p-name");      // (the name alone is cut with an ellipsis)
   name.append(...Who.spaced(Who.nodes(me, { callsign: false, titled: false })));
   name.title = [Who.text(me, { callsign: false }), ...Who.hover(me)].join("\n");
   a.append(...[name, el("span", "s-p-call", line.callsign),
     S.data.profiles ? Object.assign(el("span", "s-p-title", title), { title }) : null,
-    el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `Rig ${rig}` : ""),
+    el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `${sTieNoun(rig) === "car" ? "Car" : "Rig"} ${rig}` : ""),
     el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state].filter(Boolean));
   li.append(a);
   return li;
@@ -2817,8 +2784,10 @@ function sPeopleList(panel) {
       + "platform admin with a sign-in email, anyone signed in can change everything; after that the last one can't be demoted or deactivated."
     : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: platform admin everything, app admin "
       + "the department's Settings, dispatcher runs calls, viewer read-only.";
-  const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on,
-    "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
+  const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on, sCars()      // (sizeup/follow.py's rule)
+    ? "A chief's car shows where its chosen phone is, a rig where a phone that left with it is (picked in the app, "
+      + "sharing on): only on a call or returning."
+    : "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
       + "Only the one phone that person chooses in the app counts.");
   rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
     `Rig location ${rigOn.checked ? "on" : "off"}`));
@@ -2929,7 +2898,7 @@ function sPersonPage(panel, o) {
   act.id = "s-person-act";
   act.hidden = true;
   page.append(...[sCard(sCardHead("Person", ""), person), sCard(sCardHead("Access", ""), access), sRigCard(o, who, change, keyed),
-    phones, act].filter(Boolean));
+    phones, sChecksCard(o), act].filter(Boolean));
   panel.replaceChildren(back, ...head, page);
 }
 
@@ -3066,10 +3035,12 @@ function sCompanyRigs(p, co, send) {
 // offered now (retired, say) stays, marked, until unticked.
 function sDriverList(o, who, change, keyed) {
   const d = S.data.driver_lists, listed = () => S.data.driver_lists.lists[o.id] || [];
-  const mine = listed(), set = el("fieldset", "s-quals s-drives");
-  const legend = el("legend", "", "Rigs this user is on the drivers list for"
-    + (mine.length && !mine.some((u) => d.units.includes(u)) ? " · nothing to offer" : ""));
-  legend.title = "Select each one. \"To the station\" in the app offers only these; with none selected, all of them.";
+  const mine = listed(), set = el("fieldset", "s-quals s-drives"), alone = !!sCars();     // (#1678: the list alone drives)
+  const none = mine.length && !mine.some((u) => d.units.includes(u));
+  const legend = el("legend", "", "Rigs this user is on the drivers list for" + (none ? " · nothing to offer" : ""));
+  legend.title = alone
+    ? "Only the ticked rigs make them a driver and are offered first in the app. The rest are under \"Other rigs\", as crew."
+    : "Select each one. \"To the station\" in the app offers only these; with none selected, all of them.";
   set.append(legend);
   for (const unit of [...d.units, ...mine.filter((u) => !d.units.includes(u))]) {
     const [label, box] = sCheck(d.units.includes(unit) ? unit : `${unit} (not offered)`, mine.includes(unit));
@@ -3083,23 +3054,43 @@ function sDriverList(o, who, change, keyed) {
   return set;
 }
 
+// The chiefs' own cars, which alone are still tied to a person (#1503), or null: a hub from before that, or one without
+// drivers lists (only admins are sent those), where any rig is still tied.
+function sCars() {
+  const cars = S.data.rig_location.cars;
+  return Array.isArray(cars) && (S.data.driver_lists || !canDo("app")) ? cars : null;
+}
+const sTieNoun = (tied) => { const cars = sCars(); return cars && (!tied || cars.includes(tied)) ? "car" : "rig"; };
+
 // Rig location (#1285): whose rig a person's signed-in phone is. The phone is chosen on the phone: an admin only clears it.
+// With sCars() only a chief's car is picked; a rig still tied from before can only be removed.
 function sRigCard(o, who, change, keyed) {
-  const r = S.data.rig_location, tied = r.ties[o.id] || "";
-  if (!tied && !(r.on && o.active && o.email)) return null;
+  const r = S.data.rig_location, tied = r.ties[o.id] || "", cars = sCars();
+  if (!tied && !(r.on && o.active && o.email && (!cars || cars.length))) return null;
+  const left = !!cars && !!tied && !cars.includes(tied), noun = sTieNoun(tied);
   const tie = (unit) => change("rig_location", unit ? { action: "tie", id: o.id, unit } : { action: "untie", id: o.id },
-    unit ? `${who}: rig ${unit}` : `${who}: rig removed`, () => { pick.value = S.data.rig_location.ties[o.id] || ""; });
+    unit ? `${who}: ${sTieNoun(unit)} ${unit}` : `${who}: ${noun} removed`,
+    () => { if (pick) pick.value = S.data.rig_location.ties[o.id] || ""; });
   const row = el("div", "row s-rig");
-  const pick = sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig");
-  row.append(keyed(pick, "rig"));
-  if (tied && r.phones[o.id]) row.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
+  let pick = null;
+  if (left) {
+    const stale = el("span", "s-home s-tied", `Tied to ${tied}`);
+    stale.title = "Not a chief's own car. Rigs aren't tied any more: tick them on the drivers list";
+    row.append(stale);
+  } else {
+    const units = cars || [...new Set([...r.units, ...(tied ? [tied] : [])])];
+    pick = sSelect([["", cars ? "No car" : "No rig"], ...units.map((u) => [u, u])], tied, tie, cars ? "Chief's own car" : "Rig");
+    row.append(keyed(pick, "rig"));
+  }
+  if (tied && r.phones[o.id]) row.append(sBtn("Clear phone", `No phone stands in for this ${noun} until one is chosen on it`,
     () => change("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
-  if (tied) row.append(sBtn("Remove rig", "Stop using this person's phone as the rig's location", () => tie("")));
+  if (tied) row.append(sBtn(`Remove ${noun}`, `Stop using this person's phone as the ${noun}'s location`, () => tie("")));
   const line = el("p", "s-rig-line");
   line.id = "s-rig-line";
   line.hidden = !tied;
-  return sCard(sCardHead("Rig", r.on ? "" : "rig location off", sHelp("A rig tied to a person shows where their chosen phone is, "
-    + "only while it is on a call or returning.")), row, line);
+  return sCard(sCardHead(cars ? "Chief's own car" : "Rig", r.on ? "" : "rig location off", sHelp(
+    `A ${cars ? "chief's car" : "rig"} tied to a person shows where their chosen phone is, only while it is on a call or returning.`)),
+    row, line);
 }
 
 function sRigLine() {
@@ -3107,10 +3098,10 @@ function sRigLine() {
   if (!o || line.hidden) return;
   const phones = sPhonesOf(o);
   if (S.data.rig_location.phones[o.id]) {
-    const d = phones && phones.find((x) => x.rig);
-    setText(line, d ? `Rig phone: ${d.name || d.id}` : "Rig phone chosen");
+    const d = phones && phones.find((x) => x.rig), word = sTieNoun(S.data.rig_location.ties[o.id]) === "car" ? "Car" : "Rig";
+    setText(line, d ? `${word} phone: ${d.name || d.id}` : `${word} phone chosen`);
   } else if (phones && !phones.some(sSignedIn)) setText(line, "No phone signed in");
-  else setText(line, "Their phone isn't chosen for this rig yet. It is chosen on the phone.");
+  else setText(line, `Their phone isn't chosen for this ${sTieNoun(S.data.rig_location.ties[o.id])} yet. It is chosen on the phone.`);
 }
 
 // The app's phones (#558, sizeup/api/v1/devadmin.py): one line each, Revoke signs it out (its next call is a 401). An app
@@ -3255,6 +3246,88 @@ function sPersonActivityRender() {
   ol.append(...got.rows.map((r) => sActRow(r, false)));
   if (!got.rows.length) ol.append(el("li", "empty", "None"));
   sPut(card, ...[sCardHead("Activity", "", all), seen, ol].filter(Boolean));
+}
+
+// Recent checks (#1680): what a person's phone's automatic duty checks found, 7 days. App admins only, closed until
+// opened, and asked for only then (each read is in the reader's activity). A hub without the route: no card.
+function sChecksCard(o) {
+  if (!canDo("app") || !o.email || S.noChecks) return null;
+  const card = el("details", "card s-card s-fold s-recent"), sum = el("summary"), body = el("div");
+  card.id = "s-recent";
+  sum.title = "What their phone's automatic duty checks found, kept 7 days";
+  sum.append(el("h2", "", "Recent checks"));
+  card.append(sum, body);
+  card.open = !!S.checks;                            // (a redraw keeps it open, with what it has)
+  card.addEventListener("toggle", () => {
+    if (!card.isConnected) return;
+    if (card.open && !S.checks) sLoadChecks(o.id);
+    else if (!card.open) { S.checks = null; body.replaceChildren(); }
+  });
+  if (S.checks) sChecksFill(body, S.checks);
+  return card;
+}
+
+async function sLoadChecks(id) {
+  const got = S.checks = { id };
+  const draw = () => {
+    const body = S.checks === got && document.querySelector("#s-recent > div");
+    if (body) sChecksFill(body, got);
+  };
+  draw();
+  try {
+    const r = await fetch(`/api/cad/area/checks?person=${id}`, { cache: "no-store" });
+    if (r.status === 404) {
+      S.noChecks = true;
+      S.checks = null;
+      const card = $("#s-recent");
+      if (card) card.remove();
+      return;
+    }
+    if (!r.ok) throw new Error(String(r.status));
+    got.list = (await r.json()).checks;
+  } catch (e) {
+    got.failed = true;
+  }
+  draw();
+}
+
+function sChecksFill(body, got) {
+  const R = PeopleRules, list = got.list;
+  if (!list || !list.length) {
+    body.replaceChildren(el("p", "dim", got.failed ? "Not loaded" : list ? "None in 7 days" : "Loading"));
+    return;
+  }
+  const last = R.lastPause(list), top = el("p", "s-pause");
+  if (last) {
+    const why = R.missingWords(last.paused);
+    top.append(el("strong", last.resumed ? "" : "s-paused", `Paused ${fmtTime(last.paused.made_at)}`),
+      why ? ` · ${why}` : "", last.resumed ? ` · on again ${fmtTime(last.resumed.made_at)}` : "");
+  } else top.textContent = "No pause";
+  const table = el("table"), head = el("tr"), rows = el("tbody");
+  head.append(...["When", "Found", "Woke by", "Hub", "Missing"].map((t) => el("th", "", t)));
+  table.append(el("thead"), rows);
+  table.tHead.append(head);
+  for (const c of list) {
+    const tr = el("tr");
+    const cell = (cls, label, text) => {
+      const td = el("td", cls, text);
+      td.dataset.l = label;
+      tr.append(td);
+      return td;
+    };
+    cell("s-c-when", "", fmtTime(c.made_at)).title = [`Received ${fmtTime(c.received_at)}`, c.app && `app ${c.app}`]
+      .filter(Boolean).join(" · ");
+    cell("s-c-found", "", R.foundWords(c));
+    cell("s-c-woke", "Woke by", R.word("woke", c.woke));
+    cell("s-c-told", "Hub", R.toldWords(c));
+    cell("s-c-missing", "", [c.event === "paused" ? "Paused" : c.event === "resumed" ? "On again" : "", R.missingWords(c)]
+      .filter(Boolean).join(": "));
+    rows.append(tr);
+  }
+  const scroll = el("div", "s-recent-scroll");
+  scroll.tabIndex = 0;
+  scroll.append(table);
+  body.replaceChildren(top, scroll);
 }
 
 function sActRow(r, who) {
