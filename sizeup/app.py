@@ -1060,6 +1060,7 @@ class App:
             prealert={"ring": (cfg.prealert_ring_topic, cfg.prealert_ring_source),
                       "status": (cfg.prealert_status_topic, cfg.prealert_status_source)}, log=log)
         self.cad.pushes = self.pushes
+        self.cad.tests.again = self._page_test_said        # a person's correction of a test page (testnotice.py)
         self.cad.alarms.notifier = self.pushes.notifier(notify.ALERTS)
         from sizeup.cad.feedping import FeedPing          # an ntfy pre-alert (type and address only) for a new county-feed incident
         self.cad.sources.on_new_feed = FeedPing(self.pushes.notifier(notify.ALERTS), cfg.cloud_public_url, log=log).ping
@@ -2740,17 +2741,23 @@ class App:
         """A page read again, where a test is in it (testnotice.py reread). True: dealt with."""
         with self._lock:
             page = next((p for p in self.pages if p.id == page_id), None)
-        return page is not None and self.cad.tests.reread(
-            self.store, page, d, lambda: self._page_incident(page, page.message_departments, d))
+        return page is not None and self.cad.tests.reread(      # words: the card from the reading that is no test
+            self.store, page, d, lambda words: self._page_incident(page, page.message_departments,
+                                                                   self._dispatch(words) if words else d))
+
+    def _page_test_said(self, page_id: str, words: str) -> None:
+        """A person's correction of a page noted as a test (testnotice.py said)."""
+        self._page_test_reread(page_id, self._dispatch(words))
 
     def _page_incident(self, page: Page, depts: list[str], d, tones_half: Page | None = None):
         """The page into the monitor's incidents and, through it, the CAD's queue: only when its tones
         name one of ours (IncidentStore.on_page). Returns the incident, or None. A page that is only a test goes no
         further than its notice (sizeup/cad/testnotice.py, #1682)."""
+        noted = self.cad.tests.has(page.id)
         if self.store.is_ours(depts) and not any(page.id in i.pages and i.status == "active" for i in self.store.incidents) \
                 and self.cad.tests.take(page, depts, d, lambda: self.store._geocode(d, depts)):
             return None
-        inc = self.store.on_page(page.id, depts, d, at=page.start)
+        inc = self.store.on_page(page.id, depts, d, at=page.start, alone=noted)
         if inc:
             # (never its type, its address or its words in a log: an EMS type is a medical detail)
             log(f"INCIDENT {inc.id} · {inc.category or 'call'} · "
@@ -3457,7 +3464,7 @@ class App:
         if page is not None:
             page.alt_text, page.alt_model = text, model  # type: ignore[attr-defined]
             self._save_page(page)
-            if page.raw and self.cad.tests.has(cid):      # the other engine names something: a card (testnotice.py)
+            if self.cad.tests.has(cid):      # the other engine hears something else: a card (testnotice.py)
                 self._page_test_reread(cid, self._dispatch(page.raw))
         self.store.set_alt(cid, alt)
         try:

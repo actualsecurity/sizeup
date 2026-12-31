@@ -285,6 +285,7 @@ class SttCorrections:
             Editor._audit(db, now, admin, SECTION, tid, self._audit_view(dict(old), context) if old else None,
                           self._audit_view({"corrected": corrected, "domain": domain, "tags": tags, "reference": ref,
                                             "based_on": based}, context))
+        self.cad.tests.said(tid, corrected)                  # a test page's words put right: a card (testnotice.py)
         return {"ok": True, **self.get(tid)}
 
     def delete(self, tid: str, admin: str, context: bool = False) -> dict:

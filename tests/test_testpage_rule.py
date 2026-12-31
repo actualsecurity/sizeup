@@ -1,7 +1,7 @@
 """Is a page only a test (sizeup/cad/testpage.py, #1682). Invented words in the shapes heard on the air."""
 import pytest
 
-from sizeup.cad.testpage import better, is_test
+from sizeup.cad.testpage import is_test
 from sizeup.dispatch import parse
 
 TESTS = [
@@ -66,14 +66,6 @@ def test_a_location_of_test_words_and_numbers_is_no_address():
     assert not is_test("Port Chester test only", address="671 port street")
     assert not is_test("Port Chester test only", address="671 sample")
     assert not is_test("Port Chester on a test, its Sample")         # "its" is filler only before a time
-
-
-@pytest.mark.parametrize("text, card", [
-    ("unused.", False), ("on a tess, tess only", False), ("Port Chester, 412 Sample Road", True),
-    ("commercial alarm", True), ("man trapped", True), ("Engine 60", True), ("at the Sample School", True)])
-def test_what_read_later_makes_a_noted_test_a_card(text, card):
-    d = parse(text)
-    assert better(text, type_=d.incident_type, address=d.location, cross=d.cross_street, units=d.units) is card
 
 
 @pytest.mark.parametrize("named", [{"type_": "Structure fire"}, {"address": "12 Sample Street"},

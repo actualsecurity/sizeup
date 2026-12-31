@@ -6,11 +6,16 @@ a real page. Speech-to-text loses the lead-in ("Port Chester" heard as other wor
 over, only when the test is said twice or as "test only"."""
 from __future__ import annotations
 
+import json
 import re
+from functools import lru_cache
+from pathlib import Path
 
 from sizeup import dispatch
+from sizeup.cad import alarms, pagenest, worse
 
-MAX_LEFTOVER = 3
+MAX_LEFTOVER = 2
+_LISTS = Path(__file__).resolve().parent.parent.parent / "data" / "cad_lists.json"
 
 _SAYS_ONLY = re.compile(r"\b(?:test only|only test)\b")
 _ON_A_TEST = re.compile(r"\bon (?:a|the) test\b")
@@ -23,17 +28,17 @@ _NUMBER = frozenset("zero oh o one two three four five six seven eight nine ten 
                     "sixth 6th".split())
 # what a test page is made of
 _PLAIN = frozenset("test only on a an the this is it to and of for control ctrl time out hours hrs".split())
-_TROUBLE = frozenset((
-    "fire smoke flames alarm alarms help mayday emergency unconscious unresponsive breathing choking fell fallen injured "
-    "injury hurt trapped bleeding pain chest arrest cpr accident crash mva collision overturned gas odor leak leaking "
-    "monoxide flood flooding wires explosion shot shooting stabbing stabbed assault seizure stroke overdose sick patient "
-    "victim ambulance disregard").split())
-# never passed over: trouble, a change of mind, where something is, and what this rule is not about (aircraft, drills)
-_NEVER = _TROUBLE | frozenset((
-    "urgent breathe not no never down fall stuck heart carbon co water wire fired person male female child baby ems "
-    "medical medic respond responding needed need request requesting assist aid send now active real actual cancel "
-    "canceled cancelled upgrade at in near behind beside by between cross across front rear "
-    "corner over under off exit mile bridge route highway parkway "
+# never passed over: trouble, a change of mind, where something is, and what this rule is not about (aircraft, drills);
+# beside these, every word the CAD has for a call (_forbidden) and every emergency its page rules know (_emergency)
+_NEVER = frozenset((
+    "fire smoke flames alarm alarms help mayday emergency urgent unconscious unresponsive breathing breathe choking "
+    "not no never down fell fall fallen injured injury hurt trapped stranded stuck bleeding pain chest heart arrest cpr "
+    "accident crash mva collision overturned collapse collapsed drowning electrocution electrocuted anaphylaxis "
+    "allergic lockout gas odor leak leaking carbon monoxide co water flood flooding wire wires explosion shot shooting "
+    "fired stabbing stabbed assault seizure stroke overdose sick patient victim person people male female child baby "
+    "ems ambulance medical medic respond responding needed need request requesting assist aid send now active real "
+    "actual disregard cancel canceled cancelled upgrade at in near behind beside by between cross across front rear "
+    "corner over under off exit mile bridge route highway parkway river pond lake creek harbor "
     "drill exercise aircraft airplane plane jet helicopter airport runway alert").split())
 
 
@@ -41,12 +46,29 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", str(text or "").lower().replace("'", ""))
 
 
+def _emergency(said: str) -> bool:
+    """An emergency as the CAD's page rules read one (pagenest, worse)."""
+    return any(rx.search(said) for rx in (*(rx for _, rx, _ in pagenest.EMERGENCY), worse._FIRE, worse._ARREST,
+                                          worse._GAS, worse._EXPLOSION))
+
+
 def _number(w: str) -> bool:
     return w.isdigit() or w in _NUMBER
 
 
+@lru_cache(maxsize=1)
+def _listed_words() -> frozenset:
+    """The words of the lists' call types and subtypes."""
+    try:
+        d = json.loads(_LISTS.read_text())
+    except (OSError, ValueError):
+        return frozenset()
+    return frozenset(w for k in ("event_types", "event_subtypes") for x in d.get(k) or () for w in _words(x.get("name")))
+
+
 def _forbidden() -> set[str]:
     out = set(_NEVER) | dispatch._type_words() | dispatch.PLACE_WORDS | dispatch.NOT_A_PLACE | dispatch.STREET_WORDS
+    out |= _listed_words() | {w for x in [*dispatch.MPDS.values(), *alarms.KEYWORDS] for w in _words(x)}
     out |= {w for u in dispatch.UNIT_WORDS for w in u.split()} | {"engines", "car", "chief", "squad", "truck"}
     out |= {w for k in dispatch.SUFFIX[3:-1].split("|") for w in k.split()}
     out |= {w for t in dispatch._other_towns() for w in t.split()}
@@ -65,17 +87,8 @@ def names_something(*, type_: str = "", address: str = "", place: str = "", cros
             or bool(list(units or ())) or not _names_nothing(address))
 
 
-def better(text: str, *, type_: str = "", address: str = "", cross: str = "", units=()) -> bool:
-    """Words read later, on a page already taken for a test: a card then? A call type, a rig, a street or a named place,
-    or a word of trouble. Another garble of the test is not."""
-    where = set(_words(address))
-    streets = dispatch.STREET_WORDS | dispatch.PLACE_WORDS | {w for k in dispatch.SUFFIX[3:-1].split("|") for w in k.split()}
-    return (names_something(type_=type_, cross=cross, units=units) or bool(where & streets) or bool(dispatch.addresses(text))
-            or bool(set(_words(text)) & _TROUBLE))
-
-
-def is_test(text: str, *, type_: str = "", address: str = "", place: str = "", cross: str = "", units=()) -> bool:
-    """text: the page's words. type_: the call type heard ("" or "Unknown": none). address: the location as heard.
+def is_test(text: str, *, type_: str = "", address: str = "", place: str = "", cross: str = "", units=(), who=()) -> bool:
+    """text: the page's words. who: the departments its tones name (their names are no leftover words). type_: the call type heard ("" or "Unknown": none). address: the location as heard.
     place: what the map made of it. cross: cross streets. units: rigs named or asked for."""
     said = " ".join(_words(text))
     only = bool(_SAYS_ONLY.search(said)) or said.split().count("test") >= 2
@@ -83,7 +96,14 @@ def is_test(text: str, *, type_: str = "", address: str = "", place: str = "", c
         return False
     if names_something(type_=type_, address=address, place=place, cross=cross, units=units):
         return False
-    rest = _WHO.sub(" | ", _ITS_TIME.sub("", said)).split()
+    bare = _WHO.sub(" | ", _ITS_TIME.sub("", said))
+    for name in who:
+        short = " ".join(w for w in _words(name) if w not in ("fire", "fd", "department", "dept"))
+        if short:
+            bare = re.sub(rf"\b{short}(?: (?:fire|department|dept|fd|village))*\b", " | ", bare)
+    if _emergency(bare):
+        return False
+    rest = bare.split()
     bad = _forbidden()
     left = 0
     for before, w in zip([""] + rest, rest):
