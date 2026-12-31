@@ -156,6 +156,17 @@ APP_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_units_gone AFTER DELETE ON assi
 LEFT_SCHEMA = "CREATE TABLE IF NOT EXISTS app_left (assignment_id INTEGER PRIMARY KEY)"
 LEFT_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS app_left_gone AFTER DELETE ON assignments BEGIN "
                 "DELETE FROM app_left WHERE assignment_id = old.id; END")
+
+# On scene taken from a rig's further exchange (talking.py). marked 1: shown unconfirmed
+# ... and Responding from a rig's talk (talking.py): once per assignment. marked 1: shown unconfirmed
+TALKING_SCHEMA = ("CREATE TABLE IF NOT EXISTS auto_talking (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER NOT "
+                  "NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT NULL DEFAULT "
+                  "'', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
+ONSCENE_SCHEMA = ("CREATE TABLE IF NOT EXISTS auto_onscene (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER NOT "
+                  "NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT NULL DEFAULT "
+                  "'', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
+ONSCENE_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS auto_onscene_gone AFTER DELETE ON assignments BEGIN "
+                   "DELETE FROM auto_onscene WHERE assignment_id = old.id; END")
 # (the operator of the app's own writes ends with one of these: the answer's, and "Not in the rig" undoing a step)
 APP_OPS = ("\u00b7 app answer", "\u00b7 app")
 
@@ -170,6 +181,12 @@ def app_only(a: str = "a") -> str:
     a hub without this code, after a rollback, may have moved the unit since.)"""
     return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS (SELECT 1 FROM app_units WHERE "
             f"assignment_id = {a}.id AND confirmed_at IS NULL))")
+
+
+def scene_unsure(a: str = "a") -> str:
+    """SQL: the assignments row `a` is On scene on the radio's sound alone (talking.py): asked about, not kept, and no
+    first-on-scene time."""
+    return f"(EXISTS (SELECT 1 FROM auto_onscene WHERE assignment_id = {a}.id AND marked = 1))"
 
 
 def assumed(a: str = "a") -> str:
@@ -690,6 +707,9 @@ class Store:
         self.db.execute(FIRMED_SCHEMA)
         self.db.execute(FIRMED_TRIGGER)
         self.db.execute(FULL_INDEX)
+        self.db.execute(TALKING_SCHEMA)
+        self.db.execute(ONSCENE_SCHEMA)
+        self.db.execute(ONSCENE_TRIGGER)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
                 self.db.execute(stmt)
@@ -1794,9 +1814,18 @@ class Store:
                 nid, _ = oos_mod.record(self, db, u, by, cause, iid, wanted, self.clock())
             raise OosLocked(u["name"], L.status_phrase(u["status"]), nid)
 
+    def _unhear(self, db, aid: int, role: str) -> None:
+        """A person moves a rig back from a status taken on the radio's sound alone (talking.py): its time goes with
+        it, so the real one is stamped later, and so does the mark."""
+        for table, col, back in (("auto_onscene", "onscene_at", ("dispatched", "enroute")),
+                                 ("auto_talking", "enroute_at", ("dispatched",))):
+            if role in back and db.execute(f"UPDATE {table} SET marked = 0 WHERE assignment_id = ? AND marked = 1",
+                                           (aid,)).rowcount:
+                db.execute(f"UPDATE assignments SET {col} = NULL WHERE id = ?", (aid,))
+
     @_oos_gated(lambda a: ([a["uid"]], a["call"], a["status"]))
     def set_unit_status(self, uid: int, status: str, operator: str = "", note: str = "", why: str = "",
-                        call: int | None = None, by: str = AUTO) -> dict:
+                        call: int | None = None, by: str = AUTO, then=None) -> dict:
         """The status dropdown. A free or out-of-service status clears the unit off its event;
         dispatched, en route and on scene stamp the assignment's times. why: where the status came from, after the
         chronology line ("Status from radio (heard ...)": a suggestion accepted, sizeup/cad/statushints.py).
@@ -1822,6 +1851,8 @@ class Store:
             if a is not None:
                 if role not in ("free", "oos") and by != APP:      # a status on the call: it is really on it
                     self._firm(db, a["id"], now)
+                if by == PERSON:
+                    self._unhear(db, a["id"], role)
                 if role in ON_TIMES and by != APP:       # (the app's own word stamps no time)
                     db.execute(f"UPDATE assignments SET {ON_TIMES[role]} = COALESCE({ON_TIMES[role]}, ?) "
                                "WHERE id = ?", (now, a["id"]))
@@ -1838,6 +1869,8 @@ class Store:
             self._event(db, iid, "status", f"{text}. {why}" if why else text, operator, uid, now)
             self._history(db, uid, u["status"], status, iid, operator, now, note if role == "oos" else "")
             freed = self._release_placeholders(db, iid, uid, status, operator, now)
+            if then is not None:                         # what goes with it, or neither (talking.py)
+                then(db)
         if a is not None and (role in ("free", "oos") or freed):
             self._unassigned(a["incident_id"])
         out = self.unit(uid)
@@ -1866,8 +1899,10 @@ class Store:
             if inc[0]["status"] not in ("pending", "active"):
                 raise CadError("that call isn't open")
             self.assign(incident_id, [uid], operator, by=by)
-            if status == L.status_for("dispatched"):
+            if status == L.status_for("dispatched") and not (by == PERSON and u["incident_id"] == incident_id
+                                                             and u["status"] != status):
                 return self.unit(uid)                       # assign() already set and logged it
+                # (a person's, on a rig already on the call: assign() left its status, so it is set below)
         else:
             with self.tx() as db:
                 a = db.execute("SELECT a.id, a.incident_id FROM assignments a WHERE a.unit_id = ? AND a.cleared_at IS NULL",

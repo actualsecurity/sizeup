@@ -2525,6 +2525,21 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
     (`POST /api/cad/incident/<id>/auto-undo`); undoing a close puts back the units it released.
+  - **Responding from talking** (#1614, `sizeup/cad/talking.py`, its own switch in Settings > Dispatch, on): a
+    Dispatched rig of ours whose own radio talks with 60 Control after the page (60 Control answers within 20 s, or
+    called it) goes Responding at that time, also when its words weren't understood or there are none; shown
+    "unconfirmed" until its words, the county, a person or its location agree. Not set when the exchange
+    or a line before it says something else (the rig's words, or anybody telling it or all units to hold, stay, cancel
+    or go back), or 60 Control holds or cancels in it. Once set, only a corrected text of those, the radio turning out
+    to be another rig's, or the rig itself saying it isn't going takes it back.
+    More than 10 minutes after the rig was on the call, or when the call it means isn't clear, it is asked ("E61
+    responding?"). The place said picks between calls. A rig put on a call later gets its earlier exchanges since the
+    page on the call's radio log, and the same rule over them. Undo holds; a person's change wins.
+  - **On scene from talking** (#1614, same module, its own switch, on): a Responding rig whose own radio talks with
+    60 Control again, once half the drive to the call has passed (the maps' road estimate, or a live fix at the call),
+    goes On scene at that time, "unconfirmed". Its own words saying "location" with no other unit named need no
+    answer; too early for the drive, they are asked ("E61 on scene?"). A live fix alone sets nothing. A release of
+    all other units asks about an unconfirmed one, and the export counts no unconfirmed on-scene time.
 - **A person wins:** a unit a person touches on an incident (marked before the change), and an incident a person reopens,
   are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`), but for a release newer than what
   the person did with the unit (above).

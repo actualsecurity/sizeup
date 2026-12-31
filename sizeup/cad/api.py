@@ -227,6 +227,8 @@ POST /api/cad/incident/<id>/auto-undo     {step, operator?}  an automatic step (
                                           auto.steps) taken back: the unit (or the close) is then a person's
 POST /api/cad/incident/<id>/ma-return     {step, release, operator?}  "Mutual aid returned: release R40?" (auto.release_pending)
                                           taken (those units back in service) or dismissed, once
+POST /api/cad/incident/<id>/radio-responding {step, responding, operator?}  "E61 talked with 60 Control: responding?"
+                                          (auto.responding_asks, sizeup/cad/talking.py) answered, once
 POST /api/cad/incident/<id>/keep          {traffic_id, undo?, operator?}  an automatic radio-log link (mention / fireground,
                                           #311) confirmed: its audio and row are kept like any on the event
 POST /api/cad/incident/<id>/channel       {talkgroup, remove?, operator?}  the county talkgroup the event is worked on
@@ -551,7 +553,7 @@ from sizeup.intel.notes import Forbidden as NoteForbidden
 
 JSON = "application/json"
 MAX_BODY = 65536
-INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?")
+INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|radio-responding|merge|separate))?")
 INCIDENT_CHANNEL = re.compile(r"/api/cad/incident/(\d{1,9})/channel")          # its operating channel (opchannel.py)
 SUGGEST = re.compile(r"/api/cad/incident/(\d{1,9})/units")
 HERE = re.compile(r"/api/cad/incident/(\d{1,9})/here")                          # History here (#403)
@@ -631,7 +633,7 @@ ADMIN_READS = {
 # route inventory fails on a POST path with no entry).
 WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
-                r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
+                r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|radio-responding|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
     (STILL_OFF, "dispatch"),                                                # "Still offline?" (notices.py)
@@ -795,6 +797,8 @@ def _on_incident(m, b, o, c):
     if act == "ma-return":
         return (f"Released mutual aid units on {ev}: {', '.join(o.get('released') or [])}" if o.get("released")
                 else f"Dismissed the mutual aid release on {ev}"), n
+    if act == "radio-responding":
+        return f"{'Set' if b.get('responding') else 'Dismissed'} {o.get('unit', '')} {o.get('what') or 'responding'} on {ev}", n
     if act == "auto-undo":
         return f"Undid an automatic step on {ev}", n
     if act == "return":
@@ -2058,6 +2062,7 @@ class CadApi:
                   "recommend": c.recommend, "preview": c.preview, "dispatch": c.dispatch, "upgrade": c.upgrade,
                   "attach": c.attach, "link": c.link_traffic, "unlink": c.unlink_traffic, "keep": c.keep_traffic,
                   "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "ma-return": c.ma_return,
+                  "radio-responding": c.radio_responding,
                   "merge": c.merge,
                   "separate": lambda i, b: c.sources.separate_page(i, str(b.get("operator") or "")[:320])}[action]
             return fn(iid, body)
