@@ -313,11 +313,12 @@ class Cad:
         n = self.store.sync_units()
         if n:
             log(f"CAD: added {n} units from {Path(self.lists.path).name}")
+        self.store.quarters_status = lambda: self.eta.quarters_status    # where a released placeholder goes (AQ)
+        self.store.back_s = lambda: self.eta.back_min * 60.0             # ... and a rig of ours, by itself (offcall.py)
         released = self.store.release_stale()        # units left on a closed call's status (#232): back to free
         if released:
             log(f"CAD: released {len(released)} unit(s) left on a closed call's status: "
                 + ", ".join(f"{r['unit']} {r['from']} -> {r['to']} ({r['number'] or 'no number'})" for r in released))
-        self.store.quarters_status = lambda: self.eta.quarters_status    # where a released placeholder goes (AQ)
         freed = self.store.release_placeholders()    # a department's placeholder its unit already signed on for: back
         if freed:                                    # in quarters (the rule from now on, for calls open from before)
             log(f"CAD: released {len(freed)} department placeholder(s) a unit of theirs signed on for")
@@ -365,6 +366,7 @@ class Cad:
         # Incident sources, ranked (#297, sizeup/cad/sources.py): external CAD feeds first, the paging decoder the backup;
         # which may make an incident, whose fields win, the possible-incoming notices. The app starts its ticker.
         self.sources = Sources(self, clock=clock, log=log)
+        self.store.feed_aliases = self.sources.feed_unit_aliases
         # Dispatch modes (#311, sizeup/cad/automode.py): 60 Control dispatching moves a feed's incident through the call
         # by itself (accept, units, statuses, close), PCFD dispatching leaves it queued. The per-incident radio log in
         # both (sizeup/cad/radiolog.py): transmissions naming its units, address or place, or on its fireground channel.
@@ -1543,6 +1545,13 @@ class Cad:
             done = self.store.settle_unstaffed(now, hold=self.auto.holds_active)
         for iid in done:
             self.log(f"CAD: {self.store.incident(iid)['number'] or iid}: no units on it: pending")
+        return done
+
+    def to_quarters(self) -> list[str]:
+        """Rigs of ours back from a call set At quarters (Store.to_quarters; Sources' ticker), each logged."""
+        done = self.store.to_quarters(self.rigs._trips_ended())
+        if done:
+            self.log(f"CAD: back in quarters: {', '.join(done)}")
         return done
 
     def expire_until(self, now: float | None = None) -> list[dict]:

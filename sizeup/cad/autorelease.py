@@ -154,10 +154,9 @@ class AutoRelease:
     def _free(self, iid: int, u: dict, a: dict, at: float, source: str, op: str, why: str, short: str, ref: str) -> int | None:
         """One of ours back in service off this call: a step with its undo. None: out of service since."""
         L = self.store.lists
-        code = L.free_for(u["name"], u["board"])
         try:
-            self.store.set_unit_status(u["id"], code, op, why=why, by=source,
-                                       cause=oos_cause(source, why, "free", incident_id=iid))
+            code = self.store.set_unit_status(u["id"], L.free_for(u["name"], u["board"]), op, why=why, by=source, release=True,
+                                              cause=oos_cause(source, why, "free", incident_id=iid))["status"]
         except OosLocked:
             return None
         with self.store.tx() as db:

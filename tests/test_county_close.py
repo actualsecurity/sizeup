@@ -64,7 +64,7 @@ def test_every_unit_on_it_is_released_and_one_undo_puts_all_back(rig):
     county_close(rig)
     assert status(rig, iid) == "closed" and rig.cad.store.incident(iid)["disposition"] == "COMPLETE"
     assert on_call(rig, iid) == [] and not asks(rig, iid) and rig.cad.full(iid)["auto"]["close_pending"] is None
-    assert all(rig.status(n) == "AV" for n in before)
+    assert {n: rig.status(n) for n in before} == {"E60": "AQ", "E61": "AV", "E62": "AQ", "E64": "AV", "R40": "AQ"}   # (#1655)
     line = next(t for t in (e["text"] for e in rig.cad.full(iid)["events"]) if t.startswith("Closed: "))
     assert "in service" in line and all(n in line for n in before)
     # the county's end time, no made-up on scene or return
@@ -367,7 +367,7 @@ def test_a_notice_with_its_until_ahead_stays_up_and_the_until_closes_it(rig):
     rig.put_on(iid, "E62")                                  # sent: the Until still closes it afterwards
     county_close(rig, 60)
     assert status(rig, iid) in ("pending", "active") and on_call(rig, iid) == [] and not asks(rig, iid)
-    assert rig.status("E62") == "AV" and len(held_lines(rig, iid)) == 1 and "kept open until " in held_lines(rig, iid)[0]
+    assert rig.status("E62") == "AQ" and len(held_lines(rig, iid)) == 1     # never went (#1655) and "kept open until " in held_lines(rig, iid)[0]
     rig.at(90)
     rig.change_(comments=((T0 + 80, "still out"),))
     rig.put_on(iid, "E64")                                  # put on since: the same close never takes it off
@@ -748,7 +748,8 @@ def test_open_again_leaves_a_unit_that_did_something_else_since(rig, did):
         rig.person("R40", "OS")
         rig.person("R40", "AV")
     county_opens(rig, 1000)
-    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60"] and rig.status("R40") == "AV"
+    assert status(rig, iid) == "active" and on_call(rig, iid) == ["E60"]
+    assert rig.status("R40") == ("AQ" if did == "another-call" else "AV")      # never went (#1655); a person's stays
 
 
 @pytest.mark.parametrize("after,back", [(29 * 60, ["E60", "R40"]), (31 * 60, [])])

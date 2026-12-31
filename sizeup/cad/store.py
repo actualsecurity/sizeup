@@ -59,6 +59,7 @@ from sizeup.addrunit import shown as shown_address
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import oos as oos_mod
 from sizeup.cad import prefs as prefs_mod
+from sizeup.cad import offcall
 from sizeup.cad import radios as radios_mod
 from sizeup.cad import reminders as reminders_mod
 from sizeup.cad import worse as worse_mod
@@ -650,6 +651,10 @@ class Store:
         self.on_assigned = None            # fn(incident id, [unit names]): units just put on it (assign); never raises here
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
+        self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
+        self.feed_aliases = lambda: {}      # the CAD feeds' {code: our unit} (service.py, offcall.alone)
+        self._back = None                 # (what to_quarters last looked at, when to look again)
+        self._old_hand: dict = {}         # unit_history id -> a person's? (offcall.is_hand, rows from before unit_hand)
         self._migrate()
 
     def _migrate(self) -> None:
@@ -695,6 +700,8 @@ class Store:
             self.db.execute(ddl)
         for stmt in PUSH_INDEXES:
             self.db.execute(stmt)
+        self.db.execute(offcall.SCHEMA)                  # free statuses a person set (#1655)
+        self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (offcall.SINCE_KEY, str(self.clock())))
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
         self.db.execute(FULL_SCHEMA)                      # full department rigs not yet heard from (fulldept.py)
@@ -1238,9 +1245,102 @@ class Store:
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (iid, uid, self.clock() if at is None else at, kind, text, operator, units, places, label))
 
-    def _history(self, db, uid: int, old: str, new: str, iid, operator: str, at: float, note: str = "") -> None:
-        db.execute("INSERT INTO unit_history (at, unit_id, old_status, new_status, incident_id, operator, note) "
+    def _history(self, db, uid: int, old: str, new: str, iid, operator: str, at: float, note: str = "",
+                 hand: bool = False) -> None:
+        cur = db.execute("INSERT INTO unit_history (at, unit_id, old_status, new_status, incident_id, operator, note) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (at, uid, old, new, iid, operator, note))
+        if hand:
+            db.execute("INSERT INTO unit_hand (history_id) VALUES (?)", (cur.lastrowid,))
+
+    # -- leaving a call, back in quarters (offcall.py, #1655) --------------------------------------
+
+    def _quarters_for(self, u) -> str:
+        """The At quarters status of a rig of ours (u: a units row), '' for any other unit or with none set."""
+        L, q = self.lists, self.quarters_status()
+        return q if q and offcall.ours(L, u) and q in L.unit_statuses_for(u["name"], u["board"]) and L.role(q) == "free" else ""
+
+    @staticmethod
+    def _rows(db):
+        return lambda sql, args=(): db.execute(sql, args).fetchall()
+
+    def _leaving(self, db, uid: int, iid, now: float) -> tuple[str, bool]:
+        """(the free status a unit gets off call iid, is it a person's)."""
+        L = self.lists
+        u = dict(db.execute("SELECT * FROM units WHERE id = ?", (uid,)).fetchone())
+        free, q = L.free_for(u["name"], u["board"]), self._quarters_for(u)
+        rows = self._rows(db)
+        if not q or iid is None or offcall.went(rows, L, uid, iid, self.feed_aliases()) or offcall.out_from(
+                rows, L, uid, iid, APP_OPS, self.feed_aliases()):
+            return free, False
+        hand, out = "", False
+        h = offcall.before(self._rows(db), L, uid, iid)
+        if h is not None:
+            if offcall.is_hand(self._rows(db), h, APP_OPS, self._old_hand):
+                hand = h["new_status"]
+            else:
+                out = (h["new_status"] == free and h["incident_id"] not in (None, iid)
+                       and now - h["at"] < (self.back_s() or offcall.AWAY_S) and offcall.went(rows, L, uid, h["incident_id"], self.feed_aliases()))
+        return offcall.left_to(False, free, q, hand, out)
+
+    def _hand_back(self, db, uid: int, iid: int, status: str) -> bool:
+        """Is status, restored as it was before this call, one a person had set?"""
+        h = offcall.before(self._rows(db), self.lists, uid, iid)
+        return h is not None and h["new_status"] == status and offcall.is_hand(self._rows(db), h, APP_OPS, self._old_hand)
+
+    def _know_hand(self, iid: int) -> None:
+        """Before a close's transaction: the slow answers _leaving will want (older rows), on the look() connection."""
+        for a in self.look("SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,)):
+            h = offcall.before(self.look, self.lists, a["unit_id"], iid)
+            if h is not None:
+                offcall.is_hand(self.look, h, APP_OPS, self._old_hand)
+
+    def status_by_hand(self, uid: int) -> bool:
+        """Is the unit's latest status one a person set (not a release, not automation)?"""
+        h = self.one("SELECT * FROM unit_history WHERE unit_id = ? ORDER BY id DESC LIMIT 1", (uid,))
+        return h is not None and offcall.is_hand(self.q, h, APP_OPS, self._old_hand)
+
+    def to_quarters(self, trips: dict | None = None) -> list[str]:
+        """Rigs of ours Available long enough after automation released them, or whose device is at the firehouse
+        (trips: unit id -> the clear it came home from, rigs.py), set At quarters. From stored rows alone; the leader
+        only. -> their names."""
+        if not self.may_write() or not self.quarters_status():
+            return []
+        now, back_s, trips = self.clock(), self.back_s(), trips or {}
+        key = (self.state_rev, self.quarters_status(), back_s, tuple(sorted(trips.items())))
+        if self._back is not None and self._back[0] == key and now < self._back[1]:
+            return []
+        out, later, todo = [], float("inf"), []
+        # (look(): the background's read, no page waits on it; one query: each Available unit off every call, its latest
+        # history row and clear)
+        for u in self.look(
+                "SELECT u.*, h.id AS hid, h.at AS set_at, h.operator AS set_by, (SELECT MAX(cleared_at) FROM assignments a "
+                f"WHERE a.unit_id = u.id AND NOT {assumed('a')}) AS clear FROM units u JOIN unit_history h ON h.id = "
+                "(SELECT MAX(id) FROM unit_history WHERE unit_id = u.id) WHERE u.board = 'main' AND u.status = ? AND "
+                "h.new_status = u.status AND u.status_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.unit_id = u.id AND "
+                "a.cleared_at IS NULL) ORDER BY u.sort, u.id", (self.lists.status_for("free"),)):
+            q = self._quarters_for(u)
+            if not q:
+                continue
+            hand = offcall.is_hand(self.look, {"id": u["hid"], "unit_id": u["id"], "at": u["set_at"], "operator": u["set_by"]},
+                                    APP_OPS, self._old_hand)
+            said = offcall.heard(self.look, u["id"], u["status_at"])     # heard out since: from then, not home
+            since = u["status_at"] if said is None else said
+            cleared = trips.get(u["id"])
+            arrived = said is None and cleared is not None and cleared == u["clear"]
+            if offcall.due(since, now, back_s, arrived, hand, hand and u["set_at"] != u["clear"]):
+                todo.append((u, q))
+            elif not hand and back_s > 0:
+                later = min(later, since + back_s)
+        if todo:
+            with self.tx() as db:
+                for u, q in todo:
+                    if db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ? AND status = ? AND status_at = ?",
+                                  (q, now, u["id"], u["status"], u["status_at"])).rowcount:
+                        self._history(db, u["id"], u["status"], q, None, offcall.OP, now)
+                        out.append(u["name"])
+        # (the key from before the look: a release committed since, by any thread, is looked at next time)
+        self._back = (key, later)
+        return out
 
     # -- units ------------------------------------------------------------------------------------
 
@@ -1637,7 +1737,8 @@ class Store:
             db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, aid))
             self._event(db, r["iid"], "status", f"{r['name']} off this call, {L.status_phrase(was, r['name'], r['board'])}. "
                         f"{why}", operator, r["uid"], now)
-            self._history(db, r["uid"], r["status"], was, r["iid"], operator, now)
+            self._history(db, r["uid"], r["status"], was, r["iid"], operator, now,
+                          hand=self._hand_back(db, r["uid"], r["iid"], was))
         self._unassigned(r["iid"])
         return True
 
@@ -1705,7 +1806,7 @@ class Store:
             if L.role(r["status"]) != "oos":
                 db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?",    # as it was, and since when
                            (back, r["prev_at"] or now, uid))
-                self._history(db, uid, r["status"], back, iid, operator, now, why)
+                self._history(db, uid, r["status"], back, iid, operator, now, why, hand=self._hand_back(db, uid, iid, back))
         self._unassigned(iid)
         return True
 
@@ -1825,11 +1926,12 @@ class Store:
 
     @_oos_gated(lambda a: ([a["uid"]], a["call"], a["status"]))
     def set_unit_status(self, uid: int, status: str, operator: str = "", note: str = "", why: str = "",
-                        call: int | None = None, by: str = AUTO, then=None) -> dict:
+                        call: int | None = None, by: str = AUTO, release: bool = False, then=None) -> dict:
         """The status dropdown. A free or out-of-service status clears the unit off its event;
         dispatched, en route and on scene stamp the assignment's times. why: where the status came from, after the
         chronology line ("Status from radio (heard ...)": a suggestion accepted, sizeup/cad/statushints.py).
-        by: PERSON, or the automation writing (refused on an out-of-service unit: _oos_gated, sizeup/cad/oos.py)."""
+        by: PERSON, or the automation writing (refused on an out-of-service unit: _oos_gated, sizeup/cad/oos.py).
+        release: taken off its call, not said to be Available: status gives way to the one it leaves with (_leaving)."""
         L = self.lists
         if status not in L.status_ids:
             raise CadError(f"unknown status {status!r}; one of {', '.join(L.status_ids)}")
@@ -1846,6 +1948,10 @@ class Store:
         now = self.clock()
         with self.tx() as db:
             a = db.execute("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (uid,)).fetchone()
+            hand = by == PERSON and role == "free" and not release
+            if release and a is not None:
+                status, hand = self._leaving(db, uid, a["incident_id"], now)
+                role = L.role(status)
             db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = ? WHERE id = ?",
                        (status, now, note if role == "oos" else "", uid))
             if a is not None:
@@ -1867,7 +1973,7 @@ class Store:
             if iid is not None and status == L.command_status:      # one line: "Command: E63 (from 2392)"
                 text, relieved = self._take_command(db, iid, uid, u["name"], operator, now)
             self._event(db, iid, "status", f"{text}. {why}" if why else text, operator, uid, now)
-            self._history(db, uid, u["status"], status, iid, operator, now, note if role == "oos" else "")
+            self._history(db, uid, u["status"], status, iid, operator, now, note if role == "oos" else "", hand=hand)
             freed = self._release_placeholders(db, iid, uid, status, operator, now)
             if then is not None:                         # what goes with it, or neither (talking.py)
                 then(db)
@@ -2348,10 +2454,10 @@ class Store:
             if L.placeholder(r["name"]):                 # back in quarters once on no other call
                 self._placeholder_off(db, r, iid, operator, now)
                 continue
-            free = L.free_for(r["name"], r["board"])
-            if L.role(r["status"]) != "oos" and r["status"] != free:
-                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (free, now, r["id"]))
-                self._history(db, r["id"], r["status"], free, iid, operator, now)
+            to, hand = self._leaving(db, r["id"], iid, now)
+            if L.role(r["status"]) != "oos" and r["status"] != to:
+                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (to, now, r["id"]))
+                self._history(db, r["id"], r["status"], to, iid, operator, now, hand=hand)
         return [a["name"] for a in on] + [u["name"] for u in left]
 
     def release_stale(self) -> list[dict]:
@@ -2385,7 +2491,8 @@ class Store:
         for r in dangling + stale:
             free = L.free_for(r["name"], r["board"])
             if L.call_bound(r["status"]) and r["status"] != free:
-                todo.setdefault(r["unit_id"], dict(r, to=free))
+                to, hand = self._leaving(self.db, r["unit_id"], r["iid"], self.clock())
+                todo.setdefault(r["unit_id"], dict(r, to=to, hand=hand))
         if not dangling and not todo:
             return []
         now = self.clock()
@@ -2399,7 +2506,7 @@ class Store:
                        else "released: its call is no longer there")
                 db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = '' WHERE id = ? AND status = ?",
                            (r["to"], now, r["unit_id"], r["status"]))
-                self._history(db, r["unit_id"], r["status"], r["to"], r["iid"], "", now, why)
+                self._history(db, r["unit_id"], r["status"], r["to"], r["iid"], "", now, why, hand=r["hand"])
                 self._event(db, None, "status", f"{r['name']} {L.status_phrase(r['to'], r['name'], r['board'])} ({why})",
                             "", r["unit_id"], now)
                 out.append({"unit": r["name"], "from": r["status"], "to": r["to"], "number": r["number"] or ""})
@@ -2416,6 +2523,7 @@ class Store:
         if disposition not in self.lists.disposition_codes:
             raise CadError(f"disposition: {disposition!r} is not one of the dispositions")
         now = self.clock()
+        self._know_hand(iid)
         with self.tx() as db:
             self.close_in(db, iid, disposition, operator, now)
         return self.incident(iid)

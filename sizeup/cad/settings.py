@@ -141,7 +141,7 @@ from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
-from sizeup.cad import commonplaces, dispatcher, driverlists, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
+from sizeup.cad import commonplaces, dispatcher, driverlists, eta, feedtypes, mapview, profiles, radiofolders, radioviews, offcall, reminders, rigs, runcards, tonelist
 from sizeup.cad import lists as lists_mod
 from sizeup.cad.kept import Kept
 from sizeup.cad import notif as notif_mod
@@ -757,6 +757,7 @@ class Editor:
             self.cad.s.voice = d.get("voice", self.config_voice[0])
             self.cad.s.speed = float(d.get("speed", self.config_voice[1]))
         self.cad.eta = eta.Params().with_overrides(d)
+        rigs.RETURN_MAX_S = (self.cad.eta.back_min * 60.0) or offcall.AWAY_S   # "on the way back" (off: an hour)
         self.cad.weather_speak = bool(d.get("weather_speak", False))     # sizeup/weather.py (#132): off by default
         self.cad.full_dept_rigs = bool(d.get("full_department", True))    # sizeup/cad/fulldept.py: on by default
         self.cad.test_pages_quiet = bool(d.get("test_pages", True))       # sizeup/cad/testnotice.py: on by default

@@ -76,6 +76,7 @@ from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.store import AUTO, TZ, CadError, assumed
 
 EXPIRE_S = 300
+UNPLACED_KEEP_S = 86400                  # a status heard on no call (offcall.py): dropped after a day
 SAID_MAX = 120
 REPAIRED_MAX = 8192          # Phrases.repair results kept (a rebuild repairs every radio row of every open event again;
                              # an LRU walked in the same order each rebuild: more rows than this and every one misses)
@@ -99,12 +100,14 @@ CREATE TABLE IF NOT EXISTS status_hints (
   prev_status TEXT NOT NULL DEFAULT '', -- the unit's status when suggested
   created_at REAL NOT NULL,
   expires_at REAL NOT NULL,
-  outcome TEXT NOT NULL DEFAULT 'pending',   -- pending | accepted | dismissed | expired | stale | superseded | withdrawn
+  outcome TEXT NOT NULL DEFAULT 'pending',   -- pending | accepted | dismissed | expired | stale | superseded | withdrawn | unplaced
   decided_at REAL,
   operator TEXT NOT NULL DEFAULT '',
   UNIQUE (traffic_id, unit)
 );
 CREATE INDEX IF NOT EXISTS status_hints_pending ON status_hints(outcome) WHERE outcome = 'pending';
+CREATE INDEX IF NOT EXISTS status_hints_unit ON status_hints(unit_id, heard_at);
+CREATE INDEX IF NOT EXISTS status_hints_unplaced ON status_hints(heard_at) WHERE outcome = 'unplaced';
 """
 
 CSV_COLUMNS = ["Heard", "Unit", "Suggested", "Was", "Phrase", "Said", "Transcript", "Who", "Channel", "Incident #",
@@ -787,6 +790,9 @@ class StatusHints:
             for code, r in old.items():           # a re-run that no longer says it: withdrawn
                 if r["outcome"] == "pending" and code not in want:
                     self._end(r["id"], "withdrawn")
+                elif r["outcome"] == "unplaced" and code not in want:
+                    with self.store.tx() as db:
+                        db.execute("UPDATE status_hints SET outcome = 'withdrawn' WHERE id = ?", (r["id"],))
             for code, (f, who) in want.items():
                 h = self._make(t, code, f, who, old.get(code), now)
                 if h:
@@ -875,7 +881,7 @@ class StatusHints:
         status = self.status_for(f.intent)
         if not status or self._lists().placeholder(code):   # a department placeholder is never heard as a unit
             return None
-        if old is not None:
+        if old is not None and old["outcome"] != "unplaced":
             if old["outcome"] != "pending" or (old["status"] == status):
                 return None                        # dismissed / accepted / ended stays so; the same: nothing new
             self._end(old["id"], "withdrawn")      # a re-run that says something else: the new one replaces it
@@ -915,6 +921,14 @@ class StatusHints:
             active = Comms.active_calls(self.store, t["start"])
             iid = active[0]["id"] if len(active) == 1 else None
         if iid is None and f.intent in NEEDS_CALL:
+            if f.intent != "command":              # never shown; kept: it says the rig is out (offcall.py)
+                with self.store.tx() as db:
+                    db.execute("DELETE FROM status_hints WHERE outcome = 'unplaced' AND heard_at < ?", (now - UNPLACED_KEEP_S,))
+                    db.execute("INSERT OR REPLACE INTO status_hints (traffic_id, unit, unit_id, status, intent, phrase, said, "
+                               "text, who, channel, talkgroup, heard_at, prev_status, created_at, expires_at, outcome) VALUES "
+                               "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unplaced')",
+                               (t["id"], code, u["id"], status, f.intent, f.phrase, f.said, t["text"], who, t["channel"],
+                                t["talkgroup"], t["start"], cur, now, t["start"] + self.cfg.expire_s))
             return None
         if self.store.one("SELECT 1 FROM status_hints WHERE unit = ? AND status = ? AND outcome = 'pending' "
                           "AND expires_at > ? AND created_at >= ?", (code, status, now, since)):
@@ -1020,7 +1034,7 @@ class StatusHints:
     def csv(self) -> bytes:
         """Every suggestion kept and how it ended (the precision log)."""
         rows = self.store.q("SELECT h.*, i.number FROM status_hints h LEFT JOIN incidents i ON i.id = h.incident_id "
-                            "ORDER BY h.heard_at, h.id")
+                            "WHERE h.outcome != 'unplaced' ORDER BY h.heard_at, h.id")
         buf = io.StringIO()
         w = csv.writer(buf, lineterminator="\r\n")
         w.writerow(CSV_COLUMNS)

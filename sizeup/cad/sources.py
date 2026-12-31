@@ -5888,12 +5888,25 @@ class Sources:
             self._expire()
             self._settle()
             self._full_rigs()
+            self._quarters()
 
     def _full_rigs(self) -> None:
         """Full department rigs (sizeup/cad/fulldept.py): no page yet, a restart, a unit gone out of service."""
         auto = getattr(self.cad, "auto", None)
         if auto is not None and self.cad.may_write():
             auto.sweep()
+
+    def _quarters(self) -> None:
+        """Rigs of ours back from a call set At quarters (Cad.to_quarters, from the stored rows)."""
+        fn = getattr(self.cad, "to_quarters", None)
+        if fn is None:
+            return
+        try:
+            fn()
+        except FencedWrite:                              # not the leader (any more)
+            pass
+        except Exception as e:  # noqa: BLE001 - the ticker never dies
+            self.log(f"back in quarters: {type(e).__name__}")
 
     def _settle(self) -> None:
         """Active events with no unit left on them back to pending (Cad.settle_unstaffed, from the stored assignments)."""

@@ -641,7 +641,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
     def _said_since(self, t: dict) -> set[str]:
         """The units that said they are responding or on location after it."""
         out = {r["unit"] for r in self.store.q("SELECT unit FROM status_hints WHERE intent IN ('enroute', 'onscene') AND "
-                                               "heard_at > ? AND outcome != 'dismissed'", (t["start"],))}
+                                               "heard_at > ? AND outcome NOT IN ('dismissed', 'unplaced')", (t["start"],))}
         hints = self.cad.hints
         for r in self.store.q("SELECT * FROM radio_traffic WHERE start > ? AND start <= ? AND voice = 0 AND text != ''",
                               (t["start"], t["start"] + SINCE_S)):
@@ -869,7 +869,7 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             self.auto.mark_units(iid, names, operator)
             for u, _ in units:
                 self.store.set_unit_status(u["id"], L.free_for(u["name"], u["board"]), operator,
-                                           why="All other units back", by=PERSON)
+                                           why="All other units back", by=PERSON, release=True)
         self._close_questions(iid, operator)
         with self.store.tx() as db:
             if release:                                  # the same words' question on another call

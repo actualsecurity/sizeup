@@ -142,6 +142,7 @@ from sizeup.cad.sources import FEED_SOURCE, PAGING, county_ended, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, app_left, app_only, assumed
+from sizeup.cad import offcall
 from sizeup.cad import worse as worse_mod
 from sizeup.cad.talking import Talking
 
@@ -1303,9 +1304,10 @@ class AutoDispatch:
         if person():
             return                                       # re-checked just before the write (L4)
         try:
-            self.store.set_unit_status(u["id"], code, op, why=f"{WHY.get(source, 'County')} {_hm(t)}", by=source,
-                                       cause=oos_cause(source, f"{op.removesuffix(' · auto')}: {L.status_phrase(code)} {_hm(t)}",
-                                                       intent, incident_id=iid))
+            code = self.store.set_unit_status(u["id"], code, op, why=f"{WHY.get(source, 'County')} {_hm(t)}", by=source,
+                                              release=intent == "free", cause=oos_cause(
+                                                  source, f"{op.removesuffix(' · auto')}: {L.status_phrase(code)} {_hm(t)}",
+                                                  intent, incident_id=iid))["status"]
         except OosLocked:
             return None                                  # out of service: a notice instead (sizeup/cad/oos.py)
         if fresh:
@@ -1653,6 +1655,9 @@ class AutoDispatch:
             return
         on = u["incident_id"]
         was_assumed = bool(u.get("assumed"))
+        if on is None and h["intent"] == "quarters":
+            self._in_quarters(h, u)
+            return
         if on is not None and was_assumed and h["intent"] in ("enroute", "onscene", "staging"):
             # assumed there (fulldept.py): with another call just opened it may be going to that one. Not tied to the
             # first: placed as a unit on no call is (below), else left a suggestion
@@ -1718,6 +1723,16 @@ class AutoDispatch:
                    h["heard_at"], unit=u, prev=u["status"], status=h["status"], col=col if fresh else "", ref=h["traffic_id"],
                    event_kind="status")
 
+    def _in_quarters(self, h: dict, u: dict) -> None:
+        """"In quarters", said by or of a rig of ours that is Available on no call: taken (#1655)."""
+        free = self.store.lists.free_for(u["name"], u["board"])
+        if h["who"] not in ("talker", "named") or u["status"] != free or not offcall.ours(self.store.lists, u):
+            return
+        try:
+            self.cad.hints.accept(h["id"], "Radio · auto", by="radio")
+        except CadError:
+            return
+
     # -- one click: undo -------------------------------------------------------------------------------------------
 
     def heard_responding(self, cards: set[int], name: str, uid: int) -> bool:
@@ -1736,7 +1751,7 @@ class AutoDispatch:
             a = self._on_here(card, uid)
             if a is not None and self.store.one(
                     "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = ? AND who IN "
-                    "('talker', 'named') AND outcome != 'dismissed' AND heard_at >= ? AND "
+                    "('talker', 'named') AND outcome NOT IN ('dismissed', 'unplaced') AND heard_at >= ? AND "
                     "(incident_id IS NULL OR incident_id = ?)", (uid, intent, a["assigned_at"], card)):
                 return True
             for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),
@@ -1833,7 +1848,8 @@ class AutoDispatch:
                     with self.store.tx() as db:              # cleared, not deleted: its record stays (L2)
                         db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
                         db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (back, now, u["id"]))
-                        self.store._history(db, u["id"], u["status"], back, iid, operator, now, "automatic dispatch undone")
+                        self.store._history(db, u["id"], u["status"], back, iid, operator, now, "automatic dispatch undone",
+                                            hand=self.store._hand_back(db, u["id"], iid, back))
                         self.store._event(db, iid, "status", f"{u['name']} off this call (automatic dispatch undone)",
                                           operator, u["id"], now)
                 elif L.placeholder(u["name"]):           # a placeholder taken off by the feed: back on, Dispatched
@@ -1893,8 +1909,8 @@ class AutoDispatch:
         def stays(u) -> bool:
             return not person and (late or u["id"] in skip
                                    or (self._marked_at(iid, f"unit:{u['name']}") or 0) > s["made_at"]
-                                   or self.store.one("SELECT 1 AS x FROM unit_history WHERE unit_id = ? AND at > ?",
-                                                     (u["id"], s["made_at"])) is not None)
+                                   or self.store.one("SELECT 1 AS x FROM unit_history WHERE unit_id = ? AND at > ? "
+                                                     "AND operator != ?", (u["id"], s["made_at"], offcall.OP)) is not None)
 
         def kept(db, aid: int) -> None:
             if person:
