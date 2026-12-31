@@ -438,7 +438,7 @@ class Manning:
                     if b["status"] == "not_coming":      # it never takes the place of an answer to another call
                         continue
                     if b["status"] == "responding":
-                        end = max(row["acted_at"], b.get("eta_at") or 0) + R.RESPONDING_S
+                        end = max(row["acted_at"], b.get("eta_at") or 0, b.get("carried_at") or 0) + R.RESPONDING_S
                         if now >= end:
                             continue
                         ends.append(end)

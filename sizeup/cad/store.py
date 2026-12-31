@@ -668,6 +668,7 @@ class Store:
         self.commit_listeners: list = []
         self.migrated: list[str] = []      # what a migration did, for the log
         self.on_assigned = None            # fn(incident id, [unit names]): units just put on it (assign); never raises here
+        self.keeps_moves = False           # `rig_follow`: moved rigs are written down for their answers (note_move)
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
         self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
@@ -2844,7 +2845,11 @@ class Store:
 
     def note_move(self, db, uid: int, was: int, to: int, at: float) -> None:
         """A rig moved from one call to another, by a person or a page's split: the answers naming it are to follow
-        (follow.py, #1689), in the move's own write. An earlier move of it leads on to where it is now."""
+        (follow.py, #1689), in the move's own write. An earlier move of it leads on to where it is now. None without
+        `rig_follow`, or off a call that was over already."""
+        if not self.keeps_moves or db.execute("SELECT COUNT(*) FROM incidents WHERE id IN (?, ?) AND status NOT IN "
+                                              "('closed', 'dismissed')", (was, to)).fetchone()[0] < 2:
+            return
         db.execute("DELETE FROM rig_moves WHERE unit = ? AND was IN (?, ?)", (uid, was, to))
         db.execute("UPDATE rig_moves SET into_id = ? WHERE unit = ? AND into_id = ?", (to, uid, was))
         db.execute("INSERT INTO rig_moves (unit, was, into_id, at) VALUES (?, ?, ?, ?)", (uid, was, to, at))

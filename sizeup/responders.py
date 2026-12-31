@@ -783,9 +783,14 @@ class Responders:
             applied = True
         elif cur is not None and cur["body"].get("by_hub"):       # by hand always replaces what the hub wrote
             applied = not (last is not None and last > seq and not restarted)
+        value = make(cur)
+        # (the replaced one was the only row saying when they first named this rig: they keep their turn, #1689)
+        if carried and applied and cur["body"].get("rig_at") and value.get("rig") \
+                and value["rig"].get("id") == (cur["body"].get("rig") or {}).get("id"):
+            value = {**value, "rig_at": cur["body"]["rig_at"]}
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
+                   (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(value)))
         return "applied" if applied else "superseded"
 
     def _last_seq(self, person: str, device: str) -> int | None:
@@ -871,10 +876,11 @@ class Responders:
         if row is None:
             return None
         b = row["body"]
-        if b["status"] == "responding" and at >= max(row["acted_at"], b["eta_at"] or 0) + RESPONDING_S:
+        said = max(row["acted_at"], b.get("carried_at") or 0)     # ("arrived" made "responding" by a move, #1689)
+        if b["status"] == "responding" and at >= max(said, b["eta_at"] or 0) + RESPONDING_S:
             return None
         return {"person": person, "status": b["status"], "to": b["to"], "eta_at": b["eta_at"],
-                "updated_at": row["acted_at"],
+                "updated_at": said,
                 **({"place": self._place(b["place"])} if b.get("place") else {}),
                 **({"rig": b["rig"]} if b.get("rig") else {}),
                 **({"by_hub": True} if self.scene and b.get("by_hub") else {}),
@@ -1103,20 +1109,22 @@ class Responders:
         return [r[0] for r in self._rows(f"SELECT DISTINCT person FROM responder_changes WHERE applied = 1 AND thing IN "
                                          f"({','.join('?' * len(things))}) ORDER BY person", things)]
 
-    def hub_move(self, person: str, was: int, iid: int, rig: str, at: float, out: bool, ridden: bool = False) -> bool:
+    def hub_move(self, person: str, was: int, iid: int, rig: str, at: float, out: bool, ridden: bool = False,
+                 gone: bool = True) -> bool:
         """A rig left call `was` for call `iid` at `at`: the person's answer naming it goes too (#1689), in one write,
         so it is never on neither call or on both. It stays their own: tapped when they tapped, by their phone; of a phone
         in the rig (ridden) it is the hub's word, as following always made it (#1401). One they
         gave `iid` themselves wins. "Arrived" at the station becomes responding to the scene when the rig is out (out);
-        "arrived" at the scene, "Not in the rig" for it and anything tapped since the rig left stay. Running it again
-        changes nothing. -> the answer left `was`."""
+        "arrived" at the scene and "Not in the rig" for it stay. One tapped on `was` after the rig left goes too while the
+        rig is not on `was` again (gone) and they gave `iid` none themselves; else it stays. `was` may be over by now.
+        Running it again changes nothing. -> the answer left `was`."""
         self._leader()
         if self.calls.state(was) is None or self.calls.state(iid) is None:
             return False
         self._link(was)
         self._link(iid)
         old, new = self._call(was), self._call(iid)
-        if not (old.call.open and new.call.open) or f"call:{iid}" in old.since:
+        if not new.call.open or f"call:{iid}" in old.since:
             return False
         cards = [int(t[5:]) for t in old.since]
         marks = ",".join("?" * len(cards))
@@ -1131,17 +1139,19 @@ class Responders:
 
         with self._tx() as db:
             cur = self._current(db, person, old.since, None, old.cuts, old.stood)
-            if cur is None or cur["acted_at"] > at or cur["body"].get("auto"):
+            if cur is None or cur["body"].get("auto"):
                 return False
             there = self._current(db, person, new.since, None, new.cuts, new.stood)
             body = cur["body"]
             status = body["status"]
             brought = there is not None and bool(there["body"].get("moved"))
-            # (their later word about the same trip, tapped before the rig left and only now sent)
-            later = brought and names(there) and cur["acted_at"] > there["acted_at"]
+            by_hand = there is not None and not any(there["body"].get(k) for k in ("moved", "by_hub", "auto"))
+            if cur["acted_at"] > at and (not gone or by_hand or not names(cur)):
+                return False                              # (their own word about `was`, given since)
+            # (a newer word than the one carried there: about this rig, or taking back the one that was)
+            later = brought and cur["acted_at"] > there["acted_at"] and (names(cur) or names(there))
             if not (names(cur) or later) or status == "arrived" and body.get("to") != "station":
                 return False
-            by_hand = there is not None and not any(there["body"].get(k) for k in ("moved", "by_hub", "auto"))
             if not by_hand and (not brought or later):
                 for thing in new.since:                   # (the hub's own word there, and one carried there before)
                     db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ? AND "
@@ -1150,7 +1160,7 @@ class Responders:
                 if status != "not_coming":
                     goes.update(eta_at=None, rig_at=first or cur["acted_at"])
                     if status == "arrived" and out:
-                        goes.update(status="responding", to="scene")
+                        goes.update(status="responding", to="scene", carried_at=now)   # (lasts from here)
                         goes.pop("place", None)
                 if cur["device"] != HUB:
                     goes["by_device"] = cur["device"]

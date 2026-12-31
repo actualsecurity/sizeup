@@ -2067,7 +2067,10 @@ the console, or a page's split does, the answers naming it go too, driver and cr
   "Arrived" at the scene, "Not in the rig" for it and an answer without a rig stay.
 - It stays their own answer: the same `updated_at` and no new `by_hub`; the first driver is still the driver.
 - An answer they gave on the new call by hand wins, however late it arrives. One they give on the old call after the
-  move stays there.
+  move, naming the rig, goes too for two hours while the rig is not back on that call; it stays where they also answered
+  the new call by hand.
+- The old call closing right after the move loses nothing. "Arrived" made "responding" lasts from then, and its
+  `updated_at` is that moment.
 - They are never on neither call or on both, also after a failure or a hub handover. Nothing pushes or sounds for it.
   The app sees it as any change to the answers.
 - A rig moved by an app answer or by the county's reports takes only the phones in it, as above.

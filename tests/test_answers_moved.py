@@ -194,10 +194,30 @@ def test_a_late_not_coming_follows_the_answer_it_takes_back(hub):
     assert got(hub, a) is None and got(hub, b)["status"] == "not_coming"
 
 
-def test_what_is_tapped_after_the_move_is_the_persons_own(hub):
+def test_a_tap_on_the_old_call_after_the_rig_left_goes_along(hub):
     a = call(hub.cad, "E60")
     b = other(hub)
     move(hub, b)
+    say(hub, a)
+    hub.f.follow_rigs()
+    assert got(hub, a) is None and got(hub, b)["rig"]["name"] == "E60"
+
+
+def test_a_tap_on_the_old_call_stays_beside_an_answer_by_hand_on_the_new_one(hub):
+    a = call(hub.cad, "E60")
+    b = other(hub)
+    move(hub, b)
+    say(hub, b, status="not_coming")
+    say(hub, a)
+    hub.f.follow_rigs()
+    assert got(hub, a)["rig"]["name"] == "E60" and got(hub, b)["status"] == "not_coming"
+
+
+def test_a_tap_on_the_old_call_stays_once_the_rig_is_back_on_it(hub):
+    a = call(hub.cad, "E60")
+    b = other(hub)
+    move(hub, b)
+    move(hub, a, by="county")
     say(hub, a)
     hub.f.follow_rigs()
     assert got(hub, a) and got(hub, b) is None
@@ -308,3 +328,100 @@ def test_a_phone_in_the_rig_follows_as_the_hubs_word_and_keeps_its_turn(hub):
     move(hub, b)
     assert got(hub, a) is None and got(hub, b)["by_hub"] and "crew" not in got(hub, b)
     assert got(hub, b, hub.ben)["crew"] and "by_hub" not in got(hub, b, hub.ben)
+
+
+@pytest.mark.parametrize("next_tap", ["eta", "arrived"])
+def test_the_first_driver_stays_the_driver_at_his_next_tap(hub, next_tap):
+    a = call(hub.cad, "E60")
+    say(hub, a, hub.ben)
+    say(hub, a)
+    b = other(hub)
+    move(hub, b)
+    if next_tap == "eta":
+        say(hub, b, hub.ben, eta_s=300)
+    else:
+        arrive(hub, b, who=hub.ben)
+    assert got(hub, b)["crew"] and "crew" not in got(hub, b, hub.ben)
+
+
+def test_a_newer_answer_replaces_the_one_an_earlier_rig_brought(hub):
+    a = call(hub.cad, "E60", "E61")
+    b = other(hub)
+    say(hub, a)
+    move(hub, b)
+    say(hub, a, unit="E61")
+    move(hub, b, unit="E61")
+    assert got(hub, a) is None and got(hub, b)["rig"]["name"] == "E61"
+
+
+@pytest.mark.parametrize("over", ["closed", "dismissed"])
+def test_the_old_call_over_before_the_next_look_loses_nothing(hub, over):
+    a = call(hub.cad, "E60")
+    say(hub, a)
+    b = other(hub)
+    move(hub, b, look=False)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = ?, closed_at = ? WHERE id = ?", (over, hub.clock.t, a["id"]))
+    hub.f.follow_rigs()
+    assert got(hub, b)["rig"]["name"] == "E60"
+
+
+@pytest.mark.parametrize("how", ["dispatch", "attach", "status"])
+def test_a_persons_move_on_the_console_takes_them_at_once(hub, how):
+    a = call(hub.cad, "E60")
+    say(hub, a)
+    b = other(hub)
+    hub.clock.t += 5
+    unit = uid(hub.cad, "E60")
+    if how == "dispatch":
+        hub.cad.dispatch(b["id"], {"unit_ids": [unit], "operator": "x"})
+    elif how == "attach":
+        hub.cad.attach(b["id"], {"unit_ids": [unit], "operator": "x", "status": "RS"})
+    else:
+        hub.cad.unit_status(unit, {"status": "RS", "incident_id": b["id"], "operator": "x"})
+    assert got(hub, a) is None and got(hub, b)["rig"]["name"] == "E60"
+
+
+def test_one_persons_failure_holds_up_nobody_else(hub, monkeypatch):
+    a = call(hub.cad, "E60")
+    say(hub, a)
+    say(hub, a, hub.ben)
+    b = other(hub)
+    real = hub.r.hub_move
+
+    def broken(person, *args):
+        if person == min(hub.ava, hub.ben):
+            raise OSError("disk")
+        return real(person, *args)
+
+    with monkeypatch.context() as m:
+        m.setattr(hub.r, "hub_move", broken)
+        move(hub, b)
+    assert [bool(got(hub, b, w)) for w in sorted((hub.ava, hub.ben))] == [False, True]
+    hub.clock.t += 1
+    hub.f.follow_rigs()
+    assert got(hub, b) and got(hub, b, hub.ben)
+
+
+def test_arrived_long_ago_is_still_responding_once_moved(hub):
+    a = call(hub.cad, "E60")
+    say(hub, a)
+    arrive(hub, a)
+    hub.clock.t += 3 * 3600
+    b = other(hub)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": b["id"], "operator": "x"})
+    now = got(hub, b)
+    assert now is not None and (now["status"], now["to"]) == ("responding", "scene")
+    assert now["updated_at"] > hub.clock.t - 60
+
+
+def test_without_rig_follow_no_move_is_written_down(hub):
+    a = call(hub.cad, "E60")
+    say(hub, a)
+    b = other(hub)
+    hub.f.following = False
+    move(hub, b)
+    assert not hub.cad.store.q("SELECT * FROM rig_moves")
+    hub.f.following = True
+    hub.f.follow_rigs()
+    assert got(hub, b) is None

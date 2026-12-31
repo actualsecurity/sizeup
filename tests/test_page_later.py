@@ -625,6 +625,17 @@ def test_on_the_way_to_the_station_at_a_split_the_place_is_still_asked_for_and_a
     assert answered(hub, b, hub.cy)["crew"] and answered(hub, a, hub.cy) is None
 
 
+def test_the_new_calls_alert_comes_before_the_answers_move(tmp_path):
+    hub = All(tmp_path)
+    hub.cad.responders = hub.service
+    a, split = split_by_hand(hub)
+    told, on_page = [], hub.cad.auto.on_page
+    hub.cad.auto.on_page = lambda *x, **k: (told.append("alert"), on_page(*x, **k))[1]
+    hub.service.rigs_moved = lambda *x: told.append("answers")
+    split()
+    assert told == ["alert", "answers"]
+
+
 def test_an_answer_that_named_the_old_call_before_the_page_keeps_the_rig_there(tmp_path):
     hub = All(tmp_path)
     hub.cad.responders = hub.service

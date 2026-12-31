@@ -106,6 +106,14 @@ def _into_rig(mark: dict, why: str, now: float) -> None:
 class Follow:
     Refused = rig.FixRefused
 
+    @property
+    def following(self) -> bool:
+        return self._following
+
+    @following.setter
+    def following(self, on: bool) -> None:
+        self._following = self.cad.store.keeps_moves = on      # (off: no move is written down to follow, #1689)
+
     def __init__(self, responders, cad):
         self.responders, self.cad, self.rigs = responders, cad, cad.rigs
         self.cars = None                               # chiefcars.ChiefCars, with `chief_cars`
@@ -1511,6 +1519,15 @@ class Follow:
             if only is None and self.cad.may_write():       # (what was followed is noted in the CAD)
                 self._along_tied()
 
+    def moved_now(self) -> None:
+        """A person just moved a rig: the answers follow at once. Another look under way does it instead; never waited
+        for, as the caller may hold what it wants."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self.follow_rigs()
+            finally:
+                self._lock.release()
+
     def _moved_answers(self) -> None:
         """Rigs a person, or a page's split, moved to another call (rig_moves): the answers naming them go too, whether
         or not a phone is in the rig (#1689). Looked at again while an answer tapped before the move may still arrive;
@@ -1525,18 +1542,26 @@ class Follow:
         failed = False
         for m in self.cad.store.q("SELECT * FROM rig_moves ORDER BY at, unit"):
             unit, was, to = m["unit"], m["was"], m["into_id"]
-            try:
-                if now - m["at"] > MOVES_KEPT_S or not (self._open(was) and self._open(to)):
+            try:                        # (the call left may be over by now: it was open when the rig moved)
+                if now - m["at"] > MOVES_KEPT_S or not self._open(to):
                     with self.cad.store.tx() as db:
                         db.execute("DELETE FROM rig_moves WHERE unit = ? AND was = ? AND at = ?", (unit, was, m["at"]))
                     continue
-                for person in self.responders.answering(was):
-                    self._carry(person, unit, was, to, m["at"])
+                people = self.responders.answering(was)
             except FencedWrite:
                 raise
             except Exception as e:  # noqa: BLE001 - owed: the next look tries again, and the other moves go on
                 failed = True
                 self._warn(e)
+                continue
+            for person in people:
+                try:
+                    self._carry(person, unit, was, to, m["at"])
+                except FencedWrite:
+                    raise
+                except Exception as e:  # noqa: BLE001 - owed, and nobody else's is held up
+                    failed = True
+                    self._warn(e)
         self._moved_seen = None if failed else key
 
     def _open(self, card: int) -> bool:
@@ -1558,7 +1583,9 @@ class Follow:
                 "SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND onscene_at IS NOT NULL",
                 (unit, was)) is not None:
             return
-        if not self.responders.hub_move(person, was, to, str(unit), at, out, ridden):
+        gone = not any(self.cad.store.one("SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND "
+                                          "cleared_at IS NULL", (unit, card)) for card in ours)
+        if not self.responders.hub_move(person, was, to, str(unit), at, out, ridden, gone):
             return
         for device, mark in marks:
             new = {**mark, "pick": to, "call": to}
