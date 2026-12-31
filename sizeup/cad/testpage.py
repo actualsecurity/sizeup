@@ -55,6 +55,12 @@ def _names_nothing(where: str) -> bool:
     return all(w in _PLAIN or _number(w) for w in _words(_WHO.sub(" ", " ".join(_words(where)))))
 
 
+def names_something(*, type_: str = "", address: str = "", place: str = "", cross: str = "", units=()) -> bool:
+    """A call type, somewhere to go or a rig."""
+    return (str(type_ or "") not in ("", "Unknown") or bool(str(place or "").strip() or str(cross or "").strip())
+            or bool(list(units or ())) or not _names_nothing(address))
+
+
 def is_test(text: str, *, type_: str = "", address: str = "", place: str = "", cross: str = "", units=()) -> bool:
     """text: the page's words. type_: the call type heard ("" or "Unknown": none). address: the location as heard.
     place: what the map made of it. cross: cross streets. units: rigs named or asked for."""
@@ -62,9 +68,7 @@ def is_test(text: str, *, type_: str = "", address: str = "", place: str = "", c
     only = bool(_SAYS_ONLY.search(said)) or said.split().count("test") >= 2
     if not only and not _ON_A_TEST.search(said):
         return False
-    if str(type_ or "") not in ("", "Unknown") or str(place or "").strip() or str(cross or "").strip() or list(units or ()):
-        return False
-    if not _names_nothing(address):
+    if names_something(type_=type_, address=address, place=place, cross=cross, units=units):
         return False
     rest = _WHO.sub(" | ", said).split()
     bad = _forbidden()

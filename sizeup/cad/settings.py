@@ -759,6 +759,7 @@ class Editor:
         self.cad.eta = eta.Params().with_overrides(d)
         self.cad.weather_speak = bool(d.get("weather_speak", False))     # sizeup/weather.py (#132): off by default
         self.cad.full_dept_rigs = bool(d.get("full_department", True))    # sizeup/cad/fulldept.py: on by default
+        self.cad.test_pages_quiet = bool(d.get("test_pages", True))       # sizeup/cad/testnotice.py: on by default
         a = ov.get(ATC_SECTION) or {}
         self.cad.atc_identify = bool(a.get("identify", True))           # sizeup/atc_talkers.py (#252): on by default
         self.cad.atc_map = bool(a.get("map", True))
@@ -1947,6 +1948,7 @@ class Editor:
                 "weather_speak": {"value": bool(d.get("weather_speak", False)), "default": False, "edited": "weather_speak" in d},
                 "full_department": {"value": bool(d.get("full_department", True)), "default": True,
                                     "edited": "full_department" in d},
+                "test_pages": {"value": bool(d.get("test_pages", True)), "default": True, "edited": "test_pages" in d},
                 "department": self.cad.s.department,
                 "eta": self._eta_page(L, d)}
 
@@ -3113,12 +3115,12 @@ class Editor:
                 return self._commit([("dispatch", key, v if v else REMOVE)], op, [("dispatch", key, cur, v)])
             if action == "reset":
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, False)])
-        elif key == "full_department":                # full department rigs put on by themselves (fulldept.py)
+        elif key in ("full_department", "test_pages"):   # both on by default (fulldept.py, testnotice.py)
             cur = bool((ov.get("dispatch") or {}).get(key, True))
             if action == "set":
                 v = body.get("value")
                 if not isinstance(v, bool):
-                    raise CadError("full_department: true or false")
+                    raise CadError(f"{key}: true or false")
                 return self._commit([("dispatch", key, REMOVE if v else v)], op, [("dispatch", key, cur, v)])
             if action == "reset":
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, True)])
@@ -3132,7 +3134,8 @@ class Editor:
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, dflt)])
         else:
             raise CadError(f"key: a template ({', '.join(k for k, _ in WORDING)}), tones, tones/<town>, "
-                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department or {', '.join(eta.KEYS)}")
+                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department, test_pages or "
+                           f"{', '.join(eta.KEYS)}")
         raise CadError("action: set, reset, reset_section, preview or voice_preview")
 
     def _voice_ids(self) -> list[str]:
@@ -5102,11 +5105,13 @@ class Editor:
             self._tones(d["tones"])
         if "channels" in d:
             self._channels(d["channels"])
-        if set(d) - {"tones", "channels", "voice", "speed", "weather_speak", "full_department", *eta.KEYS}:
-            raise CadError("overrides.dispatch: tones, channels, voice, speed, weather_speak, full_department and "
-                           f"{', '.join(eta.KEYS)} only")
+        if set(d) - {"tones", "channels", "voice", "speed", "weather_speak", "full_department", "test_pages", *eta.KEYS}:
+            raise CadError("overrides.dispatch: tones, channels, voice, speed, weather_speak, full_department, "
+                           f"test_pages and {', '.join(eta.KEYS)} only")
         if "full_department" in d and not isinstance(d["full_department"], bool):
             raise CadError("overrides.dispatch.full_department: true or false")
+        if "test_pages" in d and not isinstance(d["test_pages"], bool):
+            raise CadError("overrides.dispatch.test_pages: true or false")
         if "weather_speak" in d and not isinstance(d["weather_speak"], bool):
             raise CadError("overrides.dispatch.weather_speak: true or false")
         for k, v in (ov.get(channels_mod.SECTION) or {}).items():

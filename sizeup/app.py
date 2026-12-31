@@ -2723,6 +2723,8 @@ class App:
         untouched card joins the feed's incident, Sources.rematch_page). Nothing alerts; never raises. picked: what
         chose this reading over the page's other one (sizeup/pagepick.py): the card takes it (from_monitor)."""
         try:
+            if self._page_test_reread(page_id, d):
+                return
             inc = self.store.reread(page_id, d, picked=picked)
             if inc is not None:
                 inc.picked = bool(picked)
@@ -2734,9 +2736,20 @@ class App:
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not match a page read again: {type(e).__name__}: {e}")
 
+    def _page_test_reread(self, page_id: str, d) -> bool:
+        """A page read again, where a test is in it (testnotice.py reread). True: dealt with."""
+        with self._lock:
+            page = next((p for p in self.pages if p.id == page_id), None)
+        return page is not None and self.cad.tests.reread(
+            self.store, page, d, lambda: self._page_incident(page, page.message_departments, d))
+
     def _page_incident(self, page: Page, depts: list[str], d, tones_half: Page | None = None):
         """The page into the monitor's incidents and, through it, the CAD's queue: only when its tones
-        name one of ours (IncidentStore.on_page). Returns the incident, or None."""
+        name one of ours (IncidentStore.on_page). Returns the incident, or None. A page that is only a test goes no
+        further than its notice (sizeup/cad/testnotice.py, #1682)."""
+        if self.store.is_ours(depts) and not any(page.id in i.pages for i in self.store.incidents) \
+                and self.cad.tests.take(page, depts, d, lambda: self.store._geocode(d, depts)):
+            return None
         inc = self.store.on_page(page.id, depts, d, at=page.start)
         if inc:
             # (never its type, its address or its words in a log: an EMS type is a medical detail)
@@ -3444,6 +3457,8 @@ class App:
         if page is not None:
             page.alt_text, page.alt_model = text, model  # type: ignore[attr-defined]
             self._save_page(page)
+            if page.raw and self.cad.tests.has(cid):      # the other engine names something: a card (testnotice.py)
+                self._page_test_reread(cid, self._dispatch(page.raw))
         self.store.set_alt(cid, alt)
         try:
             self.cad.comms.set_alt(cid, alt)

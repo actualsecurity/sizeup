@@ -4,7 +4,7 @@
 //                                   ("County feed · backing off · Paging primary"); hidden with no feed
 //   Incoming.column(list, s, deps)  "Possible incoming" at the top of the 60 Control column (the board: above its feed):
 //                                   radio pre-alerts. Never an incident. A card opens
-//                                   its page (/cad#prealert/radio/<id>)
+//                                   its page (/cad#prealert/radio/<id>). Below them, s.tests: test pages, quiet
 //   Incoming.notify(s)              the pre-alert chime per new notice (radio.js alert settings)
 //   Incoming.facts(node, inc, deps) the incident view: its feed event, jurisdiction and run numbers (inc.feed), and
 //                                   "Use <feed>'s type / location" where a person set it and the feed says otherwise
@@ -41,8 +41,9 @@ window.Incoming = (() => {
   function column(list, s, deps) {
     if (!list) return;
     const items = (s && s.incoming) || [];
-    list.hidden = !items.length;
-    const sig = JSON.stringify(items.map((x) => [x.id, x.text, x.until]));
+    const tests = (s && s.tests) || [];
+    list.hidden = !items.length && !tests.length;
+    const sig = JSON.stringify([...items, ...tests].map((x) => [x.id, x.text, x.until, x.page]));
     if (list._sig === sig) return;
     list._sig = sig;
     list.replaceChildren(...items.map((x) => {
@@ -59,7 +60,26 @@ window.Incoming = (() => {
       if (window.PreAlert) PreAlert.ticking(age, x.at);          // prealert.js ticks it
       li.append(what, age);
       return li;
-    }));
+    }), ...tests.map((x) => testNotice(x, deps)));
+  }
+
+  // a page that was only a test (sizeup/cad/testnotice.py): quiet, no sound, gone by itself after 30 minutes
+  function testNotice(x, deps) {
+    const li = el("li", "pa test-page");
+    li.dataset.key = x.id;
+    li.title = x.text;
+    const what = el("span", "pa-what");
+    what.append(el("b", "pa-t", ["Test page", x.dept, deps.time(x.at)].filter(Boolean).join(" · ")),
+      el("span", "pa-src", x.text));
+    li.append(what);
+    if (window.Icon && window.playBtn) {
+      const b = Icon.play(el("button", "play"));
+      b.type = "button";
+      b.title = "Play the page";
+      playBtn(b, `/api/audio/${encodeURIComponent(x.page)}.wav`);
+      li.append(b);
+    }
+    return li;
   }
 
   function notify(s) {
