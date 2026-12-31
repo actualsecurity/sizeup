@@ -1,0 +1,80 @@
+name: station-builds
+
+# Every commit of main as a finished, signed station system in our storage, for the stations to take (deploy/station/nixos/
+# update.py). Off without the storage's variable (sizeup-aws step 41 sets it); builds.json must name the same. Tested first,
+# all of it (station-nixos.yml): one that doesn't start, or can't be updated or left again, is never offered.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# (one after the other; of those waiting only the newest runs: the hub skips commits in a burst of merges too)
+concurrency:
+  group: station-builds
+
+jobs:
+  tests:
+    if: vars.STATION_BUILDS_BUCKET != '' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/station-nixos.yml
+
+  publish:
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: station-builds
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          fetch-depth: 0
+      # Nothing from GitHub's shared cache in here: any workflow can fill that, and what this job builds gets signed. What we
+      # compiled before comes from our own storage, and only with our signature.
+      - id: ours
+        env:
+          BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
+        run: |
+          jq -e --arg u "s3://$BUCKET?region=us-east-1" '.url == $u' deploy/station/nixos/builds.json ||
+            { echo "::error::builds.json names another place: stations would never find an update again"; exit 1; }
+          jq -er '"keys=" + .key' deploy/station/nixos/builds.json >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-trusted-public-keys = ${{ steps.ours.outputs.keys }}
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a   # v4
+        with:
+          role-to-assume: ${{ vars.STATION_BUILDS_ROLE }}
+          aws-region: us-east-1
+      - name: what we compiled before, if it is there
+        env:
+          BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
+        run: |
+          for p in $(nix eval --json ./deploy/station/nixos#packages.x86_64-linux --apply 'p: map (n: p.${n}.outPath)
+              (builtins.filter (n: !(builtins.elem n [ "stick" "stick-for-tests" ])) (builtins.attrNames p))' | jq -r '.[]'); do
+            nix copy --from "s3://$BUCKET?region=us-east-1" "$p" || echo "not there: compiled now"
+          done
+      - name: build
+        run: nix build --print-build-logs --out-link "$RUNNER_TEMP/system" ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
+      - name: sign and publish
+        env:
+          KEY: ${{ secrets.STATION_SIGNING_KEY }}
+          BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
+        run: |
+          (umask 077; printf '%s' "$KEY" > "$RUNNER_TEMP/key")
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          public=$(nix key convert-secret-to-public < "$RUNNER_TEMP/key")
+          jq -e --arg k "$public" '.key == $k' deploy/station/nixos/builds.json ||
+            { echo "::error::builds.json names another key: stations would refuse this build"; exit 1; }
+          system=$(readlink -f "$RUNNER_TEMP/system")
+          nix copy --to "s3://$BUCKET?region=us-east-1&compression=zstd&secret-key=$RUNNER_TEMP/key" "$system"
+          runs=$(nix eval --raw ./deploy/station/nixos#runs.x86_64-linux)
+          python3 .github/scripts/station-build-note.py "$system" "$runs" > "$RUNNER_TEMP/note.json"
+          cat "$RUNNER_TEMP/note.json"
+          python3 deploy/station/nixos/sign.py "$RUNNER_TEMP/key" "$RUNNER_TEMP/note.json"
+          # the note last: a station only ever sees a build that is there completely
+          aws s3 cp --only-show-errors "$RUNNER_TEMP/note.json.sig" "s3://$BUCKET/builds/$GITHUB_SHA.json.sig"
+          aws s3 cp --only-show-errors --content-type application/json "$RUNNER_TEMP/note.json" "s3://$BUCKET/builds/$GITHUB_SHA.json"

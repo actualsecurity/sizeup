@@ -112,6 +112,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 STABLE_S = 30.0            # the hub says the same build this long before the station asks for it
 REFRESH_S = 600.0          # the want is rewritten this often while the hub answers
+PASS_AGAIN_S, PASS_LEFT_S = 60.0, 2700.0       # a pass for the builds: asked for this often at most, with less than this left
+NO_PASS_S = 3600.0         # ... this often from a hub that has none to give
 WANT_MAX_AGE_S = 3600.0    # an older want (the hub out of reach): ignored
 QUIET_MAX_S = 300.0        # urgent or past the ceiling: a page / carrier / dispatch holds it this long at most
 QUIET_POLL_S = 5.0
@@ -545,6 +547,7 @@ class Watch:
         self._written: str | None = None
         self._at = 0.0
         self._read: tuple[float, dict] = (-1.0, {})
+        self._pass_asked = self._pass_until = -1e18
 
     def hub(self, build) -> None:
         """One answer from the hub: its build (None / "" = it didn't say)."""
@@ -573,6 +576,38 @@ class Watch:
                 self.log(f"auto-update: can't write {self.want}: {e}")
             self._written = None
 
+    def behind(self) -> bool:
+        """The hub runs another build, one with something in it for this station."""
+        return bool(self.hub_build and self.own and not same_build(self.hub_build, self.own)
+                    and not equivalent_to(self.state(), self.hub_build, self.own))
+
+    def pass_wanted(self) -> bool:
+        """On NixOS the builds lie in a private storage ($SIZEUP_BUILDS_PASS): time to ask the hub for a pass?"""
+        now = self.clock()
+        if self.want is None or os.environ.get("SIZEUP_BUILDS_PASS") != "1" or now - self._pass_asked < PASS_AGAIN_S \
+                or self._pass_until - now > PASS_LEFT_S or not self.behind():
+            return False
+        self._pass_asked = now
+        return True
+
+    def no_pass(self) -> None:
+        self._pass_asked = self.clock() + NO_PASS_S - PASS_AGAIN_S
+
+    def keep_pass(self, d) -> None:
+        """The hub's answer, for the updater (root) alone to read; then it looks again."""
+        try:
+            text = json.dumps({k: str(d[k]) for k in ("key", "secret", "token")} | {"until": float(d["until"])})
+            file = self.want.with_name("builds-pass")
+            tmp = file.with_name(".builds-pass.new")
+            tmp.unlink(missing_ok=True)
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(text)
+            os.replace(tmp, file)
+        except (OSError, KeyError, TypeError, ValueError) as e:
+            self.log(f"auto-update: no pass for the builds kept: {type(e).__name__}")
+            return
+        self._pass_until, self._at = float(d["until"]), 0.0           # (the want file written again: sizeup-update.path)
+
     def state(self) -> dict:
         """The updater's state.json, as the station reports it (the last few failures only)."""
         try:
@@ -599,7 +634,8 @@ class Watch:
         """The incident-source adapter this release runs, and what the updater last saw (adapter_view: no URL, no
         credentials)."""
         if self._installed is None:          # (a release never changes under a running process: read once)
-            self._installed = read_state(self.release / ADAPTER_FILE)
+            # (NixOS: it lies beside the system, deploy/station/nixos/update.py; start-station says where)
+            self._installed = read_state(os.environ.get("SIZEUP_ADAPTER_FILE") or self.release / ADAPTER_FILE)
         self.state()
         return adapter_view(self._installed or None, self._read[1].get("adapter"))
 
