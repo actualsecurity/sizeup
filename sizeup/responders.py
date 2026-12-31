@@ -1027,7 +1027,7 @@ class Responders:
                    "body) VALUES (?, ?, ?, ?, '', ?, ?, 1, ?)",
                    (person, HUB, f"call:{iid}", seq, now, now, json.dumps(body)))
 
-    def hub_answer(self, person: str, iid: int, rig: dict) -> None:
+    def hub_answer(self, person: str, iid: int, rig: dict, to: str = "scene") -> None:
         """Responding to the scene with this rig, unless they have answered this call by hand."""
         self._leader()
         self._link(iid)
@@ -1038,7 +1038,7 @@ class Responders:
             cur = self._current(db, person, scope.since, None, scope.cuts, scope.stood)
             if cur is not None and not cur["body"].get("by_hub") and not cur["body"].get("auto"):
                 return
-            self._hub_row(db, person, iid, {"status": "responding", "to": "scene", "eta_at": None, "rig": rig,
+            self._hub_row(db, person, iid, {"status": "responding", "to": to, "eta_at": None, "rig": rig,
                                             "by_hub": True})
         self._changed()
 

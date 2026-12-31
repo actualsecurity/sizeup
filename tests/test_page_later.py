@@ -3,14 +3,20 @@ moves to the county's own event for it should one show (own_event). Synthetic on
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from sizeup.cad import sources as src
 from sizeup.cad.laterpage import Join, Open, Page, own_event, page_call
 from sizeup.cad.laterpage import says as src_says
-from sizeup.cad.store import PERSON
+from sizeup.api.v1.responding import ResponderService
+from sizeup.cad.store import APP, PERSON
 from sizeup.fence import FencedWrite
 from tests.test_incident_sources import Rig
+from tests.test_follow import call as board_call
+from tests.test_rig_follow import PC, All, FollowHub
+from tests.test_rig_location import status_of, uid
 from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, worse
 from tests.test_street_only import feed_event
 
@@ -509,3 +515,124 @@ def test_an_update_alone_makes_no_emergency(tmp_path):
     rig.poll()
     rig.page("p2", later(), fresh=True)
     assert worse(rig, a)["label"].startswith("Update") and not rig.cad.store.incident(a)["emergency"]
+
+
+# -- the split and the app: a tap or the radio answers the page, the console's hand holds (review, third round) ------------
+
+
+def split_by_hand(hub, tmp_page_at=None, units=("E60",)):
+    """A page at tmp_page_at brought `units` onto call a; the county now shows its own event b: the split, without the
+    feed's part."""
+    a = hub.cad.create({"type": "STRU", "address": "209 Example Ave", "operator": "x"})["id"]
+    at = tmp_page_at or hub.clock.t
+    hub.clock.t += 5
+    hub.cad.store.assign(a, [hub.cad.store.one("SELECT id FROM units WHERE name = ?", (u,))["id"] for u in units],
+                         "Paging · auto", by="page")
+
+    def split():
+        b = hub.cad.create({"type": "STRU", "address": "211 Example Ave", "operator": "x"})["id"]
+        row = {"card_id": a, "into_id": a, "at": at, "page": json.dumps({"said": "211 Example Ave", "units": list(units)}),
+               "rigs": json.dumps([hub.cad.store.one("SELECT id FROM units WHERE name = ?", (u,))["id"] for u in units])}
+        hub.cad.auto.set_mode("60control", "test")
+        hub.cad.sources.own_events = lambda iid: [row]
+
+        def split_join(card, into, to, move=None):
+            with hub.cad.store.tx() as db:
+                move(db)
+
+        hub.cad.sources.split_join = split_join
+        hub.cad._split_joined(b)
+        return b
+
+    return a, split
+
+
+def open_row(hub, unit="E60"):
+    return hub.cad.store.one("SELECT a.* FROM assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ? AND "
+                             "a.cleared_at IS NULL", (unit,))
+
+
+@pytest.mark.parametrize("op,by", [("Ava Sample · app answer", APP), ("Ava Sample · app", APP), ("Radio · auto", "radio")])
+def test_a_status_from_the_app_or_the_radio_goes_with_the_page(tmp_path, op, by):
+    hub = All(tmp_path)
+    a, split = split_by_hand(hub)
+    status = hub.cad.store.lists.status_for("enroute")
+    hub.cad.store.set_unit_status(open_row(hub)["unit_id"], status, op, by=by)
+    was = open_row(hub)
+    hub.clock.t += 30
+    b = split()
+    now = open_row(hub)
+    assert was["incident_id"] == a and now["incident_id"] == b
+    assert (now["dispatched_at"], now["enroute_at"]) == (was["dispatched_at"], was["enroute_at"])
+    assert status_of(hub.cad, "E60") == status
+
+
+def test_a_status_by_the_consoles_hand_holds_the_rig(tmp_path):
+    hub = All(tmp_path)
+    a, split = split_by_hand(hub)
+    hub.cad.store.set_unit_status(open_row(hub)["unit_id"], hub.cad.store.lists.status_for("enroute"), "JD", by=PERSON)
+    split()
+    assert open_row(hub)["incident_id"] == a
+
+
+def responding(hub, inc, who, **more):
+    hub.seq += 1
+    hub.r.set_response(who, PC, inc, {"status": "responding", "to": "scene", "seq": hub.seq, "age_s": 0,
+                                      "rig": str(open_row(hub)["unit_id"]), **more})
+
+
+def answered(hub, inc, who):
+    return next((i for i in hub.r.responders(inc, who, PC)["items"] if i["person"]["id"] == who), None)
+
+
+def test_an_answer_with_the_rig_given_after_the_page_goes_with_it(tmp_path):
+    hub = All(tmp_path)
+    hub.cad.responders = hub.service
+    a, split = split_by_hand(hub)
+    hub.clock.t += 10
+    responding(hub, a, hub.cy)
+    b = split()
+    hub.turn()
+    assert open_row(hub)["incident_id"] == b
+    assert answered(hub, a, hub.cy) is None and answered(hub, b, hub.cy)["rig"]["name"] == "E60"
+
+
+def test_an_answer_that_named_the_old_call_before_the_page_keeps_the_rig_there(tmp_path):
+    hub = All(tmp_path)
+    hub.cad.responders = hub.service
+    a, split = split_by_hand(hub, tmp_page_at=hub.clock.t + 3600)          # the tap is the older of the two
+    hub.clock.t += 10
+    responding(hub, a, hub.cy)
+    split()
+    hub.turn()
+    assert open_row(hub)["incident_id"] == a and answered(hub, a, hub.cy)
+
+
+def test_a_phone_in_the_rig_follows_the_split(tmp_path):
+    hub = FollowHub(tmp_path)
+    hub.cad.responders = ResponderService(hub.r, hub.cad, lambda: hub.mdb.may_write(), hub.log.append)
+    hub.cad.follow = hub.f                                  # (as wire.py has it)
+    inc = board_call(hub.cad, "E60")                              # as test_rig_follow's inside(), the page before her tap
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    a, at = inc["id"], hub.clock.t + 1
+    hub.clock.t += 5
+    hub.yes()
+    hub.with_rig(inc)
+    hub.at(3000.0)
+    b = hub.cad.create({"type": "STRU", "address": "211 Example Ave", "operator": "x"})["id"]
+    row = {"card_id": a, "into_id": a, "at": at, "page": json.dumps({"said": "211 Example Ave", "units": []}),
+           "rigs": json.dumps([open_row(hub)["unit_id"]])}
+    hub.cad.auto.set_mode("60control", "test")
+    hub.cad.sources.own_events = lambda iid: [row]
+
+    def split_join(card, into, to, move=None):
+        with hub.cad.store.tx() as db:
+            move(db)
+
+    hub.cad.sources.split_join = split_join
+    hub.clock.t += 60
+    hub.cad._split_joined(b)
+    hub.at(3100)
+    hub.f.follow_rigs()
+    assert open_row(hub)["incident_id"] == b and hub.mine()["phase"] == "in_rig"
+    assert hub.listed({"id": a}) is None and hub.listed({"id": b})["rig"]["name"] == "E60"

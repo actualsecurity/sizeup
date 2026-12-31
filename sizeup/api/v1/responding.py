@@ -52,6 +52,33 @@ class ResponderService:
             raise Inactive("this account is not active")
         return str(row["id"])
 
+    def named_rigs(self, iid: int, before: float) -> set[int]:
+        """The units a person's own answer on this call named, tapped before `before` (a page's split: those stay)."""
+        out = set()
+        for r in self.responders._rows("SELECT body FROM responder_changes WHERE applied = 1 AND thing = ? AND "
+                                       "acted_at < ?", (f"call:{iid}", before)):
+            body = json.loads(r[0])
+            unit = str((body.get("rig") or {}).get("id") or "")
+            if body.get("status") == "responding" and not body.get("by_hub") and unit.isdigit():
+                out.add(int(unit))
+        return out
+
+    def rigs_moved(self, was: int, to: int, units: list[int]) -> None:
+        """Rigs that left one call for another with a page (#1665): the answers with them go along, as for somebody in
+        a rig a person moved (follow.py): off the old call, on the new one, unless they answered that one by hand."""
+        if not self.leader():
+            return
+        follow = getattr(self.cad, "follow", None)
+        if follow is not None:
+            follow.follow_rigs()                      # first: a phone in the rig moves with its share, as ever
+        ids = {str(u) for u in units}
+        for person, answer in self.responders.standing(was).items():
+            body = answer["body"]
+            rig = body.get("rig") or {}
+            if body.get("status") == "responding" and str(rig.get("id")) in ids:
+                self.responders.hub_leave(person, was, str(rig["id"]), arrived=False)
+                self.responders.hub_answer(person, to, rig, str(body.get("to") or "scene"))
+
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
         looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or

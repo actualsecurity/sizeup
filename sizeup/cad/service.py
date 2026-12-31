@@ -29,6 +29,7 @@ from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tie
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
 from sizeup.cad import profiles as member_profiles
 from sizeup.cad.automode import _key as unit_key
+from sizeup.cad.store import APP_OPS
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
 from sizeup.cad.alarms import Alarms
@@ -3509,24 +3510,32 @@ class Cad:
             return
         for r in self.sources.own_events(iid):
             card, was, d, moved = r["card_id"], r["into_id"], json.loads(r["page"]), []
-            self.sources.split_join(card, was, iid, lambda db: moved.extend(self._move_rigs(db, r, d, was, iid)))
+            app = getattr(self, "responders", None)
+            named = app.named_rigs(was, r["at"]) if app is not None else set()
+            self.sources.split_join(card, was, iid,
+                                    lambda db: moved.extend(self._move_rigs(db, r, d, was, iid, named)))
             if moved:
                 self.store._unassigned(was)
-                if self.store.on_assigned is not None:
+                for step in (lambda: self.store.on_assigned and self.store.on_assigned(iid, [n for _, n in moved]),
+                             lambda: app and app.rigs_moved(was, iid, [u for u, _ in moved])):
                     try:
-                        self.store.on_assigned(iid, moved)
+                        step()
+                    except FencedWrite:
+                        raise
                     except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
                         self.log(f"CAD: page split: {type(e).__name__}")
             self.auto.on_page(iid, d["units"], r["at"], named=True)
 
-    def _move_rigs(self, db, r: dict, d: dict, was: int, to: int) -> list[str]:
-        """The split's rigs, moved with their assignment (its times as they were), inside the split's transaction:
-        never off the old call without being on the new one. One a person touched since the page, or one the county
-        lists on the old call, stays there. -> the names moved."""
+    def _move_rigs(self, db, r: dict, d: dict, was: int, to: int, named: set[int]) -> list[tuple[int, str]]:
+        """The split's rigs, moved inside the split's transaction, never off the old call without being on the new one:
+        as a person's move (the old assignment closed, a new one: whoever is in the rig follows), with its times. An app
+        tap or a status the radio set answered the page, so it goes too. Only the console's hand (a status, putting it
+        on), an app answer naming the old call from before the page (named), or the county listing it there keeps a
+        rig on the old call. -> (unit id, name) of those moved."""
         held = {x["unit_id"]: x for x in self.store.q(
-            "SELECT a.id, a.unit_id, a.enroute_at, u.name FROM assignments a JOIN units u ON "
-            "u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL", (was,))}
-        ours, listed = self.auto._ours(), set()
+            "SELECT a.*, u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND "
+            "a.cleared_at IS NULL", (was,))}
+        ours, listed = self.auto._ours(), set(named)
         for x in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''",
                               (was, PAGING)):
             listed |= {u["id"] for n in json.loads(x["data"] or "{}").get("units") or ()
@@ -3535,19 +3544,25 @@ class Cad:
         for uid in self._going_with(r, d, was, held):
             x = held.get(uid)
             if x is None or uid in listed or any(
-                    not (h["operator"] or "").endswith("· auto") and h["operator"] != "Paging" for h in self.store.q(
-                        "SELECT operator FROM unit_history WHERE unit_id = ? AND at >= ?", (uid, r["at"]))):
+                    not (h["operator"] or "").endswith(("· auto", *APP_OPS)) and h["operator"] != "Paging"
+                    for h in self.store.q("SELECT operator FROM unit_history WHERE unit_id = ? AND at >= ?",
+                                          (uid, r["at"]))):
                 continue
-            if db.execute("SELECT 1 FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL",
-                          (to, uid)).fetchone():                  # there already (a placeholder is on several)
-                db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, x["id"]))
-            else:
-                db.execute("UPDATE assignments SET incident_id = ? WHERE id = ?", (to, x["id"]))
+            there = db.execute("SELECT 1 FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL",
+                               (to, uid)).fetchone()               # (a placeholder is on several)
+            db.execute("UPDATE assignments SET cleared_at = ?, enroute_at = NULL, onscene_at = NULL WHERE id = ?",
+                       (now, x["id"]))
+            if not there:
+                new = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, enroute_at, onscene_at, "
+                                 "assigned_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                 (to, uid, x["dispatched_at"], x["enroute_at"], x["onscene_at"], now)).lastrowid
+                for table in ("full_rigs", "hand_rigs", "app_units", "app_firmed", "app_left"):
+                    db.execute(f"UPDATE {table} SET assignment_id = ? WHERE assignment_id = ?", (new, x["id"]))
                 if self.lists.response(x["name"]) != "agency":
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (to,))
             self.store._event(db, was, "status", f"{x['name']} reassigned to another event", "Paging · auto", uid, now)
             self.store._event(db, to, "status", f"{x['name']} moved here with its page", "Paging · auto", uid, now)
-            out.append(x["name"])
+            out.append((uid, x["name"]))
         if out:
             self.store._staffed(db, to, "Paging · auto", now)
         return out
