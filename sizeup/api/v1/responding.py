@@ -53,15 +53,17 @@ class ResponderService:
         return str(row["id"])
 
     def named_rigs(self, iid: int, before: float) -> set[int]:
-        """The units a person's own answer on this call named, tapped before `before` (a page's split: those stay)."""
-        out = set()
-        for r in self.responders._rows("SELECT body FROM responder_changes WHERE applied = 1 AND thing = ? AND "
-                                       "acted_at < ?", (f"call:{iid}", before)):
-            body = json.loads(r[0])
-            unit = str((body.get("rig") or {}).get("id") or "")
-            if body.get("status") == "responding" and not body.get("by_hub") and unit.isdigit():
-                out.add(int(unit))
-        return out
+        """The units named by what each person last said themselves on this call before `before` (a page's split:
+        those stay)."""
+        last = {}
+        for person, text in self.responders._rows(
+                "SELECT person, body FROM responder_changes WHERE applied = 1 AND thing = ? AND acted_at < ? "
+                "ORDER BY acted_at, id", (f"call:{iid}", before)):
+            body = json.loads(text)
+            if not body.get("by_hub"):
+                last[person] = body
+        return {int(u) for b in last.values() if b.get("status") in ("responding", "arrived")
+                and (u := str((b.get("rig") or {}).get("id") or "")).isdigit()}
 
     def rigs_moved(self, was: int, to: int, units: list[int]) -> None:
         """Rigs that left one call for another with a page's split (#1665). The answers do what they do when a person

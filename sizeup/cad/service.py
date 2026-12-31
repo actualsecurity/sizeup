@@ -3512,6 +3512,14 @@ class Cad:
             card, was, d, moved = r["card_id"], r["into_id"], json.loads(r["page"]), []
             app = getattr(self, "responders", None)
             named = app.named_rigs(was, r["at"]) if app is not None else set()
+            # first: each phone in a rig notes the assignment it is on. The new one keeps the old assigned_at, so that
+            # is how it is seen to have moved (follow.py)
+            follow = getattr(self, "follow", None)
+            try:
+                if follow is not None:
+                    follow.follow_rigs()
+            except Exception as e:  # noqa: BLE001 - the split is made whatever this does
+                self.log(f"CAD: page split: follow: {type(e).__name__}")
             self.sources.split_join(card, was, iid,
                                     lambda db: moved.extend(self._move_rigs(db, r, d, was, iid, named)))
             if moved:
@@ -3527,6 +3535,20 @@ class Cad:
                 except Exception as e:  # noqa: BLE001 - the split is made: never undone for the answers
                     self.log(f"CAD: page split: answers: {type(e).__name__}")
             self.auto.on_page(iid, d["units"], r["at"], named=True)
+
+    def _copy_marks(self, db, old: int, new: int, to: int) -> None:
+        """What is kept about an assignment, copied to the split's new one: the old call's row keeps its own, or it
+        would read as a run of a rig that perhaps never went."""
+        there = {t[0] for t in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table in ("full_rigs", "hand_rigs", "app_units", "app_firmed", "app_left", "auto_talking", "auto_onscene"):
+            if table not in there:                              # (#1672's, not on every build)
+                continue
+            columns = [c[1] for c in db.execute(f"PRAGMA table_info({table})")]
+            kept = [c for c in columns if c not in ("assignment_id", "incident_id")]
+            moved = {"assignment_id": new, **({"incident_id": to} if "incident_id" in columns else {})}
+            db.execute(f"INSERT OR REPLACE INTO {table} ({', '.join([*moved, *kept])}) SELECT "
+                       f"{', '.join(['?'] * len(moved) + kept)} FROM {table} WHERE assignment_id = ?",
+                       (*moved.values(), old))
 
     def _move_rigs(self, db, r: dict, d: dict, was: int, to: int, named: set[int]) -> list[tuple[int, str]]:
         """The split's rigs, moved inside the split's transaction, never off the old call without being on the new one:
@@ -3555,15 +3577,11 @@ class Cad:
             db.execute("UPDATE assignments SET cleared_at = ?, enroute_at = NULL, onscene_at = NULL WHERE id = ?",
                        (now, x["id"]))
             if not there:
+                # assigned_at as it was: one run going on ("Not in the rig" said during it still holds, manning.py)
                 new = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, enroute_at, onscene_at, "
                                  "assigned_at) VALUES (?, ?, ?, ?, ?, ?)",
-                                 (to, uid, x["dispatched_at"], x["enroute_at"], x["onscene_at"], now)).lastrowid
-                tables = {t[0] for t in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-                for table in ("full_rigs", "hand_rigs", "app_units", "app_firmed", "app_left"):
-                    db.execute(f"UPDATE {table} SET assignment_id = ? WHERE assignment_id = ?", (new, x["id"]))
-                for table in {"auto_talking", "auto_onscene"} & tables:      # guessed times stay marked (#1672)
-                    db.execute(f"UPDATE {table} SET assignment_id = ?, incident_id = ? WHERE assignment_id = ?",
-                               (new, to, x["id"]))
+                                 (to, uid, x["dispatched_at"], x["enroute_at"], x["onscene_at"], x["assigned_at"])).lastrowid
+                self._copy_marks(db, x["id"], new, to)
                 if self.lists.response(x["name"]) != "agency":
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (to,))
             self.store._event(db, was, "status", f"{x['name']} reassigned to another event", "Paging · auto", uid, now)

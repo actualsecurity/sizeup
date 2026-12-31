@@ -12,10 +12,11 @@ from sizeup.cad.laterpage import Join, Open, Page, own_event, page_call
 from sizeup.cad.laterpage import says as src_says
 from sizeup.api.v1.responding import ResponderService
 from sizeup.cad.store import APP, PERSON
+from sizeup.manning import Manning
 from sizeup.fence import FencedWrite
 from tests.test_incident_sources import Rig
 from tests.test_follow import call as board_call
-from tests.test_rig_follow import PC, All, FollowHub
+from tests.test_rig_follow import PC, PD, All, FollowHub, place, tied
 from tests.test_rig_location import status_of, uid
 from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, worse
 from tests.test_street_only import feed_event
@@ -611,6 +612,7 @@ def test_an_answer_that_named_the_old_call_before_the_page_keeps_the_rig_there(t
 def test_a_phone_in_the_rig_follows_the_split(tmp_path):
     hub = FollowHub(tmp_path)
     hub.cad.responders = ResponderService(hub.r, hub.cad, lambda: hub.mdb.may_write(), hub.log.append)
+    hub.cad.follow = hub.f                                  # (as wire.py has it)
     inc = board_call(hub.cad, "E60")                              # as test_rig_follow's inside(), the page before her tap
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
     a, at = inc["id"], hub.clock.t + 1
@@ -649,7 +651,7 @@ def test_a_guessed_times_mark_moves_with_the_rig(tmp_path):
                        "VALUES (?, ?, ?, 't1', 1)", (open_row(hub)["id"], a, open_row(hub)["unit_id"]))
     b = split()
     for table in ("auto_talking", "auto_onscene"):
-        r = hub.cad.store.one(f"SELECT * FROM {table}")
+        r = hub.cad.store.one(f"SELECT * FROM {table} WHERE incident_id = ?", (b,))
         assert (r["assignment_id"], r["incident_id"], r["marked"]) == (open_row(hub)["id"], b, 1)
 
 
@@ -668,3 +670,81 @@ def test_the_app_is_told_once_of_a_split_and_its_failure_undoes_nothing(tmp_path
     hub.service.rigs_moved = rigs_moved
     b = split()
     assert told == [(a, b, [unit])] and open_row(hub)["incident_id"] == b
+
+
+# -- the old call keeps its own row (review of the split's half) ----------------------------------------------------------
+
+
+def test_not_in_the_rig_is_not_lifted_by_the_split(tmp_path):
+    hub = All(tmp_path)
+    a, split = split_by_hand(hub)
+    hub.clock.t += 10
+    manning = Manning(hub.r, hub.cad, hub.f)
+    manning.not_in(hub.cy, "E60")
+    hub.clock.t += 10
+    split()
+    assert manning._not_in() == {hub.cy: {"E60"}}
+
+
+@pytest.mark.parametrize("table", ["full_rigs", "app_units", "app_firmed", "app_left", "hand_rigs", "auto_talking"])
+def test_the_old_calls_row_keeps_its_marks(tmp_path, table):
+    hub = All(tmp_path)
+    a, split = split_by_hand(hub)
+    was = open_row(hub)["id"]
+    with hub.cad.store.tx() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS auto_talking (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER "
+                   "NOT NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT NULL "
+                   "DEFAULT '', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
+        extra = {"full_rigs": {"added_at": 1.0, "firm_at": 2.0}, "app_units": {"person": "3", "seq": 1, "added_at": 1.0},
+                 "app_firmed": {"prev": "AV"}, "app_left": {}, "hand_rigs": {},
+                 "auto_talking": {"incident_id": a, "unit_id": 1, "traffic_id": "t"}}[table]
+        row = {"assignment_id": was, **extra}
+        db.execute(f"DELETE FROM {table} WHERE assignment_id = ?", (was,))
+        db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+    split()
+    ids = {r["assignment_id"] for r in hub.cad.store.q(f"SELECT assignment_id FROM {table}")}
+    assert {was, open_row(hub)["id"]} <= ids and open_row(hub)["id"] != was
+
+
+@pytest.mark.parametrize("then,held", [("not_coming", False), ("responding", True)])
+def test_only_the_last_answer_before_the_page_holds_the_rig(tmp_path, then, held):
+    hub = All(tmp_path)
+    hub.cad.responders = hub.service
+    a, split = split_by_hand(hub, tmp_page_at=hub.clock.t + 3600)          # both answers older than the page
+    hub.clock.t += 10
+    responding(hub, a, hub.cy)
+    hub.seq += 1
+    said = {"status": then, "seq": hub.seq, "age_s": 0}
+    if then == "responding":
+        said.update(to="scene", rig=str(open_row(hub)["unit_id"]))
+    hub.r.set_response(hub.cy, PC, a, said)
+    b = split()
+    assert open_row(hub)["incident_id"] == (a if held else b)
+
+
+def test_a_tied_rig_takes_its_answer_through_a_split(tmp_path):
+    hub = tied(tmp_path)
+    inc = hub.cad.create({"type": "STRU", "address": "209 Example Ave", "operator": "x"})["id"]
+    at = hub.clock.t + 1
+    hub.clock.t += 5
+    hub.cad.store.assign(inc, [hub.cad.store.one("SELECT id FROM units WHERE name = 'E60'")["id"]], "Paging · auto",
+                         by="page")
+    hub.with_rig({"id": inc}, who=hub.dee, phone=PD)
+    place(hub)
+    hub.f.follow_rigs()
+    b = hub.cad.create({"type": "STRU", "address": "211 Example Ave", "operator": "x"})["id"]
+    row = {"card_id": inc, "into_id": inc, "at": at, "page": json.dumps({"said": "211 Example Ave", "units": []}),
+           "rigs": json.dumps([open_row(hub)["unit_id"]])}
+    hub.cad.auto.set_mode("60control", "test")
+    hub.cad.sources.own_events = lambda iid: [row]
+
+    def split_join(card, into, to, move=None):
+        with hub.cad.store.tx() as db:
+            move(db)
+
+    hub.cad.sources.split_join = split_join
+    hub.clock.t += 60
+    hub.cad._split_joined(b)
+    hub.f.follow_rigs()
+    assert open_row(hub)["incident_id"] == b
+    assert answered(hub, b, hub.dee)["rig"]["name"] == "E60" and answered(hub, inc, hub.dee) is None
