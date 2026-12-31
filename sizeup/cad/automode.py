@@ -144,6 +144,7 @@ from sizeup.cad.statushints import CALLED
 from sizeup.cad.store import AUTO, OPEN, PERSON, TZ, CadError, OosLocked, _when, app_left, app_only, assumed
 from sizeup.cad import offcall
 from sizeup.cad import worse as worse_mod
+from sizeup.cad.talking import Talking
 
 WHY = {"rig": "App and radio"}    # a status line's "why", where it is not the county's
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
@@ -198,6 +199,7 @@ CREATE TABLE IF NOT EXISTS auto_steps (
   undone_by TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS auto_steps_incident ON auto_steps(incident_id);
+CREATE INDEX IF NOT EXISTS auto_steps_kind_unit ON auto_steps(kind, unit_id);   -- the questions asked (talking.py)
 CREATE TABLE IF NOT EXISTS auto_runs (         -- co-runs: one call run in two of our towns, each run's report as last
   incident_id INTEGER NOT NULL,                 -- processed (sources.py "cross town": both live on one incident)
   ref TEXT NOT NULL,
@@ -255,6 +257,7 @@ class AutoDispatch:
         self.ma = MaReturn(self)
         self.rel = AutoRelease(self)
         self.group = GroupRelease(self)
+        self.talking = Talking(self)        # a rig talking with 60 Control is responding (talking.py)
         hints = getattr(cad, "hints", None)
         if hints is not None:                            # a call's operating channel, for that call's units
             hints.channel_units = self.rel.channel_units
@@ -424,6 +427,7 @@ class AutoDispatch:
 
     def mark_units(self, iid: int | None, names, operator: str = "") -> None:
         self.mark(iid, [f"unit:{n}" for n in names if n], operator)
+        self.talking.reaffirmed(iid, [n for n in names if n], operator)
 
     def _manual(self, iid: int, field: str) -> bool:
         return self.store.one("SELECT 1 AS x FROM manual_edits WHERE incident_id = ? AND field = ?", (iid, field)) is not None
@@ -921,6 +925,29 @@ class AutoDispatch:
                     self.group.on_radio(tid)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: group release: {type(e).__name__}")
+        try:
+            with self._lock:
+                self.talking.sweep(heard=True)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: radio responding: {type(e).__name__}")
+
+    def before_words(self) -> None:
+        """A transcript is about to be read: a status taken on the sound alone that its words speak against is taken
+        back first (talking.py). Never raises."""
+        try:
+            with self._lock:
+                self.talking.yield_()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: radio responding: {type(e).__name__}")
+
+    def radio_responding(self, iid: int, sid: int, responding: bool, operator: str = "") -> dict:
+        """POST /api/cad/incident/<id>/radio-responding: "E61 talked with 60 Control: responding?" answered."""
+        with self._lock:
+            out = self.talking.answer(iid, sid, responding, operator)
+        if responding:
+            self.cad.radiolog.units_soon(iid)
+            self.sweep()
+        return out
 
     def _after_back(self, iid: int) -> None:
         """A unit back on its call by the radio (grouprelease.py)."""
@@ -969,6 +996,11 @@ class AutoDispatch:
                 self.full.sweep()
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: full department: {type(e).__name__}")
+        try:
+            with self._lock:
+                self.talking.sweep()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: radio responding: {type(e).__name__}")
         try:
             with self._lock:
                 self.rel.sweep()
@@ -1116,18 +1148,25 @@ class AutoDispatch:
               status: str = "", col: str = "", ref: str = "", event_kind: str = "", own_event: bool = False,
               operator: str = "") -> int:
         with self.store.tx() as db:
-            eid = None
-            if own_event:
-                self.store._event(db, iid, "auto", text, operator, at=at)
-                eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-            elif event_kind:
-                q = "SELECT MAX(id) FROM events WHERE incident_id = ? AND kind = ?" + (" AND unit_id = ?" if unit else "")
-                eid = db.execute(q, (iid, event_kind, *([unit["id"]] if unit else []))).fetchone()[0]
-            cur = db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, unit, unit_id, prev, status, col, "
-                             "ref, text, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (iid, at, self.clock(), kind, source, unit["name"] if unit else "", unit["id"] if unit else None,
-                              prev, status, col, ref, text, eid))
-            return cur.lastrowid
+            return self._step_in(db, iid, kind, source, text, at, unit, prev, status, col, ref, event_kind, own_event,
+                                 operator)
+
+    def _step_in(self, db, iid: int, kind: str, source: str, text: str, at: float, unit: dict | None = None,
+                 prev: str = "", status: str = "", col: str = "", ref: str = "", event_kind: str = "",
+                 own_event: bool = False, operator: str = "") -> int:
+        """_step inside the caller's transaction."""
+        eid = None
+        if own_event:
+            self.store._event(db, iid, "auto", text, operator, at=at)
+            eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        elif event_kind:
+            q = "SELECT MAX(id) FROM events WHERE incident_id = ? AND kind = ?" + (" AND unit_id = ?" if unit else "")
+            eid = db.execute(q, (iid, event_kind, *([unit["id"]] if unit else []))).fetchone()[0]
+        cur = db.execute("INSERT INTO auto_steps (incident_id, at, made_at, kind, source, unit, unit_id, prev, status, col, "
+                         "ref, text, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (iid, at, self.clock(), kind, source, unit["name"] if unit else "", unit["id"] if unit else None,
+                          prev, status, col, ref, text, eid))
+        return cur.lastrowid
 
     def _on_here(self, iid: int, uid: int) -> dict | None:
         return self.store.one("SELECT * FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL", (iid, uid))
@@ -1184,6 +1223,8 @@ class AutoDispatch:
         if u["incident_id"] == iid and not ph:
             self.store.full_firm(iid, u["id"])           # listed or named: really on it
             self.store.app_dispatched(iid, u["id"], t, op)
+            if again:
+                self.talking.reaffirmed(iid, [u["name"]], op)
         sent = sent or (self.rel.sent_again(iid, u) if again else "")    # after its release (autorelease.py)
         if (self._manual(iid, f"unit:{u['name']}") and not sent) or u["incident_id"] == iid:
             return u["incident_id"] == iid
@@ -1695,13 +1736,23 @@ class AutoDispatch:
     # -- one click: undo -------------------------------------------------------------------------------------------
 
     def heard_responding(self, cards: set[int], name: str, uid: int) -> bool:
-        """Does the county's report have an en route time for this unit, or has the radio heard it say so?"""
+        """Does the county's report have an en route time for this unit, or has the radio heard it: its words, or it
+        talking with 60 Control (talking.py)?"""
+        return self.county_or_words_responding(cards, name, uid) \
+            or any(m["unit_id"] == uid and m["incident_id"] in cards for m in self.talking._live())
+
+    def county_or_words_responding(self, cards: set[int], name: str, uid: int) -> bool:
+        return self.county_or_words(cards, name, uid, "enroute")
+
+    def county_or_words(self, cards: set[int], name: str, uid: int, intent: str) -> bool:
+        """The rig's own understood words, or the county's time for it: responding (enroute) or on location."""
+        said = "responding" if intent == "enroute" else "on_location"
         for card in cards:
             a = self._on_here(card, uid)
             if a is not None and self.store.one(
-                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = 'enroute' AND who IN "
+                    "SELECT 1 AS x FROM status_hints WHERE unit_id = ? AND intent = ? AND who IN "
                     "('talker', 'named') AND outcome NOT IN ('dismissed', 'unplaced') AND heard_at >= ? AND "
-                    "(incident_id IS NULL OR incident_id = ?)", (uid, a["assigned_at"], card)):
+                    "(incident_id IS NULL OR incident_id = ?)", (uid, intent, a["assigned_at"], card)):
                 return True
             for r in [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (card,)),
                       *self.store.q("SELECT seen FROM auto_runs WHERE incident_id = ?", (card,))]:
@@ -1709,7 +1760,7 @@ class AutoDispatch:
                 units = [_key(n) for n in seen.get("units") or []]
                 times = {_key(n): v for n, v in (seen.get("unit_times") or {}).items()}
                 mine = times.get(_key(name)) or (seen.get("times") if units == [_key(name)] and not times else None)
-                if (mine or {}).get("responding") is not None:
+                if (mine or {}).get(said) is not None:
                     return True
         return False
 
@@ -1727,6 +1778,7 @@ class AutoDispatch:
                 ref = f"{a['id']}:{person}"
                 if self.mode() == "60control":
                     self._unit_step(iid, u, "enroute", t, "App and radio · auto", "rig", ref)
+                    self.talking.confirm(iid, uid)       # its place says it too
                 elif a["enroute_at"] is None and a["onscene_at"] is None and not self.store.one(
                         "SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'rig?' AND ref LIKE ?",
                         (iid, f"{a['id']}:%")):
@@ -1748,7 +1800,7 @@ class AutoDispatch:
                 raise CadError("already undone")
             L = self.store.lists
             inc = self.store.incident(iid)
-            if s["kind"] in ("accept", "asked", "close?", "release?", "rig?"):
+            if s["kind"] in ("accept", "asked", "close?", "release?", "rig?", "responding?"):
                 raise CadError("an accepted event stays accepted: close it" if s["kind"] == "accept" else "nothing to undo")
             if s["unit"]:
                 at = self._marked_at(iid, f"unit:{s['unit']}")
@@ -1942,7 +1994,7 @@ class AutoDispatch:
                 steps.setdefault(s["incident_id"], []).append(
                     {"id": s["id"], "at": s["at"], "kind": s["kind"], "source": s["source"], "unit": s["unit"],
                      "status": s["status"], "text": s["text"], "event_id": s["event_id"], "undone": s["undone_at"] is not None,
-                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?", "rig?") and s["undone_at"] is None,
+                     "undo": s["kind"] not in ("accept", "asked", "close?", "release?", "rig?", "responding?") and s["undone_at"] is None,
                      "ask_close": s["kind"] == "close?", "ask_release": s["kind"] == "release?"})
         for inc in incs:
             r = rows.get(inc["id"])
@@ -1954,6 +2006,10 @@ class AutoDispatch:
             inc["auto"] = None if r is None and inc["id"] not in steps else {
                 "tracked": bool(r and r["tracked_at"] is not None), "paged_at": r["paged_at"] if r else None,
                 "steps": st, "close_pending": ask if pending else None, "release_pending": self.ma.pending(inc, st)}
+        try:
+            self.talking.decorate(incs)
+        except Exception as e:  # noqa: BLE001 - the console is shown whatever this does
+            self.log(f"CAD: radio responding: {type(e).__name__}")
         return incs
 
     @staticmethod

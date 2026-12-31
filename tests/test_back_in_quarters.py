@@ -3,9 +3,13 @@ import pytest
 
 from sizeup.cad import offcall, rigs
 from sizeup.cad.service import Cad, Settings
+from tests.test_auto_release import own_call, wait
 from tests.test_dispatch_modes import AutoRig
+from tests.test_full_department import R
 from tests.test_group_release import line, rig  # noqa: F401 (the fixture)
 from tests.test_incident_sources import T0
+from tests.test_opchannel import ROWS
+from tests.test_talking import asks, talk
 from tests.test_radios import Clock, _event_with, cad, uid
 
 HOUR = 3600.0
@@ -357,3 +361,30 @@ def test_a_status_heard_on_no_call_is_shown_nowhere_and_kept_a_day(rig):
     assert len(kept()) == 1 and rig.cad.status_hints() == [] and b"E60" not in rig.cad.hints.csv()
     line(rig, 2, 27 * HOUR, "Engine 60 on location", rig_="E60")
     assert len(kept()) == 1
+
+
+# -- with the rig's talk taken as Responding (talking.py) ------------------------------------------------------
+
+
+@pytest.mark.hand_dispatch_gate
+@pytest.mark.parametrize("at, mark", [(100, True), (700, False)])      # shown unconfirmed; asked, one tap
+def test_a_rig_back_in_quarters_leaves_nothing_open_and_its_late_talk_puts_nothing_back(tmp_path, at, mark):
+    r = R(tmp_path)
+    r.cad.source_rows = lambda: ROWS
+    r.at(0)
+    iid = own_call(r, ("E61", "E62"))
+    talk(r, at, who="E61")
+    assert asks(r, iid) == ([] if mark else ["E61"])
+    r.at(900)
+    close(r.cad, iid)
+    free = "AV" if mark else "AQ"                                        # its talk counted: it went
+    assert r.status("E61") == free and r.status("E62") == "AQ"
+    r.at(900 + HOUR)
+    r.cad.to_quarters()
+    talk(r, at + 40, n=3, who="E61")                                     # said before the release, text only now
+    talk(r, at + 60, n=5, who="E62")
+    wait(r, 900 + HOUR + 200)
+    inc = r.cad.full(iid)
+    assert r.status("E61") == "AQ" and r.status("E62") == "AQ"
+    assert inc["auto"]["responding_asks"] == []
+    assert not [a for a in inc["assignments"] if not a["cleared_at"] or a.get("unconfirmed")]

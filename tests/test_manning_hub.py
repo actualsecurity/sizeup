@@ -401,6 +401,27 @@ def test_with_real_company_rigs(hub):
     assert states(hub) == {"E61": "manned"}
 
 
+@pytest.mark.parametrize("how", ["their company's rig", "a unit set for them"])
+def test_only_the_driver_list_makes_a_driver(hub, how):
+    """Not the company, a rank, a qualification or the unit shown with them (#1678)."""
+    hub.cad.profiles = True
+    ava = hub.member("Ava Sample")
+    post = lambda section, **body: hub.cad.settings.post(section, {"operator": "x", **body})
+    post("profiles", action="add", list="companies", name="Example Engine Co.", firehouse=hub.house)
+    company = hub.cad.settings.profile_lists()["companies"][-1]["id"]
+    post("profiles", action="add_rig", list="companies", id=company, rig="E60")
+    hub.cad.unit_station(uid(hub.cad, "E60"), {"station": HQ})
+    by_hand = how == "a unit set for them"
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET company = ?, primary_unit = ?, rank = 'lieutenant', quals = 'ecc' WHERE id = ?",
+                   ("" if by_hand else company, "E60" if by_hand else "", int(ava.id)))
+        hub.cad.store.rev += 1
+    hub.duty(ava)
+    assert states(hub) == {}
+    post("driver_lists", action="add", id=int(ava.id), unit="E60")
+    assert states(hub) == {"E60": "manned"}
+
+
 # -- after the second look ------------------------------------------------------------------------------------------
 
 
@@ -916,3 +937,100 @@ def test_the_apps_own_in_quarters_does_not_bring_it_back(hub):
     hub.clock.t += 60
     went(hub, status="AV")
     assert "E60" not in states(hub)
+
+
+# -- "Not in the rig" said on a call ends with that call (#1677) --------------------------------------------------
+
+def said_on_a_call(hub):
+    """Ava counts for E61, which is out on a call, and she says she is not in it."""
+    tied(hub)
+    inc = call(hub.cad, "E61")
+    hub.clock.t += 30
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": "RS"})
+    hub.kept.not_in(hub.ava, "E61")
+    assert "E61" not in states(hub)
+    return inc
+
+
+def over(hub, inc):
+    hub.clock.t += 360
+    hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
+
+
+def in_quarters(hub):
+    hub.clock.t += 600
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": hub.cad.eta.quarters_status})
+
+
+def kept_off(hub):
+    return hub.r._rows("SELECT unit FROM responder_not_in")
+
+
+@pytest.mark.parametrize("looked_after", [5, 3 * 3600, 40 * 86400])          # (also the first look after a restart)
+def test_not_in_the_rig_is_over_once_the_rig_is_off_that_call(rode, looked_after):
+    over(rode, said_on_a_call(rode))
+    rode.clock.t += looked_after
+    in_quarters(rode)
+    got = states(rode)
+    assert kept_off(rode) == []
+    assert looked_after > 86400 or got["E61"] == "could_be"       # (her duty by hand has run out by 40 days)
+
+
+def test_the_rig_on_its_way_back_still_mans_nothing(rode):
+    over(rode, said_on_a_call(rode))
+    assert "E61" not in states(rode) and kept_off(rode) == []
+
+
+def test_said_on_a_rig_put_on_no_call_stands(rode):
+    tied(rode)
+    over(rode, call(rode.cad, "E61"))
+    rode.clock.t += 60
+    rode.kept.not_in(rode.ava, "E61")                               # just after the clear: on no call
+    in_quarters(rode)
+    assert "E61" not in states(rode) and kept_off(rode) == [("E61",)]
+
+
+def test_a_rig_moved_to_another_call_is_off_the_one_it_was_said_on(rode):
+    said_on_a_call(rode)
+    rode.clock.t += 60
+    second = call(rode.cad, "L31")
+    rode.cad.store.assign(second["id"], [uid(rode.cad, "E61")], "x")
+    states(rode)
+    assert kept_off(rode) == []
+    over(rode, second)
+    in_quarters(rode)
+    assert states(rode)["E61"] == "could_be"
+
+
+def test_a_clear_undone_before_the_look_keeps_it(rode):
+    over(rode, said_on_a_call(rode))
+    with rode.cad.store.tx() as db:                                 # (as a correction or a reopening leaves it)
+        db.execute("UPDATE assignments SET cleared_at = NULL WHERE unit_id = ?", (uid(rode.cad, "E61"),))
+    states(rode)
+    assert kept_off(rode) == [("E61",)]
+
+
+def test_two_on_one_rig_each_lift_with_the_call(rode):
+    inc = said_on_a_call(rode)
+    rode.kept.not_in("9999", "E61")
+    over(rode, inc)
+    states(rode)
+    assert kept_off(rode) == []
+
+
+def test_a_rig_put_on_and_taken_back_unmoved_is_off_the_call_too(rode):
+    tied(rode)
+    inc = call(rode.cad, "E61")
+    rode.kept.not_in(rode.ava, "E61")
+    rode.clock.t += 60
+    rode.cad.unit_status(uid(rode.cad, "E61"), {"status": rode.cad.eta.quarters_status, "call": inc["id"]})
+    assert states(rode)["E61"] == "could_be" and kept_off(rode) == []
+
+
+def test_no_run_is_read_while_nobody_has_said_it(rode):
+    tied(rode)
+    asked = []
+    real = rode.cad.store.runs_of
+    rode.cad.store.runs_of = lambda *a: asked.append(a) or real(*a)
+    states(rode)
+    assert asked == []

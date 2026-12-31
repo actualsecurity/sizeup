@@ -760,6 +760,8 @@ class Editor:
         rigs.RETURN_MAX_S = (self.cad.eta.back_min * 60.0) or offcall.AWAY_S   # "on the way back" (off: an hour)
         self.cad.weather_speak = bool(d.get("weather_speak", False))     # sizeup/weather.py (#132): off by default
         self.cad.full_dept_rigs = bool(d.get("full_department", True))    # sizeup/cad/fulldept.py: on by default
+        self.cad.talking_on = bool(d.get("radio_responding", True))  # sizeup/cad/talking.py: on by default
+        self.cad.talking_onscene_on = bool(d.get("radio_onscene", True))
         a = ov.get(ATC_SECTION) or {}
         self.cad.atc_identify = bool(a.get("identify", True))           # sizeup/atc_talkers.py (#252): on by default
         self.cad.atc_map = bool(a.get("map", True))
@@ -1948,6 +1950,10 @@ class Editor:
                 "weather_speak": {"value": bool(d.get("weather_speak", False)), "default": False, "edited": "weather_speak" in d},
                 "full_department": {"value": bool(d.get("full_department", True)), "default": True,
                                     "edited": "full_department" in d},
+                "radio_responding": {"value": bool(d.get("radio_responding", True)), "default": True,
+                                     "edited": "radio_responding" in d},
+                "radio_onscene": {"value": bool(d.get("radio_onscene", True)), "default": True,
+                                  "edited": "radio_onscene" in d},
                 "department": self.cad.s.department,
                 "eta": self._eta_page(L, d)}
 
@@ -3114,12 +3120,12 @@ class Editor:
                 return self._commit([("dispatch", key, v if v else REMOVE)], op, [("dispatch", key, cur, v)])
             if action == "reset":
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, False)])
-        elif key == "full_department":                # full department rigs put on by themselves (fulldept.py)
+        elif key in ("full_department", "radio_responding", "radio_onscene"):  # by themselves: fulldept.py, talking.py
             cur = bool((ov.get("dispatch") or {}).get(key, True))
             if action == "set":
                 v = body.get("value")
                 if not isinstance(v, bool):
-                    raise CadError("full_department: true or false")
+                    raise CadError(f"{key}: true or false")
                 return self._commit([("dispatch", key, REMOVE if v else v)], op, [("dispatch", key, cur, v)])
             if action == "reset":
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, True)])
@@ -3133,7 +3139,7 @@ class Editor:
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, dflt)])
         else:
             raise CadError(f"key: a template ({', '.join(k for k, _ in WORDING)}), tones, tones/<town>, "
-                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department or {', '.join(eta.KEYS)}")
+                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department, radio_responding, radio_onscene or {', '.join(eta.KEYS)}")
         raise CadError("action: set, reset, reset_section, preview or voice_preview")
 
     def _voice_ids(self) -> list[str]:

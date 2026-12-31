@@ -231,8 +231,8 @@ than 0.5 s, nothing is matched and both rows are kept.
   another node for its copy (`send_clip`). The retention index is kept on disk, so this works even for a node that has
   restarted since.
 
-Prerequisite: per-node state, outbox cursors and targeted jobs (multi-station design A2 to A4). Until they land, the
-hub still takes one station (`multi_station_off`).
+Prerequisite: per-node state, outbox cursors and targeted jobs (multi-station design A2 to A4). They are in for
+stations (`sizeup/cloud/stationstate.py`, #1071 H1), but the hub still takes one (`multi_station_off`) until #1071 H3.
 
 ## 3. Security
 
@@ -327,7 +327,7 @@ Revoke, removing the last radio node of a channel. The feed-adapter priority lis
 |---|---|---|---|---|
 | 1 | **Registry and capabilities.** A `nodes` table and a `NodeRegistry` over the two credential tables: one node per existing station or worker id, and an id used by both becomes one `station+worker` node. `capabilities` go in the station's state and the worker's hello, are kept in memory and shown on Health. No behaviour change. Native writes the schemas first (wire contract below) | main session (registry); native session (wire contract, schemas, conformance tests) | none | unchanged |
 | 2 | **STT and infer roles.** Each worker gets `stt-heavy` with `fast` on and today's global classes copied in as its options, and `infer` from its "LLM jobs" switch (`stt_llm`). Each station gets `stt-light` with #715's switch. The pool's eligibility comes from roles and options; **the global per-class switches are still read as a cap until step 9**, so turning a class off globally still works. The route table for `stt/*` and `infer/*`, with the invariant tests. No pane UI: the STT workers pane reads and writes the roles through its existing controls | speech-to-text session | 1, #715, #733, #755 (the worker's `models`) | unchanged controls |
-| 3 | **Per-node state, cursors, jobs** (A2 to A4). Today the hub keeps **one global events cursor** `(epoch, seq)`. Because of it, a second station's events with `seq` ≤ that cursor are skipped, and a new outbox without a new epoch is skipped entirely. This step makes the cursor **per node**, adds per-event-type handling of poison batches (native is fixing that part separately), and lifts `multi_station_off` | main session | 1 | the Stations pane lists per-node state |
+| 3 | **Per-node state, cursors, jobs** (A2 to A4). The state, the events cursor `(epoch, seq)` and the jobs are **per station** since #1071 H1 (one global cursor before). Still to do: this step adds per-event-type handling of poison batches (native is fixing that part separately), and lifts `multi_station_off` | main session | 1 | the Stations pane lists per-node state |
 | 4a | **Coverage reporting.** Channel sets mirror today's jobs; nodes report per-channel running state; Health and the "running on no node" alarm. No behaviour change | radio session | 3 | Settings > Radios unchanged |
 | 4b | **Failover** on channel health, with the flap hold; `set_radio_role`; local overrides audited | radio session | 4a | channel sets edited on the node |
 | 5a | **Dedupe, logging only.** Hub-corrected clocks (skew on Health) and the matching rules; logs "would merge" only, like #647's `log` mode, measured on real traffic from two nodes | radio session | 4a | none |

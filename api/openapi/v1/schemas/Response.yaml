@@ -24,6 +24,13 @@ properties:
       The rig they are getting, or, to the scene, responding with (#1401). Left out when none was said. More than one
       person can have the same one (a driver and an officer). It says nothing of the unit's status.
     $ref: ./RigRef.yaml
+  crew:
+    type: boolean
+    description: >
+      True: as far as is known, this answer is not the `rig`'s driver. With `driver_lists`: the rig isn't on the
+      person's driver list (also when they are the only one with it), or another of its drivers had it on this call
+      before them. Without it: somebody else had it first. Also one who said "Not in the rig". It follows the answers as they change. Left out: nothing is
+      said (read as the driver, or not known). It changes nothing about the rig's place.
   by_hub:
     type: boolean
     description: >
