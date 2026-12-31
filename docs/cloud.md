@@ -2098,7 +2098,8 @@ Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmod
   63" in 2 s) is kept (`sttmodels.context_echo`).
 - **No alarm words (#1693):** the alarm phrases (the built-in ones always, and Settings' own) and the airband's distress
   words never go in a prompt or a context list, whichever source they come from: `sizeup/stt_alarmwords.py`. A model
-  given "Mayday" wrote it over ordinary clips.
+  given "Mayday" wrote it over ordinary clips. Amazon Transcribe asked for the second opinion on a heard mayday (#1664)
+  opens its stream without a vocabulary (`transcribe.PLAIN_LANES`): the channels' hold "Mayday".
 - **The workers' LLM (Settings > Station > Health, beside its status):** the hub names it (`stt_models.llm`, an
   `llm_models` id of `models.json`; today's Qwen3-8B by default). Its VRAM priority (`llm_priority`: "yield", speech
   first; "keep", the LLM first) has one source per worker: the worker's own per-worker hub setting (#968's config doc),
