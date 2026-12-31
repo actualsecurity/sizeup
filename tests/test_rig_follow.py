@@ -1,4 +1,5 @@
 """In the rig until they aren't (#1401, the `rig_follow` feature). Invented people and places."""
+import itertools
 import random
 import threading
 from types import SimpleNamespace
@@ -31,6 +32,26 @@ def other(hub, *units):
     return inc
 
 
+def keyed(hub, unit="E60"):
+    """A transmission of this rig's now: with it "Responding with the rig" counts (#1656; test_rig_pair.py tests what
+    happens without)."""
+    row = {"id": f"w{next(KEYED)}", "start": hub.clock.t, "end": hub.clock.t, "rig": unit, "text": "mumble",
+           "channel": sorted(hub.cad.s.tactical)[0], "updated_at": hub.clock.t}
+    with hub.cad.store.tx() as db:
+        db.execute(f"INSERT INTO radio_traffic ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                   list(row.values()))
+
+
+KEYED = itertools.count()
+
+
+def seen_there(hub, who, phone, unit="E60"):
+    """The phone's last known place, at the rig's firehouse: with it the phone may be the rig's (#1656)."""
+    u = hub.f._unit(str(uid(hub.cad, unit)))
+    lat, lon = hub.home
+    hub.f.sighted((who, phone), u, {"lat": lat, "lon": lon, "at": hub.clock.t, "accuracy": 10.0})
+
+
 class FollowHub(Hub):
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
@@ -39,6 +60,8 @@ class FollowHub(Hub):
         self.f.put_on = lambda *a: self.put.append(a)
 
     def with_rig(self, inc, unit="E60", who=None, phone=P1, **more):
+        keyed(self, unit)
+        seen_there(self, who or self.ava, phone, unit)
         self.seq += 1
         return self.r.set_response(who or self.ava, phone, inc["id"], {
             "status": "responding", "to": "scene", "rig": str(uid(self.cad, unit)), "seq": self.seq, "age_s": 0, **more})
@@ -246,6 +269,17 @@ class All(Cars):
             db.execute("UPDATE operators SET rank = 'lt' WHERE email IN (?, ?)", (CY, DEE))
         self.cy, self.dee = str(person(self.cad, CY)), str(person(self.cad, DEE))
 
+    heard = True                                    # the rig's radio keys up with each tap
+    there_first = True                              # ... and the phone was last at the rig's firehouse
+
+    def answer(self, inc, to="scene", unit=None, who=None, phone=P1, status="responding", **kw):
+        if unit and to == "scene" and status == "responding" and self.r.scene:
+            if self.heard:
+                keyed(self, unit)
+            if self.there_first and who is not None and self.f._unit(str(uid(self.cad, unit))) is not None:
+                seen_there(self, who, phone, unit)
+        return super().answer(inc, to, unit, who, phone, status, **kw)
+
     def with_rig(self, inc, who=None, phone=PC, unit="E60", **kw):
         return self.answer(inc, who=who or self.cy, phone=phone, unit=unit, **kw)
 
@@ -276,7 +310,7 @@ def test_with_the_rig_puts_it_on_once_the_phone_is_in_it(tmp_path, chiefs):
     assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy)["state"] == "waiting"
     hub.near_call(turn=False)                                       # put(): no turn needed
     a = hub.on(inc, "E60")
-    assert a and hub.only(a["id"]) and status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute")
+    assert a and not hub.only(a["id"]) and status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute")
     hub.turn()
     assert hub.mine(inc, hub.cy) == {"id": str(uid(hub.cad, "E60")), "name": "E60", "state": "on"}
     assert not hub.rows()                                           # nobody's car
@@ -323,7 +357,7 @@ def test_a_chiefs_own_car_behaves_as_before_and_with_the_rig_takes_the_rig_inste
     hub.near_call(hub.ava, P1)
     assert hub.on(inc) is None and hub.on(inc, "E60")
     hub.answer(inc)                                                 # plain "to scene" again
-    assert hub.on(inc) and hub.on(inc, "E60") is None
+    assert hub.on(inc) and hub.on(inc, "E60")       # their car back; the rig the radio confirmed stays (#1656)
 
 
 def two_in_it(tmp_path):
@@ -343,7 +377,7 @@ def test_two_in_one_rig_and_one_changes_the_rig_stays(tmp_path, first):
     hub.answer(inc, who=one[0], phone=one[1], status="not_coming")
     assert hub.on(inc, "E60")
     hub.answer(inc, who=other_[0], phone=other_[1], status="not_coming")
-    assert hub.on(inc, "E60") is None
+    assert hub.on(inc, "E60")                       # confirmed by the radio (#1656): a changed answer takes nothing off
 
 
 def test_a_drivers_pick_to_the_station_holds_it_too(tmp_path):
@@ -583,13 +617,13 @@ def next_call(tmp_path):
 
 
 @pytest.mark.parametrize("looks", ["follow first", "cars first"])
-def test_with_the_same_rig_on_the_next_call_the_apps_own_unit_goes_with_them(tmp_path, looks):
+def test_a_rig_the_radio_confirmed_is_not_moved_by_a_tap_on_the_next_call(tmp_path, looks):
     hub, first, second = next_call(tmp_path)
     hub.with_rig(second, turn=False)
     (hub.turn if looks == "follow first" else hub.cars.turn)()
     hub.near_call()
-    assert hub.on(second, "E60") and hub.on(first, "E60") is None
-    assert hub.mine(second, hub.cy)["state"] == "on"
+    assert hub.on(first, "E60") and hub.on(second, "E60") is None      # (#1656: confirmed, as the county's is)
+    assert hub.mine(second, hub.cy)["why"] == "busy"
 
 
 def test_a_confirmed_unit_stays_on_its_call_and_is_busy(tmp_path):
@@ -601,18 +635,19 @@ def test_a_confirmed_unit_stays_on_its_call_and_is_busy(tmp_path):
     assert hub.mine(second, hub.cy)["why"] == "busy"
 
 
-def test_a_withdrawn_answer_takes_the_apps_unit_off(tmp_path):
+def test_a_withdrawn_answer_leaves_a_rig_the_radio_confirmed(tmp_path):
     hub, first, _ = next_call(tmp_path)
     hub.r.hub_leave(hub.cy, first["id"], str(uid(hub.cad, "E60")), arrived=False)
     hub.turn()
-    assert hub.on(first, "E60") is None
+    assert hub.on(first, "E60")
 
 
 def test_the_putter_said_not_in_the_rig_and_the_other_says_not_coming(tmp_path):
     hub, inc = two_in_it(tmp_path)
     hub.f.say(hub.cy, PC, False)
     hub.answer(inc, who=hub.ben, phone=PB, status="not_coming")
-    assert hub.on(inc, "E60") is None
+    assert hub.on(inc, "E60")                       # only "Not in the rig" takes back what the pair wrote (#1656)
+    hub.f.say(hub.ben, PB, False)
 
 
 # -- a rig only the full department rule put on ---------------------------------------------------------------------
@@ -637,7 +672,7 @@ def test_their_word_makes_an_assumed_rig_firm(tmp_path, who):
         hub.there(inc=inc)
     a = hub.on(inc, "E60")
     assert not hub.cad.store.unit(uid(hub.cad, "E60"))["assumed"]
-    assert status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute") and a["enroute_at"] is None
+    assert status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute") and a["enroute_at"] is not None
     if who == "tied":
         hub.clock.t += 200
         place(hub)                                              # still its rig: not refused after two minutes
@@ -1009,14 +1044,14 @@ def served(hub) -> bool:
 
 
 @pytest.mark.parametrize("who", ["picked", "tied"])
-def test_after_several_places_the_next_call_takes_the_rig_with_them(tmp_path, who):
+def test_after_several_places_a_tap_on_the_next_call_leaves_the_confirmed_rig(tmp_path, who):
     hub, me, first = riding(tmp_path, who)
     second = a_call(hub)
     hub.with_rig(second, who=me[0], phone=me[1])
     sends(hub, who)
     sends(hub, who)
-    assert hub.on(second, "E60") and hub.on(first, "E60") is None
-    assert hub.mine(second, me[0])["state"] == "on" and served(hub)
+    assert hub.on(first, "E60") and hub.on(second, "E60") is None
+    assert hub.mine(second, me[0])["why"] == "busy" and served(hub)          # still in it on the first (#1656)
 
 
 @pytest.mark.parametrize("who", ["picked", "tied"])
@@ -1094,7 +1129,7 @@ def test_a_rig_made_firm_by_their_word_is_assumed_again_without_it(tmp_path, who
         not_in(hub, me, who)
     else:
         hub.answer(inc, who=me[0], phone=me[1], status="not_coming")
-    kept = how.endswith("radio first")
+    kept = how != "not in the rig"                  # (#1656: confirmed, so only that takes it back)
     assert hub.on(inc, "E60")["id"] == a["id"]
     assert hub.cad.store.unit(uid(hub.cad, "E60"))["assumed"] is not kept
     assert status_of(hub.cad, "E60") == (hub.cad.store.lists.status_for("enroute") if kept else before)
@@ -1178,7 +1213,7 @@ def test_a_look_reads_the_units_once_however_many_answer(tmp_path, monkeypatch):
 # -- any order -------------------------------------------------------------------------------------------------------
 
 
-MOVES, REFUSALS = 4, 10      # (the least twenty seeds must reach: a plain run has 5 to 11 and 15 to 25)
+REFUSALS = 10                # (the least twenty seeds must reach)
 
 
 def any_order(tmp_path, who, seed) -> tuple[int, int]:
@@ -1207,7 +1242,8 @@ def any_order(tmp_path, who, seed) -> tuple[int, int]:
         hub.turn()
 
     def rows():
-        return {x["id"]: x for x in store.q(
+        paired = {r[0] for r in hub.r._rows("SELECT aid FROM responder_units WHERE why = 'pair'")}
+        return {x["id"]: {**x, "paired": x["id"] in paired} for x in store.q(
             f"SELECT a.id, a.incident_id, {app_only('a')} AS app, {assumed('a')} AS maybe FROM assignments a WHERE "
             "a.unit_id = ? AND a.cleared_at IS NULL", (e60,))}
 
@@ -1273,7 +1309,8 @@ def any_order(tmp_path, who, seed) -> tuple[int, int]:
             assert not [x for x in before.values() if x["app"] and x["incident_id"] not in gone], ("off both", done)
         for aid, was in before.items():
             firm = not was["app"] and not was["maybe"]
-            if firm and op not in ("put on", "take off", "radio", "out of service"):
+            if firm and op not in ("put on", "take off", "radio", "out of service") \
+                    and not (op == "not in" and was["paired"]):         # (what the pair wrote comes off, #1656)
                 assert aid in now, ("a confirmed unit taken off", done)
         if served(hub):
             mine = hub.f._mark(me) or {}
@@ -1302,7 +1339,7 @@ def test_taps_places_and_the_board_in_any_order(tmp_path, who, block):
         except AssertionError as e:
             raise AssertionError(f"seed {seed}: {e}") from None
         moves, refused = moves + m, refused + n
-    assert moves >= MOVES and refused >= REFUSALS, (moves, refused)
+    assert not moves and refused >= REFUSALS, (moves, refused)        # (#1656: a confirmed rig is never tapped away)
 
 
 @pytest.mark.parametrize("who", ["picked", "tied"])
@@ -1327,8 +1364,8 @@ def test_a_call_that_refuses_inside_the_write_leaves_the_rig_where_it_is(tmp_pat
     hub.with_rig(second, who=me[0], phone=me[1])
     sends(hub, who)
     sends(hub, who)
-    assert hub.mine(second, me[0])["why"] == "removed"
-    assert hub.on(second, "E60") is None and hub.on(first, "E60")["id"] == a["id"] and served(hub)
+    assert hub.mine(second, me[0])["why"] == "busy"          # (#1656: the first is confirmed; nothing to move)
+    assert hub.on(second, "E60") is None and hub.on(first, "E60")["id"] == a["id"]
     assert status_of(hub.cad, "E60") == hub.cad.store.lists.status_for("enroute")
 
 
@@ -1340,4 +1377,4 @@ def test_the_any_order_test_reaches_what_it_is_for(tmp_path):
     second = a_call(hub)
     hub.with_rig(second)
     sends(hub, "picked")
-    assert hub.on(second, "E60") and served(hub)
+    assert hub.on(second, "E60") is None and hub.mine(second, me[0])["why"] == "busy"
